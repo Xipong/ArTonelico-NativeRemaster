@@ -77,6 +77,10 @@ struct InkGeometry {
     std::vector<InkGlyph> glyphs;
     unsigned max_label_alpha4{};
 };
+struct ColorRect {
+    unsigned x0{}, y0{}, x1{}, y1{};
+    std::uint32_t rgba{};
+};
 struct Canvas {
     int x{}, y{};
     unsigned width{}, height{};
@@ -102,6 +106,8 @@ struct Canvas {
     std::shared_ptr<const InkGeometry> ink{};
     unsigned ink_opacity=128;
     std::uint32_t ink_rgb{};
+    // Ordered, untextured chrome behind the glyphs. Both share the canvas fade.
+    std::vector<ColorRect> chrome{};
 };
 // The source transfers the completed canvas to the ordered renderer.
 using Submit = bool (*)(Canvas);
@@ -120,6 +126,10 @@ inline bool available() { return submitter.load() && rasterizer.load(); }
 inline bool high_glyphs(const Canvas &c) { return !c.glyphs.empty() && bool(c.glyphs.front().glyph.high); }
 inline bool valid_glyphs(const Canvas &c) {
     if (!c.rgba.empty() || !c.ink_layers.empty() || c.ink || c.glyph_opacity > 128 || c.glyphs.size() > 540) return false;
+    if (c.chrome.size() > 40 || (!c.chrome.empty() && bool(c.source_paint))) return false;
+    for (const auto &r : c.chrome)
+        if (r.x0 >= r.x1 || r.y0 >= r.y1 || r.x1 > c.width || r.y1 > c.height || (r.rgba >> 24) > 128)
+            return false;
     for (const auto &q : c.glyphs)
         if (bool(q.glyph.high) != high_glyphs(c) || !valid_quad(q,c.width,c.height)) return false;
     return true;
@@ -145,7 +155,7 @@ inline bool valid_source_paint(const Canvas &c) {
 inline int target_x(const Canvas &c) { return c.x; }
 inline unsigned target_width(const Canvas &c) { return c.width; }
 // Dialogue ink can cover the complete authored source area. The PC settings
-// page keeps its own 432x268 layout; it does not bound other canvas producers.
+// page keeps its own layout; it does not bound other canvas producers.
 inline constexpr unsigned max_canvas_width = ui_coordinates::source::width;
 inline constexpr unsigned max_canvas_height = ui_coordinates::source::height;
 inline constexpr unsigned max_ink_layers = 540;
@@ -167,7 +177,7 @@ inline bool valid(const Canvas &c) {
         (*c.wide_origin)[0]>=-int(max_canvas_width) && (*c.wide_origin)[1]>=0 &&
         (*c.wide_origin)[0]<=2*int(max_canvas_width)-int(c.width) &&
         (*c.wide_origin)[1]<=int(max_canvas_height)-int(c.height));
-    return placement && valid_source_paint(c) && (c.raster_scale == 1 || c.raster_scale == 2 || c.raster_scale == 4) &&
+    return placement && (c.glyph_mode || c.chrome.empty()) && valid_source_paint(c) && (c.raster_scale == 1 || c.raster_scale == 2 || c.raster_scale == 4) &&
         c.width && c.width <= max_canvas_width && c.height && c.height <= max_canvas_height &&
         c.x >= 0 && c.y >= 0 && c.x <= 2048 - int(c.width) && c.y <= 2048 - int(c.height) &&
         (c.ink ? valid_outline(c) : c.glyph_mode ? valid_glyphs(c) : !c.ink_layers.empty() ? valid_ink(c) :
@@ -428,6 +438,24 @@ inline bool make_glyph_stream(const Canvas &c, std::vector<std::uint32_t> &out) 
     // Worst case: 540 unique 96px tiles plus bounded tile lists/quad metadata.
     if(next.size()>700000) return false;
     out = std::move(next); return true;
+}
+// Rectangles share the glyph upload and require no retained image or texture.
+inline unsigned append_chrome(std::span<const ColorRect> rects, unsigned height,
+                              std::vector<std::uint32_t> &words) {
+    if (rects.empty()) return 0;
+    const auto offset=unsigned(words.size());
+    const unsigned bands=(height+15)/16;
+    words.resize(offset+bands*2);
+    // Small lists in paint order, topmost first. Quantize only the lookup.
+    for (unsigned band=0;band<bands;++band) {
+        const auto start=unsigned(words.size());
+        for (auto r=rects.rbegin();r!=rects.rend();++r)
+            if (r->y0 < (band+1)*16 && r->y1 > band*16)
+                words.insert(words.end(),{r->x0|(r->y0<<16),r->x1|(r->y1<<16),r->rgba});
+        words[offset+2*band]=start;
+        words[offset+2*band+1]=unsigned(words.size());
+    }
+    return offset;
 }
 // Shader ABI: [columns, record offset, mode, opacity], followed by pairs
 // [reference offset, count] for 16x16 logical-pixel bins and ordered refs.

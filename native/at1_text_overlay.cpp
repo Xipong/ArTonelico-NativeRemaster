@@ -701,16 +701,21 @@ bool fit_dialogue_balloon(Cpu &c) {
         dialogue::Placement placement{
             {baseline_x+left,baseline_y+top,baseline_x+right,baseline_y+bottom},x,baseline_x};
         if (plan)portrait={};
-        if (portrait && !(scale>0.f && scale<1.f))portrait={};
-        if (portrait) {
-            using ::at1::ui_coordinates::source::width;
-            const auto inset=::at1::camera::project_x(0,width,scale)/scale;
-            const auto dx=int(std::lround(portrait.side==1 ? -inset : inset));
-            placement.original_x=baseline_x+dx;
-            if (!dx || placement.shift(scale)!=dx) {portrait={};placement.original_x=x;}
+        const int portrait_dx=dialogue::portrait_offset(placement,scale,portrait);
+        if (chrome_only) {
+            // During the authored fade the parent draws only this frame and
+            // tail. Place both at the completed portrait's anchor before the
+            // list runs, so opacity and reveal width cannot change the dock.
+            if (portrait_dx) {
+                c.r[6].sd[0]=baseline_x+portrait_dx;
+                st32(origin,std::uint32_t(std::int32_t(ld32(origin))+portrait_dx));
+            }
+            return false;
         }
+        if (portrait_dx)placement.original_x=baseline_x+portrait_dx;
+        else portrait={};
         dialogue::begin(slot,caller,context,placement,bool(plan),plan ? plan->body_dx : 0,plan ? plan->tip_dx : 0,
-            portrait,chrome_only);
+            portrait);
     }
     return false;
 }

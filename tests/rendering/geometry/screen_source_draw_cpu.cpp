@@ -35,7 +35,10 @@ scene_source::PaletteSource palette;
 bool allow_canvas=true;
 bool fail_draw=false;
 bool select_palette(const scene_source::PaletteSource &source){palette=source;return true;}
-void draw(const State &material,const Vertex *vertices,int count) {
+void draw_raster_band(const State &,const Vertex *,const ::at1::display_resources::RasterBand &) {
+    std::abort();
+}
+void draw(const State &material,const Vertex *vertices,int count,std::uint32_t) {
     if(fail_draw)throw std::runtime_error("test refusal");
     rendered.push_back({material,{vertices,vertices+count},false,current_image((material.prim>>9)&1)});
 }
@@ -78,6 +81,23 @@ int main() {
     assert(first.vertices[1].x==1760*16 && first.vertices[1].r==0x55 && first.vertices[1].a==128);
     assert(gpu::palette==draw.texture.palette);
     assert(g_world_material_bindings[1].image==draw.texture.image);
+
+    // The corner samples an isolated 32x16 atlas rectangle at the drawable
+    // centers, including the final texel rather than the next atlas row.
+    auto corner=draw;
+    corner.linear_cell=std::array<std::uint16_t,4>{0,1,31,16};
+    g_state.ctx[1].tex1=0x200;
+    g_state.ctx[1].clamp=0;
+    assert(valid_screen(corner));
+    draw_screen(corner,true);
+    const auto &filtered=gpu::rendered.back();
+    assert(filtered.vertices[0].u==0 && filtered.vertices[0].v==16 &&
+           filtered.vertices[1].u==512 && filtered.vertices[1].v==272 &&
+           filtered.vertices[1].x==first.vertices[1].x && filtered.vertices[1].z==first.vertices[1].z);
+    const auto &filter=filtered.material.ctx[1];
+    assert(filter.tex1==0x60 && filter.clamp==(0xaull|31ull<<14|1ull<<24|16ull<<34));
+    assert(g_state.ctx[1].tex1==0x200 && !g_state.ctx[1].clamp);
+    gpu::rendered.pop_back();
 
     // A translated heading has expanded ink but must still use the authored
     // blend, alpha/depth test, tint and persistent material.

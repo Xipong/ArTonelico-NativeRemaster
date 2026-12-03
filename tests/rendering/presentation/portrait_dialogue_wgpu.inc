@@ -18,19 +18,17 @@ void battle_party_pixels() {
     constexpr std::uint64_t scanout_bank=fixture_color+1;
     constexpr unsigned scanout_background=0x00395769u;
     unsigned frame=80;
-    for(const auto &[size,aspect,dx,dy,alternate,rail_x,rail_dx]:std::array{
-            std::tuple{std::array{1280u,720u},at1::camera::AspectRatio{16,9},106,-62,false,0,0},
-            std::tuple{std::array{1152u,720u},at1::camera::AspectRatio{16,10},64,-62,false,0,0},
+    for(const auto &[size,aspect,dx,authored_y,alternate,rail_x,rail_dx]:std::array{
+            std::tuple{std::array{1280u,720u},at1::camera::AspectRatio{16,9},106,170,false,0,0},
+            std::tuple{std::array{1152u,720u},at1::camera::AspectRatio{16,10},64,0,false,0,0},
             std::tuple{std::array{960u,720u},at1::camera::AspectRatio{4,3},0,0,false,0,0},
-            std::tuple{std::array{1152u,720u},at1::camera::AspectRatio{16,10},64,-62,true,0,0},
-            std::tuple{std::array{1280u,720u},at1::camera::AspectRatio{16,9},86,-62,false,555,64},
-            std::tuple{std::array{1152u,720u},at1::camera::AspectRatio{16,10},50,-62,false,613,0},
-            std::tuple{std::array{1020u,720u},at1::camera::AspectRatio{17,12},0,0,false,555,64}}) {
+            std::tuple{std::array{1152u,720u},at1::camera::AspectRatio{16,10},64,0,true,0,0},
+            std::tuple{std::array{1280u,720u},at1::camera::AspectRatio{16,9},86,0,false,555,64},
+            std::tuple{std::array{1152u,720u},at1::camera::AspectRatio{16,10},50,0,false,613,0},
+            std::tuple{std::array{1020u,720u},at1::camera::AspectRatio{17,12},0,-62,false,555,64}}) {
         const auto [width,height]=size;
         const auto scale=at1::camera::x_scale(aspect);
         const bool wide=scale<at1::camera::classic_x_scale;
-        const int authored_y=(rail_dx && !dx && !dy) ? -62 : 0; // party already touches the top dock
-        const int moved_y=authored_y+dy;
         constexpr auto x_offset=coord::gs_origin_x*coord::gs_units;
         constexpr auto y_offset=coord::gs_origin_y*coord::gs_units;
         const at1::ui_coordinates::DisplayMetrics display{int(width),int(height),int(width),int(height),++frame};
@@ -83,7 +81,7 @@ void battle_party_pixels() {
         initialize_fixture_target(s);
         need(hud::begin_party(ticket),"battle party source registration");
         rect({0,0,640,448},background,128,0,false);
-        rect({607,100,17,14},ally,128,0,false);
+        rect({520,100,17,14},ally,128,0,false);
         rect({470,135,24,12},selection,128,0,false);
         const auto canvas=[&](Quad bounds,unsigned rgb,hud::Family family) {
             bounds.y+=authored_y;
@@ -157,30 +155,31 @@ void battle_party_pixels() {
             const auto px=unsigned(at1::camera::project_x(x,logical_w,scale)*width/logical_w);
             return pixels[(pitch/4)*(y*height/logical_h)+px]&0xffffffu;
         };
-        need(at(570+dx,102+moved_y)==panel && at(534+dx,102+moved_y)==ink && at(594+dx,82+moved_y)==burst,
-             "party panel, localized name and Burst share the dock");
-        need(at(560+dx,124+moved_y)==compose(tint,panel,true) &&
-             at(560+dx,136+moved_y)==compose(compose(tint,background,true),bar,false),
+        need(at(570+dx,102+authored_y)==panel && at(534+dx,102+authored_y)==ink &&
+             at(594+dx,82+authored_y)==burst, "party panel, name and Burst keep their authored height");
+        if(authored_y>0) need(at(570+dx,24)==background,"party never jumps to the upper-right corner");
+        need(at(560+dx,124+authored_y)==compose(tint,panel,true) &&
+             at(560+dx,136+authored_y)==compose(compose(tint,background,true),bar,false),
              "party translucency and additive HP read the ordered color at the dock");
         need(at(479,140)==selection,"world selection keeps its authored position");
         if (rail_x) {
             const int shifted=rail_x+rail_dx+dx;
-            need(at(shifted+15,110+moved_y)==burst && at(shifted+15,99+moved_y)==bar &&
-                 at(shifted+20,97+moved_y)==tint,
+            need(at(shifted+15,110+authored_y)==burst && at(shifted+15,99+authored_y)==bar &&
+                 at(shifted+20,97+authored_y)==tint,
                  "Burst frame, fill and track stay readable next to the card");
-            if (rail_dx) need(at(rail_x+12+dx,110+moved_y)==panel,"the former rail position stays under the card");
+            if (rail_dx) need(at(rail_x+12+dx,110+authored_y)==panel,"the former rail position stays under the card");
         }
         if(dx) {
-            need(at(519,102)==background && at(519,142)==background,
+            need(at(519,102+authored_y)==background && at(519,142+authored_y)==background,
                  "wide party leaves no old frame or source-over pixels");
-            need(at(614,106)==ally,"wide party exposes the ally below its new dock");
+            need(at(525,106)==ally,"wide party exposes the ally below its new dock");
         } else if (!wide) {
-            need(at(614,106)==panel,"classic party preserves its authored placement");
+            need(at(525,106)==panel,"classic party preserves its authored placement");
         } else {
-            need(at(614,106)==ally,"rail-only movement keeps the already docked party clear of the ally");
+            need(at(525,106)==ally,"rail-only movement keeps the already docked party clear of the ally");
         }
         std::printf("PASS battle party %u:%u canvas, Burst, ordered blends and ally aperture%s\n",
-            aspect.width,aspect.height,alternate ? " with alternating scanout" : authored_y ? " with rail-only movement" :
+            aspect.width,aspect.height,alternate ? " with alternating scanout" : authored_y<0 ? " with rail-only movement" :
             rail_x ? " with Burst rail" : "");
     }
 }
@@ -276,18 +275,18 @@ void qhd_portrait_dialogue_pixels() {
         at1::dialogue_scene::Ticket ticket{
             invocation,7,0xc3fb98,scale,{{std::min(body_x-32,tail_x),body_y-24,std::max(body_x+120,tail_x+43),body_y+63},body_x+shift,body_x},
             false,0,0,{invocation,invocation,hud::epoch.load(),left?1u:2u}};
-        ticket.chrome_only=fade;
         if (actor) {
             ticket.portrait={};
             ticket.actor_tip=true;
             ticket.body_dx=shift;
             ticket.tip_dx=shift/2;
         }
-        need(scene_dialogue_begin(ticket),"authored placement begins a native original-chart dialogue");
+        const int chrome_x=fade ? at1::dialogue_scene::portrait_offset(ticket.placement,scale,ticket.portrait) : 0;
+        if (!fade)need(scene_dialogue_begin(ticket),"authored placement begins a native original-chart dialogue");
         auto chrome=b;
         std::array<unsigned,2*kPrimWords> r{};
-        make_sprite(r.data(),float(body_x),float(body_y),120,30,0x80000000u|body_rgb);
-        make_sprite(r.data()+kPrimWords,float(body_x-32),float(body_y-24),32,24,0x80000000u|body_rgb);
+        make_sprite(r.data(),float(body_x+chrome_x),float(body_y),120,30,0x80000000u|body_rgb);
+        make_sprite(r.data()+kPrimWords,float(body_x-32+chrome_x),float(body_y-24),32,24,0x80000000u|body_rgb);
         chrome.prims=r.data();chrome.prim_count=2;chrome.materials=std::span(materials).first(1);chrome.portraits={};
         scene_batch(chrome,false);
         dispatch_linear(kSceneDraw,1); // position of the ordinary native chrome
@@ -325,7 +324,7 @@ void qhd_portrait_dialogue_pixels() {
         std::array<Vertex,2> tip{};
         for (unsigned i=0;i<tip.size();++i) {
             auto &v=tip[i];
-            v.x=(tail_x+i*43)*16;
+            v.x=(tail_x+i*43+chrome_x)*16;
             v.y=(body_y+24+i*39)*16;
             v.u=((left!=(i!=0))?73:115)*16+8;
             v.v=(189+i*38)*16+8;
@@ -355,33 +354,36 @@ void qhd_portrait_dialogue_pixels() {
             throw std::runtime_error(std::string("ordinary native body: ")+(reason?reason:"unknown"));
         if (body_visible && !draw_native_ui(text,emphasis,&reason))
             throw std::runtime_error(std::string("third native ink member: ")+(reason?reason:"unknown"));
-        const auto proven=scene_dialogue;
-        const auto refusal=[&](const char *reason,const auto &which) {
-            scene_dialogue=proven;scene_dialogue.ticket=which;
-            need(!dialogue_scope(at1::dialogue_scene::Edge::finish,which),reason);
-        };
-        if (!actor) {
-            auto wrong=ticket;++wrong.portrait.invocation;
-            refusal("wrong invocation cannot authorize portrait movement",wrong);
-            wrong=ticket;wrong.portrait={};wrong.actor_tip=true;
-            wrong.body_dx=shift;wrong.tip_dx=shift/2;
-            refusal("missing actor provenance cannot relocate the dialogue",wrong);
-        }
-        if (empty && !name_visible) {
+        if (!fade) {
+            const auto proven=scene_dialogue;
+            const auto refusal=[&](const char *reason,const auto &which) {
+                scene_dialogue=proven;scene_dialogue.ticket=which;
+                need(!dialogue_scope(at1::dialogue_scene::Edge::finish,which),reason);
+            };
+            if (!actor) {
+                auto wrong=ticket;++wrong.portrait.invocation;
+                refusal("wrong invocation cannot authorize portrait movement",wrong);
+                wrong=ticket;wrong.portrait={};wrong.actor_tip=true;
+                wrong.body_dx=shift;wrong.tip_dx=shift/2;
+                refusal("missing actor provenance cannot relocate the dialogue",wrong);
+            }
+            if (empty && !name_visible) {
+                scene_dialogue=proven;
+                need(!dialogue_scope(at1::dialogue_scene::Edge::finish,ticket),
+                     "a missing visible body cannot be treated as an empty reveal");
+            }
             scene_dialogue=proven;
-            need(!dialogue_scope(at1::dialogue_scene::Edge::finish,ticket),
-                 "a missing visible body cannot be treated as an empty reveal");
+            const auto completion=empty ? at1::dialogue_scene::Edge::finish_empty_body : at1::dialogue_scene::Edge::finish;
+            need(dialogue_scope(completion,ticket),
+                 "same-source portrait or actor proof authorizes dialogue with an immutable indexed tail");
         }
-        scene_dialogue=proven;
-        const auto completion=empty ? at1::dialogue_scene::Edge::finish_empty_body : at1::dialogue_scene::Edge::finish;
-        need(dialogue_scope(completion,ticket),
-             "same-source portrait or actor proof authorizes dialogue with an immutable indexed tail");
         const auto selected=scene_picture({fixture_color,640,448,invocation},true,true);
         need(selected.width==width,"selected portrait source");
         const auto buffer=ps2::renderer::gpu::make_buffer(std::uint64_t(pitch)*height,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
         need(bool(scene_seal_texture()),"seal selected portrait texture");
         const auto painted = scene_dialogue_selected();
-        need(painted.shown_at(invocation) && painted.dx == shift, "exact source bank receipt");
+        need(fade ? !painted : painted.shown_at(invocation) && painted.dx == shift,
+             "dialogue input receipt belongs to the interactive picture");
         ps2::renderer::gpu::submit();
         const auto encoder=at1HalBeginEncoding(g_device,nullptr);
         copy_scene_color(encoder,buffer,pitch);

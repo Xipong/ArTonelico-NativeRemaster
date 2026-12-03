@@ -99,7 +99,7 @@ std::array<std::uint8_t, 32> image_pixels(unsigned id) {
 }
 
 namespace gpu {
-std::vector<std::uint8_t> capture_span(const display::CaptureSpan &source) {
+display::CapturedTiles capture_span(const display::CaptureSpan &source) {
     assert(source.valid() && source.resources->object==capture_resources.object &&
         source.resources->epoch==capture_resources.epoch && source.resources->lifetime==capture_resources.lifetime &&
         source.resources->colors==capture_resources.colors && source.resources->depth==capture_resources.depth &&
@@ -113,7 +113,7 @@ std::vector<std::uint8_t> capture_span(const display::CaptureSpan &source) {
     }
     for(unsigned i=0;i<output.size();++i)output[i]=(capture_first*13u+capture_count*17u+i*31u)&255u;
     record(Operation::capture,capture_first);
-    return output;
+    return {std::move(output),{}};
 }
 void publish_image(const at1_tim2_transfer::Upload &source) {
     assert(source.valid() && source.width==4 && source.height==2 && source.format==0);
@@ -131,9 +131,9 @@ void publish_image(const at1_tim2_transfer::Upload &source) {
         (part ? Operation::palette : Operation::image), id);
 }
 void upload_surface_rgb24(std::uint64_t target,unsigned width,unsigned height,
-                          std::span<const std::uint8_t> pixels,bool) {
+                          std::span<const std::uint8_t> pixels,bool,display::RasterLease raster) {
     assert(target==surface_target && width==640 && height==448);
-    assert(std::ranges::equal(pixels,surface_pixels));
+    assert(!raster && std::ranges::equal(pixels,surface_pixels));
     record(Operation::surface,1);
 }
 void retire_images(std::uint64_t object) {
@@ -734,7 +734,7 @@ void capture_order() {
             assert(submit_world_material(cpu,0,tail));
             place(7);
             assert(bus::render().empty());
-            try {result=capture_native_color(source);}
+            try {result=capture_native_color(source).rgb;}
             catch(const std::runtime_error &) {threw=true;}
             catch(const std::logic_error &) {threw=true;}
         });
@@ -766,7 +766,7 @@ void capture_order() {
     bus::role()=bus::Role::Emulation;
     display::Owner owner;owner.initialize(0xade000,1,spec,scanout);
     const display::CaptureSpan source{owner.current(),owner.current()->colors[0],::at1::backdrop::tile_count-1,2};
-    assert(capture_native_color(source).empty());
+    assert(capture_native_color(source).rgb.empty());
     assert(bus::render().empty());
 }
 

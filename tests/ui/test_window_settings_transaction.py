@@ -173,7 +173,6 @@ def test_renderer_refuses_unsupported_preview_before_mutating_swapchain(tmp_path
 #include <cassert>
 #include <cstdio>
 #include <string>
-#include <thread>
 namespace native_video=ps2::native_video;
 At1HalLimits g_video_limits=AT1_HAL_LIMITS_INIT;
 int g_boot_present_request=0, g_render_percent=100;
@@ -183,7 +182,6 @@ auto g_present_mode=At1HalPresentMode_Mailbox;
 bool g_surface=true,g_blit=true,g_pc_scene=true,g_adapter=true,lose_on_drain=false;
 std::atomic<bool> g_device_lost{false};
 struct { bool widescreen=true; } g_options;
-struct { std::thread::id owner=std::this_thread::get_id(); } g_download_page;
 namespace motion { void clear(){} }
 namespace post { void drain(){if(lose_on_drain)g_device_lost=true;} }
 struct Surface {
@@ -227,9 +225,11 @@ int main(){
     assert(configure_window_video(2560,1440,200,0,0)); // target 5120 wide, ineligible
     assert(configure_window_video(2560,1440,125,3,0)); // Immediate not offered
     assert(configure_window_video(2560,1440,125,0,9));
-    g_download_page.owner={};
+    // A temporary renderer outage must leave the live picture and its size
+    // selected. The supported edit can proceed once the renderer is ready.
+    g_surface=false;
     assert(configure_window_video(2560,1440,125,0,0));
-    g_download_page.owner=std::this_thread::get_id();
+    g_surface=true;
     assert(!surface_called && configured==Surface{} && current_extent().width==2560 && current_extent().height==1440);
     assert(!configure_window_video(2560,1440,125,0,0));
     assert(current_extent().width==3200 && current_extent().height==1800);

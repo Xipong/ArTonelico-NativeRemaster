@@ -278,7 +278,7 @@ int main(int argc,char **argv){
         const auto note=g_settings.note;
         const int calls=setter_calls;
         const auto page_bits=std::array{g_system_advanced,g_system_audio,g_system_audio_levels};
-        for(const std::uint32_t id:{34u,36u,0xffffffffu}) {
+        for(const std::uint32_t id:{34u,37u,0xffffffffu}) {
             const auto command=static_cast<page::Command>(id);
             assert(!page::navigation_command(command) && !page::adjustment_command(command));
             assert(!edit_player_setting(command,1) && !send(command));
@@ -329,5 +329,28 @@ int main(int argc,char **argv){
     {std::ofstream f(g_settings.path);f<<"[invalid]";}
     assert(!send(page::Command::begin) && !g_system_settings);
     assert(send(page::Command::cancel)); // failed entry must not trap the guest page
+    g_settings.path=std::filesystem::path(argv[1])/"finish.ini";
+    at1_player_settings::atomic_ini(g_settings.path,at1_player_settings::video_patch(g_settings.current));
+    assert(!send(page::Command::finish)); // a closed panel has no draft to commit
+    assert(send(page::Command::begin));
+    const auto no_change_calls=setter_calls;
+    const auto original=at1_player_settings::read_player(g_settings.path);
+    assert(send(page::Command::finish) && !g_system_settings);
+    assert(setter_calls==no_change_calls && at1_player_settings::read_player(g_settings.path)==original);
+    // Escape validates, applies and commits a changed display value in one
+    // transaction before returning to the System screen.
+    assert(send(page::Command::begin) && send(page::Command::fps));
+    const auto target=g_settings.draft.fps;
+    assert(target!=g_live_video.fps && send(page::Command::finish));
+    assert(!g_system_settings && !g_settings.preview && g_live_video.fps==target);
+    assert(at1_player_settings::read_player(g_settings.path).at("fps_limit")==std::to_string(target));
+    // A changed file refuses Finish and restores the active output.
+    assert(send(page::Command::begin) && send(page::Command::fps));
+    auto external=at1_player_settings::read_player(g_settings.path);
+    external["fps_limit"]="333";
+    at1_player_settings::atomic_ini(g_settings.path,external);
+    assert(!send(page::Command::finish) && g_system_settings && !g_settings.preview);
+    assert(g_live_video.fps==target && at1_player_settings::read_player(g_settings.path)==external);
+    assert(send(page::Command::cancel));
     std::cout<<"PASS actual host bridge, preview/keep/cancel/focus/load and persistence\n";
 }

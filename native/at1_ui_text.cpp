@@ -1748,7 +1748,7 @@ bool label_font_ready() {
 
 const ui::Canvas *prepare_speaker_name(unsigned id,std::u32string_view translated,int x16,int y16,
                                        std::uint32_t rgb,unsigned opacity,ui::Canvas &scratch,bool *width_exceeded,
-                                       int extend_left,int extend_right) {
+                                       int extend_left,int extend_right,::at1::ui_coordinates::Edge dock) {
     constexpr int width=ui::speaker_box_width;
     if(width_exceeded)*width_exceeded=false;
     if(!label_font_ready() || x16<0 || x16>(coordinates::width-width)*16 ||
@@ -1759,8 +1759,19 @@ const ui::Canvas *prepare_speaker_name(unsigned id,std::u32string_view translate
     const coordinates::Rect clip{std::max(0,left-extend_left),top+7,
                                  std::min(int(coordinates::width),left+width+extend_right),top+31};
     const auto paint=[&](std::u32string_view value,bool *out=nullptr) {
-        return prepare_label(value,ui::LabelRole::speaker_name,x16+width*8,y16+6*16,clip,rgb,opacity,scratch,0,out,
-            extend_left||extend_right);
+        const auto *canvas=prepare_label(value,ui::LabelRole::speaker_name,x16+width*8,y16+6*16,clip,rgb,opacity,
+            scratch,0,out,extend_left||extend_right);
+        using ::at1::ui_coordinates::Edge;
+        if (canvas && dock!=Edge::center) {
+            // Leard and Lyner's original outlined names start/end 38 source
+            // pixels from the speech-frame edge. The retail slot starts 21
+            // pixels in. Keep that bearing when Russian ink is narrower.
+            constexpr int inset=17;
+            const int ink_width=int(scratch.width);
+            const int aligned=dock==Edge::start ? left+inset : left+width-inset-ink_width;
+            scratch.x=std::clamp(aligned,clip.left,clip.right-ink_width);
+        }
+        return canvas;
     };
     const auto at=speaker_edit_index(id);
     if(at<label_edits.speaker.size() && !label_edits.speaker[at].empty())

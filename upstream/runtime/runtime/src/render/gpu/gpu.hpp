@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_dialogue_scene.hpp"
+#include "at1_native_capture.hpp"
 
 #include "../renderer.hpp"
 
@@ -45,6 +46,7 @@ extern Mode g_current_mode;  // set by init(); read through mode() on every shap
 inline Mode mode() { return g_current_mode; }
 bool init(Mode m, const SurfaceTarget *target = nullptr);
 void draw(const State &s, const Vertex *v, int count, std::uint32_t sample_u=0);
+void draw_raster_band(const State &,const Vertex *,const ::at1::display_resources::RasterBand &);
 // Direct, ordered source object: transforms/camera never rebuild local vertices.
 void draw_world_geometry(const State &,const scene_source::WorldDraw &,const scene_source::Camera *camera=nullptr,
                          std::optional<std::uint64_t> frame=std::nullopt,const scene_source::WorldActorPose *actor=nullptr);
@@ -67,12 +69,13 @@ bool prepend_authored_hud(const at1::window_ui::Canvas &);
 void publish_image(const at1_tim2_transfer::Upload &);
 // Full logical surface update; the native owner preserves its alpha and depth.
 void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
-                          std::span<const std::uint8_t> rgb,bool surround=false);
+                          std::span<const std::uint8_t> rgb,bool surround=false,
+                          ::at1::display_resources::RasterLease raster={});
 void retire_images(std::uint64_t object);
 void publish_display(const ::at1::display_resources::Turn &);
 void publish_surface(const ::at1::surface_resources::Turn &);
 void restore_display(const ::at1::display_resources::Turn *);
-std::vector<std::uint8_t> capture_span(const ::at1::display_resources::CaptureSpan &);
+::at1::display_resources::CapturedTiles capture_span(const ::at1::display_resources::CaptureSpan &);
 bool select_palette(const scene_source::PaletteSource &);
 void image_state(ps2::state::Stream &);
 void surface_state(ps2::state::Stream &);

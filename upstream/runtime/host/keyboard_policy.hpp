@@ -13,9 +13,10 @@ inline bool bound(const keymap::Config &c,int action,int key) {
     return std::find(v.begin(),v.end(),key)!=v.end();
 }
 inline Command command(const keymap::Config &c,int key,bool repeat=false) {
-    if(key<=0||key>=SDL_NUM_SCANCODES||keymap::is_reserved(key))return Command::none;
+    if(key<=0||key>=SDL_NUM_SCANCODES)return Command::none;
     // Escape is the non-remappable PC escape hatch, including mouse-only maps.
     if(key==SDL_SCANCODE_ESCAPE)return repeat?Command::none:Command::cancel;
+    if(keymap::is_reserved(key))return Command::none;
     Command result=Command::none;
     bool assigned=false;
     for(int a=0;a<keymap::ActionCount;++a)if(bound(c,a,key)) {
@@ -38,15 +39,15 @@ inline Command command(const keymap::Config &c,int key,bool repeat=false) {
     case SDL_SCANCODE_DOWN:result=Command::down;break;
     case SDL_SCANCODE_LEFT:result=Command::left;break;
     case SDL_SCANCODE_RIGHT:result=Command::right;break;
-    case SDL_SCANCODE_RETURN:case SDL_SCANCODE_KP_ENTER:result=Command::confirm;break;
+    case SDL_SCANCODE_RETURN:case SDL_SCANCODE_KP_ENTER:case SDL_SCANCODE_SPACE:result=Command::confirm;break;
     default:break;
     }
     if(repeat&&(result==Command::confirm||result==Command::cancel))return Command::none;
     return result;
 }
 inline std::string label(const keymap::Config &c,Command wanted) {
+    if(wanted==Command::cancel)return keymap::input_name(SDL_SCANCODE_ESCAPE);
     const int preferred = wanted==Command::confirm?keymap::Circle:
-        wanted==Command::cancel?keymap::Cross:
         wanted==Command::up?keymap::DpadUp:wanted==Command::down?keymap::DpadDown:
         wanted==Command::left?keymap::DpadLeft:keymap::DpadRight;
     for(int key:c.inputs[preferred])if(command(c,key)==wanted)return keymap::input_name(key);

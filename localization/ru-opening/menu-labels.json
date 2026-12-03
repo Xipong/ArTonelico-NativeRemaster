@@ -463,15 +463,15 @@
       "text_regions": [
         {
           "ja": "文字表示",
-          "ru": "Показ текста",
+          "ru": "Текст",
           "rect": [
             0,
             0,
             77,
             25
           ],
-          "font_size": 19,
-          "minimum_font_size": 11,
+          "font_size": 14,
+          "minimum_font_size": 14,
           "align": "left",
           "padding": 0
         },
@@ -484,8 +484,8 @@
             41,
             25
           ],
-          "font_size": 19,
-          "minimum_font_size": 11,
+          "font_size": 14,
+          "minimum_font_size": 14,
           "align": "left",
           "padding": 0,
           "render": "Вибро"
@@ -499,8 +499,22 @@
             41,
             24
           ],
-          "font_size": 19,
-          "minimum_font_size": 11,
+          "font_size": 14,
+          "minimum_font_size": 14,
+          "align": "left",
+          "padding": 0
+        },
+        {
+          "ja": "BGM",
+          "ru": "BGM",
+          "rect": [
+            0,
+            75,
+            50,
+            25
+          ],
+          "font_size": 14,
+          "minimum_font_size": 14,
           "align": "left",
           "padding": 0
         },
@@ -513,8 +527,8 @@
             59,
             25
           ],
-          "font_size": 19,
-          "minimum_font_size": 11,
+          "font_size": 14,
+          "minimum_font_size": 14,
           "align": "left",
           "padding": 0
         },
@@ -528,7 +542,7 @@
             25
           ],
           "font_size": 14,
-          "minimum_font_size": 11,
+          "minimum_font_size": 14,
           "align": "left",
           "padding": 0
         }

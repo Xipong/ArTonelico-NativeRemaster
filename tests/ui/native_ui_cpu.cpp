@@ -24,8 +24,8 @@ int main() {
     check(at1::text_renderer::line(U"ПК W", 12, 6, glyph, quads));
     const auto old = quads.size();
     check(!at1::text_renderer::line(U"!", 0, 0, glyph, quads) && old == quads.size());
-    check(!at1::text_renderer::line(U"WWWW", 400, 0, glyph, quads) && old == quads.size());
-    check(!at1::text_renderer::line(U"W", 0, 255, glyph, quads));
+    check(!at1::text_renderer::line(U"WWWW", 608, 0, glyph, quads) && old == quads.size());
+    check(!at1::text_renderer::line(U"W", 0, 435, glyph, quads));
     for (int extreme : {std::numeric_limits<int>::min(), std::numeric_limits<int>::max()}) {
         check(!at1::text_renderer::line(U"W", extreme, 0, glyph, quads) && old == quads.size());
         check(!at1::text_renderer::line(U"W", 0, extreme, glyph, quads) && old == quads.size());
@@ -43,7 +43,7 @@ int main() {
         expected+=std::max(24,int(metrics[i])*14);
     }
     const auto count=fractional.size();
-    check(!at1::text_renderer::line(std::u32string(2,char32_t(2)),417,6,proportional,fractional) && fractional.size()==count);
+    check(!at1::text_renderer::line(std::u32string(2,char32_t(2)),625,6,proportional,fractional) && fractional.size()==count);
     Canvas canvas{179, 52, 432, 268, std::vector<std::uint32_t>(432 * 268)};
     check(canvas.raster_scale == 1); // existing aggregate layout/default unchanged
     check(valid(canvas) && at1::text_renderer::paint(quads, 128, canvas));

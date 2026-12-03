@@ -149,6 +149,14 @@ int main() {
     queue.set_menu_navigation(keys,false);drain();frame=game.latch();
     assert(frame.down[0]==at1::input::bit(Action::up) && !frame.pressed[0] && !frame.released[0]);
     queue.revoke(Source::desktop,0);drain();game.latch();
+    // A conventional menu-back key never jumps in the field. Closing the
+    // lease between the host edge and next game tick retires the pending tap.
+    queue.cancel_game_menu();drain();assert(!game.latch().buttons(0));
+    queue.set_menu_navigation(keys,true);
+    queue.cancel_game_menu();drain();frame=game.latch();
+    assert(frame.buttons(0)==(1u<<14) && !frame.down[0]);
+    assert(!game.latch().buttons(0));
+    queue.cancel_game_menu();queue.set_menu_navigation(keys,false);drain();assert(!game.latch().buttons(0));
     // One SDL event can update both navigation and desktop ownership. An
     // overflow in the first update must discard the second one's stale keys.
     queue.set_menu_navigation(keys,true);

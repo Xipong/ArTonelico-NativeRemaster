@@ -1,5 +1,6 @@
 // Additional exact retail contexts; uses the real measure/control AOT slices.
 // Producer-chain witness is enabled only by the focused prompt runner.
+#include "../upstream/runtime/host/desktop_pointer.hpp"
 #ifdef AT1_PROMPT_SOURCE_WITNESS
 void prompt_source_witness(Cpu &, unsigned);
 #endif
@@ -77,6 +78,17 @@ void native_input_prompt_context_checks(Cpu &c) {
             ip::accepted_input(ip::Device::xbox);begin();auto xbox=draw(id);end();check(xbox!=keyboard && xbox!=ps,"new context Xbox glyph missing");
             keys={{{ip::Mark::keycap,"PGDN"},{ip::Mark::keycap,"CAPS"}}};ip::publish_bindings(keys);ip::accepted_input(ip::Device::keyboard_mouse);
             begin();auto remap=draw(id);end();check(remap!=keyboard,"new context key remap stayed stale");
+            if(row.source==0xa36970 && id==1) {
+                auto &navigation=desktop_input::keyboard_navigation();
+                auto &frames=::at1::hud_source::frame_provider;
+                const auto saved=frames.exchange(+[]()->std::uint64_t{return 101;});
+                navigation.publish(100,7);
+                begin();check(draw(id)==keyboard,"settings footer did not display Escape under its visible lease");
+                navigation.revoke();
+                check(draw(id)==keyboard,"settings footer legend changed within its existing draw");end();
+                begin();check(draw(id)==remap,"retired settings menu still advertised Escape");end();
+                frames.store(saved);
+            }
             ip::accepted_input(ip::Device::unknown_pad);begin();leaf(id);refuse();end();
             keys[id]={};ip::publish_bindings(keys);ip::accepted_input(ip::Device::keyboard_mouse);begin();leaf(id);refuse();end();
             keys={{{ip::Mark::keycap,"ENTER"},{ip::Mark::keycap,"ESC"}}};ip::publish_bindings(keys);

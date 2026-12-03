@@ -12,7 +12,7 @@
 namespace ps2::at1_system_menu {
 // Value 34 was the retired PC volume command; never reinterpret it on restore.
 enum class Command : std::uint32_t {
-    begin, resolution, fullscreen, fps, cursor, render_percent, apply, cancel, advanced, basic, present_mode, frame_latency, audio_mode, audio, background_audio, audio_buffer, audio_output, display, aspect, language, wall_textures, soundtrack, controls, key_edit, key_page, key_save, controls_back, packs, packs_back, choose_textures, clear_textures, choose_music, clear_music, audio_levels, interpolation_hz=35
+    begin, resolution, fullscreen, fps, cursor, render_percent, apply, cancel, advanced, basic, present_mode, frame_latency, audio_mode, audio, background_audio, audio_buffer, audio_output, display, aspect, language, wall_textures, soundtrack, controls, key_edit, key_page, key_save, controls_back, packs, packs_back, choose_textures, clear_textures, choose_music, clear_music, audio_levels, interpolation_hz=35, finish
 };
 struct HostView {
     bool available = false, preview = false, recovery = false;
@@ -210,7 +210,7 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
     std::string note=bounded(view.note);
     // Preserve host errors, persistence results and the live auto-revert
     // countdown. Selection help must never turn a failed operation into success.
-    // The guest widget truncates at 30 glyphs before native localization. Match
+    // The panel truncates at 30 glyphs before localization. Match
     // complete host outcomes here; never shorten an unknown restoration error.
     if(note=="Focus lost; previous settings restored.")note="Focus lost: changes reverted";
     else if(note=="Preview timed out; previous settings restored.")note="Time expired: changes reverted";

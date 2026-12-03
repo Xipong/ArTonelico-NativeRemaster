@@ -109,8 +109,9 @@ inline constexpr std::array command_dispatch{
     CommandDescriptor{Command::audio_levels, CommandRoute::navigation, CommandInput::navigation, {false,true,true}},
     CommandDescriptor{static_cast<Command>(34), CommandRoute::unavailable, CommandInput::unavailable},
     CommandDescriptor{Command::interpolation_hz, CommandRoute::advanced},
+    CommandDescriptor{Command::finish, CommandRoute::player, CommandInput::activation},
 };
-static_assert(command_dispatch.size()==36);
+static_assert(command_dispatch.size()==37);
 static_assert([] {
     for(std::size_t i=0;i<command_dispatch.size();++i)
         if(static_cast<std::uint32_t>(command_dispatch[i].command)!=i ||
@@ -189,13 +190,7 @@ struct PageBinding {
     std::array<std::uint32_t,8> root_meter_layout{}; // central width/height, value origin delta, extent
     std::uint32_t settings{};
     std::uint32_t title_wrapper_caller{}; // exact separately authenticated title Options origin
-    std::array<std::uint8_t,240> pc_chrome{}; // retail plate, selection, bezel, left/right arrows
-    std::uint32_t pc_origin_x{}; // original System pixel-wrapper anchor
-    // Original Sound well: x, width, and caption insets. The instrumenter
-    // binds these from the retail records; defaults support CPU-only fixtures.
-    std::array<std::uint32_t,4> pc_help{142,262,10,10};
-    // Sound frame's original atlas UVs, split for the type-11 nine-slice.
-    std::array<std::uint8_t,180> pc_help_frame{};
+    std::array<std::uint8_t,96> pc_chrome{}; // parent's authored normal and selected entry plates
 };
 // EE-owned immutable native PC control geometry. Only the common render
 // ACK coordinator may promote a collected image to an interactive surface.
@@ -217,7 +212,9 @@ struct PointerSnapshot {
     std::array<std::array<int,4>,7> bounds{}; // screen edges in pointer_units per pixel
     std::array<std::array<int,4>,2> arrows{}; // shown wide child decrement/increment
     unsigned arrow_row = ::at1::pc_settings::row_count;
-    std::array<std::array<std::uint8_t,61>,7> text{};
+    unsigned selected{};
+    std::uint64_t completed{};
+    std::array<std::uint8_t,61> entry_text{};
 };
 bool pointer_live();
 bool pointer_collect(std::uint64_t frame, std::uint64_t viewport, PointerSnapshot &);
@@ -233,8 +230,8 @@ bool update_page(Cpu &, const PageBinding &); // true => original update epilogu
 bool prepare_page(Cpu &, const Binding &, const PageBinding &);
 void decorate_page(Cpu &, const PageBinding &); // after real preparation
 void release_page(Cpu &, const PageBinding &); // after original stack restoration
-// Actual list consumer, after the original owner animation and pixel->fixed
-// transform. Two completes the native text suffix; zero leaves a foreign list.
+// Source-ordered list consumer. Two completes the native panel or parent
+// label; zero leaves a foreign list to its owner.
 // A renderer refusal after ownership is fatal.
 int draw_native_list(Cpu &, const PageBinding &);
 void observe_root_sprite(Cpu &,const PageBinding &,const screen_source::Draw &);

@@ -1,4 +1,4 @@
-"""Retail charge-list placement uses the acknowledged native Burst owner.
+"""Retail charge lists share a center independent of the white Burst meter.
 
 The real source list and call/return arithmetic are retained; its final widget
 consumer records rows. No graphics transport, trace replay or saved GS state.
@@ -48,6 +48,7 @@ def test_retail_battle_charge_source(wide_stage, tmp_path):
         '-O1', '-g', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
         '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
         '-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(ROOT/'native'),
+        '-I'+str(ROOT/'upstream/runtime/engine/include'),
         str(ROOT/'tests/ui/native_battle_charge_source.cpp'), str(source),
         str(ROOT/'native/at1_widescreen.cpp'), '-o', str(binary),
     ], capture_output=True, text=True, timeout=120)

@@ -56,7 +56,7 @@ Cpu prepare(unsigned index,bool right,unsigned opacity,bool fixed=false) {
     const auto id=names::state.rows[index].id;
     st32(record+8,id-1);st32(record+12,0);
     st32(0x56e288,0x3f800000);st32(0x56e28c,0x3f800000);
-    st16(slot,1);st8(slot+18,fixed?1:0);st16(slot+28,100);st16(slot+42,id);
+    st16(slot,1);st8(slot+16,right?1:0);st8(slot+18,fixed?1:0);st16(slot+28,100);st16(slot+42,id);
     st8(0xc265dc,opacity);st32(frame+8,slot+16);st32(frame+32,0x11907c);st32(frame+48,0x1401ec);
     // All former packet fields contain unusable addresses/counts. Only the
     // source's independent suppression flag is meaningful to this owner.
@@ -86,6 +86,13 @@ void accepted(unsigned index,bool right,unsigned opacity,bool fixed=false) {
     check(at1::text_renderer::make_label_ink(row.text,ui::LabelRole::speaker_name,x+116*8,y+6*16,
           {x/16,y/16+7,x/16+116,y/16+31},rgb,labels::bundled_label_glyph,expected,0,false));
     expected.ink_opacity=opacity;
+    if (!fixed) {
+        constexpr int retail_name_inset=38;
+        // The original reference measures outer stroke to the speaker-side
+        // panel edge. Short and long names keep the same near edge when space permits.
+        const auto pinned=right ? 340-retail_name_inset-int(expected.width) : 40+retail_name_inset;
+        expected.x=std::clamp(pinned,x/16,x/16+116-int(expected.width));
+    }
     const auto actual_pixels=ink_reference::raster(captured),expected_pixels=ink_reference::raster(expected);
     check(actual_pixels.x==expected_pixels.x && actual_pixels.y==expected_pixels.y &&
           actual_pixels.width==expected_pixels.width && actual_pixels.height==expected_pixels.height &&

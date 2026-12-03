@@ -6,7 +6,9 @@
 #include "native_input_coordinates.hpp"
 #include "../runtime/include/at1_source_playout.hpp"
 #include <array>
+#include <atomic>
 #include <cstdint>
+#include <limits>
 #include <mutex>
 #include <functional>
 
@@ -14,23 +16,62 @@
 
 namespace desktop_input {
 // Separate from click-surface generations: selection changes must not turn a
-// held navigation key into synthetic release/press edges. Only the verified EE
-// System owner may admit/renew this lease after its first successful render ACK.
+// held navigation key into synthetic release/press edges.
+struct SettingsKeyboardScope {
+    std::uint32_t header{};
+    std::uint64_t epoch{};
+    bool operator==(const SettingsKeyboardScope &) const = default;
+};
 class KeyboardNavigation {
 public:
-    void publish(std::uint64_t frame,std::uint64_t viewport) {
-        std::lock_guard lock(mutex_);frame_=frame;viewport_=viewport;admitted_=true;
+    void publish(std::uint64_t frame,std::uint64_t viewport,SettingsKeyboardScope settings={}) {
+        std::lock_guard lock(mutex_);
+        viewport_=viewport;frame_.store(frame,std::memory_order_relaxed);
+        // Only a presented PC child admits this modal. A new picture or a
+        // pending settings write can retire arrows without closing the modal.
+        if(settings.header && (settings!=settings_ || viewport!=settings_viewport_)) {
+            settings_=settings;settings_viewport_=viewport;finish_pending_=false;
+        }
     }
-    void revoke() { std::lock_guard lock(mutex_);admitted_=false; }
+    void revoke() { std::lock_guard lock(mutex_);frame_.store(invalid_frame,std::memory_order_relaxed); }
+    void revoke_context() {
+        std::lock_guard lock(mutex_);
+        frame_.store(invalid_frame,std::memory_order_relaxed);settings_={};finish_pending_=false;
+    }
+    void close_settings(std::uint32_t header) {
+        std::lock_guard lock(mutex_);
+        if(settings_.header==header){settings_={};finish_pending_=false;}
+    }
+    bool request_settings_finish(const HostEnvironment &env) {
+        std::lock_guard lock(mutex_);
+        if(!settings_.header || !env.published || !env.focused || !env.viewport_revision ||
+           env.viewport_revision!=settings_viewport_)return false;
+        finish_pending_=true;
+        return true;
+    }
+    bool take_settings_finish(SettingsKeyboardScope settings) {
+        std::lock_guard lock(mutex_);
+        if(!finish_pending_ || settings_!=settings)return false;
+        finish_pending_=false;
+        return true;
+    }
+    bool fresh(std::uint64_t frame) const {
+        const auto granted=frame_.load(std::memory_order_relaxed);
+        return granted!=invalid_frame && frame>=granted && frame-granted<=2;
+    }
     bool active(std::uint64_t frame,const HostEnvironment &environment) {
         std::lock_guard lock(mutex_);
-        return admitted_ && environment.published && environment.focused && environment.viewport_revision &&
-            environment.viewport_revision==viewport_ && frame>=frame_ && frame-frame_<=2;
+        return fresh(frame) && environment.published && environment.focused && environment.viewport_revision &&
+            environment.viewport_revision==viewport_;
     }
 private:
+    static constexpr auto invalid_frame=std::numeric_limits<std::uint64_t>::max();
     std::mutex mutex_;
-    std::uint64_t frame_{},viewport_{};
-    bool admitted_{};
+    std::atomic<std::uint64_t> frame_{invalid_frame};
+    std::uint64_t viewport_{};
+    SettingsKeyboardScope settings_{};
+    std::uint64_t settings_viewport_{};
+    bool finish_pending_{};
 };
 inline KeyboardNavigation &keyboard_navigation() { static KeyboardNavigation owner;return owner; }
 
@@ -68,7 +109,7 @@ public:
             environment.client_width!=environment_.client_width || environment.client_height!=environment_.client_height ||
             environment.drawable_width!=environment_.drawable_width || environment.drawable_height!=environment_.drawable_height;
         if(!environment.published || !environment.focused || !environment.viewport_revision || changed) {
-            keyboard_navigation().revoke();
+            keyboard_navigation().revoke_context();
             capture_={};size_=0;surface_admitted_=false;++epoch_;
         }
         environment_ = environment;

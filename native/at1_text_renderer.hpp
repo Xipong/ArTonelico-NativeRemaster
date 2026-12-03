@@ -275,7 +275,8 @@ inline bool freeze_label(native_ui::Canvas &mask,bool outlined,ui_coordinates::s
 // All glyphs/metrics and bounds are checked before publication. Never silently
 // clip a missing glyph or overflowing label into a successful native page.
 inline bool line(std::u32string_view text, int x, int y, native_ui::Raster raster, std::vector<native_ui::Quad> &out) {
-    if (!raster || text.size() > 60 || x < 0 || x > 432 || y < 0 || y > 268 - 14) return false;
+    constexpr int width=native_ui::max_canvas_width, height=native_ui::max_canvas_height;
+    if (!raster || text.size()>60 || x<0 || x>width || y<0 || y>height-14) return false;
     std::vector<native_ui::Quad> next;
     // Keep the pen in 1/24 logical pixels. Rounding every 24px-font advance
     // separately at 14px accumulates a half-pixel error per glyph and makes
@@ -287,7 +288,7 @@ inline bool line(std::u32string_view text, int x, int y, native_ui::Raster raste
     for (auto scalar : text) {
         native_ui::Glyph glyph;
         const int origin = x*24 + pen;
-        if (!raster(scalar, glyph) || glyph.advance <= 0 || glyph.advance > 24 || origin > (432 - 14)*24) return false;
+        if (!raster(scalar, glyph) || glyph.advance <= 0 || glyph.advance > 24 || origin > (width - 14)*24) return false;
         native_ui::Quad quad{0,y,14,glyph};position24(quad,origin);
         next.push_back(std::move(quad));
         pen += std::max(24, glyph.advance * 14);

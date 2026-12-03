@@ -329,7 +329,12 @@ bool configure(const std::filesystem::path &package,const std::filesystem::path 
 }
 bool state_requires_cold_boot() {return state.configured;}
 namespace {
-struct Selection {const Name *name{};int x{},y{},extend_left{},extend_right{};};
+using Edge=::at1::ui_coordinates::Edge;
+struct Selection {
+    const Name *name{};
+    int x{},y{},extend_left{},extend_right{};
+    Edge dock=Edge::center;
+};
 std::uint32_t dialogue_slot(std::uint32_t sp) {
     // 119060 allocates 16 bytes, then 1163b0 allocates 48 bytes. Both saved RAs
     // and the saved original r17=slot+16 authenticate the actual dialogue owner.
@@ -377,7 +382,10 @@ Selection select(std::uint32_t entry,std::uint32_t s) {
     if(y!=7 || width<137 || width>640 || (x!=21 && x!=int(width)-137)) return {};
     // The enabled name frame covers x=5..width-2 and y=8..35.
     const int extra=ordinary_frame(width)?int(width)-158:0;
-    return {&*selected,x,y,x==21?0:extra,x==21?extra:0};
+    // The two minimum-size records share x=21; the speaker mode still
+    // distinguishes their leading and trailing bearings.
+    const auto dock=ld8(s+16)==1 ? Edge::end : Edge::start;
+    return {&*selected,x,y,dock==Edge::end?extra:0,dock==Edge::start?extra:0,dock};
 }
 
 std::uint32_t name_rgb(const Name &name) {
@@ -440,10 +448,10 @@ std::uint32_t frame_width_pixels(const Cpu &c,std::uint32_t original) {
     ui::Canvas scratch;
     bool width_exceeded=false;
     at1_ui_text::prepare_speaker_name(row.id,row.text,x,y,color,opacity,scratch,&width_exceeded,
-        selection.extend_left,selection.extend_right);
+        selection.extend_left,selection.extend_right,selection.dock);
     if(!width_exceeded)return original;
     const auto *canvas=at1_ui_text::prepare_speaker_name(row.id,row.text,x,y,color,opacity,scratch,nullptr,
-        selection.extend_left,selection.extend_right+available);
+        selection.extend_left,selection.extend_right+available,selection.dock);
     if(!canvas)return original;
     const int extra=canvas->x+int(canvas->width)+21-origin_x-int(width);
     require(extra>0 && extra<=available,"native name exceeds the reserved frame extension");
@@ -481,7 +489,7 @@ int draw_high(Cpu &c) {
     ui::Canvas scratch;
     bool width_exceeded=false;
     const auto *canvas=at1_ui_text::prepare_speaker_name(row->id,row->text,int(x),int(y),rgb,opacity,scratch,
-        &width_exceeded,selection.extend_left,selection.extend_right);
+        &width_exceeded,selection.extend_left,selection.extend_right,selection.dock);
     if(width_exceeded) {
         // This name still belongs to the source atlas. The fixed-size native
         // label is admitted only when the exact glyphs fit the authored box.

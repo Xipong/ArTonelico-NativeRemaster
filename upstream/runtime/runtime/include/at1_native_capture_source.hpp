@@ -1,7 +1,7 @@
 #pragma once
 #include "at1_display_source.hpp"
 #include "at1_native_capture.hpp"
-#include "at1_backdrop_layout.hpp"
+#include "at1_backdrop_source.hpp"
 #include <atomic>
 #include <span>
 #include <vector>
@@ -10,7 +10,7 @@ namespace ps2::at1_native_capture_source {
 using namespace ::at1::backdrop;
 struct CaptureGuard { unsigned address;std::span<const std::uint8_t> bytes; };
 struct CaptureBinding { std::span<const CaptureGuard> guards; };
-using Capture=std::vector<std::uint8_t> (*)(const ::at1::display_resources::CaptureSpan &);
+using Capture=::at1::display_resources::CapturedTiles (*)(const ::at1::display_resources::CaptureSpan &);
 inline std::atomic<Capture> capture{};
 
 inline bool capture_source_matches(const CaptureBinding &binding) {
@@ -72,11 +72,15 @@ inline void capture_native_span(Cpu &c,const CaptureBinding &binding) {
         tail_cost=3+((first+count)%columns==0 ? 4 : 0);
     } while(count<remaining && cost+tail_cost<=c.budget);
 
-    const ::at1::display_resources::CaptureSpan request{resources,resources->colors[bank],first,count};
+    const auto caller=ld64(sp+168);
+    const bool menu=caller==0x2bef84 || caller==0x2cdcf8;
+    const ::at1::display_resources::CaptureSpan request{resources,resources->colors[bank],first,count,menu};
     const auto consumer=capture.load(std::memory_order_acquire);
     if(!request.valid() || !consumer)throw std::runtime_error("native capture was not accepted");
-    const auto bytes=consumer(request);
+    const auto result=consumer(request);
+    const auto &bytes=result.rgb;
     if(bytes.size()!=count*tile_bytes)throw std::runtime_error("native capture was not accepted");
+    at1_backdrop_source::menu_capture.append(request,base,result.raster);
     for(unsigned offset=0;offset<bytes.size();offset+=16) {
         Reg128 value;std::memcpy(&value,bytes.data()+offset,16);st128(destination+offset,value);
     }

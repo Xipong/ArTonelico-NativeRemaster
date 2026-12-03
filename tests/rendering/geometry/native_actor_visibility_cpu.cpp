@@ -174,15 +174,19 @@ void verify_battle_camera_fit() {
     st64(sp+184,0x1cf6b0);
     st16(registry,2);
     st32(registry+4,animations);st32(registry+8,rows);st32(registry+12,allocations);st16(registry+16,1);
-    st8(animations,1);st32(animations+4,source+12);st8(animations+8,1);
+    st8(animations,2);st32(animations+4,source+12);st8(animations+8,2);
     st32(animations+12,rows+516);st32(animations+16,rows+4);
     st32(allocations,source);
-    st32(rows+4,source+28);st8(rows+516,1);
+    constexpr unsigned first=source+36, second=first+28;
+    st32(rows+4,first);st32(rows+8,second);st8(rows+516,1);st8(rows+517,1);
     std::memcpy(g_ram+source,"HSE",3);
-    st8(source+3,1);st8(source+4,1);st16(source+8,1);st8(source+24,1);
-    constexpr unsigned part=source+28;
-    st16(part+4,112);st16(part+6,104);st16(part+12,32);st16(part+14,48);
-    st16(part+24,4096);st16(part+26,4096);
+    st8(source+3,2);st8(source+4,2);st16(source+8,2);
+    st16(source+22,1);st8(source+32,1);st8(source+33,1);
+    for(const auto part:{first,second}) {
+        st16(part+4,part==first?112:120);
+        st16(part+6,104);st16(part+12,part==first?32:24);st16(part+14,48);
+        st16(part+24,4096);st16(part+26,4096);
+    }
     for(const auto a:{ally,enemy}) {
         st32(a+32,a==enemy);st8(a+8,1);st8(a+35817,1);
         for(unsigned offset:{12u,16u,20u,24u}) st32(a+offset,bits(1));
@@ -222,6 +226,9 @@ void verify_battle_camera_fit() {
     compare(4,3,240,-394,0);
     compare(16,9,240,-394,0);
     compare(16,10,240,-394,27.2f);
+    st16(enemy+body::sprite_at+126,1);
+    compare(16,10,240,-394,27.2f); // A narrower idle cel cannot nudge the scene camera.
+    st16(enemy+body::sprite_at+126,0);
     compare(16,10,240,-446,79.2f); // Camera travel follows the roster, beyond the render side apron.
     compare(16,10,408,-394,0);
     compare(16,10,408,-365,0); // Keep the authored view when only the party reaches an edge.
@@ -232,7 +239,7 @@ void verify_battle_camera_fit() {
     st32(enemy_body+180,1);
     compare(16,10,240,-394,0); // The actor is drawing an effect through a different owner.
     st32(enemy_body+180,0);
-    st16(part+4,144);
+    st16(first+4,144);st16(second+4,152);
     compare(16,10,240,-394,0); // A changed source lease no longer crosses the edge.
     ::at1::camera::publish_x_scale(.75f);
 }

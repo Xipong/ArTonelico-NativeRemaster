@@ -24,6 +24,8 @@ class SurfaceResampler {
     At1HalBindGroupLayout layout_{};
     At1HalRenderPipeline rgb_pipeline_{};
     At1HalBindGroupLayout rgb_layout_{};
+    At1HalRenderPipeline capture_pipeline_{};
+    At1HalBindGroupLayout capture_layout_{};
     At1HalRenderPipeline restore_pipeline_{};
     At1HalBindGroupLayout restore_layout_{};
     std::uint64_t restore_buffer_limit_{};
@@ -68,6 +70,8 @@ struct Planes { @location(0) color:vec4f, @location(1) integer:u32, @builtin(fra
     static constexpr char rgb_shader_[]=R"WGSL(
 struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
 @group(0) @binding(0) var<storage,read> source:Image;
+@group(0) @binding(1) var captured_color:texture_2d<f32>;
+@group(0) @binding(2) var<uniform> capture_chart:vec4f;
 @vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
     let positions=array<vec2f,3>(vec2f(-1.0,-1.0),vec2f(3.0,-1.0),vec2f(-1.0,3.0));
     return vec4f(positions[i],0.0,1.0);
@@ -93,10 +97,36 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
     }
     return vec4f(vec3f(rgb)/255.0,0.0);
 }
+@fragment fn captured(@builtin(position) position:vec4f)->@location(0) vec4f {
+    let dest=position.xy/capture_chart.xy;
+    let x=(dest.x-0.5)*(capture_chart.z/capture_chart.w)+0.5;
+    let size=vec2i(textureDimensions(captured_color));
+    let pixel=clamp(vec2i(floor(vec2f(x,dest.y)*vec2f(size))),vec2i(0),size-vec2i(1));
+    return textureLoad(captured_color,pixel,0);
+}
 )WGSL";
-    void initialize_rgb(At1HalDevice device) {
+    static void record_rgb(At1HalEncoder encoder,At1HalTextureView destination,
+                           At1HalRenderPipeline pipeline,At1HalBindGroup group) {
+        auto color=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        color.view=destination;color.loadOp=At1HalLoadOp_Load;color.storeOp=At1HalStoreOp_Store;
+        auto descriptor=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
+        descriptor.label={"native RGB surface update",25};
+        descriptor.colorAttachmentCount=1;descriptor.colorAttachments=&color;
+        const auto pass=at1HalEncoderBeginRenderPass(encoder,&descriptor);
+        if(!pass) {
+            at1HalBindGroupRelease(group);
+            throw std::runtime_error("Cannot begin native RGB surface update");
+        }
+        at1HalRenderPassSetPipeline(pass,pipeline);
+        at1HalRenderPassSetBindGroup(pass,0,group,0,nullptr);
+        draw_trace::direct_draw();
+        at1HalRenderPassDraw(pass,3,1,0,0);
+        at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);at1HalBindGroupRelease(group);
+    }
+    void initialize_rgb(At1HalDevice device,At1HalRenderPipeline &pipeline,At1HalBindGroupLayout &layout,
+                        At1HalStringView entry_point) {
         if(device_!=device) {reset();device_=device;}
-        if(rgb_pipeline_ && rgb_layout_)return;
+        if(pipeline && layout)return;
         auto module_desc=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
         module_desc.code={rgb_shader_,sizeof(rgb_shader_)-1};
         const auto module=at1HalCompileShader(device,&module_desc);
@@ -107,13 +137,16 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
         target.format=At1HalTextureFormat_RGBA8Unorm;
         target.writeMask=At1HalColorWriteMask_Red|At1HalColorWriteMask_Green|At1HalColorWriteMask_Blue;
         auto fragment=AT1_HAL_FRAGMENT_STATE_INIT;
-        fragment.module=module;fragment.entryPoint={"fragment",8};
+        fragment.module=module;fragment.entryPoint=entry_point;
         fragment.targetCount=1;fragment.targets=&target;descriptor.fragment=&fragment;
-        rgb_pipeline_=at1HalDeviceCreateRenderPipeline(device,&descriptor);
+        pipeline=at1HalDeviceCreateRenderPipeline(device,&descriptor);
         at1HalShaderModuleRelease(module);
-        if(!rgb_pipeline_)throw std::runtime_error("Cannot create native RGB surface pipeline");
-        rgb_layout_=at1HalRenderPipelineGetBindGroupLayout(rgb_pipeline_,0);
-        if(!rgb_layout_)throw std::runtime_error("Cannot create native RGB surface layout");
+        if(!pipeline)throw std::runtime_error("Cannot create native RGB surface pipeline");
+        layout=at1HalRenderPipelineGetBindGroupLayout(pipeline,0);
+        if(!layout) {
+            at1HalRenderPipelineRelease(pipeline);pipeline=nullptr;
+            throw std::runtime_error("Cannot create native RGB surface layout");
+        }
     }
     void initialize(At1HalDevice device) {
         if(device_!=device) {reset();device_=device;}
@@ -172,6 +205,9 @@ public:
     struct Attachments {At1HalTextureView color{},integer{},depth{};};
     struct Chart {std::uint32_t width{},height{};float x_scale{1};};
     ~SurfaceResampler(){reset();}
+    void prepare_capture(At1HalDevice device) {
+        initialize_rgb(device,capture_pipeline_,capture_layout_,{"captured",8});
+    }
     void reset() {
         parameters_.reset();
         if(layout_)at1HalBindGroupLayoutRelease(layout_);
@@ -180,9 +216,12 @@ public:
         if(restore_pipeline_)at1HalRenderPipelineRelease(restore_pipeline_);
         if(rgb_layout_)at1HalBindGroupLayoutRelease(rgb_layout_);
         if(rgb_pipeline_)at1HalRenderPipelineRelease(rgb_pipeline_);
+        if(capture_layout_)at1HalBindGroupLayoutRelease(capture_layout_);
+        if(capture_pipeline_)at1HalRenderPipelineRelease(capture_pipeline_);
         layout_=nullptr;pipeline_=nullptr;device_=nullptr;
         restore_layout_=nullptr;restore_pipeline_=nullptr;restore_buffer_limit_=0;
         rgb_layout_=nullptr;rgb_pipeline_=nullptr;
+        capture_layout_=nullptr;capture_pipeline_=nullptr;
     }
     void draw(At1HalDevice device,At1HalQueue queue,At1HalEncoder encoder,
               Attachments source,Chart from,Attachments destination,Chart to) {
@@ -229,7 +268,7 @@ public:
         if(!device || !encoder || !destination || !width || !height || !target.width || !target.height ||
            !(target.x_scale>0.f && target.x_scale<=1.f) || pixels.size()!=std::uint64_t(width)*height)
             throw std::invalid_argument("Invalid native RGB surface upload");
-        initialize_rgb(device);
+        initialize_rgb(device,rgb_pipeline_,rgb_layout_,{"fragment",8});
         constexpr auto header_words=8u;
         const auto bytes=(header_words+pixels.size())*sizeof(std::uint32_t);
         auto descriptor=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
@@ -256,21 +295,24 @@ public:
         const auto group=at1HalDeviceCreateBindGroup(device,&binding);
         at1HalBufferRelease(buffer);
         if(!group)throw std::runtime_error("Cannot bind native RGB surface image");
-        auto color=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-        color.view=destination;color.loadOp=At1HalLoadOp_Load;color.storeOp=At1HalStoreOp_Store;
-        auto pass_descriptor=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
-        pass_descriptor.label={"native RGB surface upload",25};
-        pass_descriptor.colorAttachmentCount=1;pass_descriptor.colorAttachments=&color;
-        const auto pass=at1HalEncoderBeginRenderPass(encoder,&pass_descriptor);
-        if(!pass) {
-            at1HalBindGroupRelease(group);
-            throw std::runtime_error("Cannot begin native RGB surface upload");
-        }
-        at1HalRenderPassSetPipeline(pass,rgb_pipeline_);
-        at1HalRenderPassSetBindGroup(pass,0,group,0,nullptr);
-        draw_trace::direct_draw();
-        at1HalRenderPassDraw(pass,3,1,0,0);
-        at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);at1HalBindGroupRelease(group);
+        record_rgb(encoder,destination,rgb_pipeline_,group);
+    }
+    // Sample the held raster at the destination's pixel centers. The RGB
+    // attachment mask preserves the target's alpha, with no depth attachment.
+    void copy_rgb(At1HalDevice device,At1HalQueue queue,At1HalEncoder encoder,At1HalTextureView source,
+                  float source_scale,At1HalTextureView destination,Chart target) {
+        prepare_capture(device);
+        const std::array<std::uint32_t,8> chart{
+            std::bit_cast<std::uint32_t>(float(target.width)),std::bit_cast<std::uint32_t>(float(target.height)),
+            std::bit_cast<std::uint32_t>(source_scale),std::bit_cast<std::uint32_t>(target.x_scale)};
+        std::array<At1HalBindGroupEntry,2> entries{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+        entries[0].binding=1;entries[0].textureView=source;
+        entries[1].binding=2;parameters_.upload(device,queue,chart).bind(entries[1]);
+        auto descriptor=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        descriptor.layout=capture_layout_;descriptor.entryCount=entries.size();descriptor.entries=entries.data();
+        const auto group=at1HalDeviceCreateBindGroup(device,&descriptor);
+        if(!group)throw std::runtime_error("Cannot bind captured menu color");
+        record_rgb(encoder,destination,capture_pipeline_,group);
     }
     // Recorded work retains immutable upload buffers. In particular, restoring
     // another surface before submission cannot replace the first one's data.

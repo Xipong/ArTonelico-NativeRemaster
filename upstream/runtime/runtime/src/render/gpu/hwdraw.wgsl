@@ -1412,6 +1412,58 @@ fn native_surface_sample(tex: Tex,b: u32,uv: vec2f,size: vec2i,mode: vec2u,mn: v
     return pc_round_sample(top+(bottom-top)*f.y);
 }
 
+fn captured_band_rgb(tex: Tex,rgb: vec3u) -> vec4f {
+    return unpack(convert(tex,rgb.x|(rgb.y<<8u)|(rgb.z<<16u)));
+}
+
+fn captured_band_tap(tex: Tex,pixel: vec2i,first: vec2i,last: vec2i) -> vec4f {
+    let rgb=vec3u(round(textureLoad(src_tex,clamp(pixel,first,last),0).rgb*255.0));
+    return captured_band_rgb(tex,rgb);
+}
+
+// Band records use a half-texel phase to select the original logical
+// sample. Recover the source cell edge chart before mapping it onto native
+// pixel centers. Clamp the physical footprint to this band's authored rows.
+fn captured_backdrop_band(tex: Tex,b: u32,uv: vec2f,linear: bool) -> vec4f {
+    let width=640.0;
+    let height=448.0;
+    let top=f32(setups[b+44u]);
+    let padding=f32(setups[b+45u]);
+    let xy=uv+vec2f(-padding,top)-vec2f(0.5);
+    let extent=vec2f(textureDimensions(src_tex));
+    let xs=scene_x_scale(setups[b+46u]);
+    let offset=0.5*(1.0-xs);
+    let left=offset*extent.x;
+    let right=(offset+xs)*extent.x;
+    let yscale=extent.y/height;
+    let first=vec2i(floor(vec2f(left,top*yscale)));
+    let last=min(vec2i(ceil(vec2f(right,(top+32.0)*yscale)))-vec2i(1),vec2i(extent)-vec2i(1));
+    let position=vec2f((xy.x/width*xs+offset)*extent.x,xy.y*yscale);
+    if (xy.x<0.0 || xy.x>=width) {
+        let scale=f32(setups[b+47u]);
+        let right_edge=xy.x>=width;
+        let edge=select(0.0,width-1.0,right_edge)+0.5/scale;
+        let row=(floor(xy.y)+0.5/scale)*yscale;
+        let pixel=vec2i(vec2f((edge/width*xs+offset)*extent.x,row));
+        let sample=vec3u(round(textureLoad(src_tex,clamp(pixel,first,last),0).rgb*255.0));
+        let distance=select(-1.0-floor(xy.x),floor(xy.x)-width,right_edge);
+        let fade=select(0u,u32(clamp(distance,0.0,96.0)),padding!=0.0);
+        let rgb=(sample*(96u-fade)+vec3u(12u,16u,26u)*fade)/96u;
+        return captured_band_rgb(tex,rgb);
+    }
+    if (!linear) {
+        return captured_band_tap(tex,vec2i(floor(position)),first,last);
+    }
+    let center=position-vec2f(0.5);
+    let cell=vec2i(floor(center));
+    let frac=fract(center);
+    let a=captured_band_tap(tex,cell,first,last);
+    let c=captured_band_tap(tex,cell+vec2i(0,1),first,last);
+    let upper=mix(a,captured_band_tap(tex,cell+vec2i(1,0),first,last),frac.x);
+    let lower=mix(c,captured_band_tap(tex,cell+vec2i(1,1),first,last),frac.x);
+    return pc_round_sample(mix(upper,lower,frac.y));
+}
+
 fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
     let flags = setups[b];
     let modes = setups[b + 7u];
@@ -1487,7 +1539,9 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
         let exact_texel_filter=source_texture_has_alpha_test(b) &&
             (!PC_MATERIAL || ((PC_COVERAGE!=0u || PC_EXACT_TEXEL_FILTER) && (flags&F_TCC)!=0u));
         let mip=native_mip_pick(b,select(in.st.z,1.0,(flags&F_FST)!=0u),linear);
-        if (!PC_SCENE_RGBA8 && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
+        if ((source & 4194304u) != 0u) {
+            t=captured_backdrop_band(tex,b,vec2f(u,vv),mip.linear);
+        } else if (!PC_SCENE_RGBA8 && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
             let uv=vec2f(u,vv);
             let size=vec2i(sw,sh);
             let mode=vec2u(mu,mv);

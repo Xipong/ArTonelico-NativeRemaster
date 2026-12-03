@@ -220,7 +220,7 @@ def outline_a_metrics(text, em, glyphs, width, height, padding, *, paint='menu')
     fitted_width = min(original_width, max(0, 4*width - effect_extent - 8*padding)) if fit_width else original_width
     dense = [fitted_width+effect_extent,bottom-top+effect_extent]
     needed = [math.ceil(n/4) for n in dense]
-    minimum_width = 55 if paint == 'shop-category' else MENU_MIN_INK_WIDTH_PERCENT
+    minimum_width = {'shop-category': 55, 'system-option': 65}.get(paint, MENU_MIN_INK_WIDTH_PERCENT)
     return dict(em=em, required_extent=needed, dense_body_extent=[fitted_width,bottom-top],
         source_ink_width=original_width,
         fits=(100*fitted_width >= minimum_width*original_width

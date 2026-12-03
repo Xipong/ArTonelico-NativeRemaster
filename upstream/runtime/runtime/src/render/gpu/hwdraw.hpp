@@ -14,6 +14,7 @@
 #include <vector>
 #include "at1/motion_presenter.hpp"
 #include "at1_hud_source.hpp"
+#include "at1_native_capture.hpp"
 #include "at1_scene_source.hpp"
 #include "native_raster_state.hpp"
 
@@ -95,6 +96,7 @@ struct SceneMaterial {
     std::uint64_t surface{};
     SceneReplacement replacement;
     std::uint32_t sample_u{}; // half-open U range, first low and past-last high
+    ::at1::display_resources::RasterBand raster_band;
 };
 
 struct SceneBatch {
@@ -157,8 +159,10 @@ void scene_audit_wide_refusal(WideRefusal stage, const char *reason, std::uint64
 void scene_batch(const SceneBatch &b, bool mipmapped);
 std::array<std::uint32_t,2> scene_target_extent(const SceneBatch &);
 void scene_display_target(const SceneBatch &);
+struct SceneColorRead;
 void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
-                         std::shared_ptr<const ::at1::hd::Image> image,bool surround=false);
+                         std::shared_ptr<const ::at1::hd::Image> image,bool surround=false,
+                         std::shared_ptr<const SceneColorRead> raster={});
 
 // Direct source-resource submission. Local geometry belongs to the location,
 // independently of camera samples and presentation targets. Material words are

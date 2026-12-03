@@ -80,6 +80,23 @@ int startup(bool parallel,bool retry) {
         need(pipeline_for(look,depth,false,nullptr,PipelineUse::Draw,path)==drawable && driver.state.attempts==after,
              "repeating the unchanged draw must reuse its realized pipeline");
     }
+    // Demand a native material that is independent of the captured field and
+    // particle routes. The resolved key must prime the exact runtime pipeline.
+    const pc_material::Material native;
+    const pc_material::CoveragePass coverage{pc_material::Gate::passed,7,false,false,false};
+    const auto model=WorldPath::model;
+    const auto key=pc_pipeline_key(native,coverage,model,false);
+    if (retry) need(!pc_pipeline_for(native,coverage,model,false,PipelineUse::Cached),"refused startup must leave the native material cold");
+    driver.state.refuse=retry;
+    need(warm_pc_pipeline(key)==!retry,"startup must publish only realized native material pipelines");
+    const auto warmed=pc_pipeline_for(native,coverage,model,false,PipelineUse::Cached);
+    need(bool(warmed)==!retry,"native material startup must prime the runtime key");
+    driver.state.refuse=false;
+    const auto attempts=driver.state.attempts.load();
+    const auto drawable=pc_pipeline_for(native,coverage,model,false,PipelineUse::Draw);
+    need(drawable && (retry ? driver.state.attempts>attempts : drawable==warmed && driver.state.attempts==attempts),
+         "native material draw must retry a refused PSO and reuse an accepted startup PSO");
+
     // Exercise the real Screen submission and alpha-fail depth oracle with
     // the same renderer after the optional startup refusals.
     need(cold_states()==0,"startup results must produce the expected Screen image");

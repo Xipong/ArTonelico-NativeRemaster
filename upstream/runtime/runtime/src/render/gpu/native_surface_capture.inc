@@ -47,7 +47,7 @@ bool read_native_surface_pixels(At1HalTexture texture,unsigned width,unsigned he
 }
 
 // One ordered read of the selected color version serves the entire span.
-std::vector<std::uint8_t> capture_span(const ::at1::display_resources::CaptureSpan &request) {
+::at1::display_resources::CapturedTiles capture_span(const ::at1::display_resources::CaptureSpan &request) {
     using namespace ::at1::backdrop;
     if(!request.valid())throw std::logic_error("invalid native capture span");
     flush_all();
@@ -89,7 +89,8 @@ std::vector<std::uint8_t> capture_span(const ::at1::display_resources::CaptureSp
             }
         }
     }
-    return result;
+    if(request.retain_raster && !cache.raster) cache.raster=std::make_shared<const hw::SceneColorRead>(cache.image);
+    return {std::move(result),request.retain_raster ? cache.raster : nullptr};
 }
 
 void surface_state(ps2::state::Stream &state) {

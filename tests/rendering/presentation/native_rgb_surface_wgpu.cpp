@@ -42,7 +42,7 @@ struct Target {
     explicit Target(At1HalDevice device) {
         constexpr std::array formats{At1HalTextureFormat_RGBA8Unorm,At1HalTextureFormat_R32Uint,At1HalTextureFormat_Depth32Float};
         auto descriptor=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;descriptor.size={width,height,1};
-        descriptor.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc;
+        descriptor.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc|At1HalTextureUsage_TextureBinding;
         for(unsigned i=0;i<3;++i) {
             descriptor.format=formats[i];textures[i]=at1HalDeviceCreateTexture(device,&descriptor);assert(textures[i]);
             views[i]=at1HalTextureCreateView(textures[i],nullptr);assert(views[i]);
@@ -91,6 +91,7 @@ struct Readback {
 int main() {
     Context context;
     Target centered(context.device),full(context.device),surround(context.device);
+    Target scene(context.device),fading(context.device);
     hw::SurfaceResampler surfaces;
     Pixels before;
     for(unsigned i=0;i<width*height;++i) {
@@ -99,8 +100,13 @@ int main() {
         before[2][i]=std::bit_cast<std::uint32_t>(i%2?.25f:.75f);
     }
     const auto encoder=at1HalBeginEncoding(context.device,nullptr);assert(encoder);
-    for(const auto *target:{&centered,&full,&surround})
+    for(const auto *target:{&centered,&full,&surround,&fading})
         surfaces.restore(context.device,context.queue,encoder,target->attachments(),width,height,before[0],before[1],before[2]);
+    auto fine=before[0];
+    for(unsigned i=0;i<fine.size();++i)
+        fine[i]=0xf0000080u|((73u*i)<<8)|(i%2u?0x00800000u:0x00190000u);
+    surfaces.restore(context.device,context.queue,encoder,scene.attachments(),width,height,fine,before[1],before[2]);
+    surfaces.copy_rgb(context.device,context.queue,encoder,scene.views[0],.75f,fading.views[0],{width,height,.75f});
     const std::array<std::uint32_t,8> original{
         0x010000ffu,0x0200ff00u,0x03ff0000u,0x04010203u,
         0x052a4b6cu,0x06020180u,0x07917253u,0x08ffffffu};
@@ -118,12 +124,14 @@ int main() {
     surfaces.rgb24(context.device,encoder,surround.views[0],{width,height,.5f},ambient_width,1,ambient,true);
     Readback centered_read(context,centered,encoder),full_read(context,full,encoder);
     Readback surround_read(context,surround,encoder);
+    Readback fading_read(context,fading,encoder);
     const auto command=at1HalEncoderFinish(encoder,nullptr);assert(command);
     assert(at1HalSubmit(context.queue,1,&command));
     at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
     const auto a=centered_read.pixels(context);
     const auto b=full_read.pixels(context);
     const auto c=surround_read.pixels(context);
+    const auto d=fading_read.pixels(context);
     // The projected center remains unchanged. The two outer strips continue
     // the adjacent authored edge toward a low-contrast common background.
     constexpr std::array<unsigned,width> ambient_rgb{
@@ -135,10 +143,12 @@ int main() {
         assert(a[0][i]==((before[0][i]&0xff000000u)|rgb));
         assert(b[0][i]==((before[0][i]&0xff000000u)|0xb36629u));
         assert(c[0][i]==((before[0][i]&0xff000000u)|ambient_rgb[x]));
+        assert(d[0][i]==((before[0][i]&0xff000000u)|(fine[i]&0xffffffu)));
         for(unsigned depth=1;depth<3;++depth) {
             assert(a[depth][i]==before[depth][i]);
             assert(b[depth][i]==before[depth][i]);
             assert(c[depth][i]==before[depth][i]);
+            assert(d[depth][i]==before[depth][i]);
         }
     }
     std::cout<<"Native RGB surface upload preserves alpha, both depth planes, projection and ordered source values\n";

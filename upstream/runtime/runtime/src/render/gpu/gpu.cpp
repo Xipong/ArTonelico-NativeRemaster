@@ -802,6 +802,7 @@ std::optional<::at1::display_resources::Turn> g_native_display;
 struct SurfaceReadback {
     hw::SceneColorRead image;
     std::vector<std::uint32_t> pixels;
+    ::at1::display_resources::RasterLease raster;
 };
 std::array<SurfaceReadback,2> g_surface_readbacks;
 
@@ -915,6 +916,7 @@ struct SpriteImageMaterial {
     owned_image::TextureLease texture;
     std::uint64_t surface{};
     std::uint32_t sample_u{};
+    ::at1::display_resources::RasterBand raster_band{};
     bool operator==(const SpriteImageMaterial &) const = default;
 };
 struct Batch {
@@ -3457,6 +3459,7 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     at1::native_ui::InkStream ink_stream;
     ResidentBuffer ink_atlas;
     bool direct_high=false;
+    unsigned chrome_offset=0;
     if(canvas.ink) {
         if(!canvas.ink_opacity)return true;
     } else if(!canvas.ink_layers.empty()) {
@@ -3466,10 +3469,12 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
             if(!ink_atlas)return refuse("layered-ink-atlas-capacity");
         } catch(const std::bad_alloc &) {return refuse("native-ui-allocation");}
     } else if (canvas.glyph_mode) {
-        if (!canvas.glyph_opacity || canvas.glyphs.empty()) return true;
+        if (!canvas.glyph_opacity || (canvas.glyphs.empty() && canvas.chrome.empty())) return true;
         try {
             if (!at1::native_ui::make_glyph_stream(canvas, glyph_words)) return refuse("glyph-stream-invalid");
             direct_high=at1::native_ui::direct_high_coverage(canvas);
+            chrome_offset=at1::native_ui::append_chrome(canvas.chrome,canvas.height,glyph_words);
+            if(chrome_offset)glyph_words[3]=128; // Fade the complete panel once after compositing.
         }
         catch (const std::bad_alloc &) { return refuse("native-ui-allocation"); }
     } else {
@@ -3497,7 +3502,7 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
         width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.psm,
         canvas.raster_scale, canvas.ink ? 9u : !canvas.ink_layers.empty() ? 8u : direct_high ? 6u : at1::native_ui::high_glyphs(canvas) ? 4u : canvas.glyph_mode ? 2u : 0u, count, canvas.width, std::uint32_t(canvas.x),
         scene.logical_w, scene.logical_h, scene.x, scene.y, scene.width, scene.height, hw::scene_x_projection(scene.x_scale),
-        0,scene.source_x,scene.source_y,std::uint32_t(scene.logical_w!=0)});
+        0,scene.source_x,scene.source_y,std::uint32_t(scene.logical_w!=0),chrome_offset,canvas.glyph_opacity});
     dispatch_linear(kNativeUi, count * g_scale * g_scale);
     return true;
 }
@@ -3752,6 +3757,7 @@ static void append_scene_material(Batch &batch, const std::uint32_t *raster,
     material.image = source.texture;
     material.surface = source.surface;
     material.sample_u = source.sample_u;
+    material.raster_band = source.raster_band;
     batch.last_source = source;
     batch.any_mip |= material.mip_policy != 0;
 }
@@ -3832,7 +3838,8 @@ static std::optional<hw::ScenePartySprite> scene_party_sprite(const Vertex *v,un
         source.reserved,packets::scene_party_card(source.family)}};
 }
 
-static bool draw_impl(const State &st, const Vertex *v, int count, std::uint32_t sample_u) {
+static bool draw_impl(const State &st, const Vertex *v, int count, std::uint32_t sample_u,
+                      const ::at1::display_resources::RasterBand &band={}) {
     if (draw_original_hud(st,v,count))return true;
     std::uint64_t attr = st.prim;
     const std::uint32_t prim = static_cast<std::uint32_t>(st.prim) & 7u;
@@ -3852,8 +3859,8 @@ static bool draw_impl(const State &st, const Vertex *v, int count, std::uint32_t
     }
     const std::uint32_t *setup = cache.setup;
     const std::uint32_t flags = cache.flags;
-    auto source_image=scene_sprite_image(st,v,count,setup,cache.mip);
-    source_image.sample_u=sample_u;
+    auto source_image=band ? SpriteImageMaterial{} : scene_sprite_image(st,v,count,setup,cache.mip);
+    source_image.sample_u=sample_u;source_image.raster_band=band;
     const bool fst = flags & 16u, iip = flags & 1u;
     const int ofx = static_cast<int>(c.xyoffset & 0xFFFFu), ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
     const int scax0 = static_cast<int>(setup[10] & 0xFFFFu), scax1 = static_cast<int>(setup[10] >> 16);
@@ -4032,6 +4039,10 @@ static bool draw_impl(const State &st, const Vertex *v, int count, std::uint32_t
 void draw(const State &st, const Vertex *v, int count, std::uint32_t sample_u) {
     draw_impl(st,v,count,sample_u);
 }
+void draw_raster_band(const State &state,const Vertex *vertices,
+                      const ::at1::display_resources::RasterBand &band) {
+    draw_impl(state,vertices,2,0,band);
+}
 
 
 void draw_world_geometry(const State &state,const scene_source::WorldDraw &source,const scene_source::Camera *camera,
@@ -4134,9 +4145,17 @@ namespace {
 }
 
 void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
-                          std::span<const std::uint8_t> rgb,bool surround) {
-    if (!resource || !width || !height || width>2048 || height>2048 || rgb.size()!=std::size_t(width)*height*3)
+                          std::span<const std::uint8_t> rgb,bool surround,
+                          ::at1::display_resources::RasterLease raster) {
+    if (!resource || !width || !height || width>2048 || height>2048 ||
+        (raster ? !rgb.empty() : rgb.size()!=std::size_t(width)*height*3))
         throw std::invalid_argument("invalid native surface RGB image");
+    if(raster) {
+        flush_all();
+        hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
+        hw::scene_surface_rgb24(resource,width,height,{},surround,std::move(raster));
+        return;
+    }
     auto image=std::make_shared<at1::hd::Image>();
     image->width=width;image->height=height;image->format=4;
     std::vector<std::uint32_t> pixels(std::size_t(width)*height);

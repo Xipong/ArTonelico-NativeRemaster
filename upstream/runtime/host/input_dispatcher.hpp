@@ -89,6 +89,14 @@ public:
         menu_navigation_=active;
         resolve_desktop(config,time,false);
     }
+    void cancel_game_menu(std::uint32_t time=0) {
+        if(!menu_navigation_)return;
+        const auto actions=held_[unsigned(Source::navigation)][0];
+        // One Escape tap belongs to the active menu lease. Holding it across
+        // a transition must not synthesize a press in the next scene.
+        if(replace(Source::navigation,0,actions|at1::input::bit(Action::cancel),time))
+            replace(Source::navigation,0,actions,time);
+    }
     void controller(unsigned port,std::uint16_t buttons,std::uint32_t time=0) {
         replace(Source::controller,port,at1::input::native_actions(buttons),time);
     }

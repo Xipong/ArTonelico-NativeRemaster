@@ -1,10 +1,12 @@
 #pragma once
 
 #include "at1_battle_hud.hpp"
+#include "at1_battle_numbers_source.hpp"
 #include "at1_display_source.hpp"
 #include "at1_glyph_cache.hpp"
 #include "at1_screen_source.hpp"
 #include "at1_texture_manager.hpp"
+#include "at1_texture_labels.hpp"
 #include "at1_widescreen.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/fpu.hpp"
@@ -150,7 +152,17 @@ inline void numbers(Cpu &c) {
     if(!count)return;
     const auto first_record=ld32(sp+16*first);
     require(span(first_record,20),"Native number glyph exceeds RAM");
-    const auto image=texture(std::uint16_t(ld16(first_record)));
+    const auto image_index=ld16(first_record);
+    const auto image=texture(image_index);
+    const auto charge=at1_texture_labels::charge_glyph;
+    // Type 22 tail-enters 118240, which calls 11B958 with right alignment.
+    // 11A870 saves the original descriptor before replacing r21 with digits.
+    const bool charge_run=image_index==815 && span(sp,6688) &&
+        ld64(sp+4216)==0x119a88 && ld64(sp+4224)==0x11a8f4 &&
+        ld64(sp+4296)==0x11ba08 && ld32(sp+4280)==0x4a8088 &&
+        ld64(sp+4336)==0x118248 && ld64(sp+6568)==0x1163f4 &&
+        ld64(sp+6608)==0x11907c && ld64(sp+6624)==0x307a58 &&
+        ld64(sp+6648)==0x2f41c4 && ld64(sp+6672)==0x1cf4b4;
     const auto rgba=ld32(0xa7a764)|(ld32(0xa7a768)<<8)|(ld32(0xa7a774)<<16)|
         (unsigned(ld8(sp+16*first+12))<<24);
     const auto scale_x=ld32(0xa76d54),scale_y=ld32(0xa76d58);
@@ -170,6 +182,10 @@ inline void numbers(Cpu &c) {
         (void)at1_widescreen::session().party_number_xyz(c,position(draw.vertices[0]));
         (void)at1_widescreen::session().party_number_xyz(c,position(draw.vertices[1]));
         at1_widescreen::session().hud_number_draw(c,draw);
+        if(charge_run) {
+            if(charge)charge(c,glyph,draw);
+            at1_battle_numbers_source::place_charge_digit(c,draw);
+        }
         material(draw,0x156,rgba);submit(c,draw);
     }
     c.r[23].sd[0]=std::int32_t(first+count);

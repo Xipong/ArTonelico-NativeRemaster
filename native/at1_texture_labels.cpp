@@ -1,4 +1,5 @@
 #include "at1_texture_labels.hpp"
+#include "at1_battle_numbers_source.hpp"
 #include "at1_battle_commands.hpp"
 #include "at1_battle_glyphs.hpp"
 #include "at1_battle_hud.hpp"
@@ -163,6 +164,7 @@ constexpr CaptionMetrics caption_metrics(CaptionStyle style) {
     case CaptionStyle::result_name: case CaptionStyle::result_recovery: return {4, 6, false};
     case CaptionStyle::charge_harmony: case CaptionStyle::charge_boost: return {16, 8, true};
     case CaptionStyle::charge_level: return {8, 6, true};
+    case CaptionStyle::charge_multiplier: return {9, 0, true};
     case CaptionStyle::enemy_name: return {9, 1, true};
     default: return {16, 8, false};
     }
@@ -181,22 +183,25 @@ constexpr bool is_map_style(CaptionStyle style) {
 constexpr bool is_result_style(CaptionStyle style) {
     return style == CaptionStyle::result_name || style == CaptionStyle::result_recovery;
 }
-bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canvas,
+bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
                int *baseline=nullptr, CaptionStyle style=CaptionStyle::menu) {
     if(baseline) *baseline=-1;
     const auto [inset, tracking, fit_width]=caption_metrics(style);
     // The longest enemy name needs 69.58% after rounding to the 4x lattice.
     // Keep its authored minimum em and the same spacing as the other names.
     const int minimum_ink_width = style == CaptionStyle::shop_category ? 550 :
-        style == CaptionStyle::enemy_name ? 695 : menu_min_ink_width_per_mille;
+        style == CaptionStyle::enemy_name ? 695 :
+        style == CaptionStyle::system_option ? 650 : menu_min_ink_width_per_mille;
     const bool status_gradient=style==CaptionStyle::status_gradient;
     const bool blue_gradient=style==CaptionStyle::menu || status_gradient;
-    const bool charge=style==CaptionStyle::charge_harmony || style==CaptionStyle::charge_boost || style==CaptionStyle::charge_level;
-    const auto charge_top=style==CaptionStyle::charge_harmony ? std::array{255,242,255} :
+    const bool multiplier=style==CaptionStyle::charge_multiplier;
+    const bool charge=multiplier || style==CaptionStyle::charge_harmony ||
+        style==CaptionStyle::charge_boost || style==CaptionStyle::charge_level;
+    const auto charge_top=multiplier ? std::array{164,25,244} : style==CaptionStyle::charge_harmony ? std::array{255,242,255} :
         style==CaptionStyle::charge_boost ? std::array{243,224,255} : std::array{255,212,182};
-    const auto charge_bottom=style==CaptionStyle::charge_harmony ? std::array{244,36,207} :
+    const auto charge_bottom=multiplier ? std::array{233,161,255} : style==CaptionStyle::charge_harmony ? std::array{244,36,207} :
         style==CaptionStyle::charge_boost ? std::array{164,0,230} : std::array{211,21,5};
-    const auto charge_edge=style==CaptionStyle::charge_harmony ? std::array{220,0,133} :
+    const auto charge_edge=multiplier ? std::array{104,0,142} : style==CaptionStyle::charge_harmony ? std::array{220,0,133} :
         style==CaptionStyle::charge_boost ? std::array{106,0,148} : std::array{123,10,5};
     const auto blue_top=status_gradient ? std::array{105,119,144} : std::array{106,119,145};
     const auto blue_bottom=status_gradient ? std::array{29,43,88} : std::array{48,62,102};
@@ -261,14 +266,13 @@ bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canva
             style == CaptionStyle::map_town ? 10 :
             (style == CaptionStyle::stat || style == CaptionStyle::status_neutral) ? 8 :
             (style == CaptionStyle::map_selected || style == CaptionStyle::system_option ||
-             style == CaptionStyle::enemy_name) ? 6 :
+             style == CaptionStyle::enemy_name || multiplier) ? 6 :
             style == CaptionStyle::shop_category ? 5 : 4;
         const bool plain=style == CaptionStyle::turn_marker || is_result_style(style);
         const auto rim=style == CaptionStyle::save_empty || plain ? Mask{} : dilate(ink,w,h,radius);
         const auto dark=(style == CaptionStyle::formation || style == CaptionStyle::enemy_name) ? dilate(ink,w,h,8) :
             blue_gradient ? dilate(ink,w,h,5) : Mask{};
-        const auto shade=blue_gradient || style == CaptionStyle::heading ||
-            style == CaptionStyle::system_option ? shadow(rim,w,h) : Mask{};
+        const auto shade=blue_gradient || style==CaptionStyle::heading ? shadow(rim,w,h) : Mask{};
         const int free=cw-w-8*l.padding;
         const int ox=4*l.padding+(l.align==1 ? free/2 : l.align==2 ? free : 0),oy=(ch-h)/2;
         canvas.width=unsigned(l.width); canvas.height=unsigned(l.height); canvas.raster_scale=4;
@@ -294,7 +298,11 @@ bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canva
                 pixel=over(pixel,{128,101,227},rim[i]);
                 pixel=over(pixel,{241,241,254},ink[i]);
             } else if (style == CaptionStyle::system_option) {
-                pixel=over(0,{1,1,1},(unsigned(shade[i])*190+127)/255);
+                // The original BGM and Japanese options share a dark silhouette
+                // displaced below and to the right of the white keyline.
+                constexpr int offset=6; // dense samples, 1.5 source pixels
+                const auto cast=x>=offset && y>=offset ? rim[i-offset*(w+1)] : 0;
+                pixel=over(0,{1,1,1},(unsigned(cast)*190+127)/255);
                 pixel=over(pixel,{255,255,255},rim[i]);
                 pixel=over(pixel,{65,66,107},ink[i]);
             } else if (style == CaptionStyle::save_empty) {
@@ -906,9 +914,28 @@ constexpr std::array charge_captions{
     ChargeCaption{0x4a80e8,0x4a18f0,0x307b28,104,210,108,39,CaptionStyle::charge_level,U"Уровень",U"заряда"},
 };
 
+struct ChargeImage {
+    at1_caption_image::Image image;
+    std::array<unsigned,4> ink{};
+};
+
+std::array<unsigned,4> charge_ink_uv(const ui::Canvas &canvas) {
+    const unsigned w=canvas.width*canvas.raster_scale,h=canvas.height*canvas.raster_scale;
+    unsigned left=w,top=h,right=0,bottom=0;
+    for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x)
+        if(canvas.rgba[std::size_t(y)*w+x]>>24) {
+            left=std::min(left,x);top=std::min(top,y);
+            right=std::max(right,x+1);bottom=std::max(bottom,y+1);
+        }
+    require(left<right && top<bottom,"Native charge caption has no ink");
+    // Keep one transparent texel for linear sampling of the outer glow.
+    return {(left ? left-1 : 0)*16,(top ? top-1 : 0)*16,
+            std::min(w,right+1)*16,std::min(h,bottom+1)*16};
+}
+
 const auto &charge_images() {
     static const auto images=[] {
-        std::array<at1_caption_image::Image,charge_captions.size()> out;
+        std::array<ChargeImage,charge_captions.size()> out;
         for (unsigned i=0;i<out.size();++i) {
             const auto &source=charge_captions[i];
             const auto render=[&](std::u32string_view text,int height,int em) {
@@ -920,25 +947,64 @@ const auto &charge_images() {
                 return result;
             };
             if (source.second_line.empty()) {
-                out[i]=at1_caption_image::prepare(render(source.text,source.height,24));
+                const auto canvas=render(source.text,source.height,24);
+                out[i]={at1_caption_image::prepare(canvas),charge_ink_uv(canvas)};
                 continue;
             }
             auto image=render(source.text,source.height/2,16);
             const auto line=render(source.second_line,source.height-image.height,16);
             image.rgba.insert(image.rgba.end(),line.rgba.begin(),line.rgba.end());
             image.height=source.height;
-            out[i]=at1_caption_image::prepare(image);
+            out[i].image=at1_caption_image::prepare(image);
         }
         return out;
     }();
     return images;
 }
 
+// CON_MOJI4 contains the authored type-7 sign and the type-22 decimal
+// sprites. Keep their live dimensions, tint and ordering while making both
+// sample one immutable outline atlas.
+constexpr unsigned charge_percent=0x4a18dc, charge_digits=0x4a1940, charge_texture=815;
+constexpr unsigned charge_glyph_height=36, charge_atlas_columns=4;
+constexpr std::uint64_t charge_multiplier_image=0xca12000000000004ull;
+constexpr unsigned charge_glyph_width(unsigned index) {return index<10 ? 30u : 41u;}
+constexpr std::array<unsigned,2> charge_atlas_origin(unsigned index) {
+    return {index==10 ? 64u : 1+index%charge_atlas_columns*31,1+index/charge_atlas_columns*38};
+}
+
+at1_caption_image::Image charge_outline;
+at1_caption_image::Image render_charge_outline(const at1::caption_outline::Font &font) {
+    const std::u32string_view scalars=U"0123456789%";
+    Face face{32,std::vector<DenseGlyph>(at1::caption_outline::glyph_count)};
+    for(const auto scalar:scalars)face.glyphs[glyph_index(scalar)]=font.rasterize(scalar,face.em);
+    constexpr unsigned scale=4;
+    ui::Canvas atlas{0,0,31*charge_atlas_columns,38*3,{},scale};
+    const auto pitch=atlas.width*scale;
+    atlas.rgba.resize(std::size_t(pitch)*atlas.height*scale);
+    for(unsigned i=0;i<scalars.size();++i) {
+        Label label;
+        label.preferred=label.minimum=32;
+        label.align=1;
+        label.width=int(charge_glyph_width(i));
+        label.height=int(charge_glyph_height);
+        label.text.assign(1,scalars[i]);
+        ui::Canvas glyph;
+        require(outline_a(label,std::span(&face,1),glyph,nullptr,CaptionStyle::charge_multiplier),
+            "Native charge glyph does not fit its authored bounds");
+        const auto [x,y]=charge_atlas_origin(i);
+        const auto stride=glyph.width*scale;
+        for(unsigned row=0;row<glyph.height*scale;++row)
+            std::copy_n(glyph.rgba.data()+row*stride,stride,atlas.rgba.data()+(y*scale+row)*pitch+x*scale);
+    }
+    return at1_caption_image::prepare(atlas);
+}
+
 bool charge_source_code() {
     namespace revision=source_memory_revision;
-    static constexpr std::array<std::pair<unsigned,unsigned>,5> calls{{
+    static constexpr std::array<std::pair<unsigned,unsigned>,6> calls{{
         {0x115920,0x0c045333}, {0x118878,0x0c04563c}, {0x307a20,0x0c046418},
-        {0x307a38,0x0c046418}, {0x307b20,0x0c046418}
+        {0x307a38,0x0c046418}, {0x307a50,0x0c046418}, {0x307b20,0x0c046418}
     }};
     static_assert(std::all_of(calls.begin(),calls.end(),[](auto p){
         return revision::covers_code(revision::Proof::charge_captions,p.first,4);
@@ -949,20 +1015,54 @@ bool charge_source_code() {
     });
 }
 
+void paint_charge_glyph(Cpu &c,unsigned index,unsigned u,unsigned v,screen_source::Draw &draw) {
+    const auto [x,y]=charge_atlas_origin(index);
+    const auto scale=charge_outline.scale;
+    const auto &a=draw.vertices[0],&z=draw.vertices[1];
+    require(at1_caption_image::paint(c,charge_outline,{charge_multiplier_image,0,0},
+        {(x*16+a.u-u*16)*scale,(y*16+a.v-v*16)*scale,
+         (x*16+z.u-u*16)*scale,(y*16+z.v-v*16)*scale},draw),
+        "Native charge multiplier paint does not match the sprite UVs");
+    ++stats.matched;++stats.submitted;
+}
+
+void paint_charge_digit(Cpu &c,unsigned glyph,screen_source::Draw &draw) {
+    if(glyph<charge_digits || glyph>=charge_digits+200 || (glyph-charge_digits)%20)return;
+    const auto index=(glyph-charge_digits)/20;
+    const auto u=(index%8)*31, v=index<8 ? 99u : 136u;
+    namespace revision=source_memory_revision;
+    constexpr auto proof=revision::Proof::charge_captions;
+    static_assert(revision::covers_data(proof,charge_digits,200));
+    static revision::CachedCheck check;
+    if(!check.matches(revision::revision(PS2_RAM,proof),[] {
+        for(unsigned i=0;i<10;++i) {
+            const unsigned p=charge_digits+20*i,x=(i%8)*31,y=i<8?99:136;
+            const std::array<unsigned,10> record{charge_texture,x,y,x+29,y+35,30,36,0,0,0};
+            for(unsigned k=0;k<record.size();++k)if(ld16(p+2*k)!=record[k])return false;
+        }
+        return true;
+    }) || !charge_source_code())return;
+    paint_charge_glyph(c,index,u,v,draw);
+}
+
 bool draw_charge_caption(Cpu &c,const Binding &b,screen_source::Draw &draw) {
     const auto sprite=c.r[17].d[0];
     const auto row=std::find_if(charge_captions.begin(),charge_captions.end(),[sprite](auto &value){return value.sprite==sprite;});
-    if (row==charge_captions.end() || state.faces.empty() || !same(b)) return false;
+    const bool percent=sprite==charge_percent;
+    if ((!percent && row==charge_captions.end()) || state.faces.empty() || !same(b)) return false;
+    constexpr ChargeCaption percent_source{0x4a8058,charge_percent,0x307a58,62,136,41,36,
+        CaptionStyle::charge_multiplier,{}};
+    const auto &source=percent ? percent_source : *row;
     const auto sp=c.r[29].d[0], context=c.r[16].d[0];
-    constexpr unsigned texture=815;
+    constexpr unsigned texture=charge_texture;
     constexpr scene_source::ImageSource image{0xadeae0u+texture*320u,0,0};
     if (sp>kRamSize-2392 || !span(unsigned(sp),2392) || (sp&15) || context>kRamSize-104 ||
         !span(unsigned(context),104) || (context&15) || c.r[28].d[0]!=b.global_pointer ||
-        read<std::uint64_t>(unsigned(sp)+40)!=row->widget || read<std::uint64_t>(unsigned(sp)+56)!=context ||
+        read<std::uint64_t>(unsigned(sp)+40)!=source.widget || read<std::uint64_t>(unsigned(sp)+56)!=context ||
         read<std::uint64_t>(unsigned(sp)+64)!=0x115928 || read<std::uint64_t>(unsigned(sp)+96)!=0x118880 ||
         read<std::uint64_t>(unsigned(sp)+2328)!=0x1163f4 || read<std::uint64_t>(unsigned(sp)+2368)!=0x11907c ||
-        read<std::uint64_t>(unsigned(sp)+2384)!=row->caller || read<unsigned>(row->widget)!=row->sprite ||
-        read<unsigned>(row->widget+4) || read<unsigned>(row->widget+8) || read<unsigned>(row->widget+12)!=7 ||
+        read<std::uint64_t>(unsigned(sp)+2384)!=source.caller || read<unsigned>(source.widget)!=source.sprite ||
+        (!percent && read<unsigned>(source.widget+4)) || read<unsigned>(source.widget+8) || read<unsigned>(source.widget+12)!=7 ||
         read<unsigned>(0x96812c)!=0x116ae8 || c.r[19].d[0]!=texture || draw.texture.image!=image ||
         draw.count!=2 || !draw.textured || !draw.fixed_uv || !draw.blend ||
         draw.topology!=scene_source::WorldTopology::rectangle) return false;
@@ -970,16 +1070,24 @@ bool draw_charge_caption(Cpu &c,const Binding &b,screen_source::Draw &draw) {
     if (a.x>=z.x || a.y>=z.y || a.rgba!=z.rgba || a.q!=z.q || a.z!=z.z ||
         (std::uint64_t(a.rgba)|(std::uint64_t(std::bit_cast<std::uint32_t>(a.q))<<32))!=read<std::uint64_t>(0xa7a778)) return false;
     const auto width=z.x-a.x,height=z.y-a.y;
-    const std::array<std::uint16_t,10> record{texture,std::uint16_t(row->u),std::uint16_t(row->v),
-        std::uint16_t(row->u+row->width-1),std::uint16_t(row->v+row->height-1),
-        std::uint16_t(row->width),std::uint16_t(row->height),0,0,0};
+    const std::array<std::uint16_t,10> record{texture,std::uint16_t(source.u),std::uint16_t(source.v),
+        std::uint16_t(source.u+source.width-1),std::uint16_t(source.v+source.height-1),
+        std::uint16_t(source.width),std::uint16_t(source.height),0,0,0};
     for (unsigned i=0;i<record.size();++i)
-        if (read<std::uint16_t>(row->sprite+i*2)!=record[i]) return false;
-    if (width!=c.r[18].w[0] || height!=c.r[20].w[0] || a.u!=row->u*16+8 || a.v!=row->v*16+8 ||
-        z.u!=(row->u+row->width)*16+row->width*8/width ||
-        z.v!=(row->v+row->height)*16+row->height*8/height || !charge_source_code() || !resident(b)) return false;
+        if (read<std::uint16_t>(source.sprite+i*2)!=record[i]) return false;
+    if (width!=c.r[18].w[0] || height!=c.r[20].w[0] || a.u!=source.u*16+8 || a.v!=source.v*16+8 ||
+        z.u!=(source.u+source.width)*16+source.width*8/width ||
+        z.v!=(source.v+source.height)*16+source.height*8/height || !charge_source_code() || !resident(b)) return false;
+    if(percent) {
+        paint_charge_glyph(c,10,source.u,source.v,draw);
+        return true;
+    }
     const auto index=unsigned(row-charge_captions.begin());
-    require(at1_caption_image::paint(c,charge_images()[index],{0xca12000000000001ull+index,0,0},row->u,row->v,draw),
+    const auto &caption=charge_images()[index];
+    const at1_tim2_transfer::SourceIdentity identity{0xca12000000000001ull+index,0,0};
+    const bool rail=source.second_line.empty() && at1_battle_numbers_source::charge_caption_owner(c,source.sprite);
+    require(rail ? at1_caption_image::paint(c,caption.image,identity,caption.ink,draw) :
+                   at1_caption_image::paint(c,caption.image,identity,source.u,source.v,draw),
             "Native charge caption paint does not match the sprite UVs");
     ++stats.matched;++stats.submitted;
     return true;
@@ -1179,7 +1287,9 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
             }
             label.text.clear();
         }
+        charge_outline=render_charge_outline(font);
         state.faces = std::move(faces); state.labels = std::move(labels); state.profile = b.profile_sha256; state.ready = true;
+        charge_glyph=paint_charge_digit;
         prepare_pc_font();
         projected_save_caption=draw_projected_save_caption;
         state.shared_titles = std::any_of(state.labels.begin(),state.labels.end(),[](const Label &l){return l.layout==1;});
@@ -1206,6 +1316,7 @@ void prepare_selected_catalog() {
         prepare_battle_captions();
         if(!state.faces.empty()) {
             (void)result_images();
+            (void)charge_images();
         }
     }
 }

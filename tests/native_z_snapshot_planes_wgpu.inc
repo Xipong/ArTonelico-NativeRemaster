@@ -295,7 +295,52 @@ void native_live_exact_depth() {
                  "live raw Z comparison must preserve RGBA, raw Z, and D32 after ordered writes");
         }
     }
-    std::puts("PASS live exact Z: zero GEQUAL and read-only tests preserve all RGBA, R32, and D32 pixels without unnecessary copies.");
+    seal_reset();
+    hw::scene_extent(width,height,width,height);
+    auto blend=state(0,PSMCT24);
+    blend.prim|=0x40u;
+    blend.dthe=1; // CT24 ignores dither, but DIMX declines the attachment blend.
+    auto &c=blend.ctx[0];
+    c.zbuf=0x102000080ull; // Z16, masked.
+    c.alpha=0x62u|(25ull<<32); // Cd - ceil(Cs * 25/128).
+    c.test=0x50000u;
+    initialize_fixture_target(blend);
+
+    constexpr unsigned raw_left=0x10000u+300u, raw_right=0x10000u+600u;
+    hw::SceneSurfaceValue seed;
+    seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
+    seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
+    seed.color.resize(width*height,bg);
+    seed.depth.resize(width*height,std::bit_cast<unsigned>(fractional));
+    for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x)
+        seed.integer.push_back(x<36 ? raw_left : raw_right);
+    hw::scene_restore_surface_values({std::move(seed)});
+    seal_submit();
+
+    paint(blend,{4,4,36,24},0x80000080u,300,1);
+    paint(blend,{12,4,36,24},0x80008000u,300,1);
+    hw::scene_position(2);
+    need(hw::scene_picture({fixture_color,width,height,784},true).width==width,"seal the overlapping RGB snapshot draws");
+    const auto image=hw::scene_seal_texture();
+    need(bool(image),"read the overlapping RGB snapshot draws");
+    const auto before=seal_copy_plane_bytes;
+    count_seal_work=true;seal_submit();count_seal_work=false;
+
+    const auto rgba=seal_read(image);
+    const auto raw=seal_depth_read();
+    const auto floating=seal_depth_read(fixture_color,true);
+    for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+        const bool passed=x<36 && y>=4 && y<28;
+        const unsigned r=passed && x>=4 ? 25u : 0u;
+        const unsigned g=passed && x>=12 ? 25u : 0u;
+        const auto at=y*width+x;
+        need(rgba[at]==bg-r-(g<<8) && raw[at]==(x<36 ? raw_left : raw_right) &&
+             floating[at]==std::bit_cast<unsigned>(fractional),
+             "ordered RGB blending against live masked Z must preserve all three planes");
+    }
+    need(seal_copy_plane_bytes[0]>before[0] && seal_copy_plane_bytes[1]==before[1],
+         "read-only exact Z must retain the ordered RGB snapshots only");
+    std::puts("PASS live exact Z: zero GEQUAL and ordered RGB blends preserve all RGBA, R32, and D32 pixels.");
 }
 
 void native_alpha_tested_reverse_subtract() {
@@ -361,6 +406,111 @@ void native_alpha_tested_reverse_subtract() {
              "masked Screen draws must preserve independent raw and fractional Z");
     }
     std::puts("PASS CT24 alpha-tested reverse subtract with exact RGBA, R32, and D32.");
+}
+
+void native_mixed_party_attachment_blend() {
+    constexpr unsigned bg=0x712f1b0du, raw_z=300u, rejected_z=600u;
+    constexpr unsigned float_z=std::bit_cast<unsigned>(300.25f/16777216.f);
+    struct Result {
+        std::vector<unsigned> rgba, depth, floating;
+        unsigned color_copies{};
+    };
+    const auto run=[&](bool serial) {
+        seal_reset();
+        hw::scene_extent(width,height,width,height);
+        auto material=state(0,PSMCT24);
+        material.prim=0x15bu; // IIP, texture, blend, fixed UV.
+        material.texa=1u<<15;
+        material.dthe=serial; // CT24 ignores dither, but DIMX forces exact snapshot blending.
+        auto &c=material.ctx[0];
+        c.zbuf=0x102000080ull; // Z16, masked.
+        c.tex0=(1ull<<14)|(1ull<<34);
+        c.tex1=1u<<5;
+        c.alpha=0x48u; // Cd + floor(Cs * As/128).
+        c.test=0x50000u|(1u<<12)|(64u<<4)|(5u<<1)|1u;
+        initialize_fixture_target(material);
+
+        hw::SceneSurfaceValue seed;
+        seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
+        seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
+        seed.color.resize(width*height,bg);
+        seed.depth.resize(width*height,float_z);
+        for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x)
+            seed.integer.push_back(x<38 ? raw_z : rejected_z);
+        hw::scene_restore_surface_values({std::move(seed)});
+        seal_submit();
+
+        constexpr unsigned count=4;
+        std::array<std::uint32_t,count*kPrimWords> primitives{};
+        std::array<hw::SceneMaterial,count> materials{};
+        hw::SceneBatch batch{};
+        const auto texture=seal_texture_source(0xf40317u,0x803c2864u);
+        const auto append=[&](unsigned i,const State &s,std::span<const Vertex> vertices) {
+            ++g_setup_generation;
+            draw(s,vertices.data(),int(vertices.size()));
+            auto &b=g_batch;
+            need(b.prims.size()==kPrimWords && b.materials.size()==1,"one primitive for the mixed scene batch");
+            auto *record=primitives.data()+i*kPrimWords;
+            std::copy_n(b.prims.data(),kPrimWords,record);
+            record[0]=i;
+            materials[i]=std::move(b.materials.front());
+            materials[i].image=texture;
+            auto input=scene_input(b,primitives.data(),count);
+            if(i) {
+                input.minx=std::min(input.minx,batch.minx);input.miny=std::min(input.miny,batch.miny);
+                input.maxx=std::max(input.maxx,batch.maxx);input.maxy=std::max(input.maxy,batch.maxy);
+            }
+            batch=input;
+            reset_batch();
+        };
+        const auto triangle=[&](unsigned i,unsigned left) {
+            std::array<Vertex,3> vertices{};
+            for (unsigned k=0;k<vertices.size();++k) {
+                auto &v=vertices[k];
+                v.x=16*(left+(k==1 ? 24u : 0u));
+                v.y=16*(4u+(k==2 ? 24u : 0u));
+                v.u=v.v=8;v.q=1.f;v.z=raw_z+(k==1 ? 24u : 0u);
+                v.r=v.g=v.b=128;v.a=64;
+            }
+            append(i,material,vertices);
+        };
+        triangle(0,4);
+        triangle(1,12);
+        auto card=material;
+        card.prim=(card.prim&~7u)|6u;
+        card.ctx[0].alpha=0x62u|(25ull<<32); // Cd - ceil(Cs * 25/128).
+        auto sprite=make_sprite({10,5,14,9,0.5,0.5,0,0},0x40808080u);
+        for(auto &v:sprite) {v.a=64;v.z=raw_z;}
+        append(2,card,sprite);
+        triangle(3,39); // Rejected by the same live R32 plane.
+        const hw::ScenePartySprite party{2,{{1,1,1,{}},0,true}};
+        batch.party=std::span(&party,1);
+        batch.materials=materials;
+        batch.color_resource=fixture_color;batch.depth_resource=fixture_depth;
+        hw::scene_position(1);
+        hw::scene_batch(batch,false);
+        hw::scene_position(2);
+        need(hw::scene_picture({fixture_color,width,height,660},true).width==width,"seal the mixed party scene");
+        const auto image=hw::scene_seal_texture();
+        need(bool(image),"read the mixed party scene");
+        const auto before=seal_copy_planes[0];
+        count_seal_work=true;seal_submit();count_seal_work=false;
+        return Result{seal_read(image),seal_depth_read(),seal_depth_read(fixture_color,true),seal_copy_planes[0]-before};
+    };
+    const auto attachment=run(false),snapshot=run(true);
+    need(attachment.rgba==snapshot.rgba && attachment.depth==snapshot.depth && attachment.floating==snapshot.floating,
+         "ordinary attachment blends and party snapshots preserve the ordered RGBA/R32/D32 pixels");
+    const auto pixel=[&](unsigned x,unsigned y) {return attachment.rgba[y*width+x];};
+    need(pixel(5,7)==0x714d2f3fu && pixel(14,7)==0x715f3b5du && pixel(41,7)==bg,
+         "overlapping additive triangles and the party subtract sprite match exact color and depth rejection");
+    for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+        const auto at=y*width+x;
+        need(attachment.depth[at]==(x<38 ? raw_z : rejected_z) && attachment.floating[at]==float_z,
+             "the mixed masked-depth batch preserves both stored depth planes");
+    }
+    need(attachment.color_copies>0 && attachment.color_copies<snapshot.color_copies,
+         "the party-owned sprite retains its snapshot without forcing one for each triangle");
+    std::puts("PASS mixed battle batch: ordered attachment blend and party snapshot preserve RGBA, R32, and D32.");
 }
 
 void native_compose_without_snapshot_order() {

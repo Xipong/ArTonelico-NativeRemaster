@@ -92,7 +92,7 @@ builds/ArTonelicoNative/private/localization/ru-opening/texture-localization/
 | `status/MENU_MOJI2.tm2` | 2269/7 | 12 заголовков; разделённые Назначение/Награда и Сохранить/Построение |
 | `status/MENU_MOJI3.tm2` | 2269/8 | Снаряжение, Песенная магия, Справка; English-соседи сохранены |
 | `map/TOWNMAP2.tm2` | 2504/7 | Немо — город-аэропорт, Деревня Карулу, Платина |
-| `config/AT_CONFIG_MOJI.tm2` | 2406/0 | 5 параметров; BGM сохранён |
+| `config/AT_CONFIG_MOJI.tm2` | 2406/0 | 6 подписей, включая BGM |
 | `wm_window/WM_PLACE1_1.tm2` | 2682/3 | Карулу, лес Виола, Немо |
 | `wm_window/WM_PLACE2_1.tm2` | 2682/5 | Те же три места в другом настоящем source atlas |
 

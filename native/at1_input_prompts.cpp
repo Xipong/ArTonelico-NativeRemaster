@@ -1,6 +1,7 @@
 #include "at1_input_prompts.hpp"
 #include "at1_screen_source.hpp"
 #include "ps2/memory.hpp"
+#include "../upstream/runtime/host/desktop_pointer.hpp"
 #include <algorithm>
 #include <mutex>
 #include <span>
@@ -263,7 +264,11 @@ void begin(Cpu &c,std::uint32_t pc,SourceIdentity identity) {
     const auto pointer=ld32(object);auto bytes=read_string(pointer);
     const auto certified=pinned?CertifiedActions{}:certify_actions(identity.original);
     if((!pinned&&!certified.mask) || !legal_layout(bytes,pinned?s->controls:std::string_view(certified.controls))){++stats.refused;return;}
-    Scope scope{pinned?s:nullptr,c.r[29].w[0],object,pointer,pc==0x132af0?2176u:2160u,snapshot(),std::move(bytes),0,{},0};
+    auto mode=snapshot();
+    const auto source=::at1::hud_source::source_frame(); // one-based render source ID
+    if(mode.device==Device::keyboard_mouse && source && desktop_input::keyboard_navigation().fresh(source-1))
+        mode.keyboard[1]={Mark::keycap,"ESC"};
+    Scope scope{pinned?s:nullptr,c.r[29].w[0],object,pointer,pc==0x132af0?2176u:2160u,std::move(mode),std::move(bytes),0,{},0};
     if(!pinned){scope.certified_pointer=identity.pointer;scope.certified_original.assign(identity.original.begin(),identity.original.end());scope.certified_actions=certified.mask;}
     scopes.push_back(std::move(scope));++stats.layouts;
 }

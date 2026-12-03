@@ -175,9 +175,10 @@ struct SurfaceUploadWork {
     unsigned width,height;
     bool surround;
     std::vector<std::uint8_t> rgb;
+    ::at1::display_resources::RasterLease raster;
     explicit SurfaceUploadWork(const at1_backdrop_source::SurfaceImage &value)
         : resources(value.resources),target(value.target),width(value.width),height(value.height),
-          surround(value.surround),rgb(value.rgb.begin(),value.rgb.end()) {}
+          surround(value.surround),rgb(value.rgb.begin(),value.rgb.end()),raster(value.raster) {}
 };
 using WorldPreparation=std::variant<std::shared_ptr<scene_source::WorldUvValue>,scene_source::WorldMeshResource,
                                     ImageUploadWork,ImageRetirement,::at1::display_resources::Turn,SurfaceUploadWork,
@@ -421,11 +422,24 @@ bool valid_screen(const screen_source::Draw &draw) {
     case T::rectangle: if(draw.count!=2)return false;break;
     default:return false;
     }
-    if(draw.textured && !at1::hud_source::valid(draw.texture))return false;
+    if(draw.raster_band) {
+        const auto tex0=draw.texture.tex0;
+        if(!draw.raster_band.valid() || !draw.textured || draw.texture || draw.texture.palette ||
+           !draw.fixed_uv || draw.topology!=T::rectangle || draw.material_only || draw.canvas || draw.paint ||
+           draw.sample_u[0] || draw.sample_u[1] || draw.linear_cell ||
+           ((tex0>>20)&63u)!=1u || ((tex0>>30)&15u)!=5u ||
+           ((tex0>>26)&15u)!=10u)return false;
+    } else if(draw.textured && !at1::hud_source::valid(draw.texture))return false;
     const auto [first_u,past_u]=draw.sample_u;
     if((first_u || past_u) && (!draw.textured || !draw.texture.image || !draw.fixed_uv || draw.canvas || draw.paint ||
                   draw.topology!=T::rectangle || first_u>=past_u ||
                   std::min(draw.vertices[0].v,draw.vertices[1].v)<8))return false;
+    if(draw.linear_cell) {
+        const auto [left,top,right,bottom]=*draw.linear_cell;
+        if(!draw.textured || !draw.texture.image || !draw.fixed_uv || draw.canvas || draw.paint || first_u || past_u ||
+           draw.topology!=T::rectangle || left>right || top>bottom || right>1023 || bottom>1023 ||
+           draw.vertices[0].u<8 || draw.vertices[0].v<8 || draw.vertices[1].u<8 || draw.vertices[1].v<8)return false;
+    }
     if(draw.paint) {
         const auto &paint=*draw.paint;
         const auto &texture=paint.texture;
@@ -504,7 +518,7 @@ void retire_source_images(Cpu &,std::uint64_t object) {
 bool submit_surface_image(Cpu &,const at1_backdrop_source::SurfaceImage &source) {
     if(!gpu_on() || !source.valid())return false;
     if(!queue::active()) {
-        gpu::upload_surface_rgb24(source.target.value,source.width,source.height,source.rgb,source.surround);
+        gpu::upload_surface_rgb24(source.target.value,source.width,source.height,source.rgb,source.surround,source.raster);
         return true;
     }
     return submit_world_work(g_world_preparations,6,WorldPreparation{SurfaceUploadWork{source}});
@@ -558,7 +572,7 @@ void consume_world_geometry(const queue::Header &header,const std::uint8_t *payl
             else if(const auto *value=std::get_if<::at1::surface_resources::Turn>(&work.group))
                 apply_native_surface(*value);
             else if(const auto *surface=std::get_if<SurfaceUploadWork>(&work.group))
-                gpu::upload_surface_rgb24(surface->target.value,surface->width,surface->height,surface->rgb,surface->surround);
+                gpu::upload_surface_rgb24(surface->target.value,surface->width,surface->height,surface->rgb,surface->surround,surface->raster);
             else gpu::prepare_world_geometry_batch(std::get<at1_geometry::WorldMeshBatch>(work.group));
         },StampScope::source);
     if (status==Delivery::unknown_ticket)
@@ -605,11 +619,11 @@ void consume_world_uv_readback(const queue::Header &header,const std::uint8_t *p
 
 struct NativeCaptureRequest : std::enable_shared_from_this<NativeCaptureRequest> {
     ::at1::display_resources::CaptureSpan source;
-    std::vector<std::uint8_t> result;
+    ::at1::display_resources::CapturedTiles result;
     std::atomic<std::uint32_t> done{};
     std::exception_ptr error;
 };
-std::vector<std::uint8_t> capture_native_color(const ::at1::display_resources::CaptureSpan &source) {
+::at1::display_resources::CapturedTiles capture_native_color(const ::at1::display_resources::CaptureSpan &source) {
     if(!gpu_on() || !source.valid())return {};
     if(!queue::active())return gpu::capture_span(source);
     if(queue::role()!=queue::Role::Emulation)return {};
@@ -887,6 +901,13 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
     state.prim=std::uint64_t(draw.topology) | (draw.smooth?8u:0u) | (draw.textured?16u:0u) |
         (draw.fog?32u:0u) | (draw.blend?64u:0u) | (draw.antialias?128u:0u) |
         (draw.fixed_uv?256u:0u) | (draw.context<<9);
+    if(draw.linear_cell) {
+        const auto [left,top,right,bottom]=*draw.linear_cell;
+        auto &c=state.ctx[draw.context];
+        c.tex1=0x60; // linear magnification and minification at level zero
+        c.clamp=0xau | (std::uint64_t(left)<<4) | (std::uint64_t(right)<<14) |
+            (std::uint64_t(top)<<24) | (std::uint64_t(bottom)<<34);
+    }
     const at1::hud_source::Scope hud(draw.hud ? &*draw.hud : nullptr);
     if(draw.canvas) {
         const char *reason=nullptr;
@@ -903,10 +924,17 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
         const auto &v=draw.vertices[i];
         vertices[i]={v.x,v.y,v.z,std::uint8_t(v.rgba),std::uint8_t(v.rgba>>8),
             std::uint8_t(v.rgba>>16),std::uint8_t(v.rgba>>24),v.q,v.s,v.t,v.u,v.v,v.fog};
+        if (draw.linear_cell) {
+            // Fixed UVs name integer GS samples. Use the cell edges with
+            // centered drawable samples, then clamp every linear tap to the cell.
+            vertices[i].u-=8;
+            vertices[i].v-=8;
+        }
     }
     const auto emit=[&](const Vertex *v,unsigned count) {
         const auto [first_u,past_u]=draw.sample_u;
-        gpu::draw(state,v,int(count),std::uint32_t(first_u)|(std::uint32_t(past_u)<<16));
+        if(draw.raster_band) gpu::draw_raster_band(state,v,draw.raster_band);
+        else gpu::draw(state,v,int(count),std::uint32_t(first_u)|(std::uint32_t(past_u)<<16));
         ++g_primitives;
     };
     if(draw.paint) {
