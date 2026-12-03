@@ -18,19 +18,17 @@ void battle_party_pixels() {
     constexpr std::uint64_t scanout_bank=fixture_color+1;
     constexpr unsigned scanout_background=0x00395769u;
     unsigned frame=80;
-    for(const auto &[size,aspect,dx,dy,alternate,rail_x,rail_dx]:std::array{
-            std::tuple{std::array{1280u,720u},at1::camera::AspectRatio{16,9},106,-62,false,0,0},
-            std::tuple{std::array{1152u,720u},at1::camera::AspectRatio{16,10},64,-62,false,0,0},
+    for(const auto &[size,aspect,dx,authored_y,alternate,rail_x,rail_dx]:std::array{
+            std::tuple{std::array{1280u,720u},at1::camera::AspectRatio{16,9},106,170,false,0,0},
+            std::tuple{std::array{1152u,720u},at1::camera::AspectRatio{16,10},64,0,false,0,0},
             std::tuple{std::array{960u,720u},at1::camera::AspectRatio{4,3},0,0,false,0,0},
-            std::tuple{std::array{1152u,720u},at1::camera::AspectRatio{16,10},64,-62,true,0,0},
-            std::tuple{std::array{1280u,720u},at1::camera::AspectRatio{16,9},86,-62,false,555,64},
-            std::tuple{std::array{1152u,720u},at1::camera::AspectRatio{16,10},50,-62,false,613,0},
-            std::tuple{std::array{1020u,720u},at1::camera::AspectRatio{17,12},0,0,false,555,64}}) {
+            std::tuple{std::array{1152u,720u},at1::camera::AspectRatio{16,10},64,0,true,0,0},
+            std::tuple{std::array{1280u,720u},at1::camera::AspectRatio{16,9},86,0,false,555,64},
+            std::tuple{std::array{1152u,720u},at1::camera::AspectRatio{16,10},50,0,false,613,0},
+            std::tuple{std::array{1020u,720u},at1::camera::AspectRatio{17,12},0,-62,false,555,64}}) {
         const auto [width,height]=size;
         const auto scale=at1::camera::x_scale(aspect);
         const bool wide=scale<at1::camera::classic_x_scale;
-        const int authored_y=(rail_dx && !dx && !dy) ? -62 : 0; // party already touches the top dock
-        const int moved_y=authored_y+dy;
         constexpr auto x_offset=coord::gs_origin_x*coord::gs_units;
         constexpr auto y_offset=coord::gs_origin_y*coord::gs_units;
         const at1::ui_coordinates::DisplayMetrics display{int(width),int(height),int(width),int(height),++frame};
@@ -157,21 +155,22 @@ void battle_party_pixels() {
             const auto px=unsigned(at1::camera::project_x(x,logical_w,scale)*width/logical_w);
             return pixels[(pitch/4)*(y*height/logical_h)+px]&0xffffffu;
         };
-        need(at(570+dx,102+moved_y)==panel && at(534+dx,102+moved_y)==ink && at(594+dx,82+moved_y)==burst,
-             "party panel, localized name and Burst share the dock");
-        need(at(560+dx,124+moved_y)==compose(tint,panel,true) &&
-             at(560+dx,136+moved_y)==compose(compose(tint,background,true),bar,false),
+        need(at(570+dx,102+authored_y)==panel && at(534+dx,102+authored_y)==ink &&
+             at(594+dx,82+authored_y)==burst, "party panel, name and Burst keep their authored height");
+        if(authored_y>0) need(at(570+dx,24)==background,"party never jumps to the upper-right corner");
+        need(at(560+dx,124+authored_y)==compose(tint,panel,true) &&
+             at(560+dx,136+authored_y)==compose(compose(tint,background,true),bar,false),
              "party translucency and additive HP read the ordered color at the dock");
         need(at(479,140)==selection,"world selection keeps its authored position");
         if (rail_x) {
             const int shifted=rail_x+rail_dx+dx;
-            need(at(shifted+15,110+moved_y)==burst && at(shifted+15,99+moved_y)==bar &&
-                 at(shifted+20,97+moved_y)==tint,
+            need(at(shifted+15,110+authored_y)==burst && at(shifted+15,99+authored_y)==bar &&
+                 at(shifted+20,97+authored_y)==tint,
                  "Burst frame, fill and track stay readable next to the card");
-            if (rail_dx) need(at(rail_x+12+dx,110+moved_y)==panel,"the former rail position stays under the card");
+            if (rail_dx) need(at(rail_x+12+dx,110+authored_y)==panel,"the former rail position stays under the card");
         }
         if(dx) {
-            need(at(519,102)==background && at(519,142)==background,
+            need(at(519,102+authored_y)==background && at(519,142+authored_y)==background,
                  "wide party leaves no old frame or source-over pixels");
             need(at(614,106)==ally,"wide party exposes the ally below its new dock");
         } else if (!wide) {
@@ -180,7 +179,7 @@ void battle_party_pixels() {
             need(at(614,106)==ally,"rail-only movement keeps the already docked party clear of the ally");
         }
         std::printf("PASS battle party %u:%u canvas, Burst, ordered blends and ally aperture%s\n",
-            aspect.width,aspect.height,alternate ? " with alternating scanout" : authored_y ? " with rail-only movement" :
+            aspect.width,aspect.height,alternate ? " with alternating scanout" : authored_y<0 ? " with rail-only movement" :
             rail_x ? " with Burst rail" : "");
     }
 }

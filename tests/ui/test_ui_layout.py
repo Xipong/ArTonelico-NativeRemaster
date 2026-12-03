@@ -35,7 +35,7 @@ class LayoutAuthoring(unittest.TestCase):
 #include "at1_ui_layout_data.hpp"
 #include <iostream>
 int main(){using namespace at1::ui_layout;
- std::cout<<battle_party.extra_inset16<<" "<<battle_party.burst_gap16<<" "<<battle_party.top_inset16<<" "
+ std::cout<<battle_party.extra_inset16<<" "<<battle_party.burst_gap16<<" "
           <<battle_commands.font_px<<" "<<battle_commands.margin_px<<" "<<battle_commands.baseline_px;
 }
 ''')
@@ -74,12 +74,11 @@ int main(){
         layout.check_generated(ROOT)
 
     def test_party_profile_uses_source_units_and_a_wide_scene_guide(self):
-        layout.set_values(self.root, 'battle.party', ['extra_inset_px=6', 'burst_gap_px=4', 'top_inset_px=20'])
+        layout.set_values(self.root, 'battle.party', ['extra_inset_px=6', 'burst_gap_px=4'])
         layout.check_generated(self.root)
-        self.assertEqual(list(map(float,self.compiled_profile().split()))[:3],[96,64,320])
+        self.assertEqual(list(map(float,self.compiled_profile().split()))[:2],[96,64])
         doc = layout.load(self.root / layout.PROFILE)
         self.assertIn('M 1906.5 0 v 1080', layout.preview_svg(doc, 'battle.party', '16:9'))
-        self.assertIn('M 0 48.2143 h 1920', layout.preview_svg(doc, 'battle.party', '16:9'))
         self.assertNotIn('v 1080', layout.preview_svg(doc, 'battle.party', '4:3'))
         layout.set_values(self.root, 'battle.party', ['anchor=authored'])
         self.assertNotIn('v 1080', layout.preview_svg(layout.load(self.root / layout.PROFILE), 'battle.party', '16:9'))

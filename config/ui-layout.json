@@ -16,7 +16,6 @@
     "battle.party": {
       "anchor": "right",
       "extra_inset_px": 0,
-      "top_inset_px": 16,
       "burst_gap_px": 2
     }
   },

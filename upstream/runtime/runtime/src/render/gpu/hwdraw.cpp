@@ -6918,7 +6918,7 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
         !at1::window_ui::same_display(g.ticket.display,at1::window_ui::current_display)) return;
 
     constexpr int u=source::gs_units;
-    source::Rect bounds{65535,65535,-65535,-65535};
+    int left=std::numeric_limits<int>::max(), right=std::numeric_limits<int>::min();
     constexpr unsigned rail_parts=4;
     // The authenticated source publishes track, fill, and the two frame
     // sprites before the percentage canvas, followed by the cards.
@@ -6932,9 +6932,8 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
         const auto &p=g.parts[i];
         const auto &r=p.bounds;
         if (!visible_y(r)) continue;
-        if (r.top<0 || r.bottom>source::height*u) return;
-        bounds={std::min(bounds.left,r.left),std::min(bounds.top,r.top),
-                std::max(bounds.right,r.right),std::max(bounds.bottom,r.bottom)};
+        left=std::min(left,r.left);
+        right=std::max(right,r.right);
         if (has_rail && i<rail_parts) rail_right=std::max(rail_right,r.right);
         if (p.card) {
             card_right=std::max(card_right,r.right);
@@ -6950,7 +6949,7 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
     const auto apron = static_cast<int>(std::min(-::at1::camera::unproject_x(0,source::width,x_scale)*u,
                                                double(INT32_MAX/4)));
     const source::Rect aperture{-apron,0,source::width*u+apron,source::height*u};
-    if (bounds.left<aperture.left || bounds.right>aperture.right) return;
+    if (left<aperture.left || right>aperture.right) return;
     // A wide battle camera can project the entire fill behind a card. Keep an
     // already exposed fill at its authored origin, or clear the card edge
     // with the whole four-piece rail and include that extent in the dock.
@@ -6959,28 +6958,20 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
         const auto move=(card_right-fill.left+u-1)/u;
         if (rail_right+move*u<=aperture.right) {
             rail_dx=move;
-            bounds.right=std::max(bounds.right,rail_right+move*u);
+            right=std::max(right,rail_right+move*u);
         }
     }
     constexpr auto policy=at1::ui_layout::battle_party;
     if (policy.anchor==at1::ui_layout::SceneAnchor::authored) return;
-    const auto offset=source::dock_group(bounds,aperture,
-        source::AxisDock{at1::ui_coordinates::Edge::end,source::width*u-card_right+policy.extra_inset16},
-        source::AxisDock{at1::ui_coordinates::Edge::start,policy.top_inset16});
-    if (!offset) return;
-    // Preserve the authored even-source-pixel docking grid. Sampling carries
-    // the exact resulting phase, including half-projected-pixel displacement.
-    const int dx=std::max(0,offset->dx16)/(2*u)*2;
-    const int dy=offset->dy16>=0 ? (offset->dy16+u-1)/u : offset->dy16/u;
-    if ((!dx && !dy && !rail_dx) || bounds.bottom+dy*u>aperture.bottom) return;
+    // Widen the original right margin. Keep the vertical positions the
+    // battle UI supplies when the party expands, collapses, or changes focus.
+    const int inset=source::width*u-card_right+policy.extra_inset16;
+    const int dx=std::max(0,aperture.right-right-inset)/(2*u)*2;
+    if (!dx && !rail_dx) return;
     const auto placement_for=[=](unsigned i) {
         return source::HorizontalPlacement{g.width,x_scale,dx+(i<rail_parts ? rail_dx : 0)};
     };
-    struct Edit {
-        SceneCanvasX x{};
-        source::PixelSpan y{};
-    };
-    std::array<Edit,kScenePartyParts> edits{};
+    std::array<SceneCanvasX,kScenePartyParts> edits{};
     std::size_t last_op=LV.cursor,last_vertex=0;
     const auto owns=[&](const LOp &o,LOp::Kind kind) {return o.kind==kind && o.g==&target;};
     for (unsigned i=0;i<g.count;++i) {
@@ -6999,13 +6990,9 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
                 p[19]!=op.rect[0] || p[20]!=op.rect[1] || p[21]!=op.rect[2] || p[22]!=op.rect[3] ||
                 p[25]!=unsigned(r.left/u) || p[26]!=unsigned(r.top/u) ||
                 p[4]!=unsigned((r.right-r.left)/u) || p[5]!=unsigned((r.bottom-r.top)/u)) return;
-            const int top=r.top/u+dy,bottom=r.bottom/u+dy;
-            if (top<int(p[9]) || bottom>int(p[10])+1) return;
             const auto x=scene_canvas_x(r.left/u+dx,unsigned((r.right-r.left)/u),g.width,x_scale);
-            const auto y=source::projected_span(top,bottom,source::height,g.height,0,g.height);
-            if (!x || !y || x->width>at1HalTextureGetWidth(op.canvas_scratch) ||
-                y->width>at1HalTextureGetHeight(op.canvas_scratch)) return;
-            edits[i]={*x,*y};
+            if (!x || x->width>at1HalTextureGetWidth(op.canvas_scratch)) return;
+            edits[i]=*x;
         } else {
             if (!owns(op,LOp::Draw) || op.src ||
                 (op.destination_snapshot && member.copy==no_party_field) ||
@@ -7013,8 +7000,7 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
                 member.vertex<last_vertex || member.vertex+6>LV.vertices.size()) return;
             const auto &run=LV.runs[member.run];
             if (member.vertex<run.first_vertex || member.vertex+6>std::size_t(run.first_vertex)+run.vertices ||
-                run.scissor[0] || run.scissor[2]!=g.width ||
-                (dy && (run.scissor[1] || run.scissor[3]!=g.height))) return;
+                run.scissor[0] || run.scissor[2]!=g.width) return;
             if (member.phase!=no_party_field) {
                 if (member.phase<6 || member.phase>=LV.setups.size() || LV.setups.size()-member.phase<=3 ||
                     LV.setups[member.phase]!=1 || LV.setups[member.phase+3]!=scene_x_projection(x_scale)) return;
@@ -7029,10 +7015,8 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
                     LV.ops[member.copy].after!=op.after) return;
                 const auto x=placement_for(i).snapshot(project(std::floor(r.left/double(u))),
                     project(std::ceil(r.left/double(u))+(r.right-r.left)/double(u)));
-                const auto y=source::projected_span(std::floor(r.top/double(u))+dy,std::ceil(r.bottom/double(u))+dy,
-                    source::height,g.height,run.scissor[1],run.scissor[1]+run.scissor[3],1);
-                if (!x || !y) return;
-                edits[i]={{x->left,x->width,0},*y};
+                if (!x) return;
+                edits[i]={x->left,x->width,0};
             }
             last_vertex=member.vertex+6;
         }
@@ -7046,33 +7030,20 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
         if (member.canvas) {
             auto &op=LV.ops[member.op];
             auto &p=params[op.param/sizeof(ScenePartyParam)];
-            scene_canvas_apply_x(op,p,e.x);
-            p[20]=op.rect[1]=e.y.left;
-            p[22]=op.rect[3]=e.y.width;
-            p[26]=unsigned(member.bounds.top/u+dy);
+            scene_canvas_apply_x(op,p,e);
         } else {
             const auto placement=placement_for(i);
             const auto projected=placement.projected_delta();
-            for (unsigned k=0;k<6;++k) {
-                auto &vertex=LV.vertices[member.vertex+k];
-                vertex.x+=projected;
-                vertex.y+=dy;
-            }
+            for (unsigned k=0;k<6;++k) LV.vertices[member.vertex+k].x+=projected;
             if (member.phase!=no_party_field) {
                 const auto phase=placement.phase();
                 LV.setups[member.phase]=phase.offset;
                 LV.setups[member.phase+3]=phase.projection;
-                // The indexed sampler recovers source cells from screen Y.
-                // Undo the integer move before the existing mirror transform.
-                const bool mirror_y=(LV.setups[member.phase-6]&8192u)!=0;
-                LV.setups[member.phase-2]+=std::uint32_t(mirror_y ? dy : -dy);
             }
             if (member.copy!=no_party_field) {
                 auto &copy=LV.ops[member.copy];
-                copy.rect[0]=e.x.left;
-                copy.rect[1]=e.y.left;
-                copy.rect[2]=e.x.width;
-                copy.rect[3]=e.y.width;
+                copy.rect[0]=e.left;
+                copy.rect[2]=e.width;
             }
         }
     }
