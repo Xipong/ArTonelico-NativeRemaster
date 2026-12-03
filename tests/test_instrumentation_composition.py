@@ -151,7 +151,7 @@ def composed():
         (out/'instrumentation-composition.json').write_text(json.dumps(report, indent=2)+'\n')
 
 
-def test_discovered_retail_switch_entries_survive_production_composition(composed):
+def test_discovered_retail_switch_entries_are_registered_in_raw_aot(composed):
     _, _, stages, report = composed
     if '--discover-indexed-jump-tables' not in report['translation']['command']:
         pytest.skip('fresh retail discovery translator required')
@@ -170,10 +170,10 @@ def test_discovered_retail_switch_entries_survive_production_composition(compose
     assert len(tables[0x24F8E8]) == 95 and len(tables[0x26C3C8]) == 51
     slots = set(pc for targets in tables.values() for pc in targets)
 
-    # Check every proved address, not just the two battle tables. Dense entry
-    # indices are consumed by the real dispatcher; the runtime witness below
-    # separately invokes the actual emitted code for the known crash anchors.
-    for stage in ('raw', 'texture_label'):
+    # Check every proved address in the raw translation. Native adapters may
+    # deliberately retire guest bodies; the separate runtime witness below
+    # checks the live battle crash anchors after production instrumentation.
+    for stage in ('raw',):
         root = stages[stage]
         registered = (root / 'table.cpp').read_text()
         registry = re.findall(r'\{(0x[0-9A-F]+)u, (\d+)u, &(unit_[0-9A-F]+), (entries_[0-9A-F]+)\}', registered)

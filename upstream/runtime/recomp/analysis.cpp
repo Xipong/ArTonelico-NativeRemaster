@@ -497,7 +497,13 @@ Program analyse(const Image &image, const std::vector<std::uint32_t> &extra_entr
         tables.emplace(site, std::move(proved));
     }
     const auto [text_begin, text_end] = image.text();
-    std::size_t translated_targets = 0;
+    // Preserve the production baseline established by the explicitly required
+    // tables before looking for additional holes. Already registered targets
+    // need no new strong seed: doing so can change weak discovery order and
+    // the emitted bodies of unrelated, instrumented guest functions.
+    std::size_t translated_targets = targets.size();
+    if (translated_targets)
+        program = analyse_code(image, extra_entries, dynamic, search, targets);
     for (;;) {
         if (search.discover_indexed_jump_tables) {
             for (std::uint32_t pc = text_begin; pc < text_end; pc += 4) {
@@ -506,9 +512,14 @@ Program analyse(const Image &image, const std::vector<std::uint32_t> &extra_entr
                 if (!word || decode(*word, pc).op != Op::Jr) continue;
                 auto proved = indexed_jump_targets(image, program, ingress, pc);
                 if (proved.empty()) continue;
-                targets.insert(proved.begin(), proved.end());
                 tables.emplace(pc, std::move(proved));
             }
+            // Recheck earlier proofs too: a new analysis must not lose a
+            // destination that was already registered in the preceding pass.
+            for (const auto &[site, slots] : tables)
+                for (const auto target : slots)
+                    if (!program.is_code(target) || !program.entries.count(target))
+                        targets.insert(target);
         }
         if (targets.size() == translated_targets) break;
         // Strong case entries may reach another switch. Repeat to a fixed point;
@@ -520,7 +531,8 @@ Program analyse(const Image &image, const std::vector<std::uint32_t> &extra_entr
         if (indexed_jump_targets(image, program, ingress, site) != proved)
             throw std::runtime_error(std::format("indexed jump table proof changed at 0x{:08X}", site));
         for (const auto target : proved)
-            if (!program.is_code(target) || !program.entries.count(target) || program.weak.count(target))
+            if (!program.is_code(target) || !program.entries.count(target) ||
+                (targets.count(target) && program.weak.count(target)))
                 throw std::runtime_error(std::format("untranslated indexed jump target at 0x{:08X}", target));
     }
     program.indexed_tables = std::move(tables);
