@@ -629,6 +629,14 @@ bool force_split_afail() {
     return force;
 }
 
+bool qmap_raster_depth_qa() {
+    static const bool enabled=[] {
+        const auto *v=std::getenv("AT1_QMAP_RASTER_DEPTH_QA");
+        return v && std::string_view(v)=="1";
+    }();
+    return enabled;
+}
+
 void corner(std::vector<Vtx> &out, float x, float y, double z, std::uint32_t colour, float s, float t, float q, float fog, std::uint32_t si) {
     Vtx v;
     v.x = x, v.y = y;
@@ -967,14 +975,15 @@ At1HalBlendFactor pc_factor(pc_material::Factor factor,bool dual) {
 // Every key describes a PC pipeline, independently of the source register
 // encoding. References and fixed fade values remain material parameters.
 std::uint64_t pc_pipeline_key(const pc_material::Material &material,
-        const pc_material::CoveragePass &pass,WorldPath path,bool replacement) {
+        const pc_material::CoveragePass &pass,WorldPath path,bool replacement,bool raster_depth=false) {
     return std::uint64_t(material.source) | (std::uint64_t(material.destination)<<3) |
         (std::uint64_t(material.operation)<<6) | (std::uint64_t(material.depth)<<8) |
         (std::uint64_t(pass.gate)<<10) | (std::uint64_t(pass.color_mask)<<13) |
         (std::uint64_t(pass.depth_write)<<17) | (std::uint64_t(pass.alpha_only)<<18) |
         (std::uint64_t(pass.dual_source)<<19) | (std::uint64_t(material.premultiply)<<20) |
         (std::uint64_t(material.uses_alpha_factor())<<22) | (std::uint64_t(replacement)<<23) |
-        (std::uint64_t(path)<<24) | (std::uint64_t(material.exact_texel_filter)<<28);
+        (std::uint64_t(path)<<24) | (std::uint64_t(material.exact_texel_filter)<<28) |
+        (std::uint64_t(raster_depth)<<29);
 }
 
 At1HalShaderModule pc_dual_module() {
@@ -992,6 +1001,14 @@ struct PcDualOutput {
     let source=pc_material_source(in);
     return PcDualOutput(source.color,vec4f(source.weight),sample_depth(source_depth(in)));
 }
+struct PcDualColor {
+    @location(0) @blend_src(0) color: vec4f,
+    @location(0) @blend_src(1) weight: vec4f,
+}
+@fragment fn fs_pc_dual_raster_depth(raw: VOut) -> PcDualColor {
+    let source=pc_material_source(discrete_fragment(raw));
+    return PcDualColor(source.color,vec4f(source.weight));
+}
 )WGSL";
     auto desc=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
     desc.label=sv("native material color and coverage");
@@ -1000,8 +1017,9 @@ struct PcDualOutput {
 }
 
 At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
-        const pc_material::CoveragePass &pass,WorldPath path,bool replacement,PipelineUse use,bool indirect=false) {
-    const auto key=pc_pipeline_key(material,pass,path,replacement)|(std::uint64_t(indirect)<<27);
+        const pc_material::CoveragePass &pass,WorldPath path,bool replacement,PipelineUse use,
+        bool indirect=false,bool raster_depth=false) {
+    const auto key=pc_pipeline_key(material,pass,path,replacement,raster_depth)|(std::uint64_t(indirect)<<27);
     if(const auto found=g_gpu.pc_pipelines.find(key);found!=g_gpu.pc_pipelines.end())return found->second;
     if(use==PipelineUse::Cached)return nullptr;
     const auto frame=tail_trace::source_frame;
@@ -1036,7 +1054,9 @@ At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     };
     auto fragment=AT1_HAL_FRAGMENT_STATE_INIT;
     fragment.module=module;
-    fragment.entryPoint=sv(pass.dual_source ? "fs_pc_dual" : "fs_pc_material");
+    fragment.entryPoint=sv(raster_depth ?
+        (pass.dual_source ? "fs_pc_dual_raster_depth" : "fs_pc_raster_depth") :
+        (pass.dual_source ? "fs_pc_dual" : "fs_pc_material"));
     fragment.targetCount=1;fragment.targets=&color;
     fragment.constantCount=std::size(constants);fragment.constants=constants;
     auto index=AT1_HAL_VERTEX_ATTRIBUTE_INIT;
@@ -1048,9 +1068,11 @@ At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     vertices[0].arrayStride=sizeof(std::uint32_t);vertices[0].attributeCount=1;vertices[0].attributes=&index;
     vertices[1]=vertices[0];vertices[1].stepMode=At1HalVertexStepMode_Instance;vertices[1].attributes=&candidate;
     auto desc=AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
-    desc.label=sv(indirect ? "native indirect world material" : "native world material");
+    desc.label=sv(raster_depth ? "native Qmap raster depth material" :
+        indirect ? "native indirect world material" : "native world material");
     desc.layout=indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
-    desc.vertex.module=module;desc.vertex.entryPoint=sv(indirect ? "vs_world_indirect" : "vs_world");
+    desc.vertex.module=module;
+    desc.vertex.entryPoint=sv(raster_depth ? "vs_world_raster_depth" : indirect ? "vs_world_indirect" : "vs_world");
     desc.vertex.bufferCount=indirect ? 2 : 1;desc.vertex.buffers=vertices.data();
     const At1HalConstantEntry vertex_constants[]{
         {sv("WORLD_PATH"),double(path)},
@@ -3876,18 +3898,20 @@ static bool warm_pc_pipeline(std::uint64_t key) {
     material.operation=pc_material::Operation((key>>6)&3u);
     material.depth=pc_material::DepthCompare((key>>8)&3u);
     material.premultiply=pc_material::Premultiply((key>>20)&3u);
+    material.exact_texel_filter=key&(1u<<28);
     const pc_material::CoveragePass pass{pc_material::Gate((key>>10)&7u),static_cast<std::uint8_t>((key>>13)&15u),
         bool(key&(1u<<17)),bool(key&(1u<<18)),bool(key&(1u<<19))};
     const auto path=WorldPath((key>>24)&7u);
-    const bool replacement=key&(1u<<23),indirect=key&(1u<<27);
+    const bool replacement=key&(1u<<23),indirect=key&(1u<<27),raster_depth=key&(1u<<29);
     if (path>=WorldPath::none || material.source>pc_material::Factor::inverse_constant ||
         material.destination>pc_material::Factor::inverse_constant || material.operation>pc_material::Operation::reverse_subtract ||
         material.depth>pc_material::DepthCompare::greater || material.premultiply>pc_material::Premultiply::inverse_weight ||
         pass.gate>pc_material::Gate::all_filtered || (pass.dual_source && !g_gpu.pc_dual_source) ||
         (indirect && !g_gpu.world_indirect) ||
-        (pc_pipeline_key(material,pass,path,replacement)|(std::uint64_t(indirect)<<27))!=key)
+        (raster_depth && (indirect || path!=WorldPath::field || !qmap_raster_depth_qa())) ||
+        (pc_pipeline_key(material,pass,path,replacement,raster_depth)|(std::uint64_t(indirect)<<27))!=key)
         return false;
-    return pc_pipeline_for(material,pass,path,replacement,PipelineUse::Startup,indirect)!=nullptr;
+    return pc_pipeline_for(material,pass,path,replacement,PipelineUse::Startup,indirect,raster_depth)!=nullptr;
 }
 
 static void prepare_native_scene_pipelines() {
@@ -8799,15 +8823,72 @@ bool record_prepared_world(At1HalEncoder encoder,SceneRenderPass &world_pass,
     return true;
 }
 
+// This proof covers the authored two-corner Qmap chart with identity model
+// and its source camera. With positive W at both corners, the six emitted
+// vertices use W=1. Near-plane intersections keep the export path.
+bool qmap_rectangle_in_front(const scene_source::WorldDraw &object) {
+    using namespace scene_source;
+    constexpr Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    const auto &geometry=*object.geometry;
+    const auto kind=(object.resource>>48)&255u;
+    if ((object.resource>>56)!=(field_qmap_resource>>56) || (kind!=0 && kind!=2 && kind!=4) ||
+        object.source.version!=qmap_version || object.source.kind!=qmap_rectangle ||
+        geometry.topology!=WorldTopology::rectangle || geometry.count!=2 || object.space!=WorldSpace::billboard ||
+        object.model!=identity)
+        return false;
+
+    const auto bounded=[](const Vector &v) {
+        return std::ranges::all_of(v,[](float n) {return std::abs(n)<=0x1p24f;});
+    };
+    const auto &source=object.source;
+    const auto &camera=source.camera;
+    if (!bounded(source.anchor) || !std::ranges::all_of(source.billboard,bounded) ||
+        !std::ranges::all_of(camera.view,bounded) || !std::ranges::all_of(camera.projection,bounded))
+        return false;
+
+    // Evaluate the shader's W row and absolute term magnitudes in double.
+    // The margin covers single-precision products, additions, contraction
+    // and denorm flushing over the bounded input domain.
+    std::array<double,4> w{}, error_scale{};
+    for (unsigned col=0;col<4;++col) {
+        for (unsigned row=0;row<4;++row) {
+            double value=0, magnitude=0;
+            if (col<3) {
+                value=source.billboard[col][row];
+                magnitude=std::abs(value);
+            } else {
+                for (unsigned term=0;term<4;++term) {
+                    const auto product=double(camera.view[term][row])*source.anchor[term];
+                    value+=product;
+                    magnitude+=std::abs(product);
+                }
+            }
+            w[col]+=double(camera.projection[row][3])*value;
+            error_scale[col]+=std::abs(double(camera.projection[row][3]))*magnitude;
+        }
+    }
+    for (const auto &vertex:std::span(geometry.vertices).first(2)) {
+        const auto &local=vertex.local;
+        if (local[3]!=1.f || !bounded(local)) return false;
+        double clip_w=0,magnitude=0;
+        for (unsigned col=0;col<4;++col) {
+            clip_w+=w[col]*local[col];
+            magnitude+=error_scale[col]*std::abs(double(local[col]));
+        }
+        if (!(clip_w>magnitude*0x1p-16+0x1p-20)) return false;
+    }
+    return true;
+}
+
 bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
-        WorldPath path,PipelineUse use,std::array<At1HalRenderPipeline,4> &out) {
+        WorldPath path,PipelineUse use,std::array<At1HalRenderPipeline,4> &out,bool raster_depth=false) {
     const auto &material=plan.material;
-    auto &resident=plan.pipelines[static_cast<unsigned>(path)];
+    auto &resident=raster_depth ? out : plan.pipelines[static_cast<unsigned>(path)];
     if (!resident[0] && material.pass_count) {
         std::array<At1HalRenderPipeline,4> pipelines{};
         for(unsigned i=0;i<material.pass_count;++i) {
             pipelines[i]=pc_pipeline_for(material,material.passes[i],path,bool(node.material->replacement),use,
-                g_gpu.world_indirect && material.pass_count==1);
+                g_gpu.world_indirect && material.pass_count==1,raster_depth);
             if(!pipelines[i])return false;
         }
         resident=pipelines;
@@ -9069,7 +9150,10 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     paint.blend_constant=look.constant;
     if (world_pass.audits_draws()) paint.indirect_key=key;
     if(native) {
-        if(!world_pc_pipelines(node,pc_plan,path,use,paint.pipelines))return false;
+        const bool raster_depth=qmap_raster_depth_qa() && !replay && !LV.motion_capture &&
+            path==WorldPath::field && !clipped && state.parameters[2]==0.f && pc.pass_count==2 &&
+            qmap_rectangle_in_front(sample.object);
+        if(!world_pc_pipelines(node,pc_plan,path,use,paint.pipelines,raster_depth))return false;
         using Factor=pc_material::Factor;
         paint.blend=pc.source==Factor::constant || pc.source==Factor::inverse_constant ||
             pc.destination==Factor::constant || pc.destination==Factor::inverse_constant;
@@ -9116,7 +9200,8 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
             if(!node.prepared_native)node.prepared_native=std::make_shared<WorldPreparedNative>();
             node.prepared_native->prepare(paint,pc,key,*camera,draw_count,instances);
         }
-        world_pass.audit_object(node,depth,pc,&paint,draw_count,instances,indirect ? "indirect" : "native_direct");
+        world_pass.audit_object(node,depth,pc,&paint,draw_count,instances,
+            raster_depth ? "native_direct_raster_depth" : indirect ? "indirect" : "native_direct");
         for(paint.instance=0;paint.instance<instances;++paint.instance)
             for(paint.first=first_vertex;paint.first-first_vertex<draw_count;paint.first+=paint.count)
                 if(!world_pass.record(encoder,attachments,paint))return false;

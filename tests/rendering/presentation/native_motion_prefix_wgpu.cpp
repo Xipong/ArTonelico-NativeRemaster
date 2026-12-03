@@ -24,7 +24,8 @@ unsigned seed_init_copies{},seed_init_clears{};
 bool measure_world{};
 bool pc_track_materials{};
 unsigned pc_material_draws{},pc_material_creations{};
-std::unordered_set<At1HalRenderPipeline> pc_material_pipelines;
+std::unordered_set<At1HalRenderPipeline> pc_material_pipelines,pc_qmap_raster_pipelines;
+unsigned pc_qmap_raster_draws{};
 unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{};
 unsigned world_raster_draws{};
 unsigned world_indirect_calls{},world_indirect_capacity{};
@@ -76,6 +77,7 @@ extern "C" void __wrap_at1HalRenderPassDrawWithState(At1HalRenderPass pass,const
         std::uint32_t vertices,std::uint32_t instances,std::uint32_t first,std::uint32_t base_instance) {
     world_raster_draws+=measure_world;
     pc_material_draws+=pc_track_materials && state && pc_material_pipelines.contains(state->pipeline);
+    pc_qmap_raster_draws+=pc_track_materials && state && pc_qmap_raster_pipelines.contains(state->pipeline);
     __real_at1HalRenderPassDrawWithState(pass,state,vertices,instances,first,base_instance);
 }
 extern "C" void __real_at1HalRenderPassDrawIndirectWithState(At1HalRenderPass,const At1HalRenderDrawState *,At1HalBuffer,std::uint64_t,std::uint32_t);
@@ -116,6 +118,8 @@ extern "C" At1HalRenderPipeline __wrap_at1HalDeviceCreateRenderPipeline(At1HalDe
             ++pc_material_creations;
         }
         else pc_material_pipelines.erase(pipeline);
+        if(name.ends_with("_raster_depth"))pc_qmap_raster_pipelines.insert(pipeline);
+        else pc_qmap_raster_pipelines.erase(pipeline);
     }
     return pipeline;
 }
@@ -1315,6 +1319,10 @@ int main(int argc,char **argv) try {
     need(init(Mode::primary) && g_pc_scene,"headless renderer initialization");
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-atlas-coverage") {
         hw::pc_material_test::atlas_framebuffer_only_coverage();
+        return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "native-qmap-raster-depth") {
+        hw::pc_material_test::qmap_raster_depth();
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-materials") {
