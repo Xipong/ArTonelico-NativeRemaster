@@ -3,6 +3,7 @@
 #include "at1_scene_camera.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/state.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -147,25 +148,120 @@ inline Matrix rotation(const Vector &euler, unsigned order) {
 }
 
 struct JointSources {};
-struct ClipMatrices {};
 struct JointInput {};
 struct Pivots {};
+struct ClipLayout {};
+
+inline unsigned clip_count(unsigned block) {
+    return unsigned(std::max(0,std::bit_cast<std::int32_t>(ld32(block+12))));
+}
+
+struct JointTransform {
+    Matrix world{}, normal{};
+};
+static_assert(sizeof(JointTransform)==2*sizeof(Matrix));
+
+struct ClipTransforms {
+    // Clip supplies initial matrices with the model resource. Once Hrchy
+    // evaluates a pose, this allocation owns the derived rows for every caller.
+    mutable std::vector<JointTransform> rows;
+    mutable Watch layout;
+    mutable std::uint64_t revision{};
+    mutable bool published{};
+
+    void import(unsigned block) const {
+        const auto count=clip_count(block);
+        const auto bytes=extent(block,block_header+std::uint64_t(clip_stride)*count);
+        const std::array ranges{std::pair{block+12,4u}};
+        layout.bind<ClipLayout>(block,bytes,ranges);
+        rows.resize(count);
+        for(unsigned i=0;i<count;++i)
+            rows[i]=read<JointTransform>(block+block_header+clip_stride*i+16);
+        layout.sample();
+        published=false;
+        revision=at1_geometry::world_resources.next_revision();
+    }
+
+    bool replace(unsigned joint,const JointTransform &transform) const {
+        auto &row=rows[joint];
+        if(!std::memcmp(&row,&transform,sizeof(row)))return false;
+        row=transform;
+        return true;
+    }
+
+    void publish() const {
+        revision=at1_geometry::world_resources.next_revision();
+        published=true;
+    }
+};
+
+inline std::shared_ptr<const ClipTransforms> clip_transforms(unsigned block) {
+    auto &resources=at1_geometry::world_resources;
+    auto pose=resources.get_attachment<ClipTransforms>(block,0).first;
+    if(!pose) {
+        extent(block,block_header);
+        const auto bytes=extent(block,block_header+std::uint64_t(clip_stride)*clip_count(block));
+        if(!resources.watch_input<ClipLayout>(block,bytes,{{block+12,4}}))
+            throw std::runtime_error("HiP Clip transforms have no source allocation");
+        pose=resources.get_attachment<ClipTransforms>(block,0).first;
+    }
+    if(!pose->layout.revision || pose->layout.changed())pose->import(block);
+    return pose;
+}
+
+inline void clip_state(state::Stream &stream) {
+    stream.tag("hip-pose");
+    if(stream.saving()) {
+        std::vector<std::pair<unsigned,const ClipTransforms *>> live;
+        at1_geometry::world_resources.visit_attachments<ClipTransforms>([&](unsigned block,const auto &pose) {
+            if(pose.published && !pose.layout.changed())live.emplace_back(block,&pose);
+        });
+        stream.count(live.size());
+        for(auto [block,pose]:live) {
+            stream.pod(block);
+            stream.vec(pose->rows);
+        }
+        return;
+    }
+    std::vector<std::pair<unsigned,std::vector<JointTransform>>> restored;
+    unsigned previous=0;
+    const auto count=stream.count(0);
+    for(unsigned i=0;i<count;++i) {
+        unsigned block=0;
+        stream.pod(block);
+        if(block<=previous || (block&15u))throw std::runtime_error("Invalid HiP Clip pose identity");
+        previous=block;
+        extent(block,block_header);
+        const auto size=clip_count(block);
+        extent(block,block_header+std::uint64_t(clip_stride)*size);
+        std::vector<JointTransform> rows;
+        stream.vec(rows);
+        if(rows.size()!=size)throw std::runtime_error("Invalid HiP Clip pose size");
+        restored.emplace_back(block,std::move(rows));
+    }
+    for(auto &[block,rows]:restored) {
+        auto pose=clip_transforms(block);
+        pose->rows=std::move(rows);
+        pose->publish();
+    }
+}
+
 struct Hierarchy {
     struct Joint {
-        unsigned source{}, clip{}, ordinal{}, parent{};
+        unsigned source{}, ordinal{}, parent{};
         Vector pivot{};
         Watch input;
     };
     static constexpr unsigned root=~0u;
     mutable std::vector<Joint> order;
-    mutable Watch joints, clips, pivots;
-    mutable std::vector<std::pair<Word,unsigned>> clip_ranges;
+    mutable Watch joints, pivots;
     mutable std::vector<bool> changed_joints;
     mutable Matrix parent_matrix{};
+    mutable std::uint64_t pose_revision{};
     mutable unsigned rotation_order{};
     mutable bool evaluated{};
 
-    void rebuild(unsigned first,unsigned count,unsigned clip,unsigned pivot) const {
+    void rebuild(unsigned first,unsigned count,unsigned pivot) const {
         std::vector<std::vector<unsigned>> children(count+1);
         for (unsigned index=0;index<count;++index) {
             const auto parent=ld32(first+block_header+joint_stride*index+52);
@@ -181,8 +277,7 @@ struct Hierarchy {
             const auto [index,parent]=pending.back();
             pending.pop_back();
             const auto row=first+block_header+joint_stride*index;
-            const auto out=clip+block_header+clip_stride*index;
-            Joint joint{row,out,index,parent,pivot ? read<Vector>(pivot+block_header+16*index) : Vector{}, {}};
+            Joint joint{row,index,parent,pivot ? read<Vector>(pivot+block_header+16*index) : Vector{}, {}};
             joint.input.bind<JointInput>(row,48);
             order.push_back(std::move(joint));
             for (auto child:children[index] | std::views::reverse) pending.emplace_back(child,index);
@@ -193,32 +288,27 @@ struct Hierarchy {
         const auto first=ptr(binding);
         const auto count=ld32(first+12);
         if (!count) return;
-        const auto clip=ptr(binding+4), pivot=ptr(binding+8);
-        const bool different=joints.bind<JointSources>(first,extent(first,16ull+joint_stride*std::uint64_t(count)));
-        if (different || clips.at!=clip || clip_ranges.size()!=count) {
-            extent(clip,16ull+clip_stride*std::uint64_t(count));
-            clip_ranges.clear();
-            clip_ranges.reserve(count);
-            for (unsigned i=0;i<count;++i)
-                clip_ranges.emplace_back(clip+32+clip_stride*i,128);
-        }
-        const bool output_moved=clips.bind<ClipMatrices>(clip,16+clip_stride*count,clip_ranges);
-        bool topology_changed=different || output_moved || pivots.at!=pivot;
+        const auto pivot=ptr(binding+8);
+        const auto pose=clip_transforms(ptr(binding+4));
+        if(count>pose->rows.size())throw std::runtime_error("HiP hierarchy exceeds its Clip rows");
+        bool topology_changed=joints.bind<JointSources>(first,extent(first,16ull+joint_stride*std::uint64_t(count))) || pivots.at!=pivot;
         if (pivot)
             topology_changed|=pivots.bind<Pivots>(pivot,extent(pivot,16ull+16ull*count)) || pivots.changed();
         else pivots={};
         const auto world=parent ? read<Matrix>(parent) : identity;
         const bool moved=std::memcmp(world.data(),parent_matrix.data(),sizeof(world))!=0;
-        if (!topology_changed && !joints.changed() && !clips.changed() && !moved && evaluated) return;
-        if (topology_changed || !evaluated) rebuild(first,count,clip,pivot);
+        const bool pose_replaced=pose_revision!=pose->revision;
+        if (!topology_changed && !joints.changed() && !pose_replaced && !moved && evaluated) return;
+        if (topology_changed || !evaluated) rebuild(first,count,pivot);
         const auto euler_order=ld32(first+8)&0xfc0u;
-        const bool update_all=topology_changed || moved || clips.changed() || !evaluated ||
+        const bool update_all=topology_changed || moved || pose_replaced || !evaluated ||
             rotation_order!=euler_order;
         std::fill(changed_joints.begin(),changed_joints.end(),false);
         // The layout is immutable under the live Hrchy/Anime ABI. Both
         // animation and scripted model mutations write the shared local rows.
         auto world_normal=world;
         world_normal[3]=origin;
+        bool changed_pose=false;
         for (auto &joint:order) {
             const bool inherited=joint.parent!=root && changed_joints[joint.parent];
             if (!update_all && !inherited && !joint.input.changed()) continue;
@@ -233,18 +323,19 @@ struct Hierarchy {
             }
             translation[3]=1.f;
             local[3]=translation;
-            const auto ancestor=clip+block_header+clip_stride*(joint.parent==root ? 0u : joint.parent);
-            const auto parent_world=joint.parent==root ? world : read<Matrix>(ancestor+16);
-            const auto parent_normal=joint.parent==root ? world_normal : read<Matrix>(ancestor+80);
-            const bool changed_world=store(joint.clip+16,scene_camera::multiply(parent_world,local));
+            const auto &parent_world=joint.parent==root ? world : pose->rows[joint.parent].world;
+            const auto &parent_normal=joint.parent==root ? world_normal : pose->rows[joint.parent].normal;
+            const auto position=scene_camera::multiply(parent_world,local);
             basis=scene_camera::multiply(parent_normal,basis);
             basis[3]=origin;
-            const bool changed_normal=store(joint.clip+80,basis);
-            changed_joints[joint.ordinal]=changed_world || changed_normal;
+            const bool changed=pose->replace(joint.ordinal,{position,basis});
+            changed_joints[joint.ordinal]=changed;
+            changed_pose|=changed;
             joint.input.sample();
         }
+        if(changed_pose)pose->publish();
+        pose_revision=pose->revision;
         joints.sample();
-        clips.sample();
         pivots.sample();
         parent_matrix=world;
         rotation_order=euler_order;
@@ -254,6 +345,22 @@ struct Hierarchy {
 
 inline void update_hierarchy(unsigned state, unsigned parent) {
     owner<Hierarchy>(state,16).evaluate(state,parent);
+}
+
+inline void update_blend_matrix(unsigned destination,unsigned clips,unsigned joint,unsigned inverse_bind) {
+    // The remaining Blend dynamics consume this authored output block. Only
+    // the joint's world transform comes from the shared native Clip owner.
+    const auto pose=clip_transforms(address(clips));
+    store(address(destination),clip_product(pose->rows.at(joint).world,read<Matrix>(address(inverse_bind))));
+}
+
+inline void bind_blend_reference(Cpu &c,unsigned first) {
+    // The optional dynamic Blend mode still consumes the inverse basis in VU0.
+    // Its source lookup supplies the Clip block and a one-based joint ordinal.
+    const auto pose=clip_transforms(address(c.r[7].w[0]));
+    const auto &matrix=pose->rows.at(c.r[16].w[0]-1).world;
+    for(unsigned column=0;column<matrix.size();++column)
+        c.vu0.vf[first+column]=std::bit_cast<Reg128>(matrix[column]);
 }
 inline bool update_hierarchy_node(unsigned node) {
     const auto state=ptr(node+24);
@@ -424,6 +531,7 @@ struct Visibility {
     mutable Matrix camera_matrix{};
     mutable std::array<Word,4> camera_parameters{};
     mutable Vector lower{}, upper{};
+    mutable std::uint64_t pose_revision{};
     mutable bool have_camera{};
 
     bool update_camera(unsigned view, Word &fcr) const {
@@ -473,18 +581,21 @@ struct Visibility {
         const auto count=ld32(state);
         if (!count) return;
         const auto rows=ptr(state+8), source=ptr(state+4), view=ptr(state+12);
+        if(rows<block_header)throw std::runtime_error("Invalid HiP Clip rows");
+        const auto transforms=clip_transforms(rows-block_header);
+        if(count>transforms->rows.size())throw std::runtime_error("HiP visibility exceeds its Clip rows");
         const bool new_input=input.bind<BoundsInput>(source,extent(source,32ull*count));
         if (new_input || poses.at!=rows || clip_ranges.size()!=count) {
             extent(rows,std::uint64_t(clip_stride)*count);
             clip_ranges.clear();
             clip_ranges.reserve(count);
             for (unsigned i=0;i<count;++i)
-                clip_ranges.emplace_back(rows+clip_stride*i+8,72);
+                clip_ranges.emplace_back(rows+clip_stride*i+8,4);
         }
         const bool new_poses=poses.bind<ClipInput>(rows,clip_stride*count,clip_ranges);
         const bool new_camera=update_camera(view,fcr);
         const bool new_bounds=new_input || input.changed();
-        if (!new_bounds && !new_poses && !new_camera && !poses.changed()) return;
+        if (!new_bounds && !new_poses && !new_camera && !poses.changed() && pose_revision==transforms->revision) return;
         if (new_bounds) {
             bounds.clear();
             bounds.reserve(count);
@@ -492,11 +603,12 @@ struct Visibility {
         }
         for (unsigned i=0;i<count;++i) {
             const auto row=rows+clip_stride*i;
-            const auto model_view=clip_product(camera_matrix,read<Matrix>(row+16));
+            const auto model_view=clip_product(camera_matrix,transforms->rows[i].world);
             store(row+8,Word(outside(bounds[i],model_view,lower,upper)));
         }
         input.sample();
         poses.sample();
+        pose_revision=transforms->revision;
     }
 };
 
@@ -520,8 +632,8 @@ struct Attachment {
                unsigned scale) const {
         const auto selected=ld32(descriptor+8);
         const auto joint=joints+16+joint_stride*selected;
-        const auto clip=clips+16+clip_stride*selected;
-        const auto world=clip_product(read<Matrix>(object+320),read<Matrix>(clip+16));
+        const auto pose=clip_transforms(clips);
+        const auto world=clip_product(read<Matrix>(object+320),pose->rows.at(selected).world);
         store(position,project(world,read<Vector>(descriptor+16)));
 
         auto basis=world;

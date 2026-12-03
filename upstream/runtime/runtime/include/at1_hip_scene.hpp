@@ -5,6 +5,7 @@
 // until the existing RAM write boundary marks their allocation dirty.
 #include "at1_geometry.hpp"
 #include "at1_field_camera.hpp"
+#include "at1_hip_game_pose.hpp"
 #include "at1_hip_textures.hpp"
 #include "at1_graphics_boot_source.hpp"
 #include "ps2/generated.hpp"
@@ -1414,6 +1415,7 @@ inline void source_state(state::Stream &stream) {
     stream.pod(binding.input_side);stream.pod(binding.headers);binding.uv.state(stream);
     ordered_shape_state(stream);
     scroll_state(stream);
+    hip_pose::clip_state(stream);
     if(stream.loading()) {
         binding.epoch=scene_source::world_epoch.load(std::memory_order_acquire);
         if(binding.program)(void)program_index(binding.program);
@@ -1429,10 +1431,9 @@ inline void bind_blend(unsigned address) {
     binding.blend_known=true;
     binding.uv.words(72,binding.blend_values.data(),16);
 }
-inline void bind_lights(unsigned record) {
+inline void bind_lights(const scene_source::Matrix &normal) {
     const auto program=program_index(binding.program);
     if(program!=3 && program!=4)return;
-    const auto normal=read<scene_source::Matrix>(record+80);
     const auto lights=read<scene_source::Basis>(binding.common+256);
     // Both source programs retain light-basis * normal-pose columns at
     // their entry. These twelve parameters contain no projected vertices.
@@ -1546,12 +1547,12 @@ inline scene_source::Camera model_camera(unsigned common,const scene_source::Mat
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     return *field_camera::hold_matrices(common,combined,identity);
 }
-inline scene_source::WorldModelState model_state(unsigned record,
+inline scene_source::WorldModelState model_state(const scene_source::Matrix &normal,
         const std::array<unsigned,4> &coefficients) {
     scene_source::WorldModelState result;
     result.program=program_index(binding.program);
     result.camera=read<scene_source::Matrix>(binding.common);
-    result.normal=read<scene_source::Matrix>(record+80);
+    result.normal=normal;
     result.eye=read<scene_source::Vector>(binding.common+192);
     result.fog=read<scene_source::Vector>(binding.common+208);
     result.clip=read<scene_source::Vector>(binding.common+224);
@@ -1578,21 +1579,21 @@ inline bool same_model_state(const scene_source::WorldModelState &a,
 // resulting immutable lease. Reuse an identical section snapshot when the
 // program has no UV expression tied to ordered history.
 class InstanceParameters {
-    unsigned record_;
+    const scene_source::Matrix &normal_;
     std::array<unsigned,4> section_coefficients_;
     std::array<unsigned,4> sampled_coefficients_{};
     bool coefficients_changed_{};
     ModelStateLease current_;
 public:
-    InstanceParameters(unsigned record,const std::array<unsigned,4> &coefficients) noexcept
-        : record_(record),section_coefficients_(coefficients) {}
+    InstanceParameters(const scene_source::Matrix &normal,const std::array<unsigned,4> &coefficients) noexcept
+        : normal_(normal),section_coefficients_(coefficients) {}
     void bind_coefficients(const std::array<unsigned,4> &coefficients) noexcept {
         section_coefficients_=coefficients;
         coefficients_changed_=sampled_coefficients_!=section_coefficients_;
     }
     ModelStateLease get(const std::shared_ptr<scene_source::WorldUvValue> &uv,ModelStateLease *previous=nullptr) {
         if(current_ && !coefficients_changed_ && current_->uv==uv)return current_;
-        auto value=current_ ? *current_ : model_state(record_,section_coefficients_);
+        auto value=current_ ? *current_ : model_state(normal_,section_coefficients_);
         if(current_ && coefficients_changed_)for(unsigned i=0;i<section_coefficients_.size();++i)
             if(section_coefficients_[i]!=sampled_coefficients_[i])
                 value.coefficients[i]=coefficient_value(section_coefficients_[i]);
@@ -1710,30 +1711,34 @@ inline void draw(Cpu &c,unsigned state) {
     const auto appearance=read<std::array<scene_source::Vector,4>>(binding.common+192);
     const auto common_attributes=read<std::uint32_t>(binding.common+216);
     const auto prepare_uv=at1_geometry::world_uv_prepare.load(std::memory_order_acquire);
-    const auto hierarchy=model_hierarchy(pointer(state+12));
+    const auto clip=pointer(state+12);
+    const auto hierarchy=model_hierarchy(clip);
+    const auto transforms=hip_pose::clip_transforms(clip);
     const auto blends=pointer(state+52);
-    for(const auto &node:hierarchy->nodes) {
+    for(unsigned index=0;index<hierarchy->nodes.size();++index) {
+        const auto &node=hierarchy->nodes[index];
         const auto record=node.record;
         if(read<std::uint32_t>(record+8)&1u)continue;
         const auto blend=read<std::uint32_t>(blends+node.blend_offset);
         if(blend!=~0u)bind_blend(blend);
         const auto selected=read<std::int32_t>(record+12);
         if(selected==-1)continue;
-        binding.uv.words(0,source(record+16,128).data(),8);
+        const auto &transform=transforms->rows[index];
+        binding.uv.words(0,&transform,8);
         binding.uv.words(10,source(state+16,32).data(),2);
-        bind_lights(record);
+        bind_lights(transform.normal);
         const auto part=prepare_part(state,unsigned(selected));
         auto coefficients=binding.coefficients;
-        const auto model=read<scene_source::Matrix>(record+16);
+        const auto &model=transform.world;
         PartUvEvaluation animation(*part,mode,common_attributes);
-        InstanceParameters parameters(record,coefficients);
+        InstanceParameters parameters(transform.normal,coefficients);
         auto *retained=mode==UvMode::animated ? nullptr : &node.instance(part);
         std::shared_ptr<scene_source::WorldUvValue> uv;
         const bool grouped=part->meshes.size()>1;
         // A changing pose batches directly. The shared rows are useful once
         // repeated source invocations attest a stable transform and camera.
         auto *roster=retained && grouped ? retained->settled_roster(part->meshes.size(),model,
-            read<scene_source::Matrix>(record+80),view_projection,appearance,shader_program,common_attributes) : nullptr;
+            transform.normal,view_projection,appearance,shader_program,common_attributes) : nullptr;
         std::vector<scene_source::WorldDraw> group;
         if(!roster && grouped && mode!=UvMode::animated)
             group.reserve(std::min(model_batch_limit,part->meshes.size()));

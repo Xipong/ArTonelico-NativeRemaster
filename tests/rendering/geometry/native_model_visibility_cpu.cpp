@@ -45,6 +45,7 @@ void bad_entry(Cpu&, unsigned) { throw std::runtime_error("bad native model entr
 void dispatch(Cpu& c,unsigned,unsigned);
 unsigned g_vi24{}, scroll_group_stub{}, scroll_shape_stub{};
 bool yield_attachment_lookups=false;
+bool native_blend_reference=false;
 }
 #include "model_visibility_aot.inc"
 namespace ps2 {
@@ -64,6 +65,10 @@ void model_call(Cpu &c, unsigned address) {
     case 0x33b9d8: return original_joint_row::run(c);
     case 0x33b9e8: return original_pivot_row::run(c);
     case 0x33b998: return original_clip_row::run(c);
+    case 0x33c580: return native_blend_reference ? native_blend_joint::run(c) : original_blend_joint::run(c);
+    case 0x33c300: return native_blend_reference ? native_blend_rigid::run(c) : original_blend_rigid::run(c);
+    case 0x33c398: return native_blend_reference ? native_blend_scaled::run(c) : original_blend_scaled::run(c);
+    case 0x33c4a8: return original_blend_vu_input::run(c);
     case 0x33bbb0: return original_animation_track::run(c);
     case 0x339810: case 0x339880: case 0x3398d8: case 0x339a50:
     case 0x339bc8: case 0x339be8: case 0x339db0: return original_animation::run(c,address);
@@ -370,6 +375,7 @@ void clip_guardband(float x,float w,bool rejected,float near=.125f) {
     const auto extent=std::bit_cast<float>(ld32(common+236))/std::bit_cast<float>(ld32(common+224));
     check(extent>2047.49f&&extent<2047.51f,"source clip must retain GS guardband");
     std::memcpy(g_ram+common,g_ram+matrix,64);
+    store(g_ram+micro-4,1u); // Clip allocation count, 16 bytes before its first row.
     for(unsigned lane=0;lane<4;++lane) store(g_ram+micro+16+20*lane,bits(1));
     store(g_ram+state,1u);store(g_ram+state+4,box);store(g_ram+state+8,micro);store(g_ram+state+12,common);
     store(g_ram+box,bits(x));store(g_ram+box+4,bits(96));store(g_ram+box+8,bits(0));
@@ -387,6 +393,21 @@ void clip_guardband(float x,float w,bool rejected,float near=.125f) {
     at1_geometry::world_resource_written(micro+8,4);
     hip_pose::update_visibility(state,c.fcr31);
     check(ld32(micro+8)==unsigned(rejected),"native HiP Clip tracks external flags");
+    if(!rejected) {
+        const auto pose=hip_pose::clip_transforms(micro-16);
+        const auto original=pose->rows[0];
+        auto moved=original;
+        moved.world[3][0]=20000.f;
+        check(pose->replace(0,moved),"Clip visibility test changes authored pose");
+        pose->publish();
+        hip_pose::update_visibility(state,c.fcr31);
+        check(ld32(micro+8)==1 && hip_pose::read<scene_source::Matrix>(micro+16)==original.world,
+              "visibility consumes the changed native pose with the same source matrices");
+        check(pose->replace(0,original),"Clip visibility test restores the authored pose");
+        pose->publish();
+        hip_pose::update_visibility(state,c.fcr31);
+        check(ld32(micro+8)==0,"restored native pose reopens visibility");
+    }
 }
 }
 
@@ -411,6 +432,11 @@ void near_pose(float actual,float expected,const char *label) {
 }
 void compare_pose(unsigned joint_count) {
     const auto actual_address=ld32(pose_state+4);
+    const auto comparison=pose_clips+4096;
+    const auto bytes=16+144*joint_count;
+    std::vector<std::uint8_t> authored(g_ram+actual_address,g_ram+actual_address+bytes);
+    at1_geometry::world_resources.release(comparison,bytes);
+    std::memcpy(g_ram+comparison,authored.data(),bytes);
     auto c=call_pose(pose_state);
     original_hrchy::run(c);
     check(c.pc==0x123450,"retail hierarchy returns to its caller");
@@ -419,13 +445,14 @@ void compare_pose(unsigned joint_count) {
         expected.push_back(hip_pose::read<scene_source::Matrix>(actual_address+32+144*i));
         expected.push_back(hip_pose::read<scene_source::Matrix>(actual_address+96+144*i));
     }
-    const auto comparison=pose_clips+4096;
     st32(pose_state+4,comparison);
     at1_geometry::world_resource_written(ld32(pose_state),16+64*joint_count);
     hip_pose::update_hierarchy(pose_state,ld32(pose_state+12));
+    const auto pose=hip_pose::clip_transforms(comparison);
+    check(!std::memcmp(g_ram+comparison,authored.data(),bytes),"Hrchy leaves source Clip data intact");
     for (unsigned i=0;i<joint_count;++i)
         for (unsigned type=0;type<2;++type) {
-            const auto actual=hip_pose::read<scene_source::Matrix>(comparison+32+144*i+64*type);
+            const auto &actual=type==0 ? pose->rows[i].world : pose->rows[i].normal;
             for (unsigned col=0;col<4;++col)
                 for (unsigned row=0;row<4;++row) {
                     const auto reference=expected[2*i+type][col][row];
@@ -464,18 +491,68 @@ void check_hierarchy_and_attachment() {
     constexpr unsigned hrchy_node=pose_parent+64;
     store(hrchy_node+24,pose_state);
     check(hip_pose::update_hierarchy_node(hrchy_node),"native Hrchy node resolves current parent");
-    const auto &h=hip_pose::owner<hip_pose::Hierarchy>(pose_state,16);
-    const auto stable=h.clips.sampled;
+    const auto pose=hip_pose::clip_transforms(pose_clips);
+    const auto stable=pose->revision;
     hip_pose::update_hierarchy_node(hrchy_node);
-    check(h.clips.sampled==stable,"unchanged hierarchy does not rewrite Clip matrices");
-    const auto independent=hip_pose::read<Matrix>(pose_clips+32+144);
+    check(pose->revision==stable,"unchanged hierarchy leaves its pose stable");
+    const auto child=pose->rows[0].world, independent=pose->rows[1].world, root=pose->rows[2].world;
+    const auto source_before=hip_pose::read<Matrix>(pose_clips+32);
     store(pose_joints+16+64*2,Vector{10.f,20.f,30.f,1.f});
     at1_geometry::world_resource_written(pose_joints+16+64*2,16);
     hip_pose::update_hierarchy_node(hrchy_node);
-    check(h.changed_joints[0] && !h.changed_joints[1] && h.changed_joints[2] &&
-          independent==hip_pose::read<Matrix>(pose_clips+32+144),"a changed root updates exactly its branch");
+    check(child!=pose->rows[0].world && independent==pose->rows[1].world && root!=pose->rows[2].world,
+          "a changed root updates exactly its branch");
+    check(hip_pose::read<Matrix>(pose_clips+32)==source_before,"a change does not write Clip matrices into RAM");
 
-    constexpr auto graph=pose_parent+128, descriptor=graph+64, position=descriptor+64;
+    const auto expected_world=pose->rows[0].world;
+    const auto expected_normal=pose->rows[0].normal;
+    state::Writer checkpoint;
+    hip_pose::clip_state(checkpoint);
+    at1_geometry::world_resources.clear();
+    state::Reader restored(checkpoint.out.data(),checkpoint.out.size());
+    hip_pose::clip_state(restored);
+    const auto live_pose=hip_pose::clip_transforms(pose_clips);
+    check(live_pose->rows[0].world==expected_world && live_pose->rows[0].normal==expected_normal,
+          "Clip restores its last published pose before another hierarchy update");
+
+    constexpr auto graph=pose_parent+128, descriptor=graph+64, position=descriptor+64, reference_clip=pose_clips+8192;
+    store(reference_clip+12,count);
+    for(unsigned i=0;i<count;++i) {
+        store(reference_clip+28+144*i,(i+1)*19);
+        store(reference_clip+32+144*i,live_pose->rows[i].world);
+        store(pose_clips+28+144*i,(i+1)*19);
+    }
+    constexpr unsigned blend=pose_parent+512, bind=blend+32, result=bind+256, indices=result+256;
+    store(blend,bind);store(blend+4,result);store(blend+8,indices);store(blend+12,0u);
+    store(result+12,2u);
+    store(indices+16,2u);store(indices+20,0u);
+    store(bind+16,hip_pose::identity);
+    store(bind+80,Matrix{{{1,1,0,0},{.5f,1,0,0},{0,.25f,1,0},{1,-2,3,1}}});
+    store(blend+16,reference_clip);
+    auto old_blend=call_pose(blend);
+    original_blend::run(old_blend);
+    const auto expected_blend=hip_pose::read<std::array<Matrix,2>>(result+16);
+    store(result+16,Matrix{});store(result+80,Matrix{});
+    store(blend+16,pose_clips);
+    auto new_blend=call_pose(blend);
+    native_blend::run(new_blend);
+    check(new_blend.pc==old_blend.pc && new_blend.budget==old_blend.budget &&
+          hip_pose::read<std::array<Matrix,2>>(result+16)==expected_blend,
+          "Blend consumes the native pose in authored joint order");
+    for(unsigned mode:{0u,1u}) {
+        auto basis=call_pose(blend);
+        basis.r[5].w[0]=mode;basis.r[6].w[0]=38;basis.vu0.vf[29].w[2]=bits(1.f);
+        store(blend+16,reference_clip);
+        auto old_basis=basis;
+        original_blend_basis::run(old_basis);
+        store(blend+16,pose_clips);
+        native_blend_reference=true;
+        original_blend_basis::run(basis);
+        native_blend_reference=false;
+        check(basis.pc==old_basis.pc && basis.budget==old_basis.budget &&
+              std::memcmp(&basis.vu0.vf[17],&old_basis.vu0.vf[17],sizeof(Matrix))==0,
+              "optional inverse basis consumes the native Clip row");
+    }
     store(object+12,graph);
     store(graph,pose_clips);
     store(graph+4,pose_joints);
@@ -495,7 +572,9 @@ void check_hierarchy_and_attachment() {
         store(descriptor+32,angles);
         c=invocation();
         store(position+28,bits(43.f));
+        store(graph,reference_clip);
         original_attachment::run(c);
+        store(graph,pose_clips);
         check(c.pc==0x123450,"source attachment returns to caller");
         const auto original=hip_pose::read<std::array<Vector,3>>(position);
         for(bool suspend:{false,true}) {
@@ -536,6 +615,9 @@ void check_hierarchy_and_attachment() {
     at1_geometry::world_resources.release(pose_joints,16);
     c=invocation();
     check(!hip_pose::query_attachment(c),"attachment rejects a retired source");
+    at1_geometry::world_resources.release(pose_clips,16+144*count);
+    check(hip_pose::clip_transforms(pose_clips)->rows[0].world==source_before,
+          "reused Clip storage starts from the new resource");
 }
 
 void check_keyed_animation() {

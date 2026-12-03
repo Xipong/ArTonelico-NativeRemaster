@@ -397,6 +397,16 @@ public:
         entry->views.emplace(at,id,std::move(view));
         return {std::move(value),entry->lifetime};
     }
+    template<class T,class Visit> void visit_attachments(Visit &&visit) const {
+        const auto id=key<Attachment<T>>();
+        for(unsigned page=0;page<pages_.size();++page) {
+            for(const auto &[source,entry]:pages_[page].entries) {
+                if(page_at(source)!=page)continue;
+                if(const auto *view=entry->find(id))
+                    visit(source,*std::static_pointer_cast<const T>(view->object));
+            }
+        }
+    }
     template<class T> std::shared_ptr<const T> find_object(std::uint32_t source,std::uint64_t context=0) {
         if(epoch_!=world_epoch.load(std::memory_order_acquire))clear();
         const auto *entry=find(ram_address::offset(source));

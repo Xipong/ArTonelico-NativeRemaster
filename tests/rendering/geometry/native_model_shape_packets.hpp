@@ -117,6 +117,18 @@ void clip_to_packets(float x, bool rejected) {
 
 constexpr unsigned authored_shape=0x1d00000,authored_part=authored_shape+16,authored_section=authored_shape+32;
 constexpr unsigned common_source=0x1b20000,micro_state=0x1c05000,program_table=0x1c05100;
+void translate_model(float x) {
+    constexpr unsigned state=0x1c07000,joints=0x1c07100;
+    const auto clip=ld32(shape_state+12);
+    hip_pose::store(state,joints);hip_pose::store(state+4,clip);
+    hip_pose::store(state+8,0u);
+    hip_pose::store(joints+8,0u);hip_pose::store(joints+12,1u);
+    hip_pose::store(joints+16,scene_source::Vector{x,0,0,1});
+    hip_pose::store(joints+32,scene_source::Vector{});
+    hip_pose::store(joints+48,scene_source::Vector{1,1,1,0});
+    hip_pose::store(joints+68,~0u);
+    hip_pose::update_hierarchy(state,0);
+}
 std::vector<unsigned> model_source(unsigned kind,const std::vector<unsigned> &counts,bool coefficients=false) {
     at1_geometry::world_resources.clear();hip_scene::reset_source(true);
     std::memset(g_ram+authored_shape,0,0x30000);
@@ -364,7 +376,11 @@ void retained_model_hierarchy() {
     draw_shape();
     check(resident_draws.size()==2 && resident_draws[0].program==first_program &&
           resident_draws[1].program==second_program,"unchanged records republished shader parameters");
-    st32(second+84,0x80000000u);
+    const auto pose=hip_pose::clip_transforms(header);
+    auto changed=pose->rows[1];
+    changed.normal[0][1]=std::bit_cast<float>(0x80000000u);
+    check(pose->replace(1,changed),"Clip authored normal changed");
+    pose->publish();
     draw_shape();
     check(resident_draws.size()==2 && resident_draws[0].program==first_program &&
           resident_draws[1].program!=second_program &&
@@ -424,7 +440,7 @@ void retained_model_roster() {
           resident_rosters.front()->draws()[1]==original->draws()[1] &&
           resident_draws[0].material->values.contexts[0].texture_value==0x40000000,
           "a material edit replaced the unchanged successor or kept a stale row");
-    st32(0x1b10000+16+48,bits(8));
+    translate_model(8.f);
     draw_shape();
     check(resident_rosters.empty() && resident_draws[1].model[3][0]==8,
           "moving model replayed a settled pose");
@@ -482,7 +498,7 @@ void resident_models() {
     st32(authored_section+48,bits(.375f));st64(0x1c04010,0x40023456);
     check(hip_scene::prepare_part(shape_state,0)==original,"animated coefficients rebuilt source geometry");
     const auto old_model=resident_draws[0].model,old_camera=resident_draws[0].program->camera;
-    st32(0x1b10000+16+48,bits(8));st32(common_source+48,bits(12));
+    translate_model(8.f);st32(common_source+48,bits(12));
     resident_draws.clear();c.r[4].w[0]=shape_node;c.r[5].w[0]=3;resident_callback::run(c);
     check(resident_draws[0].geometry==first&&resident_draws[0].model!=old_model&&resident_draws[0].program->camera!=old_camera,"camera and pose rebuilt immutable geometry");
     check(prepared_meshes.size()==load_meshes,"camera, pose or material republished GPU geometry");

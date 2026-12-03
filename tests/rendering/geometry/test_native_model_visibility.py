@@ -100,6 +100,12 @@ def original_model_fixture(tmp_path_factory):
         'original_multiply_scalar': span('0090', 0x3427d8, 0x342898),
         'original_transform_vector': span('0090', 0x341c40, 0x341c70),
         'original_clip_row': span('008E', 0x33b998, 0x33b9b0),
+        'original_blend': span('008F', 0x33cbc0, 0x33cc88),
+        'original_blend_joint': span('008F', 0x33c580, 0x33c5c0),
+        'original_blend_rigid': span('008F', 0x33c300, 0x33c398),
+        'original_blend_scaled': span('008F', 0x33c398, 0x33c478),
+        'original_blend_basis': span('008F', 0x33c5c0, 0x33c648),
+        'original_blend_vu_input': span('008F', 0x33c4a8, 0x33c4f0),
         'original_joint_row': span('008E', 0x33b9d8, 0x33b9e8),
         'original_pivot_row': span('008E', 0x33b9e8, 0x33b9f8),
         'original_animation_track': span('008E', 0x33bbb0, 0x33bbc0),
@@ -126,6 +132,12 @@ def original_model_fixture(tmp_path_factory):
     start = generated_attachment.index('L_001543A8:\n')
     end = generated_attachment.index('L_001546F0:\n', start)
     parts['native_attachment'] = generated_attachment[start:end]
+    generated_clip = graph_unit('unit_008F.cpp', raw['008F'])
+    for name,start,end in (('native_blend', 0x33cbc0, 0x33cc88),
+                           ('native_blend_joint', 0x33c580, 0x33c5c0),
+                           ('native_blend_rigid', 0x33c300, 0x33c398),
+                           ('native_blend_scaled', 0x33c398, 0x33c478)):
+        parts[name] = generated_clip[generated_clip.index(f'L_{start:08X}:\n'):generated_clip.index(f'L_{end:08X}:\n')]
     cop = (ROOT / 'upstream/runtime/runtime/src/cop.cpp').read_text()
     output = 'namespace ps2 {\n' + cop[cop.index('std::uint32_t cfc2('):cop.index('bool vu0_busy(')] + '}\n'
     for name, body in parts.items():
@@ -173,7 +185,6 @@ def original_model_fixture(tmp_path_factory):
     generated_pose = graph_unit('unit_008E.cpp', raw['008E'])
     assert all(f'ps2::hip_pose::{method}(' in generated_pose for method in
                ('update_hierarchy_node', 'update_animation_node'))
-    generated_clip = graph_unit('unit_008F.cpp', raw['008F'])
     assert 'ps2::hip_pose::update_visibility(' in generated_clip
     assert 'Retired HiP pose graphics continuation' in generated_clip
     assert all(f'ps2::hip_scene::{method}(c); return;' in generated_order for method in

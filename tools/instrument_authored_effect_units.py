@@ -370,6 +370,15 @@ def hip_pose_unit(name,text):
             (0x33bdf8,None,'1541892ababdc569da94c495abbb2f721adf2170e529d17599c9c8c056c785e7',''),
         )
     elif name=='unit_008F.cpp':
+        def inverse_inputs(lo,hi,first):
+            loads=''.join(f'    ld128((c.r[16].w[0]{offset}) & ~15u, c.vu0.vf[{first+i}]);\n'
+                          for i,offset in enumerate(('', ' + 16u', ' + 32u', ' + 48u')))
+            return exact(body(text,lo,hi),loads,f'    ps2::hip_pose::bind_blend_reference(c,{first});\n')
+
+        reference=body(text,0x33c580,0x33c5c0)
+        reference=exact(reference,'L_0033C580:\n','L_0033C580:\n    c.r[7].d[0]=c.r[4].d[0];\n')
+        reference=exact(reference,'set32(c.r[2], c.r[4].w[0] + 16u);  c.pc = t;',
+                        'c.r[2].d[0]=c.r[3].d[0];  c.pc = t;')
         changes=(
             (0x33c000,0x33c018,'bd1fbc4ca00136f5b28fae7113e65dd94725c3b10acff1cc2501d24bde0221ff',''),
             (0x33c244,0x33c260,'a759c6ea97a4624812d922d24ac347ac948bea763fdac5f1e60f79da10f2ec4f',
@@ -378,6 +387,17 @@ def hip_pose_unit(name,text):
              '    if (!c.r[16].w[0]) goto L_0033C26C;\n'
              '    ps2::hip_pose::update_visibility(ps2::hip_pose::address(c.r[16].w[0]),c.fcr31);\n'
              '    ps2::hip_pose::store(c.r[17].w[0]+28,0u); goto L_0033C290;\n'),
+            (0x33c31c,0x33c398,'a28a9aa6a8fe6824384793eb439786e528d21c142126d4bcb6a48098e5791c70',
+             inverse_inputs(0x33c31c,0x33c398,6)),
+            (0x33c3b4,0x33c478,'4e1a357182bf42cb8bdde2a16779a3a53d5b5de08d793868dcb775ec45a1b6a3',
+             inverse_inputs(0x33c3b4,0x33c478,1)),
+            (0x33c580,0x33c5c0,'9c18be1105b4c43620b38c9a774b22e6ba14ca7669c97db5a633176f1da46db5',reference),
+            (0x33cc08,0x33cc34,'a2b78b1d6e768bc324a9ced6b8d71cd850701ef7145d56386866394e56dd629f',
+             '\nL_0033CC08:\n'
+             '    ps2::hip_pose::update_blend_matrix(ld32(c.r[29].w[0]+4),ld32(c.r[17].w[0]+16),\n'
+             '        ld32(c.r[18].w[0]),ld32(c.r[29].w[0]));\n'
+             '    set32(c.r[16],c.r[16].w[0]-1); set32(c.r[18],c.r[18].w[0]+4);\n'
+             '    c.budget-=63; goto L_0033CC34;\n'),
         )
     else:
         restore='    c.r[16].d[0] = ld64'
@@ -393,10 +413,10 @@ def hip_pose_unit(name,text):
              +epilogue),
         )
     for lo,hi,pin,code in changes:
-        # A synchronous resource lookup reaches its continuation sequentially.
-        # A resumed lookup enters the same label through the AOT entry table.
-        returned_lookup=lo in (0x154468,0x1546b4)
-        text=replace_hip_source_scope(text,lo,hi,pin,code,owner="HiP pose",fallthrough=returned_lookup)
+        # Clip and joint lookups return sequentially. The Blend loop also
+        # enters sequentially on its first row and through dispatch after a yield.
+        live_fallthrough=lo in (0x154468,0x1546b4,0x33cc08)
+        text=replace_hip_source_scope(text,lo,hi,pin,code,owner="HiP pose",fallthrough=live_fallthrough)
     return '#include "at1_hip_game_pose.hpp"\n'+text
 
 
