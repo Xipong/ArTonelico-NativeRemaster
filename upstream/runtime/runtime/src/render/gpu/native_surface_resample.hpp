@@ -205,6 +205,9 @@ public:
     struct Attachments {At1HalTextureView color{},integer{},depth{};};
     struct Chart {std::uint32_t width{},height{};float x_scale{1};};
     ~SurfaceResampler(){reset();}
+    void prepare_capture(At1HalDevice device) {
+        initialize_rgb(device,capture_pipeline_,capture_layout_,{"captured",8});
+    }
     void reset() {
         parameters_.reset();
         if(layout_)at1HalBindGroupLayoutRelease(layout_);
@@ -298,7 +301,7 @@ public:
     // attachment mask preserves the target's alpha, with no depth attachment.
     void copy_rgb(At1HalDevice device,At1HalQueue queue,At1HalEncoder encoder,At1HalTextureView source,
                   float source_scale,At1HalTextureView destination,Chart target) {
-        initialize_rgb(device,capture_pipeline_,capture_layout_,{"captured",8});
+        prepare_capture(device);
         const std::array<std::uint32_t,8> chart{
             std::bit_cast<std::uint32_t>(float(target.width)),std::bit_cast<std::uint32_t>(float(target.height)),
             std::bit_cast<std::uint32_t>(source_scale),std::bit_cast<std::uint32_t>(target.x_scale)};
