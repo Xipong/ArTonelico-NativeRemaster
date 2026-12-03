@@ -15,6 +15,7 @@
 #include "at1_hd_textures.hpp"
 #include "native_image_binding.hpp"
 #include "native_pc_material.hpp"
+#include "qmap_alpha_support.hpp"
 
 namespace ps2::renderer::gpu::hw {
 
@@ -43,13 +44,17 @@ class AtlasOpacity {
     static constexpr unsigned tile=4;
     unsigned width_{},height_{},columns_{};
     std::vector<std::uint16_t> limits_;
+    qmap_alpha_support::Image support_;
 public:
     pc_material::AlphaRange analyze(std::span<const std::uint32_t> words,unsigned width,unsigned height) {
         width_=width;height_=height;columns_=(width+tile-1)/tile;
         limits_.assign(std::size_t(columns_)*((height+tile-1)/tile),0xffu);
+        const auto track_support=support_.allocate(width,height);
         for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
             auto &limits=limits_[std::size_t(y/tile)*columns_+x/tile];
-            const unsigned alpha=words[std::size_t(y)*width+x]>>24;
+            const auto pixel=std::size_t(y)*width+x;
+            const unsigned alpha=words[pixel]>>24;
+            if(track_support && alpha)support_.set_nonzero(pixel);
             const auto low=std::min(unsigned(limits&255u),alpha);
             const auto high=std::max(unsigned(limits>>8),alpha);
             limits=std::uint16_t(low|(high<<8));
@@ -69,6 +74,10 @@ public:
                 result.maximum=std::max(result.maximum,unsigned(bounds>>8));
             }
         return result;
+    }
+
+    std::optional<qmap_alpha_support::Bounds> support(const qmap_alpha_support::Chart &chart) const {
+        return support_.support(chart);
     }
 };
 

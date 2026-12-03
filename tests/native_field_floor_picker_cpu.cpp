@@ -35,6 +35,11 @@ struct Fixture {
             ram[r++]=v.tag; ram[r++]=v.height0; ram[r++]=v.height1;
         }
     }
+    std::optional<World> project(const Matrix& matrix, int x, int y, float scale, World from) const {
+        const auto source = collision_source::identify(ram, map);
+        if (!source.cells) return {};
+        return pick(CollisionField::import(ram, map, source), matrix, x, y, scale, from);
+    }
     std::optional<World> click(World target, Matrix m=perspective, World from=start,
                                float x_scale=at1::camera::classic_x_scale) const {
         const auto v=[&](unsigned i) {
@@ -46,7 +51,7 @@ struct Fixture {
         const auto w=project(3);
         const auto x=at1::camera::project_x(project(0)/w-1728,640,x_scale);
         const auto y=project(1)/w-1824;
-        return pick(ram,map,m,int(x*65536/640),int(y*65536/448),x_scale,from);
+        return this->project(m,int(x*65536/640),int(y*65536/448),x_scale,from);
     }
 };
 }
@@ -60,6 +65,27 @@ int main() {
     const auto result=f.click(target);
     check(result && std::hypot((*result)[0]-target[0],(*result)[2]-target[2])<0.2,"flat floor roundtrip");
     check(f.ram==kept,"RAM read-only");
+    {
+        // A live level may be replaced at exactly the same guest addresses.
+        // Published pointers and gameplay queries share the same lifetime.
+        CollisionOwner owner;
+        const auto* field=owner.field(f.ram,map);
+        const auto generation=owner.generation();
+        auto* cell=field->cell(0,0);
+        check(field->sample_height(*cell,{28,42},-30,true)==0,"published spawn surface");
+        f.set(0,0,{{0,1,1},{0x40,2,2}});
+        check(owner.field(f.ram,map)->sample_height(*cell,{28,42},-30,false)==0,
+              "queries see the published field until its lifetime ends");
+        owner.retire();
+        check(!owner.field(f.ram,map),"field unavailable while source replaces the room");
+        owner.reset();
+        field=owner.field(f.ram,map);
+        cell=field->cell(0,0);
+        check(owner.generation()!=generation,"same-address room has a distinct generation");
+        check(field->sample_height(*cell,{28,42},-30,true)==source_height_step(1),"category excluded for spawn");
+        check(field->sample_height(*cell,{28,42},-30,false)==source_height_step(2),"point query includes every layer");
+        check(field->obstructed(*cell,5,6),"authored unconditional obstacle category");
+    }
     f.set(0,0,{{6,0,0}});
     check(!f.click(target),"point outside partial footprint");
     f.set(0,0,{{0x20,0,0}});
@@ -75,16 +101,16 @@ int main() {
     const auto ramp=f.click(on_ramp);
     check(ramp && std::abs((*ramp)[1]-on_ramp[1])<0.1,"ramp hit");
     f.set(0,0,{{0,0,0}});
-    check(!pick(f.ram,map,perspective,-1,32768,1.f,start),"offscreen left");
-    check(!pick(f.ram,map,perspective,32768,65536,1.f,start),"offscreen bottom");
-    check(!pick(f.ram,map,{},32768,32768,1.f,start),"degenerate camera");
-    check(!pick(f.ram,map,perspective,32768,32768,0.f,start),"invalid display chart");
+    check(!f.project(perspective,-1,32768,1.f,start),"offscreen left");
+    check(!f.project(perspective,32768,65536,1.f,start),"offscreen bottom");
+    check(!f.project({},32768,32768,1.f,start),"degenerate camera");
+    check(!f.project(perspective,32768,32768,0.f,start),"invalid display chart");
     auto behind=perspective;
     for (auto& v:behind) v=-v;
     check(!f.click(target,behind),"behind camera");
     auto nonfinite=perspective;
     nonfinite[5]=std::numeric_limits<float>::infinity();
-    check(!pick(f.ram,map,nonfinite,32768,32768,1.f,start),"nonfinite camera");
+    check(!f.project(nonfinite,32768,32768,1.f,start),"nonfinite camera");
     f.set(0,0,{{31,0,0}});
     check(!f.click(target),"unknown shape");
     f.put(f.cell(0,0)+4,0xfffffff8u);
@@ -94,7 +120,7 @@ int main() {
     f.set(4,4,{{0,0,0}});
     f.ram[f.cell(0,0)]=0;
     check(!f.click({320,0,315}),"beyond radial cap");
-    check(!pick(f.ram,map,perspective,32768,32768,1.f,{-1,0,0}),"source actor outside map");
+    check(!f.project(perspective,32768,32768,1.f,{-1,0,0}),"source actor outside map");
     f.put(map+12,0xfffffff8u);
     check(!f.click(target),"cell span out of RAM");
     Fixture wide;
@@ -110,7 +136,7 @@ int main() {
               "native 16:9 side floor roundtrip");
     }
     const auto viewport_y=int((124+25000./120)*65536/448);
-    const auto edge=[&](int x) {return pick(wide.ram,map,shifted,x,viewport_y,scale,center);};
+    const auto edge=[&](int x) {return wide.project(shifted,x,viewport_y,scale,center);};
     check(edge(0) && edge(65535),"first and last points inside the wide viewport");
     check(!edge(-1) && !edge(65536),"wide viewport is half-open even when floor continues");
     wide.set(2,0,{});

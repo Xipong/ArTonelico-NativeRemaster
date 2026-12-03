@@ -35,6 +35,7 @@ namespace ps2::iop::sio2 {
 namespace {
 
 constexpr std::uint8_t kDigital = 0x41, kAnalog = 0x73, kPressure = 0x79, kConfig = 0xF3;
+constexpr std::array kPressureButtons{5, 7, 4, 6, 12, 13, 14, 15, 10, 11, 8, 9};
 
 struct Pad {
     bool connected = false;
@@ -79,6 +80,7 @@ struct Card {
     std::atomic<bool> dirty{false};
     std::atomic<std::uint32_t> quiet{0};  // frames since the last change; the file is written after 50
     std::uint64_t reads = 0, writes = 0, erases = 0, reported = 0;  // pages read, pages written, blocks erased (one line at the end of the run)
+    std::uint64_t file_reads = 0, file_changes = 0, file_reported = 0;
 };
 
 std::uint32_t g_send3[16];
@@ -156,10 +158,9 @@ void controller(int port, std::size_t at, std::uint32_t out_size) {
             put(7, p.axes[2]);
             put(8, p.axes[3]);
         }
-        if (p.mode == kPressure) {
-            static const int kBits[12] = {5, 7, 4, 6, 12, 13, 14, 15, 10, 11, 8, 9};
-            for (int i = 0; i < 12; ++i) put(9 + static_cast<std::size_t>(i), (p.buttons >> kBits[i]) & 1u ? f.pressure[kBits[i]] : 0x00);
-        }
+        if (p.mode == kPressure)
+            for (std::size_t i = 0; i < kPressureButtons.size(); ++i)
+                put(9 + i, (p.buttons >> kPressureButtons[i]) & 1u ? f.pressure[kPressureButtons[i]] : 0);
     };
     switch (cmd) {
     case 0x40:
@@ -176,7 +177,7 @@ void controller(int port, std::size_t at, std::uint32_t out_size) {
             if (f.motors[i] == 0x00) small = in[3 + i] & 1u;
             if (f.motors[i] == 0x01) large = in[3 + i];
         }
-        f.rumble.store(static_cast<std::uint16_t>(small | (large << 8)), std::memory_order_relaxed);
+        set_controller_motors(port, small != 0, large);
         break;
     }
     case 0x43:
@@ -923,6 +924,12 @@ void flush_cards_now(bool hurry) {
         std::fprintf(stderr, "[mc] card use so far: %llu page reads, %llu page writes, %llu block erases\n", static_cast<unsigned long long>(c.reads),
                      static_cast<unsigned long long>(c.writes), static_cast<unsigned long long>(c.erases));
     }
+    const auto files = c.file_reads + c.file_changes;
+    if (!hurry && files != c.file_reported) {
+        c.file_reported = files;
+        std::fprintf(stderr, "[mc] native card use so far: %llu file reads, %llu file changes\n",
+                     static_cast<unsigned long long>(c.file_reads), static_cast<unsigned long long>(c.file_changes));
+    }
 }
 
 // After a crash. The card file is written 50 frames (under a second) after the game's last card write, so a card that changed
@@ -955,6 +962,103 @@ bool card_image(std::vector<std::uint8_t> &out, bool wait) {
     if (!hold.owns_lock()) return false;
     out = c.data;
     return true;
+}
+
+namespace {
+
+card::Timestamp card_timestamp() {
+    const auto now = static_cast<std::time_t>(rtc_seconds() + 9 * 3600);
+    std::tm date{};
+#ifdef _WIN32
+    gmtime_s(&date, &now);
+#else
+    gmtime_r(&now, &date);
+#endif
+    const unsigned year = date.tm_year + 1900;
+    return {0, static_cast<std::uint8_t>(date.tm_sec), static_cast<std::uint8_t>(date.tm_min),
+            static_cast<std::uint8_t>(date.tm_hour), static_cast<std::uint8_t>(date.tm_mday),
+            static_cast<std::uint8_t>(date.tm_mon + 1), static_cast<std::uint8_t>(year),
+            static_cast<std::uint8_t>(year >> 8)};
+}
+
+void card_changed(card::Status status) {
+    if (status != card::Status::ok) return;
+    ++g_card.file_changes;
+    g_card.quiet = 0;
+    g_card.dirty = true;
+}
+
+}
+
+card::Result card_capacity() {
+    std::lock_guard hold(g_card.lock);
+    return card::free_clusters(g_card.data);
+}
+
+card::Result list_card_files(std::string_view pattern, std::size_t skip, std::span<card::Entry> entries) {
+    std::lock_guard hold(g_card.lock);
+    return card::list(g_card.data, pattern, skip, entries);
+}
+
+card::Result count_card_files(std::string_view pattern, std::size_t skip) {
+    std::lock_guard hold(g_card.lock);
+    return card::count(g_card.data, pattern, skip);
+}
+
+card::Status stat_card_file(std::string_view path, card::Entry &entry) {
+    std::lock_guard hold(g_card.lock);
+    return card::stat(g_card.data, path, entry);
+}
+
+card::Result read_card_data(std::string_view path, std::size_t offset, std::span<std::uint8_t> destination) {
+    std::lock_guard hold(g_card.lock);
+    const auto result = card::read(g_card.data, path, offset, destination);
+    if (result.status == card::Status::ok) ++g_card.file_reads;
+    return result;
+}
+
+card::Result write_card_data(std::string_view path, std::size_t offset, std::span<const std::uint8_t> source) {
+    std::lock_guard hold(g_card.lock);
+    const auto result = card::write(g_card.data, path, offset, source, card_timestamp());
+    card_changed(result.status);
+    return result;
+}
+
+card::Status create_card_file(std::string_view path) {
+    std::lock_guard hold(g_card.lock);
+    const auto status = card::create(g_card.data, path, card_timestamp());
+    card_changed(status);
+    return status;
+}
+
+card::Status create_card_directory(std::string_view path) {
+    std::lock_guard hold(g_card.lock);
+    const auto status = card::mkdir(g_card.data, path, card_timestamp());
+    card_changed(status);
+    return status;
+}
+
+card::Status set_card_directory_mode(std::string_view path, std::uint16_t mode) {
+    std::lock_guard hold(g_card.lock);
+    const auto status = card::set_directory_mode(g_card.data, path, mode);
+    card_changed(status);
+    return status;
+}
+
+card::Status delete_card_entry(std::string_view path) {
+    std::lock_guard hold(g_card.lock);
+    const auto status = card::erase(g_card.data, path, card_timestamp());
+    card_changed(status);
+    return status;
+}
+
+card::Status format_card(bool formatted) {
+    std::lock_guard hold(g_card.lock);
+    if (!g_card.present) return card::Status::absent;
+    if (formatted) g_card.data = formatted_pc_card();
+    else std::ranges::fill(g_card.data, 0xff);
+    card_changed(card::Status::ok);
+    return card::Status::ok;
 }
 
 std::uint32_t read(std::uint32_t a) {
@@ -1025,7 +1129,27 @@ void set_pressure(int pad, int button, std::uint8_t value) {
 }
 
 void set_connected(int pad, bool connected) {
-    if (pad >= 0 && pad < 2) g_pads[pad].connected = g_plugged[pad] = connected;
+    if (pad < 0 || pad >= 2) return;
+    g_pads[pad].connected = g_plugged[pad] = connected;
+    if (!connected) g_feel[pad].rumble.store(0, std::memory_order_relaxed);
+}
+
+ControllerSample controller_sample(unsigned port) {
+    if (port >= std::size(g_pads)) return {};
+    const auto &pad = g_pads[port];
+    ControllerSample sample{pad.connected, pad.buttons};
+    std::ranges::copy(pad.axes, sample.axes.begin());
+    for (std::size_t i = 0; i < kPressureButtons.size(); ++i) {
+        const auto button = kPressureButtons[i];
+        if ((pad.buttons >> button) & 1u) sample.pressure[i] = g_feel[port].pressure[button];
+    }
+    return sample;
+}
+
+bool set_controller_motors(unsigned port, bool small, std::uint8_t large) {
+    if (port >= std::size(g_pads) || !g_pads[port].connected) return false;
+    g_feel[port].rumble.store(static_cast<std::uint16_t>(small | (large << 8)), std::memory_order_relaxed);
+    return true;
 }
 
 std::uint16_t rumble(int pad) { return pad >= 0 && pad < 2 ? g_feel[pad].rumble.load(std::memory_order_relaxed) : 0; }

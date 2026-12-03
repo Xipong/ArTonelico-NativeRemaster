@@ -102,13 +102,19 @@ struct ActorPlacementRun {
     FieldPlacementRun placements;
     scene_source::WorldActorPose pose;
 };
+struct RoomPlacementRun {
+    std::shared_ptr<const scene_source::Camera> camera;
+    std::shared_ptr<const at1_geometry::WorldRoomRoster> roster;
+    unsigned first{},count{};
+    scene_source::WorldRoomView view;
+};
 struct RetainedWorldBatch {
     std::shared_ptr<const at1_geometry::WorldBatchLease> lease;
     scene_source::Camera camera;
     std::uint64_t frame{};
 };
 using WorldWork=std::variant<scene_source::WorldDraw,std::vector<scene_source::WorldDraw>,
-    FieldPlacementRun,ActorPlacementRun,RetainedWorldBatch,screen_source::Draw,scene_source::WorldMaterial>;
+    FieldPlacementRun,ActorPlacementRun,RoomPlacementRun,RetainedWorldBatch,screen_source::Draw,scene_source::WorldMaterial>;
 // Emulation-only cursor. The stream owns the run until the marker is retired.
 // A matching unpublished queue receipt makes it safe to extend in place.
 struct PendingFieldPlacements {
@@ -194,7 +200,8 @@ void apply_world_material(const scene_source::WorldMaterial &);
 void draw_world(const scene_source::WorldDraw &,bool raster=true,const scene_source::Camera *camera=nullptr,
                 std::optional<std::uint64_t> frame={});
 void draw_field_placement(const scene_source::WorldDraw &,const scene_source::Camera &,
-                          std::uint64_t frame,bool raster=true,const scene_source::WorldActorPose *actor=nullptr);
+                          std::uint64_t frame,bool raster=true,const scene_source::WorldActorPose *actor=nullptr,
+                          const scene_source::WorldRoomView *room=nullptr);
 void draw_screen(const screen_source::Draw &, bool raster=true);
 void apply_native_display(const ::at1::display_resources::Turn &);
 void apply_native_surface(const ::at1::surface_resources::Turn &);
@@ -312,6 +319,15 @@ void draw_placement_run(const ActorPlacementRun &run,bool raster) {
     draw_placement_run(run.placements,raster,&run.pose);
 }
 
+void draw_placement_run(const RoomPlacementRun &run,bool raster) {
+    if(auto *trace=draw_trace::current) [[unlikely]] {
+        ++trace->placement_rosters;
+        trace->placement_roster_draws+=run.count;
+    }
+    for(unsigned i=run.first;i<run.first+run.count;++i)
+        draw_field_placement((*run.roster)[i],*run.camera,run.camera->sample,raster,nullptr,&run.view);
+}
+
 template<class Run>
 bool submit_placement_run(Run run) {
     if (!queue::active()) {
@@ -328,6 +344,14 @@ bool submit_world_placement_batch(Cpu &,unsigned,
                                   const std::shared_ptr<const scene_source::Camera> &camera,std::uint64_t frame) {
     if (!gpu_on() || !roster || roster->empty() || !camera) return false;
     return submit_placement_run(FieldPlacementRun{camera,{},roster,roster->size(),frame});
+}
+
+bool submit_world_room(Cpu &,const std::shared_ptr<const at1_geometry::WorldRoomRoster> &roster,
+                       const std::shared_ptr<const scene_source::Camera> &camera,unsigned first,
+                       unsigned count,const scene_source::WorldRoomView &view) {
+    if(!gpu_on() || !roster || !camera || first>roster->size() || !count ||
+       count>roster->size()-first || !scene_source::finite(view.billboard))return false;
+    return submit_placement_run(RoomPlacementRun{camera,roster,first,count,view});
 }
 
 bool submit_world_actor(Cpu &,unsigned,const std::shared_ptr<const at1_geometry::WorldPlacementRoster> &roster,
@@ -555,6 +579,7 @@ void consume_world_geometry(const queue::Header &header,const std::uint8_t *payl
             }
             else if(const auto *run=std::get_if<FieldPlacementRun>(&work.group)) draw_placement_run(*run,raster);
             else if(const auto *actor=std::get_if<ActorPlacementRun>(&work.group)) draw_placement_run(*actor,raster);
+            else if(const auto *room=std::get_if<RoomPlacementRun>(&work.group)) draw_placement_run(*room,raster);
             else if(const auto *screen=std::get_if<screen_source::Draw>(&work.group))draw_screen(*screen,raster);
             else apply_world_material(std::get<scene_source::WorldMaterial>(work.group));
         },StampScope::source)
@@ -1007,7 +1032,8 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
 }
 
 void draw_field_placement(const scene_source::WorldDraw &instance,const scene_source::Camera &camera,
-                          std::uint64_t frame,bool raster,const scene_source::WorldActorPose *actor) {
+                          std::uint64_t frame,bool raster,const scene_source::WorldActorPose *actor,
+                          const scene_source::WorldRoomView *room) {
     // Every field placement authors one complete texture selection. The
     // ordered material latch still records it for subsequent native authors.
     if (instance.material) apply_world_material(*instance.material);
@@ -1018,7 +1044,7 @@ void draw_field_placement(const scene_source::WorldDraw &instance,const scene_so
         ++g_setup_generation;
         if (!raster) load_world_palette(*instance.tex0,instance.palette_source);
     }
-    if (raster) gpu::draw_world_geometry(g_state,instance,&camera,frame,actor);
+    if (raster) gpu::draw_world_geometry(g_state,instance,&camera,frame,actor,room);
 }
 
 void draw_world(const scene_source::WorldDraw &draw,bool raster,const scene_source::Camera *camera,
@@ -1136,6 +1162,7 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     at1_geometry::world_placement_submit.store(submit_world_placement,std::memory_order_release);
     at1_geometry::world_ordered_part_submit.store(submit_world_ordered_part,std::memory_order_release);
     at1_geometry::world_placement_batch_submit.store(submit_world_placement_batch,std::memory_order_release);
+    at1_geometry::world_room_submit.store(submit_world_room,std::memory_order_release);
     at1_geometry::world_actor_submit.store(submit_world_actor,std::memory_order_release);
     at1_geometry::finish_world_placements.store(finish_field_placements,std::memory_order_release);
     screen_source::submit.store(submit_screen,std::memory_order_release);

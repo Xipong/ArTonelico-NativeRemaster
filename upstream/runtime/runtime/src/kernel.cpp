@@ -17,7 +17,12 @@
 #include "ps2/items_confirmation_setter.hpp"
 #include "ps2/battle_pointer_setter.hpp"
 #include "at1_battle_pointer.hpp"
-#include "at1_model_depth_order.hpp"
+#include "at1_battle_initiative.hpp"
+#include "at1_actor_projection.hpp"
+#include "at1_battle_targets_source.hpp"
+#include "at1_model_collection.hpp"
+#include "at1_game_cadence.hpp"
+#include "at1_event_vm.hpp"
 #include <chrono>
 #include <thread>
 
@@ -129,7 +134,6 @@ bool g_recipe_call = false, g_battle_call = false;
 std::vector<std::uint32_t> g_guest_calls;
 bool g_reschedule = false;
 std::vector<int> g_pending_alarms;
-std::uint32_t g_vsync_flag = 0, g_vsync_data = 0;
 std::uint32_t g_osd_config = 0;
 // Display-buffer changes are diagnostic only. Native host clocks own the
 // simulation rate; this counter never changes scheduling or thread state.
@@ -259,6 +263,10 @@ std::uint32_t run_guest(Cpu &c, std::uint32_t address, std::uint32_t a0, std::ui
     while (!halted()) {
         c.pc &= ~kUnwind;
         if (c.pc == kHandlerReturn) break;
+        if (advance_cadence_wait(c)) {
+            preempt(c);
+            continue;
+        }
         if (c.budget <= 0) set_budget(c, 20000);
         dispatch(c, 0, 0);
     }
@@ -363,6 +371,8 @@ int create_thread(Cpu &c) {
 }
 
 void reset_thread(Thread &t, std::uint32_t argument) {
+    at1_actor_projection::discard_thread(t.id);
+    at1_game_cadence::discard_thread(t.id);
     renew_thread_incarnation(t.id);
     std::memset(&t.context, 0, sizeof t.context);
     t.context.pc = t.entry;
@@ -377,7 +387,10 @@ void reset_thread(Thread &t, std::uint32_t argument) {
 
 // A thread that ends, by exit or by termination, goes back to its initial priority.
 void make_dormant(Thread &t) {
-    at1_model_depth_order::discard_thread(t.id);
+    at1_actor_projection::discard_thread(t.id);
+    at1_model_collection::discard_thread(t.id);
+    at1_game_cadence::discard_thread(t.id);
+    at1_event_vm::discard_thread(t.id);
     if (t.id>0 && t.id<static_cast<int>(g_thread_incarnations.size())) g_thread_incarnations[t.id]=0;
     t.status = kDormant;
     t.wait = kWaitNone;
@@ -984,7 +997,7 @@ bool set_battle_pointer_focus(Cpu &c, std::uint32_t continuation,
         ld16(ring+8)!=100 || ld16(ring+10)!=100 || ld8(ring+12)!=128 || ld8(ring+13)!=1 ||
         ld32(ring+1464)!=ld32(ring+1468) || ld32(ring+1516)!=128 ||
         ld8(ring+40+ordinal)!=3 || ld8(ring+1144+32*ordinal)!=3 || at1_battle_pointer::pad_activity(ld32(0xadea30),ld32(0xadea28))) return false;
-    const auto turn=ld32(owner+0xcd224);
+    const auto turn=std::uint32_t(at1_battle_initiative::encounter.acting(owner));
     std::uint32_t actor=0;
     for (unsigned slot=0;slot<23;++slot) {
         const auto a=owner+0xdfee0+35904*slot;
@@ -997,11 +1010,12 @@ bool set_battle_pointer_focus(Cpu &c, std::uint32_t continuation,
     if (!actor || id>9) return false;
     const auto source=0x4a3468u+96u*id;
     auto same_command=[&] {
-        return ld32(owner+0xcd224)==turn && ld8(actor+35817) && ld32(actor+36)==turn &&
-            ld32(actor+32)==0 && ld8(actor+588+id) && ld8(actor+578+id) &&
-            ld16(ring+1444+2*ordinal)==id && ld32(ring+1136+32*ordinal)==source &&
-            ld32(0x8909b0+4*id)==source && ld32(0x88e590+4*id)==id &&
-            ld8(ring+40+ordinal)==3 && ld8(ring+1144+32*ordinal)==3;
+        return std::uint32_t(at1_battle_initiative::encounter.acting(owner))==turn &&
+               ld8(actor+35817) && ld32(actor+36)==turn &&
+               ld32(actor+32)==0 && ld8(actor+588+id) && ld8(actor+578+id) &&
+               ld16(ring+1444+2*ordinal)==id && ld32(ring+1136+32*ordinal)==source &&
+               ld32(0x8909b0+4*id)==source && ld32(0x88e590+4*id)==id &&
+               ld8(ring+40+ordinal)==3 && ld8(ring+1144+32*ordinal)==3;
     };
     if (!same_command()) return false;
     auto fingerprint=[](unsigned a,unsigned n) {
@@ -1053,6 +1067,7 @@ bool set_battle_pointer_focus(Cpu &c, std::uint32_t continuation,
 
 bool set_battle_target_pointer_focus(Cpu &c, std::uint32_t continuation,
                                      std::uint32_t target, int target_id) {
+    using namespace at1_battle_targets;
     auto ram=[](std::uint32_t a,std::uint32_t n) {
         return a>=0x100000 && a<=kRamSize && n<=kRamSize-a;
     };
@@ -1062,7 +1077,7 @@ bool set_battle_target_pointer_focus(Cpu &c, std::uint32_t continuation,
         g_battle_call || g_recipe_call || g_text_call || g_in_handler ||
         !g_guest_calls.empty() || g_reschedule || !g_pending_alarms.empty() ||
         halted() || (c.pc&kUnwind) || must_unwind() || hw::intc_pending() || hw::dmac_pending() ||
-        (c.cop0[12]&7)!=1 || c.budget<battle_target_pointer_setter_budget) return false;
+        (c.cop0[12]&7)!=1) return false;
     const auto owner=ld32(0x863dd0), sp=c.r[29].w[0];
     if (continuation!=0x1e2704 || !owner || (owner&15) || !ram(owner,0x1b2ba0) ||
         target!=owner+0xcce70 || c.r[4].w[0]!=target || c.r[20].w[0]!=owner ||
@@ -1072,13 +1087,16 @@ bool set_battle_target_pointer_focus(Cpu &c, std::uint32_t continuation,
         !t->stack_size || !ram(t->stack,t->stack_size) || sp-16<t->stack ||
         std::uint64_t(sp)+96>std::uint64_t(t->stack)+t->stack_size ||
         ld32(sp+40)!=0x1cf874 || ld32(sp+88)!=0x1d12d8 ||
-        ld32(continuation)!=0x27bdfff0 || !has_code(continuation) || !has_code(0x1e268c) ||
+        ld32(continuation)!=0x27bdfff0 || !has_code(continuation) ||
         at1_battle_pointer::pad_activity(ld32(0xadea30),ld32(0xadea28))) return false;
-    auto s16=[](unsigned a) { return static_cast<std::int16_t>(ld16(a)); };
-    const int count=s16(target+84), selected=s16(target), horizontal=s16(target+2);
-    if (count<1 || count>8 || s16(target+86)!=count || selected<0 || selected>=count ||
+    const auto *plan=encounter.find(target);
+    if (!plan || !plan->committed().empty()) return false;
+    const auto ids=plan->ordered(Order::ascending_x), horizontal_ids=plan->ordered(Order::descending_z);
+    const int count=int(ids.size()), selected=plan->ordinal(Order::ascending_x);
+    const int horizontal=plan->ordinal(Order::descending_z);
+    if (count<1 || count>8 || horizontal_ids.size()!=ids.size() || selected<0 || selected>=count ||
         horizontal<0 || horizontal>=count || target_id<0 || target_id>32767 ||
-        ld16(target+104) || ld16(owner+0x1a8000+6340) || ld16(owner+0x1a8000+6342)) return false;
+        ld16(owner+0x1a8000+6340) || ld16(owner+0x1a8000+6342)) return false;
     // Resolve actual IDs, never actor-slot ordinals. Duplicate live IDs are not
     // a unique owner, even if one of the duplicates belongs to the other side.
     auto actor_for=[&](std::uint32_t id) {
@@ -1092,12 +1110,11 @@ bool set_battle_target_pointer_focus(Cpu &c, std::uint32_t continuation,
         }
         return result;
     };
-    const auto turn=ld32(owner+0xcd224), actor=actor_for(turn);
-    if (!actor || ld32(actor+32)!=0 || ld16(actor+598) || ld16(actor+606)) return false;
-    std::array<int,8> ids{}, horizontal_ids{};
+    const auto turn=std::uint32_t(at1_battle_initiative::encounter.acting(owner)), actor=actor_for(turn);
+    if (!actor || turn!=unsigned(plan->actor()) || ld32(actor+32)!=0 || ld16(actor+598) || ld16(actor+606))
+        return false;
     int ordinal=-1, horizontal_ordinal=-1;
     for (int i=0;i<count;++i) {
-        ids[i]=s16(target+4+2*i); horizontal_ids[i]=s16(target+44+2*i);
         if (ids[i]<0) return false;
         const auto a=actor_for(static_cast<unsigned>(ids[i]));
         if (!a || ld32(a+32)!=1 || !ld8(a+8) || !ld8(a+35792) ||
@@ -1110,61 +1127,8 @@ bool set_battle_target_pointer_focus(Cpu &c, std::uint32_t continuation,
     for (int i=0;i<count;++i)
         if (std::find(ids.begin(),ids.begin()+count,horizontal_ids[i])==ids.begin()+count) return false;
     if (ordinal<0 || horizontal_ordinal<0 || ids[selected]!=horizontal_ids[horizontal]) return false;
-    std::uint64_t hash=14695981039346656037ull;
-    for (unsigned a=0x1e268c;a<0x1e2704;++a) hash=(hash^ld8(a))*1099511628211ull;
-    // Full 120-byte original ELF leaf, not just its entry opcode. No stack or
-    // nested calls; at most 8+8 list entries, <=246 generated budget units.
-    if (hash!=0xc57c554724c91081ull) return false;
-    std::array<std::uint8_t,104> list_bytes{};
-    for (unsigned i=0;i<list_bytes.size();++i) list_bytes[i]=ld8(target+4+i);
-    auto actors=[&]() {
-        std::array<std::array<unsigned,9>,23> result{};
-        for (unsigned slot=0;slot<23;++slot) {
-            const auto a=owner+0xdfee0+35904*slot;
-            result[slot]={ld32(a+32),ld32(a+36),ld8(a+35817),ld8(a+8),
-                          ld8(a+35792),ld8(a+35793),ld8(a+35815),ld16(a+598),ld16(a+606)};
-        }
-        return result;
-    };
-    const auto actor_bytes=actors();
-    const Cpu saved=c;
-    const int identity=g_current, wait_id=t->wait_id;
-    const auto stack=t->stack, stack_size=t->stack_size;
-    g_battle_call=true;
-    auto fatal=[&]() -> void {
-        halt("AT1 battle target setter partial execution; cold restart required");
-        throw std::runtime_error("AT1 checked battle target setter invariant failed");
-    };
-    try {
-        c.r[4].sd[0]=target; c.r[5].sd[0]=target_id;
-        c.r[31].sd[0]=continuation; c.pc=0x1e268c;
-        // The real dispatcher reaches unit_0038 entry319. Keep ordinary AOT
-        // safepoints, original COP0 and the caller's reserve: no refill/pumping.
-        dispatch(c,0,0);
-        if (halted() || c.pc!=continuation || c.budget<0 || c.budget>=saved.budget ||
-            saved.budget-c.budget>battle_target_pointer_setter_budget ||
-            g_current!=identity || current()!=t || t->id!=identity || t->status!=kRun ||
-            t->wait!=kWaitNone || t->wait_id!=wait_id || t->stack!=stack || t->stack_size!=stack_size ||
-            !g_battle_call || g_recipe_call || g_text_call || g_in_handler || !g_guest_calls.empty() ||
-            must_unwind() || hw::intc_pending() || hw::dmac_pending() ||
-            c.r[29].w[0]!=sp || std::memcmp(c.cop0,saved.cop0,sizeof c.cop0) ||
-            c.r[28].w[0]!=0xa7ea70 || c.r[20].w[0]!=owner || c.r[4].w[0]!=target ||
-            c.r[31].w[0]!=continuation || ld32(sp+40)!=0x1cf874 || ld32(sp+88)!=0x1d12d8 ||
-            ld32(0x863dd0)!=owner || ld32(owner+0xcd224)!=turn || actors()!=actor_bytes ||
-            ld16(owner+0x1a8000+6340) || ld16(owner+0x1a8000+6342) ||
-            s16(target)!=ordinal || s16(target+2)!=horizontal_ordinal ||
-            s16(target+4+2*ordinal)!=target_id || s16(target+44+2*horizontal_ordinal)!=target_id ||
-            at1_battle_pointer::pad_activity(ld32(0xadea30),ld32(0xadea28))) fatal();
-        for (unsigned i=0;i<list_bytes.size();++i) if (ld8(target+4+i)!=list_bytes[i]) fatal();
-        const auto budget=c.budget;
-        c=saved; c.budget=budget; g_battle_call=false;
-        return true;
-    } catch (...) {
-        // Native ordinals MAY already be written. Never restore RAM or forge
-        // completion; retain the actual CPU/trap and the latched battle guard.
-        halt("AT1 checked battle target setter failed; cold restart required");
-        throw;
-    }
+    encounter.require(target).focus(target_id);
+    return true;
 }
 
 void reset() {
@@ -1300,10 +1264,6 @@ void on_vblank_start() {
                          static_cast<unsigned long long>(decoded - g_display_decode_commands));
         g_display_decode_commands = decoded;
     }
-    if (!g_vsync_flag) return;
-    st32(g_vsync_flag, 1);
-    if (g_vsync_data) st64(g_vsync_data, hw::graphics_status());
-    g_vsync_flag = g_vsync_data = 0;
 }
 
 void wake_idle() { g_reschedule = true; }
@@ -1628,7 +1588,6 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
     case 0x5B: case 0x6B: ret(c, 0); break;
     case 0x70: ret(c, static_cast<std::int64_t>(hw::graphics_interrupt_mask())); break;
     case 0x71: { const std::uint64_t old = hw::graphics_interrupt_mask(); hw::set_graphics_interrupt_mask(arg(c, 0)); ret(c, static_cast<std::int64_t>(old)); break; }
-    case 0x73: g_vsync_flag = arg(c, 0); g_vsync_data = arg(c, 1); ret(c, 0); break;
     case 0x74:
         if (arg(c, 0) < 0x100u) st32(kSyscallTable + arg(c, 0) * 4u, arg(c, 1));
         else std::fprintf(stderr, "[sys] SetSyscall(0x%X) not supported\n", arg(c, 0));
@@ -1742,7 +1701,6 @@ const char *syscall_name(std::uint32_t n) {
     case 0x68: return "iFlushCache";
     case 0x70: return "GsGetIMR";
     case 0x71: return "GsPutIMR";
-    case 0x73: return "SetVSyncFlag";
     case 0x74: return "SetSyscall";
     case 0x76: return "SifDmaStat";
     case 0x77: return "SifSetDma";
@@ -1853,8 +1811,6 @@ void state(ps2::state::Stream &s) {
     s.pod(g_order);
     s.pod(g_reschedule);
     s.vec(g_pending_alarms);
-    s.pod(g_vsync_flag);
-    s.pod(g_vsync_data);
     s.pod(g_osd_config);
     s.pod(g_boot_argc);
     s.pod(g_boot_argv);

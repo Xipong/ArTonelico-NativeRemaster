@@ -27,6 +27,7 @@ SPANS={
     ),
     'unit_0004.cpp': (
         (0x113c28,0x113c30,'loaded','d6898a8179446ccbaf7025c39444e6018aed3585b75e58235e69dbe8d60b166a'),
+        (0x113e68,0x113e98,'palette','04d67945ecc40d1495f439f3bb095ca4f56b39d005937fdac69616b4173061ef'),
     ),
     'unit_0020.cpp': (
         (0x183cf4,0x183cfc,'forget_placement','b4945de77becfe242cd0f0a4e9633b17b90582125319cc08c659769044f9063a'),
@@ -66,6 +67,11 @@ def instrument_unit(name,text,elf):
                 '    ps2::at1_texture_manager::retire(c,ps2::at1_texture_manager::indexed_descriptor(c.r[4].w[0]));\n'
                 '    c.budget-=12;c.pc=c.r[31].w[0];return;\n')
             replacement+='\n'.join(labels[1:])+'\n    throw std::runtime_error("Retired texture placement release");\n'
+        elif kind=='palette':
+            store='st16((c.r[12].w[0] + 304u), static_cast<std::uint16_t>(c.r[5].w[0]));'
+            if old.count(store)!=2:raise ValueError('texture palette selector changed')
+            replacement=old.replace(store,
+                'ps2::at1_texture_manager::select_palette(c.r[12].w[0], static_cast<std::uint16_t>(c.r[5].w[0]));')
         else:
             replacement=labels[0]+'\n'
             if kind=='loaded':replacement+='    set32(c.r[2],1);\n'

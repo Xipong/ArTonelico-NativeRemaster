@@ -75,6 +75,13 @@ inline std::atomic<std::uint64_t> publication_epoch{1};
 // Descriptor retirements leave the renderer epoch intact. The EE owner
 // uses this revision to revoke retained asset schedules before their next draw.
 inline std::uint64_t descriptor_revision=1;
+// Authored room materials subscribe to the actual texture lifetime event.
+// The revision still serves the separately scoped local-list transport.
+using DescriptorChanged=void (*)(std::uint64_t);
+inline std::atomic<DescriptorChanged> descriptor_changed{};
+inline void changed_descriptor(std::uint64_t object) {
+    if(const auto notify=descriptor_changed.load(std::memory_order_acquire))notify(object);
+}
 // GPU initialization can revoke all resources on another thread. Only the
 // epoch crosses that boundary; the producer remains the sole cache writer.
 inline void reset_publications() noexcept {
@@ -189,7 +196,10 @@ inline void invalidate(std::uint64_t object,unsigned part=2) {
         descriptors_retired|=remove && !source.native();
         return remove;
     });
-    if(descriptors_retired)++descriptor_revision;
+    if(descriptors_retired) {
+        ++descriptor_revision;
+        changed_descriptor(object);
+    }
     if (!object || object==battle_atlas_descriptor) {
         if (part!=1) {
             values.battle_atlas.image_ready=false;
@@ -203,8 +213,10 @@ inline void invalidate(std::uint64_t object,unsigned part=2) {
 // RAM/device replacement still revokes all families through their epochs.
 inline void invalidate_descriptors() {
     auto &values=publications();
-    if(std::erase_if(values.sources,[](const auto &source) {return !source.native();}))
+    if(std::erase_if(values.sources,[](const auto &source) {return !source.native();})) {
         ++descriptor_revision;
+        changed_descriptor(0);
+    }
     values.battle_atlas={};
 }
 // Retire every image/palette bank for an authored descriptor. Zero is the

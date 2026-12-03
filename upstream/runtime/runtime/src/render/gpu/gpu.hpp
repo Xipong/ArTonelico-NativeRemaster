@@ -49,7 +49,8 @@ void draw(const State &s, const Vertex *v, int count, std::uint32_t sample_u=0);
 void draw_raster_band(const State &,const Vertex *,const ::at1::display_resources::RasterBand &);
 // Direct, ordered source object: transforms/camera never rebuild local vertices.
 void draw_world_geometry(const State &,const scene_source::WorldDraw &,const scene_source::Camera *camera=nullptr,
-                         std::optional<std::uint64_t> frame=std::nullopt,const scene_source::WorldActorPose *actor=nullptr);
+                         std::optional<std::uint64_t> frame=std::nullopt,const scene_source::WorldActorPose *actor=nullptr,
+                         const scene_source::WorldRoomView *room=nullptr);
 void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes);
 void prepare_world_geometry(const scene_source::WorldMeshResource &);
 void prepare_world_geometry_batch(std::span<const scene_source::WorldMeshResource>);

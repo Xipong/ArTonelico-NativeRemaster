@@ -90,8 +90,7 @@ public:
         if (result_.valid() || !job.b || job.b > (2u<<20)/disc::kSector) return;
         try {
             const auto bytes=std::size_t(job.b)*disc::kSector;
-            auto source=job.kind==kJobFsvRead ? disc::prepare_native_ee_read(job.a,job.b) :
-                disc::prepare_native_read(std::uint64_t(job.a)*disc::kSector,bytes);
+            auto source=disc::prepare_native_read(std::uint64_t(job.a)*disc::kSector,bytes);
             if (!source.read) return;
             std::lock_guard lock(mutex_);
             if (busy_) return; // canceled prior work never delays admission

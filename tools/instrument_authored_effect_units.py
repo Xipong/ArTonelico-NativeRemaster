@@ -39,8 +39,14 @@ RETIRED_VU1_WRITERS = {
 }
 HIP_PREPARE_UNIT = 'unit_008D.cpp'
 HIP_REBUILT_SHAPE_UNIT = 'unit_0014.cpp'
-HIP_REBUILT_SHAPE = (0x150a24, 0x151134,
-    'e1460329b65f6b42b1cb6cded0a5db1c7aba52b131781c946d74f7a1c31f4a3d')
+HIP_ORDERED_SHAPE = (
+    (0x150a24, 0x151134, 'e1460329b65f6b42b1cb6cded0a5db1c7aba52b131781c946d74f7a1c31f4a3d',
+     'admit_model_order'),
+    (0x151134, 0x1511f0, '7a0b19439de4d8b3a44b7214670424c37bb266666d5414b4b9ef318a528a6635',
+     'retire_model_order'),
+    (0x1511f0, 0x15181c, '26fbf072cba5245e45e67844ba0886aba6360dccbb8d64cfa3c25d4cafc22649',
+     None),
+)
 HIP_PREPARE_RANGE = (
     (0x337d08,0x337da0,'84a8e0da91cdfea07c43bd42f9a94679926b9bb231d9252b1c8c58e2e277b297',
      ((0x337d08,'begin'),(0x337d30,'allocated'),(0x337d40,'allocation_error'),
@@ -56,14 +62,25 @@ HIP_SHAPE_RANGES = (
      ((0x33b888,'mesh'),(0x33b8b0,'next_mesh'))),
 )
 
+# HiP gameplay owners are kept separate from Shape and GS publication.
+HIP_ATTACHMENT_UNIT = 'unit_0015.cpp'
+HIP_JOINT_UNIT = 'unit_0013.cpp'
+HIP_POSE_UNITS = {'unit_008F.cpp', HIP_REBUILT_SHAPE_UNIT, HIP_JOINT_UNIT}
+# Three scene collection callers share the model layout but have independent
+# source events for their stage, battle and inventory activation gates.
+MODEL_EVENT_UNITS = {'unit_0073.cpp', 'unit_0088.cpp'}
+
 SCOPES = {
     **{name: () for name in RETIRED_VU1_WRITERS},
     HIP_SHAPE_UNIT: (),
     HIP_PREPARE_UNIT: (),
     HIP_REBUILT_SHAPE_UNIT: (),
+    HIP_JOINT_UNIT: (),
+    'unit_008F.cpp': (),
     'unit_000B.cpp': (), # raw attached battle camera transform
     'unit_001D.cpp': (), # ordinary pooled HSE actor/descriptor lifecycle
     'unit_001E.cpp': (), # resident surface leaves
+    **{name: () for name in MODEL_EVENT_UNITS},
     'unit_001F.cpp': (
         (0x17f244,0x17f24c,'dab810980ad223bdc886d125042cbe44f0d3c0e233819f05341e9820b91abba4'),
         (0x17f1a0,0x17f1a8,'0730db8a7c495e1765d5d21cde94788fa087eb2d83ba13352a6a5baf29985bf4'),
@@ -163,7 +180,7 @@ PARTICLE_INGRESS = '#include "at1_battle_particle_ingress.hpp"\n'
 RESULT = 'at1-authored-effect-instrumentation.json'
 FORMAT = 'at1-authored-effect-source-v1'
 PRODUCTION = 'effect-families'
-EFFECT_UNITS = {'unit_000B.cpp', 'unit_0018.cpp', 'unit_001E.cpp', 'unit_001F.cpp', 'unit_001D.cpp', 'unit_0009.cpp', 'unit_000A.cpp', *RETIRED_VU1_WRITERS, HIP_SHAPE_UNIT, HIP_PREPARE_UNIT, HIP_REBUILT_SHAPE_UNIT}
+EFFECT_UNITS = {'unit_000B.cpp', 'unit_0018.cpp', 'unit_001E.cpp', 'unit_001F.cpp', 'unit_001D.cpp', 'unit_0009.cpp', 'unit_000A.cpp', *RETIRED_VU1_WRITERS, HIP_SHAPE_UNIT, HIP_PREPARE_UNIT, *HIP_POSE_UNITS, *MODEL_EVENT_UNITS}
 
 
 def units_for(profile):
@@ -259,46 +276,42 @@ def authenticate_projected_hse(name, text):
 
 
 def replace_actor_projector(text):
-    # The authenticated generated switch has three legal entries. Replacing
-    # the complete interval means the old body cannot execute in PLAYER.
+    # A complete HSE part is one native operation. The original loop's entries
+    # remain numbered in the generated switch, with no executable continuation.
     first, end = 0x128f2c, 0x12903c
     source = body(text,first,end)
-    entries = ((0x128f2c,'begin'),(0x128f48,'vertex'),(0x128ff8,'finish_y'))
     prefix, suffix = text.split(source)
     for pc in (0x128fc0,0x128fc8,0x129010,0x129034):
         if f'L_{pc:08X}' in prefix or f'L_{pc:08X}' in suffix:
             raise ValueError('new external actor projector continuation')
-    target = ''.join(f'\nL_{pc:08X}:\n    ps2::at1_scene_lists::project_actor(c, '
-                     f'ps2::at1_scene_lists::ActorProjectionEntry::{entry});\n    return;'
-                     for pc,entry in entries)
-    return '#include "at1_scene_lists.hpp"\n'+prefix+target+suffix
+    target = ('\nL_00128F2C:\nL_00128F48:\nL_00128FF8:\n'
+              '    throw std::runtime_error("Retired HSE projector instruction continuation");')
+    return '#include "at1_actor_projection.hpp"\n'+prefix+target+suffix
 
 
 BATTLE_BODY_FINISH = "    ps2::at1_scene_capture::battle_body::finish(c);\n"
+
+
+def battle_body_draw(name,shape):
+    owner='ps2::at1_scene_capture::battle_body'
+    accepted='[[clang::musttail]] return unit_000A(c, 26u, depth);' if name=='unit_0009.cpp' else 'goto L_00128728;'
+    return f'    if ({owner}::draw(c, {owner}::Shape::{shape})) {{ {accepted} }}\n'
 
 
 def instrument_battle_body(name, text):
     # Original image/palette callbacks have finished at both ingresses.
     # Publication goes straight to the same ordered native queue.
     if name == "unit_0009.cpp":
-        arms = ((0x127ee0, 0x127efc, "rectangle"),)
-        accepted = "[[clang::musttail]] return unit_000A(c, 26u, depth);"
+        arms = ((0x127ee0, "rectangle"),)
     elif name == "unit_000A.cpp":
-        arms = ((0x1281e4, 0x128200, "strip"), (0x128598, 0x1285b4, "rotated_strip"))
-        accepted = "goto L_00128728;"
+        arms = ((0x1281e4, "strip"), (0x128598, "rotated_strip"))
         end = "\nL_00128740:\n"
         text = exact(text, end, end + BATTLE_BODY_FINISH)
     else:
         return text
-    owner = "ps2::at1_scene_capture::battle_body"
-    for at, resume, shape in arms:
+    for at,shape in arms:
         label = f"\nL_{at:08X}:\n"
-        text = exact(text, label, label +
-            f"    if ({owner}::prepare(c, {owner}::Shape::{shape})) {{\n"
-            f"        if ({owner}::submit(c)) {{ {accepted} }}\n"
-            "    }\n")
-        label = f"\nL_{resume:08X}:\n"
-        text = exact(text, label, label + f"    if ({owner}::submit(c)) {{ {accepted} }}\n")
+        text = exact(text,label,label+battle_body_draw(name,shape))
     return '#include "at1_scene_capture.hpp"\n'+text
 
 
@@ -338,6 +351,90 @@ def replace_hip_source_scope(text, lo, hi, pin, replacement, owner="HiP", fallth
         aliases+=f'    throw std::runtime_error("Retired {owner} graphics continuation");\n'
     enter=f'\n    goto L_{lo:08X};\n' if fallthrough else ''
     return text[:start]+enter+aliases+replacement+text[end:]
+
+
+def hip_pose_unit(name,text):
+    if name==HIP_SHAPE_UNIT:
+        changes=(
+            (0x3387d0,0x338c18,'b48597f4a52d85389fff5e3ecffda4397dd20d8a2095e626b775fe4fc3ef821e',''),
+            (0x338c18,0x338cf0,'4539f3873bfd8851540a68b8243c215096808a5e09ca9bf5780ebde7a3842e46',''),
+            (0x338e14,0x338e44,'d25fa9d22f8e4cd3aaea0c2a2b1637bcae812688928deb6624cf4a415c5dadd8',
+             '\nL_00338E14:\n'
+             '    if (!ps2::hip_pose::update_hierarchy_node(c.r[17].w[0])) goto L_00338E50;\n'
+             '    c.r[2].d[0]=0; goto L_00338E78;\n'),
+            (0x338e90,0x3392c0,'025c54e49e5735555bf516f192841fba8728035a1d492ffa9b496901c822370d',''),
+            (0x3394d8,0x339e90,'7ded25ea2b40565df6d47754aaff7cb08fc4fbcd53fbde876d9be33a45097ce9',''),
+            (0x339f2c,0x339f84,'59ffcfc0ec08b17aa0076e86bc83ef113bcd9716406adef3ef0e053c730fe4ec',
+             '\nL_00339F2C:\n'
+             '    set32(c.r[17],ld32(c.r[18].w[0]+24));\n'
+             '    if (!c.r[17].w[0]) goto L_00339F90;\n'
+             '    set32(c.r[2],ps2::hip_pose::update_animation_node(\n'
+             '        ps2::hip_pose::address(c.r[17].w[0]),ps2::hip_pose::ptr(c.r[18].w[0]+28)));\n'
+             '    c.r[31].d[0]=ld64(c.r[29].w[0]+48);\n'
+             '    if (c.r[2].d[0]) goto L_00339FF8;\n'
+             '    goto L_00339FF0;\n'),
+            (0x33b9d8,0x33b9e8,'3fb77be4f33f7dbc6de531c8a841eb40394b896d28804d3605f425a8c7e035be',''),
+            (0x33bdf8,None,'1541892ababdc569da94c495abbb2f721adf2170e529d17599c9c8c056c785e7',''),
+        )
+    elif name==HIP_JOINT_UNIT:
+        changes=(
+            (0x14f7e0,0x14f924,'af096617d818322155b952655d85bbc4c04476e395f6b72e8cc0700ecf172331',
+             '\nL_0014F7E0:\n    if(ps2::hip_pose::begin_model_camera(c))goto L_0014F924;\n'
+             '    goto L_0014FA04;\n'),
+            (0x14f99c,0x14fa04,'1614d2ec8b631026f84f91df6c331b0002b2d68c2e788cc4cca7a40bf56e9cd3',
+             '\nL_0014F99C:\n    ps2::hip_pose::face_joint(c); goto L_0014FA04;\n'),
+            (0x14fc78,0x14fca4,'06570f8c7d57e8d878dc6af0007ebabf5d88d95ad2759675ded23525f18b5da3',
+             '\nL_0014FC78:\n    ps2::hip_pose::advance_joint(c); goto L_0014FCA4;\n'),
+        )
+    elif name=='unit_008F.cpp':
+        def inverse_inputs(lo,hi,first):
+            loads=''.join(f'    ld128((c.r[16].w[0]{offset}) & ~15u, c.vu0.vf[{first+i}]);\n'
+                          for i,offset in enumerate(('', ' + 16u', ' + 32u', ' + 48u')))
+            return exact(body(text,lo,hi),loads,f'    ps2::hip_pose::bind_blend_reference(c,{first});\n')
+
+        reference=body(text,0x33c580,0x33c5c0)
+        reference=exact(reference,'L_0033C580:\n','L_0033C580:\n    c.r[7].d[0]=c.r[4].d[0];\n')
+        reference=exact(reference,'set32(c.r[2], c.r[4].w[0] + 16u);  c.pc = t;',
+                        'c.r[2].d[0]=c.r[3].d[0];  c.pc = t;')
+        changes=(
+            (0x33c000,0x33c018,'bd1fbc4ca00136f5b28fae7113e65dd94725c3b10acff1cc2501d24bde0221ff',''),
+            (0x33c244,0x33c260,'a759c6ea97a4624812d922d24ac347ac948bea763fdac5f1e60f79da10f2ec4f',
+             '\nL_0033C244:\n'
+             '    set32(c.r[16],ld32(c.r[17].w[0]+24));\n'
+             '    if (!c.r[16].w[0]) goto L_0033C26C;\n'
+             '    ps2::hip_pose::update_visibility(ps2::hip_pose::address(c.r[16].w[0]),c.fcr31);\n'
+             '    ps2::hip_pose::store(c.r[17].w[0]+28,0u); goto L_0033C290;\n'),
+            (0x33c31c,0x33c398,'a28a9aa6a8fe6824384793eb439786e528d21c142126d4bcb6a48098e5791c70',
+             inverse_inputs(0x33c31c,0x33c398,6)),
+            (0x33c3b4,0x33c478,'4e1a357182bf42cb8bdde2a16779a3a53d5b5de08d793868dcb775ec45a1b6a3',
+             inverse_inputs(0x33c3b4,0x33c478,1)),
+            (0x33c580,0x33c5c0,'9c18be1105b4c43620b38c9a774b22e6ba14ca7669c97db5a633176f1da46db5',reference),
+            (0x33cc08,0x33cc34,'a2b78b1d6e768bc324a9ced6b8d71cd850701ef7145d56386866394e56dd629f',
+             '\nL_0033CC08:\n'
+             '    ps2::hip_pose::update_blend_matrix(ld32(c.r[29].w[0]+4),ld32(c.r[17].w[0]+16),\n'
+             '        ld32(c.r[18].w[0]),ld32(c.r[29].w[0]));\n'
+             '    set32(c.r[16],c.r[16].w[0]-1); set32(c.r[18],c.r[18].w[0]+4);\n'
+             '    c.budget-=63; goto L_0033CC34;\n'),
+        )
+    else:
+        restore='    c.r[16].d[0] = ld64'
+        epilogue=restore+body(text,0x1546b4,0x1546f0).split(restore,1)[1]
+        changes=(
+            (0x1543a8,0x154400,'07f7ffee97b6f7b1c885e648d89f9e29c9e74b7e9a16d886c7b41182fde1e963',
+             '\nL_001543A8:\n    if(ps2::hip_pose::query_attachment(c)) return;\n'
+             +body(text,0x1543a8,0x154400).split('L_001543A8:\n',1)[1]),
+            (0x154468,0x154648,'62e1ab362c6afc112576acf3be01d0a7796ece9556334b4cd171e699c18c311f',
+             '\nL_00154468:\n    st32(c.r[29].w[0],c.r[2].w[0]); goto L_00154648;\n'),
+            (0x1546b4,0x1546f0,'586edc78f71968d97f0f6e030d3e7f860f6578dff2fc5e356fda3bdb063f3823',
+             '\nL_001546B4:\n    ps2::hip_pose::bind_attachment(c);\n'
+             +epilogue),
+        )
+    for lo,hi,pin,code in changes:
+        # Clip and joint lookups return sequentially. The Blend loop also
+        # enters sequentially on its first row and through dispatch after a yield.
+        live_fallthrough=lo in (0x14f7e0,0x14f99c,0x14fc78,0x154468,0x1546b4,0x33cc08)
+        text=replace_hip_source_scope(text,lo,hi,pin,code,owner="HiP pose",fallthrough=live_fallthrough)
+    return '#include "at1_hip_game_pose.hpp"\n'+text
 
 
 def hip_source_unit(name,text):
@@ -401,6 +498,219 @@ def hip_source_unit(name,text):
         return text
     for lo,hi,pin,replacement in changes:
         text=cut(lo,hi,pin,replacement)
+    return '#include "at1_hip_scene.hpp"\n'+text
+
+
+def model_lifetime_unit(name,text):
+    models='ps2::at1_model_collection::'
+    if name==HIP_JOINT_UNIT:
+        spans=(
+            (0x14efe4,0x14f0b4,'40362b556e67097c7b71ef16c2d1c128306af4b3e584017a1f7c53490c4ba29a',(
+                ('\nL_0014EFE4:\n',1,f'\nL_0014EFE4:\n    (void){models}retire(c.r[4].w[0]);\n'),
+                ('    st32((c.r[16].w[0] + 88u), 0u);\n',1,''),
+                ('    st32((c.r[16].w[0] + 308u), c.r[15].w[0]);\n',1,''),
+                ('    st32((c.r[16].w[0] + 44u), c.r[15].w[0]);\n',1,''),
+                ('    st32((c.r[16].w[0] + 512u), 0u);\n',1,''),
+                ('    st32((c.r[16].w[0] + 596u), 0u);\n',1,''),
+            )),
+            (0x14f0b4,0x14f14c,'09576a332ada1df5f9bb511deee04bd116debc9ce57291e8877e07fd3f9962c5',(
+                ('    st32((c.r[17].w[0] + 88u), 0u);\n',1,''),
+                ('    st32((c.r[17].w[0] + 308u), c.r[16].w[0]);\n',1,''),
+                ('    st32((c.r[17].w[0] + 44u), c.r[16].w[0]);\n',1,''),
+                ('    st32((c.r[17].w[0] + 512u), c.r[16].w[0]);\n',1,''),
+                ('    st32((c.r[17].w[0] + 596u), c.r[16].w[0]);\n',1,''),
+            )),
+            (0x14f364,0x14f380,'c23c7004db5812175b7f54a348ec083312ab8357cbd1804e527faf6b898ecdac',(
+                ('ld32((c.r[4].w[0] + 44u))',1,f'{models}program(c.r[4].w[0])'),
+            )),
+            (0x14f474,0x14f498,'d0c4f99e4e9edb2ac1709acc11c013af845667692d921aac83db4201090db66f',(
+                ('    st32((c.r[19].w[0] + 308u), c.r[17].w[0]);\n'
+                 '    st32((c.r[19].w[0] + 44u), c.r[17].w[0]);\n'
+                 '    st32((c.r[19].w[0] + 88u), c.r[16].w[0]);\n',1,
+                 f'    {models}publish(c.r[19].w[0],c.r[16].w[0],c.r[17].w[0]);\n'),
+            )),
+            (0x14fda8,0x14fdd4,'ff468f0a97f6f2ebbb65f8dd1f7ec4d98fa7caca932e38a43b26634124eb6250',(
+                ('ld32((c.r[4].w[0] + 596u))',1,f'{models}retire(c.r[4].w[0])'),
+            )),
+        )
+    elif name==HIP_REBUILT_SHAPE_UNIT:
+        spans=((0x15354c,0x153618,'ba17c0617706885e522b0aa7e7b3a0554eb18449e85a776187df80ef5f01d0bd',(
+            ('st32((c.r[4].w[0] + 2160u), 0u)',1,f'{models}enable(c.r[4].w[0]+1648,false)'),
+            ('st32((c.r[4].w[0] + 2160u), c.r[15].w[0])',2,f'{models}enable(c.r[4].w[0]+1648,c.r[15].w[0]!=0)'),
+            ('st32((c.r[4].w[0] + 1552u), 0u)',1,f'{models}enable(c.r[4].w[0]+1040,false)'),
+            ('st32((c.r[4].w[0] + 1552u), c.r[15].w[0])',1,f'{models}enable(c.r[4].w[0]+1040,c.r[15].w[0]!=0)'),
+        )),)
+    elif name=='unit_0073.cpp':
+        spans=((0x2ce280,0x2ce6b4,'7f4b78cc811266855b2b8206d5de0ee55513a49d362a17fed6f889a8a8db6579',(
+            ('st32((c.r[4].w[0] + 2176u), 0u)',1,f'{models}enable(c.r[4].w[0]+1664,false)'),
+            ('st32((c.r[4].w[0] + 2176u), c.r[15].w[0])',2,f'{models}enable(c.r[4].w[0]+1664,c.r[15].w[0]!=0)'),
+            ('st32((c.r[4].w[0] + 1568u), 0u)',1,f'{models}enable(c.r[4].w[0]+1056,false)'),
+            ('st32((c.r[18].w[0] + 1568u), c.r[15].w[0])',1,f'{models}enable(c.r[18].w[0]+1056,c.r[15].w[0]!=0)'),
+            ('st32((c.r[15].w[0]), c.r[14].w[0])',3,f'{models}enable(c.r[15].w[0]-512,c.r[14].w[0]!=0)'),
+            ('st32((c.r[16].w[0] + 1568u), c.r[2].w[0])',1,f'{models}enable(c.r[16].w[0]+1056,c.r[2].w[0]!=0)'),
+        )),)
+    elif name=='unit_0088.cpp':
+        spans=((0x3203fc,0x320434,'3429192b03ac7c90d4dc41598f70387df0b85140d3c7345b88e96a8a912ff765',(
+            ('st32((c.r[14].w[0] + 512u), c.r[15].w[0])',1,f'{models}enable(c.r[14].w[0],c.r[15].w[0]!=0)'),
+        )),)
+    else:
+        spans=((0x3362d4,0x3362f8,'c6d8f6eb5d9676689c46f16859b286f2be1cb947eb499d2de5b02a9e3fd52d0d',(
+            ('set32(c.r[2], ld32((c.r[2].w[0])))',1,f'set32(c.r[2], {models}micro_selection(c.r[2].w[0]))'),
+        )),)
+    for lo,hi,pin,edits in spans:
+        original=body(text,lo,hi)
+        if digest(original.encode('ascii'))!=pin:
+            raise ValueError(f'native model lifecycle AOT body drift: {lo:08x}')
+        updated=original
+        for old,count,new in edits:
+            if updated.count(old)!=count:
+                raise ValueError(f'native model lifecycle writer drift: {lo:08x}')
+            updated=updated.replace(old,new)
+        text=text.replace(original,updated,1)
+    return '#include "at1_model_collection.hpp"\n'+text
+
+
+def model_appearance_unit(name,text):
+    hip='ps2::hip_scene::'
+    if name==HIP_JOINT_UNIT:
+        spans=(
+            (0x14f044,0x14f0b4,'d366a159297da0cb495ca288aaf4b639567c4da94a76cbfc705d0af42c221d1a',
+                tuple((f'    st32((c.r[16].w[0] + {offset}u), {word});\n','')
+                      for offset,word in ((544,'0u'),(548,'0u'),(552,'0u'),(556,'0u'),(568,'0u'),
+                                          (576,'c.f[0]'),(580,'c.f[0]'),(584,'c.f[0]'),(588,'c.f[0]')))+(
+                    ('    c.r[15].sd[0] = static_cast<std::int32_t>(0x00A70000u);\n'
+                     '    set32(c.r[15], c.r[15].w[0] + 31392u);\n'
+                     '    c.f[0] = ld32((c.r[15].w[0]));\n',''),
+                    ('    set32(c.r[15], 0u - 1u);\n'
+                     '    st32((c.r[16].w[0] + 572u), c.r[15].w[0]);\n',''),
+                )),
+            (0x14f310,0x14f364,'ead797b29455d628cb30361037713685c4ad590f880bb5b9b4842820c29353d7',
+                (('    set32(c.r[15], ld32((c.r[16].w[0] + 20u)));\n'
+                  '    c.r[14].sd[0] = static_cast<std::int32_t>(0x00A70000u);\n'
+                  '    set32(c.r[14], c.r[14].w[0] + 31440u);\n'
+                  '    c.f[0] = ld32((c.r[14].w[0]));\n'
+                  '    st32((c.r[15].w[0] + 244u), c.f[0]);\n'
+                  '    set32(c.r[15], ld32((c.r[16].w[0] + 20u)));\n'
+                  '    c.r[14].sd[0] = static_cast<std::int32_t>(0x00A70000u);\n'
+                  '    set32(c.r[14], c.r[14].w[0] + 31444u);\n'
+                  '    c.f[0] = ld32((c.r[14].w[0]));\n'
+                  '    st32((c.r[15].w[0] + 248u), c.f[0]);\n'
+                  '    set32(c.r[15], ld32((c.r[16].w[0] + 20u)));\n'
+                  '    st32((c.r[15].w[0] + 252u), c.f[0]);\n',
+                  f'    {hip}bind_model_common(c.r[16].w[0], ld32(c.r[16].w[0]+20u));\n'),)),
+        )
+        text=replace_hip_source_scope(text,0x14fa04,0x14fb78,
+            '63986e2b066588d3a433437f131f4954812cb74d2259d50b394c324c16fc2d3e',
+            f'\nL_0014FA04:\n    set32(c.r[14],{hip}advance_model_appearance(c,c.r[17].w[0]));\n',
+            owner='HiP appearance',fallthrough=True)
+    elif name==HIP_REBUILT_SHAPE_UNIT:
+        spans=(
+            (0x153618,0x153648,'4942414d5113ef2cc50bd4227124b69450ab2e5fbe8521ae7e735dcff8e89720',(
+                ('st32((c.r[4].w[0] + 2236u), c.f[1])',f'{hip}model_fade_alpha(c.r[4].w[0]+1648,c.f[1])'),
+                ('    st32((c.r[15].w[0] + 1616u), c.f[1]);\n'
+                 '    st32((c.r[15].w[0] + 1620u), c.f[1]);\n'
+                 '    st32((c.r[15].w[0] + 1624u), c.f[1]);\n',
+                 f'    {hip}model_fade_rgb(c.r[15].w[0]+1040,c.f[1]);\n'),
+            )),
+            (0x153b24,0x153b84,'e3209fe7afd0715bcf04df80acf8439c00e8582ea8950e69a17091eee95fb62a',(
+                ('st32((c.r[13].w[0] + 552u), c.f[0])',f'{hip}model_uv_rate(c.r[13].w[0],0,c.f[0])',2),
+            )),
+            (0x153b84,0x153bd0,'96aea8e81c426aa9658030a98ab371c7a2996b9fe53269c92d60f4324556fe3e',(
+                ('st32((c.r[14].w[0] + 556u), c.f[0])',f'{hip}model_uv_rate(c.r[14].w[0],1,c.f[0])',2),
+            )),
+            (0x153c30,0x153c98,'c673c09aee127990db8bb7d276fbd2193627e84e919555a763fc1cfc502f2daa',(
+                ('    set32(c.r[14], c.r[14].w[0] + 576u);\n',''),
+                ('    ld128((c.r[15].w[0]) & ~15u, c.vu0.vf[4]);\n'
+                 '    set32(c.r[8], c.f[0]);\n'
+                 '    c.vu0.vf[5] = c.r[8];\n'
+                 '    vu::mulbc4<1>(c.vu0, 15u, 6u, 4u, c.vu0.vf[5].w[0]);\n'
+                 '    st128((c.r[14].w[0]) & ~15u, c.vu0.vf[6]);\n',
+                 f'    {hip}model_color(c.r[14].w[0],c.r[15].w[0],c.f[0]);\n'),
+            )),
+        )
+    else:
+        fade='    st32((c.r[15].w[0] + 1632u), c.f[3]);\n'
+        repeats=''.join('    c.r[15].sd[0] = static_cast<std::int16_t>(ld16((c.r[14].w[0])));\n'
+                        '    mmi::mult(c, 0, c.r[15].w[0], c.r[13].w[0]);\n'
+                        '    c.r[15].d[0] = c.lo.d[0];\n'
+                        '    set32(c.r[15], c.r[15].w[0] + c.r[18].w[0]);\n'
+                        f'    st32((c.r[15].w[0] + {offset}u), c.f[3]);\n' for offset in (1636,1640))
+        spans=(
+            (0x2ce340,0x2ce470,'e83de6d2a3575c3b0b7d9621c8498029be5c72d1105c41b6cf6bb63e060453d0',(
+                (fade+repeats,f'    {hip}model_fade_rgb(c.r[15].w[0]+1056,c.f[3]);\n'),
+            )),
+            (0x2ce598,0x2ce5b0,'f6687e0bc6fdba997475b4a00a2b631c3c156a3630f434c776b60f9862763e31',(
+                ('st32((c.r[15].w[0] + 1644u), c.f[1])',f'{hip}model_fade_alpha(c.r[15].w[0]+1056,c.f[1])'),
+            )),
+            (0x2ceaac,0x2ceb90,'a7c6d214f039947763d5f123ed8e25736bdd4b515987f13286c9b7e41c686703',(
+                ('st32((c.r[13].w[0] + 8u), c.f[0])',f'{hip}model_uv_rate(c.r[13].w[0]-544,0,c.f[0])',2),
+                ('st32((c.r[13].w[0] + 12u), c.f[0])',f'{hip}model_uv_rate(c.r[13].w[0]-544,1,c.f[0])',2),
+            )),
+            (0x2ceb90,0x2cec0c,'15ce4ae2215661fc8ed4b29087d7c6cb900a1fef750f86b44cd5988ea4b75fbb',(
+                ('    set32(c.r[15], c.r[15].w[0] + 1632u);\n',''),
+                ('    ld128((c.r[13].w[0]) & ~15u, c.vu0.vf[4]);\n'
+                 '    set32(c.r[8], c.f[0]);\n'
+                 '    c.vu0.vf[5] = c.r[8];\n'
+                 '    vu::mulbc4<1>(c.vu0, 15u, 6u, 4u, c.vu0.vf[5].w[0]);\n'
+                 '    st128((c.r[15].w[0]) & ~15u, c.vu0.vf[6]);\n',
+                 f'    {hip}model_color(c.r[15].w[0]+1056,c.r[13].w[0],c.f[0]);\n'),
+            )),
+        )
+    for lo,hi,pin,edits in spans:
+        original=body(text,lo,hi)
+        if digest(original.encode('ascii'))!=pin:
+            raise ValueError(f'HiP appearance source owner AOT body drift: {lo:08x}')
+        updated=original
+        for old,new,*counts in edits:
+            if updated.count(old)!=(counts[0] if counts else 1):
+                raise ValueError(f'HiP appearance source writer drift: {lo:08x}')
+            updated=updated.replace(old,new)
+        text=exact(text,original,updated)
+    return '#include "at1_hip_scene.hpp"\n'+text
+
+
+def model_bounds_unit(name,text):
+    if name==HIP_JOINT_UNIT:
+        body_14f018=body(text,0x14f018,0x14f040)
+        flags='    st32((c.r[16].w[0] + 288u), 0u);'
+        changes=(
+            (0x14f018,0x14f040,'06f793c93b5f2f73d78fc4981e4b43b049582b7c701614bcdd7c4a7a938cfb8d',
+             '\nL_0014F018:\n    c.budget-=63;\n'+flags+body_14f018.split(flags,1)[1]),
+        )
+    elif name==HIP_REBUILT_SHAPE_UNIT:
+        start=body(text,0x150698,0x1506e8)
+        for saved in range(16,24):
+            start=exact(start,f'    st64((c.r[29].w[0] + {64+8*(saved-16)}u), c.r[{saved}].d[0]);\n','')
+        start=exact(start,'    st64((c.r[29].w[0] + 128u), c.r[30].d[0]);\n','')
+        start=exact(start,'    set32(c.r[12], c.r[4].w[0] + 144u);\n'
+            '    st32((c.r[29].w[0] + 48u), c.r[12].w[0]);\n'
+            '    st32((c.r[29].w[0] + 52u), 0u);\n','')
+        background=exact(body(text,0x153c30,0x153c98),
+            '    set32(c.r[14], c.r[21].w[0] << 2);\n'
+            '    set32(c.r[14], c.r[14].w[0] + c.r[23].w[0]);\n'
+            '    c.r[15].d[0] = 0ull | 63280ull;\n'
+            '    set32(c.r[14], c.r[14].w[0] + c.r[15].w[0]);\n'
+            '    set32(c.r[13], c.r[13].w[0] + c.r[18].w[0]);\n'
+            '    set32(c.r[15], ld32((c.r[13].w[0] + 12u)));\n'
+            '    c.r[15].d[0] = c.r[15].d[0] ^ 5ull;\n'
+            '    c.r[15].d[0] = c.r[15].d[0] < static_cast<std::uint64_t>(1ll) ? 1ull : 0ull;\n'
+            '    st32((c.r[14].w[0] + 4u), c.r[15].w[0]);\n','')
+        changes=(
+            (0x150698,0x1506e8,'ee5a10946184f32fd63e7fe02f75ae14baf4a22d627859bcf559b64675d4e2e6',start),
+            (0x15071c,0x150948,'3f5d9e66133bdfb04207eac320794c2bd1bebdc6bc1153776b36108711fb5b7b',
+             '\nL_0015071C:\n    ps2::hip_scene::finish_model_bounds(c); return;\n'),
+            (0x152480,0x1525b0,'79732b0669b39b6a2545d257ac51773cf127ea746038bf7eb2274bfce9608aa6',
+             '\nL_00152480:\n    ps2::hip_scene::expand_billboard_bounds(c); return;\n'),
+            (0x153c30,0x153c98,'75d955024ed011e6a76bc9b4558b5ee8dc915a11629fb8533cba4f8147a4e8f8',background),
+            (0x153cd8,0x153d9c,'aa3c6c5b969c89e65c3b429c10d6b139f6fa2a0de3656e7069dff60c8cec8ca4',
+             '\nL_00153CD8:\n    ps2::hip_scene::field_camera_bounds(c); goto L_00153D9C;\n'),
+            (0x153e34,0x153e64,'5316d4b4aad908fe0dd932477b3163a60a09fed7c803787209d90b23a37fcda0',''),
+        )
+    else:
+        changes=((0x154180,0x154250,'4d46dc5e980e7cf49201f4343d52477ec930e89c14ea0d4195d09bbfa1b227e4',
+            '\nL_00154180:\n    ps2::hip_scene::field_fog_bounds(c); goto L_00154250;\n'),)
+    for lo,hi,pin,code in changes:
+        text=replace_hip_source_scope(text,lo,hi,pin,code,owner='model bounds',fallthrough=lo==0x15071c)
     return '#include "at1_hip_scene.hpp"\n'+text
 
 
@@ -481,35 +791,46 @@ def surface_source_unit(text):
     return '#include "at1_effect_surface_source.hpp"\n'+text
 
 
-def normalize_rebuilt_shape(text):
-    lo, hi, pin = HIP_REBUILT_SHAPE
-    original = body(text, lo, hi)
-    if digest(original.encode('ascii')) != pin:
-        raise ValueError(f'HiP rebuilt Shape author AOT body drift at {lo:#x}')
-    # 0x150A24 expands source strips into triangle lists. Its two length
-    # stores include the 16-byte record headers, while the Shape/section SDK
-    # walkers and native source owner interpret word 1 as payload dwords.
-    rebuilt=original
-    for target in ('c.r[30].w[0]', 'c.r[12].w[0]'):
-        store=f'    st32(({target} + 4u), c.r[15].w[0]'
-        dwords='    set32(c.r[15], c.r[15].w[0] >> 2);\n'
-        rebuilt=exact(rebuilt,dwords+store+');',dwords+store+' - 4u);')
-    return text.replace(original,rebuilt,1)
+def ordered_shape_owner(text):
+    for lo,hi,pin,method in HIP_ORDERED_SHAPE:
+        replacement=f'\nL_{lo:08X}:\n    ps2::hip_scene::{method}(c); return;\n' if method else ''
+        text=replace_hip_source_scope(text,lo,hi,pin,replacement,owner='HiP ordered Shape')
+    text=replace_hip_source_scope(text,0x151c78,0x151c88,
+        'ac569a47ed68f9b1fa9b2275fe84f0e4f91e57679d9abcf5935bb652b373011e',
+        '\nL_00151C78:\n    ld128(c.r[29].w[0]&~15u,c.r[8]);\n'
+        '    ps2::hip_scene::seed_shape_coefficients(c.r[16].w[0]&~15u,c.r[8]);\n'
+        '    c.budget-=2;\n'
+        '    { c.r[31].sd[0]=0x00151C88u; c.r[4].d[0]=0u;\n'
+        '      if(depth<kMaxDepth) unit_0090(c,314u,depth+1u); else { c.pc=0x00343360u; return; }\n'
+        '      if(c.pc!=0x00151C88u) return; }\n',owner='HiP coefficient seed')
+    text=replace_hip_source_scope(text,0x152250,0x152480,
+        'e11cc5c182be84f58c24eb5ad86923bd2f450c53f18444c3c201c70c6964056f',
+        '\nL_00152250:\n    ps2::hip_scene::advance_model_uv(c); return;\n',owner='HiP material animation')
+    return '#include "at1_hip_scene.hpp"\n'+text
 
 
 def graph_unit(name, text, profile=PRODUCTION):
     if name == HIP_REBUILT_SHAPE_UNIT:
-        return normalize_rebuilt_shape(text)
+        return model_appearance_unit(name,model_bounds_unit(name,model_lifetime_unit(name,ordered_shape_owner(text))))
+    if name == HIP_JOINT_UNIT:
+        return model_appearance_unit(name,model_bounds_unit(name,model_lifetime_unit(name,hip_pose_unit(name,text))))
+    if name == 'unit_008F.cpp':
+        return hip_pose_unit(name,text)
+    if name in MODEL_EVENT_UNITS:
+        text=model_lifetime_unit(name,text)
+        return model_appearance_unit(name,text) if name=='unit_0073.cpp' else text
     if name in RETIRED_VU1_WRITERS:
         for lo,hi,pin in RETIRED_VU1_WRITERS[name]:
             text=replace_hip_source_scope(text,lo,hi,pin,'',owner='VU1 packet')
+        if name == HIP_ATTACHMENT_UNIT:
+            text=model_bounds_unit(name,hip_pose_unit(name,text))
         return '#include <stdexcept>\n'+text
     if name == HIP_SHAPE_UNIT:
-        return hip_source_unit(name,replace_hip_shape_owner(text,HIP_SHAPE_RANGES,'locate','Entry',''))
+        return hip_pose_unit(name,hip_source_unit(name,replace_hip_shape_owner(text,HIP_SHAPE_RANGES,'locate','Entry','')))
     if name == HIP_PREPARE_UNIT:
         prepared = replace_hip_shape_owner(text,HIP_PREPARE_RANGE,
             'prepare<unit_008B,unit_008D>','Prepare',', depth')
-        return hip_source_unit(name,prepared)
+        return model_lifetime_unit(name,hip_source_unit(name,prepared))
     if name in SOURCE_HELPERS:
         for lo,hi,pin in SOURCE_HELPERS[name]:
             if digest(body(text,lo,hi).encode('ascii'))!=pin:
@@ -596,7 +917,6 @@ def graph_unit(name, text, profile=PRODUCTION):
             (0x1264d8,'if (ps2::at1_effect_graph_cut::hse_prepare(c)) goto L_001266D0;'),
             (0x126768,'if (ps2::at1_effect_graph_cut::hse_active(c)) { ps2::at1_effect_graph_cut::hse_complete(c); goto L_00126EA0; }'),
             (0x126784,'if (ps2::at1_effect_graph_cut::hse_active(c)) { ps2::at1_effect_graph_cut::hse_complete(c); goto L_00126EA0; }'),
-            (0x127abc,'ps2::at1_effect_graph_cut::projected_hse_entry(c);'),
             (0x127ca4,'if (ps2::at1_effect_graph_cut::projected_hse_prepare(c)) goto L_00127E40;'),
             (0x127ee0,'if (ps2::at1_effect_graph_cut::projected_hse_active(c)) { ps2::at1_effect_graph_cut::projected_hse_complete(c); [[clang::musttail]] return unit_000A(c, 26u, depth); }'),
             (0x127efc,'if (ps2::at1_effect_graph_cut::projected_hse_active(c)) { ps2::at1_effect_graph_cut::projected_hse_complete(c); [[clang::musttail]] return unit_000A(c, 26u, depth); }'),
@@ -608,7 +928,9 @@ def graph_unit(name, text, profile=PRODUCTION):
     if name=='unit_000A.cpp':
         text=replace_actor_projector(text)
     text=instrument_battle_body(name,text)
-    return OWNER+(INGRESS if name in HSE_MOTION_ABI else '')+hse_motion_unit(name,text)
+    from instrument_hse_timeline import transform as native_hse_timeline
+    text=native_hse_timeline(name,hse_motion_unit(name,text))
+    return OWNER+(INGRESS if name in HSE_MOTION_ABI else '')+text
 
 
 def plan(source, elf, *, profile=PRODUCTION):

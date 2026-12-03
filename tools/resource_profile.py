@@ -24,7 +24,10 @@ BUILD_INPUTS = (
     'native/at1_resource_identity.hpp', 'native/at1_resource_provider.hpp', 'native/at1_resource_package.hpp', 'native/at1_resource_package.cpp', 'native/at1_resource_file.hpp', 'native/at1_resource_file.cpp',
     'tools/artonelico_resources.py', 'tools/at1_lzr.py', 'tools/asset_registry.py', 'tools/at1_tim2.py',
     'tools/resource_profile.py', 'tools/game_source_bindings.py',
-    'tools/instrument_scene_units.py', 'tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py',
+    'tools/instrument_scene_units.py', 'tools/instrument_field_rooms.py', 'tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py',
+    'tools/instrument_battle_targets.py',
+    'tools/instrument_battle_initiative.py',
+    'tools/instrument_battle_admission.py',
     'tools/instrument_battle_pointer_units.py', 'tools/instrument_fastboot_units.py', 'tools/input_source_profiles.py',
     'config/native-resource-profile.json',
 )
@@ -36,13 +39,47 @@ DISC_INPUTS = ('tools/at1_pak.py', 'tools/at1_iso_root.py')
 
 
 EDIT_INPUTS = ('tools/edit_native_resources.py', 'tools/asset_filesystem.py')
-RESOURCE_WORLD_ADAPTERS = ('upstream/runtime/runtime/include/at1_scene_source.hpp',
-                           'upstream/runtime/runtime/include/at1_display_source.hpp',
-                           'upstream/runtime/runtime/include/at1_native_capture_source.hpp',
-                           'upstream/runtime/runtime/include/at1_ui_texture_source.hpp',
-                           'upstream/runtime/runtime/include/at1_hip_textures.hpp',
-                           'upstream/runtime/runtime/include/at1_hip_scene.hpp',
-                           'upstream/runtime/runtime/include/at1_scene_fade.hpp')
+RESOURCE_PROJECT_ADAPTERS = (
+    'native/at1_native_resources.hpp', 'native/at1_native_resources.cpp',
+    'native/at1_event_script.hpp', 'native/at1_event_script.cpp', 'native/at1_event_executor.cpp',
+    'native/at1_event_state.hpp', 'tools/instrument_event_waits.py',
+    'native/at1_archive_io.hpp', 'native/at1_archive_io.cpp',
+    'native/at1_native_lzr.hpp', 'native/at1_native_lzr.cpp',
+    'native/at1_native_strings.hpp', 'native/at1_native_strings.cpp',
+    'native/at1_native_memory.hpp', 'native/at1_native_memory.cpp',
+    'native/at1_field_grid.hpp', 'native/at1_field_collision.hpp', 'native/at1_field_collision_source.hpp',
+    'native/at1_field_support.hpp',
+    'native/at1_room_objects.hpp', 'native/at1_room_objects_source.hpp', 'tools/instrument_room_objects.py',
+    'native/at1_room_volume_index.hpp',
+    'native/at1_room_geometry.hpp', 'tools/instrument_room_geometry.py',
+    'native/at1_room_tick.hpp', 'native/at1_room_tick_source.hpp', 'tools/instrument_room_tick.py',
+    'native/at1_field_movement.hpp', 'native/at1_field_movement_source.hpp', 'native/at1_field_volumes.hpp',
+    'tools/instrument_field_movement.py',
+    'native/at1_item_effects.hpp', 'native/at1_event_vm.hpp', 'native/at1_display_resources.hpp', 'native/at1_native_capture.hpp',
+    'native/at1_scene_registry.hpp', 'native/at1_scene_capture.hpp', 'native/at1_actor_projection.hpp',
+    'native/at1_field_interaction.hpp', 'native/at1_scene_lists.hpp',
+    'native/at1_battle_targets.hpp', 'native/at1_battle_targets_source.hpp',
+    'native/at1_battle_initiative.hpp', 'native/at1_battle_initiative_source.hpp',
+    'native/at1_battle_admission.hpp', 'native/at1_battle_admission_source.hpp',
+    'native/at1_surface_resources.hpp', 'native/at1_hse_owner_epoch.hpp', 'native/at1_model_sha256.hpp',
+)
+RESOURCE_RUNTIME_ADAPTERS = ('upstream/runtime/runtime/include/at1_scene_source.hpp',
+                             'upstream/runtime/runtime/include/at1_field_rooms.hpp',
+                             'upstream/runtime/runtime/include/at1_qmap_material.hpp',
+                             'upstream/runtime/runtime/include/at1_room_qmap.hpp',
+                             'upstream/runtime/runtime/include/at1_qmap_records.hpp',
+                             'upstream/runtime/runtime/include/source_memory_revision.hpp',
+                             'upstream/runtime/runtime/include/at1_display_source.hpp',
+                             'upstream/runtime/runtime/include/at1_native_capture_source.hpp',
+                             'upstream/runtime/runtime/include/at1_ui_texture_source.hpp',
+                             'upstream/runtime/runtime/include/at1_hip_textures.hpp',
+                             'upstream/runtime/runtime/include/at1_hip_scene.hpp',
+                             'upstream/runtime/runtime/include/at1_scene_fade.hpp',
+                             'upstream/runtime/runtime/include/at1_screen_material_source.hpp',
+                             'upstream/runtime/engine/event.cpp',
+                             'upstream/runtime/engine/include/at1/event.hpp',
+                             'upstream/runtime/runtime/include/ps2/disc.hpp',
+                             'upstream/runtime/runtime/src/disc.cpp')
 
 
 def build_inputs(project):
@@ -397,16 +434,9 @@ def adapter_sources(project, runtime=None):
     project = Path(project)
     runtime = project / 'upstream/runtime' if runtime is None else Path(runtime)
     sources = validate_manifest(project)
-    for name in (*build_inputs(project), 'native/at1_native_resources.hpp', 'native/at1_native_resources.cpp',
-                 'native/at1_event_script.hpp', 'native/at1_event_script.cpp',
-                 'native/at1_native_lzr.hpp', 'native/at1_native_lzr.cpp',
-                 'native/at1_native_strings.hpp', 'native/at1_native_strings.cpp',
-                 'native/at1_native_memory.hpp', 'native/at1_native_memory.cpp',
-                 'native/at1_item_effects.hpp', 'native/at1_event_vm.hpp', 'native/at1_display_resources.hpp', 'native/at1_native_capture.hpp',
-                 'native/at1_scene_registry.hpp', 'native/at1_scene_capture.hpp', 'native/at1_surface_resources.hpp',
-                 'native/at1_hse_owner_epoch.hpp', 'native/at1_model_sha256.hpp'):
+    for name in (*build_inputs(project), *RESOURCE_PROJECT_ADAPTERS):
         sources[name] = ar.digest((project / name).read_bytes())
-    for name in RESOURCE_WORLD_ADAPTERS:
+    for name in RESOURCE_RUNTIME_ADAPTERS:
         sources[name] = ar.digest((runtime / name.removeprefix('upstream/runtime/')).read_bytes())
     return sources
 

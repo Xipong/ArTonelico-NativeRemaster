@@ -18,16 +18,19 @@ G = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENERATED', '
 ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 sys.path.insert(0, str(P/'tools'))
 import instrument_battle_pointer_units as ins
+import instrument_battle_targets as targets
 
 TARGET = r'''
+namespace ps2::kernel { int current_thread() { return 1; } }
 constexpr unsigned T=B+bp::target_offset,E1=A+35904,E2=A+71808,CTX=0x600000,PACKET=0x610000;
 void target_build(Cpu&,unsigned,unsigned);void target_setter(Cpu&,unsigned,unsigned);
 void target_input(Cpu&,unsigned,unsigned);void target_accept(Cpu&,unsigned,unsigned);
 void actor_body(Cpu&,unsigned,unsigned);void sprite_body(Cpu&,unsigned,unsigned);
 void sprite_render(Cpu&,unsigned,unsigned);
 void target_query(Cpu&,unsigned,unsigned);void target_commit(Cpu&,unsigned,unsigned);
-void clear_lists(Cpu&,unsigned,unsigned);void clear_cache(Cpu&,unsigned,unsigned);
-void list_build(Cpu&,unsigned,unsigned);void eligible(Cpu&,unsigned,unsigned);
+auto &plan(){return at1_battle_targets::encounter.require(T);}
+using at1_battle_targets::Order;
+void eligible(Cpu&,unsigned,unsigned);
 void iterate(Cpu&,unsigned,unsigned);void actor_index(Cpu&,unsigned,unsigned);void actor_lookup(Cpu&,unsigned,unsigned);
 void committed_iterator(Cpu&,unsigned,unsigned);
 struct AttackReceipt {};
@@ -39,14 +42,14 @@ void call_target(Cpu &c,void(*fn)(Cpu&,unsigned,unsigned),unsigned a0,unsigned a
  fn(c,0,0);check(c.pc==0x77777770,"target original continuation");
 }
 void target_fixture(){
- fixture();st16(A+598,0);st16(A+606,0);st16(B+0x1a8000+6340,0);st16(B+0x1a8000+6342,0);
+ fixture();at1_battle_targets::encounter.clear();at1_battle_targets::begin(B);st16(A+598,0);st16(A+606,0);st16(B+0x1a8000+6340,0);st16(B+0x1a8000+6342,0);
  st16(B+0x1a8000+6304,3);
  for(unsigned a:{E1,E2}){
   st32(a+32,1);st32(a+36,a==E1?201:202);st8(a+8,1);st8(a+35817,1);st8(a+35792,1);st8(a+35793,1);
   float_at(a+512,a==E1?100.f:300.f);float_at(a+520,a==E1?0.f:1.f);
  }
  Cpu c{};call_target(c,target_build,T,0);call_target(c,target_setter,T,201);
- check(ld16(T+84)==2&&ld16(T+86)==2&&ld16(T+4)==201&&ld16(T+6)==202&&ld16(T+44)==202,"original native Z/X list order, not slot ordinal");
+ check(plan().ordered(Order::ascending_x).size()==2&&plan().ordered(Order::descending_z).size()==2&&plan().ordered(Order::ascending_x)[0]==201&&plan().ordered(Order::ascending_x)[1]==202&&plan().ordered(Order::descending_z)[0]==202,"native X/Z order");
  live={B,A,2,bp::Stage::target,true};body_captures=0;
 }
 void render_target(unsigned actor=E2,bool capture=true,unsigned output=0x620000,bool rectangle=false){
@@ -58,7 +61,9 @@ void render_target(unsigned actor=E2,bool capture=true,unsigned output=0x620000,
  float_at(actor+12,1);float_at(actor+16,1);float_at(actor+20,1);float_at(actor+24,1);
  st64(actor+28064+184,1ull<<48);st8(actor+28064+135,1);
  st32(d+8,0x500000);st8(d+119,128);st8(d+131,1);st16(d+124,0);st16(d+126,0);
+ float_at(0xa76e40,1);float_at(d+140,1);float_at(d+144,1);
  st16(d+52,8);st32(0xadeae0+320*8,0xffffffffu);st16(0xadeae0+320*8+16,0);st64(0xadeae0+320*8+32,0);
+ st8(0x500000,1);st8(0x500008,1);
  st32(0x500004,0x500100);st32(0x50000c,0x500200);st32(0x500010,0x500300);
  st16(0x500100,0);st16(0x500106,128);st16(0x500108,128);st8(0x500200,1);st32(0x500300,0x500400);
  st16(0x50040c,64);st16(0x50040e,96);st16(0x500418,4096);st16(0x50041a,4096);
@@ -79,7 +84,7 @@ bp::Action target_handle(bp::EventKind kind,double x=320,double y=140){
 void focus_target(Cpu &c,bp::Action action){
  check(action.setter_pc==0x1e268c&&action.ring==T&&action.target_id==202&&action.ordinal==1,"target action identity");
  const auto saved=c;c.r[4].sd[0]=T;c.r[5].sd[0]=action.target_id;c.r[31].sd[0]=0x77777774;
- const auto budget=c.budget;target_setter(c,0,0);check(c.pc==0x77777774&&budget>c.budget&&budget-c.budget<=ps2::kernel::battle_target_pointer_setter_budget,"original target setter charges bounded budget");
+ const auto budget=c.budget;target_setter(c,0,0);check(c.pc==0x77777774&&budget==c.budget,"native focus leaf leaves the EE budget intact");
  const auto charged=c.budget;c=saved;c.budget=charged;
 }
 void target_observe(Cpu &c,bp::Seam seam){
@@ -114,19 +119,19 @@ int main(int argc,char**argv){try{
  fixture();draw();click_pending=true;accept();check(ld16(A+598)==0,"Attack original consumer");
  Cpu c{};c.budget=1000000;c.r[4].w[0]=A;c.r[29].w[0]=SP;c.r[31].w[0]=0x77777770;attack_native(c,0,0);check(native_stage==6,"Attack native target request");
  target_fixture();render_target();target_click=true;target_evaluate();
- check(ld16(T)==1&&ld16(T+2)==0&&ld16(T+104)==1&&ld16(T+88)==202,"original target confirm committed clicked enemy, not old201");
+ check(plan().ordinal(Order::ascending_x)==1&&plan().ordinal(Order::descending_z)==0&&plan().committed().size()==1&&plan().committed_at(0)==202,"original target confirm committed clicked enemy, not old201");
  call_target(c,committed_iterator,T,0x500500);check(c.r[2].w[0]==E2&&ld32(0x500500)==1,"original execution target iterator consumes exact committed enemy");
  // Execute the original normal-Attack dispatch and consumer until its native
  // command receipt is written. Later animation/HP/GPU work is NOT simulated.
  st8(A+35793,1);bool receipt=false;
  try{call_target(c,execute_attack,B);}catch(const AttackReceipt&){receipt=true;}
- check(receipt&&ld16(A+600)==99&&ld16(A+604)==0&&ld16(T+88)==202,
+ check(receipt&&ld16(A+600)==99&&ld16(A+604)==0&&plan().committed_at(0)==202,
        "original normal Attack consumer receipt (resource99, actor77, target202)");
  target_fixture();render_target(E2,true,0x620000,true);
  target_click=true;target_evaluate();
- check(ld16(T+88)==202&&ld16(T+104)==1,"native two-corner hit drives the original selector without packet evidence");
- target_fixture();render_target();target_evaluate(0x2000);check(ld16(T+88)==201,"native keyboard/controller retains its own target");
- target_fixture();render_target();target_evaluate(0x4000);check(ld16(T+104)==0,"native cancel does not commit");
+ check(plan().committed_at(0)==202&&plan().committed().size()==1,"native two-corner hit drives the original selector without packet evidence");
+ target_fixture();render_target();target_evaluate(0x2000);check(plan().committed_at(0)==201,"native keyboard/controller retains its own target");
+ target_fixture();render_target();target_evaluate(0x4000);check(plan().committed().size()==0,"native cancel does not commit");
  for(int guard=0;guard<10;++guard){
   target_fixture();render_target();auto before=std::vector<unsigned char>(g_ram,g_ram+kRamSize);
   if(guard==0)env.now=13;
@@ -194,9 +199,7 @@ def build_source():
     headers += r'''
 void unit_0038(Cpu &c,unsigned e,unsigned d){
  switch(e){case 304:set32(c.r[2],0);c.pc=c.r[31].w[0];return; // weapon descriptor boundary, normal single enemy
- case 222:clear_all(c,0,d);return;
- case 225:clear_lists(c,0,d);return;case 228:clear_cache(c,0,d);return;
- case 254:list_build(c,0,d);return;case 319:target_setter(c,0,d);return;
+ case 319:target_setter(c,0,d);return;
  case 295:committed_first(c,0,d);return;case 5:set32(c.r[2],150);c.pc=c.r[31].w[0];return;
  case 322:target_input(c,0,d);return;case 272:target_query(c,0,d);return;case 294:target_commit(c,0,d);return;
  default:throw std::runtime_error("unselected target dependency");}}
@@ -206,10 +209,6 @@ void unit_0035(Cpu &c,unsigned e,unsigned d){
  throw std::runtime_error("unselected actor render dependency");}
 void unit_0036(Cpu &c,unsigned e,unsigned d){if(e==339){sprite_body(c,0,d);return;}throw std::runtime_error("unselected body dependency");}
 void unit_0009(Cpu &c,unsigned e,unsigned d){if(e==198){sprite_gate(c,0,d);return;}if(e==200){sprite_render(c,0,d);return;}throw std::runtime_error("unselected sprite dependency");}
-void unit_000A(Cpu &c,unsigned e,unsigned){
- if(e!=54)throw std::runtime_error("unselected projection dependency");
- at1_scene_lists::project_actor(c,at1_scene_lists::ActorProjectionEntry::begin);
-}
 void unit_003B(Cpu&,unsigned,unsigned){throw std::runtime_error("unselected attachment");}
 void unit_001F(Cpu&,unsigned,unsigned){throw std::runtime_error("unsupported alternate body renderer");}
 void unit_0081(Cpu &c,unsigned e,unsigned){if(e==100){set32(c.r[2],0);c.pc=c.r[31].w[0];return;}throw std::runtime_error("unselected texture override");}
@@ -222,25 +221,30 @@ void unit_003C(Cpu &c,unsigned e,unsigned d){if(e==501){attack_consumer(c,0,d);r
     # Existing unit0039 sound/counter boundary is sufficient until execution fixtures extend it.
     u38=source['unit_0038.cpp']; u35=source['unit_0035.cpp']; u36=source['unit_0036.cpp']
     import instrument_screen_primitive_units as primitive
+    import instrument_hse_transform as hse_transform
+    import instrument_hse_pose as hse_pose
+    u36=hse_transform.instrument_unit('unit_0036.cpp',u36)
     ua=primitive.instrument_unit('unit_000A.cpp',(G/'unit_000A.cpp').read_text(),ELF.read_bytes())
+    ua=hse_pose.instrument_unit('unit_000A.cpp',hse_transform.instrument_unit('unit_000A.cpp',ua))
     u9=(G/'unit_0009.cpp').read_text()
     assert hashlib.sha256(u9.encode()).hexdigest() == '558487100037d16ad62720edff311d2019a7a3d303c5327199f9893178f27818'
     u9=primitive.instrument_unit('unit_0009.cpp',u9,ELF.read_bytes())
+    u9=hse_pose.instrument_unit('unit_0009.cpp',hse_transform.instrument_unit('unit_0009.cpp',u9))
     def join_units(body):
         # Exact cross-unit tail entries are replaced by intra-slice gotos. Every
         # unselected tail and missing label traps, including omitted fallthroughs.
-        entries={4:'00128080',1:'00128000',26:'00128728',27:'00128740'}
+        entries={1:'00128000',7:'00128144',20:'001284F8',25:'00128724',26:'00128728',27:'00128740'}
         def sub(m):
             unit,entry=m.group(1),int(m.group(2))
             if unit=='000A' and entry in entries:return 'goto L_'+entries[entry]+';'
+            if unit=='0009' and entry==205:return 'goto L_00127CA4;'
             return 'throw std::runtime_error("unselected native cross-unit tail '+unit+':'+str(entry)+'");'
         return re.sub(r'\[\[clang::musttail\]\] return unit_([0-9A-F]+)\(c, (\d+)u, depth\);',sub,body)
-    sprite=join_units(part(u9,0x127abc,0x128000) if 'L_00128000:' in u9 else u9[u9.index('L_00127ABC:'):u9.index('\n}\n\n}',u9.index('L_00127ABC:'))])+'\n'+part(ua,0x128000,0x1287d8)
+    sprite=join_units((part(u9,0x127abc,0x128000) if 'L_00128000:' in u9 else u9[u9.index('L_00127ABC:'):u9.index('\n}\n\n}',u9.index('L_00127ABC:'))])+'\n'+part(ua,0x128000,0x1287d8))
     # Stop at the actual next function 1287d8; no omitted fallthrough is executable.
-    target_builder=part(u38,0x1e1b5c,0x1e1cf8)
+    u38=targets.instrument(u38,'unit_0038.cpp')
+    target_builder=part(u38,0x1e1b5c,0x1e2214)
     indirect=r'\{ const std::uint32_t t = c\.r\[15\]\.w\[0\];  c\.pc = t; if \(t - .*?return dispatch\(c, 0u, depth\); \}'
-    target_builder,count=re.subn(indirect,'if(c.r[15].w[0]!=0x1e1bac)throw std::runtime_error("foreign target kind");goto L_001E1BAC;',target_builder)
-    assert count==1
     u3c=(G/'unit_003C.cpp').read_text()
     assert hashlib.sha256(u3c.encode()).hexdigest() == 'a99d5909adbd71e143646845d69d20205a71460f7fed9ec521a670510d0f3776'
     data=ELF.read_bytes()
@@ -253,8 +257,7 @@ void unit_003C(Cpu &c,unsigned e,unsigned d){if(e==501){attack_consumer(c,0,d);r
           ('target_build',target_builder),('target_setter',part(u38,0x1e268c,0x1e2704)),
           ('target_input',part(u38,0x1e2704,0x1e2988)),('target_accept',part(u34,0x1d14bc,0x1d15e8)),
           ('target_query',part(u38,0x1e2214,0x1e2228)),('target_commit',part(u38,0x1e2448,0x1e2468)),
-          ('clear_all',part(u38,0x1e1a54,0x1e1a80)),('clear_lists',part(u38,0x1e1a80,0x1e1ae8)),('clear_cache',part(u38,0x1e1ae8,0x1e1b18)),
-          ('list_build',part(u38,0x1e1cf8,0x1e2034)),('eligible',part(u35,0x1d632c,0x1d6628)),
+          ('eligible',part(u35,0x1d632c,0x1d6628)),
           ('iterate',part(u34,0x1d3968,0x1d3ad4)),('actor_index',part(u34,0x1d3710,0x1d3778)),
           ('actor_lookup',part(u34,0x1d385c,0x1d38b0)),('actor_body',part(u35,0x1d573c,0x1d59e8)),
           ('sprite_body',part(u36,0x1db800,0x1db958)),('sprite_gate',part(u9,0x127a88,0x127abc)),('sprite_render',sprite),
@@ -263,7 +266,7 @@ void unit_003C(Cpu &c,unsigned e,unsigned d){if(e==501){attack_consumer(c,0,d);r
     prefix=f.HARNESS[:f.HARNESS.index('int main(')]
     target=TARGET[:TARGET.index('int main(')]
     main=TARGET[TARGET.index('int main('):]
-    return prefix+'\n#include <bit>\n#include "at1_scene_lists.hpp"\n'+decls+target+headers+bodies+''.join(wrap(name,body, 'check(c.r[18].w[0]==A&&c.r[22].w[0]==E2&&c.r[21].w[0]==99,"native attack command receipt identities");throw AttackReceipt{};\n' if name=='attack_receipt' else '') for name,body in rows)+main
+    return prefix+'\n#include <bit>\n#include "at1_scene_lists.hpp"\n#include "at1_battle_targets_source.hpp"\n#include "at1_scene_capture.hpp"\n'+decls+target+headers+bodies+''.join(wrap(name,body, 'check(c.r[18].w[0]==A&&c.r[22].w[0]==E2&&c.r[21].w[0]==99,"native attack command receipt identities");throw AttackReceipt{};\n' if name=='attack_receipt' else '') for name,body in rows)+main
 
 
 class TargetTests(unittest.TestCase):

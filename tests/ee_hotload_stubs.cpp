@@ -4,6 +4,7 @@
 // supplies two real native UnitFn functions; production dispatch selects them.
 #include "ps2/system.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/state.hpp"
 #include "iop/sif.hpp"
 #include <cstdlib>
 namespace ps2 {
@@ -13,6 +14,7 @@ alignas(64) std::uint8_t g_spr[16384]{};
 // with a guessed alias map or exercised by the dispatch-cache observer.
 std::uint32_t physical(std::uint32_t a) { if (a >= kRamSize) std::abort(); return a; }
 std::uint8_t slow_ld8(std::uint32_t) { std::abort(); }
+std::uint16_t slow_ld16(std::uint32_t) { std::abort(); }
 std::uint32_t slow_ld32(std::uint32_t) { std::abort(); }
 void slow_st8(std::uint32_t, std::uint8_t) { std::abort(); }
 void slow_st32(std::uint32_t, std::uint32_t) { std::abort(); }
@@ -41,7 +43,6 @@ void set_reg(std::uint32_t, std::uint32_t) { std::abort(); }
 #include "desktop_pointer.hpp"
 #include "at1_fastboot.hpp"
 #include "at1_widescreen.hpp"
-#include "ps2/state.hpp"
 #include "render/renderer.hpp"
 #include "ipu/ipu.hpp"
 #include "iop/sio2.hpp"
@@ -49,7 +50,7 @@ namespace fixture {
 bool fail_snapshot{};
 bool text_cold_boot{};
 unsigned snapshots{};
-unsigned input_timeline_audio_resets{}, music_bindings_resets{}, music_loop_resets{};
+unsigned input_timeline_audio_resets{}, archive_audio_resets{};
 }
 namespace ps2::at1_native_resources {
 Session& session(){static Session s;return s;}
@@ -86,8 +87,14 @@ namespace ps2::vif {void state(ps2::state::Stream&) {}}
 namespace ps2::vu {void state(ps2::state::Stream&) {}}
 namespace ps2::ipu {void state(ps2::state::Stream&) {}}
 namespace ps2::renderer {void state(ps2::state::Stream&) {}}
-namespace ps2::iop {void state(ps2::state::Stream&) {}}
-namespace ps2::sif {void state(ps2::state::Stream&) {}}
+namespace ps2::iop {
+void state(ps2::state::Stream&) {}
+void run(std::uint64_t) {}
+}
+namespace ps2::sif {
+void state(ps2::state::Stream&) {}
+void pump() {}
+}
 namespace ps2 {
 std::uint64_t slow_ld64(std::uint32_t){std::abort();}
 void slow_st64(std::uint32_t,std::uint64_t){std::abort();}
@@ -124,9 +131,33 @@ namespace ps2::at1_battle_pointer {Bridge::Bridge(std::string_view){}}
 namespace ps2::at1_shop_pointer {Bridge::Bridge(std::string_view){}}
 namespace ps2::at1_items_pointer {Bridge::Bridge(std::string_view){}}
 namespace ps2::ipu {std::uint64_t decode_commands(){return 0;}}
-namespace ps2::at1_native_music {
-void invalidate_replacement_bindings(){++fixture::music_bindings_resets;}
-void invalidate_loop_capture_owners(){++fixture::music_loop_resets;}
+namespace ps2::at1_mono_audio {
+void reset(){++fixture::archive_audio_resets;}
+void source_state(ps2::state::Stream &s) { s.tag("afs-audio"); }
+}
+namespace ps2::at1_archive_io {
+void reset() {}
+void source_state(ps2::state::Stream &s) {
+    s.tag("rpk-read");
+    bool active = false;
+    s.pod(active);
+}
+}
+namespace ps2::at1_event_vm {
+void discard_thread(int) {}
+void reset() {}
+void state(ps2::state::Stream &s) {
+    s.tag("event-vm");
+    s.count(0);
+}
+}
+namespace ps2::at1_card_service {
+void reset() {}
+void state(ps2::state::Stream &s) { s.tag("at1-card"); }
+}
+namespace ps2::at1_movie_file {
+void reset() {}
+void source_state(ps2::state::Stream &s) { s.tag("movie-io"); }
 }
 namespace ps2::iop::spu2 {void output_discontinuity(){++fixture::input_timeline_audio_resets;}}
 namespace ps2 {

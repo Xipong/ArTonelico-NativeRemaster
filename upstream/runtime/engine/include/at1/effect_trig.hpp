@@ -20,7 +20,7 @@ struct Arithmetic {
     Bits mul(Bits x,Bits y) noexcept { return fp::ee::mul(status,x,y); }
     Bits msub(Bits acc,Bits x,Bits y) noexcept { return fp::ee::msub(status,acc,x,y); }
 };
-struct Remainder { Bits head{},tail{}; int quadrant{}; };
+struct Remainder { Bits head{},tail{}; int quadrant{}; unsigned clocks{}; };
 
 inline Remainder reduce(Arithmetic &a,Bits input) noexcept {
     constexpr Bits first=0x3fc90f80,first_tail=0x37354442;
@@ -28,17 +28,18 @@ inline Remainder reduce(Arithmetic &a,Bits input) noexcept {
     constexpr Bits third=0x2e85a300,third_tail=0x248d3131;
     const auto absolute=input&~fp::kSign;
     const bool negative=input&fp::kSign;
-    if (absolute<=0x3f490fd8) return {input,0,0};
+    if (absolute<=0x3f490fd8) return {input,0,0,0};
     if (absolute<=0x4016cbe3) {
         auto head=negative ? a.add(input,first) : a.sub(input,first);
         auto tail=first_tail;
-        if ((absolute&~15u)==0x3fc90fd0) {
+        const bool extra_split=(absolute&~15u)==0x3fc90fd0;
+        if (extra_split) {
             head=negative ? a.add(head,second) : a.sub(head,second);
             tail=second_tail;
         }
         const auto rounded=negative ? a.add(head,tail) : a.sub(head,tail);
         const auto error=negative ? a.add(a.sub(head,rounded),tail) : a.sub(a.sub(head,rounded),tail);
-        return {rounded,error,negative ? -1 : 1};
+        return {rounded,error,negative ? -1 : 1,47u+unsigned(negative)+6u*unsigned(extra_split)};
     }
     // Rounded high words of the first 32 multiples of pi/2. The source
     // uses them only to decide when cancellation needs a second split.
@@ -53,13 +54,17 @@ inline Remainder reduce(Arithmetic &a,Bits input) noexcept {
     auto tail=a.mul(turns,first_tail);
     auto rounded=a.sub(head,tail);
     const auto exponent=[](Bits x){return int((x>>23)&255);};
+    unsigned clocks=76u+7u*unsigned(negative);
     if (count>=32 || (absolute&~255u)==multiples[count-1]) {
+        clocks=count>=32 ? clocks-1 : clocks+7;
         if (exponent(absolute)-exponent(rounded)>=9) {
+            clocks+=21;
             const auto before=head,part=a.mul(turns,second);
             head=a.sub(head,part);
             tail=a.sub(a.mul(turns,second_tail),a.sub(a.sub(before,head),part));
             rounded=a.sub(head,tail);
             if (exponent(absolute)-exponent(rounded)>=26) {
+                clocks+=16;
                 const auto prior=head,last=a.mul(turns,third);
                 head=a.sub(head,last);
                 tail=a.sub(a.mul(turns,third_tail),a.sub(a.sub(prior,head),last));
@@ -69,7 +74,7 @@ inline Remainder reduce(Arithmetic &a,Bits input) noexcept {
     }
     const auto error=a.sub(a.sub(head,rounded),tail);
     return {rounded^(negative ? fp::kSign : 0),error^(negative ? fp::kSign : 0),
-            negative ? -int(count) : int(count)};
+            negative ? -int(count) : int(count),clocks};
 }
 
 inline Bits sine(Arithmetic &a,Bits x,Bits y,bool reduced) noexcept {
@@ -103,7 +108,12 @@ inline Bits cosine(Arithmetic &a,Bits x,Bits y) noexcept {
 // Every HSE angle (signed actor turn plus mirrored unsigned part turn and
 // quarter-turn bias, multiplied by 0x3ac90fd8) lies inside this range. Other
 // callers must not silently fall through to the unowned large-angle kernel.
-inline std::optional<hse_geometry::SinCos> sample(void *,float radians) noexcept {
+struct Turn {
+    hse_geometry::SinCos angle;
+    unsigned clocks{};
+};
+
+inline std::optional<Turn> turn(float radians) noexcept {
     const auto input=std::bit_cast<detail::Bits>(radians);
     if ((input&~detail::fp::kSign)>0x43490f80) return {};
     detail::Arithmetic a;
@@ -112,13 +122,27 @@ inline std::optional<hse_geometry::SinCos> sample(void *,float radians) noexcept
     const auto sine=detail::sine(a,remainder.head,remainder.tail,reduced);
     const auto cosine=detail::cosine(a,remainder.head,remainder.tail);
     detail::Bits s{},c{};
-    switch (unsigned(remainder.quadrant)&3) {
+    const unsigned quadrant=unsigned(remainder.quadrant)&3;
+    switch (quadrant) {
     case 0: s=sine; c=cosine; break;
     case 1: s=cosine; c=sine^detail::fp::kSign; break;
     case 2: s=sine^detail::fp::kSign; c=cosine^detail::fp::kSign; break;
     default: s=cosine^detail::fp::kSign; c=sine; break;
     }
-    return hse_geometry::SinCos{std::bit_cast<float>(s),std::bit_cast<float>(c)};
+    // The projected game author called both kernels separately. Account for
+    // the two source calls with the shared reduction's actual branch costs.
+    constexpr std::array<unsigned,4> reduced_wrappers{57,50,57,55};
+    const auto magnitude=remainder.head&~detail::fp::kSign;
+    const auto sine_clocks=magnitude<=0x31ffffff ? 15u : reduced ? 51u : 45u;
+    const auto cosine_clocks=magnitude<=0x31ffffff ? 16u : magnitude<=0x3e999999 ? 56u :
+                            magnitude>0x3f480000 ? 65u : 67u;
+    return Turn{{std::bit_cast<float>(s),std::bit_cast<float>(c)},
+                (reduced ? reduced_wrappers[quadrant]+2*remainder.clocks : 34)+sine_clocks+cosine_clocks};
+}
+
+inline std::optional<hse_geometry::SinCos> sample(void *,float radians) noexcept {
+    const auto result=turn(radians);
+    return result ? std::optional(result->angle) : std::nullopt;
 }
 inline constexpr hse_geometry::Trig source{nullptr,sample};
 } // namespace at1::effect_trig

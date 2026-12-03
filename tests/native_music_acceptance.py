@@ -102,14 +102,16 @@ def instrumentation(out, evidence):
     binding=hooks.snapshot(G, ELF)
     dest=out/'generated'
     receipt=hooks.instrument(G,dest,ELF,binding)
-    assert len(receipt['hooks'])==37
+    assert len(receipt['hooks'])==29
     assert hooks.inventory(G)==binding['files']
     changed={n for n in binding['files'] if receipt['files'][n]!=binding['files'][n]}
-    assert changed=={'unit_0012.cpp','unit_00A6.cpp','unit_00A8.cpp','unit_00A9.cpp','unit_00AA.cpp','unit_00AF.cpp','unit_00B0.cpp'}
+    assert changed=={'unit_0012.cpp','unit_00A9.cpp','unit_00AA.cpp','unit_00AF.cpp','unit_00B0.cpp'}
     for n in changed:
         before=(G/n).read_text(); after=(dest/n).read_text()
-        restored=re.sub(r'^    ps2::at1_native_music::(?:observe|replacement_observe)\(c, 0x[0-9A-F]{8}u\);\n','',after,flags=re.M)
-        restored=re.sub(r'^    if \(ps2::at1_native_music::loop_capture_enabled\) ps2::at1_native_music::loop_capture_observe\(c, 0x[0-9A-F]{8}u\);\n','',restored,flags=re.M)
+        if n == hooks.MONO_OWNER:
+            assert after == hooks.instrument_mono('#include "at1_native_music.hpp"\n' + before)
+            continue
+        restored=re.sub(r'^    ps2::at1_native_music::observe\(c, 0x[0-9A-F]{8}u\);\n','',after,flags=re.M)
         restored=restored.replace('    if (ps2::at1_native_music::decode_adx_pair(c)) goto L_003BFF68;\n','')
         restored=restored.replace('    if (ps2::at1_native_music::decode_adx_stereo_pair(c)) goto L_003C0658;\n','')
         restored=restored.replace('    if (ps2::at1_native_music::decode_adx_mono_block(c)) goto AT1_ADX_MONO_BLOCK_DONE;\n','').replace('AT1_ADX_MONO_BLOCK_DONE:\n','')
@@ -146,7 +148,13 @@ def aot_execution(out, dest, evidence):
         for unit, start, end, entry_pc, macro in [
             ('unit_0012',0x14822C,0x148348,0x1482D0,'PLAY'),
             ('unit_00A9',0x3A7A58,0x3A7AC0,0x3A7A58,'STAT')]:
-            text=(folder/(unit+'.cpp')).read_text()
+            if macro == 'PLAY' and label == 'instrumented':
+                # The retail controller remains the reference for the tracer.
+                # The production archive owner has a separate PCM differential.
+                text=(G/(unit+'.cpp')).read_text().replace('L_001482D0:\n',
+                    'L_001482D0:\n    ps2::at1_native_music::observe(c, 0x001482D0u);\n',1)
+            else:
+                text=(folder/(unit+'.cpp')).read_text()
             cases=[(int(n),int(pc,16)) for n,pc in re.findall(r'case (\d+)u: goto L_([0-9A-F]{8});',text)
                    if start<=int(pc,16)<end]
             entry=next(n for n,pc in cases if pc==entry_pc)
@@ -164,7 +172,7 @@ def aot_execution(out, dest, evidence):
     assert a['starts']==b['starts']==3 and a['events']==0 and b['events']==11 and b['dropped']==0
     assert a['cpu_digest']==b['cpu_digest'] and a['ram_digest']==b['ram_digest']
     return {'original':a,'instrumented':b,'exact_cpu_ram_invariance':True,
-            'scope':'actual bounded AOT play/slot-selection and CRI GetStat; external ADXT_StartAfs/server/lock spies; not game playback'}
+            'scope':'retail play/slot-selection tracer reference and shared CRI GetStat; external ADXT_StartAfs/server/lock spies'}
 
 
 def main(argv=None):
@@ -215,7 +223,7 @@ def main(argv=None):
             assert trace['observed']==1 and trace['dropped']==0 and trace['capacity']==2048
             event=trace['events'][0]
             assert event['pc']==0x3A7E0C and event['time_outputs']==[12345,48000]
-            assert len(event['game_handles'][0]['raw_hex'])==400
+            assert len(event['argument_handle']['raw_hex'])==400
             assert event['argument_handle']['address']==0x20000
         report['trace_json_roundtrip']='passed on clang/UBSan; exact handle/time fields and bounded metadata'
         assert (out/'clang.pcm').read_bytes()==(out/'ubsan.pcm').read_bytes()

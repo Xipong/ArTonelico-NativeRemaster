@@ -12,12 +12,18 @@ struct HsePartInstance {
     std::array<float,4> x{},y{};
     std::array<std::int32_t,4> uv16{};
     bool rectangle{};
+    bool rotated{};
 };
 
-inline std::optional<HsePartInstance> projected_hse_instance(const hse_source::Pose &pose,
-        const hse_source::Part &part,const Actor &actor,bool sprites,hse_geometry::Trig trig={}) noexcept {
-    if (!part.width || !part.height || part.u+part.width>256 || part.v+part.height>256 || part.image>32767)
-        return {};
+struct HseOrientation {
+    int rotation{},pivot_x{},pivot_y{};
+    unsigned flags{};
+    bool sprites{};
+    bool operator==(const HseOrientation &) const=default;
+};
+
+inline std::optional<HsePartInstance> hse_local_instance(int pose_x,int pose_y,
+        const hse_source::Part &part,const HseOrientation &actor,hse_geometry::Trig trig) noexcept {
     std::uint32_t status{};
     const auto integer=[](std::int32_t value){return fp::cvt_s_w(std::bit_cast<std::uint32_t>(value));};
     const auto mul=[&](auto a,auto b){return fp::ee::mul(status,a,b);};
@@ -27,14 +33,15 @@ inline std::optional<HsePartInstance> projected_hse_instance(const hse_source::P
     const auto value=[](std::uint32_t a){return std::bit_cast<float>(a);};
     constexpr std::uint32_t half=0x3f000000,part_scale=0x39800000,radians=0x3ac90fd8;
     const auto width=integer(part.width),height=integer(part.height);
-    auto x=add(integer(int(pose.x)+part.x-128),mul(width,half));
-    auto y=add(integer(int(pose.y)+part.y-128),mul(height,half));
+    auto x=add(integer(pose_x+part.x-128),mul(width,half));
+    auto y=add(integer(pose_y+part.y-128),mul(height,half));
     auto hx=mul(mul(mul(width,integer(part.x_scale)),part_scale),half);
     auto hy=mul(mul(mul(height,integer(part.y_scale)),part_scale),half);
     const bool flip_x=bit(actor.flags,1),flip_y=bit(actor.flags,2);
     const auto combined=int(part.rotation)+actor.rotation;
     const bool rotated=combined%4096!=0 && combined%4096!=4095;
     HsePartInstance out;
+    out.rotated=rotated;
     const auto uv=[](unsigned first,unsigned size,bool flip) {
         // The projected writer adds one complete atlas period to both
         // reverse endpoints. Remove that common period before passing the
@@ -49,7 +56,7 @@ inline std::optional<HsePartInstance> projected_hse_instance(const hse_source::P
         if (flip_x) x=neg(x);
         if (flip_y) y=neg(y);
         out.x={value(x),value(hx),0,0};out.y={value(y),0,value(hy),0};
-        out.rectangle=sprites;
+        out.rectangle=actor.sprites;
         return out;
     }
     if (!trig.sample) return {};
@@ -77,6 +84,13 @@ inline std::optional<HsePartInstance> projected_hse_instance(const hse_source::P
     out.x={value(x),value(mul(hx,sn)),value(mul(hy,cs)),0};
     out.y={value(y),value(neg(mul(hx,cs))),value(mul(hy,sn)),0};
     return out;
+}
+
+inline std::optional<HsePartInstance> projected_hse_instance(const hse_source::Pose &pose,
+        const hse_source::Part &part,const Actor &actor,bool sprites,hse_geometry::Trig trig={}) noexcept {
+    if (!part.width || !part.height || part.u+part.width>256 || part.v+part.height>256 || part.image>32767)
+        return {};
+    return hse_local_instance(pose.x,pose.y,part,{actor.rotation,actor.pivot_x,actor.pivot_y,actor.flags,sprites},trig);
 }
 
 // This mutates only the value-owned source cursor. The retained original

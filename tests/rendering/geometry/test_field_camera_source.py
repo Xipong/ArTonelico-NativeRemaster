@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 
 import pytest
 
@@ -16,15 +17,52 @@ PINS = {
 }
 
 
+def battle_stage_binding(tmp_path, elf_path, generated):
+    sys.path.insert(0, str(ROOT / 'tools'))
+    from instrument_field_rooms import instrument
+    from instrument_scene_units import block, instrument_world_free
+    import resource_profile as profile
+
+    image = profile.validate_elf(Path(elf_path).read_bytes(), profile.load_profile())
+    root = Path(generated)
+    battle = (root / 'unit_0033.cpp').read_bytes()
+    assert hashlib.sha256(battle).hexdigest() == 'd36526c68f08a6fa264dcddd356117d9a25625274070050664c96ffd548d078b'
+    battle = battle.decode()
+    scene = (root / 'unit_0037.cpp').read_text()
+    owned = instrument(scene, 'unit_0037.cpp', image)
+    free = instrument_world_free((root / 'unit_00B6.cpp').read_text(), image)
+
+    def body(unit, first, last):
+        return block(unit, first, last).split('\n', 1)[1]
+
+    fixture = ''.join(f'void {name}(Cpu &c, auto {callee}, unsigned depth=0) {{\n' +
+                      body(battle, lo, hi) + '}\n'
+                      for name, callee, lo, hi in (
+                          ('retail_battle_transition', 'unit_0033', 0x1cdaec, 0x1cdb0c),
+                          ('retail_battle_stage_argument', 'unit_0037', 0x1ce6e8, 0x1ce724),
+                          ('retail_post_battle_stage_upload', 'unit_0037', 0x1ce43c, 0x1ce454),
+                      ))
+    fixture += 'void native_stage_publish(Cpu &c) {\n' + body(owned, 0x1dcc88, 0x1dccbc) + '}\n'
+    for name, source in (('retail', scene), ('native', owned)):
+        read = body(source, 0x1dd90c, 0x1dd95c).split('    c.budget -= 5;', 1)[0]
+        fixture += f'unsigned {name}_stage_layers(Cpu &c) {{\n' + read + '    return c.r[15].w[0];\n}\n'
+    release = body(free, 0x3dbf5c, 0x3dbfb4).split('    set32(c.r[7]', 1)[0]
+    fixture += 'void native_stage_release(Cpu &c) {\n' + release + '}\n'
+    (tmp_path / 'retail_battle_stage.inc').write_text(fixture)
+
+
 def test_field_world_projection_consumer(tmp_path):
     target = tmp_path / 'field-world-projection'
+    elf, generated = os.environ.get('AT1_ELF'), os.environ.get('AT1_GENERATED')
     command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2',
                '-ffp-contract=off', '-Wall', '-Wextra', '-Werror',
                '-fsanitize=undefined', '-fno-sanitize-recover=all',
                '-I', str(ROOT / 'native'), '-I', str(ROOT / 'upstream/runtime/runtime/include'),
                str(ROOT / 'tests/rendering/geometry/field_world_projection_cpu.cpp'), '-o', str(target)]
+    if elf and generated:
+        battle_stage_binding(tmp_path, elf, generated)
+        command.extend(('-I', str(tmp_path), '-Wno-unused-label'))
     subprocess.run(command, check=True, timeout=90)
-    elf = os.environ.get('AT1_ELF')
     subprocess.run([target, *([elf] if elf else [])], check=True, timeout=30)
 
 
@@ -32,7 +70,6 @@ def test_floor_camera_rejects_changed_source_register_loads():
     units = os.environ.get('AT1_GENERATED')
     if not units:
         pytest.skip('requires raw AT1_GENERATED')
-    import sys
     sys.path.insert(0, str(ROOT / 'tools'))
     from instrument_widescreen_units import FLOOR_CAMERA_SITES, floor_camera_transform
     for owner, (entry, tail) in FLOOR_CAMERA_SITES.items():

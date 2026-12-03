@@ -54,7 +54,8 @@ def test_native_primitive_source(tmp_path):
     binary=tmp_path/'native-primitive-source'
     command=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-w',
         '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
-        '-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(tmp_path),
+        '-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),
+        '-I'+str(ROOT/'upstream/runtime/engine/include'),'-I'+str(tmp_path),
         str(Path(__file__).with_name('native_primitive_source_cpu.cpp')),'-o',str(binary)]
     result=subprocess.run(command,capture_output=True,text=True,timeout=180)
     assert result.returncode==0,result.stdout+result.stderr

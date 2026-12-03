@@ -3,7 +3,7 @@
 
 Windows step only queues real Win32 messages. It does not certify SDL acceptance,
 original battle commit, attack execution, animation, damage, or a mouse hit.
-Linux state inspection reads production report.state metadata (versions 11–19 / Cpu 1456).
+Linux state inspection reads the current production checkpoint and battle diagnostics.
 Resource-prefix preflight is NOT verified-package/native-load validation.
 No process-memory access, global input, focus changes, state loads or RAM writes.
 """
@@ -25,6 +25,9 @@ _layout_spec = importlib.util.spec_from_file_location('_at1_battle_layout', Path
 state_layout = importlib.util.module_from_spec(_layout_spec)
 _layout_spec.loader.exec_module(state_layout)
 RAM_SIZE = state_layout.RAM_SIZE
+INITIATIVE_HEADER = struct.Struct('<8sIIii')
+INITIATIVE_ROW = struct.Struct('<9i')
+INITIATIVE_CAPACITY = 23
 
 
 def require(ok, message):
@@ -53,7 +56,18 @@ def inspect_state(path):
         result['battle_allocation_valid'] = False
         return result
     result['battle_allocation_valid'] = True
-    result['turn_id'] = u32(b + 0xcd224)
+    position = len(raw) - 8 - INITIATIVE_CAPACITY * INITIATIVE_ROW.size - INITIATIVE_HEADER.size
+    require(position >= layout.frame_offset, 'missing battle initiative section')
+    tag, owner, queued, acting, gauge = INITIATIVE_HEADER.unpack_from(raw, position)
+    require(tag == b'batorder' and owner in (0, b) and queued <= INITIATIVE_CAPACITY and
+            -1 <= gauge <= 40 and (owner or (queued == 0 and acting == -1)),
+            'invalid battle initiative section')
+    result['turn_id'] = acting
+    result['initiative'] = [
+        dict(actor=row[2], remaining=row[0], actions=row[1])
+        for row in INITIATIVE_ROW.iter_unpack(
+            raw[position + INITIATIVE_HEADER.size:position + INITIATIVE_HEADER.size + queued * INITIATIVE_ROW.size])
+    ]
     actors = []
     for slot in range(23):
         a = b + 0xdfee0 + slot * 35904

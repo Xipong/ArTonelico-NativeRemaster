@@ -1,5 +1,8 @@
 #pragma once
 
+#include "card_filesystem.hpp"
+
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -21,7 +24,26 @@ void set_buttons(int pad, std::uint16_t pressed_mask);
 void set_axis(int pad, int axis, std::uint8_t value);
 void set_pressure(int pad, int button, std::uint8_t value);
 void set_connected(int pad, bool connected);
+struct ControllerSample {
+    bool connected{};
+    std::uint16_t buttons{};
+    std::array<std::uint8_t, 4> axes{};
+    std::array<std::uint8_t, 12> pressure{};
+};
+ControllerSample controller_sample(unsigned port);
+bool set_controller_motors(unsigned port, bool small, std::uint8_t large);
 std::uint16_t rumble(int pad);
+card::Result card_capacity();
+card::Result list_card_files(std::string_view pattern, std::size_t skip, std::span<card::Entry> entries);
+card::Result count_card_files(std::string_view pattern, std::size_t skip);
+card::Status stat_card_file(std::string_view path, card::Entry &entry);
+card::Result read_card_data(std::string_view path, std::size_t offset, std::span<std::uint8_t> destination);
+card::Result write_card_data(std::string_view path, std::size_t offset, std::span<const std::uint8_t> source);
+card::Status create_card_file(std::string_view path);
+card::Status create_card_directory(std::string_view path);
+card::Status set_card_directory_mode(std::string_view path, std::uint16_t mode);
+card::Status delete_card_entry(std::string_view path);
+card::Status format_card(bool formatted);
 void flush_cards();
 void flush_cards_now(bool hurry);
 bool card_image(std::vector<std::uint8_t> &out, bool wait);

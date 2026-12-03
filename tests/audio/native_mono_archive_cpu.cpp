@@ -1,0 +1,505 @@
+#include "at1_mono_audio.hpp"
+#include "at1_audio_contract.hpp"
+#include "native_adx.hpp"
+#include "ps2/disc.hpp"
+#include "ps2/generated.hpp"
+#include "ps2/native_lossless_game.hpp"
+#include "ps2/state.hpp"
+#include "spu2.hpp"
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+
+namespace {
+using namespace ps2;
+namespace mono = at1_mono_audio;
+constexpr std::uint32_t done = 0x00149620;
+constexpr std::size_t batch = 48;
+using Output = std::array<std::int32_t, batch>;
+std::filesystem::path audio_root;
+std::atomic<unsigned> payload_reads{};
+std::atomic<bool> truncate_payload{};
+std::atomic<std::uint64_t> truncate_mount{};
+std::atomic<bool> hold_payload{};
+std::uint64_t mount{1};
+iop::spu2::NativeStreamInput provider{};
+std::atomic<unsigned> music_reads{};
+
+void check(bool good, const char *why) {
+    if (!good) throw std::runtime_error(why);
+}
+
+Cpu request(unsigned a0, unsigned a1, unsigned a2 = 0) {
+    Cpu cpu{};
+    set32(cpu.r[4], a0);
+    set32(cpu.r[5], a1);
+    set32(cpu.r[6], a2);
+    set32(cpu.r[31], done);
+    return cpu;
+}
+
+void start(unsigned bank, unsigned member) {
+    auto cpu = request(bank, member);
+    check(mono::start(cpu) && cpu.pc == done, "mono control escaped to the guest transport");
+}
+
+void control(unsigned mode, unsigned bank, unsigned member) {
+    auto cpu = request(mode, bank, member);
+    check(mono::control(cpu) && cpu.pc == done, "mono control escaped to the guest transport");
+}
+
+void volume(unsigned group, unsigned member, int attenuation, bool handled = true) {
+    auto cpu = request(group, member, static_cast<unsigned>(attenuation));
+    check(mono::volume(cpu) == handled && (cpu.pc == done) == handled,
+          "volume escaped its archive group");
+}
+
+bool emit_mono(std::int32_t *out, std::size_t frames) {
+    std::int32_t stereo[batch][2]{};
+    const bool ready = provider && provider(stereo, frames);
+    for (std::size_t i = 0; i < frames; ++i) {
+        check(stereo[i][0] == stereo[i][1], "mono cue leaked asymmetric stereo gain");
+        out[i] += stereo[i][0];
+    }
+    return ready;
+}
+
+Output next() {
+    Output answer{};
+    check(emit_mono(answer.data(), answer.size()), "no active PCM output");
+    return answer;
+}
+
+bool silent() {
+    Output answer{};
+    return !emit_mono(answer.data(), answer.size());
+}
+
+void wait_for_reads(unsigned count) {
+    for (unsigned attempt = 0; attempt < 3000 && payload_reads.load() < count; ++attempt)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    check(payload_reads.load() >= count, "reader failed to select the indexed archive member");
+}
+
+Output wait_for_audio() {
+    for (unsigned attempt = 0; attempt < 3000; ++attempt) {
+        Output answer{};
+        if (emit_mono(answer.data(), answer.size())) return answer;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    throw std::runtime_error("decoded retail member never became audible");
+}
+
+std::uint32_t le32(const std::uint8_t *p) {
+    return std::uint32_t(p[0]) | std::uint32_t(p[1]) << 8 |
+           std::uint32_t(p[2]) << 16 | std::uint32_t(p[3]) << 24;
+}
+
+std::vector<std::uint8_t> member(const std::filesystem::path &path, unsigned index) {
+    std::ifstream input(path, std::ios::binary);
+    std::array<std::uint8_t, 8> entry{};
+    input.seekg(8 + index * 8);
+    input.read(reinterpret_cast<char *>(entry.data()), entry.size());
+    std::vector<std::uint8_t> result(le32(entry.data() + 4));
+    input.seekg(le32(entry.data()));
+    input.read(reinterpret_cast<char *>(result.data()), result.size());
+    check(bool(input), "fixture lacks installed audio member");
+    return result;
+}
+
+struct MusicReference {
+    std::vector<std::int16_t> pcm;
+    std::uint32_t loop_start{}, loop_end{};
+
+    explicit MusicReference(unsigned cue) {
+        const auto encoded = member(audio_root / "STREAM/STREAM.AFS", cue);
+        const auto be16 = [&](std::size_t n) { return unsigned(encoded[n]) * 256 + encoded[n + 1]; };
+        const auto be32 = [&](std::size_t n) { return (be16(n) << 16) | be16(n + 2); };
+        const auto header = be16(2) + 4, frames = be32(12);
+        check(be32(8) == 48000 && be16(16) == 500, "retail music coefficient profile drift");
+        if (header >= 62 && be32(36) == 1) {
+            loop_start = be32(40);
+            loop_end = be32(48);
+        }
+        pcm.resize(frames * 2);
+        for (unsigned channel = 0; channel < 2; ++channel) {
+            int previous = static_cast<std::int16_t>(be16(24 + channel * 4));
+            int older = static_cast<std::int16_t>(be16(26 + channel * 4));
+            for (unsigned n = 0; n < frames; ++n) {
+                const auto block = header + (n / 32) * 36 + channel * 18;
+                const int scale = be16(block) + 1;
+                const int nibble = (encoded[block + 2 + (n % 32) / 2] >> ((n & 1u) ? 0 : 4)) & 15;
+                const int sample = std::clamp((nibble < 8 ? nibble : nibble - 16) * scale +
+                                              ((7400 * previous - 3342 * older) >> 12), -32768, 32767);
+                pcm[n * 2 + channel] = sample;
+                older = previous;
+                previous = sample;
+            }
+        }
+    }
+
+    int get(std::size_t n, unsigned channel) const {
+        if (loop_end && n >= loop_end) n = loop_start + (n - loop_start) % (loop_end - loop_start);
+        return n < pcm.size() / 2 ? pcm[n * 2 + channel] : 0;
+    }
+};
+
+constexpr std::size_t music_tick = 32;
+using MusicFrames = std::array<std::array<std::int32_t, 2>, music_tick>;
+
+MusicFrames next_music() {
+    for (unsigned tries = 0; tries < 3000; ++tries) {
+        std::int32_t bus[music_tick][2]{};
+        if (provider && provider(bus, music_tick)) {
+            MusicFrames result{};
+            for (std::size_t i = 0; i < music_tick; ++i) result[i] = {bus[i][0], bus[i][1]};
+            return result;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    throw std::runtime_error("retail stereo cue never produced its expected next block");
+}
+
+void prefetch(unsigned bank, unsigned cue, bool wait) {
+    auto cpu = request(bank, cue, wait);
+    check(mono::prefetch(cpu) && cpu.pc == done, "archive read escaped to CRI FILEIO");
+}
+
+void compare_music(const MusicFrames &actual, const MusicReference &cue, std::size_t frame,
+                   const MusicReference *peer = nullptr, std::size_t peer_frame = 0) {
+    for (std::size_t i = 0; i < music_tick; ++i)
+        for (unsigned channel = 0; channel < 2; ++channel)
+            check(actual[i][channel] == cue.get(frame + i, channel) +
+                  (peer ? peer->get(peer_frame + i, channel) : 0), "stereo cue differs from the original ADX PCM");
+}
+
+void check_music(std::span<char *> manifests) {
+    const MusicReference field(120), event(45);
+    check(field.pcm.size() / 2 == 177882 && event.loop_end % 32 != 0, "retail music fixture drift");
+    mono::initialize();
+    using namespace at1_native_music;
+    check(!configure_original_cue_witness("wrong ELF", 120, true), "QA accepted an unverified source");
+    check(!configure_original_cue_witness(retail_sha256, 121, true), "QA accepted an out-of-range archive cue");
+    check(configure_original_cue_witness(retail_sha256, 120, true), "native QA did not admit its selected cue");
+    check(!configure_original_cue_witness(retail_sha256, 45, true), "QA admitted a second cue");
+    const auto reads = music_reads.load();
+    prefetch(0, 120, false);
+    prefetch(0, 120, true);
+    check(music_reads.load() == reads + 1, "sync waiter reissued an existing async cue read");
+    start(0, 120);
+    compare_music(next_music(), field, 0);
+    check(music_reads.load() == reads + 1, "music cue discarded its prepared file range");
+    control(1, 0, 120);
+    start(0, 45);
+    compare_music(next_music(), event, 0);
+    control(2, 0, 120);
+    compare_music(next_music(), event, music_tick, &field, music_tick);
+    control(0, 0, 120);
+    const auto witness = original_cue_witness_stats();
+    check(witness.starts == 1 && witness.stops == 1 && witness.headers == 1 && witness.blocks == 1 &&
+          witness.frames == 2 * music_tick && witness.native_adx_blocks == 2 && !witness.rejected,
+          "native QA selected a peer cue or counted queued frames");
+    disable_original_cue_witness();
+
+    std::size_t frame = 2 * music_tick;
+    for (; frame < event.loop_end + 2 * music_tick; frame += music_tick)
+        compare_music(next_music(), event, frame);
+    ps2::state::Writer snapshot;
+    mono::source_state(snapshot);
+    const auto before = next_music();
+    ps2::state::Reader restore(snapshot.out.data(), snapshot.out.size());
+    mono::source_state(restore);
+    check(next_music() == before, "loop checkpoint lost the held decoder position");
+    control(0, 0, 45);
+    start(0, 120);
+    for (std::size_t n = 0; n < field.pcm.size() / 2; n += music_tick)
+        compare_music(next_music(), field, n);
+    std::int32_t bus[music_tick][2]{};
+    check(!provider(bus, music_tick), "finite retail track did not retire after its last frame");
+    for (const auto *manifest : manifests) {
+        check(iop::native_music::configure_game_lossless(
+              "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15", manifest),
+              "valid lossless catalog did not load");
+        check(!configure_original_cue_witness(retail_sha256, 120, true), "original QA admitted a soundtrack override");
+        start(0, 120);
+        const auto replaced = next_music();
+        for (std::size_t n = 0; n < music_tick; ++n)
+            check(replaced[n][0] == 1000 + static_cast<int>(n) && replaced[n][1] == -3000 - static_cast<int>(n),
+                  "native lossless source lost L/R sample identity");
+        control(0, 0, 120);
+        start(0, 45);
+        compare_music(next_music(), event, 0);
+        control(0, 0, 45);
+        const auto counts = at1_native_music::archive_replacement;
+        check(counts.headers == 1 && counts.blocks == 1 && counts.frames == music_tick && counts.rejected == 1,
+              "lossless witness counted a rejected or queued cue as played");
+    }
+    iop::native_music::disable_game_lossless();
+    mono::reset();
+}
+}
+
+namespace ps2 {
+void iop::spu2::set_native_stream_input(NativeStreamInput callback) { provider = callback; }
+std::uint64_t disc::mount_revision() { return ::mount; }
+bool disc::native_read_current(std::uint64_t this_mount) { return this_mount == ::mount; }
+disc::NativeFile disc::open_native_file(const std::string &name) {
+    std::filesystem::path relative = name;
+    if (name.starts_with("VPACK/")) relative = std::filesystem::path("voice") / relative.filename();
+    else relative = relative.lexically_relative("SOUND");
+    const auto path = audio_root / relative;
+    auto file = std::make_shared<std::ifstream>(path, std::ios::binary);
+    if (!*file) return {};
+    return {::mount, std::filesystem::file_size(path), [file, opened_mount = ::mount]
+            (std::uint64_t offset, void *memory, std::size_t bytes) {
+        file->clear();
+        file->seekg(offset);
+        file->read(static_cast<char *>(memory), bytes);
+        if (offset > 0) {
+            ++payload_reads;
+            hold_payload.wait(true);
+            if (opened_mount == truncate_mount.load() && truncate_payload.exchange(false))
+                throw std::runtime_error("short installed ADX read");
+        }
+        if (!*file) throw std::runtime_error("short fixture component read");
+    }};
+}
+
+disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
+    if (index >= 121) return {};
+    struct Stream {
+        std::ifstream file;
+        std::mutex mutex;
+    };
+    auto stream = std::make_shared<Stream>();
+    stream->file.open(audio_root / "STREAM/STREAM.AFS", std::ios::binary);
+    if (!stream->file) return {};
+    std::array<std::uint8_t, 8> entry{};
+    stream->file.seekg(8 + index * 8);
+    stream->file.read(reinterpret_cast<char *>(entry.data()), entry.size());
+    if (!stream->file) return {};
+    const auto offset = le32(entry.data()), size = le32(entry.data() + 4);
+    return {::mount, size, [stream, offset, size](std::uint64_t at, void *memory, std::size_t bytes) {
+        check(at <= size && bytes <= size - at, "music read left its member extent");
+        const std::lock_guard lock(stream->mutex);
+        stream->file.clear();
+        stream->file.seekg(offset + at);
+        stream->file.read(reinterpret_cast<char *>(memory), bytes);
+        check(bool(stream->file), "short music test read");
+        ++music_reads;
+    }};
+}
+}
+
+int main(int argc, char **argv) {
+    try {
+        check(argc >= 4, "expected installed audio tree, game volume table and lossless pack");
+        audio_root = argv[1];
+        std::array<std::uint8_t, 4 * 1000> gain_table{};
+        std::ifstream gains(argv[2], std::ios::binary);
+        gains.read(reinterpret_cast<char *>(gain_table.data()), gain_table.size());
+        check(bool(gains), "missing retail attenuation table");
+        auto sse = member(audio_root / "SSE/SSE.AFS", 0);
+        auto voice = member(audio_root / "voice/V1000.AFS", 0);
+        std::vector<std::int16_t> pcm;
+        check(iop::native_adx::decode_mono(sse, pcm) == 24000 && pcm.size() == 34888 &&
+              std::any_of(pcm.begin(), pcm.end(), [](auto value) { return value != 0; }),
+              "retail SSE decode lost its sample extent");
+        pcm.clear();
+        check(iop::native_adx::decode_mono(voice, pcm) == 24000 && pcm.size() == 78282,
+              "retail voice decode lost its sample extent");
+        voice.resize(voice.size() - 128);
+        const auto unaffected = pcm;
+        check(!iop::native_adx::decode_mono(voice, pcm) && pcm == unaffected,
+              "truncated data partially published decoded PCM");
+
+        mono::initialize();
+        start(3, 0);
+        auto output = wait_for_audio();
+        const auto first_audible = std::find_if(pcm.begin(), pcm.end(), [](auto value) {
+            return value < -512 || value > 512;
+        });
+        check(first_audible != pcm.end(), "retail voice fixture is silent");
+        const auto audible_frame = static_cast<std::size_t>(first_audible - pcm.begin()) * 2 + 1;
+        const auto batches = audible_frame / batch + 6;
+        check(batches * batch < pcm.size() * 2, "retail voice fixture has no audio after its lead-in");
+        std::size_t samples_checked = 0;
+        bool audible = false;
+        for (std::size_t j = 0; j < batches; ++j) {
+            for (const auto actual : output) {
+                const auto n = samples_checked++;
+                const auto i = n ? (n - 1) >> 1 : 0;
+                const auto previous = i ? pcm[i - 1] : 0;
+                const auto current = pcm[i];
+                const auto expected = !n ? 0 : (n & 1u) ? (previous + current) >> 1 : current;
+                check(actual == ((expected * 180) >> 8), "CRI mono phase or centered gain changed");
+                audible |= actual != 0;
+            }
+            if (j + 1 < batches) output = next();
+        }
+        check(audible, "mono PCM fixture never exercised resampling audible data");
+        for (int attenuation = 1; attenuation >= -1000; --attenuation) {
+            volume(1, 0, attenuation);
+            const auto db = static_cast<unsigned>(-std::clamp(attenuation, -999, 0));
+            const auto cri = std::min(le32(gain_table.data() + db * 4), 255u);
+            // Original CRI_ADXI +0x27e4 multiplies the center table
+            // entries, divides to one decimal digit, then rounds it.
+            const auto decigain = (std::uint64_t(cri * 180 * 255 * 10) * 0x81018203u) >> 47;
+            const auto gain = static_cast<std::int32_t>((decigain + 5) / 10);
+            const auto i = (samples_checked - 1) >> 1;
+            const auto source = (samples_checked & 1u) ? (pcm[i - 1] + pcm[i]) >> 1 : pcm[i];
+            ++samples_checked;
+            std::int32_t sample = 0;
+            check(emit_mono(&sample, 1) && sample == ((source * gain) >> 8),
+                  "native attenuation differs from the original EE/CRI curve");
+        }
+        volume(1, 0, 0);
+        control(1, 3, 0);
+        check(silent(), "pause continued consuming voiced frames");
+        start(1, 0);
+        wait_for_audio();
+        control(2, 3, 0);
+        ps2::state::Writer snapshot;
+        mono::source_state(snapshot);
+        const auto both = next();
+        ps2::state::Reader restore(snapshot.out.data(), snapshot.out.size());
+        mono::source_state(restore);
+        check(next() == both, "checkpoint did not restore both clip phases");
+
+        control(1, 3, 0);
+        const auto effects = next();
+        ps2::state::Reader restore_again(snapshot.out.data(), snapshot.out.size());
+        mono::source_state(restore_again);
+        next();
+        control(1, 1, 0);
+        const auto voiced = next();
+        ps2::state::Reader restore_sum(snapshot.out.data(), snapshot.out.size());
+        mono::source_state(restore_sum);
+        next();
+        auto sum = voiced;
+        for (std::size_t n = 0; n < sum.size(); ++n) sum[n] += effects[n];
+        check(next() == sum, "retail voice and SSE overlap used the wrong channels");
+
+        ps2::state::Reader restore_gain(snapshot.out.data(), snapshot.out.size());
+        mono::source_state(restore_gain);
+        volume(0, 0, -999);
+        volume(1, 1, -999);
+        check(next() == both, "volume changed a different member");
+        volume(1, 0, -999);
+        check(next() == Output{}, "mono group mute did not cover both matching streams");
+        volume(1, UINT32_MAX, 0);
+        const auto unmuted = next();
+        ps2::state::Reader restore_unmuted(snapshot.out.data(), snapshot.out.size());
+        mono::source_state(restore_unmuted);
+        next();
+        next();
+        check(next() == unmuted, "volume change rewound a live clip");
+
+        mono::reset();
+        mono::initialize();
+        start(3, 0);
+        wait_for_audio();
+        mono::heartbeat();
+        start(1, 0);
+        control(1, 1, 0);
+        start(3, 1);
+        control(0, 3, 1);
+        check(silent(), "new cue failed to replace the oldest held slot");
+        mono::reset();
+        check(!provider, "audio reset kept an active mixer callback");
+        ++mount;
+        mono::initialize();
+        const auto reads_before = payload_reads.load();
+        truncate_mount = mount;
+        truncate_payload = true;
+        start(1, 0);
+        wait_for_reads(reads_before + 1);
+        for (unsigned i = 0; i < 10; ++i) {
+            check(silent(), "short read published partial native audio");
+            mono::heartbeat();
+        }
+        start(1, 0);
+        wait_for_audio();
+        Output samples{};
+        std::size_t full_batches = 1;
+        while (emit_mono(samples.data(), samples.size())) {
+            samples.fill(0);
+            ++full_batches;
+        }
+        check(full_batches == (34888 * 2 + 1 + batch - 1) / batch,
+              "completion was not on the 48 kHz game clock");
+        mono::heartbeat();
+        check(silent(), "completed clip retained audible payload");
+
+        const auto fractional_voice = member(audio_root / "voice/V9000.AFS", 616);
+        check(iop::native_adx::decode_mono(fractional_voice, pcm) == 44100 && pcm.size() == 75520,
+              "retail 44.1 kHz voice could not be decoded");
+        start(11, 616);
+        output = wait_for_audio();
+        // The retail general resampler's discrete carry and consumed counts.
+        constexpr unsigned step = 30105, one = 32768;
+        unsigned fraction = 0;
+        std::size_t input = 0, output_batches = 0;
+        std::int32_t carried = 0;
+        audible = false;
+        do {
+            for (const auto actual : output) {
+                std::int32_t expected = 0;
+                if (input < pcm.size()) {
+                    expected = carried + ((pcm[input] - carried) * static_cast<int>(fraction) >> 15);
+                    fraction += step;
+                    if (fraction >= one) {
+                        fraction -= one;
+                        carried = pcm[input++];
+                    }
+                }
+                check(actual == (expected * 180 >> 8), "retail fractional voice phase changed");
+                audible |= actual != 0;
+            }
+            ++output_batches;
+            output.fill(0);
+        } while (emit_mono(output.data(), output.size()));
+        check(audible && input == pcm.size() &&
+              output_batches == (pcm.size() * one + step * batch - 1) / (step * batch),
+              "retail fractional voice did not reach its completion");
+        ++mount;
+        check(silent(), "closed mount still contributed PCM");
+        mono::reset();
+
+        mono::initialize();
+        const auto initial_reads = payload_reads.load();
+        struct ReleaseRead {
+            ~ReleaseRead() { release(); }
+            void release() {
+                hold_payload = false;
+                hold_payload.notify_one();
+            }
+        } release;
+        hold_payload = true;
+        start(3, 0);
+        wait_for_reads(initial_reads + 1);
+        start(3, 1);
+        mono::reset();
+        ++mount;
+        mono::initialize();
+        start(1, 0);
+        release.release();
+        wait_for_audio();
+        check(payload_reads.load() == initial_reads + 2, "reset published or reopened a canceled cue");
+        mono::reset();
+        check_music({argv + 3, static_cast<std::size_t>(argc - 3)});
+        std::cout << "native mono AFS overlap, pause, clock completion, checkpoint, short read, and reset PASS\n";
+        return 0;
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

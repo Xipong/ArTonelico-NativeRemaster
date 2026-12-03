@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <optional>
+#include <stdexcept>
 
 namespace ps2::at1_native_lzr {
 namespace {
@@ -15,15 +17,69 @@ bool overlap(std::uint32_t a, std::uint64_t an, std::uint32_t b, std::uint64_t b
     return std::uint64_t(a) < std::uint64_t(b) + bn &&
            std::uint64_t(b) < std::uint64_t(a) + an;
 }
-std::uint32_t word(std::uint32_t address) noexcept {
-    const auto *p = g_ram + address;
+std::uint32_t word(const std::uint8_t *p) noexcept {
     return p[0] | (std::uint32_t(p[1]) << 8) | (std::uint32_t(p[2]) << 16) |
            (std::uint32_t(p[3]) << 24);
 }
+std::uint32_t word(std::uint32_t address) noexcept { return word(g_ram + address); }
 struct Token {
-    std::uint16_t count{}, distance{};
+    std::uint16_t count{}, distance{}, consumed{};
     std::uint8_t mode{}, value{};
 };
+
+std::optional<Token> read_token(unsigned mode, std::span<const std::uint8_t> payload,
+                                std::size_t written, std::size_t room) noexcept {
+    if (payload.size() < (mode < 2 ? 1u : 2u)) return {};
+    Token token;
+    token.mode = static_cast<std::uint8_t>(mode);
+    token.consumed = 1;
+    if (mode == 0) {
+        token.count = 1;
+        token.value = payload[0];
+    } else if (mode == 1) {
+        token.count = payload[0];
+        token.consumed += token.count;
+    } else {
+        token.consumed = 2;
+        if (mode == 2) {
+            token.count = payload[0];
+            token.value = payload[1];
+        } else {
+            token.count = payload[1] & 15;
+            token.distance = (unsigned(payload[0]) << 4) | (payload[1] >> 4);
+            if (!token.distance || token.distance > written) return {};
+        }
+    }
+    if (token.consumed > payload.size() || token.count > room) return {};
+    return token;
+}
+
+void write_token(const Token &token, const std::uint8_t *source, std::uint8_t *out) noexcept {
+    switch (token.mode) {
+    case 0:
+        *out = token.value;
+        break;
+    case 1:
+        std::memcpy(out, source + 1, token.count);
+        break;
+    case 2:
+        std::memset(out, token.value, token.count);
+        break;
+    case 3:
+        // A reference can extend into the bytes it has just generated.
+        if (token.distance == 1) {
+            std::memset(out, out[-1], token.count);
+        } else {
+            unsigned copied = 0;
+            while (copied < token.count) {
+                const auto chunk = std::min<unsigned>(token.distance + copied, token.count - copied);
+                std::memcpy(out + copied, out - token.distance, chunk);
+                copied += chunk;
+            }
+        }
+        break;
+    }
+}
 
 // Exact costs from the pinned 0x1037F0..0x1039AC AOT body. The phase selects
 // one of four different original flag-dispatch paths. Counts include the
@@ -35,6 +91,31 @@ unsigned cycles(unsigned mode, unsigned phase, unsigned count) noexcept {
     if (!mode) return base[mode][phase];
     return base[mode][phase] + count * (mode == 2 ? 6u : 8u) + (count ? 0u : 1u);
 }
+}
+
+std::vector<std::uint8_t> decode(std::span<const std::uint8_t> source, std::size_t maximum_size) {
+    if (source.size() < 16 || std::memcmp(source.data(), "LZR\0", 4))
+        throw std::runtime_error("Invalid resource LZR header");
+    const std::uint64_t bits = word(source.data() + 4);
+    const auto flag_bytes = (bits + 7) / 8;
+    const auto body_bytes = word(source.data() + 8);
+    const auto size = word(source.data() + 12);
+    if ((bits & 1u) || size > maximum_size || 16 + flag_bytes + body_bytes != source.size())
+        throw std::runtime_error("Invalid resource LZR sizes");
+    auto encoded = source.subspan(16 + flag_bytes);
+    std::vector<std::uint8_t> decoded(size);
+    std::size_t written = 0;
+    for (std::size_t index = 0; index < bits / 2; ++index) {
+        const auto mode = (source[16 + index / 4] >> (6 - 2 * (index & 3))) & 3u;
+        const auto token = read_token(mode, encoded, written, size - written);
+        if (!token) throw std::runtime_error("Invalid resource LZR token");
+        if (token->count) write_token(*token, encoded.data(), decoded.data() + written);
+        encoded = encoded.subspan(token->consumed);
+        written += token->count;
+    }
+    if (written != size || !encoded.empty())
+        throw std::runtime_error("Resource LZR did not consume its complete span");
+    return decoded;
 }
 
 bool decode_tokens(Cpu &c) noexcept {
@@ -82,36 +163,17 @@ bool decode_tokens(Cpu &c) noexcept {
     std::array<Token, 256> plan{};
     unsigned planned = 0, charge = 0;
     while (index < tokens && planned < plan.size()) {
-        Token token;
-        token.mode = (g_ram[flags + index / 4] >> (6 - 2 * (index & 3))) & 3;
-        const auto available = payload_end - cursor;
-        unsigned consumed = 0;
-        if (!token.mode) {
-            if (!available) return false;
-            token.count = 1; consumed = 1;
-        } else if (token.mode == 1) {
-            if (!available) return false;
-            token.count = g_ram[cursor]; consumed = 1u + token.count;
-            if (consumed > available) return false;
-        } else {
-            if (available < 2) return false;
-            consumed = 2;
-            if (token.mode == 2) {
-                token.count = g_ram[cursor]; token.value = g_ram[cursor + 1];
-            } else {
-                token.count = g_ram[cursor + 1] & 15;
-                token.distance = (unsigned(g_ram[cursor]) << 4) | (g_ram[cursor + 1] >> 4);
-                if (!token.distance || token.distance > output - destination) return false;
-            }
-        }
-        if (token.count > output_end - output) return false;
-        const auto cost = cycles(token.mode, index & 3, token.count);
+        const auto mode = (g_ram[flags + index / 4] >> (6 - 2 * (index & 3))) & 3;
+        const auto token = read_token(mode, {g_ram + cursor, payload_end - cursor},
+                                      output - destination, output_end - output);
+        if (!token) return false;
+        const auto cost = cycles(token->mode, index & 3, token->count);
         // Crossing a possible preemption stays with the general native token
         // engine, which owns the exact partially copied continuation.
         if (cost > unsigned(c.budget) - charge) break;
-        cursor += consumed; output += token.count; ++index;
+        cursor += token->consumed; output += token->count; ++index;
         if (index == tokens && (cursor != payload_end || output != output_end)) return false;
-        plan[planned++] = token; charge += cost;
+        plan[planned++] = *token; charge += cost;
     }
     if (!planned) return false;
 
@@ -119,34 +181,10 @@ bool decode_tokens(Cpu &c) noexcept {
     for (unsigned i = 0; i < planned; ++i) {
         const auto &token = plan[i];
         scene_registry_revision::written(to,token.mode?token.count:1);
-        if (!token.mode) {
-            g_ram[to++] = g_ram[from++];
-        } else {
-            c.r[12].d[0] = c.r[13].d[0] = token.count;
-            if (token.mode == 1) {
-                std::memcpy(g_ram + to, g_ram + from + 1, token.count);
-                from += 1u + token.count;
-            } else if (token.mode == 2) {
-                std::memset(g_ram + to, token.value, token.count); from += 2;
-            } else {
-                // Forward references repeat newly decoded bytes; memmove is
-                // not equivalent. Expand the known periodic prefix each time:
-                // distance + copied bytes precede the next destination, so
-                // every memcpy remains disjoint. A one-byte period is a fill.
-                if (token.distance == 1) {
-                    std::memset(g_ram + to, g_ram[to - 1], token.count);
-                } else {
-                    unsigned copied = 0;
-                    while (copied < token.count) {
-                        const auto chunk = std::min<unsigned>(token.distance + copied, token.count - copied);
-                        std::memcpy(g_ram + to + copied, g_ram + to - token.distance, chunk);
-                        copied += chunk;
-                    }
-                }
-                from += 2;
-            }
-            to += token.count;
-        }
+        if (token.mode) c.r[12].d[0] = c.r[13].d[0] = token.count;
+        if (token.count) write_token(token, g_ram + from, g_ram + to);
+        from += token.consumed;
+        to += token.count;
     }
     c.r[7].d[0] = index;
     c.r[8].d[0] = flags + index / 4;

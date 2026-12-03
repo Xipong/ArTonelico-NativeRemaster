@@ -19,6 +19,12 @@ On port 0, hold Select then press Start for the PC menu. `SelectGate` delays con
 
 Each newly opened controller also has its own connection gate. Both ports wait for physically released buttons/triggers and neutral sticks before admitting the new device to gameplay; port 0 applies the same rule to the PC menu and input-activity hints. Polling reconciles missing release events. This gate is independent of the shared focus/menu gate, so a controller held during connection does not suppress a valid keyboard action on port 0. Reconnect resets the Select chord and menu-stick history; the first fresh press after neutral is usable. If both ports were occupied, an already connected spare fills a freed port without needing to be unplugged again. A controller already assigned to the other port stays there.
 
+## Game controller acquisition
+
+The [game controller adapter](../../../native/at1_native_controller.cpp) reads the latched port 0 sample when the game calls its controller tick. The report reaches authored button edges, stick calibration, repeat, and vibration pattern functions at their existing call sites. Authored vibration amplitudes reach the host motors directly. Opening and reconnecting first clear the game’s previous input state. Detaching or closing stops the motors. The original film button getter uses the same current report.
+
+The [controller source transform](../../../tools/instrument_controller_units.py) verifies the retail ELF, the AOT input and vibration boundaries, and the controller module entry in the retail load order. It replaces that module registration and the calls used by this game to negotiate, poll, and deliver vibration through Dbc. The [game’s memory card](../../runtime/native-iop-memory.md#игровые-операции-карты-памяти) has a separate file service. The [controller tests](../../../tests/input/test_native_controller.py) cover the host snapshot and both retail AOT boundaries.
+
 ## Verify and stage a change
 
 Run `python -m pytest -q tests/input/test_native_input_events.py tests/input/test_native_action_queue.py tests/input/test_host_input_lifecycle.py` from the repository root. These cover tick projection, event order, revocation, focus, device changes and SDL routing. SDL legs need `sdl2-config` or `SDL2_INCLUDE_DIR` and `SDL2_LIBRARY`; an SDK skip is not input acceptance. Exercise the changed menu/action in a PLAYER with an isolated profile to verify the result.

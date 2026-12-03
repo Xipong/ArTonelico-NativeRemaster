@@ -1,7 +1,10 @@
 // Compile the emitted unit slice with the production dispatcher and event consumers.
+#include "at1/event.hpp"
 #include "at1_event_script.hpp"
 #include "at1_event_vm.hpp"
 #include "ps2/disc.hpp"
+#include "ps2/generated.hpp"
+#include "ps2/memory.hpp"
 #include "ps2/mmi.hpp"
 #include "ps2/system.hpp"
 #include <cstring>
@@ -16,10 +19,12 @@ void check(bool condition, const char *message) {
 }
 constexpr unsigned raw = 0x1001000, descriptor = 0x1201000, records = 0x1301000;
 constexpr unsigned stack = 0x1401000, outer_return = 0x195d20;
-constexpr unsigned labels = descriptor + 1184, vars = descriptor + 23276;
+constexpr unsigned labels = descriptor + 1184;
 constexpr unsigned end_opcode = 0x7ffff03f, label_opcode = 0x7ffff057;
-unsigned active_id, size_reads, load_reads, formatted, text_boundaries, desktop_boundaries, guest_vm_paths;
+unsigned active_id, load_reads, text_boundaries, desktop_boundaries;
+std::uint64_t mount{1};
 std::vector<std::uint8_t> payload;
+at1::event::LabelIndex linked_labels;
 std::string path(unsigned id) { return "Event/" + std::to_string(id) + ".evd"; }
 }
 
@@ -29,6 +34,10 @@ alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
 Options g_options{};
 void halt(const std::string &why) { throw std::runtime_error(why); }
 bool preempt(Cpu &) { throw std::runtime_error("unexpected preemption"); }
+void at1_event_vm::publish_labels(std::uint32_t address, const ::at1::event::LabelIndex &index) {
+    check(address == descriptor, "wrong event owner for linked labels");
+    linked_labels = index;
+}
 #define LOAD(n, t) t slow_ld##n(std::uint32_t) { throw std::runtime_error("unexpected MMIO read"); }
 #define STORE(n, t) void slow_st##n(std::uint32_t, t) { throw std::runtime_error("unexpected MMIO write"); }
 LOAD(8, std::uint8_t) LOAD(16, std::uint16_t) LOAD(32, std::uint32_t) LOAD(64, std::uint64_t)
@@ -36,12 +45,13 @@ STORE(8, std::uint8_t) STORE(16, std::uint16_t) STORE(32, std::uint32_t) STORE(6
 #undef LOAD
 #undef STORE
 
+std::uint64_t disc::mount_revision() { return mount; }
 std::uint32_t disc::named_resource(std::string_view name, std::size_t limit,
                                     std::vector<std::uint8_t> *output) {
     check(name == path(active_id), "wrong named event");
-    check(!payload.empty() && payload.size() <= limit, "wrong event extent");
-    if (output) { *output = payload; ++load_reads; }
-    else ++size_reads;
+    check(!payload.empty() && payload.size() <= limit && output, "wrong event extent or missing payload request");
+    *output = payload;
+    ++load_reads;
     return payload.size();
 }
 
@@ -57,25 +67,6 @@ bool observe(Cpu &, std::uint32_t pc) {
 
 namespace gen {
 using namespace ps2;
-void unit_00B5(Cpu &c, std::uint32_t entry, std::uint32_t) {
-    // Only the external sprintf leaf is substituted, not the generated call,
-    // register arguments, frame, return, or the native resource consumer.
-    check(entry == 225 && c.r[31].w[0] == 0x195d40 && c.r[6].d[0] == active_id,
-          "event formatter call ABI changed");
-    check(c.r[4].w[0] == stack - 304 && c.r[5].w[0] == 0xa0a750,
-          "event formatter destination/format changed");
-    const auto name = path(active_id);
-    std::memcpy(g_ram + c.r[4].w[0], name.c_str(), name.size() + 1);
-    set32(c.r[2], name.size());
-    c.pc = c.r[31].w[0];
-    ++formatted;
-}
-void unit_0000(Cpu &, std::uint32_t, std::uint32_t) {
-    throw std::runtime_error("unexpected retail reader/free fallback");
-}
-void unit_0090(Cpu &, std::uint32_t, std::uint32_t) {
-    throw std::runtime_error("unexpected retail reader callback");
-}
 #include "at1_event_readiness.inc"
 }
 
@@ -92,19 +83,18 @@ Cpu caller() {
     return c;
 }
 
-void scenario(unsigned id, unsigned label, bool guest_link) {
+void scenario(unsigned id, unsigned label, bool cached) {
     active_id = id;
     payload.clear();
     const auto word = [](unsigned value) {
         for (unsigned i = 0; i < 4; ++i) payload.push_back(value >> (i * 8));
     };
-    // One dialogue, both streams, one choice; a variable feeds the primary
-    // stream's label operand. This synthetic sequence is not a game script.
+    // Both command streams, one dialogue, one label, and one choice.
     for (unsigned value : {1u, 7u, 0u, 0u, 0u, 0u, 2u, unsigned('D'),
-                           3u, label_opcode, 0x7ffffff0u, end_opcode, 1u, end_opcode,
+                           3u, label_opcode, label, end_opcode, 1u, end_opcode,
                            1u, 1u, 2u, unsigned('C')}) word(value);
     st32(descriptor + 4, records);
-    st32(vars, label);
+    const auto reads_before = load_reads;
 
     auto c = caller();
     set32(c.r[4], id);
@@ -127,29 +117,27 @@ void scenario(unsigned id, unsigned label, bool guest_link) {
           "event descriptor did not publish dialogue, choices and both command streams");
 
     c = caller();
-    const auto stream = ld32(descriptor + 8);
-    check(stream == raw + 36 && ld32(stream + 4) == 0x7ffffff0u, "load did not publish primary stream");
-    set32(c.r[4], descriptor);
-    set32(c.r[5], stream);
-    const auto guest_before = guest_vm_paths;
-    call(c, 0x194fd0, 0);
-    check(c.pc == outer_return && ld32(stream + 4) == label && guest_vm_paths == guest_before,
-          "substitution did not take the native return and update the loaded stream");
-
-    c = caller();
+    st16(descriptor + 1440, id);
+    fill_ram(labels, 0xab, ::at1::event::label_slots * 4);
     set32(c.r[30], descriptor);
-    // A changed source witness cannot enter the native leaf. Exercise the
-    // retained source continuation, then restore the authenticated image.
-    const auto source_word = ld32(0x195040);
-    if (guest_link) st32(0x195040, source_word ^ 1);
     call(c, 0x1960f8, 0);
-    if (guest_link) st32(0x195040, source_word);
-    check(c.pc == 0x196104 && c.r[2].d[0] == 3 && c.budget == 10000 - 3 - 392 &&
-          guest_vm_paths == guest_before + unsigned(guest_link),
+    check(c.pc == 0x196104 && c.r[2].d[0] == 3 && c.budget == 10000 - 3 - 392,
           "the actual guest caller did not resume after label indexing");
     for (unsigned i = 0; i < 50; ++i)
-        check(ld32(labels + i * 4) == (i == label ? 0 : 0xffffffffu),
+        check(linked_labels.entries[i] == (i == label ? 0 : 0xffffffffu) && ld32(labels + i * 4) == 0xababababu,
               "wrong label target or stale label from the previous event");
+
+    c = caller();
+    const auto stream = ld32(descriptor + 8);
+    check(stream == raw + 36 && ld32(stream + 4) == label, "load did not publish the primary stream");
+    set32(c.r[4], descriptor);
+    set32(c.r[5], stream);
+    set32(c.r[31], 0x19532c);
+    st32(stack + 16, 0x196190);
+    call(c, 0x194fd0, 0);
+    check(c.pc == 0x19532c && ld32(stream + 4) == label && c.budget == 10000 - 33,
+          "campaign preparation did not return after virtual time publication");
+    check(load_reads == reads_before + unsigned(!cached), "resource reused across the wrong mount");
 }
 }
 
@@ -164,10 +152,11 @@ int main(int argc, char **argv) try {
     scenario(0, 4, false);
     scenario(975, 41, false);
     scenario(0, 4, true);
-    check(size_reads == 3 && load_reads == 3 && formatted == 3 && text_boundaries == 6 &&
-          desktop_boundaries == 3 && guest_vm_paths == 1,
+    ++mount;
+    scenario(0, 7, false);
+    check(load_reads == 3 && text_boundaries == 8 && desktop_boundaries == 4,
           "one of the composed routes did not run");
-    std::cout << "Event readiness PASS: 3 loads, 3 native substitutions, 2 native links, 1 guest fallback, 3 caller resumptions\n";
+    std::cout << "Event readiness PASS: 4 activations, 3 installed reads across 2 mounts\n";
 } catch (const std::exception &error) {
     std::cerr << path(active_id) << ": " << error.what() << '\n';
     return 1;

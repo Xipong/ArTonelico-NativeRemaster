@@ -77,10 +77,8 @@ void read_to_ee(const Job &job) {
     const auto publish = [at, admitted](std::size_t offset, const std::uint8_t *data, std::size_t n) {
         if (offset < admitted) copy_to_ram(at + static_cast<std::uint32_t>(offset), data, std::min(n, admitted - offset));
     };
-    // The retail SFD reader still supplies LSN packets. Resolve their movie
-    // payload to held, named files without changing the RPC/job/decoder ABI.
     if (auto data=await_disc_read(job)) publish(0,data.get(),bytes);
-    else if (bytes && !disc::read_native_movie(job.a, job.b, publish))
+    else if (bytes)
         disc::read_native_bytes(std::uint64_t{job.a} * disc::kSector, bytes, publish);
 }
 

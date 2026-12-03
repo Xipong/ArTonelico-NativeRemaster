@@ -390,8 +390,11 @@ def test_encounter_diagnostic_in_owned_windows_environment(public_probe, monkeyp
         assert json.loads(cfg.read_text())['environment'].get(name) == bound
 
 
-def test_terminal_gpu_loss_invalidates_otherwise_successful_run(public_probe):
-    fault = '[gpu] terminal surface present failure: refusing further native GPU work'
+@pytest.mark.parametrize('fault', [
+    '[gpu] terminal surface present failure: refusing further native GPU work',
+    '[ee] session aborted: Unterminated authored stage roster',
+])
+def test_terminal_runtime_failure_invalidates_otherwise_successful_run(public_probe, fault):
     code, report = public_probe(extra_log=fault + '\n')
     assert code == 2 and report['native_failure_lines'] == [fault]
     assert report['capture'] and report['evidence_error'] is None

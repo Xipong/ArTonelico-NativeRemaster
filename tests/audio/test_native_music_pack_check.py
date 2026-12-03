@@ -8,7 +8,7 @@ class PackCheck(unittest.TestCase):
    folder=Path(tmp);runtime=ROOT/'upstream/runtime/runtime/src/iop';exe=folder/'check'
    subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O0','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all',
     '-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'native'),'-I'+str(runtime),str(ROOT/'tests/audio/native_music_pack_check_cpu.cpp'),
-    str(ROOT/'native/at1_native_music.cpp'),str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),'-o',str(exe)],check=True)
+    str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),'-o',str(exe)],check=True)
    filename='Музыка 音楽.wav'
    with wave.open(str(folder/filename),'wb') as f:
     f.setnchannels(2);f.setsampwidth(2);f.setframerate(48000);f.writeframes(struct.pack('<hh',1234,-1234)*64)

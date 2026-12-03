@@ -194,7 +194,24 @@ int main(int argc,char **argv){try{
         };
         auto old=setup();if(shape==0)oracle_hse_rectangle(old);else if(shape==1)oracle_hse_strip(old);else oracle_hse_rotated(old);
         auto expected=packed(shape==0?2:4,false,false);
-        auto native=setup();if(shape==0)native_hse_rectangle(native);else if(shape==1)native_hse_strip(native);else native_hse_rotated(native);
+        auto native=setup();
+        at1_actor_projection::Part projection;
+        const unsigned count=shape==0 ? 2 : 4;
+        for(unsigned i=0;i<count;++i)
+            projection.add({std::uint16_t(1728*16+128+(i&1)*1200),std::uint16_t(1824*16+256+(i>>1)*1800),
+                            0x80123456+i,flips==15 && i>0});
+        set32(native.r[30],0xd01850);
+        at1_actor_projection::start(native,{},true);
+        auto *invocation=at1_actor_projection::active(native);
+        invocation->component=part;
+        invocation->part=projection;
+        auto group=std::make_shared<at1_hse_timeline::Group>(8);
+        auto &source=group->back();
+        source=::at1::hse_source::decode_part(std::span<const std::uint8_t,28>(PS2_RAM+part,28),part);
+        source.width=91;source.height=117;
+        invocation->pose={group,0,0,7};
+        if(shape==0)native_hse_rectangle(native);else if(shape==1)native_hse_strip(native);else native_hse_rotated(native);
+        at1_actor_projection::finish(native);
         compare(expected,true,true);check(native.r[14].w[0]==old.r[14].w[0],"projected sprite part continuation");++cases;
     }
     // Replacing a watched instruction invalidates only its source proof; no

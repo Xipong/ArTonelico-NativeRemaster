@@ -7,6 +7,7 @@
 #include <array>
 #include <charconv>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -15,7 +16,6 @@
 #ifdef _WIN32
 #include <atomic>
 #include <future>
-#include <optional>
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -350,6 +350,10 @@ struct Layout::State {
     };
     std::vector<Extent> extents;
     installed_rpk::Bank<Handle> *named_bank = nullptr; // owned by an extent
+    std::optional<installed_rpk::RawIndex> raw_rpk_index;
+    std::size_t raw_rpk_extent{};
+    std::optional<std::size_t> stream_extent;
+    std::optional<installed_stream::MemberIndex> raw_stream_index;
 #endif
 };
 
@@ -469,6 +473,15 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
         };
         const auto append = [&](State::Extent extent) {
             if (extent.rpk) candidate->named_bank = extent.rpk.get();
+            const auto ordinal = candidate->extents.size();
+            if (is_stream(ordinal)) {
+                if (!extent.bank) {
+                    std::array<std::uint8_t, installed_stream::header_bytes> header{};
+                    read_file(extent.file, 0, reinterpret_cast<char *>(header.data()), header.size());
+                    candidate->raw_stream_index = installed_stream::index_raw_members(header);
+                }
+                if (extent.bank || candidate->raw_stream_index) candidate->stream_extent = ordinal;
+            }
             candidate->extents.push_back(std::move(extent));
         };
 
@@ -518,6 +531,22 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
 #endif
             append(open_row(i++));
         }
+        if (candidate->retail_index && !candidate->named_bank) {
+            const auto &extents = candidate->extents;
+            const auto elf = std::find_if(extents.begin(), extents.end(), [](const auto &extent) {
+                return extent.name == "boot.elf";
+            });
+            const auto raw = std::find_if(extents.begin(), extents.end(), [](const auto &extent) {
+                return extent.name == installed_rpk::component_path;
+            });
+            if (elf == extents.end() || raw == extents.end()) fail("retail named RPK inputs missing");
+            candidate->raw_rpk_extent = static_cast<std::size_t>(raw - extents.begin());
+            if (!is_rpk(candidate->raw_rpk_extent)) fail("wrong retail named RPK extent");
+            candidate->raw_rpk_index.emplace(installed_rpk::RawIndex::from_retail_elf(
+                [&](std::uint64_t offset, char *out, std::size_t length) {
+                    read_file(elf->file, offset, out, length);
+                }));
+        }
         state_ = std::move(candidate);
         return true;
     } catch (const std::exception &error) {
@@ -561,8 +590,84 @@ std::uint32_t Layout::named_resource(std::string_view name, std::size_t limit, s
     const std::shared_lock lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)
     if (state_ && state_->named_bank) return state_->named_bank->named(name, limit, output);
+    if (state_ && state_->raw_rpk_index) {
+        const auto &archive = state_->extents[state_->raw_rpk_extent];
+        return state_->raw_rpk_index->named(name, limit, output, [&](std::uint64_t offset, char *out, std::size_t size) {
+            read_file(archive.file, offset, out, size);
+        });
+    }
 #endif
     return 0;
+}
+
+std::optional<Layout::ArchiveMember> Layout::archive_member(std::string_view name) const {
+    const std::shared_lock lock(mutex_);
+#if defined(_WIN32) || defined(__linux__)
+    std::optional<installed_rpk::MemberInfo> member;
+    if (state_ && state_->named_bank) member = state_->named_bank->find(name);
+    else if (state_ && state_->raw_rpk_index) member = state_->raw_rpk_index->find(name);
+    if (member) return ArchiveMember{member->ordinal, member->bytes};
+#else
+    (void)name;
+#endif
+    return {};
+}
+
+void Layout::read_archive_member(ArchiveMember member, void *out) const {
+    const std::shared_lock lock(mutex_);
+#if defined(_WIN32) || defined(__linux__)
+    if (state_ && state_->named_bank) {
+        state_->named_bank->read_member(member.ordinal, static_cast<char *>(out), member.bytes);
+        return;
+    }
+    if (state_ && state_->raw_rpk_index) {
+        const auto &archive = state_->extents[state_->raw_rpk_extent];
+        state_->raw_rpk_index->read_member(member.ordinal, static_cast<char *>(out), member.bytes,
+            [&](std::uint64_t offset, char *bytes, std::size_t size) {
+                read_file(archive.file, offset, bytes, size);
+            });
+        return;
+    }
+#else
+    (void)member;
+    (void)out;
+#endif
+    throw std::runtime_error("named RPK member requires the pinned mounted layout");
+}
+
+std::uint32_t Layout::stream_member_size(std::uint32_t ordinal) const {
+    const std::shared_lock lock(mutex_);
+#if defined(_WIN32) || defined(__linux__)
+    if (!state_ || !state_->stream_extent || ordinal >= installed_stream::member_count) return 0;
+    const auto &extent = state_->extents[*state_->stream_extent];
+    return extent.bank ? extent.bank->member_size(ordinal) : (*state_->raw_stream_index)[ordinal].bytes;
+#else
+    (void)ordinal;
+    return 0;
+#endif
+}
+
+void Layout::read_stream_member(std::uint32_t ordinal, std::uint64_t offset, void *out, std::size_t size) const {
+    const std::shared_lock lock(mutex_);
+#if defined(_WIN32) || defined(__linux__)
+    if (!state_ || !state_->stream_extent || ordinal >= installed_stream::member_count)
+        fail("missing stream member or closed reader");
+    const auto &extent = state_->extents[*state_->stream_extent];
+    if (extent.bank) {
+        extent.bank->read_member(ordinal, offset, out, size);
+        return;
+    }
+    const auto &member = (*state_->raw_stream_index)[ordinal];
+    if (offset > member.bytes || size > member.bytes - offset || (size && !out))
+        fail("read outside STREAM.AFS member");
+    if (size) read_file(extent.file, member.offset + offset, static_cast<char *>(out), size);
+#else
+    (void)ordinal;
+    (void)offset;
+    (void)out;
+    (void)size;
+    throw std::runtime_error("AT1LAY01 requires Windows or Linux");
+#endif
 }
 
 void Layout::read_component(std::size_t ordinal, std::uint64_t offset, void *out, std::size_t size) {

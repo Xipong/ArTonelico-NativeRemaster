@@ -1,9 +1,25 @@
 #include "at1_geometry.hpp"
 #include "at1_display_source.hpp"
 #include "at1_scene_capture.hpp"
+#include "at1_scene_lists.hpp"
+#include "at1_scene_registry.hpp"
 #include "at1_effect_graph_state.hpp"
 #include "at1_hip_scene.hpp"
-#include "at1_model_depth_order.hpp"
+#include "at1_actor_projection.hpp"
+#include "at1_game_cadence.hpp"
+#include "at1_hse_timeline.hpp"
+#include "at1_field_collision.hpp"
+#include "at1_field_rooms.hpp"
+#include "at1_battle_targets_source.hpp"
+#include "at1_battle_initiative.hpp"
+#include "at1_room_objects_source.hpp"
+#include "at1_model_collection.hpp"
+#include "at1_archive_io.hpp"
+#include "at1_event_vm.hpp"
+#include "at1_mono_audio.hpp"
+#include "at1_sequence_source.hpp"
+#include "at1_card_service.hpp"
+#include "at1_movie_file.hpp"
 #include "dmac.hpp"
 #include "graphics_sync.hpp"
 #include "vif.hpp"
@@ -35,7 +51,6 @@
 #include "at1_fastboot.hpp"
 #include "at1_native_resources.hpp"
 #include "at1_native_effect_assets.hpp"
-#include "at1_native_music.hpp"
 #include "at1_desktop_pointer.hpp"
 #include "ps2/native_pointer.hpp"
 #include "../../host/desktop_pointer.hpp"
@@ -496,6 +511,7 @@ void vblank() {
     iop::vblank(true);
     schedule(hw::kEventVblankEnd + 100, now() + hblank_cycles() * 22u, [] { iop::vblank(false); });
     kernel::on_vblank_start();
+    at1_game_cadence::publish(hw::graphics_status());
     if (g_options.max_frames && g_frames >= g_options.max_frames) halt("frame limit reached");
     if (g_options.save_state_frame && g_frames == g_options.save_state_frame) g_state_request = g_file_state_request = true;
     if (quick::vblank_tick()) g_state_request = true;  // F5, F8 or F9 was pressed: served at the same safe point
@@ -573,6 +589,18 @@ bool preempt(Cpu &c) {
     return unwind;
 }
 
+bool advance_cadence_wait(Cpu &c) {
+    if(!at1_game_cadence::parked(c,kernel::current_thread()))return false;
+    // The waiting EE thread still owns its runnable slot. Advance only to
+    // the same device/slice horizon that its former active loop observed.
+    const auto at=now();
+    const auto slice=c.budget>0 ? std::min<std::int64_t>(c.budget,kMaxSlice) : kMaxSlice;
+    g_base=std::max(at,std::min(next_event_time(),at+std::uint64_t(slice)));
+    g_given=0;
+    c.budget=0;
+    return true;
+}
+
 void halt(const std::string &reason) {
     if (!g_halted) std::fprintf(stderr, "[ee] halted: %s\n", reason.c_str());
     g_halted = true;
@@ -597,7 +625,7 @@ std::uint32_t video_options() { return g_video_options.load(std::memory_order_re
 namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t kStateVersion = 26;
+constexpr std::uint32_t kStateVersion = 48;
 
 enum class TimelineOperation { state, elf, boot };
 
@@ -665,8 +693,24 @@ void preflight_state_load(const std::uint8_t *data, std::size_t size) {
 // Only admitted transitions reach this boundary. A later partial restore and
 // its rollback each retire a host generation; guest time never identifies it.
 void retire_native_timeline(bool replacing_elf) {
+    at1_archive_io::reset();
+    at1_movie_file::reset();
+    at1_game_cadence::reset();
+    ::at1::field_grid::collision_owner().reset();
+    at1_field_rooms::rooms.clear();
+    at1_room_objects_source::retire_timeline();
+    at1_battle_targets::encounter.clear();
+    at1_battle_initiative::encounter.clear();
     at1_effect_graph_cut::cancel();
-    at1_model_depth_order::reset();
+    at1_actor_projection::reset();
+    at1_hse_timeline::reset();
+    at1_model_collection::reset();
+    at1_scene_lists::stage_environment::reset_source();
+    at1_event_vm::reset();
+    at1_mono_audio::reset();
+    at1_sequence_source::reset();
+    if (replacing_elf) at1_card_service::reset();
+    if (replacing_elf) at1_scene_registry::actors.clear();
     scene_source::world_epoch.fetch_add(1,std::memory_order_acq_rel);
     // ELF and state loads may replace RAM without going through guest stores.
     source_memory_revision::replace_ram(g_ram);
@@ -678,8 +722,6 @@ void retire_native_timeline(bool replacing_elf) {
         retire(0,UINT32_MAX);
     at1_native_effect_assets::session().reset();
     iop::spu2::output_discontinuity();
-    at1_native_music::invalidate_replacement_bindings();
-    at1_native_music::invalidate_loop_capture_owners();
 }
 
 void machine_state(state::Stream &s) {
@@ -724,19 +766,33 @@ void machine_state(state::Stream &s) {
     vif::state(s);
     vu::state(s);
     hip_scene::source_state(s);
-    at1_model_depth_order::source_state(s);
+    at1_model_collection::source_state(s);
+    at1_game_cadence::source_state(s);
+    at1_event_vm::state(s);
+    at1_actor_projection::source_state(s);
     at1_display_source::state(s);
     hip_textures::source_state(s);
     ipu::state(s);
     renderer::state(s);
     graphics_sync::state(s);
     iop::state(s);
+    at1_mono_audio::source_state(s);
+    at1_sequence_source::source_state(s);
     sif::state(s);
+    at1_archive_io::source_state(s);
+    at1_card_service::state(s);
+    at1_movie_file::source_state(s);
     auto effect=s.saving() ? at1_effect_graph_cut::snapshot(g_cpu) : at1_effect_graph_cut::Snapshot{};
     s.tag("effect-continuation");
     s.pod(effect.active);s.pod(effect.root_sp);s.pod(effect.owner);s.pod(effect.caller);s.pod(effect.guest);
     s.pod(effect.next_pc);s.pod(effect.next_sp);s.pod(effect.next_ra);s.pod(effect.route);s.pod(effect.return_pc);
     if(s.loading())at1_effect_graph_cut::restore(effect,g_cpu);
+    at1_room_objects_source::state(s);
+    at1_scene_registry::actors.state(s);
+    at1_field_rooms::source_state(s);
+    at1_scene_lists::stage_environment::source_state(s);
+    at1_battle_targets::encounter.state(s, ld32(at1_battle_targets::battle_pointer));
+    at1_battle_initiative::encounter.state(s, ld32(at1_battle_initiative::battle_pointer));
     s.tag("end");
 }
 
@@ -1069,6 +1125,8 @@ int run() {
         run_due_events();
         kernel::service(c);
         if (g_halted) break;
+        if (c.pc==at1_game_cadence::wait_resume &&
+            (g_state_request || g_state_operation.load(std::memory_order_relaxed) || advance_cadence_wait(c)))continue;
         if (c.pc == kIdle) {
             idle(c);
             continue;

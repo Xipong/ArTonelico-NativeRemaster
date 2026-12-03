@@ -1,0 +1,284 @@
+#pragma once
+
+#include "at1_scene_source.hpp"
+#include "native_pc_material.hpp"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <compare>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <span>
+#include <vector>
+
+namespace ps2::renderer::gpu::hw::qmap_alpha_support {
+
+using Point=std::array<double,2>;
+using UvQuad=std::array<std::array<float,2>,4>;
+
+inline UvQuad source_uv(const scene_source::WorldGeometry &geometry) noexcept {
+    return {geometry.vertices[0].uv,geometry.vertices[1].uv,
+            geometry.vertices[2].uv,geometry.vertices[3].uv};
+}
+
+struct Bounds {
+    Point low{},high{};
+    double area() const noexcept {return (high[0]-low[0])*(high[1]-low[1]);}
+    bool operator==(const Bounds &) const = default;
+};
+
+struct AddressAxis {
+    unsigned extent{},mode{},low{},high{};
+    auto operator<=>(const AddressAxis &) const = default;
+
+    unsigned address(int coordinate,unsigned physical) const noexcept {
+        switch(mode) {
+        case 0: return std::min(unsigned(coordinate)&(extent-1),physical-1);
+        case 1: return unsigned(std::clamp(coordinate,0,int(std::min(extent,physical)-1)));
+        case 2: return std::min(unsigned(std::clamp(coordinate,int(low),int(high))),physical-1);
+        default: return std::min((unsigned(coordinate)&low)|high,physical-1);
+        }
+    }
+};
+
+struct Chart {
+    std::array<float,4> extrema{}; // min U/V, max U/V
+    std::array<AddressAxis,2> axes{};
+    auto operator<=>(const Chart &) const = default;
+};
+
+inline bool zero_opacity_is_inert(const pc_material::AuthoredRaster &raster) noexcept {
+    return raster.color_mask==7 && !raster.partial_mask && raster.blends_rgb() &&
+        raster.blend_a==0 && raster.blend_b==1 && raster.blend_c==0 && raster.blend_d==1 &&
+        raster.alpha==pc_material::AlphaCompare::greater_equal && raster.reference>0 && raster.alpha_fail==1 &&
+        (raster.texture_opacity==pc_material::TextureOpacity::modulate ||
+         raster.texture_opacity==pc_material::TextureOpacity::replace);
+}
+
+inline std::optional<Chart> authored_chart(const std::uint32_t *setup,const UvQuad &uv) noexcept {
+    constexpr unsigned textured_fixed_linear=2u|16u|16384u;
+    // Alternate source sampling, anisotropic footprints and mip selection
+    // require a different footprint. This chart describes only mip 0 and
+    // its original four bilinear taps.
+    if((setup[0]&textured_fixed_linear)!=textured_fixed_linear || setup[41] || setup[52])return {};
+    Chart chart;
+    for(unsigned axis=0;axis<2;++axis) {
+        const auto exponent=(setup[15]>>(axis*8))&255u;
+        if(exponent>11)return {};
+        auto &address=chart.axes[axis];
+        address={1u<<exponent,(setup[7]>>(24+axis*2))&3u,setup[18+axis]&65535u,setup[18+axis]>>16};
+        if(address.mode==2 && address.low>address.high)return {};
+        auto first=uv.front()[axis],last=first;
+        for(const auto &point:uv) {
+            if(!(point[axis]>=-4096.f && point[axis]<=4096.f))return {};
+            first=std::min(first,point[axis]);
+            last=std::max(last,point[axis]);
+        }
+        if(first==last)return {};
+        chart.extrema[axis]=first;
+        chart.extrema[axis+2]=last;
+    }
+    return chart;
+}
+
+// Uploaded RGBA owns this bit plane for its actual palette, TEXA and AEM
+// revision. A chart whose image lease expires cannot reuse another palette's
+// support. Only zero vs. nonzero is required for conservative geometry.
+class Image {
+public:
+    bool allocate(unsigned width,unsigned height) {
+        charts_.clear();
+        nonzero_.clear();
+        if(!width || !height || std::uint64_t(width)*height>(1u<<20))return false;
+        width_=width;height_=height;
+        nonzero_.resize((std::size_t(width)*height+63)/64);
+        return true;
+    }
+
+    void set_nonzero(std::size_t pixel) noexcept {
+        nonzero_[pixel/64]|=std::uint64_t(1)<<(pixel%64);
+    }
+
+    std::optional<Bounds> support(const Chart &chart) const {
+        if(nonzero_.empty())return {};
+        if(const auto prior=charts_.find(chart);prior!=charts_.end())return prior->second;
+        auto value=scan(chart);
+        if(charts_.size()<256)charts_.emplace(chart,value);
+        return value;
+    }
+
+private:
+    std::optional<Bounds> scan(const Chart &chart) const {
+        // Include neighboring cells at the authored UV boundary and carry a
+        // further half-texel halo into the projected chart. Any uncertainty
+        // at a texel center enlarges raster support.
+        std::array<int,2> low{},high{};
+        for(unsigned axis=0;axis<2;++axis) {
+            low[axis]=int(std::floor(chart.extrema[axis]-.5f))-1;
+            high[axis]=int(std::floor(chart.extrema[axis+2]-.5f))+1;
+        }
+        if(std::uint64_t(high[0]-low[0]+1)*(high[1]-low[1]+1)>(1u<<20))return {};
+        std::vector<std::array<unsigned,2>> columns;
+        columns.reserve(high[0]-low[0]+1);
+        for(int x=low[0];x<=high[0];++x)
+            columns.push_back({chart.axes[0].address(x,width_),chart.axes[0].address(x+1,width_)});
+
+        std::array<int,2> first=high,last=low;
+        bool positive=false;
+        for(int y=low[1];y<=high[1];++y) {
+            const auto upper=std::size_t(chart.axes[1].address(y,height_))*width_;
+            const auto lower=std::size_t(chart.axes[1].address(y+1,height_))*width_;
+            const auto nonzero=[&](std::size_t texel) {
+                return (nonzero_[texel/64]>>(texel%64))&1u;
+            };
+            for(int x=low[0];x<=high[0];++x) {
+                const auto [left,right]=columns[x-low[0]];
+                if(!nonzero(upper+left) && !nonzero(upper+right) &&
+                   !nonzero(lower+left) && !nonzero(lower+right))continue;
+                positive=true;
+                first[0]=std::min(first[0],x);last[0]=std::max(last[0],x);
+                first[1]=std::min(first[1],y);last[1]=std::max(last[1],y);
+            }
+        }
+        if(!positive)return {};
+        const Bounds area{{double(chart.extrema[0]),double(chart.extrema[1])},
+                          {double(chart.extrema[2]),double(chart.extrema[3])}};
+        const Bounds support{{std::max(area.low[0],double(first[0])),std::max(area.low[1],double(first[1]))},
+                             {std::min(area.high[0],double(last[0])+2),std::min(area.high[1],double(last[1])+2)}};
+        return support!=area ? std::optional{support} : std::nullopt;
+    }
+
+    unsigned width_{},height_{};
+    std::vector<std::uint64_t> nonzero_;
+    mutable std::map<Chart,std::optional<Bounds>> charts_;
+};
+
+inline double cross(const Point &a,const Point &b,const Point &p) noexcept {
+    return (b[0]-a[0])*(p[1]-a[1])-(b[1]-a[1])*(p[0]-a[0]);
+}
+
+struct LocalFootprint {
+    Bounds support;
+    Bounds original;
+};
+
+// A signed UV chart also covers Type 51 mirrors and irregular quads. Clip
+// each original triangle before mapping to the asset's local XY footprint.
+inline std::optional<LocalFootprint> local_bounds(const scene_source::WorldGeometry &geometry,
+        const UvQuad &uv,const Bounds &support) noexcept {
+    using Topology=scene_source::WorldTopology;
+    if(geometry.count!=4 || geometry.topology!=Topology::strip || geometry.guard_count)return {};
+    Bounds original{{INFINITY,INFINITY},{-INFINITY,-INFINITY}};
+    Bounds result=original;
+    for(unsigned i=0;i<4;++i) {
+        const auto &p=geometry.vertices[i].local;
+        if(p[3]!=1.f || !(std::abs(p[0])<=0x1p14f && std::abs(p[1])<=0x1p14f))return {};
+        for(unsigned axis=0;axis<2;++axis) {
+            original.low[axis]=std::min(original.low[axis],double(p[axis]));
+            original.high[axis]=std::max(original.high[axis],double(p[axis]));
+        }
+    }
+    constexpr std::array triangles{std::array{0u,1u,2u},std::array{1u,2u,3u}};
+    bool occupied=false;
+    for(const auto &triangle:triangles) {
+        std::array<Point,3> points;
+        for(unsigned i=0;i<3;++i)points[i]={uv[triangle[i]][0],uv[triangle[i]][1]};
+        const auto determinant=cross(points[0],points[1],points[2]);
+        if(std::abs(determinant)<1.)return {};
+        // A triangle clipped by four half-planes has at most seven corners.
+        std::array<Point,8> polygon{points[0],points[1],points[2]},scratch;
+        unsigned count=3;
+        for(unsigned edge=0;edge<4 && count;++edge) {
+            const unsigned axis=edge%2;
+            const auto boundary=edge<2 ? support.low[axis] : support.high[axis];
+            const auto inside=[&](const Point &p) {return edge<2 ? p[axis]>=boundary : p[axis]<=boundary;};
+            unsigned next=0;
+            for(unsigned i=0;i<count;++i) {
+                const auto &p=polygon[i],&q=polygon[(i+1)%count];
+                const bool keep=inside(p),keep_next=inside(q);
+                if(keep)scratch[next++]=p;
+                if(keep!=keep_next && p[axis]!=boundary && q[axis]!=boundary) {
+                    Point crossing;
+                    crossing[axis]=boundary;
+                    crossing[1-axis]=std::lerp(p[1-axis],q[1-axis],(boundary-p[axis])/(q[axis]-p[axis]));
+                    scratch[next++]=crossing;
+                }
+            }
+            std::copy_n(scratch.begin(),next,polygon.begin());
+            count=next;
+        }
+        for(unsigned i=0;i<count;++i) {
+            const auto b=cross(points[2],points[0],polygon[i])/determinant;
+            const auto c=cross(points[0],points[1],polygon[i])/determinant;
+            for(unsigned axis=0;axis<2;++axis) {
+                const double x=geometry.vertices[triangle[0]].local[axis];
+                const double y=geometry.vertices[triangle[1]].local[axis];
+                const double z=geometry.vertices[triangle[2]].local[axis];
+                const auto projected=x+(y-x)*b+(z-x)*c;
+                result.low[axis]=std::min(result.low[axis],projected);
+                result.high[axis]=std::max(result.high[axis],projected);
+            }
+            occupied=true;
+        }
+    }
+    // A small margin does not pay for changing scissor per placement.
+    if(!occupied || !(result.area()<=original.area()*.875))return {};
+    return LocalFootprint{result,original};
+}
+
+using Scissor=std::array<std::uint32_t,4>;
+
+// The admitted billboard has identity axes and a constant W camera. Its
+// original raster triangles each differ from the continuous projection by at
+// most one 12.4 sample step at a corner. Expand for float evaluation and fixed
+// conversion in logical space, then include a full physical pixel per edge.
+inline Scissor project(const LocalFootprint &footprint,const scene_source::Vector &anchor,
+        const scene_source::Camera &camera,const std::array<float,4> &rect,
+        float physical_width,const std::array<float,4> &origin,Scissor scissor) noexcept {
+    const auto &p=camera.projection;
+    const auto &v=camera.view;
+    const auto &bounds=footprint.support;
+    if(anchor[3]!=1.f || p[0][1]!=0.f || p[1][0]!=0.f || p[2][0]!=0.f || p[2][1]!=0.f ||
+       p[0][3]!=0.f || p[1][3]!=0.f || p[2][3]!=0.f || p[3][3]!=1024.f ||
+       v[0][3]!=0.f || v[1][3]!=0.f || v[2][3]!=0.f || v[3][3]!=1.f ||
+       !(p[0][0]>0.f && p[1][1]>0.f && rect[3]>0.f && rect[3]<=1.f))return scissor;
+    Scissor cropped=scissor;
+    for(unsigned axis=0;axis<2;++axis) {
+        double camera_position=0,absolute=0;
+        for(unsigned basis=0;basis<4;++basis) {
+            const auto operand=double(v[basis][axis])*anchor[basis];
+            camera_position+=operand;
+            absolute+=std::abs(operand);
+        }
+        const auto scale=double(p[axis][axis]);
+        const auto &original=footprint.original;
+        const auto magnitude=std::max(std::abs(original.low[axis]),std::abs(original.high[axis]));
+        // This bound keeps float32 projection errors below 1/16 logical
+        // pixel even if the shader's products and sums round separately.
+        if(!(scale*(absolute+magnitude)+std::abs(p[3][axis])<=0x1p24) ||
+           !(rect[axis]>0.f && rect[axis]<=0x1p16f && std::abs(origin[axis])<=65535.f))return scissor;
+        const auto density=axis ? double(rect[2])/rect[1] : double(physical_width)/rect[0];
+        if(!(density>0. && density<=32.))return scissor;
+        const auto screen=[&](double value) {
+            auto logical=(scale*(value+camera_position)+p[3][axis])/1024.-origin[axis]/16.;
+            if(!axis)logical=(logical-rect[0]*.5)*rect[3]+rect[0]*.5;
+            return logical;
+        };
+        const auto first=std::max(double(scissor[axis]),std::floor((screen(bounds.low[axis])-.25)*density)-1);
+        const auto last=std::min(double(scissor[axis])+scissor[axis+2],
+                                 std::ceil((screen(bounds.high[axis])+.25)*density)+1);
+        if(last<=first)return scissor;
+        // A scissor that only encloses a smaller viewport or a subpixel
+        // margin has no raster benefit. Keep the existing dynamic state.
+        const auto visible_first=std::max(double(scissor[axis]),std::ceil((screen(original.low[axis])+.25)*density)+1);
+        const auto visible_last=std::min(double(scissor[axis])+scissor[axis+2],
+                                         std::floor((screen(original.high[axis])-.25)*density)-1);
+        if(visible_last<=visible_first || (first<=visible_first && last>=visible_last))continue;
+        cropped[axis]=std::uint32_t(first);
+        cropped[axis+2]=std::uint32_t(last-first);
+    }
+    return cropped;
+}
+
+} // namespace ps2::renderer::gpu::hw::qmap_alpha_support

@@ -5,6 +5,7 @@
 #include "tim2_generated_boundary.hpp"
 #include "at1_native_strings.hpp"
 #include "at1_native_memory.hpp"
+#include "archive_metadata_fixture.hpp"
 #include "ps2/state.hpp"
 #include "units.hpp"
 #include <algorithm>

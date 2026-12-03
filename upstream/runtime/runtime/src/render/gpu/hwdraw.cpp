@@ -29,6 +29,7 @@
 #include "at1_scene_camera.hpp"
 #include "at1_scene_visibility.hpp"
 #include "../../../../host/presentation.hpp"
+#include "../../../../host/input_response_qpc.hpp"
 
 #include <at1/hal.h>
 
@@ -1590,6 +1591,9 @@ struct WorldMaterial {
     pc_material::AuthoredRaster authored;
     std::optional<std::array<unsigned,4>> atlas_taps;
     pc_material::AlphaRange atlas_alpha;
+    std::optional<qmap_alpha_support::Chart> qmap_chart;
+    std::shared_ptr<const scene_source::WorldGeometry> qmap_geometry;
+    std::optional<qmap_alpha_support::LocalFootprint> qmap_support;
     SceneBuffer buffer;
     std::uint32_t setup_words{};
     std::shared_ptr<DecodedTexture> texture;
@@ -1765,6 +1769,9 @@ WorldParameters field_model_parameters;
 struct WorldPreparedNative;
 struct WorldInstance {
     SceneWorldDraw source;
+#ifdef _WIN32
+    std::uint64_t player_qa_source{};
+#endif
     std::shared_ptr<const WorldMesh> mesh;
     std::shared_ptr<WorldMaterial> material;
     std::shared_ptr<DecodedTexture> texture;
@@ -5788,12 +5795,27 @@ void scene_world_draw(const SceneWorldDraw &draw) {
             std::array<unsigned,4> taps{};
             if (native_sprite_sampling::atlas_opacity_taps(words.data(),uv,taps)) atlas_taps=taps;
         }
+        const auto raster=pc_material::decode(words.data());
+        std::optional<qmap_alpha_support::Chart> qmap_chart;
+        if(qmap && object.source.kind==scene_source::qmap_quad && draw.native_image &&
+           draw.native_image->levels==1 && draw.native_image->palette && !draw.replacement &&
+           !object.program && !object.floor_plane_count &&
+           object.geometry->topology==scene_source::WorldTopology::strip && object.geometry->count==4 &&
+           qmap_alpha_support::zero_opacity_is_inert(raster)) {
+            qmap_chart=qmap_alpha_support::authored_chart(words.data(),qmap_alpha_support::source_uv(*object.geometry));
+        }
+        // The UV chart belongs to the decoded image revision. The mapped XY
+        // footprint also depends on this particular source geometry lease.
+        const auto qmap_geometry=qmap_chart ? object.geometry : nullptr;
         if (!parameters.material || parameters.material->setup!=words || !same_image ||
-            parameters.material->native_image!=draw.native_image || parameters.material->atlas_taps!=atlas_taps) {
+            parameters.material->native_image!=draw.native_image || parameters.material->atlas_taps!=atlas_taps ||
+            parameters.material->qmap_geometry!=qmap_geometry) {
             auto material=std::make_shared<WorldMaterial>();
             material->setup=words; material->look=look;
-            material->authored=pc_material::decode(words.data());
+            material->authored=raster;
             material->atlas_taps=atlas_taps;
+            material->qmap_chart=qmap_chart;
+            material->qmap_geometry=qmap_geometry;
             if (!material->authored.pose_dependent())
                 material->pc_plans[0].material=pc_material::compile(material->authored);
             material->native_image=draw.native_image;
@@ -5823,6 +5845,14 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     }
     reset_world_preparation(*instance);
     instance->source=draw; instance->mesh=mesh; instance->material=parameters.material;
+#ifdef _WIN32
+    // The resolved player pose carries the render owner's immutable source token
+    // through delayed encoding. Reset it on reuse of pooled instances.
+    const auto actor_class=object.resource>>32;
+    const auto source=(actor_class==0x41435452 || actor_class==0x41435453) &&
+        std::uint32_t(object.resource)==0xd0ad50 ? ps2::renderer::input_source_frame() : 0;
+    instance->player_qa_source=source && at1_input_response::includes(source) ? source : 0;
+#endif
     // Decoding belongs to this draw's immutable image lease. A
     // reused untextured/replacement pose must not retain its previous texels.
     instance->texture.reset();
@@ -9227,6 +9257,25 @@ bool world_uses_pc_material(const pc_material::Material &material,const SceneDep
         (mask<=0xffffffu && depth.supports_native_compare(mask)));
 }
 
+void apply_qmap_support(WorldPaint &paint,const WorldMaterial &owner,const pc_material::Material &material,
+        const SceneWorldDraw &draw,const WorldUniform &state,
+        const scene_source::Camera &camera) noexcept {
+    constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    constexpr scene_source::Basis billboard{identity[0],identity[1],identity[2]};
+    // The scissor trims raster work on the two native opacity outcomes. It
+    // leaves their order, original mesh, sample interpolants and depth tests
+    // intact. A sampled projection outside this affine billboard chart uses
+    // its full asset bounds.
+    const auto &sample=draw.object;
+    if(!owner.qmap_support || draw.native_image!=owner.native_image || draw.replacement ||
+       material.intent!=pc_material::Intent::source_over || material.pass_count!=2 ||
+       sample.geometry!=owner.qmap_geometry || sample.uv_transform!=std::array{1.f,1.f,0.f,0.f} ||
+       sample.space!=scene_source::WorldSpace::billboard || sample.model!=identity ||
+       sample.source.billboard!=billboard || sample.program || sample.floor_plane_count || state.parameters[2]!=0.f)return;
+    paint.scissor=qmap_alpha_support::project(*owner.qmap_support,state.billboard[3],camera,state.rect,
+                                             state.parameters[1],state.xy_kind,paint.scissor);
+}
+
 bool record_prepared_world(At1HalEncoder encoder,SceneRenderPass &world_pass,
         const WorldInstance &node,WorldPreparedNative &prepared,Gen &target,
         At1HalTexture color,At1HalTextureView color_view,At1HalTextureView depth_view,
@@ -9264,6 +9313,9 @@ bool record_prepared_world(At1HalEncoder encoder,SceneRenderPass &world_pass,
     paint.camera=camera->group.get();
     paint.camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
     if(paint.indirect)paint.camera_page=camera->slice.buffer;
+    if(!linear_pose)
+        apply_qmap_support(paint,*node.material,prepared.material,node.source,node.state,
+                           phase_camera ? phase_camera->camera : node.source.object.source.camera);
     world_pass.audit_object(node,*target.depth_owner,prepared.material,&paint,prepared.vertices,prepared.instances,"prepared");
     const WorldAttachments attachments{color,nullptr,nullptr,nullptr,color_view,nullptr,depth_view,nullptr,nullptr};
     const auto first=paint.first;
@@ -9434,6 +9486,17 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     }
     const auto &state=phase_camera || held ? node.state : evaluated.emplace(world_uniform(sample,target,*node.mesh));
     const auto &sample_camera=phase_camera ? phase_camera->camera : sample.object.source.camera;
+#ifdef _WIN32
+    const auto observe_player=[&](bool writes_rgb) {
+        // The ordinary field player has entered RGB recording for this color.
+        const auto &object=sample.object;
+        if (!replay && writes_rgb && node.player_qa_source) {
+            const auto &pos=object.source.anchor;
+            at1_input_response::add(at1_input_response::world,{node.player_qa_source,object.instance,object.lifetime,
+                std::bit_cast<std::uint32_t>(pos[0]),std::bit_cast<std::uint32_t>(pos[2]),target.id,object.frame});
+        }
+    };
+#endif
     const auto &base_program=sampled_program ? *sampled_program : node.program_state;
     std::optional<WorldModelUniform> bound_program;
     const auto uv=[&] {
@@ -9627,6 +9690,9 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     paint.blend=look.blend && (look.src==kConst || look.src==kInvConst || look.dst==kConst || look.dst==kInvConst);
     paint.blend_constant=look.constant;
     if (world_pass.audits_draws()) paint.indirect_key=key;
+#ifdef _WIN32
+    bool observe_rgb=false;
+#endif
     if(native) {
         const bool raster_depth=qmap_raster_depth_qa() && !replay && !LV.motion_capture &&
             path==WorldPath::field && !clipped && state.parameters[2]==0.f && pc.pass_count==2 &&
@@ -9638,6 +9704,9 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         paint.blend_constant=double(pc.fixed)/128.0;
         for(unsigned i=0;i<pc.pass_count;++i) {
             if(pc.passes[i].color_mask)paint.writes|=scene_snapshot_batch::color;
+#ifdef _WIN32
+            observe_rgb |= node.player_qa_source && (pc.passes[i].color_mask&7u)!=0;
+#endif
             if(pc.passes[i].depth_write)paint.writes|=scene_snapshot_batch::depth;
         }
         using Gate=pc_material::Gate;
@@ -9678,12 +9747,16 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
             if(!node.prepared_native)node.prepared_native=std::make_shared<WorldPreparedNative>();
             node.prepared_native->prepare(paint,pc,key,*camera,draw_count,instances);
         }
+        if(!linear_pose)apply_qmap_support(paint,*node.material,pc,sample,state,sample_camera);
         world_pass.audit_object(node,depth,pc,&paint,draw_count,instances,
             raster_depth ? "native_direct_raster_depth" : indirect ? "indirect" : "native_direct");
         for(paint.instance=0;paint.instance<instances;++paint.instance)
             for(paint.first=first_vertex;paint.first-first_vertex<draw_count;paint.first+=paint.count)
                 if(!world_pass.record(encoder,attachments,paint))return false;
         if(paint.writes&scene_snapshot_batch::depth)depth.mark_native_depth_write(depth_mask,true);
+#ifdef _WIN32
+        observe_player(observe_rgb);
+#endif
         return true;
     }
     if (ordered_targets) {
@@ -9711,6 +9784,9 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         // Use the same attachment write masks as pipeline creation. Include
         // every split alpha/Z pass, even if coverage may discard its pixels.
         if (!depth_only && (alpha_only || mode.mask)) paint.writes|=scene_snapshot_batch::color;
+#ifdef _WIN32
+        observe_rgb |= node.player_qa_source && !depth_only && !alpha_only && (mode.mask&7u)!=0;
+#endif
         if (writes_depth(mode,depth_only,alpha_only)) paint.writes|=scene_snapshot_batch::depth;
     };
     Run run{};run.look=look;run.vertices=step;run.shapes=1;
@@ -9800,6 +9876,9 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     }
     if(paint.writes&scene_snapshot_batch::depth)
         depth.native_write(look.sloped_depth,depth_mask,!look.storage_depth);
+#ifdef _WIN32
+    observe_player(observe_rgb);
+#endif
     return true;
 }
 
@@ -11438,6 +11517,13 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     if (material.atlas_taps) {
                         const auto [left,top,right,bottom]=*material.atlas_taps;
                         material.atlas_alpha=material.texture->atlas_opacity.range(left,top,right,bottom);
+                    }
+                    if(material.qmap_chart) {
+                        if(const auto support=material.texture->atlas_opacity.support(*material.qmap_chart)) {
+                            const auto &geometry=*material.qmap_geometry;
+                            material.qmap_support=qmap_alpha_support::local_bounds(geometry,
+                                qmap_alpha_support::source_uv(geometry),*support);
+                        }
                     }
                 }
                 node.texture=material.texture;

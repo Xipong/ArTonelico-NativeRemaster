@@ -293,6 +293,14 @@ struct WorldActorPose {
     Basis billboard{};
     std::uint32_t rgba{};
 };
+// Camera-local room basis and the field's current appearance are shared by
+// the visible interval. A placement keeps its own anchor and authored alpha.
+struct WorldRoomView {
+    Basis billboard{};
+    std::uint32_t rgba{};
+    bool authored_alpha{};
+    float fog{255.f};
+};
 inline bool valid(const WorldActorPose &pose) noexcept {
     return finite(pose.anchor) && finite(pose.billboard);
 }

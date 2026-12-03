@@ -20,6 +20,8 @@ std::vector<::at1::display_resources::Turn> turns;
 std::vector<unsigned> order,calls;
 bool oracle_material{},accept=true;
 unsigned sync_calls{};
+std::uint64_t clock_now{};
+constexpr std::uint64_t scanline_period=18724;
 bool material(Cpu &,const scene_source::WorldMaterial &value) {
     if(!accept)return false;
     materials.push_back(value);order.push_back(1);return true;
@@ -48,6 +50,8 @@ void slow_ld128(unsigned,Reg128&) {throw std::runtime_error("boot read retired F
 void slow_st128(unsigned,const Reg128&) {throw std::runtime_error("boot wrote retired FIFO");}
 bool preempt(Cpu&) {throw std::runtime_error("unexpected source preemption");}
 void breakpoint(Cpu&,unsigned) {throw std::runtime_error("unexpected source trap");}
+std::uint64_t now() {return clock_now;}
+std::uint64_t hblank_cycles() {return scanline_period;}
 }
 #include "native_graphics_boot_oracle.inc"
 namespace proof {
@@ -110,6 +114,8 @@ void setup() {
     st32(gp-32408,0x1800000);st32(gp-32404,0x1804000);
     screen_source::submit_material.store(material);::at1::display_resources::consumer.store(display_turn);
     hardware.clear();hardware_writes.clear();materials.clear();turns.clear();order.clear();calls.clear();sync_calls=0;
+    at1_game_cadence::reset();
+    clock_now=100;
     accept=true;oracle_material=false;
 }
 void initialize() {auto c=registers();oracle::main(c,0x106320);check(c.pc==returned,"native boot return");}
@@ -125,7 +131,9 @@ void boot() {
     check(ld32(display+32)==0 && ld32(display+36)==0 && ld32(display+64)==0 &&
           ld32(display+68)==0 && ld32(display+72)==1 && ld32(display+80)==1 && ld32(display+100)==0,
           "source display bookkeeping");
-    check(hardware[0x10000010]==0x83,"boot lost source timer configuration");
+    clock_now+=2*scanline_period;
+    check(at1_game_cadence::scanlines()==2 && !hardware.contains(0x10000010),
+          "boot did not start native scanline accounting");
     for(unsigned i=0;i<840;++i)check(g_ram[env+i]==0xa5,"boot still builds the old display envelope");
     check(ld32(0x8be35c)==0xa5a5a5a5 && ld32(0x8be370)==0xa5a5a5a5,"boot initialized a retired VRAM pool");
     check(ld32(display)==0x5a5a5a5a && ld32(display+4)==0x5a5a5a5a && ld32(display+48)==77,
@@ -138,6 +146,7 @@ void frames() {
     for(unsigned counter:{0u,1u,2u,0xffffffffu})for(bool clear:{false,true}) {
         turns.clear();order.clear();hardware_writes.clear();st32(display+32,counter);st32(display+64,counter&1);
         st32(display+48,77);st32(display+80,clear);st32(display+84,31);st32(display+88,61);st32(display+92,97);
+        clock_now+=3*scanline_period;
         auto c=registers();oracle::main(c,0x10682c);
         check(c.pc==returned && turns.size()==1 && turns[0].resources==resources,"native frame source publication");
         check(turns[0].draw_bank==(counter&1) && turns[0].clear.enabled==clear &&
@@ -154,7 +163,8 @@ void frames() {
             check(ld16(descriptor+8)==1 && ld16(descriptor+18)==10 && ld16(descriptor+20)==9,
                   "surface sampling dimensions changed");
         }
-        check(hardware[0x10000000]==0,"frame lost source timer reset");
+        check(at1_game_cadence::scanlines()==0 && !hardware.contains(0x10000000),
+              "frame did not restart native scanline accounting");
     }
 }
 std::uint64_t material_values() {

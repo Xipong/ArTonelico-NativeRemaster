@@ -33,7 +33,6 @@ struct Event {
     std::uint32_t pc{}, cri_tick_raw{};
     std::int32_t budget{};
     std::array<std::uint32_t, 32> registers{};
-    std::array<HandleSnapshot, 4> game_handles{};
     HandleSnapshot argument_handle{};
     std::array<std::uint32_t, 2> time_outputs{};
     std::array<bool, 2> time_output_valid{};

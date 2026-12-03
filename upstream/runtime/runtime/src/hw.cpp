@@ -1,5 +1,6 @@
 #include <stdexcept>
 #include "hw.hpp"
+#include "at1_game_cadence.hpp"
 
 #include "dmac.hpp"
 #include "graphics_sync.hpp"
@@ -27,9 +28,8 @@ namespace {
 constexpr std::uint32_t kIntcStat = 0x1000F000u, kIntcMask = 0x1000F010u;
 constexpr std::uint32_t kDmacStat = 0x1000E010u;
 
-// g_intc_latched is what the guest reads back: the kernel acknowledging an interrupt before
-// running the handlers must not hide it from code that polls INTC_STAT, the way sceGsSyncV
-// waits for VBlank start while a VBlank handler is installed. Only a guest write clears it.
+// The kernel acknowledges interrupt delivery independently of the latched
+// hardware state that source code can observe and clear.
 std::uint32_t g_intc_stat = 0, g_intc_mask = 0, g_intc_latched = 0;
 std::uint32_t g_dmac_stat = 0;
 std::map<std::uint32_t, std::uint64_t> g_regs;
@@ -148,6 +148,8 @@ void intc_raise(unsigned cause) {
 }
 
 void intc_ack(unsigned cause) { g_intc_stat &= ~(1u << cause); }
+
+void clear_vblank_latch() { write32(kIntcStat,4); }
 
 bool intc_set_mask(unsigned cause, bool enabled) {
     const std::uint32_t bit = 1u << cause;
@@ -311,7 +313,12 @@ std::uint32_t read32(std::uint32_t a) {
 }
 
 void write32(std::uint32_t a, std::uint32_t v) {
-    if (a == kIntcStat) { g_intc_stat &= ~v; g_intc_latched &= ~v; return; }
+    if (a == kIntcStat) {
+        g_intc_stat &= ~v;
+        g_intc_latched &= ~v;
+        if(v&4u)at1_game_cadence::acknowledge();
+        return;
+    }
     if (a == kIntcMask) { g_intc_mask ^= v; return; }
     if (a == kDmacStat) {
         g_dmac_stat &= ~(v & 0xFFFFu);

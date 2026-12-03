@@ -1,12 +1,15 @@
 #pragma once
 
 #include "at1_scene_visibility.hpp"
-#include "at1_model_depth_order.hpp"
+#include "at1_model_collection.hpp"
+#include "at1_model_transform.hpp"
+#include "at1_hip_scene.hpp"
 #include "at1_field_camera.hpp"
 #include "at1_geometry.hpp"
 #include "at1_texture_manager.hpp"
 #include "at1_hip_textures.hpp"
 #include "at1_capture_source.hpp"
+#include "at1_qmap_material.hpp"
 #include "at1_camera_projection.hpp"
 #include "at1_widescreen.hpp"
 #include "ps2/at1_motion_ingress.hpp"
@@ -16,116 +19,19 @@
 #include <bit>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <stdexcept>
+#include <tuple>
 
 namespace ps2::kernel {
 int current_thread();
 }
 
 // Native owners of the retail scene collections. The guest frame is the
-// continuation record: a yielding game callback can unwind the host stack and
-// re-enter the same native owner without losing its ordinal or material cache.
-// Sorted models also checkpoint their compact native order.
-// Object callbacks still have their original arguments, return PCs and order.
-// The generated EE list/projection bodies are not an execution fallback.
+// continuation record for the field paths. A model collection keeps its
+// range, progress and draw order in its own checkpointed state.
 namespace ps2::at1_scene_lists {
 
-// Actor sprite/strip projector (retail 0x128f2c). The inputs are local
-// homogeneous vertices and the source camera in VF20..VF23. The output is
-// the original projected scratch contract consumed by the raster author.
-enum class ActorProjectionEntry { begin, vertex, finish_y };
-
-inline void project_actor(Cpu &c,ActorProjectionEntry entry) {
-    auto &r=c.r;
-    auto &vf=c.vu0;
-    const auto returned=[&](int clocks) {
-        c.budget-=clocks;
-        c.pc=r[31].w[0];
-    };
-    const auto reject=[&] {
-        set32(r[2],UINT32_MAX);
-        returned(2);
-    };
-    bool project=true;
-    if(entry==ActorProjectionEntry::begin) {
-        r[7].d[0]=r[8].d[0]=r[9].d[0]=r[10].d[0]=r[12].d[0]=0;
-        c.budget-=6;
-        project=r[6].sd[0]>0;
-        if(project) {set32(r[11],1);--c.budget;}
-    }
-    bool finish_y=entry==ActorProjectionEntry::finish_y;
-    while(project) {
-        if(!finish_y) {
-            const auto offset=r[12].w[0]<<4;
-            const auto dst=r[4].w[0]+offset, src=r[5].w[0]+offset;
-            set32(r[14],dst);set32(r[15],src);
-            ld128(src&~15u,vf.vf[4]);
-            vu::mulabc4<0>(vf,15,20,vf.vf[4].w[0]);
-            vu::maddabc4<0>(vf,15,21,vf.vf[4].w[1]);
-            vu::maddabc4<0>(vf,15,22,vf.vf[4].w[2]);
-            vu::maddbc4<0>(vf,15,5,23,vf.vf[4].w[3]);
-            vu::div(vf,vf.vf[0].w[3],vf.vf[5].w[3]);
-            vu::mulbc4<1>(vf,14,5,5,vf.q);
-            vu::ftoi4(vf,15,6,5,4);
-            vu::ftoi4(vf,3,6,5,0);
-            st128(dst&~15u,vf.vf[6]);
-
-            // Keep the real EE reads: the source ABI checks the scratch
-            // address as supplied, including unaligned callers.
-            set32(r[15],ld32(dst+12));
-            c.budget-=19;
-            if(r[15].sd[0]<0) return reject();
-            set32(r[15],ld32(dst));
-            r[13].d[0]=65535;
-            c.budget-=3;
-            if(r[15].sd[0]<0) return reject();
-            r[15].d[0]=r[15].sd[0]>65535;
-            c.budget-=3;
-            if(r[15].d[0]) return reject();
-            set32(r[15],ld32(dst+4));
-            const bool negative_y=r[15].sd[0]<0;
-            r[15].d[0]=r[15].sd[0]>65535;
-            c.budget-=3;
-            if(negative_y) return reject();
-            set32(r[14],offset);
-            c.budget-=2;
-            if(r[15].d[0]) return reject();
-
-            set32(r[14],dst);
-            set32(r[15],std::uint32_t((std::int32_t(ld32(dst))>>4)-1728));
-            set32(r[14],std::uint32_t((std::int32_t(ld32(dst+4))>>4)-1824));
-            r[13].d[0]=r[15].sd[0]<0;
-            if(!r[13].d[0]) r[10].d[0]=r[11].d[0];
-            r[15].d[0]=r[15].sd[0]<640;
-            if(r[15].d[0]) r[8].d[0]=r[11].d[0];
-            r[15].d[0]=r[14].sd[0]<0;
-            c.budget-=12;
-        }
-        finish_y=false;
-        if(!r[15].d[0]) r[7].d[0]=r[11].d[0];
-        r[14].d[0]=r[14].sd[0]<448;
-        set32(r[12],r[12].w[0]+1u);
-        r[15].d[0]=r[12].sd[0]<r[6].sd[0];
-        c.budget-=6;
-        if(r[14].d[0]) r[9].d[0]=r[11].d[0];
-        if(!r[15].d[0]) break;
-        if(c.budget<0 && preempt(c)) {
-            c.pc=0x00128F48u|kUnwind;
-            return;
-        }
-    }
-    set32(r[2],UINT32_MAX);
-    // These classic flags are caller-visible ABI. The authenticated
-    // widescreen caller uses the shared camera for horizontal admission.
-    for(const unsigned flag:{10u,8u,7u}) {
-        c.budget-=2;
-        if(!r[flag].d[0]) return returned(2);
-    }
-    c.budget-=2;
-    if(r[9].d[0]) r[2].d[0]=0;
-    else --c.budget;
-    returned(2);
-}
 namespace detail {
 inline constexpr std::array<unsigned,10> saved_model_regs{16,17,18,19,20,21,22,23,30,31};
 inline constexpr unsigned display=0xade9c0;
@@ -151,30 +57,24 @@ inline void restore(Cpu &c,unsigned bytes,unsigned at,std::span<const unsigned> 
     set32(c.r[29],sp+bytes);
     c.pc=c.r[31].w[0];
 }
-inline void material(Cpu &c,unsigned object) {
-    const auto value=ld32(object+308);
+inline void model_program_credit(Cpu &c,at1_model_collection::Pass &pass,
+                                 const at1_model_collection::Model &object) {
+    const auto value=object.program;
     c.budget-=3;
-    if(value!=c.r[20].w[0]) {
-        set32(c.r[20],value);
-        st32(object+44,value);
+    if(value!=pass.material) {
+        pass.material=value;
         c.budget-=2;
     }
 }
-inline void camera_args(Cpu &c,bool background) {
+inline void model_camera_args(Cpu &c) {
     c.f[12]=ld32(0xa7ec00);
     c.f[13]=ld32(0xa7ec04);
     c.f[14]=ld32(0xa7ec08);
-    if(background) c.f[14]=fp::ee::mul(c.fcr31,c.f[14],c.f[20]);
     c.f[15]=ld32(0xa77af0);
 }
 inline void transform_preloaded(Cpu &c) {
     field_camera::project_column<16,5,true>(c.vu0,c.vu0.vf[4]);
 }
-inline void transform(Cpu &c,unsigned source) {
-    ld128(source&~15u,c.vu0.vf[4]);
-    transform_preloaded(c);
-}
-
 inline std::shared_ptr<const scene_source::WorldGeometry> floor_geometry(unsigned record) {
     if(!field_camera::span(record,352))return {};
     return at1_geometry::world_resources.get(record+16,321,
@@ -196,26 +96,8 @@ inline std::shared_ptr<const scene_source::WorldGeometry> floor_geometry(unsigne
             return true;
         },(0x46ull<<56)|(record+16));
 }
-// The guest continuation frame stores source pose values rather than a host
-// pointer, so a state save during a material callback resumes the same draw.
-inline void begin_floor_draw(const Cpu &c,unsigned record,unsigned context) {
-    const auto &pose=field_camera::floor_pose;
-    const auto *camera=field_camera::resolve(context);
-    if(!camera && pose.context)camera=field_camera::resolve(pose.context);
-    if(!camera || !pose.context)throw std::runtime_error("Floor source camera is not published");
-    if(!floor_geometry(record))throw std::runtime_error("Invalid native floor resource");
-    const auto sp=c.r[29].w[0];
-    for(unsigned i=0;i<16;++i) {
-        std::uint32_t value;std::memcpy(&value,reinterpret_cast<const std::uint8_t *>(pose.model.data())+4*i,4);
-        st32(sp+4*i,value);
-    }
-    for(unsigned i=0;i<sizeof(*camera)/4;++i) {
-        std::uint32_t value;std::memcpy(&value,reinterpret_cast<const std::uint8_t *>(camera)+4*i,4);
-        st32(sp+64+4*i,value);
-    }
-    // Snapshot the original clip arguments before material callbacks can
-    // yield. The guest continuation owns the values, never RAM pointers.
-    const auto count=ld32(sp+836),origins=ld32(sp+832),normals=c.r[30].w[0];
+using FloorPlanes=std::array<scene_source::Vector,scene_source::floor_clip_capacity>;
+inline FloorPlanes floor_planes(unsigned count,unsigned origins,unsigned normals,bool authored) {
     if (count>scene_source::floor_clip_capacity ||
         (count && (!field_camera::span(origins,count*16) || !field_camera::span(normals,count*16))))
         throw std::runtime_error("Invalid authored floor clipping planes");
@@ -234,8 +116,7 @@ inline void begin_floor_draw(const Cpu &c,unsigned record,unsigned context) {
         return double(a[0])*b[0]+double(a[1])*b[1]+double(a[2])*b[2];
     };
     const auto unit=[&](const auto &v) {const auto n=dot(v,v);return n>.99 && n<1.01;};
-    if (count==4 && scale<1.f && c.r[31].d[0]==0x15b7d4u &&
-        origins==context+1024 && normals==context+1088 && points[0]==points[1] &&
+    if (count==4 && scale<1.f && authored && points[0]==points[1] &&
         unit(directions[0]) && unit(directions[1]) &&
         dot(directions[0],directions[1])>-.84 && dot(directions[0],directions[1])<-.80) {
         const auto left=xyz(directions[0]),right=xyz(directions[1]);
@@ -248,14 +129,38 @@ inline void begin_floor_draw(const Cpu &c,unsigned record,unsigned context) {
             for (unsigned j=0;j<3;++j) directions[3][j]=float(bottom[j]);
         }
     }
-    st32(sp+304,count);
+    FloorPlanes result{};
     for (unsigned i=0;i<count;++i) {
         // The source 0x1589e0 accepts dot(normal, origin - point) >= 0.
-        // Store the inward equation for the renderer's signed-distance test.
         const auto &n=directions[i];
-        const scene_source::Vector plane{-n[0],-n[1],-n[2],float(dot(n,points[i]))};
-        for (unsigned j=0;j<4;++j) st32(sp+320+i*16+j*4,std::bit_cast<std::uint32_t>(plane[j]));
+        result[i]={-n[0],-n[1],-n[2],float(dot(n,points[i]))};
     }
+    return result;
+}
+
+// Independently authored dynamic meshes can still yield while binding a
+// texture. Their continuation holds the full pose and the same floor planes.
+inline void begin_floor_draw(const Cpu &c,unsigned record,unsigned context) {
+    const auto &pose=field_camera::floor_pose;
+    const auto *camera=field_camera::resolve(context);
+    if(!camera && pose.context)camera=field_camera::resolve(pose.context);
+    if(!camera || !pose.context)throw std::runtime_error("Floor source camera is not published");
+    if(!floor_geometry(record))throw std::runtime_error("Invalid native floor resource");
+    const auto sp=c.r[29].w[0];
+    for(unsigned i=0;i<16;++i) {
+        std::uint32_t value;std::memcpy(&value,reinterpret_cast<const std::uint8_t *>(pose.model.data())+4*i,4);
+        st32(sp+4*i,value);
+    }
+    for(unsigned i=0;i<sizeof(*camera)/4;++i) {
+        std::uint32_t value;std::memcpy(&value,reinterpret_cast<const std::uint8_t *>(camera)+4*i,4);
+        st32(sp+64+4*i,value);
+    }
+    const auto count=ld32(sp+836),origins=ld32(sp+832),normals=c.r[30].w[0];
+    const auto planes=floor_planes(count,origins,normals,c.r[31].d[0]==0x15b7d4u &&
+        origins==context+1024 && normals==context+1088);
+    st32(sp+304,count);
+    for(unsigned i=0;i<count;++i)
+        for(unsigned j=0;j<4;++j) st32(sp+320+i*16+j*4,std::bit_cast<std::uint32_t>(planes[i][j]));
 }
 inline scene_source::WorldDraw floor_draw(const Cpu &c,unsigned record) {
     scene_source::WorldDraw draw;
@@ -273,540 +178,356 @@ inline scene_source::WorldDraw floor_draw(const Cpu &c,unsigned record) {
     for(unsigned i=0;i<4;++i)draw.tint|=(ld32(record+4*i)&255u)<<(8*i);
     return draw;
 }
-inline void camera_matrix(Cpu &c,unsigned model) {
-    for(unsigned column=0;column<4;++column) ld128(0xc26930+16*column,c.vu0.vf[4+column]);
-    for(unsigned column=0;column<4;++column) {
-        ld128((model+16*column)&~15u,c.vu0.vf[8]);
-        vu::mulabc4<0>(c.vu0,15,4,c.vu0.vf[8].w[0]);
-        vu::maddabc4<0>(c.vu0,15,5,c.vu0.vf[8].w[1]);
-        vu::maddabc4<0>(c.vu0,15,6,c.vu0.vf[8].w[2]);
-        vu::maddbc4<1>(c.vu0,15,16+column,7,c.vu0.vf[8].w[3]);
-    }
+// The game still uses virtual credits to schedule callbacks. Consume the
+// eliminated array and depth traversals in batches up to the next event.
+inline unsigned clock_steps(const Cpu &c,unsigned remaining,unsigned cost) {
+    const auto through_budget=c.budget<0 ? 1u : unsigned(c.budget)/cost+1;
+    return std::min(remaining,through_budget);
 }
-inline bool axis(std::int32_t lo,std::int32_t hi,std::int32_t first,std::int32_t last) {
-    return lo<first ? first<hi : (last<hi ? lo<last : true);
+
+inline bool consume_model_clock(Cpu &c,unsigned &remaining,unsigned cost,unsigned continuation) {
+    while(remaining) {
+        const auto steps=clock_steps(c,remaining,cost);
+        remaining-=steps;
+        c.budget-=int(cost*steps);
+        if(remaining && pause(c,continuation))return false;
+    }
+    return true;
+}
+
+inline bool advance_depth_clock(Cpu &c,at1_model_collection::Pass &pass,unsigned continuation) {
+    const auto limit=pass.cursor<pass.entries.size() ? pass.entries[pass.cursor].depth+1 :
+        at1_model_collection::depth_count;
+    while(pass.next_depth<limit) {
+        const auto steps=clock_steps(c,limit-pass.next_depth,5);
+        pass.next_depth+=steps;
+        c.budget-=int(5*steps);
+        if(pass.more() && pause(c,continuation))return false;
+    }
+    return true;
+}
+
+inline bool seek_model_phase(Cpu &c,at1_model_collection::Pass &pass,at1_model_collection::CollectionPhase phase,
+                             unsigned cost,unsigned continuation) {
+    const auto target=at1_model_collection::registry.next(pass.models,pass.ordinal,phase);
+    while(pass.ordinal<target) {
+        const auto steps=clock_steps(c,target-pass.ordinal,cost);
+        pass.ordinal+=steps;
+        c.budget-=int(cost*steps);
+        if(pass.ordinal<pass.models.count && pause(c,continuation))return false;
+    }
+    return true;
+}
+
+inline at1_model_transform::Projection model_projection(Cpu &c,unsigned address,
+                                                        const at1_model_collection::Bounds &bounds,
+                                                        bool need_depth) {
+    const auto scale=::at1::camera::active_x_scale();
+    const bool apron=scale!=::at1::camera::classic_x_scale && at1_widescreen::session().native_ui_active();
+    int credit=0;
+    auto result=at1_model_transform::admit(address,bounds,scale,apron,need_depth,c.fcr31,credit);
+    c.budget-=credit;
+    return result;
+}
+
+inline bool draw_unsorted_model(Cpu &c,at1_model_collection::Pass &pass,unsigned continuation,unsigned depth) {
+    const auto address=pass.models.address(pass.ordinal);
+    const auto *object=at1_model_collection::registry.find(address);
+    if(!object)return true;
+    model_program_credit(c,pass,*object);
+    c.budget-=11;
+    if(!object->ready)return true;
+    const auto auxiliary=hip_scene::ordered_models.contains(ram_address::offset(address));
+    const auto projection=model_projection(c,address,object->bounds,auxiliary);
+    c.budget-=5;
+    if(!projection.visible || !object->enabled)return true;
+    if(auxiliary) {
+        hip_scene::update_model_order(address,object->bounds,projection.depth_row);
+        c.budget-=276;
+    }
+    set32(c.r[4],address);
+    c.budget-=8;
+    return invoke(c,0x14f7c4,continuation,depth);
 }
 } // namespace detail
 
-// Eight-corner projection and admission, shared by every model type, including
-// animated, skinned, billboard and custom far-plane records. The transform
-// updater remains a simulation callback; no material graph whitelist controls
-// whether an object is allowed to enter the native viewport.
-inline void project_model(Cpu &c,unsigned pc,unsigned depth) {
-    constexpr std::array<unsigned,5> saved{16,17,18,19,31};
-    const auto finish=[&](bool rejected) {
-        set32(c.r[2],rejected);
-        c.budget-=7;
-        detail::restore(c,208,160,saved);
-    };
-    if(pc==0x14f4bc) {
-        detail::save(c,208,160,saved);
-        c.r[17].d[0]=c.r[4].d[0];
-        c.r[18].d[0]=c.r[19].d[0]=0;
-        set32(c.r[16],c.r[4].w[0]+320);
-        c.r[4].d[0]=c.r[16].d[0];
-        c.budget-=12;
-        if(!detail::invoke(c,0x151898,0x14f4ec,depth)) return;
-        pc=0x14f4ec;
+// The caller passes a range of existing game records. A single native owner
+// drives its background, unsorted foreground and ordered phases across game
+// callbacks, with no guest pointer array or inter-phase EE calling convention.
+inline void model_pass(Cpu &c,unsigned pc,unsigned depth) {
+    using namespace at1_model_collection;
+    const auto thread=kernel::current_thread();
+    Pass *pass;
+    if(pc==0x1505e8) {
+        const auto count=std::max(0,std::bit_cast<std::int32_t>(c.r[5].w[0]));
+        ModelRange models{c.r[4].w[0],unsigned(count)};
+        if(!models.valid())throw std::runtime_error("invalid native model range");
+        const auto *head=models.count ? registry.find(models.first) : nullptr;
+        if(!head || !head->ready)models.count=0;
+        // Reserve stack identity for nested guest calls. All continuation
+        // values, including the caller's return address, live in the pass.
+        const auto frame=c.r[29].w[0]-frame_bytes;
+        pass=&begin(thread,frame,c.r[31].w[0],models,unsigned(count));
+        set32(c.r[29],frame);
+        c.budget-=16;
+        pc=0x150628;
+    } else {
+        pass=find(thread,c.r[29].w[0]);
+        if(!pass)return bad_entry(c,pc);
     }
-    if(pc==0x14f4ec) {
-        detail::camera_matrix(c,c.r[16].w[0]);
-        c.budget-=29;
-        if(ld32(c.r[17].w[0]+288)) { finish(false); return; }
-        c.r[13].d[0]=0;
-        set32(c.r[12],0xc26870);
-        set32(c.r[11],65536);
-        c.budget-=5;
-        pc=0x14f574;
-    }
-    if(pc!=0x14f574) { bad_entry(c,pc); return; }
 
-    const auto x_scale=::at1::camera::active_x_scale();
-    // The open, authenticated source frame enables the override. Its shape
-    // comes from the configured chart; identity keeps the original tests.
-    const bool use_apron=x_scale!=::at1::camera::classic_x_scale &&
-                         at1_widescreen::session().native_ui_active();
-    const auto sp=c.r[29].w[0],object=c.r[17].w[0];
-    std::array<Reg128,8> projected;
-    auto index=c.r[13].w[0];
-    auto far_count=c.r[18].w[0];
-    auto behind_count=c.r[19].w[0];
-    // Materialize the ABI at real EE boundaries. Earlier corners may have
-    // been changed by an event or restored with the guest continuation.
-    unsigned prefix=index;
-    const auto publish_progress=[&] {
-        set32(c.r[13],index);
-        set32(c.r[18],far_count);
-        set32(c.r[19],behind_count);
-    };
-    const auto admit=[&] {
-        publish_progress();
-        finish(false);
-    };
-    while(index<projected.size()) {
-        const auto vertex=sp+16*index;
-        detail::transform(c,object+144+16*index);
-        vu::div(c.vu0,c.vu0.vf[0].w[3],c.vu0.vf[5].w[3]);
-        c.r[8].d[0]=0x450e000045140000ull;
-        c.r[9].d[0]=0x44e4000044d80000ull;
-        c.vu0.vf[29]=c.r[8];
-        c.vu0.vf[30]=c.r[9];
-        ctc2(c,16,0);
-        vu::mulbc4<0>(c.vu0,14,5,5,c.vu0.q);
-        vu::sub4<0>(c.vu0,13,7,5,30);
-        vu::sub4<1>(c.vu0,12,7,29,5);
-        vu::ftoi4(c.vu0,15,6,5,4);
-        vu::ftoi4(c.vu0,3,6,5,0);
-        st128(vertex&~15u,c.vu0.vf[6]);
-        const auto x=c.vu0.vf[6].sw[0],y=c.vu0.vf[6].sw[1];
-        const auto custom=ld32(object+304);
-        const bool classic_inside=(c.vu0.status&192u)==0;
-        const bool wide_inside=use_apron && at1_scene_visibility::overlaps_apron(x,x,y,y,x_scale);
-        const bool front=!use_apron || fp::key(c.vu0.vf[5].w[3])>0;
-        c.budget-=32;
-        if(front && (use_apron ? wide_inside : classic_inside)) {
-            c.budget-=3;
-            if(!custom) {
-                // The retail centre can keep its early acceptance. A corner
-                // admitted only by widening must still pass the old far test.
-                if(classic_inside || fp::key(fp::cvt_s_w(c.vu0.vf[6].w[3]))<=
-                                     fp::key(ld32(0xc26870+456))) {
-                    c.budget-=2; admit(); return;
-                }
-            } else {
-                c.f[1]=fp::cvt_s_w(c.vu0.vf[6].w[3]);
-                c.f[0]=ld32(custom+36);
-                fpu_compare(c,fp::key(c.f[1])<=fp::key(c.f[0]));
-                c.budget-=8;
-                if(c.fcr31&kFpuCondition) { admit(); return; }
-                c.budget-=1;
-            }
-        }
-        c.f[1]=fp::cvt_s_w(c.vu0.vf[6].w[3]);
-        c.f[0]=ld32(custom ? custom+36 : 0xc26870+456);
-        fpu_compare(c,fp::key(c.f[0])<fp::key(c.f[1]));
-        c.budget-=custom ? 10 : 9;
-        far_count+=unsigned((c.fcr31&kFpuCondition)!=0);
-        c.budget-=5;
-        auto corner=c.vu0.vf[6];
-        if(!front || corner.sw[3]<0) {
-            corner.w[0]=65536u-corner.w[0];
-            corner.w[1]=65536u-corner.w[1];
-            st32(vertex,corner.w[0]);
-            st32(vertex+4,corner.w[1]);
-            ++behind_count;
-            c.budget-=7;
-        }
-        projected[index++]=corner;
-        c.budget-=3;
-        if(index<projected.size() && c.budget<0) {
-            publish_progress();
-            if(detail::pause(c,0x14f574)) return;
-            index=c.r[13].w[0];
-            far_count=c.r[18].w[0];
-            behind_count=c.r[19].w[0];
-            prefix=index;
-        }
-    }
-    publish_progress();
-    c.budget-=3;
-    if(far_count==8) { finish(true); return; }
-    c.budget-=3;
-    if(behind_count==8) { finish(true); return; }
-
-    // Aligned RAM is the ordinary call frame. Keep the guest memory semantics
-    // for other address mappings.
-    if((sp&15u) || sp>kRamSize-sizeof(projected))
-        prefix=projected.size();
-    for(unsigned i=0;i<std::min<std::size_t>(prefix,projected.size());++i)
-        ld128(sp+16*i,projected[i]);
-    auto lo=projected.front(),hi=lo;
-    for(const auto &corner:std::span(projected).subspan(1)) {
-        for(unsigned lane=0;lane<4;++lane) {
-            lo.sw[lane]=std::min(lo.sw[lane],corner.sw[lane]);
-            hi.sw[lane]=std::max(hi.sw[lane],corner.sw[lane]);
-        }
-    }
-    st128(sp+128,lo); st128(sp+144,hi);
-    c.budget-=104;
-    bool visible;
-    if(use_apron) visible=at1_scene_visibility::overlaps_apron(lo.sw[0],hi.sw[0],lo.sw[1],hi.sw[1],x_scale);
-    else {
-        visible=true;
-        for(unsigned lane=0;lane<2;++lane)
-            visible&=detail::axis(lo.sw[lane],hi.sw[lane],
-                std::bit_cast<std::int32_t>(ld32(0x592da0+4*lane)),
-                std::bit_cast<std::int32_t>(ld32(0x592db0+4*lane)));
-    }
-    c.budget-=40;
-    finish(!visible);
-}
-
-// The unsorted passes own selection before projection, camera setup, shared
-// material caching and the transition into the depth-sorted passes.
-inline void render_models(Cpu &c,unsigned pc,unsigned depth) {
     for(;;) switch(pc) {
-    case 0x14fe1c:
-        detail::save(c,96,0,detail::saved_model_regs);
-        st32(c.r[29].w[0]+80,c.f[20]);
-        c.r[17].d[0]=c.r[4].d[0]; c.r[18].d[0]=c.r[5].d[0];
-        c.r[30].d[0]=0; set32(c.r[22],detail::display); set32(c.r[20],~0u);
-        c.budget-=20;
-        c.r[19].d[0]=0; c.budget-=2;
-        // Native materials and draws already share the ordered queue.
-        // The removed command cursor and DMA poll have no source owner.
-        pc=0x14fe84;continue;
-    case 0x14fe84:
-        c.r[16].d[0]=0; c.budget-=2;
-        if(c.r[18].sd[0]<=0) { pc=0x14ff28; continue; }
-        set32(c.r[21],5); set32(c.r[23],0xa7ec00); c.f[20]=ld32(0xa77aec);
-        c.budget-=7; pc=0x14fea8; continue;
-    case 0x14fea8: {
-        const auto object=ld32(c.r[17].w[0]+4*c.r[16].w[0]);
+    case 0x150628:
+        if(!detail::consume_model_clock(c,pass->clock_remaining,pass->models.count ? 12 : 6,pc))return;
+        c.budget-=26;
+        if(!pass->models.count) { pc=0x14ff28; continue; }
+        pass->background_factor=ld32(0xa77aec);
+        c.budget-=7;
+        pc=0x14fea8; continue;
+    case 0x14fea8:
+        if(!detail::seek_model_phase(c,*pass,CollectionPhase::background,9,pc))return;
+        if(pass->ordinal==pass->models.count) { pc=0x14ff28; continue; }
         c.budget-=5;
-        if(ld32(object+88)!=5) { pc=0x14ff18; continue; }
         c.budget-=2;
-        if(c.r[19].d[0]) { pc=0x14feec; continue; }
-        detail::camera_args(c,true); c.budget-=9;
-        if(!detail::invoke(c,0x12c888,0x14fee8,depth)) return;
+        if(pass->drew) { pc=0x14feec; continue; }
+        detail::model_camera_args(c);
+        c.f[14]=fp::ee::mul(c.fcr31,c.f[14],pass->background_factor);
+        c.budget-=9;
+        if(!detail::invoke(c,0x12c888,0x14fee8,depth))return;
         pc=0x14fee8; continue;
-    }
-    case 0x14fee8: c.budget-=1; [[fallthrough]];
-    case 0x14feec: {
-        const auto object=ld32(c.r[17].w[0]+4*c.r[16].w[0]);
-        detail::material(c,object); set32(c.r[19],1); c.budget-=6;
-        set32(c.r[4],object);
-        if(!detail::invoke(c,0x14fccc,0x14ff18,depth)) return;
+    case 0x14fee8:
+        --c.budget;
+        [[fallthrough]];
+    case 0x14feec:
+        pass->drew=true;
+        c.budget-=6;
+        if(!detail::draw_unsorted_model(c,*pass,0x14ff18,depth))return;
         pc=0x14ff18; continue;
-    }
     case 0x14ff18:
-        set32(c.r[16],c.r[16].w[0]+1); c.budget-=4;
-        if(c.r[16].sd[0]<c.r[18].sd[0]) {
-            if(detail::pause(c,0x14fea8)) return;
+        ++pass->ordinal;
+        c.budget-=4;
+        if(pass->ordinal<pass->models.count) {
+            if(detail::pause(c,0x14fea8))return;
             pc=0x14fea8; continue;
         }
         [[fallthrough]];
     case 0x14ff28:
         c.budget-=2;
-        if(!c.r[19].d[0]) { pc=0x14ffd4; continue; }
-        set32(c.r[4],detail::display); c.r[5].d[0]=0; c.budget-=2;
-        if(!detail::invoke(c,0x10ec9c,0x14ff38,depth)) return;
+        if(!pass->drew) { pc=0x14ffd4; continue; }
+        set32(c.r[4],detail::display); set32(c.r[5],0); c.budget-=2;
+        if(!detail::invoke(c,0x10ec9c,0x14ff38,depth))return;
         pc=0x14ff38; continue;
     case 0x14ff38:
-        c.budget-=10;pc=0x14ff60;continue;
+        c.budget-=10;
+        [[fallthrough]];
     case 0x14ff60:
         c.budget-=5;
         if(std::bit_cast<std::int32_t>(ld32(0xadea24))>=-1) {
             c.budget-=2;
             hip_textures::flush(c);
         }
-        pc=0x14ff7c; continue;
-    case 0x14ff7c:
         set32(c.r[4],detail::display); set32(c.r[5],2); c.budget-=3;
-        if(!detail::invoke(c,0x10ec9c,0x14ff88,depth)) return;
+        if(!detail::invoke(c,0x10ec9c,0x14ff88,depth))return;
         pc=0x14ff88; continue;
     case 0x14ff88:
-        c.budget-=10;pc=0x14ffb0;continue;
+        c.budget-=10;
+        [[fallthrough]];
     case 0x14ffb0:
-        detail::camera_args(c,false); c.budget-=9;
-        if(!detail::invoke(c,0x12c888,0x14ffd4,depth)) return;
+        detail::model_camera_args(c); c.budget-=9;
+        if(!detail::invoke(c,0x12c888,0x14ffd4,depth))return;
         pc=0x14ffd4; continue;
     case 0x14ffd4:
-        c.r[16].d[0]=0; c.budget-=2;
-        pc=c.r[18].sd[0]<=0 ? 0x150030 : 0x14ffe0; continue;
-    case 0x14ffe0: {
-        const auto object=ld32(c.r[17].w[0]+4*c.r[16].w[0]);
+        pass->ordinal=0;
+        c.budget-=2;
+        pc=pass->models.count ? 0x14ffe0 : 0x150030;
+        continue;
+    case 0x14ffe0:
+        if(!detail::seek_model_phase(c,*pass,CollectionPhase::foreground,10,pc))return;
+        if(pass->ordinal==pass->models.count) { pc=0x150030; continue; }
         c.budget-=5;
-        if(ld32(object+88)) { set32(c.r[30],1); pc=0x150018; continue; }
-        detail::material(c,object); set32(c.r[4],object); c.budget-=5;
-        if(!detail::invoke(c,0x14fccc,0x150018,depth)) return;
+        c.budget-=5;
+        if(!detail::draw_unsorted_model(c,*pass,0x150018,depth))return;
         pc=0x150018; continue;
-    }
     case 0x150018:
-        set32(c.r[16],c.r[16].w[0]+1); c.budget-=5;
-        if(c.r[16].sd[0]<c.r[18].sd[0]) {
-            if(detail::pause(c,0x14ffe0)) return;
+        ++pass->ordinal;
+        c.budget-=5;
+        if(pass->ordinal<pass->models.count) {
+            if(detail::pause(c,0x14ffe0))return;
             pc=0x14ffe0; continue;
         }
         [[fallthrough]];
     case 0x150030:
-        c.budget-=8;pc=0x150050;continue;
+        c.budget-=8;
+        [[fallthrough]];
     case 0x150050:
+        pass->has_sorted=registry.next(pass->models,0,CollectionPhase::ordered)<pass->models.count ||
+            registry.next(pass->models,0,CollectionPhase::background)<pass->models.count;
         c.budget-=5;
         if(std::bit_cast<std::int32_t>(ld32(0xadea24))>=-1) {
             c.budget-=2;
             hip_textures::flush(c);
         }
-        pc=0x15006c; continue;
-    case 0x15006c:
         c.budget-=2;
-        c.r[16].d[0]=ld64(c.r[29].w[0]);
-        if(c.r[30].d[0]) {
-            c.r[4].d[0]=c.r[17].d[0]; c.r[5].d[0]=c.r[18].d[0]; c.r[6].d[0]=c.r[20].d[0];
-            c.budget-=4;
-            if(!detail::invoke(c,0x1500b8,0x150084,depth)) return;
+        pc=0x150084;
+        if(pass->has_sorted) {
+            pass->clock_remaining=depth_count-1;
+            c.budget-=32;
+            pc=0x150110;
         }
-        pc=0x150084; continue;
-    case 0x150084:
-        c.f[20]=ld32(c.r[29].w[0]+80); c.budget-=13;
-        detail::restore(c,96,0,detail::saved_model_regs); return;
-    default: bad_entry(c,pc); return;
-    }
-}
-
-namespace detail {
-// Charge the removed bucket work at its original budget boundaries. Empty
-// buckets change neither draw order nor game data, but time can cross an EE
-// event before the next occupied bucket.
-inline unsigned clock_steps(const Cpu &c,unsigned remaining,unsigned cost) {
-    const auto through_budget=c.budget<0 ? 1u : unsigned(c.budget)/cost+1;
-    return std::min(remaining,through_budget);
-}
-
-inline bool initialize_depth_clock(Cpu &c) {
-    constexpr auto linked=at1_model_depth_order::depth_count-1;
-    while(c.r[13].w[0]<linked) {
-        const auto steps=clock_steps(c,linked-c.r[13].w[0],8);
-        set32(c.r[13],c.r[13].w[0]+steps);
-        c.budget-=int(8*steps);
-        if(c.r[13].w[0]<linked && pause(c,0x150110)) return false;
-    }
-    c.budget-=5;
-    return true;
-}
-
-inline bool advance_depth_clock(Cpu &c,at1_model_depth_order::Pass &order,unsigned loop) {
-    const auto limit=order.cursor<order.entries.size() ? order.entries[order.cursor].depth+1 :
-        at1_model_depth_order::depth_count;
-    while(order.next_depth<limit) {
-        const auto steps=clock_steps(c,limit-order.next_depth,5);
-        order.next_depth+=steps;
-        c.budget-=int(5*steps);
-        if(order.more() && pause(c,loop)) return false;
-    }
-    return true;
-}
-} // namespace detail
-
-// The compact plan stores ordinal and depth only. The three source material
-// phases still read live object/type data after the preceding callback.
-inline void sort_models(Cpu &c,unsigned pc,unsigned depth) {
-    constexpr auto frame_size=128u;
-    constexpr auto saved_at=48u;
-    const auto thread=kernel::current_thread();
-    at1_model_depth_order::Pass *order;
-    if(pc==0x1500b8) {
-        detail::save(c,frame_size,saved_at,detail::saved_model_regs);
-        order=&at1_model_depth_order::begin(thread,c.r[29].w[0]);
-        c.r[18].d[0]=c.r[4].d[0]; c.r[19].d[0]=c.r[5].d[0]; c.r[20].d[0]=c.r[6].d[0];
-        c.r[13].d[0]=0;
-        c.budget-=28;
-        pc=0x150110;
-    } else {
-        order=at1_model_depth_order::find(thread,c.r[29].w[0]);
-        if(!order) return bad_entry(c,pc);
-    }
-    for(;;) switch(pc) {
+        continue;
     case 0x150110:
-        if(!detail::initialize_depth_clock(c)) return;
-        pc=0x150118; continue;
-    case 0x150118:
-        c.r[17].d[0]=c.r[21].d[0]=0;
-        set32(c.r[22],5); set32(c.r[30],c.r[29].w[0]+16);
-        c.budget-=22;
-        pc=c.r[19].sd[0]>0 ? 0x150170 : 0x1502b0; continue;
+        if(!detail::consume_model_clock(c,pass->clock_remaining,8,pc))return;
+        c.budget-=27;
+        pass->rewind();
+        pass->ordinal=0;
+        pc=0x150170; continue;
     case 0x150170: {
-        set32(c.r[16],c.r[18].w[0]+4*c.r[17].w[0]);
-        set32(c.r[4],ld32(c.r[16].w[0]));
-        const auto type=ld32(c.r[4].w[0]+88); c.budget-=7;
-        if(type==0 || type==5) { pc=0x1502a0; continue; }
-        c.budget-=2;
-        if(!detail::invoke(c,0x14f4bc,0x150194,depth)) return;
-        pc=0x150194; continue;
-    }
-    case 0x150194: {
-        const auto object=ld32(c.r[16].w[0]);
-        st32(object+108,c.r[2].d[0]!=0); c.budget-=6;
-        if(c.r[2].d[0] || !ld32(object+512)) { pc=0x1502a0; continue; }
-        detail::transform(c,object+144);
-        st128((object+112)&~15u,c.vu0.vf[5]); c.budget-=17;
-        const auto sp=c.r[29].w[0];
-        if(!c.r[21].d[0]) {
-            st128(sp,c.vu0.vf[5]); st128(sp+16,c.vu0.vf[5]);
-            set32(c.r[21],1); c.budget-=16;
+        if(!detail::seek_model_phase(c,*pass,CollectionPhase::ordered,11,pc))return;
+        if(pass->ordinal==pass->models.count) { pc=0x1502b0; continue; }
+        const auto address=pass->models.address(pass->ordinal);
+        auto &object=*registry.find(address);
+        c.budget-=7;
+        const auto projection=detail::model_projection(c,address,object.bounds,true);
+        object.visible=projection.visible;
+        c.budget-=8;
+        if(!projection.visible || !object.enabled) { pc=0x1502a0; continue; }
+        const auto depth_word=projection.first_depth;
+        object.depth=depth_word;
+        c.budget-=17;
+        if(pass->have_depth) {
+            pass->near_depth=fp::vu_min(pass->near_depth,depth_word);
+            pass->far_depth=fp::vu_max(pass->far_depth,depth_word);
+            c.budget-=19;
         } else {
-            ld128(sp,c.vu0.vf[4]);
-            vu::mini4(c.vu0,15,4,4,5); st128(sp,c.vu0.vf[4]);
-            ld128(sp+16,c.vu0.vf[4]);
-            vu::max4(c.vu0,15,4,4,5); st128(sp+16,c.vu0.vf[4]); c.budget-=19;
+            pass->near_depth=pass->far_depth=depth_word;
+            pass->have_depth=true;
+            c.budget-=16;
         }
-        set32(c.r[4],object);
-        const auto type=ld32(object+88); c.budget-=7;
-        if(type==1 || type==2) {
-            c.budget-=2;
-            if(!detail::invoke(c,0x1511f0,0x1502a0,depth)) return;
+        c.budget-=7;
+        if(object.type==DrawClass::scene_ordered || object.type==DrawClass::scene_ordered_with_depth) {
+            hip_scene::update_model_order(address,object.bounds,projection.depth_row);
+            c.budget-=276;
         }
         pc=0x1502a0; continue;
     }
     case 0x1502a0:
-        set32(c.r[17],c.r[17].w[0]+1); c.budget-=4;
-        if(c.r[17].sd[0]<c.r[19].sd[0]) {
-            if(detail::pause(c,0x150170)) return;
+        ++pass->ordinal;
+        c.budget-=4;
+        if(pass->ordinal<pass->models.count) {
+            if(detail::pause(c,0x150170))return;
             pc=0x150170; continue;
         }
         [[fallthrough]];
-    case 0x1502b0:
-        c.f[2]=ld32(c.r[29].w[0]+28); c.f[1]=ld32(c.r[29].w[0]+12);
-        fpu_compare(c,fp::key(c.f[1])==fp::key(c.f[2])); c.budget-=7;
-        if(c.fcr31&kFpuCondition) { c.f[1]=0; c.budget-=1; }
+    case 0x1502b0: {
+        fpu_compare(c,fp::key(pass->far_depth)==fp::key(pass->near_depth)); c.budget-=7;
+        if(c.fcr31&kFpuCondition) { pass->depth_scale=0; --c.budget; }
         else {
-            c.f[1]=fp::ee::sub(c.fcr31,c.f[1],c.f[2]);
-            c.f[0]=ld32(0xa77af4); c.f[1]=fp::ee::div(c.fcr31,c.f[0],c.f[1]); c.budget-=9;
+            // The first depth key belongs to the farthest visible model.
+            const auto span=fp::ee::sub(c.fcr31,pass->near_depth,pass->far_depth);
+            pass->depth_scale=fp::ee::div(c.fcr31,ld32(0xa77af4),span);
+            c.budget-=9;
         }
-        c.r[17].d[0]=0; c.budget-=4; pc=0x150304; continue;
+        pass->ordinal=0;
+        c.budget-=4;
+        [[fallthrough]];
+    }
     case 0x150304:
-        while(c.r[17].sd[0]<c.r[19].sd[0]) {
-            const auto index=c.r[17].w[0],object=ld32(c.r[18].w[0]+4*index),type=ld32(object+88);
+        while(pass->ordinal<pass->models.count) {
+            if(!detail::seek_model_phase(c,*pass,CollectionPhase::ordered,17,pc))return;
+            if(pass->ordinal==pass->models.count)break;
+            const auto &object=*registry.find(pass->models.address(pass->ordinal));
             c.budget-=13;
-            if(type && type!=5 && !ld32(object+108) && ld32(object+512)) {
-                c.f[0]=fp::ee::sub(c.fcr31,ld32(object+124),c.f[2]);
-                c.f[0]=fp::ee::mul(c.fcr31,c.f[0],c.f[1]); c.f[3]=fp::cvt_w_s(c.f[0]);
-                const auto depth_key=std::clamp(std::bit_cast<std::int32_t>(c.f[3]),0,
-                    int(at1_model_depth_order::depth_count-1));
-                order->entries.push_back({index,unsigned(depth_key)});
+            if(object.visible && object.enabled) {
+                const auto offset=fp::ee::sub(c.fcr31,object.depth,pass->far_depth);
+                const auto scaled=fp::ee::mul(c.fcr31,offset,pass->depth_scale);
+                const auto key=std::clamp(std::bit_cast<std::int32_t>(fp::cvt_w_s(scaled)),0,int(depth_count-1));
+                pass->entries.push_back({pass->ordinal,unsigned(key),object.lifetime});
                 c.budget-=23;
             }
-            set32(c.r[17],index+1); c.budget-=4;
-            if(c.r[17].sd[0]<c.r[19].sd[0] && detail::pause(c,0x150304)) return;
+            ++pass->ordinal; c.budget-=4;
+            if(pass->ordinal<pass->models.count && detail::pause(c,0x150304))return;
         }
-        std::sort(order->entries.begin(),order->entries.end());
-        c.r[16].d[0]=c.r[21].d[0]=0; c.budget-=3;
+        std::sort(pass->entries.begin(),pass->entries.end());
+        pass->drew=false;
+        c.budget-=3;
         pc=0x1503b8; continue;
     case 0x1503b8: case 0x150438: case 0x1504f4: {
         const auto loop=pc;
-        const auto start=loop==0x1503b8 ? 0x150404u : loop==0x150438 ? 0x15047cu : 0x150538u;
         const auto done=loop==0x1503b8 ? 0x150410u : loop==0x150438 ? 0x150488u : 0x150544u;
         pc=done;
-        while(order->more()) {
-            if(!detail::advance_depth_clock(c,*order,loop)) return;
-            if(order->cursor==order->entries.size()) break;
-            const auto ordinal=order->entries[order->cursor].ordinal;
-            set32(c.r[17],ld32(c.r[18].w[0]+4*ordinal));
-            const auto type=ld32(c.r[17].w[0]+88);
+        while(pass->more()) {
+            if(!detail::advance_depth_clock(c,*pass,loop))return;
+            if(pass->cursor==pass->entries.size())break;
+            const auto &entry=pass->entries[pass->cursor];
+            const auto address=pass->models.address(entry.ordinal);
+            const auto *object=registry.find(address);
             c.budget-=loop==0x1503b8 ? 10 : 8;
-            const bool selected=loop==0x1503b8 ? type==2 || type==3 : type==(loop==0x150438 ? 1u : 4u);
-            if(selected) {
-                detail::material(c,c.r[17].w[0]); c.budget-=2;
-                if(!c.r[21].d[0]) {
-                    set32(c.r[21],1); c.budget-=2;
-                }
-                pc=start;
-                break;
+            const bool draw=object && object->lifetime==entry.lifetime && (loop==0x1503b8 ?
+                object->type==DrawClass::scene_ordered_with_depth || object->type==DrawClass::depth :
+                object->type==(loop==0x150438 ? DrawClass::scene_ordered : DrawClass::overlay));
+            if(draw) {
+                detail::model_program_credit(c,*pass,*object); c.budget-=2;
+                if(!pass->drew) { pass->drew=true; c.budget-=2; }
+                const auto completed=loop==0x1503b8 ? 0x15040cu : loop==0x150438 ? 0x150484u : 0x150540u;
+                set32(c.r[4],address); c.budget-=2;
+                if(!detail::invoke(c,0x14f7c4,completed,depth))return;
+                pc=completed; break;
             }
-            ++order->cursor; c.budget-=3;
-            if(order->more() && detail::pause(c,loop)) return;
+            ++pass->cursor; c.budget-=3;
+            if(pass->more() && detail::pause(c,loop))return;
         }
         continue;
     }
-    case 0x150404: case 0x15047c: case 0x150538: {
-        const auto continuation=pc==0x150404 ? 0x15040cu : pc==0x15047c ? 0x150484u : 0x150540u;
-        c.r[4].d[0]=c.r[17].d[0]; c.budget-=2;
-        if(!detail::invoke(c,0x14f7c4,continuation,depth)) return;
-        pc=continuation; continue;
-    }
     case 0x15040c: case 0x150484: case 0x150540: {
         const auto loop=pc==0x15040c ? 0x1503b8u : pc==0x150484 ? 0x150438u : 0x1504f4u;
-        ++order->cursor; c.budget-=3;
-        if(order->more() && detail::pause(c,loop)) return;
+        ++pass->cursor; c.budget-=3;
+        if(pass->more() && detail::pause(c,loop))return;
         pc=loop; continue;
     }
     case 0x150410:
         c.budget-=2;
-        if(c.r[21].d[0]) {
-            c.budget-=2;
-            hip_textures::flush(c);
-        }
-        pc=0x150428; continue;
-    case 0x150428:
-        order->rewind(); c.r[21].d[0]=0; set32(c.r[19],1); c.budget-=4;
+        if(pass->drew) { c.budget-=2; hip_textures::flush(c); }
+        pass->rewind(); pass->drew=false; c.budget-=4;
         pc=0x150438; continue;
     case 0x150488:
         c.budget-=2;
-        if(!c.r[21].d[0]) { pc=0x1504e4; continue; }
-        set32(c.r[4],detail::display); c.r[5].d[0]=0; set32(c.r[6],1); c.budget-=5;
-        if(!detail::invoke(c,0x10e8f8,0x1504ac,depth)) return;
+        if(!pass->drew) { pc=0x1504e4; continue; }
+        set32(c.r[4],detail::display); set32(c.r[5],0); set32(c.r[6],1); c.budget-=5;
+        if(!detail::invoke(c,0x10e8f8,0x1504ac,depth))return;
         pc=0x1504ac; continue;
     case 0x1504ac:
-        c.budget-=12;pc=0x1504dc;continue;
-    case 0x1504dc:
-        c.budget-=2;
-        hip_textures::flush(c);
-        pc=0x1504e4; continue;
+        c.budget-=14; hip_textures::flush(c);
+        [[fallthrough]];
     case 0x1504e4:
-        order->rewind(); c.r[21].d[0]=0; set32(c.r[19],4); c.budget-=4;
+        pass->rewind(); pass->drew=false; c.budget-=4;
         pc=0x1504f4; continue;
     case 0x150544:
-        c.budget-=2; set32(c.r[16],0xae0000);
-        if(!c.r[21].d[0]) { pc=0x1505a8; continue; }
-        set32(c.r[4],detail::display); c.r[5].d[0]=0; set32(c.r[6],3); set32(c.r[7],128); c.budget-=5;
-        if(!detail::invoke(c,0x10e6b8,0x150568,depth)) return;
+        c.budget-=2;
+        if(!pass->drew) { pc=0x1505a8; continue; }
+        set32(c.r[4],detail::display); set32(c.r[5],0); set32(c.r[6],3); set32(c.r[7],128); c.budget-=5;
+        if(!detail::invoke(c,0x10e6b8,0x150568,depth))return;
         pc=0x150568; continue;
     case 0x150568:
-        set32(c.r[4],detail::display); c.r[5].d[0]=0; set32(c.r[6],1); c.budget-=4;
-        if(!detail::invoke(c,0x10e8f8,0x150578,depth)) return;
+        set32(c.r[4],detail::display); set32(c.r[5],0); set32(c.r[6],1); c.budget-=4;
+        if(!detail::invoke(c,0x10e8f8,0x150578,depth))return;
         pc=0x150578; continue;
     case 0x150578:
-        c.budget-=10;pc=0x1505a0;continue;
-    case 0x1505a0:
-        c.budget-=2;
-        hip_textures::flush(c);
-        pc=0x1505a8; continue;
+        c.budget-=12; hip_textures::flush(c);
+        [[fallthrough]];
     case 0x1505a8:
-        order->release();
-        c.budget-=16; detail::restore(c,frame_size,saved_at,detail::saved_model_regs); return;
-    default: bad_entry(c,pc); return;
+        c.budget-=16;
+        [[fallthrough]];
+    case 0x150084:
+        c.budget-=23;
+        set32(c.r[29],pass->frame+frame_bytes);
+        set32(c.r[31],pass->return_pc);
+        c.pc=pass->return_pc;
+        pass->release();
+        return;
+    default:
+        bad_entry(c,pc); return;
     }
 }
-
-inline void collect_models(Cpu &c,unsigned pc,unsigned depth) {
-    constexpr std::array<unsigned,4> saved{16,17,18,31};
-    if(pc==0x1505e8) {
-        detail::save(c,32,0,saved);
-        c.r[18].d[0]=c.r[4].d[0]; c.r[16].d[0]=c.r[5].d[0];
-        set32(c.r[5],c.r[5].w[0]*4); set32(c.r[4],16); c.budget-=10;
-        if(!detail::invoke(c,0x100388,0x150610,depth)) return;
-        pc=0x150610;
-    }
-    if(pc==0x150610) {
-        c.r[17].d[0]=c.r[2].d[0]; c.r[13].d[0]=c.r[5].d[0]=0; c.budget-=6;
-        pc=0x150628;
-    }
-    if(pc==0x150628) {
-        while(c.r[13].sd[0]<c.r[16].sd[0]) {
-            // The retail array gate belongs to its owner header. It is not a
-            // per-element visibility test and must not be moved to projection.
-            c.budget-=2;
-            if(ld32(c.r[18].w[0]+596)) {
-                st32(c.r[17].w[0]+4*c.r[13].w[0],c.r[18].w[0]+608*c.r[13].w[0]);
-                set32(c.r[5],c.r[5].w[0]+1); c.budget-=6;
-            }
-            set32(c.r[13],c.r[13].w[0]+1); c.budget-=4;
-            if(c.r[13].sd[0]<c.r[16].sd[0] && detail::pause(c,0x150628)) return;
-        }
-        c.r[4].d[0]=c.r[17].d[0]; c.budget-=2;
-        if(!detail::invoke(c,0x14fe1c,0x150660,depth)) return;
-        pc=0x150660;
-    }
-    if(pc==0x150660) {
-        c.r[4].d[0]=c.r[17].d[0]; c.budget-=2;
-        if(!detail::invoke(c,0x1003c0,0x150668,depth)) return;
-        pc=0x150668;
-    }
-    if(pc==0x150668) { c.budget-=6; detail::restore(c,32,0,saved); return; }
-    bad_entry(c,pc);
-}
-
-
 
 namespace detail {
 inline std::uint32_t signed_half(unsigned address) {
@@ -1102,6 +823,15 @@ inline constexpr FieldList decor{0x15aaa8,0x15aacc,0x15aad4,0x15aae4,0x15aaf8};
 inline constexpr FieldList backdrop{0x15b640,0x15b664,0x15b66c,0x15b67c,0x15b690};
 inline constexpr FieldList floor{0x15b730,0x15b754,0x15b75c,0x15b76c,0x15b780};
 
+namespace stage_environment {
+enum class Role : unsigned { decor, panorama, backdrop, floor };
+inline bool submit(Cpu &c,unsigned address,Role role);
+inline unsigned submit_run(Cpu &c,unsigned context,unsigned address,Role role);
+inline unsigned roster_end(unsigned address);
+inline scene_source::PanoramaEdge edge(unsigned record);
+inline unsigned panorama_roster{};
+}
+
 namespace detail {
 inline bool field_placement_batch=false;
 
@@ -1120,25 +850,44 @@ struct FieldPlacementScope {
 }
 
 inline void field_list(Cpu &c,unsigned pc,unsigned depth,FieldList list) {
+    const auto base=c.r[5].w[0];
+    const bool entry=pc==list.entry;
+    const auto caller=entry ? c.r[31].w[0] : ld32(c.r[29].w[0]+16);
+    const auto role=list.entry==floor.entry ? stage_environment::Role::floor :
+        list.entry==backdrop.entry ? stage_environment::Role::backdrop :
+        caller==0x1ddaac ? stage_environment::Role::panorama : stage_environment::Role::decor;
+    if(entry && stage_environment::submit(c,base,role))return;
+    const auto end=stage_environment::roster_end(entry ? base : c.r[16].w[0]);
+    const auto has_record=[end](unsigned address){return end ? address<end : ld32(address)!=0;};
+    struct PanoramaScope {
+        unsigned previous;
+        PanoramaScope(unsigned roster):previous(std::exchange(stage_environment::panorama_roster,roster)){}
+        ~PanoramaScope(){stage_environment::panorama_roster=previous;}
+    } panorama(role==stage_environment::Role::panorama ? (entry ? base : c.r[16].w[0]) : 0u);
     const detail::FieldPlacementScope placements(list.entry!=floor.entry);
     constexpr std::array<unsigned,3> saved{16,17,31};
     if(pc==list.entry) {
         detail::save(c,32,0,saved);
         c.r[17].d[0]=c.r[4].d[0]; c.r[16].d[0]=c.r[5].d[0]; c.budget-=8;
-        pc=ld32(c.r[16].w[0]) ? list.loop : list.finish;
+        pc=has_record(c.r[16].w[0]) ? list.loop : list.finish;
         if(pc==list.loop) c.budget-=1;
     }
     if(pc==list.resume) {
         set32(c.r[16],c.r[16].w[0]+368); c.budget-=4;
-        pc=ld32(c.r[16].w[0]) ? list.loop : list.finish;
+        pc=has_record(c.r[16].w[0]) ? list.loop : list.finish;
         if(pc==list.loop && detail::pause(c,list.loop)) return;
     }
     if(pc==list.loop) {
         for(;;) {
-            c.r[4].d[0]=c.r[17].d[0]; c.r[5].d[0]=c.r[16].d[0]; c.budget-=2;
-            if(!detail::invoke(c,list.callback,list.resume,depth)) return;
-            set32(c.r[16],c.r[16].w[0]+368); c.budget-=4;
-            if(!ld32(c.r[16].w[0])) break;
+            const auto first=c.r[16].w[0];
+            const auto count=end ? stage_environment::submit_run(c,c.r[17].w[0],first,role) : 0u;
+            if(count)set32(c.r[16],first+count*368u);
+            else {
+                c.r[4].d[0]=c.r[17].d[0]; c.r[5].d[0]=c.r[16].d[0]; c.budget-=2;
+                if(!detail::invoke(c,list.callback,list.resume,depth)) return;
+                set32(c.r[16],c.r[16].w[0]+368); c.budget-=4;
+            }
+            if(!has_record(c.r[16].w[0])) break;
             if(detail::pause(c,list.loop)) return;
         }
         pc=list.finish;
@@ -1234,8 +983,6 @@ struct FieldRecordInput;
 struct FieldPoseInput;
 struct FieldTextureInput;
 struct FieldPaletteInput;
-struct PanoramaRecordsInput;
-struct PanoramaDescriptorsInput;
 
 // This sidecar has the same lifetime as the source mesh. Its version can
 // change at an ordinary store without changing the address or resource ID.
@@ -1383,26 +1130,16 @@ inline void refresh_field_placement(const FieldPlacement &placement,std::uint64_
     placement.material_proof=material_proof;placement.slot=slot;
 }
 
-inline scene_source::PanoramaEdge panorama_edge(unsigned stage,unsigned mesh) {
+inline scene_source::PanoramaEdge authored_panorama_edge(unsigned stage,unsigned mesh,unsigned count) {
     using Edge=scene_source::PanoramaEdge;
-    constexpr unsigned record_bytes=368, descriptor_bytes=48, first_offset=160, maximum=128;
+    constexpr unsigned record_bytes=368, descriptor_bytes=48, first_offset=160;
     if (!field_camera::span(stage,first_offset+record_bytes) || ld16(stage+first_offset+4)!=1)
         return Edge::none;
     const auto first=stage+first_offset;
     if (mesh==first+16) return Edge::left;
-    struct Tail {
-        unsigned stage{},mesh{};
-        FieldInput records,descriptors;
-    };
-    // Both spans are immutable between source writes and allocation changes.
-    // Only the active authored panorama needs a proof.
-    static Tail tail;
-    if (tail.stage==stage && !tail.records.changed() && !tail.descriptors.changed())
-        return mesh==tail.mesh ? Edge::right : Edge::none;
     if (mesh<first+16 || (mesh-first-16)%record_bytes) return Edge::none;
     const auto last=(mesh-first-16)/record_bytes;
-    if (last>=maximum || !field_camera::span(first,(last+1)*record_bytes+4) ||
-        ld32(first+(last+1)*record_bytes)) return Edge::none;
+    if (last+1!=count || !field_camera::span(first,count*record_bytes)) return Edge::none;
     // The final record must close the same ordered type-50 panorama. A list
     // containing another material role, discontinuity, or band is ineligible.
     const auto source=ld32(first);
@@ -1430,13 +1167,362 @@ inline scene_source::PanoramaEdge panorama_edge(unsigned stage,unsigned mesh) {
             if (coordinate(vertex,2)!=depth || coordinate(vertex,3)!=1.f) return Edge::none;
         right=next;
     }
-    auto &resources=at1_geometry::world_resources;
-    tail={stage,mesh,
-        FieldInput(resources.watch_input<PanoramaRecordsInput>(first,(last+1)*record_bytes+4)),
-        FieldInput(resources.watch_input<PanoramaDescriptorsInput>(source,(last+1)*descriptor_bytes+4))};
     return Edge::right;
 }
 } // namespace detail
+
+namespace stage_environment {
+
+inline constexpr unsigned layer_bytes=47216,record_bytes=368,roster_offset=160;
+inline constexpr unsigned visual_floor_offset=0x67c90,decor_offset=0x73500;
+inline constexpr unsigned source_globals=0x88000,layer_count_offset=25760;
+inline constexpr unsigned max_layers=(visual_floor_offset-roster_offset)/layer_bytes;
+inline constexpr unsigned layer_depth_switch=47336;
+inline constexpr unsigned stage_tint=0xa7a778;
+
+struct Placement {
+    unsigned record{},descriptor{},material_row{};
+    unsigned resident_run{};
+    bool fixed{};
+    scene_source::PanoramaEdge panorama{};
+};
+struct FrameState {
+    detail::FieldPoseValue pose;
+    detail::FloorPlanes planes{};
+    unsigned plane_count{},tint{};
+
+    FrameState(unsigned context,bool floor):pose(context),tint(ld32(stage_tint)) {
+        if(floor) {
+            pose.space=scene_source::WorldSpace::world;
+            pose.model=field_camera::floor_pose.model;
+            pose.anchor={0,0,0,1};
+            pose.billboard={};
+            plane_count=ld32(context+1152);
+            planes=detail::floor_planes(plane_count,context+1024,context+1088,true);
+        }
+    }
+
+    bool operator==(const FrameState &other) const {
+        return pose.space==other.pose.space && pose.model==other.pose.model &&
+            pose.anchor==other.pose.anchor && pose.billboard==other.pose.billboard &&
+            planes==other.planes && plane_count==other.plane_count && tint==other.tint;
+    }
+};
+struct DrawState {
+    std::shared_ptr<const at1_geometry::WorldPlacementRoster> assets;
+    std::shared_ptr<const at1_geometry::WorldPlacementRoster> draws;
+    std::shared_ptr<at1_geometry::WorldResources::InputChange> inputs;
+    std::optional<FrameState> state;
+    std::optional<unsigned> last_palette_row;
+    std::uint64_t texture_revision{},material_revision{};
+};
+struct Roster {
+    unsigned owner{},base{},end{};
+    std::vector<Placement> placements;
+    std::map<std::tuple<unsigned,Role,unsigned>,DrawState> by_context;
+};
+struct MeshInput;
+struct MaterialRowInput;
+struct TextureInput;
+
+class StageLists {
+public:
+    void clear() noexcept {
+        rosters_.clear();
+        stages_.clear();
+    }
+
+    void retire(unsigned stage) noexcept {
+        if(auto it=stages_.find(stage);it!=stages_.end()) {
+            for(auto base:it->second.bases)rosters_.erase(base);
+            stages_.erase(it);
+        }
+    }
+
+    void publish(unsigned stage) {
+        constexpr unsigned layers_at=source_globals+layer_count_offset;
+        if(!field_camera::span(stage,layers_at+4))
+            throw std::runtime_error("Invalid stage environment storage");
+        const auto layers=ld32(stage+layers_at);
+        if(layers>max_layers)throw std::runtime_error("Invalid authored stage layer count");
+        std::vector<Roster> imported;
+        imported.reserve(layers+2u);
+        for(unsigned i=0;i<layers;++i)
+            imported.push_back(import(stage,stage+i*layer_bytes+roster_offset,RosterKind::layer));
+        imported.push_back(import(stage,stage+visual_floor_offset,RosterKind::floor));
+        imported.push_back(import(stage,stage+decor_offset,RosterKind::decor));
+        retire(stage);
+        auto &owner=stages_[stage];
+        owner.depth_switches.reserve(layers);
+        for(unsigned i=0;i<layers;++i)
+            owner.depth_switches.push_back(ld32(stage+i*layer_bytes+layer_depth_switch));
+        for(auto &roster:imported) {
+            owner.bases.push_back(roster.base);
+            rosters_.insert_or_assign(roster.base,std::move(roster));
+        }
+    }
+
+    Roster *find(unsigned address) {
+        auto it=rosters_.upper_bound(address);
+        if(it==rosters_.begin())return nullptr;
+        auto &roster=(--it)->second;
+        return address<=roster.end && (address-roster.base)%record_bytes==0 ? &roster : nullptr;
+    }
+
+    [[nodiscard]] std::span<const unsigned> depth_switches(unsigned stage) const {
+        const auto owner=stages_.find(stage);
+        if(owner==stages_.end())
+            throw std::runtime_error("Stage layer ownership is unavailable");
+        return owner->second.depth_switches;
+    }
+
+    void state(state::Stream &stream) {
+        stream.tag("stageenv");
+        const auto count=stream.count(stages_.size());
+        if(count>kRamSize/(source_globals+layer_count_offset+4))
+            throw std::runtime_error("Invalid stage environment count");
+        if(stream.saving()) {
+            for(const auto &[base,owner]:stages_) {
+                auto address=base;
+                stream.pod(address);
+            }
+        } else {
+            StageLists restored;
+            for(unsigned i=0;i<count;++i) {
+                unsigned address{};
+                stream.pod(address);
+                if(restored.stages_.contains(address))
+                    throw std::runtime_error("Duplicate stage environment");
+                restored.publish(address);
+            }
+            *this=std::move(restored);
+        }
+    }
+
+private:
+    enum class RosterKind { layer, floor, decor };
+
+    static Roster import(unsigned stage,unsigned base,RosterKind kind) {
+        // 1DC34C and 1DC650 give the field author 128 layer or floor records.
+        // 1DC6A4 gives the shared battle decor 300. Once a roster is full,
+        // the next word belongs to stage metadata written after expansion.
+        constexpr unsigned layer_capacity=128,decor_capacity=300;
+        static_assert(roster_offset+layer_capacity*record_bytes==47264);
+        static_assert(visual_floor_offset+layer_capacity*record_bytes==0x73490);
+        static_assert(decor_offset+decor_capacity*record_bytes==source_globals+25664);
+        const auto capacity=kind==RosterKind::decor ? decor_capacity : layer_capacity;
+        Roster roster;
+        roster.owner=stage;roster.base=roster.end=base;
+        while(roster.placements.size()<capacity) {
+            if(!field_camera::span(roster.end,4))
+                throw std::runtime_error("Invalid authored stage roster end");
+            const auto descriptor=ld32(roster.end);
+            if(!descriptor)break;
+            if(!field_camera::span(roster.end,record_bytes))
+                throw std::runtime_error("Invalid authored stage record");
+            auto &item=roster.placements.emplace_back();
+            item.record=roster.end;
+            item.descriptor=descriptor;
+            if(!field_camera::span(item.descriptor,32))
+                throw std::runtime_error("Invalid authored stage descriptor");
+            const auto shape=ld16(item.record+4);
+            const auto type=ld16(item.descriptor+12);
+            const auto index=std::int16_t(ld16(item.descriptor+8));
+            item.fixed=kind!=RosterKind::floor && shape==2;
+            if(index>=0)item.material_row=ld32(item.descriptor)+20u*index;
+            roster.end+=record_bytes;
+            if((type==50||type==51) && (shape==1||item.fixed) && field_camera::span(item.material_row,20)) {
+                const auto mesh=item.record+16;
+                const auto slot=std::int16_t(ld16(mesh+(item.fixed ? 144u : 340u)));
+                if(slot>4 && !(ld16(item.material_row+14)&0x100u))item.resident_run=1;
+            }
+        }
+        if(kind==RosterKind::layer && base==stage+roster_offset && !roster.placements.empty()) {
+            const auto count=unsigned(roster.placements.size());
+            auto &first=roster.placements.front(), &last=roster.placements.back();
+            first.panorama=detail::authored_panorama_edge(stage,first.record+16,count);
+            if(last.record!=first.record)
+                last.panorama=detail::authored_panorama_edge(stage,last.record+16,count);
+        }
+        unsigned next=0;
+        for(auto it=roster.placements.rbegin();it!=roster.placements.rend();++it) {
+            next=it->resident_run ? next+1u : 0u;
+            it->resident_run=next;
+        }
+        return roster;
+    }
+
+    struct Owner {
+        std::vector<unsigned> bases,depth_switches;
+    };
+    std::map<unsigned,Owner> stages_;
+    std::map<unsigned,Roster> rosters_;
+};
+
+inline StageLists stage_lists;
+inline void retire_allocation(unsigned allocation) noexcept {
+    // Every stage author receives the same embedded member of its battle owner.
+    constexpr unsigned stage_offset=2480;
+    const auto address=ram_address::offset(allocation);
+    if(address<ram_address::kSize-stage_offset)stage_lists.retire(address+stage_offset);
+}
+inline void reset_source() noexcept { stage_lists.clear(); }
+inline void source_state(state::Stream &stream) { stage_lists.state(stream); }
+inline unsigned layer_count(unsigned stage) { return unsigned(stage_lists.depth_switches(stage).size()); }
+inline unsigned depth_switch(unsigned stage,unsigned layer) {
+    const auto thresholds=stage_lists.depth_switches(stage);
+    if(layer>=thresholds.size())throw std::runtime_error("Invalid stage layer index");
+    return thresholds[layer];
+}
+inline unsigned roster_end(unsigned address) {
+    const auto *roster=stage_lists.find(address);
+    return roster ? roster->end : 0u;
+}
+inline scene_source::PanoramaEdge edge(unsigned mesh) {
+    if(!panorama_roster)return scene_source::PanoramaEdge::none;
+    const auto *roster=stage_lists.find(panorama_roster);
+    if(!roster || roster->base!=roster->owner+roster_offset ||
+       mesh<roster->base+16 || mesh>=roster->end || (mesh-roster->base-16)%record_bytes)
+        return scene_source::PanoramaEdge::none;
+    return roster->placements[(mesh-roster->base-16)/record_bytes].panorama;
+}
+
+inline std::shared_ptr<const at1_geometry::WorldPlacementRoster>
+bind_static_placements(std::span<const Placement> placements,Role role,unsigned context,
+        const std::shared_ptr<at1_geometry::WorldResources::InputChange> &inputs,
+        std::optional<unsigned> &last_palette_row) {
+    auto draws=std::make_shared<at1_geometry::WorldPlacementRoster>();
+    auto &resources=at1_geometry::world_resources;
+    draws->reserve(placements.size());
+    for(const auto &item:placements) {
+        // A surface capture or additive bracket still executes at its
+        // authored point in the ordered scene.
+        if(ld16(item.material_row+14)&0x100u)return {};
+        const auto record=item.record+16;
+        const auto slot=std::int16_t(ld16(record+(item.fixed ? 144u : 340u)));
+        if(slot<0 || slot==0 || detail::field_surface(slot))return {};
+        const auto texture=at1_texture_manager::descriptors+unsigned(slot)*at1_texture_manager::stride;
+        if(!field_camera::span(texture,at1_texture_manager::stride))return {};
+        const auto palettes=ld16(texture+16);
+        if(!at1_texture_manager::image_ready(texture) ||
+           (palettes && (!at1_texture_manager::palette_ready(texture) ||
+                        ld16(texture+304)!=ld16(texture+306))))return {};
+        const auto ctx=ld8(record+(item.fixed ? 147u : 338u));
+        if(ctx>1)throw std::runtime_error("Invalid stage material context");
+        auto draw=std::make_shared<scene_source::WorldDraw>();
+        draw->geometry=detail::direct_geometry(record,item.fixed);
+        if(!draw->geometry)throw std::runtime_error("Invalid stage geometry");
+        draw->resource=(0x46ull<<56)|(record+16);
+        draw->instance=role==Role::floor ? (0x46ull<<56)|record :
+            (0x46ull<<56)|(std::uint64_t(context&0x1ffffffu)<<25)|record;
+        draw->lifetime=resources.lifetime(record+16);
+        draw->source.version=scene_source::qmap_version;
+        draw->source.kind=scene_source::qmap_quad;
+        draw->prim=detail::field_primitive(item.fixed,ctx);
+        draw->tint=ld32(item.descriptor+28);
+        draw->tex0=ld64(texture+32);
+        draw->image_source=at1_texture_manager::image_source(texture);
+        draw->palette_source=at1_texture_manager::palette_source(texture,*draw->tex0);
+        if(palettes>=2) {
+            const auto row=unsigned(std::int8_t(ld8(record+(item.fixed ? 146u : 337u))));
+            last_palette_row=row;
+            auto window=std::make_shared<scene_source::WorldMaterial>();
+            window->values.fields=scene_source::WorldMaterialValues::palette_window;
+            window->values.palette_window_value=1ull|(std::uint64_t(row&1023u)<<12);
+            draw->material=std::move(window);
+        }
+        if(draw->palette_source && draw->palette_source.order==scene_source::PaletteSource::Order::linear) {
+            if(!last_palette_row)return {};
+            draw->palette_source.row=*last_palette_row&1023u;
+        }
+        if(role==Role::panorama)draw->panorama_edge=item.panorama;
+        const auto bytes=item.fixed ? 148u : 352u;
+        if(!resources.watch_input<MeshInput>(record,bytes,{{record+16,bytes-16}},inputs) ||
+           !resources.watch_input<MaterialRowInput>(item.descriptor,32,{{item.descriptor+28,4}},inputs) ||
+           !resources.watch_input<MaterialRowInput>(item.material_row,20,{{item.material_row+14,2}},inputs) ||
+           !resources.watch_input<TextureInput>(texture+16,292,
+               {{texture+16,2},{texture+32,8},{texture+304,4}},inputs))
+            throw std::runtime_error("Invalid retained stage source");
+        draws->push_back(std::move(draw));
+    }
+    return draws;
+}
+
+inline auto place_stage_assets(const at1_geometry::WorldPlacementRoster &assets,
+        const FrameState &state,const scene_source::Camera &camera) {
+    auto placements=std::make_shared<at1_geometry::WorldPlacementRoster>();
+    placements->reserve(assets.size());
+    for(const auto &asset:assets) {
+        auto draw=std::make_shared<scene_source::WorldDraw>(*asset);
+        if(!draw->tint)draw->tint=state.tint;
+        state.pose.apply(*draw);
+        draw->floor_planes=state.planes;
+        draw->floor_plane_count=state.plane_count;
+        if(!scene_source::valid(*draw,&camera))throw std::runtime_error("Invalid stage placement");
+        placements->push_back(std::move(draw));
+    }
+    return placements;
+}
+
+inline bool submit_placements(Cpu &c,unsigned context,Roster &roster,unsigned start,Role role) {
+    const bool floor=role==Role::floor;
+    if(!field_camera::span(context,1160) || (floor && !field_camera::floor_pose.context))
+        throw std::runtime_error("Invalid stage source context");
+    const auto *camera=field_camera::resolve_lease(context);
+    if(!camera && floor)camera=field_camera::resolve_lease(field_camera::floor_pose.context);
+    if(!camera)return false;
+    auto &version=roster.by_context[{context,role,start}];
+    const auto material=source_memory_revision::revision(PS2_RAM,source_memory_revision::Proof::field_material);
+    const auto texture=at1_tim2_transfer::descriptor_revision;
+    if(!version.assets || !version.inputs || version.inputs->pending ||
+       version.material_revision!=material || version.texture_revision!=texture) {
+        static source_memory_revision::CachedCheck material_author;
+        if(!material_author.matches(material,[]{return ld32(0x992a9c)==0x159f38 && ld32(0x992aa0)==0x159f38;}))
+            throw std::runtime_error("Stage material author changed");
+        auto inputs=std::make_shared<at1_geometry::WorldResources::InputChange>();
+        std::optional<unsigned> palette;
+        const auto placements=std::span(roster.placements).subspan(start,roster.placements[start].resident_run);
+        auto assets=bind_static_placements(placements,role,context,inputs,palette);
+        if(!assets)return false;
+        version={std::move(assets),{},std::move(inputs),{},palette,texture,material};
+    }
+    const FrameState state(context,floor);
+    if(!version.state || *version.state!=state) {
+        version.draws=place_stage_assets(*version.assets,state,**camera);
+        version.state=state;
+    }
+    constexpr auto clamp=at1_qmap_material::AddressMode::clamp_to_edge;
+    if(!at1_qmap_material::sampler_matches(context,clamp))
+        at1_qmap_material::set_sampler(c,context,clamp);
+    const auto consumer=at1_geometry::world_placement_batch_submit.load(std::memory_order_acquire);
+    if(!consumer || !consumer(c,ld32(context),version.draws,*camera,(*camera)->sample))
+        throw std::runtime_error("Native stage placement batch failed");
+    if(version.last_palette_row && ld32(0xc26534)!=*version.last_palette_row)
+        st32(0xc26534,*version.last_palette_row);
+    c.budget-=2;
+    return true;
+}
+
+inline unsigned submit_run(Cpu &c,unsigned context,unsigned address,Role role) {
+    auto *roster=stage_lists.find(address);
+    if(!roster || address==roster->end)return 0;
+    const auto start=(address-roster->base)/record_bytes;
+    const auto count=roster->placements[start].resident_run;
+    return count && submit_placements(c,context,*roster,start,role) ? count : 0;
+}
+
+inline bool submit(Cpu &c,unsigned address,Role role) {
+    auto *roster=stage_lists.find(address);
+    if(!roster || roster->base!=address)return false;
+    const auto count=roster->placements.size();
+    if(count && (roster->placements.front().resident_run!=count ||
+                 !submit_placements(c,c.r[4].w[0],*roster,0,role)))return false;
+    c.budget-=13;
+    c.pc=c.r[31].w[0];
+    return true;
+}
+
+} // namespace stage_environment
 
 inline void render_field_direct(Cpu &c,unsigned pc,unsigned depth,FieldDirect flow) {
     auto &r=c.r;
@@ -1457,16 +1543,13 @@ inline void render_field_direct(Cpu &c,unsigned pc,unsigned depth,FieldDirect fl
         if(flow.frame==224)st64(sp+saved+16,r[18].d[0]);
         st64(sp+saved+(flow.frame==224 ? 24 : 16),r[31].d[0]);
         st32(sp,r[4].w[0]);
-        const auto panorama=flow.entry==0x157394 && field_camera::span(sp,656) &&
-            ld64(sp+216)==0x15ab60u && ld64(sp+608)==0x15aad4u &&
-            ld64(sp+624)==0 && ld64(sp+640)==0x1ddaacu;
         r[flow.data_reg].d[0]=r[5].d[0];
         set32(r[flow.display_reg],ld32(r[4].w[0]));
         const auto record=r[flow.data_reg].w[0];
         if(!detail::direct_geometry(record,flow.fixed))
             throw std::runtime_error("Invalid authored environment mesh");
-        const auto edge=panorama
-            ? detail::panorama_edge(ld32(sp+632),record) : scene_source::PanoramaEdge::none;
+        const auto edge=flow.entry==decor_fan.entry ? stage_environment::edge(record) :
+            scene_source::PanoramaEdge::none;
         st32(sp+4,unsigned(edge));
         c.budget-=10;goto material;
     }

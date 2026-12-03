@@ -6,8 +6,7 @@ strictly test-side: it never parses/includes a guest ELF or generated AOT file.
 from pathlib import Path
 import re
 
-FRAGMENTS = ('at1_audio_guest_read.inc','at1_audio_trace.inc','at1_audio_replacement.inc',
-             'at1_audio_adx.inc','at1_audio_loop.inc')
+FRAGMENTS = ('at1_audio_guest_read.inc','at1_audio_trace.inc','at1_audio_adx.inc')
 
 def adapter_source(root):
     native=Path(root)/'native'

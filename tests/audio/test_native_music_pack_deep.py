@@ -8,7 +8,7 @@ class DeepPackCheck(unittest.TestCase):
    folder=Path(tmp);runtime=ROOT/'upstream/runtime/runtime/src/iop';exe=folder/'check'
    subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O1','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all',
     '-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'native'),'-I'+str(runtime),str(ROOT/'tests/audio/native_music_pack_check_cpu.cpp'),
-    str(ROOT/'native/at1_native_music.cpp'),str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),'-o',str(exe)],check=True,timeout=90)
+    str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),'-o',str(exe)],check=True,timeout=90)
    pcm=b''.join(struct.pack('<hh',i*7919%65536-32768,i*10427%65536-32768) for i in range(20033))
    with wave.open(str(folder/'source.wav'),'wb') as f:
     f.setnchannels(2);f.setsampwidth(2);f.setframerate(48000);f.writeframes(pcm)

@@ -52,6 +52,22 @@ The movie-active alternative through `3a02f8` and the full viewer loop remain
 outside this fixture. Presentation cannot replace these source synchronization
 conditions; the fixture does not change live interpolation or timing.
 
+The production cadence owner uses an EE VBlank event for the common field,
+battle and menu waits. It keeps the original field quota and elapsed
+scanline accounting, exposes the same field parity when the game requests
+it, and latches input and advances IOP on the existing VBlank path. A parked
+wait preserves the runnable thread's priority and advances system work to
+the next device or scheduler boundary. Movie dispatch still owns movie
+updates and waits.
+
+[The frame cadence fixture](../../tests/rendering/presentation/test_native_frame_finish.py)
+binds the field and battle call sites in the retail ELF, compares both
+frame accounting paths with the original AOT and checks a checkpoint
+between arming and consuming a VBlank event. It also checks the latched
+status and interrupt-control boundaries. The [graphics boot fixture](../../tests/rendering/presentation/test_native_graphics_boot.py)
+exercises the native scanline timer's start and reset at the matching source
+boundaries.
+
 ## Native draw ownership
 
 The timing and polling checks above use original CPU statements as a bounded

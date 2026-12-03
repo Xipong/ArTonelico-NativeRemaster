@@ -24,6 +24,12 @@ ClockSnapshot probe() noexcept {
     result.adma_accepted={256,512};result.adma_consumed={32,32};result.adma_queued={224,480};
     return result;
 }
+ClockSnapshot full_clock() noexcept {
+    ++clock_calls;
+    constexpr auto max = std::numeric_limits<std::uint64_t>::max();
+    return {max, max, max, max, max, max, max, max, true, true, max, max, max, max,
+            {max, max}, {max, max}, {max, max}, {max, max}, {max, max}, true};
+}
 std::vector<std::uint8_t> expected_ram;
 void require(bool b,const char *s) { if(!b) throw std::runtime_error(s); }
 void put(std::uint32_t at,std::uint32_t value) {
@@ -56,10 +62,8 @@ void control(std::uint32_t entry,std::uint32_t after,unsigned value) {
     c.r[4].w[0]=h1; c.r[5].w[0]=value; emit(entry);
     c.r[16].w[0]=h1; c.r[17].w[0]=value; c.r[4].w[0]=0xFFFFFFFC; emit(after);
 }
-void start(unsigned cue) {
-    c.r[4].w[0]=h1; c.r[5].w[0]=0; c.r[6].w[0]=cue; emit(0x3AA378);
-    c.r[16].w[0]=h1; c.r[17].w[0]=0; c.r[18].w[0]=cue;
-    c.r[4].w[0]=0xFFFFFFFC; emit(0x3AA4A8); emit(0x3AA3AC);
+void game_play(unsigned cue) {
+    c.r[4].w[0]=0; c.r[5].w[0]=cue; emit(0x1482D0);
 }
 }
 int main(int argc,char **argv) try {
@@ -67,11 +71,10 @@ int main(int argc,char **argv) try {
     const std::string_view mode=argv[1];
     std::fill_n(ps2::g_ram+h1,200,0xAB); std::fill_n(ps2::g_ram+h2,200,0xCD);
     expected_ram.assign(ps2::g_ram,ps2::g_ram+ps2::kRamSize);
-    for(unsigned i=0;i<4;++i) put(0xC40720+i*4,i&1 ? h2 : h1);
     put(0x8D4B00,0xDEADBEEF); status(h1,0); status(h2,0);
     c.budget=-17; c.pc=0x123456;
     require(!configure_trace("wrong ELF", probe),"wrong ELF accepted");
-    emit(0x3AA378); require(trace_stats().observed==0 && clock_calls==0,"disabled observer ran");
+    emit(0x1482D0); require(trace_stats().observed==0 && clock_calls==0,"disabled observer ran");
     require(configure_trace(retail_sha256, probe),"retail binding refused");
     if(mode=="dispatch") {
         // Exercise the real observer at every source-bound entry/result with
@@ -79,7 +82,6 @@ int main(int argc,char **argv) try {
         struct Expected { std::uint32_t pc; unsigned handle; bool poll; };
         constexpr Expected points[] = {
             {0x1482D0,0,false}, {0x148348,0,false}, {0x148628,0,false},
-            {0x3AA378,4,false}, {0x3AA3AC,16,false}, {0x3AA4A8,16,false},
             {0x3A7968,4,false}, {0x3A7984,16,false},
             {0x3A7A58,4,true}, {0x3A7A74,16,true},
             {0x3A8770,4,false}, {0x3A8798,16,false},
@@ -114,14 +116,13 @@ int main(int argc,char **argv) try {
         }
     } else if(mode=="flood") {
         for(unsigned i=0;i<6000;++i) { c.budget=-int(i); put(0x8D4B00,i); stat(h1,0); }
-        start(17); start(18);
+        game_play(17); game_play(18);
         control(0x3A96B0,0x3A96D8,1); control(0x3A96B0,0x3A96D8,0);
         control(0x3A8770,0x3A8798,128); control(0x3A8770,0x3A8798,256);
         control(0x3A9428,0x3A9450,1); control(0x3A9428,0x3A9450,0);
         control(0x3A7968,0x3A7984,0);
-        // The same poll after lifecycle must be observed again, not merged
-        // with a pre-Start baseline.
-        stat(h1,0); emit(0x1482D0); emit(0x148348); emit(0x148628);
+        // A control starts a fresh baseline for subsequent polls.
+        stat(h1,0); emit(0x148348); emit(0x148628);
     } else if(mode=="variants") {
         for(unsigned s:{0u,3u,5u,3u}) stat(h1,s);
         stat(h2,3);
@@ -141,7 +142,7 @@ int main(int argc,char **argv) try {
     } else if(mode=="poll-pressure" || mode=="reclaim") {
         const unsigned count=mode=="reclaim" ? 512 : 3000;
         for(unsigned i=0;i<count;++i) { c.r[4].w[0]=0x02000000+i*4; emit(0x3A7A58); }
-        if(mode=="poll-pressure") { start(17); control(0x3A7968,0x3A7984,0); }
+        if(mode=="poll-pressure") { game_play(17); control(0x3A7968,0x3A7984,0); }
         else {
             for(unsigned i=0;i<2049;++i) { c.r[5].w[0]=i; emit(0x148628); }
             c.r[4].w[0]=0xFFFFFFFF; emit(0x3A7A58);
@@ -159,16 +160,17 @@ int main(int argc,char **argv) try {
         require(configure_trace(retail_sha256, probe),"retail reconfigure refused");
         stat(h1,3);
     } else if(mode=="disabled") {
-        disable_trace(); emit(0x3AA378); emit(0x3A7A58);
+        disable_trace(); emit(0x1482D0); emit(0x3A7A58);
     } else if(mode=="max-json") {
+        require(configure_trace(retail_sha256, full_clock),"retail binding refused");
         for(auto &r:c.r) for(auto &w:r.w) w=std::numeric_limits<std::uint32_t>::max();
         c.budget=std::numeric_limits<std::int32_t>::min();
         put(0x8D4B00,std::numeric_limits<std::uint32_t>::max());
         c.r[4].w[0]=h1;
-        for(unsigned i=0;i<2048;++i) emit(0x3AA378);
+        for(unsigned i=0;i<2048;++i) emit(0x3A7968);
     } else throw std::runtime_error("unknown capture mode");
     const auto calls = clock_calls;
-    disable_trace(); const auto stats=trace_stats(); emit(0x3AA378);
+    disable_trace(); const auto stats=trace_stats(); emit(0x1482D0);
     require(clock_calls == calls, "disabled observer called clock provider");
     if (mode == "flood") require(calls == trace_events().size(), "coalesced polls called clock provider");
     if (mode == "disabled") require(calls == 0, "disabled clock provider ran");

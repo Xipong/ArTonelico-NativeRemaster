@@ -263,9 +263,10 @@ def retain_motion_witness(data: Path, out: Path, interval: tuple[int, int]) -> d
 
 
 def native_failure_lines(text: str, *, include_notices: bool = True) -> list[str]:
-    """Keep native GPU failures in the receipt even if captures are missing."""
+    """Keep native runtime failures in the receipt even if captures are missing."""
     notices = r'device lost reason=|' if include_notices else ''
-    messages = re.compile(r'^(?:\[crash\] |\[gpu\] (?:terminal device loss:|terminal surface present failure:|'
+    messages = re.compile(r'^(?:\[crash\] |\[ee\] session aborted:|'
+                          r'\[gpu\] (?:terminal device loss:|terminal surface present failure:|'
                           + notices + r'fatal error \d+:)|'
                           r'Error in (?:at1Hal|wgpu)\w+:|[ \t]+(?:Parent device is lost|Not enough memory left\.)\s*$)')
     return [line.strip()[:512] for line in text.splitlines() if messages.match(line)][-12:]

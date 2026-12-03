@@ -1,0 +1,156 @@
+#include "at1_field_collision_source.hpp"
+#include "ps2/generated.hpp"
+
+#include <algorithm>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <vector>
+
+namespace ps2 {
+alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
+bool g_watch_on = false;
+std::uint32_t g_watch_base{}, g_watch_end{};
+void watch_hit(std::uint32_t, std::uint32_t, const char*) { throw std::runtime_error("unexpected watch"); }
+bool preempt(Cpu&) { throw std::runtime_error("unexpected preemption in fixture"); }
+void breakpoint(Cpu&, std::uint32_t) { throw std::runtime_error("unexpected retail breakpoint"); }
+std::uint32_t cfc2(Cpu& c, std::uint32_t reg) {
+    if (reg != 22) throw std::runtime_error("unexpected VU0 control read");
+    return c.vu0.q;
+}
+#define LOAD(N,T) T slow_ld##N(std::uint32_t) { throw std::runtime_error("unexpected I/O read"); }
+LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
+#define STORE(N,T) void slow_st##N(std::uint32_t,T) { throw std::runtime_error("unexpected I/O write"); }
+STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
+void slow_ld128(std::uint32_t, Reg128&) { throw std::runtime_error("unexpected vector read"); }
+void slow_st128(std::uint32_t, const Reg128&) { throw std::runtime_error("unexpected vector write"); }
+
+void unit_00B3(Cpu& c, unsigned entry, unsigned depth) {
+    switch (entry) {
+    case 135: goto L_003CCD58;
+    case 183: goto L_003CE258;
+    default: throw std::runtime_error("unexpected angle entry");
+    }
+@TRIGONOMETRY@
+}
+
+void unit_00B2(Cpu& c, unsigned entry, unsigned depth) {
+    if (entry != 300) throw std::runtime_error("unexpected angle wrapper entry");
+@ANGLE_WRAPPER@
+}
+
+void unit_0029(Cpu& c, unsigned entry, unsigned depth) {
+    switch (entry) {
+    case 88: goto L_001A5E74;
+    case 90: goto L_001A6060;
+    case 93: goto L_001A6210;
+    case 96: goto L_001A6320;
+    case 98: goto L_001A6668;
+    case 109: goto L_001A69A8;
+    case 128: goto L_001A6F50;
+    case 156: goto L_001A720C;
+    case 193: goto L_001A752C;
+    default: throw std::runtime_error("unexpected field lookup");
+    }
+@FIELD_SOURCE@
+}
+}
+
+namespace {
+using namespace ps2;
+using namespace at1::field_grid;
+
+void check(bool valid, const char* message) {
+    if (!valid) throw std::runtime_error(message);
+}
+
+constexpr auto Map = kActiveField;
+constexpr unsigned Cells = 0x1600000, Records = Cells + 16 * 8, Width = 4;
+constexpr unsigned Actor = 0x1700000, Near = Actor + 0x1000, Far = Near + 16;
+constexpr unsigned Stack = 0x1B00000, Return = 0x100100;
+
+void set_cell(unsigned x, unsigned z, std::initializer_list<Record> layers) {
+    const unsigned i = z * Width + x;
+    const unsigned cell = Cells + 8 * i;
+    unsigned entry = Records + 24 * i;
+    st8(cell, static_cast<std::uint8_t>(layers.size()));
+    st32(cell+4, entry);
+    for (const auto& layer : layers) {
+        st8(entry++, layer.tag);
+        st8(entry++, layer.height0);
+        st8(entry++, layer.height1);
+    }
+}
+
+void set_float(std::uint32_t address, float value) { st32(address,std::bit_cast<std::uint32_t>(value)); }
+
+Cpu cpu() {
+    Cpu c{};
+    c.budget = 1000000;
+    c.r[4].w[0] = Map;
+    c.r[5].w[0] = Actor;
+    c.r[6].w[0] = Near;
+    c.r[7].w[0] = Far;
+    c.r[29].w[0] = Stack;
+    c.r[31].w[0] = Return;
+    c.vu0.vf[0].w[3] = 0x3f800000u;
+    return c;
+}
+
+std::array<std::uint32_t, 8> capture() {
+    std::array<std::uint32_t, 8> result{};
+    for (unsigned i = 0; i < result.size(); ++i) result[i] = ld32(Near + i * 4);
+    return result;
+}
+}
+
+int main(int argc, char** argv) {
+    check(argc == 2, "retail ELF required");
+    std::ifstream input(argv[1], std::ios::binary);
+    const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)), {});
+    check(elf.size() == 9974324, "bad ELF size");
+    std::copy_n(elf.begin() + 0x1000, 9938616, g_ram + 0x100000);
+
+    st32(Map, 1 | (Width << 16) | (Width << 24));
+    st32(Map+12, Cells);
+    set_cell(0,0,{{8,3,3},{4,5,5},{0,10,10}});
+    set_cell(1,0,{{12,0,0},{0x80 | 17,3,7},{0,10,10}});
+    set_cell(0,1,{{21,1,1},{18,0,7},{0,10,10}});
+    set_cell(1,1,{{0x60 | 19,7,3},{12,6,6}});
+    set_cell(2,2,{{20,4,0},{0,8,8}});
+    set_cell(2,3,{{3,1,1},{0x40 | 4,0,0}});
+    at1_field_collision_source::publish(Map);
+
+    for (const float x : {-0.20f,0.12f,0.49f,0.50f,0.51f,0.88f,1.05f,1.30f,1.70f,2.40f,3.80f,4.40f}) {
+        for (const float z : {-0.17f,0.11f,0.48f,0.50f,0.52f,0.89f,1.01f,1.24f,1.73f,2.56f,3.90f,4.30f}) {
+            for (const float radius : {0.0f,0.1f,7.0f,16.0f,29.0f}) {
+                for (const unsigned tier : {0u,3u,7u,11u}) {
+                    set_float(Actor + 24, radius);
+                    set_float(Actor + 96, x * kCellSize);
+                    set_float(Actor + 100, source_height_step(float(tier)));
+                    set_float(Actor + 104, z * kCellSize);
+                    const auto seed = [] {
+                        for (unsigned i = 0; i < 4; ++i) {
+                            set_float(Near + i * 4, i < 2 ? 1.0f : source_height_step(float(i * 3)));
+                            set_float(Far + i * 4, i < 2 ? -256.0f * kHeightUnit : source_height_step(float(i * 3)));
+                        }
+                    };
+                    seed();
+                    auto stock = cpu();
+                    unit_0029(stock, 98, 0);
+                    const auto expected = capture();
+                    seed();
+                    auto native = cpu();
+                    at1_field_collision_source::support(native);
+                    check(stock.pc == Return && native.pc == Return, "support query return");
+                    if (expected != capture()) {
+                        std::cerr << "native support differs at cell coordinates " << x << ", " << z
+                                  << " radius " << radius << " height tier " << tier << '\n';
+                        throw std::runtime_error("support envelopes changed");
+                    }
+                }
+            }
+        }
+    }
+    std::cout << "PASS collision support across authored layers, ramps, cell edges and dynamic seeds\n";
+}

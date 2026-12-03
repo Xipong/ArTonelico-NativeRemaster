@@ -45,11 +45,10 @@ struct Job { unsigned kind,a,b,c; };
 std::unique_ptr<std::uint8_t[]> await_disc_read(const Job&) { return {}; }
 namespace iop {constexpr unsigned kRamSize=2u<<20;std::uint8_t ram[kRamSize]{};unsigned phys(unsigned p){return p&0x1fffffff;}std::uint8_t*ram_ptr(unsigned p){return ram+(phys(p)&(kRamSize-1));}void bad_span(const char*,unsigned,std::uint64_t,const char*){}}
 namespace disc {
-bool movie_mounted = false;
 bool fail_read=false;
 std::uint8_t payload=0x5a;
 std::function<void()> staging_check;
-unsigned movie_reads = 0, installed_reads = 0;
+unsigned installed_reads = 0;
 std::uint64_t requested_offset = 0;
 std::size_t requested_bytes = 0;
 
@@ -60,13 +59,6 @@ void publish(std::uint64_t offset, std::size_t bytes, const ByteSink &sink) {
     if(staging_check)staging_check();
     if(fail_read)throw std::runtime_error("failed staged read");
     sink(0, data.data(), bytes);
-}
-
-bool read_native_movie(std::uint32_t sector, std::uint32_t count, const ByteSink &sink) {
-    if (!movie_mounted) return false;
-    ++movie_reads;
-    publish(std::uint64_t{sector} * kSector, std::size_t{count} * kSector, sink);
-    return true;
 }
 
 void read_native_bytes(std::uint64_t offset, std::size_t bytes, const ByteSink &sink) {
@@ -134,7 +126,7 @@ void cached_consumers() {
     disc::staging_check=[&] {const auto before=reads;assert(load()==current && reads==before);};
     // The real CDVDFSV publisher invalidates all three production cache
     // consumers only when staged bytes are copied.
-    disc::movie_mounted=false;disc::payload=0x5a;
+    disc::payload=0x5a;
     read_to_ee(Job{0,3,1,0x30012000});
     current=load();value(current,0x5a);value(retained,0);assert(reads==6);
     const auto equal=current;read_to_ee(Job{0,3,1,at});
@@ -176,22 +168,17 @@ void cached_consumers() {
 }
 }
 int main(){using namespace ps2;
- for (bool movie : {false, true}) {
-     disc::movie_mounted = movie;
-     disc::movie_reads = disc::installed_reads = 0;
-     std::memset(g_ram + 0x1000, 0, 4097);
-     read_to_ee(Job{0,3,2,0x80001000});
-     assert(disc::movie_reads == unsigned(movie));
-     assert(disc::installed_reads == unsigned(!movie));
-     assert(disc::requested_offset == 3 * disc::kSector && disc::requested_bytes == 4096);
-     assert(g_ram[0x1000 + 4096] == 0);
-     for (unsigned i = 0; i < 4096; ++i) assert(g_ram[0x1000 + i] == 0x5a);
- }
+ std::memset(g_ram + 0x1000, 0, 4097);
+ read_to_ee(Job{0,3,2,0x80001000});
+ assert(disc::installed_reads == 1);
+ assert(disc::requested_offset == 3 * disc::kSector && disc::requested_bytes == 4096);
+ assert(g_ram[0x1000 + 4096] == 0);
+ for (unsigned i = 0; i < 4096; ++i) assert(g_ram[0x1000 + i] == 0x5a);
  read_to_ee(Job{0,0,1,kRamSize-31});
  for (unsigned i = 0; i < 31; ++i) assert(g_ram[kRamSize - 31 + i] == 0x5a);
- const auto reads = disc::movie_reads + disc::installed_reads;
+ const auto reads = disc::installed_reads;
  read_to_ee(Job{0,0,0,0x1000});
- assert(disc::movie_reads + disc::installed_reads == reads);
+ assert(disc::installed_reads == reads);
  source_memory_revision::replace_ram(g_ram);
  constexpr unsigned code_address=0x114914;
  const auto revision=[&] {return source_memory_revision::revision(g_ram,source_memory_revision::Proof::encounter_packet);};
