@@ -1,6 +1,7 @@
 import hashlib
 import os
 from pathlib import Path
+import re
 import subprocess
 import zipfile
 
@@ -24,13 +25,18 @@ def build(*arguments):
 @pytest.fixture(scope='module')
 def witness(tmp_path_factory):
     result = tmp_path_factory.mktemp('card-executable') / 'native-card'
+    build_witness(result)
+    return result
+
+
+def build_witness(result, *extra):
     build(
         '-O2', '-g', '-Wall', '-Wextra', '-Werror', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+        *extra,
         ROOT / 'tests/runtime/native_card_service_cpu.cpp', ROOT / 'native/at1_card_service.cpp',
         RUNTIME / 'runtime/src/iop/card_filesystem.cpp', RUNTIME / 'runtime/src/iop/sio2.cpp',
         RUNTIME / 'runtime/src/os.cpp', '-o', result,
     )
-    return result
 
 
 @pytest.mark.parametrize('kind', ['blank', 'retail'])
@@ -83,3 +89,30 @@ def test_card_retail_aot(raw_aot, tmp_path, monkeypatch):
     for name, body in [('unit_0002.cpp', module), ('unit_0094.cpp', sdk)]:
         (tmp_path / name).write_text(body)
     build('-fsyntax-only', '-I' + str(raw_aot), tmp_path / 'unit_0002.cpp', tmp_path / 'unit_0094.cpp')
+
+    # Execute the real authored presence, directory and completion wrappers.
+    # Only unrelated dispatch entries and the graphics callback are isolated.
+    raw_menu = (raw_aot / 'unit_000E.cpp').read_text()
+
+    def selected_unit(number, source, spans):
+        labels = [card.label(lo).strip().rstrip(':') for lo, _ in spans]
+        switch = [re.search(r'^    case \d+u: goto ' + label + r';$', source, re.M)[0]
+                  for label in labels]
+        body = [card.span(source, lo, hi) for lo, hi in spans]
+        return '\n'.join([f'void unit_{number}(Cpu &c, std::uint32_t entry, std::uint32_t depth) {{',
+                          '    switch (entry) {', *switch, '    default: std::abort();', '    }', *body, '}'])
+
+    menu = selected_unit('000E', raw_menu, ((0x13A504, 0x13A528), (0x13B208, 0x13B250),
+                                           (0x13AE84, 0x13AF28), (0x13A60C, 0x13A654)))
+    libmc2 = selected_unit('0094', sdk, ((0x351F38, 0x352068), (0x3527C8, 0x352870), (0x352870, 0x352898)))
+    source = tmp_path / 'authored_card_menu.cpp'
+    source.write_text('\n'.join(('#include "units.hpp"', '#include "at1_card_service.hpp"',
+                                 '#include <cstdlib>', 'namespace gen { using namespace ps2;',
+                                 menu, libmc2, '}', '')))
+    executable = tmp_path / 'authored-card-menu'
+    build_witness(executable, '-DAT1_CARD_MENU_WITNESS', '-Wno-unused-label', '-I' + str(raw_aot), source)
+    env = os.environ.copy()
+    env.pop('PS2_PC_DEFAULT_CARD', None)
+    result = subprocess.run([executable, tmp_path / 'menu.ps2', 'blank'], env=env, capture_output=True,
+                            text=True, timeout=25)
+    assert result.returncode == 0, result.stdout + result.stderr
