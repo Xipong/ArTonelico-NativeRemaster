@@ -621,7 +621,8 @@ impl RenderState {
                         vk::Format::R32_UINT
                             | vk::Format::R8_UINT
                             | vk::Format::R16_UINT
-                            | vk::Format::R8G8B8A8_UINT
+                            | vk::Format::R32G32_UINT
+                            | vk::Format::R32G32B32A32_UINT
                     ) {
                         vk::ClearValue {
                             color: vk::ClearColorValue {

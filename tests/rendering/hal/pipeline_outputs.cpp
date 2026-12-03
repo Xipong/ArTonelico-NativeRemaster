@@ -365,6 +365,55 @@ void color_pass(At1HalEncoder encoder, At1HalTextureView target, At1HalLoadOp lo
     at1HalRenderPassRelease(pass);
 }
 
+void integer_clear_output(At1HalTextureFormat format, unsigned channels) {
+    auto target = texture(format, At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
+    auto view = at1HalTextureCreateView(target, nullptr);
+    assert(view);
+    auto encoder = at1HalBeginEncoding(device, nullptr);
+    constexpr std::array<std::uint32_t, 4> expected{17, 29, 43, 61};
+    color_pass(encoder, view, At1HalLoadOp_Clear, At1HalStoreOp_Store, {17, 29, 43, 61});
+    at1HalTextureViewRelease(view);
+    auto read = buffer(pitch * height, At1HalBufferUsage_MapRead | At1HalBufferUsage_CopyDst);
+    auto src = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
+    src.texture = target;
+    auto dst = AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
+    dst.buffer = read;
+    dst.layout.bytesPerRow = pitch;
+    dst.layout.rowsPerImage = height;
+    const At1HalExtent3D extent{width, height, 1};
+    at1HalEncoderCopyTextureToBuffer(encoder, &src, &dst, &extent);
+    submit(encoder);
+    at1HalTextureRelease(target);
+    int mapped{};
+    auto callback = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
+    callback.userdata1 = &mapped;
+    callback.callback = [](At1HalMapAsyncStatus status, At1HalStringView, void *out) {
+        *static_cast<int *>(out) = status == At1HalMapAsyncStatus_Success ? 1 : -1;
+    };
+    at1HalBufferMapAsync(read, At1HalMapMode_Read, 0, pitch * height, callback);
+    while (!mapped) at1HalDevicePoll(device, true, nullptr);
+    assert(mapped == 1);
+    const auto *pixels = static_cast<const std::uint8_t *>(
+        at1HalBufferGetConstMappedRange(read, 0, pitch * height));
+    assert(pixels);
+    for (unsigned y = 0; y < height; ++y) {
+        for (unsigned x = 0; x < width; ++x) {
+            for (unsigned channel = 0; channel < channels; ++channel) {
+                std::uint32_t value{};
+                std::memcpy(&value, pixels + y * pitch + (x * channels + channel) * sizeof(value), sizeof(value));
+                if (value != expected[channel]) {
+                    std::fprintf(stderr, "integer clear channels=%u: got %u, expected %u\n",
+                                 channels, value, expected[channel]);
+                    std::abort();
+                }
+            }
+        }
+    }
+    at1HalBufferUnmap(read);
+    at1HalBufferRelease(read);
+    std::printf("PASS %u-channel integer attachment clear preserves integer values\n", channels);
+}
+
 void discard_output(bool separate_encoders) {
     auto target = texture(At1HalTextureFormat_RGBA8Unorm,
                           At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
@@ -701,6 +750,7 @@ int main(int argc, char **argv){
     color_output(false);color_output(false,1);if(dual)color_output(true);else std::puts("SKIP dual-source blend: adapter lacks feature");
     stencil_output();blend_default();stencil_output(true);override_output();
     integer_mask_after_depth(false);integer_mask_after_depth(true);
+    integer_clear_output(At1HalTextureFormat_RG32Uint,2);integer_clear_output(At1HalTextureFormat_RGBA32Uint,4);
     discard_output(false);discard_output(true);aliased_attachments();dynamic_binding_lifetime();unused_attachment_binding();whole_mip_chain();
     at1HalDevicePoll(device,true,nullptr);assert(!errors);
     if (save_cache) cache::save(device);
