@@ -603,6 +603,125 @@ inline void resume_field_list_basis(Cpu &c) {
     publish_field_basis(c,22);c.budget-=16;
 }
 
+// A room anchor projection is independent of the residency decision. Keep
+// its exact VU inputs and outputs, and leave the live room walk in charge of
+// offsets, residency, resource lifetime and ordered callbacks.
+class FieldRegistryProjection {
+public:
+    static constexpr unsigned call_pc=0x1b00f4, target_pc=0x1afe60;
+
+    void begin(const Cpu &c) {
+        const auto epoch=scene_source::world_epoch.load(std::memory_order_acquire);
+        if(epoch!=epoch_) {
+            samples_.fill({});
+            epoch_=epoch;
+            previous_q_numerator_=0;
+            observed_=false;
+        }
+        const auto &v=c.vu0;
+        const auto q_numerator=v.vf[0].w[3];
+        const auto unchanged=observed_ && previous_q_numerator_==q_numerator &&
+            std::memcmp(previous_matrix_.data(),v.vf+16,sizeof previous_matrix_)==0;
+        observed_=true;
+        previous_q_numerator_=q_numerator;
+        std::memcpy(previous_matrix_.data(),v.vf+16,sizeof previous_matrix_);
+        // The moving-camera path calls the actual projector directly.
+        active_=unchanged && code(call_,call_pc,caller_) && code(target_,target_pc,projector_);
+    }
+
+    void end() noexcept { active_=false; }
+    [[nodiscard]] bool active() const noexcept { return active_; }
+
+    template<UnitFn Unit>
+    void project(Cpu &c,unsigned depth) {
+        constexpr std::uint32_t sticky=0xfc0;
+        const auto slot=c.r[17].w[0];
+        const auto source=c.r[5].w[0]&~15u;
+        const auto output=c.r[4].w[0];
+        // MMIO or a misaligned output must keep the original memory operations.
+        if(slot>=samples_.size() || source>=kRamSize || output>=kRamSize || (output&15u)) {
+            Unit(c,246,depth);
+            return;
+        }
+        auto &v=c.vu0;
+        auto &sample=samples_[slot];
+        const auto q_numerator=v.vf[0].w[3];
+        Reg128 anchor;
+        ld128(source,anchor);
+        if(sample.valid && sample.q_numerator==q_numerator &&
+           std::memcmp(&anchor,&sample.anchor,sizeof anchor)==0 &&
+           std::memcmp(v.vf+16,sample.matrix.data(),sizeof sample.matrix)==0) {
+            v.vf[4]=anchor;
+            v.vf[5]=sample.projected;
+            v.vf[6]=sample.fixed;
+            v.acc=sample.acc;
+            v.q=sample.q;
+            v.mac=sample.mac;
+            v.status=(v.status&sticky)|sample.status;
+            st128(output,v.vf[6]);
+            set32(c.r[15],sample.x);
+            st32(output,c.r[15].w[0]);
+            set32(c.r[15],sample.y);
+            c.budget-=20;
+            st32(output+4,c.r[15].w[0]);
+            c.pc=c.r[31].w[0];
+            return;
+        }
+        const auto inherited=v.status&sticky;
+        // The source only ORs its newly raised sticky flags with inherited
+        // flags. Retain the former so a hit never resurrects a caller's flags.
+        v.status&=~sticky;
+        Unit(c,246,depth);
+        sample.valid=true;
+        sample.q_numerator=q_numerator;
+        sample.anchor=anchor;
+        std::memcpy(sample.matrix.data(),v.vf+16,sizeof sample.matrix);
+        sample.projected=v.vf[5];
+        sample.fixed=v.vf[6];
+        sample.acc=v.acc;
+        sample.q=v.q;
+        sample.mac=v.mac;
+        sample.status=v.status;
+        sample.x=ld32(output);
+        sample.y=c.r[15].w[0];
+        v.status|=inherited;
+    }
+
+private:
+    template<std::size_t N>
+    static bool code(ram_revision::Proof &proof,unsigned pc,
+                     const std::array<std::uint32_t,N> &expected) noexcept {
+        return proof.check(pc,sizeof expected,[&]{
+            return std::memcmp(PS2_RAM+pc,expected.data(),sizeof expected)==0;
+        });
+    }
+
+    static constexpr std::array<std::uint32_t,4> caller_{
+        0x8e050014,0x24a50010,0x0c06bf98,0x03a0202d,
+    };
+    static constexpr std::array<std::uint32_t,20> projector_{
+        0xd8a40000,0x4be481bc,0x4be488bd,0x4be490be,0x4be4994b,
+        0x4be503bc,0x4a0003bf,0x4bc0295c,0x4be6297d,0x4a66297c,
+        0xf8860000,0x8c8f0000,0x000f7903,0x25eff940,0xac8f0000,
+        0x8c8f0004,0x000f7903,0x25eff8e0,0x03e00008,0xac8f0004,
+    };
+    using Matrix=std::array<Reg128,4>;
+    struct Sample {
+        Matrix matrix;
+        Reg128 anchor,projected,fixed,acc;
+        std::uint32_t x,y,q,mac,status,q_numerator;
+        bool valid;
+    };
+    std::array<Sample,2048> samples_{};
+    ram_revision::Proof call_,target_;
+    Matrix previous_matrix_{};
+    std::uint32_t previous_q_numerator_{};
+    std::uint64_t epoch_{};
+    bool observed_{},active_{};
+};
+
+inline FieldRegistryProjection field_registry_projection;
+
 // The main field roster checks registry state before it projects an anchor.
 enum class RegistryMember { end, skip, candidate };
 template<bool Begin>
