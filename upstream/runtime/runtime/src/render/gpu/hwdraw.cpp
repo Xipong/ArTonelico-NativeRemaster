@@ -9271,7 +9271,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         destination && exact && look.native_compose && look.sloped_depth && !look.storage_depth &&
         look.two_pass && !look.alpha_two && !look.pabe_pass && !look.scene_rgba8 &&
         (raster.color_format==0 ? look.mask==15 : raster.color_format==1 && look.mask==7) &&
-        raster.depth_test==2 && (raster.flags&512u) && !(raster.flags&32u) &&
+        raster.depth_test==2 && (raster.flags&512u) && !(raster.flags&(32u|128u)) && !raster.scanline_mask &&
         raster.alpha==pc_material::AlphaCompare::greater_equal && raster.reference==64 && raster.alpha_fail==1 &&
         depth_mask==0xffffu && (setup[41]&~1048576u)==0 && !setup[51] &&
         color && color_view && depth.integer && depth.integer_view && depth_view &&
