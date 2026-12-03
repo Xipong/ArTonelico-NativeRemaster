@@ -718,12 +718,6 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
         if (diagnostics.qa_clut_observe)
             p.environment[L"PS2_CLUT_OBSERVE_REUSE"] = L"1";
     }
-    const auto gpu_backend = settings.find(L"gpu_backend");
-    if (gpu_backend != settings.end()) {
-        const auto &value = gpu_backend->second;
-        require(value == L"auto" || value == L"dx12" || value == L"vulkan", "--gpu-backend must be auto, dx12 or vulkan");
-        if (value != L"auto") p.environment[L"PS2_GPU_BACKEND"] = value;
-    }
     if (!diagnostics.qa_original_music_cue.empty()) {
         auto pack = p.environment.find(L"AT1_LOSSLESS_MUSIC");
         require(pack == p.environment.end() || pack->second.empty(),
@@ -980,7 +974,6 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "--width 1..2147483647 --height 1..2147483647 (custom only) --fullscreen 0|1\n"
     "--render-percent 50|75|100|125|150|200 (default 100; exact output raster)\n"
     "--present-mode auto|fifo|mailbox|immediate|relaxed --frame-latency 0..8 (0=auto); native only\n"
-    "--gpu-backend auto|dx12|vulkan : select the native graphics API for this run\n"
     "--language japanese|ru-opening (default japanese; ru-opening uses bundled opening + basic UI)\n"
     "--text-edits FILE|off : ru-opening reads localization/ru-opening/opening.at1text by default\n"
     "Advanced native text: --text-package FILE --text-mode present|observe [--ui-text-package FILE]\n"
@@ -1011,7 +1004,6 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
     W root = executable_dir(), config;
     std::set<W> seen;
     const Settings keys{{L"--game-data", L"game_data"}, {L"--cursor-scale", L"cursor_scale"}, {L"--fps-limit", L"fps_limit"}, {L"--interpolation-hz", L"interpolation_hz"}, {L"--present-mode", L"present_mode"}, {L"--frame-latency", L"frame_latency"},
-        {L"--gpu-backend", L"gpu_backend"},
         {L"--textures", L"textures"}, {L"--music-pack", L"music_pack"}, {L"--resource-pack", L"resource_pack"}, {L"--master-volume", L"master_volume"}, {L"--audio-mode", L"audio_mode"}, {L"--audio-device", L"audio_device"}, {L"--background-audio", L"background_audio"}, {L"--audio-buffer", L"audio_buffer"}, {L"--profile", L"profile"},
         {L"--user-data", L"user_data"}, {L"--width", L"width"}, {L"--height", L"height"}, {L"--render-percent", L"render_percent"}, {L"--fullscreen", L"fullscreen"},
         {L"--language", L"language"}, {L"--text-package", L"text_package"}, {L"--ui-text-package", L"ui_text_package"}, {L"--text-edits", L"text_edits"}, {L"--text-mode", L"text_mode"},

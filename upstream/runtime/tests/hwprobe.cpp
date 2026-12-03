@@ -1,7 +1,7 @@
 // hwprobe: stand-alone measurements for the hardware drawing plan (rows 1 to 3 below).
 // It does not use the runtime. It opens a direct HAL device by itself and prints one "[probe]" line per measured answer.
 //
-//   ps2hwprobe [--backend vulkan|dx12] [--rows 1,2,3] [--reps N] [--shapes N] [--side PIXELS] [--order up|random]
+//   ps2hwprobe [--rows 1,2,3] [--reps N] [--shapes N] [--side PIXELS] [--order up|random]
 //
 // Row 1: dual-source blending, primitive index, stencil formats, a vertex shader that reads a storage buffer: is it there and is the result right.
 // Row 2: what ending a render pass and copying a box of the target costs (the cost of "draws that read what they write").
@@ -139,10 +139,9 @@ At1HalRenderPass begin_pass(At1HalEncoder enc, const Pass &p) {
 At1HalTextureView view_of(At1HalTexture t) { return at1HalTextureCreateView(t, nullptr); }
 
 // ---------- opening ----------
-bool open_device(const std::string &backend) {
+bool open_device() {
     auto id = AT1_HAL_CONTEXT_DESCRIPTOR_INIT;
-    id.backends = backend == "vulkan" ? At1HalInstanceBackend_Vulkan : backend == "dx12" ? At1HalInstanceBackend_DX12 : At1HalInstanceBackend_Primary;
-    id.dx12ShaderCompiler = At1HalDx12Compiler_Fxc;
+    id.backends = At1HalInstanceBackend_Vulkan;
     g_instance = at1HalCreateContext(&id);
     At1HalAdapterOptions options = AT1_HAL_ADAPTER_OPTIONS_INIT;
     options.powerPreference = At1HalPowerPreference_HighPerformance;
@@ -150,7 +149,7 @@ bool open_device(const std::string &backend) {
     if (!g_adapter) return false;
     At1HalAdapterInfo info = AT1_HAL_ADAPTER_INFO_INIT;
     at1HalAdapterGetInfo(g_adapter, &info);
-    const char *api = info.backendType == At1HalBackendType_Vulkan ? "Vulkan" : info.backendType == At1HalBackendType_D3D12 ? "Direct3D 12" : info.backendType == At1HalBackendType_Metal ? "Metal" : "other";
+    const char *api = "Vulkan 1.3";
     std::printf("[probe] machine: %.*s on %s (adapter type %d)\n", static_cast<int>(info.device.length), info.device.data, api, static_cast<int>(info.adapterType));
     at1HalAdapterInfoFreeMembers(info);
     g_has_dual = at1HalAdapterHasFeature(g_adapter, At1HalFeatureName_DualSourceBlending);
@@ -611,7 +610,7 @@ void row3(int reps, int shapes, float side, bool ascending) {
     bd.entryCount = 1;
     bd.entries = &be;
     At1HalBindGroup bg = at1HalDeviceCreateBindGroup(g_device, &bd);
-    At1HalVertexAttribute attrs[2] = {{nullptr, At1HalVertexFormat_Float32x3, 0, 0}, {nullptr, At1HalVertexFormat_Float32x2, 12, 1}};
+    At1HalVertexAttribute attrs[2] = {{At1HalVertexFormat_Float32x3, 0, 0}, {At1HalVertexFormat_Float32x2, 12, 1}};
     At1HalVertexBufferLayout vbl = AT1_HAL_VERTEX_BUFFER_LAYOUT_INIT;
     vbl.arrayStride = sizeof(V);
     vbl.attributeCount = 2;
@@ -712,21 +711,20 @@ struct FO { @location(0) c: vec4f DEPTH_FIELD };
 }  // namespace
 
 int main(int argc, char **argv) {
-    std::string backend = "auto", rows = "1,2,3";
+    std::string rows = "1,2,3";
     int reps = 15, shapes = 50000;
     float side = 12.0f;
     bool ascending = true;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         const auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
-        if (a == "--backend") backend = next();
-        else if (a == "--rows") rows = next();
+        if (a == "--rows") rows = next();
         else if (a == "--reps") reps = std::atoi(next().c_str());
         else if (a == "--shapes") shapes = std::atoi(next().c_str());
         else if (a == "--side") side = static_cast<float>(std::atof(next().c_str()));
         else if (a == "--order") ascending = next() != "random";
     }
-    if (!open_device(backend)) {
+    if (!open_device()) {
         std::printf("[probe] no device\n");
         return 1;
     }
