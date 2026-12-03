@@ -144,6 +144,7 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_event_executor.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_event_script.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_event_vm.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_event_state.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_archive_io.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_archive_io.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_item_effects.hpp"

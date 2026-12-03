@@ -109,7 +109,7 @@ COMPONENT_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.GAME_DATA_NATIVE_SOURC
 COMPONENT_CONSUMERS = ('CMakeLists.txt', 'host/game_data_boot.hpp', 'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp')
 SLICE_OPTIONAL_GROUPS = (
     ('at1_item_effects.hpp',),
-    ('at1_event_vm.hpp', 'at1_event_executor.cpp'),
+    ('at1_event_vm.hpp', 'at1_event_executor.cpp', 'at1_event_state.hpp'),
     ('at1_event_script.hpp', 'at1_event_script.cpp'),
     ('at1_field_grid.hpp', 'at1_field_collision.hpp', 'at1_field_collision_source.hpp', 'at1_field_support.hpp'),
     ('at1_room_objects.hpp', 'at1_room_objects_source.hpp'),
@@ -117,7 +117,7 @@ SLICE_OPTIONAL_GROUPS = (
 )
 SLICE_OPTIONAL_FILES = {name for group in SLICE_OPTIONAL_GROUPS for name in group}
 SLICE_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.SLICE_NATIVE_SOURCES)
-SLICE_TOOLS = ('tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_room_objects.py', 'tools/instrument_room_tick.py', 'tools/instrument_field_movement.py', 'tools/instrument_audio_units.py', 'tools/instrument_effect_asset_units.py', 'tools/instrument_glyph_cache_units.py', 'tools/build_native_resources.py',
+SLICE_TOOLS = ('tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_event_waits.py', 'tools/instrument_room_objects.py', 'tools/instrument_room_tick.py', 'tools/instrument_field_movement.py', 'tools/instrument_audio_units.py', 'tools/instrument_effect_asset_units.py', 'tools/instrument_glyph_cache_units.py', 'tools/build_native_resources.py',
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/instrument_fastboot_units.py',
                'tools/instrument_text_units.py', 'tools/artonelico_resources.py',
                'tools/resource_profile.py', 'tools/asset_registry.py', 'tools/game_source_bindings.py',
@@ -1720,6 +1720,7 @@ def verify_native_profile(archive, manifest, names, required):
                 for public, name in mappings.items() if public != name and name.endswith('.cpp')):
             fail('archive native CMake consumer missing')
         required.update('tools/instrument_' + mode + '_units.py' for mode, _ in builder.NATIVE_TRANSFORMS)
+        required.add('tools/instrument_hse_pose.py')
         required.update(screen_source_paths())
         return
     stages = provenance.get('native_pipeline')

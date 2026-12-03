@@ -139,17 +139,22 @@ inline void filter(Cpu &c,const Binding &binding) {
     save_frame(c,48,3);publish(c,material);
     st32(cache_context(c,index)+40,c.r[6].w[0]);returned(c,47);
 }
-inline void blend(Cpu &c,const Binding &binding) {
-    require_source(binding);const auto index=context(c),mode=c.r[6].w[0];
+inline void publish_blend(Cpu &c,unsigned index,unsigned mode,std::uint32_t fixed_alpha) {
     // The pinned source table contains the named presets and the complete
     // artistic blend combinations. Its padding is not another preset.
     if(mode>=63)throw std::runtime_error("Invalid source blend selection");
     scene_source::WorldMaterial material;auto &out=material.values.contexts[index];
     out.fields=Context::blend;
-    out.blend_value=ld32(0x94b1e0+mode*4)|(std::uint64_t(c.r[7].w[0])<<32);
-    save_frame(c,64,4);publish(c,material);
-    const auto cache=cache_context(c,index);
-    st32(cache+44,mode);st32(cache+48,c.r[7].w[0]);returned(c,53);
+    out.blend_value=ld32(0x94b1e0+mode*4)|(std::uint64_t(fixed_alpha)<<32);
+    publish(c,material);
+    const auto cache=material_cache+index*60;
+    st32(cache+44,mode);st32(cache+48,fixed_alpha);
+}
+inline void blend(Cpu &c,const Binding &binding) {
+    require_source(binding);const auto index=context(c),mode=c.r[6].w[0];
+    save_frame(c,64,4);
+    publish_blend(c,index,mode,c.r[7].w[0]);
+    cache_context(c,index);returned(c,53);
 }
 inline std::uint64_t signed_word(unsigned at) {
     return std::uint64_t(std::int64_t(std::int32_t(ld32(at))));

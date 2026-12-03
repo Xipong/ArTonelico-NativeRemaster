@@ -1,6 +1,8 @@
 #include "at1/event.hpp"
+#include "at1_event_state.hpp"
 #include "at1_event_script.hpp"
 #include "at1_event_vm.hpp"
+#include "at1_screen_material_source.hpp"
 #include "kernel.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/generated.hpp"
@@ -23,10 +25,13 @@ constexpr unsigned cancel = 0x00adea30, actor = 0x1601000, done = 0x1602000;
 constexpr unsigned suspended = 0x1603000;
 constexpr unsigned op(unsigned code) { return event::opcode_base + code; }
 unsigned input_calls{}, text_calls{}, frame_calls{}, dialogue_calls{}, actor_calls{}, waits{}, choices{};
-unsigned thread_id{1}, blocked{}, wait_type{}, wait_argument{}, read_count{};
+unsigned thread_id{1}, blocked{}, wait_argument{}, read_count{};
 bool trigger_skip{}, nested_dialogue{};
 std::vector<unsigned> effects;
 std::vector<std::uint8_t> member;
+bool testing_wait{};
+unsigned authored_frame{};
+std::vector<std::array<std::uint64_t, 4>> presentation;
 
 void check(bool good, const char *why) {
     if (!good) throw std::runtime_error(why);
@@ -62,6 +67,63 @@ std::vector<std::uint8_t> read(const std::filesystem::path &path) {
     check(bool(input), "missing retail source");
     return {std::istreambuf_iterator<char>(input), {}};
 }
+
+bool screen_draw(Cpu&, const screen_source::Draw& draw) {
+    const auto& a = draw.vertices[0];
+    const auto& b = draw.vertices[1];
+    presentation.push_back({1, std::uint64_t(a.x) << 32 | a.y,
+                            std::uint64_t(b.x) << 32 | b.y, a.rgba});
+    return true;
+}
+
+bool screen_material(Cpu&, const scene_source::WorldMaterial& material) {
+    presentation.push_back({2, material.values.contexts[0].blend_value, 0, 0});
+    return true;
+}
+
+void read_oracle_service(Cpu& cpu) {
+    const auto pc = cpu.pc;
+    switch (pc) {
+    case 0x10ecdc:
+        screen_material_source::publish_blend(cpu, 0, cpu.r[5].w[0], cpu.r[6].w[0]);
+        break;
+    case 0x3d25e8: {
+        const auto value = std::clamp(double(std::bit_cast<float>(cpu.f[12])), 0.0, double(UINT32_MAX));
+        set32(cpu.r[2], static_cast<std::uint32_t>(value));
+        break;
+    }
+    case 0x146a08:
+    case 0x146a30:
+        check(cpu.r[4].w[0] == 21, "wait cue did not acknowledge the authored input");
+        presentation.push_back({3, pc, 0, 0});
+        break;
+    case 0x1afae0:
+    case 0x1b447c:
+    case 0x153750:
+        set32(cpu.r[2], authored_frame < 3);
+        break;
+    case 0x1af104:
+        set32(cpu.r[2], actor);
+        break;
+    case 0x198550:
+        set32(cpu.r[2], authored_frame >= 3);
+        break;
+    case 0x1988b0:
+        set32(cpu.r[2], UINT32_MAX);
+        break;
+    case 0x1987e0:
+    case 0x1995ec:
+    case 0x106b50:
+    case 0x10682c:
+    case 0x119060:
+    case 0x13e918:
+        presentation.push_back({3, pc, 0, 0});
+        break;
+    default:
+        set32(cpu.r[2], 0);
+    }
+    cpu.pc = cpu.r[31].w[0];
+}
 }
 
 namespace ps2 {
@@ -73,6 +135,11 @@ std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("unexpected ev
 void slow_st8(std::uint32_t, std::uint8_t) { throw std::runtime_error("unexpected event byte write"); }
 void slow_st16(std::uint32_t, std::uint16_t) { throw std::runtime_error("unexpected event halfword write"); }
 void slow_st32(std::uint32_t, std::uint32_t) { throw std::runtime_error("unexpected event word write"); }
+std::uint64_t slow_ld64(std::uint32_t) { throw std::runtime_error("unexpected event long read"); }
+void slow_ld128(std::uint32_t, Reg128&) { throw std::runtime_error("unexpected event vector read"); }
+void slow_st64(std::uint32_t, std::uint64_t) { throw std::runtime_error("unexpected event long write"); }
+void slow_st128(std::uint32_t, const Reg128&) { throw std::runtime_error("unexpected event vector write"); }
+void breakpoint(Cpu&, std::uint32_t) { throw std::runtime_error("unexpected event trap"); }
 bool preempt(Cpu &) { return true; }
 int kernel::current_thread() { return thread_id; }
 std::uint64_t disc::mount_revision() { return 1; }
@@ -107,11 +174,16 @@ void call(Cpu &c, std::uint32_t target, std::uint32_t depth) {
         check(c.r[4].w[0] == 2, "wrong dynamic actor object");
         set32(c.r[2], actor);
         break;
-    case 0x18c110:
+    case 0x1af104:
+        if (testing_wait) { c.pc = target; read_oracle_service(c); return; }
         ++waits;
-        wait_type = c.r[5].w[0];
-        wait_argument = c.r[6].w[0];
-        set32(c.r[2], waits > 1 ? 1 : 0);
+        wait_argument = c.r[4].w[0];
+        set32(c.r[2], actor);
+        break;
+    case 0x1b447c:
+        if (testing_wait) { c.pc = target; read_oracle_service(c); return; }
+        check(c.r[4].w[0] == actor, "wrong actor movement author");
+        set32(c.r[2], waits == 1);
         break;
     case 0x18cdf0:
         ++dialogue_calls;
@@ -144,9 +216,200 @@ void call(Cpu &c, std::uint32_t target, std::uint32_t depth) {
         break;
     }
     default:
+        if (testing_wait) { c.pc = target; read_oracle_service(c); return; }
         throw std::runtime_error("unexpected event dependency");
     }
     c.pc = ret;
+}
+}
+
+#include "event_wait_oracle.inc"
+
+namespace {
+
+void all_event_waits(const std::filesystem::path& directory) {
+    const std::span widths(g_ram + 0x73abb0, event::opcode_width_entries * 4);
+    std::array<unsigned, 18> kinds{};
+    unsigned files{};
+    for (const auto& file : std::filesystem::directory_iterator(directory)) {
+        if (file.path().extension() != ".evd") continue;
+        const auto payload = read(file.path());
+        const auto decoded = event::parse(payload);
+        ++files;
+        for (const auto stream : decoded.streams) {
+            if (!stream.words) continue;
+            const std::span script(payload.data() + stream.offset, std::size_t(stream.words) * 4);
+            for (const auto& instruction : event::decode(script, widths).instructions) {
+                if (instruction.kind != event::CommandKind::wait) continue;
+                check(instruction.operands[0] < kinds.size(), "unrecognized retail wait");
+                ++kinds[instruction.operands[0]];
+            }
+        }
+    }
+    constexpr std::array<unsigned, 18> original{
+        23506, 1897, 4191, 0, 49, 235, 1914, 0, 223, 0, 0, 0, 0, 0, 0, 0, 0, 6};
+    check(files == 976 && kinds == original, "campaign wait coverage differs from the original EVD corpus");
+}
+
+void environment_step(unsigned attempt) {
+    authored_frame = attempt;
+    st32(cancel, attempt >= 3 ? 0x6000 : 0);
+    st32(0xc3ee2cu, attempt < 3);
+    st8(0x573fe4u, attempt < 3);
+    st32(0x573ffcu, 1);
+    st32(0x573fe0u, 5);
+    st64(actor + 208, attempt >= 3 ? 1ull << 32 : 0u);
+    st32(0xd0e274u, attempt < 3 ? 0x3f800000u : 0u);
+    st32(0xd0e284u, 0);
+    constexpr unsigned item = 0x1611000;
+    st16(context + 19408 + 2 * 12, 0);
+    st32(0xa7a7c4u, item);
+    st32(item, attempt < 3);
+    st8(context + 21380, 1);
+    st16(context + 21382, attempt < 3);
+    st8(context + 1151, attempt < 3);
+    st8(0xd086d8u, attempt < 3);
+    at1_event_vm::set_field_mode(attempt < 3);
+}
+
+void wait_cases() {
+    testing_wait = true;
+    for (unsigned kind = 0; kind < 20; ++kind) {
+        for (const unsigned argument : {0u, 1u, 3u, 12u, 0x8000u, 0xffffu}) {
+            if ((kind == 11 || kind == 12) && argument != 12) continue;
+            at1_event_vm::reset();
+            at1_event_vm::begin_context(context);
+            st16(context + 1112, 0);
+            st8(context + 1111, 0);
+            install(source, {op(0xf0), kind, argument, op(0x3f)});
+            auto candidate = make(source);
+            for (unsigned attempt = 0; attempt < 6; ++attempt) {
+                environment_step(attempt);
+                st8(context + 981, 0);
+                auto original = make(source);
+                set32(original.r[5], kind);
+                set32(original.r[6], argument);
+                original.pc = 0x18c110;
+                presentation.clear();
+                retail_wait::run(original);
+                check(original.pc == done, "authored predicate did not return");
+                const auto expected = original.r[2].w[0] != 0;
+                const auto cue = ld8(context + 981);
+                const auto callbacks = presentation;
+
+                st8(context + 981, 0);
+                blocked = 0x18b828;
+                presentation.clear();
+                at1_event_vm::run(candidate, attempt ? resume : first, 0);
+                if (candidate.pc != (expected ? done : suspended) ||
+                    (!expected && ld8(context + 981) != cue) || presentation != callbacks) {
+                    throw std::runtime_error("EVD readiness or effects differed for mode " + std::to_string(kind) +
+                                             ", argument " + std::to_string(argument) +
+                                             ", attempt " + std::to_string(attempt));
+                }
+                if (expected) break;
+                if (attempt == 1) roundtrip();
+            }
+        }
+    }
+    at1_event_vm::reset();
+    testing_wait = false;
+    blocked = 0;
+    st32(cancel, 0);
+}
+
+void activate_overlay(bool installed, at1_event_vm::OverlayLayer layer, std::uint32_t color_or_value,
+                      std::uint32_t duration, bool colored) {
+    auto cpu = make(source);
+    set32(cpu.r[4], context + 836 + 48 * unsigned(layer));
+    set32(cpu.r[5], color_or_value);
+    set32(cpu.r[6], duration);
+    if (colored) {
+        set32(cpu.r[6], 20);
+        set32(cpu.r[7], 10);
+        set32(cpu.r[8], 127);
+        set32(cpu.r[9], duration);
+    }
+    cpu.pc = colored ? 0x130ecc : 0x131220;
+    if (installed) at1_event_vm::start_overlay(cpu, context, layer, colored);
+    else retail_wait::run(cpu);
+}
+
+void init_overlays(bool installed) {
+    using Layer = at1_event_vm::OverlayLayer;
+    at1_event_vm::reset();
+    at1_event_vm::begin_context(context);
+    std::memset(g_ram + context, 0, 23300);
+    st8(0x1009000 - 25737, 0);
+    st8(context + 1148, 1);
+    for (unsigned layer = 0; layer < 3; ++layer) {
+        auto cpu = make(source);
+        set32(cpu.r[4], context + 836 + 48 * layer);
+        cpu.pc = 0x130e74;
+        if (!installed) retail_wait::run(cpu);
+    }
+    activate_overlay(installed, Layer::foreground, std::uint32_t(-40), 4, false);
+    activate_overlay(installed, Layer::world, 50, 5, true);
+    activate_overlay(installed, Layer::background, 40, 4, false);
+}
+
+void render_world(bool installed) {
+    auto cpu = make(source);
+    set32(cpu.r[4], 0xade9c0);
+    set32(cpu.r[5], context);
+    set32(cpu.r[28], 0x1009000);
+    cpu.pc = 0x18b828;
+    if (installed) native_world::run(cpu);
+    else retail_wait::run(cpu);
+    check(cpu.pc == done, "world update did not return to the event");
+}
+
+auto overlays(bool installed) {
+    init_overlays(installed);
+    presentation.clear();
+    for (unsigned tick = 0; tick < 13; ++tick) {
+        presentation.push_back({4, tick, 0, 0});
+        render_world(installed);
+    }
+    return presentation;
+}
+
+unsigned ordered_wakes(bool installed) {
+    init_overlays(installed);
+    install(source, {op(0xf0), 2, 0, op(0xf0), 17, 0, op(0xf0), 0, 3, op(0x03f)});
+    constexpr std::array<unsigned, 3> kinds{2u, 17u, 0u};
+    constexpr std::array<unsigned, 3> args{0u, 0u, 3u};
+    unsigned wait{};
+    auto native = make(source);
+    presentation.clear();
+    for (unsigned frame = 0; frame < 16; ++frame) {
+        const auto transitioning = frame < 8;
+        st8(0xd086d8u, transitioning);
+        at1_event_vm::set_field_mode(transitioning);
+        // Delay one overlay after the earlier author has finished it, then
+        // let the actual phase publish the second completion to the waiter.
+        if (frame == 4) activate_overlay(installed, at1_event_vm::OverlayLayer::background, 42, 1, false);
+        if (installed) {
+            blocked = 0x18b828;
+            at1_event_vm::run(native, frame ? resume : first, 0);
+            if (native.pc == done) return frame;
+            check(native.pc == suspended, "native event woke outside the game phase");
+            if (frame == 4 || frame == 7) roundtrip();
+        } else {
+            for (; wait < kinds.size(); ++wait) {
+                auto reference = make(source);
+                set32(reference.r[5], kinds[wait]);
+                set32(reference.r[6], args[wait]);
+                reference.pc = 0x18c110;
+                retail_wait::run(reference);
+                if (!reference.r[2].w[0]) break;
+            }
+            if (wait == kinds.size()) return frame;
+        }
+        presentation.push_back({4, frame, 0, 0});
+        render_world(installed);
+    }
+    throw std::runtime_error("ordered waits never woke");
 }
 }
 
@@ -155,6 +418,37 @@ int main(int argc, char **argv) {
         check(argc == 3, "missing retail ELF and installed event inputs");
         const auto elf = read(argv[1]);
         copy_to_ram(0x73abb0, elf.data() + 0x73abb0 - 0xff000, event::opcode_width_entries * 4);
+        for (const auto [address, length] : {std::pair{0xa09cacu, 72u}, {0xa76f98u, 24u}, {0x94b1e0u, 252u}}) {
+            copy_to_ram(address, elf.data() + address - 0xff000, length);
+        }
+        all_event_waits(argv[2]);
+        screen_source::submit.store(&screen_draw);
+        screen_source::submit_material.store(&screen_material);
+        wait_cases();
+        const auto reference_frames = overlays(false);
+        const auto candidate_frames = overlays(true);
+        const auto [source_effect, native_effect] = std::mismatch(
+            reference_frames.begin(), reference_frames.end(), candidate_frames.begin(), candidate_frames.end());
+        if (reference_frames != candidate_frames) {
+            std::cerr << "source/native phase outputs " << reference_frames.size() << " / "
+                      << candidate_frames.size() << ", first difference " << source_effect - reference_frames.begin();
+            if (source_effect != reference_frames.end()) {
+                for (auto value : *source_effect) std::cerr << ' ' << std::hex << value;
+            }
+            if (native_effect != candidate_frames.end()) {
+                std::cerr << " /";
+                for (auto value : *native_effect) std::cerr << ' ' << std::hex << value;
+            }
+            std::cerr << '\n';
+        }
+        check(reference_frames == candidate_frames, "overlay compositing changed across source update phases");
+        const auto reference_wake = ordered_wakes(false);
+        const auto reference_phases = presentation;
+        check(reference_wake == ordered_wakes(true) && reference_phases == presentation,
+              "resumed EVD at a different world boundary");
+        blocked = 0;
+        at1_event_vm::reset();
+        std::memset(g_ram + context, 0, 23300);
 
         install(source, {op(0x05e),17,19, op(0x0f0),6,2, op(0x0d0),5,2,
                          op(0x057),6, op(0x0d3),6, op(0x057),7, op(0x031),81, op(0x058), op(0x03f)});
@@ -169,7 +463,7 @@ int main(int argc, char **argv) {
         at1_event_vm::run(cpu, first, 0);
         check(cpu.pc == suspended && effects == std::vector<unsigned>{0x031} &&
               frame_calls == 2 && waits == 2 && actor_calls == 2 && dialogue_calls == 1 &&
-              wait_type == 6 && wait_argument == 8,
+              wait_argument == 8,
               "frame barriers, embedded dialogue, or dynamic actor resolution changed");
         roundtrip();
         set32(cpu.r[2], UINT32_MAX);  // Choice service resumes with no answer yet.
@@ -199,8 +493,7 @@ int main(int argc, char **argv) {
         const auto ticks_before = frame_calls;
         cpu = make(source);
         at1_event_vm::run(cpu, first, 0);
-        check(cpu.pc == done && frame_calls == ticks_before + 2 && waits == waits_before &&
-              ld8(context + 1111) == 0 && ld16(context + 1112) == 0,
+        check(cpu.pc == done && frame_calls == ticks_before + 2 && waits == waits_before,
               "duration command did not complete on the third authored frame");
 
         member = read(std::filesystem::path(argv[2]) / "117.evd");
@@ -238,7 +531,7 @@ int main(int argc, char **argv) {
         cpu = make(source);
         at1_event_vm::run(cpu, first, 0);
         check(cpu.pc == done, "a terminated event survived reuse of its guest stack");
-        std::cout << "event execution preserved frames, choices, dialogue, skip/cancel, nested state, and mounted secondary return\n";
+        std::cout << "EVD PASS 976 files, wait predicates, overlay phases, ordered wake and restored state\n";
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

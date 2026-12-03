@@ -40,6 +40,7 @@ EDIT_INPUTS = ('tools/edit_native_resources.py', 'tools/asset_filesystem.py')
 RESOURCE_PROJECT_ADAPTERS = (
     'native/at1_native_resources.hpp', 'native/at1_native_resources.cpp',
     'native/at1_event_script.hpp', 'native/at1_event_script.cpp', 'native/at1_event_executor.cpp',
+    'native/at1_event_state.hpp', 'tools/instrument_event_waits.py',
     'native/at1_archive_io.hpp', 'native/at1_archive_io.cpp',
     'native/at1_native_lzr.hpp', 'native/at1_native_lzr.cpp',
     'native/at1_native_strings.hpp', 'native/at1_native_strings.cpp',
@@ -66,6 +67,7 @@ RESOURCE_RUNTIME_ADAPTERS = ('upstream/runtime/runtime/include/at1_scene_source.
                              'upstream/runtime/runtime/include/at1_hip_textures.hpp',
                              'upstream/runtime/runtime/include/at1_hip_scene.hpp',
                              'upstream/runtime/runtime/include/at1_scene_fade.hpp',
+                             'upstream/runtime/runtime/include/at1_screen_material_source.hpp',
                              'upstream/runtime/engine/event.cpp',
                              'upstream/runtime/engine/include/at1/event.hpp',
                              'upstream/runtime/runtime/include/ps2/disc.hpp',

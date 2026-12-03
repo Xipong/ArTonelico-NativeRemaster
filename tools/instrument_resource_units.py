@@ -22,6 +22,7 @@ import instrument_hip_texture_units as hip_textures
 import instrument_pointer_units as pointer_source
 import instrument_room_objects as room_objects
 import instrument_room_tick as room_tick
+import instrument_event_waits as event_waits
 import instrument_field_rooms as field_rooms
 import instrument_battle_targets as battle_targets
 import instrument_field_movement as field_movement
@@ -507,6 +508,7 @@ def validate(files, elf):
         raise ValueError('already resource-instrumented')
     validate_item_effects(files, image)
     validate_event_vm(files, image)
+    event_waits.validate(files, image)
     validate_archive(files[OWNER].decode(), image)
     instrument_field_collision(files[COLLISION_OWNER].decode(), image)
     instrument_field_support(files[FIELD_SUPPORT_OWNER].decode(), image)
@@ -733,6 +735,8 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         transformed[unit] = room_tick.instrument_unit(transformed[unit].decode(), unit).encode()
     for unit in battle_targets.SPANS:
         transformed[unit] = battle_targets.instrument(transformed[unit].decode(), unit).encode()
+    for unit in event_waits.SPANS:
+        transformed[unit] = event_waits.instrument_unit(transformed[unit].decode(), unit).encode()
     receipt=dict(format='at1-resource-aot-output-v1',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
@@ -791,6 +795,9 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                **{f'{pc:08X}': 'native Event VM '+name for pc, _, _, name, _, _ in EVENT_VM_BODIES},
                **{f'{pc:08X}': 'native Event VM '+name + ' execution' for pc, _, _, name, _, _ in EVENT_EXECUTION_BODIES},
                '001951A0': 'resume the active native event after a game-service return or scheduler yield',
+               '0018C110': 'retire guest EVD wait dispatch and move its latch into the event context',
+               '0018B828': 'apply native event overlay phases at authored world update positions',
+               '001988BC': 'retire guest mode polling with native author notifications',
                **{f'{pc:08X}': 'native campaign item effects: '+call for pc, _, call in ITEM_EFFECT_HOOKS.values()},
                **{f'{pc:08X}':'native memset owner, including tails and serialized '+name+' continuation'
                   for pc, (_, name) in MEMSET_CONTINUATIONS.items()},
