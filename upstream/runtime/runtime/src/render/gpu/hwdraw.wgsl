@@ -1443,7 +1443,7 @@ fn captured_backdrop_band(tex: Tex,b: u32,uv: vec2f,linear: bool) -> vec4f {
         let right_edge=xy.x>=width;
         let edge=select(0.0,width-1.0,right_edge)+0.5/scale;
         let row=(floor(xy.y)+0.5/scale)*yscale;
-        let pixel=vec2i((edge/width*xs+offset)*extent.x,row);
+        let pixel=vec2i(vec2f((edge/width*xs+offset)*extent.x,row));
         let sample=vec3u(round(textureLoad(src_tex,clamp(pixel,first,last),0).rgb*255.0));
         let distance=select(-1.0-floor(xy.x),floor(xy.x)-width,right_edge);
         let fade=select(0u,u32(clamp(distance,0.0,96.0)),padding!=0.0);

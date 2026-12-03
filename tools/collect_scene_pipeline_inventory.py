@@ -17,6 +17,8 @@ def collect(logs: list[Path], screen: set[tuple[str, int]], native: set[int]) ->
             tag, _, body = line.partition(' ')
             if tag not in ('[hw-pipeline]', '[hw-native-pipeline]'):
                 continue
+            if tag == '[hw-pipeline]' and body == 'budget exhausted after the next miss record':
+                continue
             fields = dict(piece.split('=', 1) for piece in body.split() if '=' in piece)
             if fields.get('result') == 'failed':
                 continue
