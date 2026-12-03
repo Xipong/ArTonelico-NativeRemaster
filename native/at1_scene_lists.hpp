@@ -1157,6 +1157,7 @@ namespace stage_environment {
 inline constexpr unsigned layer_bytes=47216,record_bytes=368,roster_offset=160;
 inline constexpr unsigned visual_floor_offset=0x67c90,decor_offset=0x73500;
 inline constexpr unsigned source_globals=0x88000,layer_count_offset=25760;
+inline constexpr unsigned max_layers=(visual_floor_offset-roster_offset)/layer_bytes;
 inline constexpr unsigned layer_depth_switch=47336;
 inline constexpr unsigned stage_tint=0xa7a778;
 
@@ -1228,13 +1229,13 @@ public:
         if(!field_camera::span(stage,layers_at+4))
             throw std::runtime_error("Invalid stage environment storage");
         const auto layers=ld32(stage+layers_at);
-        if(layers>9)throw std::runtime_error("Invalid authored stage layer count");
+        if(layers>max_layers)throw std::runtime_error("Invalid authored stage layer count");
         std::vector<Roster> imported;
         imported.reserve(layers+2u);
         for(unsigned i=0;i<layers;++i)
-            imported.push_back(import(stage,stage+i*layer_bytes+roster_offset,i==0,false));
-        imported.push_back(import(stage,stage+visual_floor_offset,false,true));
-        imported.push_back(import(stage,stage+decor_offset,false,false));
+            imported.push_back(import(stage,stage+i*layer_bytes+roster_offset,RosterKind::layer));
+        imported.push_back(import(stage,stage+visual_floor_offset,RosterKind::floor));
+        imported.push_back(import(stage,stage+decor_offset,RosterKind::decor));
         retire(stage);
         auto lifetime=at1_geometry::world_resources.watch_input<StageLifetime>(stage+layers_at,4);
         if(!lifetime)throw std::runtime_error("Invalid stage allocation lifetime");
@@ -1301,15 +1302,25 @@ public:
     }
 
 private:
+    enum class RosterKind { layer, floor, decor };
+
     void synchronize() {
         if(epoch_!=scene_source::world_epoch.load(std::memory_order_acquire))clear();
     }
 
-    static Roster import(unsigned stage,unsigned base,bool panorama,bool floor) {
+    static Roster import(unsigned stage,unsigned base,RosterKind kind) {
+        // 1DC34C and 1DC650 give the field author 128 layer or floor records.
+        // 1DC6A4 gives the shared battle decor 300. The author writes a null
+        // descriptor at the first unused slot, including at the full limit.
+        constexpr unsigned layer_capacity=128,decor_capacity=300;
+        static_assert(layer_capacity*record_bytes+4<=layer_bytes);
+        static_assert(visual_floor_offset+layer_capacity*record_bytes+4<=decor_offset);
+        static_assert(decor_offset+decor_capacity*record_bytes+4<=source_globals+layer_count_offset);
+        const auto capacity=kind==RosterKind::decor ? decor_capacity : layer_capacity;
         Roster roster;
         roster.owner=stage;roster.base=roster.end=base;
         while(field_camera::span(roster.end,4) && ld32(roster.end)) {
-            if(roster.placements.size()>=128 || !field_camera::span(roster.end,record_bytes))
+            if(roster.placements.size()>=capacity || !field_camera::span(roster.end,record_bytes))
                 throw std::runtime_error("Unterminated authored stage roster");
             auto &item=roster.placements.emplace_back();
             item.record=roster.end;
@@ -1319,7 +1330,7 @@ private:
             const auto shape=ld16(item.record+4);
             const auto type=ld16(item.descriptor+12);
             const auto index=std::int16_t(ld16(item.descriptor+8));
-            item.fixed=!floor && shape==2;
+            item.fixed=kind!=RosterKind::floor && shape==2;
             if(index>=0)item.material_row=ld32(item.descriptor)+20u*index;
             roster.end+=record_bytes;
             if((type==50||type==51) && (shape==1||item.fixed) && field_camera::span(item.material_row,20)) {
@@ -1330,7 +1341,7 @@ private:
         }
         if(!field_camera::span(roster.end,4))
             throw std::runtime_error("Invalid authored stage roster end");
-        if(panorama && !roster.placements.empty()) {
+        if(kind==RosterKind::layer && base==stage+roster_offset && !roster.placements.empty()) {
             auto &first=roster.placements.front(), &last=roster.placements.back();
             first.panorama=detail::authored_panorama_edge(stage,first.record+16);
             if(last.record!=first.record)

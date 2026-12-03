@@ -8,6 +8,7 @@ namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 bool floor_yield{};
 bool preempt(Cpu &) {return std::exchange(floor_yield,false);}
+void breakpoint(Cpu &,unsigned) {std::abort();}
 void bad_entry(Cpu &,unsigned) {throw std::runtime_error("unexpected native continuation");}
 void dispatch(Cpu &,unsigned,unsigned);
 std::uint8_t slow_ld8(unsigned){std::abort();}
@@ -29,6 +30,7 @@ bool ordinary_resources{};
 unsigned suspend_callback{};
 bool test_stage_callbacks{};
 std::vector<unsigned> stage_order;
+std::vector<unsigned> *stage_quad_sources{};
 void publish(unsigned descriptor,bool palette,unsigned bank=0) {
     static constexpr std::array<std::uint8_t,16> pixels{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
     Cpu cpu{};
@@ -37,6 +39,11 @@ void publish(unsigned descriptor,bool palette,unsigned bank=0) {
     assert(at1_tim2_transfer::publish(cpu,0xade9c0,value));
 }
 void material(Cpu &c) {
+    if(stage_quad_sources && c.pc==0x15b7f8) {
+        stage_quad_sources->push_back(c.r[6].w[0]);
+        c.pc=c.r[31].w[0];
+        return;
+    }
     if(test_stage_callbacks && c.pc==at1_scene_lists::decor.callback) {
         stage_order.push_back(c.r[5].w[0]);
         st32(at1_scene_lists::stage_environment::stage_tint,0x80607080);
@@ -226,6 +233,85 @@ void exercise_stage_environment(unsigned context) {
     at1_geometry::world_placement_batch_submit.store(nullptr);
     screen_source::submit_material.store(nullptr);
     field_camera::cameras[0]=previous_camera;
+}
+
+void exercise_battle_decor(unsigned context,std::span<const std::uint8_t> elf) {
+    using namespace at1_scene_lists;
+    namespace env=stage_environment;
+    constexpr unsigned stage=0x1b00000,decor_base=stage+env::decor_offset;
+    constexpr unsigned shared_stage_row=0x88c4d0,author_capacity=300,retail_count=278;
+    constexpr unsigned stack=0x1d0000;
+    const auto author=[&](unsigned descriptors,std::span<const unsigned> images) {
+        Cpu exec{};exec.budget=100000;
+        set32(exec.r[4],decor_base);set32(exec.r[5],1);set32(exec.r[6],author_capacity);
+        set32(exec.r[7],descriptors);set32(exec.r[8],-1);set32(exec.r[9],-1);
+        set32(exec.r[29],stack);set32(exec.r[31],0x1dc6d0);
+        std::vector<unsigned> calls;
+        stage_quad_sources=&calls;
+        author_fields(exec,0x159fc4,0);
+        stage_quad_sources=nullptr;
+        assert(exec.pc==0x1dc6d0 && exec.r[29].w[0]==stack);
+        assert(std::ranges::equal(calls,images));
+    };
+    const auto render=[&](unsigned count) {
+        stage_order.clear();test_stage_callbacks=true;
+        Cpu exec{};exec.budget=100000;
+        set32(exec.r[4],context);set32(exec.r[5],decor_base);
+        set32(exec.r[29],stack);set32(exec.r[31],0x1dd904);
+        field_list(exec,decor.entry,0,decor);
+        test_stage_callbacks=false;
+        assert(exec.pc==0x1dd904 && exec.r[29].w[0]==stack);
+        assert(stage_order.size()==count);
+        for(unsigned i=0;i<count;++i)assert(stage_order[i]==decor_base+i*env::record_bytes);
+    };
+
+    // At capacity the retail author attempts one more quad, then replaces its
+    // descriptor with the terminator. The retained draw list ends there.
+    constexpr unsigned image=0x1a20000,descriptors=image+20;
+    for(unsigned i=0;i<=author_capacity;++i)st32(descriptors+i*48,image);
+    author(descriptors,std::vector<unsigned>(author_capacity+1,image));
+    env::stage_lists.publish(stage);
+    render(author_capacity);
+    env::stage_lists.retire(stage);
+    assert(!env::roster_end(decor_base));
+
+    if(elf.empty())return;
+    constexpr unsigned retail_load_base=0x100000,retail_load_offset=0x1000;
+    const auto retail_at=[&](unsigned address,unsigned count) {
+        assert(address>=retail_load_base);
+        return elf.subspan(address-retail_load_base+retail_load_offset,count);
+    };
+    const auto sources=load<unsigned>(retail_at(shared_stage_row+12,4).data());
+    const auto source_bytes=retail_at(sources,48*(retail_count+1));
+    std::memcpy(PS2_RAM+sources,source_bytes.data(),source_bytes.size());
+    std::vector<unsigned> images;
+    for(unsigned i=0;i<retail_count;++i) {
+        const auto *descriptor=source_bytes.data()+48*i;
+        const auto table=load<unsigned>(descriptor);
+        const auto index=load<std::uint16_t>(descriptor+8);
+        assert(table && index<0x8000 && load<std::uint16_t>(descriptor+12)==0);
+        const auto row=table+20*index;
+        const auto image_bytes=retail_at(row,20);
+        std::memcpy(PS2_RAM+row,image_bytes.data(),image_bytes.size());
+        images.push_back(row);
+    }
+    assert(load<unsigned>(source_bytes.data()+48*retail_count)==0);
+
+    // Load the real shared battle decorations into the same allocation. The
+    // old 300-entry list leaves valid stale descriptors beyond the new end.
+    author(sources,images);
+    env::stage_lists.publish(stage);
+    render(retail_count);
+    state::Writer checkpoint;
+    env::source_state(checkpoint);
+    env::stage_lists.retire(stage);
+    assert(!env::roster_end(decor_base));
+    state::Reader restored(checkpoint.out.data(),checkpoint.out.size());
+    env::source_state(restored);
+    render(retail_count);
+    at1_geometry::world_resources.release(stage,0x90000);
+    assert(!env::roster_end(decor_base));
+    std::puts("battle stage decor: 278 retail placements and full author capacity, ordered draws and lifetime PASS");
 }
 }
 namespace ps2 {void dispatch(Cpu &c,unsigned,unsigned) {material(c);}}
@@ -537,6 +623,7 @@ int main(int argc,char **argv){
     }
     field_draws.resize(10);ordinary_resources=false;suspend_callback=0;
     exercise_stage_environment(address);
+    exercise_battle_decor(address,elf);
 
     // The full entry paths must select a captured surface before consulting
     // any ordinary image descriptor. dispatch() rejects every ordinary resource
