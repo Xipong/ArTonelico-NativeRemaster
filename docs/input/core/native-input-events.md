@@ -37,6 +37,7 @@ uses the game window's SDL queue and does not inject a system-wide key.
 | `input-sdl-key` | SDL millisecond timestamp for a non-repeat key in the window controller path; `begin` and `end` bracket the nearby tick sample | `SDL_KeyboardEvent.timestamp` | high 32 bits `SDL_GetTicks()`, bit 16 down, low 16 bits scancode |
 | `input-ee-latch` | digital desktop D-pad or R2 edge in the game input batch | exact input sequence | high 32 bits dispatcher ticks, bit 31 press, bits 16–30 native action, low 16 bits pad buttons |
 | `input-sio2-response` | first port 0 poll returning a changed D-pad/R2 mask | monitored button mask | full returned buttons |
+| `input-sio2-poll` | every valid port 0 `0x42` response, with `AT1_INPUT_EDGE_TRACE_QA=2` | monitored button mask | full returned buttons |
 
 The host `input-sdl-key` frame is the last renderer marker. Use the midpoint
 of its monotonic bracket and subtract the unsigned 32-bit difference between

@@ -66,13 +66,19 @@
 #include <vector>
 
 namespace ps2::input_edge_trace {
-bool includes(std::uint64_t frame) {
-    static const bool enabled=[] {
+namespace {
+unsigned mode() {
+    static const auto selected=[] {
         const auto *setting=std::getenv("AT1_INPUT_EDGE_TRACE_QA");
-        return setting && std::string_view(setting)=="1";
+        const std::string_view value=setting ? setting : "";
+        if (value=="2") return 2u;
+        return value=="1" ? 1u : 0u;
     }();
-    return enabled && tail_trace::includes(frame);
+    return selected;
 }
+}
+bool includes(std::uint64_t frame) { return mode() && tail_trace::includes(frame); }
+bool all_polls() { return mode()==2; }
 unsigned monitored_buttons(std::uint16_t buttons) {
     // Original controller bits for the D-pad and the area-map button (R2).
     return buttons & (0xf0u | (1u<<9));

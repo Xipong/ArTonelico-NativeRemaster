@@ -33,6 +33,7 @@
 
 namespace ps2::input_edge_trace {
 bool includes(std::uint64_t frame);
+bool all_polls();
 unsigned monitored_buttons(std::uint16_t buttons);
 }
 
@@ -180,9 +181,12 @@ void controller(int port, std::size_t at, std::uint32_t out_size) {
         if (port==0 && !p.config && out_size>=5 && input_edge_trace::includes(ps2::frames_run())) {
             static unsigned previous=~0u;
             const unsigned current=input_edge_trace::monitored_buttons(p.buttons);
-            if (current!=previous) {
+            const bool changed=current!=previous, all=input_edge_trace::all_polls();
+            if (changed || all) {
                 const auto now=tail_trace::Clock::now();
-                tail_trace::event("input-sio2-response",ps2::frames_run(),current,p.buttons,now,now);
+                const auto frame=ps2::frames_run();
+                if (all) tail_trace::event("input-sio2-poll",frame,current,p.buttons,now,now);
+                if (changed) tail_trace::event("input-sio2-response",frame,current,p.buttons,now,now);
                 previous=current;
             }
         }

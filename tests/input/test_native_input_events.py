@@ -108,6 +108,57 @@ int main(){
         self.assertEqual(rows,[['kind=input-ee-latch','frame=1','a=1',f'b={press}'],
                                ['kind=input-ee-latch','frame=1','a=2',f'b={release}']])
 
+    def test_all_poll_trace_keeps_unchanged_controller_responses(self):
+        system=(ROOT/'upstream/runtime/runtime/src/system.cpp').read_text()
+        sio2=(ROOT/'upstream/runtime/runtime/src/iop/sio2.cpp').read_text()
+        tracing=system[system.index('namespace ps2::input_edge_trace {'):system.index('\nnamespace ps2 {')]
+        pad=sio2[sio2.index('constexpr std::uint8_t kDigital'):sio2.index('struct Dma {')]
+        controller=sio2[sio2.index('void controller('):sio2.index('std::uint8_t xor_of(')]
+        source='''
+#include "ps2/at1_tail_trace.hpp"
+#include <cassert>
+#include <deque>
+#include <vector>
+'''+tracing+'''
+std::uint64_t frame=25;
+namespace ps2 { std::uint64_t frames_run(){return frame;} }
+namespace tail_trace=ps2::tail_trace;
+namespace input_edge_trace=ps2::input_edge_trace;
+'''+pad+'''
+Pad g_pads[2];
+Feel g_feel[2];
+std::deque<std::uint8_t> g_in,g_out;
+bool pad_log(){return false;}
+void no_device(){assert(false);}
+void log_pad_command(int,std::uint8_t,const std::vector<std::uint8_t>&,const Pad&){}
+'''+controller+'''
+int main(){
+ tail_trace::DeferEvents trace;
+ g_pads[0].connected=g_pads[1].connected=true;
+ g_out.resize(9);
+ g_in={0x01,0x42};
+ controller(0,0,9);assert(g_out[3]==0xff&&g_out[4]==0xff);
+ controller(0,0,9);assert(g_out[3]==0xff&&g_out[4]==0xff);
+ g_pads[0].buttons=0x0200;
+ controller(0,0,9);assert(g_out[3]==0xff&&g_out[4]==0xfd);
+ controller(0,0,9);assert(g_out[3]==0xff&&g_out[4]==0xfd);
+ controller(0,0,4); // no complete button response
+ g_pads[0].config=true;controller(0,0,9);g_pads[0].config=false;
+ controller(1,0,9);
+ g_in={0x01,0x41};controller(0,0,9);
+ ++frame;g_in={0x01,0x42};controller(0,0,9);
+}
+'''
+        response=[('input-sio2-response','0'),('input-sio2-response','512')]
+        all_polls=[('input-sio2-poll','0'),response[0],('input-sio2-poll','0'),
+                   ('input-sio2-poll','512'),response[1],('input-sio2-poll','512')]
+        for mode,expected in [('0',[]),('1',response),('2',all_polls)]:
+            with self.subTest(mode=mode):
+                trace=self.compile_run(source,{'AT1_INPUT_EDGE_TRACE_QA':mode,'AT1_RENDER_TAIL_TRACE':'25:25'})
+                fields=[line.split()[1:5] for line in trace.splitlines()]
+                self.assertEqual(fields,[[f'kind={kind}','frame=25',f'a={buttons}',f'b={buttons}']
+                                         for kind,buttons in expected])
+
     def test_actual_replay_frame_adapter(self):
         code=(ROOT/'upstream/runtime/runtime/src/system.cpp').read_text()
         quick=(ROOT/'upstream/runtime/runtime/src/quick_keys.inc').read_text()
