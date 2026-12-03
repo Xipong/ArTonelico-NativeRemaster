@@ -3147,7 +3147,7 @@ void record_motion_authored(const LOp &op,const SceneWork::AuthoredWork &work) n
     }
 } catch (const std::bad_alloc &) { op.g->motion.reset(); }
 
-void make_depth(Gen &g,bool working_float=true) {
+void make_depth(Gen &g,bool working_float=true,std::uint64_t trace_source=0) {
     if (g.depth_owner) return;
     auto owner = std::make_shared<SceneDepth>();
     At1HalTextureDescriptor td = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
@@ -3156,6 +3156,8 @@ void make_depth(Gen &g,bool working_float=true) {
     td.format = At1HalTextureFormat_Depth32Float;
     td.usage = At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_TextureBinding | At1HalTextureUsage_CopySrc;
     if (working_float) {
+        const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-float-depth" : nullptr,
+                                           "window",trace_source,g.w,g.h,std::chrono::microseconds(250));
         owner->texture = memlog::new_texture(g_gpu.ctx->device,&td);
         if (owner->texture) owner->view = at1HalTextureCreateView(owner->texture,nullptr);
     }
@@ -3166,16 +3168,24 @@ void make_depth(Gen &g,bool working_float=true) {
     td.usage = At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_TextureBinding |
         At1HalTextureUsage_StorageBinding | At1HalTextureUsage_CopySrc | At1HalTextureUsage_CopyDst;
     auto &exact = *g.depth_owner;
-    exact.integer = memlog::new_texture(g_gpu.ctx->device,&td);
-    if (exact.integer) exact.integer_view = at1HalTextureCreateView(exact.integer,nullptr);
+    {
+        const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-integer-depth" : nullptr,
+                                           "window",trace_source,g.w,g.h,std::chrono::microseconds(250));
+        exact.integer = memlog::new_texture(g_gpu.ctx->device,&td);
+        if (exact.integer) exact.integer_view = at1HalTextureCreateView(exact.integer,nullptr);
+    }
     td.usage = At1HalTextureUsage_TextureBinding | At1HalTextureUsage_CopyDst;
     if (!working_float) td.usage |= At1HalTextureUsage_RenderAttachment;
+    const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-depth-snapshot" : nullptr,
+                                       "window",trace_source,g.w,g.h,std::chrono::microseconds(250));
     exact.snapshot = memlog::new_texture(g_gpu.ctx->device,&td);
     if (exact.snapshot) exact.snapshot_view = at1HalTextureCreateView(exact.snapshot,nullptr);
 }
 
 std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::uint32_t logical_h = 0,
-                              bool depth = true, bool optional_color = false) {
+                              bool depth = true, bool optional_color = false,std::uint64_t trace_source=0) {
+    const hitch_history::Scope generation(trace_source ? "display-bank-make-gen" : nullptr,"window",trace_source,
+                                         w,h,std::chrono::microseconds(250));
     Context &c = *g_gpu.ctx;
     auto g = std::make_unique<Gen>();
     static std::uint64_t ids = 0;
@@ -3200,6 +3210,11 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
         }
         break;
     }
+    if(trace_source) {
+        const unsigned recycled=unsigned(bool(g->color)) | (unsigned(bool(g->depth_owner))<<1) |
+                                (unsigned(bool(g->view_buf))<<2);
+        hitch_history::mark("display-bank-recycle-mask","window",trace_source,g->id,recycled);
+    }
     At1HalTextureDescriptor td = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
     td.size = {static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), 1};
     td.mipLevelCount = 1;
@@ -3209,15 +3224,23 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
     if (logical_w) td.usage |= At1HalTextureUsage_CopyDst;
     const auto create = [&] {
         if (!g->color) {
+            const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-color" : nullptr,
+                                               "window",trace_source,w,h,std::chrono::microseconds(250));
             g->color = memlog::new_texture(c.device, &td);
             if (g->color) g->color_view = at1HalTextureCreateView(g->color, nullptr);
         }
         if (!g->color_view) return false;
-        if (depth && !g->depth_owner) make_depth(*g);
+        if (depth && !g->depth_owner) make_depth(*g,true,trace_source);
         if (depth && (!g->depth || !g->depth_view)) return false;
         if (!g->view_buf) {
-            g->view_buf = make_buffer(c, 16, At1HalBufferUsage_Uniform | At1HalBufferUsage_CopyDst);
+            {
+                const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-view-uniform" : nullptr,
+                                                   "window",trace_source,w,h,std::chrono::microseconds(250));
+                g->view_buf = make_buffer(c, 16, At1HalBufferUsage_Uniform | At1HalBufferUsage_CopyDst);
+            }
             if (g->view_buf) {
+                const hitch_history::Scope upload(trace_source ? "display-bank-write-view-uniform" : nullptr,
+                                                 "window",trace_source,w,h,std::chrono::microseconds(250));
                 const float wh[4] = {static_cast<float>(logical_w ? logical_w : w), static_cast<float>(logical_h ? logical_h : h),
                                      logical_w ? static_cast<float>(h) : 0.0f, logical_w ? static_cast<float>(c.scale * c.scale) : 0.0f};
                 at1HalQueueWriteBuffer(c.queue, g->view_buf, 0, wh, sizeof wh);
@@ -3234,15 +3257,17 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
 
 // A leased present owns color. Recorded operations retain the old Gen and
 // its exact views, while the new generation shares the working depth plane.
-Gen *writable_scene(Gen *old, SceneForkReason reason) try {
+Gen *writable_scene(Gen *old, SceneForkReason reason,std::uint64_t trace_source=0) try {
     if (!old || old->sealed_color.expired()) return old;
+    const hitch_history::Scope fork_trace(trace_source ? "display-bank-fork-sealed-color" : nullptr,"window",
+                                         trace_source,old->color_resource,old->id,std::chrono::microseconds(250));
     std::unique_ptr<Gen> *owner = SC.gen.get() == old ? &SC.gen : nullptr;
     if (!owner) for (auto *bank : retained_scenes())
         if (bank->gen.get() == old) { owner = &bank->gen; break; }
     if (!owner) return nullptr;
     LV.retired.reserve(LV.retired.size()+1);
     LV.ops.reserve(LV.ops.size()+1);
-    auto next = make_gen(old->w,old->h,old->logical_w,old->logical_h,false,true);
+    auto next = make_gen(old->w,old->h,old->logical_w,old->logical_h,false,true,trace_source);
     if (!next || !next->color || !next->color_view || !next->view_buf) return nullptr;
     // Source presentation never samples depth. Sharing this still-working
     // plane preserves partial writes without another full-frame transfer.
@@ -4817,13 +4842,23 @@ static void scene_bind_target(const SceneBatch &b) {
     bool same=SC.valid && SC.gen && SC.gen->color_resource==color_resource &&
         SC.gen->depth_owner->resource==depth_resource && SC.logical_w==logical_w && SC.logical_h>=logical_h &&
         SC.widescreen==wide && SC.x_scale==x_scale;
+    if(same && b.trace_display_bank)
+        hitch_history::mark("display-bank-current-target","window",b.input_source,color_resource,SC.gen->id);
     if(!same) {
         if(auto *retained=scene_retained_target(color_resource,depth_resource,true);
            retained && retained->gen->logical_w==logical_w && retained->gen->logical_h>=logical_h &&
-           retained->gen->widescreen==wide && retained->gen->x_scale==x_scale)
+           retained->gen->widescreen==wide && retained->gen->x_scale==x_scale) {
+            if(b.trace_display_bank)
+                hitch_history::mark("display-bank-retained-target","window",b.input_source,color_resource,retained->gen->id);
+            const hitch_history::Scope resume(b.trace_display_bank ? "display-bank-resume-retained" : nullptr,
+                                             "window",b.input_source,color_resource,retained->gen->id,
+                                             std::chrono::microseconds(250));
             same=scene_resume_retained(retained);
+        }
     }
     if(!same) {
+        const hitch_history::Scope rebind(b.trace_display_bank ? "display-bank-rebind" : nullptr,"window",
+                                         b.input_source,color_resource,depth_resource,std::chrono::microseconds(250));
         const auto density=scene_output.logical_h ? double(scene_output.height)/scene_output.logical_h : double(LV.ctx.scale);
         const auto width=display_chart ? scene_output.width : std::max(1u,std::uint32_t(std::ceil(logical_w*density)));
         const auto height=display_chart ? scene_output.height : std::max(1u,std::uint32_t(std::ceil(logical_h*density)));
@@ -4853,7 +4888,8 @@ static void scene_bind_target(const SceneBatch &b) {
             break;
         }
         SC.valid=SC.depth=false;
-        SC.gen=make_gen(SC.width,SC.height,SC.logical_w,SC.logical_h,!shared_depth);
+        SC.gen=make_gen(SC.width,SC.height,SC.logical_w,SC.logical_h,!shared_depth,false,
+                        b.trace_display_bank ? b.input_source : 0);
         if(SC.gen && shared_depth) {
             SC.gen->depth_owner=shared_depth;
             SC.gen->depth=shared_depth->texture;
@@ -5751,7 +5787,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
     const bool color_fork=effects.color || LV.motion_capture || auxiliary_fork;
     const auto fork_reason=effects.color ? SceneForkReason::raster_color :
         auxiliary_fork ? SceneForkReason::raster_auxiliary : SceneForkReason::raster_motion_depth;
-    if(color_fork && !writable_scene(SC.gen.get(),fork_reason)) {refuse("sealed color allocation");return;}
+    if(color_fork && !writable_scene(SC.gen.get(),fork_reason,b.trace_display_bank ? b.input_source : 0)) {
+        refuse("sealed color allocation");return;
+    }
     if (effects.color) pointer_color_write(*SC.gen,b.input_source);
     const bool detach_backdrop=backdrop && LV.ops.size()!=fork_at;
     SC.gen->surface_layout.color=effects.color;
