@@ -133,7 +133,7 @@ namespace ps2::at1_items_pointer {Bridge::Bridge(std::string_view){}}
 namespace ps2::ipu {std::uint64_t decode_commands(){return 0;}}
 namespace ps2::at1_mono_audio {
 void reset(){++fixture::archive_audio_resets;}
-void source_state(ps2::state::Stream &s) { s.tag("mono-adx"); }
+void source_state(ps2::state::Stream &s) { s.tag("afs-audio"); }
 }
 namespace ps2::at1_archive_io {
 void reset() {}

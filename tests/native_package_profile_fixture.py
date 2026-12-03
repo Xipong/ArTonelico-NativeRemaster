@@ -37,6 +37,22 @@ def runtime_identity(modified_sources=None):
 
 
 def install(test, port, project, put, json_put):
+    original_modules = sys.modules.copy()
+    fixture_project = test.project.resolve()
+
+    def restore_project_imports():
+        for name, module in tuple(sys.modules.items()):
+            path = getattr(module, '__file__', None)
+            if not path or not Path(path).is_relative_to(fixture_project):
+                continue
+            if name in original_modules:
+                sys.modules[name] = original_modules[name]
+            else:
+                del sys.modules[name]
+
+    # The fixture's package helpers import their own source modules. Remove
+    # those bindings before another test opens a real ELF and project profile.
+    test.addCleanup(restore_project_imports)
     build = port.build_helper()
     runtime = project / 'upstream/runtime'
     mappings = {**build.native_profile_sources(), **build.POINTER_NATIVE_SOURCES,
