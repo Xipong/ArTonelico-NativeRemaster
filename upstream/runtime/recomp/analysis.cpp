@@ -206,8 +206,41 @@ std::vector<std::uint32_t> computed_branches(const Image &image, const Program &
     return found;
 }
 
-// Unlike the executable stubs above, this switch dereferences a table of absolute addresses. Admit only the complete
-// bounded form: normalize; unsigned range check; branch to default; shift by two; materialize base; add; load; jump.
+// A compiler may split the bound check across an unconditional J and its delay slot. Prove the sole direct
+// predecessor, exclude alternate discovered entries and physical fall-through, and check the exact SLTIU.
+// Scan the ELF text, not just the current discovery result: newly admitted cases must not bypass the guard.
+std::uint32_t split_indexed_bound(const Image &image, const Program &p, const Insn &previous,
+                                  const Insn &previous_delay, const Insn &guard, const Insn &delay,
+                                  std::uint32_t index, std::uint32_t offset) {
+    if (previous.op != Op::J || p.dynamic.count(previous.pc) || p.dynamic.count(previous_delay.pc) ||
+        previous_delay.op == Op::Invalid || flow(previous_delay.op) != Flow::None) return 0;
+    for (std::uint32_t pc = guard.pc; pc <= delay.pc; pc += 4)
+        if (p.entries.count(pc) || p.functions.count(pc)) return 0;
+
+    const auto [text_begin, text_end] = image.text();
+    std::uint32_t count = 0;
+    for (std::uint32_t pc = text_begin; pc < text_end; pc += 4) {
+        const auto word = image.word(pc, true);
+        if (!word) continue;
+        const Insn insn = decode(*word, pc);
+        const auto f = flow(insn.op);
+        if (f != Flow::Branch && f != Flow::BranchLikely && f != Flow::Jump && f != Flow::Call) continue;
+        const auto target = insn.branch_target_of();
+        if (target < guard.pc || target > delay.pc) continue;
+        if (count || insn.op != Op::J || target != guard.pc || pc == previous.pc ||
+            pc + 4 >= text_end || !p.is_code(pc) || !p.is_code(pc + 4) ||
+            p.dynamic.count(pc) || p.dynamic.count(pc + 4)) return 0;
+        const auto slot = image.word(pc + 4, true);
+        if (!slot) return 0;
+        const Insn bound = decode(*slot, pc + 4);
+        if (bound.op != Op::Sltiu || bound.rs() != index || bound.rt() != offset || bound.simm() <= 0) return 0;
+        count = static_cast<std::uint32_t>(bound.simm());
+    }
+    return count;
+}
+
+// Unlike the executable stubs above, these switches dereference a table of absolute addresses. Admit only a
+// proved unsigned bound and guard, followed by shift by two; materialize base; add; load; jump.
 std::vector<std::uint32_t> indexed_jump_targets(const Image &image, const Program &p, std::uint32_t jr_pc) {
     const auto [text_begin, text_end] = image.text();
     if (jr_pc < 36u || jr_pc > UINT32_MAX - 4u || jr_pc - 36u < text_begin || jr_pc + 4u >= text_end) return {};
@@ -216,26 +249,37 @@ std::vector<std::uint32_t> indexed_jump_targets(const Image &image, const Progra
     for (unsigned k = 0; k < 11; ++k) {
         const auto pc = begin + 4u * k;
         const auto word = image.word(pc, true);
-        if (!p.is_code(pc) || !word || p.dynamic.count(pc)) return {};
+        if (!word || (k >= 2 && (!p.is_code(pc) || p.dynamic.count(pc)))) return {};
         insns[k] = decode(*word, pc);
     }
     const auto &[normalize, bound, guard, slot, scale, high, low, add, load, jump, delay] = insns;
-    const std::uint32_t index = normalize.rt(), offset = bound.rt(), base = high.rt();
+    const std::uint32_t index = scale.rt(), offset = scale.rd(), base = high.rt();
     if (!index || !offset || !base || index == offset || offset == base || offset == 31) return {};
-    if (normalize.op != Op::Addiu || bound.op != Op::Sltiu || bound.rs() != index || bound.simm() <= 0) return {};
     if (guard.op != Op::Beq || guard.rs() != offset || guard.rt() != 0) return {};
     const auto fallback = guard.branch_target();
     if (!p.is_code(fallback) || (fallback >= begin && fallback <= delay.pc)) return {};
-    // Only accept a nop or the independent LD epilogue restore used by this compiler's guard delay slot.
-    if (slot.word != 0 && !(slot.op == Op::Ld && slot.rt() != index)) return {};
-    if (scale.op != Op::Sll || scale.rt() != index || scale.rd() != offset || scale.sa() != 2) return {};
+    if (scale.op != Op::Sll || scale.sa() != 2) return {};
     if (high.op != Op::Lui || low.op != Op::Addiu || low.rs() != base || low.rt() != base) return {};
     if (add.op != Op::Addu || add.rs() != offset || add.rt() != base || add.rd() != offset) return {};
     if (load.op != Op::Lw || load.rs() != offset || load.rt() != offset || load.simm() != 0) return {};
     if (jump.op != Op::Jr || jump.rs() != offset || delay.op == Op::Invalid || flow(delay.op) != Flow::None) return {};
 
+    std::uint32_t count = 0;
+    if (normalize.op == Op::Addiu && normalize.rt() == index &&
+        bound.op == Op::Sltiu && bound.rs() == index && bound.rt() == offset && bound.simm() > 0 &&
+        p.is_code(normalize.pc) && p.is_code(bound.pc) &&
+        !p.dynamic.count(normalize.pc) && !p.dynamic.count(bound.pc)) {
+        // Only accept a nop or the independent LD epilogue restore used by this compiler's guard delay slot.
+        if (slot.word != 0 && !(slot.op == Op::Ld && slot.rt() != index)) return {};
+        count = static_cast<std::uint32_t>(bound.simm());
+    } else {
+        count = split_indexed_bound(image, p, normalize, bound, guard, delay, index, offset);
+        // The split retail form computes the default-path index in the guard's delay slot.
+        // On the table path it is overwritten by LUI; neither the checked index nor offset is changed.
+        if (!count || base == index || slot.op != Op::Addiu || slot.rt() != base ||
+            slot.rs() != index || slot.simm() != -static_cast<std::int32_t>(count)) return {};
+    }
     const std::uint32_t table = (high.uimm() << 16) + static_cast<std::uint32_t>(low.simm());
-    const auto count = static_cast<std::uint32_t>(bound.simm());
     const auto end = std::uint64_t(table) + 4u * count;
     // ELF load segments may be RWX even when .rodata and .text are distinct. Check both .text and the loaded image.
     if ((table & 3u) || end > (std::uint64_t{1} << 32) || (table < text_end && end > text_begin)) return {};
