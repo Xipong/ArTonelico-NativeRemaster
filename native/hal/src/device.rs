@@ -107,6 +107,7 @@ pub(crate) struct Device {
     // The allocator's ash::Device is non-owning. Free its blocks before the
     // Vulkan device, including empty cached blocks, in Device::drop.
     pub allocator: Mutex<ManuallyDrop<Allocator>>,
+    pub image_allocator: Mutex<ManuallyDrop<Allocator>>,
     pub limits: At1HalLimits,
     pub features: Vec<u32>,
     pub vk_features: vk::PhysicalDeviceFeatures,
@@ -191,6 +192,7 @@ impl Drop for Device {
                 self.raw.destroy_pipeline_cache(cache.raw, None);
             }
             self.raw.destroy_semaphore(self.timeline, None);
+            ManuallyDrop::drop(self.image_allocator.get_mut());
             ManuallyDrop::drop(self.allocator.get_mut());
             self.raw.destroy_device(None);
         }
@@ -723,6 +725,29 @@ unsafe fn open_device(
             return Err(format!("create Vulkan allocator: {e}"));
         }
     };
+    // Linear buffers and optimal images have independent suballocation pools.
+    // Keeping their VkDeviceMemory objects separate avoids mixed-granularity
+    // fragmentation and makes transfer source/destination ownership explicit.
+    // Image blocks are still pooled and grow lazily; they are not per-image
+    // dedicated allocations or an unconditional large startup reservation.
+    let image_allocator = match Allocator::new(&AllocatorCreateDesc {
+        instance: adapter.instance.raw.clone(),
+        device: raw.clone(),
+        physical_device: adapter.raw,
+        debug_settings: Default::default(),
+        buffer_device_address: false,
+        allocation_sizes: AllocationSizes::new(32 * MIB, 4 * MIB)
+            .with_max_device_memblock_size(64 * MIB)
+            .with_max_host_memblock_size(16 * MIB),
+    }) {
+        Ok(allocator) => allocator,
+        Err(e) => {
+            drop(allocator);
+            raw.destroy_semaphore(timeline, None);
+            raw.destroy_device(None);
+            return Err(format!("create Vulkan image allocator: {e}"));
+        }
+    };
     let queue = raw.get_device_queue(adapter.queue_family, 0);
     let debug = adapter
         .instance
@@ -736,6 +761,7 @@ unsafe fn open_device(
         encoder_pool: Default::default(),
         state: Mutex::new(commands::QueueState::new(timing)),
         allocator: Mutex::new(ManuallyDrop::new(allocator)),
+        image_allocator: Mutex::new(ManuallyDrop::new(image_allocator)),
         limits: adapter.limits,
         features: adapter.features.clone(),
         vk_features,

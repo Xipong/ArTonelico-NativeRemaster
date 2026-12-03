@@ -194,7 +194,7 @@ impl Drop for Texture {
         if let TextureStorage::Owned(allocation) = &mut self.storage {
             unsafe { self.device.raw.destroy_image(self.raw, None) }
             if let Some(allocation) = allocation.take() {
-                if let Err(e) = self.device.allocator.lock().free(allocation) {
+                if let Err(e) = self.device.image_allocator.lock().free(allocation) {
                     self.device.report_error(
                         At1HalErrorType_Internal,
                         &format!("free image allocation: {e}"),
@@ -647,13 +647,16 @@ unsafe fn create_texture(
     } else {
         AllocationScheme::GpuAllocatorManaged
     };
-    let allocation = match device.allocator.lock().allocate(&AllocationCreateDesc {
-        name: &label,
-        requirements: memory_requirements,
-        location: MemoryLocation::GpuOnly,
-        linear: false,
-        allocation_scheme: scheme,
-    }) {
+    let allocation = match device
+        .image_allocator
+        .lock()
+        .allocate(&AllocationCreateDesc {
+            name: &label,
+            requirements: memory_requirements,
+            location: MemoryLocation::GpuOnly,
+            linear: false,
+            allocation_scheme: scheme,
+        }) {
         Ok(value) => value,
         Err(e) => {
             device.raw.destroy_image(raw, None);
@@ -665,7 +668,7 @@ unsafe fn create_texture(
         .bind_image_memory(raw, allocation.memory(), allocation.offset())
     {
         device.raw.destroy_image(raw, None);
-        let _ = device.allocator.lock().free(allocation);
+        let _ = device.image_allocator.lock().free(allocation);
         return Err(format!("bind image memory: {e}"));
     }
     device.debug_name(raw, &label);
