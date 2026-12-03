@@ -1,4 +1,5 @@
 #include "simulation_clock.hpp"
+#include "ps2/at1_hitch_history.hpp"
 #include <cassert>
 #include <cstdio>
 #include <vector>
@@ -32,6 +33,7 @@ void SDL_Delay(unsigned ms) {
 struct Post { std::uint64_t at, target, frequency; };
 std::vector<Post> posts;
 struct TimedSourcePost {
+    std::uint64_t source=1;
     void post(std::uint64_t target = 0, std::uint64_t hz = 0) const {
         posts.push_back({counter, target, hz});
     }
