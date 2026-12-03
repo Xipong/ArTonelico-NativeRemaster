@@ -179,7 +179,8 @@ private:
                 auto next = queue_.end();
                 for (auto entry = queue_.begin(); entry != queue_.end(); ++entry)
                     if (entry->work && (next == queue_.end() || entry->order < next->order)) next = entry;
-                work = std::move(next->work);
+                // Claim the request once. A small std::function can remain callable after a move.
+                work.swap(next->work);
             }
             work();
         }
