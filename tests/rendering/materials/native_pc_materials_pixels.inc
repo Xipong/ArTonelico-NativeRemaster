@@ -989,6 +989,120 @@ void atlas_framebuffer_only_coverage() {
     }
 }
 
+void qmap_quad_coverage_pixels() {
+    enum class Shape { regular,mirror,tilted,folded,viewport_edge,near_edge,rounded_diagonal };
+    constexpr unsigned depth_format=0x3au; // Viola field Z16S
+    constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x50434d5131ull;
+    Layer leaf;
+    leaf.x=12;leaf.y=8;leaf.w=32;leaf.h=32;leaf.z=200;
+    leaf.image=image;leaf.texels={0x80486820u,0x20803090u,0x80a04040u,0x20985070u};
+    leaf.blend=Blend::over;leaf.alpha_test=true;leaf.alpha_fail=1;
+    const auto kind_one=scene_source::field_qmap_resource|(1ull<<48);
+    const auto source=[&](Shape shape,bool qmap) {
+        auto draw=recipe(leaf,PSMCT24,1,depth_format);
+        if (qmap) draw.source.resource=kind_one|0x12000u;
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*draw.source.geometry);
+        mesh->topology=scene_source::WorldTopology::strip;
+        mesh->vertices[3]=mesh->vertices[4];
+        mesh->vertices.resize(4);mesh->count=4;
+        if (shape==Shape::folded) mesh->vertices[3].local={22.f,17.f,240.f,1.f};
+        if (shape==Shape::rounded_diagonal) mesh->vertices[3].local={28.015625f,24.015625f,200.f,1.f};
+        // render_world<1> supplies local strip corners, a billboard basis
+        // from the field context and an independent anchor from the room.
+        for (auto &vertex:mesh->vertices) {
+            vertex.local[0]-=2.f;vertex.local[1]-=1.f;
+        }
+        draw.source.space=scene_source::WorldSpace::billboard;
+        draw.source.source.anchor={2.f,1.f,0.f,1.f};
+        draw.source.source.billboard={identity[0],identity[1],identity[2]};
+        if (shape==Shape::tilted) draw.source.source.billboard[1][0]=.125f;
+        draw.source.geometry=std::move(mesh);
+        auto &camera=draw.source.source.camera;
+        if (shape==Shape::mirror) {
+            camera.projection[0][0]=-1.f;
+            camera.projection[3][0]=width;
+        }
+        if (shape==Shape::viewport_edge) camera.view[3][0]=-18.f;
+        if (shape==Shape::near_edge) {
+            camera.projection[0][3]=.03125f;
+            camera.projection[3][3]=-.5f;
+        }
+        return draw;
+    };
+    struct Drawn {Pixels pixels;unsigned calls{};};
+    const auto original=[&](Shape shape,bool qmap) {
+        initialize(PSMCT24,width,height,depth_format);
+        const auto start=pc_material_draws;
+        auto result=render({source(shape,qmap)});
+        return Drawn{std::move(result),pc_material_draws-start};
+    };
+    const auto compare=[](const Drawn &wanted,const Drawn &actual,unsigned expected,const char *label) {
+        if (wanted.pixels.color!=actual.pixels.color || wanted.pixels.depth!=actual.pixels.depth ||
+            wanted.calls!=3 || actual.calls!=expected) {
+            std::cerr<<label<<" HAL draws "<<wanted.calls<<" -> "<<actual.calls<<'\n';
+            throw std::runtime_error("Qmap quad coverage changed authored RGBA, depth, or gate ordering");
+        }
+    };
+    const auto indirect=std::exchange(g_gpu.world_indirect,false);
+    const auto tracking=std::exchange(pc_track_materials,true);
+    for (const auto shape:{Shape::regular,Shape::mirror,Shape::tilted,Shape::folded,Shape::viewport_edge,
+                           Shape::near_edge,Shape::rounded_diagonal}) {
+        const auto wanted=original(shape,false),actual=original(shape,true);
+        const bool disjoint=shape==Shape::regular || shape==Shape::mirror || shape==Shape::tilted;
+        compare(wanted,actual,disjoint ? 2 : 3,"source quad");
+        if (shape==Shape::regular) {
+            oracle(actual.pixels,std::span(&leaf,1),PSMCT24,"shared strip diagonal and nonzero FB_ONLY",1);
+            const auto failed=12u*width+32u;
+            need(actual.pixels.color[failed]!=background && actual.pixels.depth[failed]==0.f,
+                 "FB_ONLY fixture needs real color contribution without depth");
+        }
+    }
+
+    const auto sample=[&](float eye,bool qmap,bool move_anchor=false) {
+        initialize(PSMCT24,width,height,depth_format);
+        hw::scene_motion_capture(true);
+        auto draw=source(Shape::regular,qmap);
+        const auto left=queue(draw);
+        submit(encode());
+        need(left->prepared_native && left->prepared_native->ready,"Qmap retained source preparation");
+        draw.source.frame=2;draw.source.source.camera.sample=2;
+        auto &camera=draw.source.source.camera;
+        camera.eye={eye,0,0,1};camera.view=scene_camera::view_from_pose(camera.axes,camera.eye,camera.bias_zoom);
+        if (move_anchor) draw.source.source.anchor[0]+=4.f;
+        const auto right=queue(draw);
+        submit(encode());
+        auto staging=make_gen(width,height,width,height);
+        LOp opening{};opening.picture_layout=0x514d4150;
+        opening.motion_clear=std::array<std::uint8_t,4>{background&255u,(background>>8)&255u,
+            (background>>16)&255u,background>>24};
+        motion_begin_native(*staging,opening);
+        auto &frame=*staging->motion->native;
+        frame.picture=1;
+        const OrderedSceneFrame::WorldKey key{draw.source.lifetime,draw.source.instance};
+        frame.world_nodes.emplace(key,left);
+        frame.actions.emplace_back(left);
+        auto next=frame;next.identity=std::make_shared<const unsigned>(0);next.picture=2;
+        next.world_nodes.at(key)=right;
+        const auto output=::at1::wgpu_scene::HeldSceneTarget::retain({0x514d4150,width,height},
+            0x514d4150,staging->color,staging->depth,65535u);
+        need(bool(output),"retain Qmap sample target");
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        need(frame.prepare_pair(next,encoder),"prepare Qmap quad camera pair");
+        const auto before=pc_material_draws;
+        need(frame.record_sample(next,{1,2},encoder,*output),"sample Qmap quad camera pair");
+        auto result=read(encoder,output->color(),output->depth());
+        return Drawn{std::move(result),pc_material_draws-before};
+    };
+    compare(sample(-6.f,false),sample(-6.f,true),2,"sampled interior quad");
+    compare(sample(28.f,false),sample(28.f,true),3,"sampled quad crossing viewport edge");
+    compare(sample(-6.f,false,true),sample(-6.f,true,true),3,"sampled GPU anchor");
+
+    hw::scene_motion_capture(false);
+    pc_track_materials=tracking;
+    g_gpu.world_indirect=indirect;
+    std::puts("PASS Qmap quad partitions preserve exact RGBA8 and D32 in source and sampled frames.");
+}
+
 void textured_alpha_comparisons() {
     using A=AlphaTest;
     constexpr unsigned reference=64,fail_modes=4;
@@ -1069,6 +1183,7 @@ void pixels() {
     overlapping_coverage_pixels();
     additive_depth_only_rejection();
     atlas_framebuffer_only_coverage();
+    qmap_quad_coverage_pixels();
     textured_alpha_comparisons();
     model_pixels();
     std::puts("PASS PC materials: CT24/CT32 blends, cutouts, zero-alpha depth, crossing depths and accumulated layers.");
