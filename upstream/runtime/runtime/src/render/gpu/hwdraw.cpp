@@ -1374,7 +1374,7 @@ bool build_layouts(Context &c) {
 } // namespace
 
 bool try_motion_allocation(const std::function<bool()> &allocate) {
-    if (!g_gpu.ctx || (g_gpu.ctx->motion_allocation_idle && !g_gpu.ctx->motion_allocation_idle())) return false;
+    if (!g_gpu.ctx) return false;
     return allocate();
 }
 

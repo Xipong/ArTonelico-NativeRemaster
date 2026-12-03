@@ -35,7 +35,6 @@ struct Context {
     bool parallel_material_startup = false; // opt in only on the known Vulkan C-ABI path
     void (*drain_pending_submit)() = nullptr; // synchronous callers have no worker to drain
     bool discrete_adapter = false;
-    bool (*motion_allocation_idle)() = nullptr; // no concurrent optional Finish during device-global scopes
     // Borrowed only for synchronous scene_init. The caller supplies the
     // already validated native canvas module.
     At1HalShaderModule startup_canvas_module{};

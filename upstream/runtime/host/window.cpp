@@ -1624,19 +1624,14 @@ void service_gpu_presentation([[maybe_unused]] bool allow_repeat = true, [[maybe
 }
 
 #ifdef PS2_GPU
-// Give the finish worker an early nominal recording. A finished held-world
-// draw can enter the spare GPU slot before its visual deadline. Mandatory
-// sources and a due slow midpoint keep their existing presentation turns.
+// A sealed slow midpoint may use a spare turn before the next native source.
+// Mandatory source deadlines retain their existing priority.
 void service_midpoint_before_native(ps2::tail_trace::WindowPresentTrace *trace) {
     if (g_menu_redraw) return;
     const auto now=host_presentation::Clock::now();
     const auto work=next_motion_work(now);
     if (!work.slot.ordinal) return;
-    if (work.adaptive) {
-        if (now>=work.wake) service_gpu_presentation(false,trace,true);
-    } else {
-        ps2::renderer::gpu::prepare_nominal_motion(work.slot);
-    }
+    if (work.adaptive && now>=work.wake) service_gpu_presentation(false,trace,true);
 }
 #endif
 
