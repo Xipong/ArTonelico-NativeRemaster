@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -21,6 +22,14 @@ void set_buttons(int pad, std::uint16_t pressed_mask);
 void set_axis(int pad, int axis, std::uint8_t value);
 void set_pressure(int pad, int button, std::uint8_t value);
 void set_connected(int pad, bool connected);
+struct ControllerSample {
+    bool connected{};
+    std::uint16_t buttons{};
+    std::array<std::uint8_t, 4> axes{};
+    std::array<std::uint8_t, 12> pressure{};
+};
+ControllerSample controller_sample(unsigned port);
+bool set_controller_motors(unsigned port, bool small, std::uint8_t large);
 std::uint16_t rumble(int pad);
 void flush_cards();
 void flush_cards_now(bool hurry);

@@ -172,6 +172,8 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_native_music.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_audio_contract.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_mono_audio.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_native_controller.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_native_controller.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_audio_trace.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_hse_owner_epoch.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_hse_timeline.hpp"

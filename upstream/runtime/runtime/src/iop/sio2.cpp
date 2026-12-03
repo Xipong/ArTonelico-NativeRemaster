@@ -35,6 +35,7 @@ namespace ps2::iop::sio2 {
 namespace {
 
 constexpr std::uint8_t kDigital = 0x41, kAnalog = 0x73, kPressure = 0x79, kConfig = 0xF3;
+constexpr std::array kPressureButtons{5, 7, 4, 6, 12, 13, 14, 15, 10, 11, 8, 9};
 
 struct Pad {
     bool connected = false;
@@ -156,10 +157,9 @@ void controller(int port, std::size_t at, std::uint32_t out_size) {
             put(7, p.axes[2]);
             put(8, p.axes[3]);
         }
-        if (p.mode == kPressure) {
-            static const int kBits[12] = {5, 7, 4, 6, 12, 13, 14, 15, 10, 11, 8, 9};
-            for (int i = 0; i < 12; ++i) put(9 + static_cast<std::size_t>(i), (p.buttons >> kBits[i]) & 1u ? f.pressure[kBits[i]] : 0x00);
-        }
+        if (p.mode == kPressure)
+            for (std::size_t i = 0; i < kPressureButtons.size(); ++i)
+                put(9 + i, (p.buttons >> kPressureButtons[i]) & 1u ? f.pressure[kPressureButtons[i]] : 0);
     };
     switch (cmd) {
     case 0x40:
@@ -176,7 +176,7 @@ void controller(int port, std::size_t at, std::uint32_t out_size) {
             if (f.motors[i] == 0x00) small = in[3 + i] & 1u;
             if (f.motors[i] == 0x01) large = in[3 + i];
         }
-        f.rumble.store(static_cast<std::uint16_t>(small | (large << 8)), std::memory_order_relaxed);
+        set_controller_motors(port, small != 0, large);
         break;
     }
     case 0x43:
@@ -1025,7 +1025,27 @@ void set_pressure(int pad, int button, std::uint8_t value) {
 }
 
 void set_connected(int pad, bool connected) {
-    if (pad >= 0 && pad < 2) g_pads[pad].connected = g_plugged[pad] = connected;
+    if (pad < 0 || pad >= 2) return;
+    g_pads[pad].connected = g_plugged[pad] = connected;
+    if (!connected) g_feel[pad].rumble.store(0, std::memory_order_relaxed);
+}
+
+ControllerSample controller_sample(unsigned port) {
+    if (port >= std::size(g_pads)) return {};
+    const auto &pad = g_pads[port];
+    ControllerSample sample{pad.connected, pad.buttons};
+    std::ranges::copy(pad.axes, sample.axes.begin());
+    for (std::size_t i = 0; i < kPressureButtons.size(); ++i) {
+        const auto button = kPressureButtons[i];
+        if ((pad.buttons >> button) & 1u) sample.pressure[i] = g_feel[port].pressure[button];
+    }
+    return sample;
+}
+
+bool set_controller_motors(unsigned port, bool small, std::uint8_t large) {
+    if (port >= std::size(g_pads) || !g_pads[port].connected) return false;
+    g_feel[port].rumble.store(static_cast<std::uint16_t>(small | (large << 8)), std::memory_order_relaxed);
+    return true;
 }
 
 std::uint16_t rumble(int pad) { return pad >= 0 && pad < 2 ? g_feel[pad].rumble.load(std::memory_order_relaxed) : 0; }

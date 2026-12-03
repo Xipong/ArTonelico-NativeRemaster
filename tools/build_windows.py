@@ -151,6 +151,7 @@ TEXTURE_LABEL_TOOLS = ('tools/instrument_texture_label_units.py', 'tools/build_n
 # self-contained producers must not acquire today's lazy-import dependencies.
 COMPOSITION_IMPORTS = {
     'instrument_fmv_units': ('instrument_widescreen_units',),
+    'instrument_controller_units': ('instrument_fastboot_units',),
     'instrument_scene_units': ('instrument_widescreen_units',),
     'instrument_texture_label_units': ('instrument_ui_text_units', 'instrument_name_text_units', 'instrument_widescreen_units'),
     'instrument_name_text_units': ('compile_native_text_overlay', 'compile_native_ui_text', 'instrument_text_units',
@@ -1295,12 +1296,13 @@ def patch_game_archive(admitted: dict, objects: dict, delta: Path, staged: Path,
 # stage owns generated/, so no partially instrumented executable is produced.
 FMV_PRODUCER_HEADERS = ('runtime/include/at1_fmv_hooks.hpp', 'runtime/include/at1_fmv_frame.hpp')
 NATIVE_API_TRANSFORMS = frozenset(('fastboot', 'pointer', 'dialogue_pointer', 'recipe_pointer',
-                                   'menu_keyboard', 'battle_pointer', 'save_backgrounds', 'screen'))
+                                   'controller', 'menu_keyboard', 'battle_pointer', 'save_backgrounds', 'screen'))
 NATIVE_TRANSFORMS = (
     ('text', 'at1-text-instrumentation.json'),
     ('fastboot', 'fastboot-hooks-receipt.json'),
     ('widescreen', 'at1-widescreen-instrumentation.json'),
     ('fmv', 'at1-fmv-instrumentation.json'),
+    ('controller', 'at1-controller-instrumentation.json'),
     ('dialogue_pointer', 'dialogue-pointer-hooks-receipt.json'),
     ('pointer', 'pointer-hooks-receipt.json'),
     ('recipe_pointer', 'recipe-pointer-hooks-receipt.json'),
@@ -1328,8 +1330,10 @@ def run_native_stage(mode, script, source, output, elf, receipt_name, binding, r
     def produce():
         if mode in NATIVE_API_TRANSFORMS:
             options = {'desktop_modal': True} if mode in ('pointer', 'recipe_pointer') else {}
+            if mode == 'controller':
+                options = {'runtime': runtime}
             record = apply_api_transform(script, source, output, elf, **options)
-            if mode in ('battle_pointer', 'menu_keyboard', 'save_backgrounds', 'screen'):
+            if mode in ('controller', 'battle_pointer', 'menu_keyboard', 'save_backgrounds', 'screen'):
                 if json.loads(result.read_text()) != record:
                     raise ValueError(mode + ' instrumenter receipt/return mismatch')
             else:
@@ -1612,6 +1616,12 @@ def main() -> int:
             transformed = run_native_stage(mode, script, stage, result, elf, result_name, binding,
                                            run, runtime=runtime, cache=stage_cache)
             if mode in NATIVE_API_TRANSFORMS:
+                if mode == 'controller':
+                    modules = ('native/at1_native_controller.cpp', 'native/at1_native_controller.hpp')
+                    adapters = ('runtime/src/iop/sio2.cpp', 'runtime/src/iop/sio2.hpp')
+                    expected = {name: canonical_sources[name] for name in modules}
+                    expected.update({'upstream/runtime/' + name: source['source_files'][name] for name in adapters})
+                    same_binding(transformed.get('module_sources', {}), expected, 'controller module source binding')
                 if mode in ('pointer', 'recipe_pointer', 'menu_keyboard'):
                     receipt[mode + '_hooks']['staged_adapter_sources'] = validate_pointer_sources(runtime, transformed, mode=mode)
                 if mode == 'recipe_pointer':
@@ -1632,8 +1642,13 @@ def main() -> int:
                                  'Save Backgrounds module source binding')
                     receipt['save_backgrounds_hooks']['staged_module_sources'] = {
                         save_header: canonical_sources[save_header]}
-                receipt[mode + '_hooks']['execution'] = ('instrument(source, destination, elf, desktop_modal=True)'
-                                                         if mode in ('pointer', 'recipe_pointer') else 'instrument(source, destination, elf)')
+                if mode in ('pointer', 'recipe_pointer'):
+                    execution = 'instrument(source, destination, elf, desktop_modal=True)'
+                elif mode == 'controller':
+                    execution = 'instrument(source, destination, elf, runtime=runtime)'
+                else:
+                    execution = 'instrument(source, destination, elf)'
+                receipt[mode + '_hooks']['execution'] = execution
             else:
                 receipt[mode + '_hooks']['binding'] = {'path': str(generated / binding.name), **file_binding(binding)}
                 if mode in ('ui_text', 'name_text', 'texture_label'):
