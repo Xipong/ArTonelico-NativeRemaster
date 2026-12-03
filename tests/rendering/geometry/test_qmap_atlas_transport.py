@@ -133,6 +133,8 @@ def test_qmap_field_registry_projection_matches_retail(tmp_path):
     fixture+='void native_begin(Cpu &c) {\n'+scene.block(owned,0x1b0088,0x1b0090)+'}\n'
     for owner in field_rooms.SPANS:
         field_rooms.verify((raw/owner).read_text(),owner,image)
+    material_files={owner:(raw/owner).read_bytes() for owner,*_ in field_rooms.ROOM_MATERIAL_SPANS}
+    field_rooms.verify_room_material(material_files,image)
     owner='unit_0018.cpp'
     rejected=(raw/owner).read_text()
     native_rejected=field_rooms.instrument(rejected,owner,image)
@@ -140,6 +142,34 @@ def test_qmap_field_registry_projection_matches_retail(tmp_path):
         for lane,lo,hi in (('depth',0x160e18,0x160e74),('field',0x160e74,0x160f0c)):
             body=scene.block(source,lo,hi)
             fixture+=f'void {prefix}_rejected_{lane}(Cpu &c,unsigned depth=0) {{\n'+body+'}\n'
+    stage_material=(raw/'unit_0016.cpp').read_text()
+    def replace_line(body, fragment, new):
+        matching=[line for line in body.splitlines() if fragment in line]
+        assert len(matching)==1
+        return body.replace(matching[0],new)
+
+    sampler=scene.block(stage_material,0x159e0c,0x159e50)
+    sampler=replace_line(sampler,'goto dispatch_entry;',
+                         '    check(c.r[15].w[0]==0x159f38u,"retail sampler table"); goto L_00159F38;')
+    fixture+='void retail_sampler(Cpu &c,unsigned depth) {\n'+sampler
+    fixture+=scene.block(stage_material,0x159f38,0x159fb4)+'}\n'
+    material=(raw/'unit_0017.cpp').read_text()
+    begin=scene.block(material,0x15f840,0x15f8a0)
+    begin=replace_line(begin,'[[clang::musttail]] return unit_0018',
+                       '    check(c.r[15].d[0]!=0,"retail descriptor range"); c.r[16].d[0]=c.r[5].d[0];')
+    begin=replace_line(begin,'goto dispatch_entry;',
+                       '    check(c.r[15].w[0]==0x160cccu,"retail material table"); goto L_00160CCC;')
+    fixture+='void retail_blend_begin(Cpu &c,unsigned depth) {\n'+begin
+    fixture+=scene.block(rejected,0x160ccc,0x160d38)+'}\n'
+    body=scene.block(rejected,0x160d38,0x160e18)
+    fixture+='void retail_hidden_suffix(Cpu &c,unsigned depth) {\n'+body+'}\n'
+    finish=material_files['unit_0005.cpp'].decode()
+    fixture+='void retail_blend_callback(Cpu &c,unsigned entry,unsigned depth) {\n'
+    fixture+='    if(entry==144)goto L_001164E4;\n    check(entry==142,"retail blend callback");\n'
+    fixture+=scene.block(finish,0x1164b8,0x116510)+'}\n'
+    screen=material_files['unit_0003.cpp'].decode()
+    fixture+='void retail_screen_blend(Cpu &c,unsigned depth) {\n'
+    fixture+=scene.block(screen,0x10ecdc,0x10ed04)+'}\n'
     (tmp_path/'retail_field_registry_projection.inc').write_text(fixture)
 
     exe=tmp_path/'field-registry-projector'

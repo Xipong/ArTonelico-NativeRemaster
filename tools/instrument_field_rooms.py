@@ -57,6 +57,19 @@ STAGE_MATERIAL_SPANS = (
      'cf76cf2ebc0b83f7ecfeaae4e590cd4dffd7367c0fee9e4e3a431667a44bde58'),
 )
 
+ROOM_MATERIAL_SPANS = (
+    ('unit_0017.cpp',0x15f840,0x15f8a0,'1c2d4be032d41eabf8479862622b8061309b4f62a0961fc81432118445a0961a',
+     'f234592a5e64309c33c5618794a9a750fbd89794ffc6099f9a1e59769506bef1'),
+    ('unit_0018.cpp',0x160ccc,0x160d38,'cd45929cb03000cd085c93c76c493757da4fc224e14b2c32446f2778e6827058',
+     'a54978bdb1fc8e64a50c737ab301a528d97a985b438b0e37515b8cd019bd9a83'),
+    ('unit_0018.cpp',0x160d38,0x160e18,'55aadc825a96e438a1c326173b89b6599bbbca9d7f01e85fd80a36da67a99a32',
+     '06caa6d9b51e83b0dbb21773b8327c4d0e99c5f3a2ff476e429a2521bc701317'),
+    ('unit_0005.cpp',0x1164b8,0x116510,'17add8cdb7abdfe2777bd770de8b2572fb7edf6416edab5e90dac05333bc1d4f',
+     '9e66ef6d00f959f3185f670e59cfe71ddee25f1187694d433fc37449aafd7a3d'),
+    ('unit_0003.cpp',0x10ecdc,0x10ed04,'8d41ab5ce309031b069a9e27307d19ecbb29a12cffca6b9767fac0d5bc7c029d',
+     '36b52517ec7eb74636a53b45c613a68e39944046a7bc649a762e1e202a4459ee'),
+)
+
 
 def verify(source, owner, image):
     for lo, hi, aot, elf in SPANS[owner]:
@@ -72,6 +85,14 @@ def verify_stage_material(source,image):
     for address in (0x992a9c,0x992aa0):
         if image.u32(address)!=0x159f38:
             raise ValueError('stage Type 50/51 clamp author drift')
+
+def verify_room_material(files, image):
+    for owner,lo,hi,aot,elf in ROOM_MATERIAL_SPANS:
+        if sha(block(files[owner].decode(),lo,hi).encode())!=aot or sha(image.read(lo,hi-lo))!=elf:
+            raise ValueError(f'field material source drift at {lo:#x}')
+    for address,value in ((0x992f84,0x160ccc),(0x992f88,0x160ccc),(0x94b1e4,0x44),(0x94b1ec,0x48)):
+        if image.u32(address)!=value:
+            raise ValueError(f'field material table drift at {address:#x}')
 
 
 def replace_once(source, old, new):
@@ -188,6 +209,14 @@ def instrument_rejection(source):
             f'set32(c.r[16], {ROOMS}.first_rejected(c.r[5].w[0],{depth},c.r[4].w[0]));')
         new = new.replace('set32(c.r[16], c.r[16].w[0] + 48u);',
                           f'set32(c.r[16], {ROOMS}.next_rejected(c.r[16].w[0]));')
+        label = 'L_00160E3C:\n' if depth == 'true' else 'L_00160EA0:\n'
+        advance = '        goto L_00160E50;\n' if depth == 'true' else (
+            f'        set32(c.r[16], {ROOMS}.next_rejected(c.r[16].w[0]));\n'
+            '        goto L_00160EE8;\n')
+        new = replace_once(new, label, label +
+            '    if (ps2::at1_qmap_material::apply_hidden('
+            f'c,c.r[17].w[0],c.r[16].w[0],{depth})) {{\n'
+            + advance + '    }\n')
         source = replace_once(source, body, new)
     return source
 
@@ -223,4 +252,5 @@ def instrument(source, owner, image=None, verify_text=True):
         return instrument_stage(source,owner)
     transform = {'unit_002B.cpp':instrument_lifetime, 'unit_002C.cpp':instrument_events,
                  'unit_002E.cpp':instrument_depth, 'unit_0018.cpp':instrument_rejection}[owner]
-    return '#include "at1_field_rooms.hpp"\n' + transform(source)
+    header = 'at1_qmap_material.hpp' if owner == 'unit_0018.cpp' else 'at1_field_rooms.hpp'
+    return f'#include "{header}"\n' + transform(source)

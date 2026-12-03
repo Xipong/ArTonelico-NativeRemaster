@@ -25,6 +25,7 @@ class Rooms {
 public:
     static constexpr unsigned max_rooms=2048;
     enum class Lane { field, depth };
+    enum class QmapBlend { inherit, ignored_high_flags, additive };
 
     struct Room {
         unsigned address{};
@@ -58,6 +59,7 @@ public:
         groups_.clear();
         addresses_.clear();
         rejected_steps_.clear();
+        qmap_materials_.clear();
         proximity_.clear();
         indexed_=false;
     }
@@ -73,8 +75,10 @@ public:
     void retire(unsigned index) {
         if(const auto *room=at(index)) {
             addresses_.erase(room->address);
-            for(unsigned placement=room->roster;placement<room->roster_end;placement+=48u)
+            for(unsigned placement=room->roster;placement<room->roster_end;placement+=48u) {
                 rejected_steps_.erase(placement);
+                qmap_materials_.erase(placement);
+            }
             rooms_[index].address=0;
             indexed_=false;
         }
@@ -120,6 +124,12 @@ public:
     [[nodiscard]] unsigned next_rejected(unsigned placement) const {
         const auto it=rejected_steps_.find(placement);
         return it==rejected_steps_.end() ? placement+48u : it->second;
+    }
+
+    [[nodiscard]] std::optional<QmapBlend> qmap_material(unsigned placement) const {
+        const auto it=qmap_materials_.find(placement);
+        if(it==qmap_materials_.end())return {};
+        return it->second;
     }
 
     // A source effect grows or fades room appearance around a world point.
@@ -239,6 +249,7 @@ private:
             }
         }
         std::vector<std::pair<unsigned,unsigned>> effects;
+        std::vector<std::pair<unsigned,QmapBlend>> materials;
         auto next=room.roster_end;
         for(unsigned placement=room.roster_end;placement>room.roster;) {
             placement-=48;
@@ -250,15 +261,19 @@ private:
             const auto row=read32(descriptor)+20u*std::int16_t(ld16(descriptor+8));
             if(!span(row,16))throw std::runtime_error("invalid field material row");
             const auto mode=std::int16_t(ld16(row+14));
+            const auto blend=mode<256 ? QmapBlend::inherit :
+                (mode&0x100) ? QmapBlend::additive : QmapBlend::ignored_high_flags;
+            if(type==50 || type==51)materials.emplace_back(placement,blend);
             const bool dynamic=type<0 || type>53 || type==30 || type==31 ||
                 type==32 || type==33 || type==43 || type==45 || type==52 || type==53;
-            const bool consumed=dynamic || (mode>=256 && (mode&0x100));
+            const bool consumed=dynamic || blend==QmapBlend::additive;
             if(consumed || placement==room.roster)effects.emplace_back(placement,next);
             if(consumed)next=placement;
         }
         room.reject_first=next;
         proximity_.insert(nearby.begin(),nearby.end());
         rejected_steps_.insert(effects.begin(),effects.end());
+        qmap_materials_.insert(materials.begin(),materials.end());
         groups_[room.group].push_back(index);
         addresses_.emplace(address,index);
         rooms_.push_back(room);
@@ -293,6 +308,7 @@ private:
     std::map<std::int16_t,std::vector<unsigned>> groups_;
     std::array<LaneIndex,2> lanes_;
     std::unordered_map<unsigned,unsigned> rejected_steps_;
+    std::unordered_map<unsigned,QmapBlend> qmap_materials_;
     std::multimap<double,Proximity> proximity_;
     bool indexed_{};
 };

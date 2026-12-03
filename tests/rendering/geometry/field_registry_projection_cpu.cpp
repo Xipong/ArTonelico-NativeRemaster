@@ -21,6 +21,7 @@ void slow_st64(std::uint32_t,std::uint64_t){std::abort();}
 void slow_ld128(std::uint32_t,Reg128&){std::abort();}
 void slow_st128(std::uint32_t,const Reg128&){std::abort();}
 bool preempt(Cpu&){std::abort();}
+void bad_entry(Cpu&,unsigned){std::abort();}
 }
 using namespace ps2;
 namespace {
@@ -32,18 +33,89 @@ void check(bool value,const char *reason) {
 }
 
 std::vector<unsigned> appearance_actions;
+std::vector<std::pair<unsigned,int>> timed_material_actions;
 unsigned blend_mode{};
+unsigned material_dispatches{};
+
+void retail_sampler(Cpu &,unsigned);
+void retail_blend_begin(Cpu &,unsigned);
+void retail_blend_callback(Cpu &,unsigned,unsigned);
+void retail_hidden_suffix(Cpu &,unsigned);
+void retail_screen_blend(Cpu &,unsigned);
+
+void record_material(Cpu &c,unsigned action) {
+    appearance_actions.push_back(action);
+    timed_material_actions.emplace_back(action,c.budget);
+}
+
+bool native_material(Cpu &c,const scene_source::WorldMaterial &material) {
+    using Context=scene_source::WorldMaterialContext;
+    const auto &context=material.values.contexts[0];
+    check(material.values.contexts[1].fields==0,"Qmap leaves secondary material context untouched");
+    if(context.fields==Context::clamp) {
+        check(context.clamp_value==0 || context.clamp_value==5,"Qmap sampler value and bounds");
+        record_material(c,context.clamp_value ? 10 : 0);
+    } else {
+        check(context.fields==Context::blend,"Qmap material fields");
+        check(context.blend_value==(128ull<<32|0x48u) || context.blend_value==(128ull<<32|0x44u),
+              "Qmap named blend and fixed alpha");
+        blend_mode=context.blend_value&8u ? 3 : 1;
+        record_material(c,blend_mode);
+    }
+    return true;
+}
+
+void unit_0003(Cpu &c,unsigned entry,unsigned depth) {
+    constexpr auto cache=screen_material_source::material_cache;
+    switch(entry) {
+    case 225:
+        check(c.r[5].w[0]==0 && c.r[6].w[0]==c.r[7].w[0],"retail sampler context");
+        record_material(c,c.r[6].w[0] ? 10 : 0);
+        for(unsigned i=0;i<6;++i)st32(cache+60+4*i,c.r[6+i].w[0]);
+        c.budget-=83;
+        break;
+    case 229:
+        check(c.r[5].w[0]==0 && c.r[7].w[0]==128,"retail blend context and FIX");
+        blend_mode=c.r[6].w[0];
+        record_material(c,blend_mode);
+        st32(cache+44,blend_mode);
+        st32(cache+48,c.r[7].w[0]);
+        c.budget-=53;
+        break;
+    case 249:
+        return retail_screen_blend(c,depth);
+    default:
+        throw std::runtime_error("unexpected material service");
+    }
+    c.pc=c.r[31].w[0];
+}
+
+void unit_0016(Cpu &c,unsigned entry,unsigned depth) {
+    check(entry==67,"unexpected sampler call");
+    ++material_dispatches;
+    retail_sampler(c,depth);
+}
 
 std::int16_t fixture_mode(unsigned descriptor) {
     return std::int16_t(ld16(ld32(descriptor)+20u*std::int16_t(ld16(descriptor+8))+14u));
 }
 
-void unit_0017(Cpu &c,unsigned entry,unsigned) {
+void unit_0017(Cpu &c,unsigned entry,unsigned depth) {
+    if(entry==15) {
+        record_material(c,20+blend_mode);
+        c.pc=0x15c350u|kUnwind;
+        return;
+    }
     check(entry==146,"offscreen descriptor callback");
     const auto descriptor=ld32(c.r[5].w[0]);
-    if(ld16(descriptor+12)==45) {
+    const auto type=ld16(descriptor+12);
+    if(type==45) {
         appearance_actions.push_back(45);
         st32(c.r[4].w[0]+656,2u);
+    }
+    if(type==50 || type==51) {
+        ++material_dispatches;
+        return retail_blend_begin(c,depth);
     }
     if(const auto mode=fixture_mode(descriptor);mode>=256 && (mode&0x100)) {
         blend_mode=3;
@@ -52,26 +124,14 @@ void unit_0017(Cpu &c,unsigned entry,unsigned) {
     c.pc=c.r[31].w[0];
 }
 
-void unit_0005(Cpu &c,unsigned entry,unsigned) {
-    check(entry==144,"offscreen material transition");
-    if(c.r[5].w[0]&1u) {
-        blend_mode=1;
-        appearance_actions.push_back(blend_mode);
-    }
-    c.pc=c.r[31].w[0];
+void unit_0005(Cpu &c,unsigned entry,unsigned depth) {
+    ++material_dispatches;
+    retail_blend_callback(c,entry,depth);
 }
 
 void unit_0018(Cpu &c,unsigned entry,unsigned depth) {
     check(entry==49,"ordered offscreen context operation");
-    const auto context=c.r[4].w[0];
-    if(ld32(context+656)||ld32(context+660)) {
-        appearance_actions.push_back(0);
-        st32(context+656,0);
-        st32(context+660,0);
-    }
-    const auto mode=fixture_mode(ld32(c.r[5].w[0]));
-    set32(c.r[5],mode>=256 ? unsigned(mode)>>8 : 0u);
-    unit_0005(c,144,depth);
+    retail_hidden_suffix(c,depth);
 }
 
 #include "retail_field_registry_projection.inc"
@@ -272,6 +332,7 @@ void check_room_appearance() {
     auto &registry=at1_field_rooms::rooms;
     constexpr unsigned roster=object+0x1000, materials=object+0x2000, context=object+0x3000;
     constexpr unsigned descriptor=object+0x4000, mesh=object+0x5000, origin=object+0x6000;
+    constexpr unsigned second_context=context+0x400, unregistered=descriptor+0x200;
     constexpr std::array<std::uint16_t,5> types{50,45,51,50,51};
     constexpr std::array<std::uint16_t,5> modes{0,0,512,256,0};
     st32(room+4,29);
@@ -296,6 +357,75 @@ void check_room_appearance() {
     st32(roster+48*types.size(),0);
     registry.publish(room);
 
+    st32(0x992ea8+4,0x15f7a4);
+    st32(0x992a9c,0x159f38); st32(0x992aa0,0x159f38);
+    st32(0x992f84,0x160ccc); st32(0x992f88,0x160ccc);
+    screen_source::submit_material.store(native_material);
+    const auto visible=[&](unsigned placement,unsigned material_context,unsigned nested=0) {
+        Cpu input{};
+        input.budget=5000;
+        set32(input.r[4],material_context);
+        set32(input.r[5],placement);
+        set32(input.r[29],stack);
+        set32(input.r[31],0x1234);
+        set32(input.r[16],0xaf0000);
+        set32(input.r[17],0xa00000);
+        blend_mode=2;
+        appearance_actions.clear();
+        timed_material_actions.clear();
+        material_dispatches=0;
+        const auto route=[&](unsigned pc) {
+            return at1_qmap_atlas::route_item<unit_0016,unit_0017,unit_0005>(input,pc,0);
+        };
+        check(route(0x15f730) && input.pc==0x15f7a4,"kind 1 retains its exact draw entry");
+        check(!route(0x15f7a4)&&input.pc==(0x15c350u|kUnwind),"writer suspends with blend live");
+        if(nested) {
+            const auto outer_stack=input.r[29].w[0];
+            set32(input.r[4],second_context);
+            set32(input.r[5],nested);
+            set32(input.r[31],0x5678);
+            check(route(0x15f730) && input.pc==0x15f7a4,"nested kind 1 draw entry");
+            check(!route(0x15f7a4) && !route(0x15f7b0) && input.pc==0x5678 &&
+                  input.r[29].w[0]==outer_stack,"nested draw restores outer material owner");
+        }
+        check(!route(0x15f7b0) && input.pc==0x1234 && input.r[29].w[0]==stack &&
+              input.r[16].w[0]==0xaf0000 && input.r[17].w[0]==0xa00000,"writer restores caller on resume");
+        return std::tuple{timed_material_actions, input.budget, blend_mode, ld32(material_context+656),
+            ld32(material_context+660), ld32(screen_material_source::material_cache+44)};
+    };
+    for(unsigned i:{0u,2u,3u,4u}) {
+        const auto placement=roster+48*i;
+        st8(placement+32,1);
+        copy_to_ram(unregistered,PS2_RAM+placement,48);
+        for(auto clamp: {std::pair{0u,0u},std::pair{1u,2u},std::pair{1u,1u}}) {
+            st32(context+656,clamp.first);st32(context+660,clamp.second);
+            st32(second_context+656,clamp.first);st32(second_context+660,clamp.second);
+            st32(screen_material_source::material_cache+44,2);
+            const auto expected=visible(unregistered,context);
+            check(material_dispatches>=2,"oracle used retail material callbacks");
+            st32(screen_material_source::material_cache+44,2);
+            check(visible(placement,second_context)==expected && material_dispatches==0,
+                  "owned material preserves sampler, source-over and additive pairing across yield");
+        }
+        st8(placement+32,0);
+    }
+    const auto outer=roster+48*3;
+    const auto inner=roster+48*4;
+    for(unsigned address:{outer,inner})st8(address+32,1);
+    copy_to_ram(unregistered,PS2_RAM+outer,96);
+    const auto mixed_contexts=[&](unsigned outside,unsigned inside) {
+        st32(context+656,0); st32(context+660,1);
+        st32(second_context+656,2); st32(second_context+660,0);
+        st32(screen_material_source::material_cache+44,2);
+        auto result=visible(outside,context,inside);
+        check(ld32(second_context+656)==1&&ld32(second_context+660)==1,"nested sampler reaches its context");
+        return result;
+    };
+    const auto nested_result=mixed_contexts(unregistered,unregistered+48);
+    check(mixed_contexts(outer,inner)==nested_result && material_dispatches==0,
+          "nested author inherits live blend and restores the correct enclosing continuation");
+    for(unsigned address:{outer,inner})st8(address+32,0);
+
     const auto rejected_chain=[&](auto function,unsigned inherited) {
         Cpu input{};
         input.budget=5000;
@@ -316,6 +446,24 @@ void check_room_appearance() {
               "field rejection retains only the original observable appearance and material changes");
         check(rejected_chain(retail_rejected_depth,inherited)==rejected_chain(native_rejected_depth,inherited),
               "ordered rejection closes inherited state in the original sequence");
+    }
+
+    // No inert placements are skipped here, so the complete budget observes
+    // identical transitions as well as action order and final state.
+    registry.clear();
+    constexpr std::array<std::uint16_t,5> active_modes{256,0,768,256,256};
+    for(unsigned i=0;i<active_modes.size();++i)st16(materials+20*i+14,active_modes[i]);
+    registry.publish(room);
+    for(unsigned inherited:{0u,1u}) {
+        for(auto lane : {std::pair{&retail_rejected_field,&native_rejected_field},
+                         std::pair{&retail_rejected_depth,&native_rejected_depth}}) {
+            timed_material_actions.clear();
+            const auto expected=rejected_chain(lane.first,inherited);
+            const auto schedule=timed_material_actions;
+            timed_material_actions.clear();
+            check(rejected_chain(lane.second,inherited)==expected && timed_material_actions==schedule,
+                  "hidden material scopes preserve context transitions at their source scheduling boundary");
+        }
     }
 
     Cpu effect{};

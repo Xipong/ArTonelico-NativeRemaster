@@ -99,6 +99,7 @@ HD_NATIVE_SOURCES = {
 HD_SAMPLING_SOURCE = 'upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl'
 # World scene/camera producers owned by the runtime, not project adapters.
 SCENE_CAMERA_HEADERS = ('runtime/include/at1_qmap_atlas.hpp',
+                        'runtime/include/at1_qmap_material.hpp',
                         'runtime/include/at1_display_source.hpp',
                         'runtime/include/at1_native_capture_source.hpp',
                         'runtime/include/at1_backdrop_source.hpp',

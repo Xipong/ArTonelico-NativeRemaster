@@ -5,7 +5,7 @@
 #include "at1_capture_source.hpp"
 #include <stdexcept>
 #include "at1_field_camera.hpp"
-#include "at1_field_rooms.hpp"
+#include "at1_qmap_material.hpp"
 #include "at1_scene_epoch.hpp"
 #include "at1_scene_visibility.hpp"
 #include "ps2/at1_motion_ingress.hpp"
@@ -1280,9 +1280,14 @@ inline bool route_item(Cpu &c,unsigned pc,unsigned depth) {
         sp-=32;set32(c.r[29],sp);
         st64(sp,c.r[16].d[0]);st64(sp+8,c.r[17].d[0]);st64(sp+16,c.r[31].d[0]);
         c.r[17].d[0]=c.r[4].d[0];
-        set32(c.r[15],ld32(c.r[5].w[0]));
         c.budget-=8;
         c.r[16].d[0]=c.r[5].d[0];
+        if(const auto blend=at1_field_rooms::rooms.qmap_material(c.r[16].w[0])) {
+            c.budget-=2;
+            at1_qmap_material::begin_visible(c,c.r[17].w[0],*blend);
+            goto SelectKind;
+        }
+        set32(c.r[15],ld32(c.r[5].w[0]));
         if (!c.r[15].d[0]) goto FinishItem;
         c.budget-=2;
         c.r[5].sd[0]=std::int16_t(ld16(c.r[15].w[0]+12));
@@ -1294,13 +1299,11 @@ inline bool route_item(Cpu &c,unsigned pc,unsigned depth) {
         if (!invoke.template operator()<Unit17,146,0x15f840,0x15f764>()) return false;
         [[fallthrough]];
     case 0x15f764:
+SelectKind:
         c.r[14].sd[0]=std::int8_t(ld8(c.r[16].w[0]+32));
         c.r[15].d[0]=c.r[14].d[0]<5;
         c.budget-=4;
-        if (!c.r[15].d[0]) {
-            set32(c.r[14],ld32(c.r[16].w[0]));
-            goto ItemSuffix;
-        }
+        if (!c.r[15].d[0])goto ItemSuffix;
         set32(c.r[15],c.r[14].w[0]<<2);
         set32(c.r[14],kinds);
         set32(c.r[15],c.r[15].w[0]+c.r[14].w[0]);
@@ -1314,36 +1317,42 @@ inline bool route_item(Cpu &c,unsigned pc,unsigned depth) {
         if (!invoke.template operator()<Unit16,183,0x15bcb0,0x15f79c>()) return false;
         [[fallthrough]];
     case 0x15f79c:
-        c.budget-=2;set32(c.r[14],ld32(c.r[16].w[0]));goto ItemSuffix;
+        c.budget-=2;goto ItemSuffix;
     case 0x15f7a4:
         c.r[4].d[0]=c.r[17].d[0];c.budget-=3;
         set32(c.r[5],ld32(c.r[16].w[0]+36));
         if (!invoke.template operator()<Unit17,15,0x15c33c,0x15f7b0>()) return false;
         [[fallthrough]];
     case 0x15f7b0:
-        c.budget-=2;set32(c.r[14],ld32(c.r[16].w[0]));goto ItemSuffix;
+        c.budget-=2;goto ItemSuffix;
     case 0x15f7b8:
         c.r[4].d[0]=c.r[17].d[0];c.budget-=3;
         set32(c.r[5],ld32(c.r[16].w[0]+36));
         if (!invoke.template operator()<Unit17,29,0x15cad0,0x15f7c4>()) return false;
         [[fallthrough]];
     case 0x15f7c4:
-        c.budget-=2;set32(c.r[14],ld32(c.r[16].w[0]));goto ItemSuffix;
+        c.budget-=2;goto ItemSuffix;
     case 0x15f7cc:
         c.r[4].d[0]=c.r[17].d[0];c.budget-=3;
         set32(c.r[5],ld32(c.r[16].w[0]+36));
         if (!invoke.template operator()<Unit17,56,0x15d848,0x15f7d8>()) return false;
         [[fallthrough]];
     case 0x15f7d8:
-        c.budget-=2;set32(c.r[14],ld32(c.r[16].w[0]));goto ItemSuffix;
+        c.budget-=2;goto ItemSuffix;
     case 0x15f7e0:
         c.r[4].d[0]=c.r[17].d[0];c.budget-=3;
         set32(c.r[5],ld32(c.r[16].w[0]+36));
         if (!invoke.template operator()<Unit17,42,0x15d184,0x15f7ec>()) return false;
         [[fallthrough]];
     case 0x15f7ec:
-        set32(c.r[14],ld32(c.r[16].w[0]));--c.budget;
+        --c.budget;
 ItemSuffix:
+        if(const auto blend=at1_field_rooms::rooms.qmap_material(c.r[16].w[0])) {
+            at1_qmap_material::finish_visible(c,*blend);
+            c.r[16].d[0]=ld64(c.r[29].w[0]);
+            goto RestoreItem;
+        }
+        set32(c.r[14],ld32(c.r[16].w[0]));
         c.r[15].sd[0]=std::int16_t(ld16(c.r[14].w[0]+8));
         set32(c.r[13],ld32(c.r[14].w[0]));
         set32(c.r[14],20);

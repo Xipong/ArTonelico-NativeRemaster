@@ -39,6 +39,7 @@ DISC_INPUTS = ('tools/at1_pak.py', 'tools/at1_iso_root.py')
 EDIT_INPUTS = ('tools/edit_native_resources.py', 'tools/asset_filesystem.py')
 RESOURCE_RUNTIME_ADAPTERS = ('upstream/runtime/runtime/include/at1_scene_source.hpp',
                              'upstream/runtime/runtime/include/at1_field_rooms.hpp',
+                             'upstream/runtime/runtime/include/at1_qmap_material.hpp',
                              'upstream/runtime/runtime/include/source_memory_revision.hpp',
                              'upstream/runtime/runtime/include/at1_display_source.hpp',
                              'upstream/runtime/runtime/include/at1_native_capture_source.hpp',

@@ -533,6 +533,7 @@ def validate(files, elf):
     for owner in field_rooms.SPANS:
         field_rooms.verify(files[owner].decode(),owner,image)
     field_rooms.verify_stage_material(files['unit_0016.cpp'].decode(),image)
+    field_rooms.verify_room_material(files,image)
     battle_targets.verify(files, image)
     for owner, lo, hi, aot_hash, elf_hash in CAPTURE_SPANS:
         if sha(block(files[owner].decode(),lo,hi).encode())!=aot_hash or sha(image.read(lo,hi-lo))!=elf_hash:

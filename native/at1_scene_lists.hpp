@@ -9,7 +9,7 @@
 #include "at1_texture_manager.hpp"
 #include "at1_hip_textures.hpp"
 #include "at1_capture_source.hpp"
-#include "at1_screen_material_source.hpp"
+#include "at1_qmap_material.hpp"
 #include "at1_camera_projection.hpp"
 #include "at1_widescreen.hpp"
 #include "ps2/at1_motion_ingress.hpp"
@@ -1451,19 +1451,6 @@ inline auto place_stage_assets(const at1_geometry::WorldPlacementRoster &assets,
     return placements;
 }
 
-inline void apply_stage_clamp(Cpu &c,unsigned context) {
-    if(ld32(context+656)==1&&ld32(context+660)==1)return;
-    scene_source::WorldMaterial material;
-    auto &state=material.values.contexts[0];
-    state.fields=scene_source::WorldMaterialContext::clamp;
-    state.clamp_value=5u;
-    screen_material_source::publish(c,material);
-    const auto cache=screen_material_source::material_cache;
-    st32(cache+60,1);st32(cache+64,1);
-    for(unsigned i=68;i<84;i+=4)st32(cache+i,0);
-    st32(context+656,1);st32(context+660,1);
-}
-
 inline bool submit_placements(Cpu &c,unsigned context,Roster &roster,unsigned start,Role role) {
     const bool floor=role==Role::floor;
     if(!field_camera::span(context,1160) || (floor && !field_camera::floor_pose.context))
@@ -1491,7 +1478,9 @@ inline bool submit_placements(Cpu &c,unsigned context,Roster &roster,unsigned st
         version.draws=place_stage_assets(*version.assets,state,**camera);
         version.state=state;
     }
-    apply_stage_clamp(c,context);
+    constexpr auto clamp=at1_qmap_material::AddressMode::clamp_to_edge;
+    if(!at1_qmap_material::sampler_matches(context,clamp))
+        at1_qmap_material::set_sampler(c,context,clamp);
     const auto consumer=at1_geometry::world_placement_batch_submit.load(std::memory_order_acquire);
     if(!consumer || !consumer(c,ld32(context),version.draws,*camera,(*camera)->sample))
         throw std::runtime_error("Native stage placement batch failed");
