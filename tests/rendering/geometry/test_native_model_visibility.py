@@ -56,7 +56,8 @@ def original_model_fixture(tmp_path_factory):
                 f'::{owner}(c,', f'::{owner}(c /*drift*/,', 1))
 
     expected = {0x14f4bc: [0x14fce4, 0x15018c], 0x14fccc: [0x14ff10, 0x150010],
-                0x151898: [0x14f4e4, 0x151980], 0x1511f0: [0x14fd0c, 0x150298]}
+                0x151898: [0x14f4e4, 0x151980], 0x1511f0: [0x14fd0c, 0x150298],
+                0x33b9d8: [0x14f9a0, 0x14fc7c, 0x1546b8, 0x33880c, 0x338ba0, 0x338c50, 0x339538]}
     callers = {target: [] for target in expected}
     for offset, (word,) in enumerate(iter_unpack('<I', data[:len(data)//4*4])):
         assert word not in expected
@@ -128,6 +129,17 @@ def original_model_fixture(tmp_path_factory):
     assert clip.endswith(tail)
     parts['original_clip'] = clip[:-len(tail)] + span('008F', 0x33c000, 0x33c018)
     from instrument_authored_effect_units import HIP_REBUILT_SHAPE_UNIT, graph_unit
+    joint_scopes = (
+        ('face', 0x14f924, 0x14f99c, 0x14fa04),
+        ('advance', 0x14fbf8, 0x14fc78, 0x14fca4),
+    )
+    generated_joints = graph_unit('unit_0013.cpp', transformed['unit_0013.cpp'].decode())
+    for action, start, resume, end in joint_scopes:
+        for variant in ('original', 'native'):
+            source = raw['0013'] if variant == 'original' else generated_joints
+            start_label, end_label = f'L_{start:08X}:\n', f'L_{end:08X}:\n'
+            parts[f'{variant}_joint_{action}'] = (source[source.index(start_label):source.index(end_label)] +
+                end_label + f'    c.pc={end:#x}; return;\n')
     generated_attachment = graph_unit('unit_0015.cpp', raw['0015'])
     start = generated_attachment.index('L_001543A8:\n')
     end = generated_attachment.index('L_001546F0:\n', start)
@@ -141,7 +153,7 @@ def original_model_fixture(tmp_path_factory):
     cop = (ROOT / 'upstream/runtime/runtime/src/cop.cpp').read_text()
     output = 'namespace ps2 {\n' + cop[cop.index('std::uint32_t cfc2('):cop.index('bool vu0_busy(')] + '}\n'
     for name, body in parts.items():
-        invoke = 'attachment_call' if name == 'native_attachment' else 'model_call'
+        invoke = 'attachment_call' if name in ('native_attachment', 'native_joint_face', 'native_joint_advance') else 'model_call'
         body = re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
                       rf'{invoke}(c, \1);', body)
         body = body.replace('[[clang::musttail]] return unit_0093(c, 11u, depth);',
@@ -176,6 +188,12 @@ def original_model_fixture(tmp_path_factory):
                 assert f'goto L_{pc:08X};' in generated_attachment[:start]
                 enter += f'case {pc:#x}: goto L_{pc:08X}; '
             body = enter + 'default: throw std::runtime_error("unknown attachment entry"); }\n' + body
+        if name in ('native_joint_face', 'native_joint_advance'):
+            signature += ',unsigned entry'
+            _, start, resume, _ = joint_scopes[name == 'native_joint_advance']
+            body = (f'switch(entry) {{case {start:#x}: goto L_{start:08X}; '
+                    f'case {resume:#x}: goto L_{resume:08X}; '
+                    'default: throw std::runtime_error("unknown joint author entry"); }\n') + body
         output += f'namespace {name} {{ using namespace ps2; void run({signature}) {{\n{body}}} }}\n'
 
     generated_order = graph_unit(HIP_REBUILT_SHAPE_UNIT, raw['0014'])
@@ -185,6 +203,8 @@ def original_model_fixture(tmp_path_factory):
     generated_pose = graph_unit('unit_008E.cpp', raw['008E'])
     assert all(f'ps2::hip_pose::{method}(' in generated_pose for method in
                ('update_hierarchy_node', 'update_animation_node'))
+    assert '0x0033B9D8u; return;' not in generated_joints
+    assert '0x0033B9D8u; return;' not in generated_pose
     assert 'ps2::hip_pose::update_visibility(' in generated_clip
     assert 'Retired HiP pose graphics continuation' in generated_clip
     assert all(f'ps2::hip_scene::{method}(c); return;' in generated_order for method in

@@ -64,13 +64,15 @@ HIP_SHAPE_RANGES = (
 
 # HiP gameplay owners are kept separate from Shape and GS publication.
 HIP_ATTACHMENT_UNIT = 'unit_0015.cpp'
-HIP_POSE_UNITS = {'unit_008F.cpp', HIP_REBUILT_SHAPE_UNIT}
+HIP_JOINT_UNIT = 'unit_0013.cpp'
+HIP_POSE_UNITS = {'unit_008F.cpp', HIP_REBUILT_SHAPE_UNIT, HIP_JOINT_UNIT}
 
 SCOPES = {
     **{name: () for name in RETIRED_VU1_WRITERS},
     HIP_SHAPE_UNIT: (),
     HIP_PREPARE_UNIT: (),
     HIP_REBUILT_SHAPE_UNIT: (),
+    HIP_JOINT_UNIT: (),
     'unit_008F.cpp': (),
     'unit_000B.cpp': (), # raw attached battle camera transform
     'unit_001D.cpp': (), # ordinary pooled HSE actor/descriptor lifecycle
@@ -367,7 +369,15 @@ def hip_pose_unit(name,text):
              '    c.r[31].d[0]=ld64(c.r[29].w[0]+48);\n'
              '    if (c.r[2].d[0]) goto L_00339FF8;\n'
              '    goto L_00339FF0;\n'),
+            (0x33b9d8,0x33b9e8,'3fb77be4f33f7dbc6de531c8a841eb40394b896d28804d3605f425a8c7e035be',''),
             (0x33bdf8,None,'1541892ababdc569da94c495abbb2f721adf2170e529d17599c9c8c056c785e7',''),
+        )
+    elif name==HIP_JOINT_UNIT:
+        changes=(
+            (0x14f99c,0x14fa04,'1614d2ec8b631026f84f91df6c331b0002b2d68c2e788cc4cca7a40bf56e9cd3',
+             '\nL_0014F99C:\n    ps2::hip_pose::face_joint(c); goto L_0014FA04;\n'),
+            (0x14fc78,0x14fca4,'06570f8c7d57e8d878dc6af0007ebabf5d88d95ad2759675ded23525f18b5da3',
+             '\nL_0014FC78:\n    ps2::hip_pose::advance_joint(c); goto L_0014FCA4;\n'),
         )
     elif name=='unit_008F.cpp':
         def inverse_inputs(lo,hi,first):
@@ -415,7 +425,7 @@ def hip_pose_unit(name,text):
     for lo,hi,pin,code in changes:
         # Clip and joint lookups return sequentially. The Blend loop also
         # enters sequentially on its first row and through dispatch after a yield.
-        live_fallthrough=lo in (0x154468,0x1546b4,0x33cc08)
+        live_fallthrough=lo in (0x14f99c,0x14fc78,0x154468,0x1546b4,0x33cc08)
         text=replace_hip_source_scope(text,lo,hi,pin,code,owner="HiP pose",fallthrough=live_fallthrough)
     return '#include "at1_hip_game_pose.hpp"\n'+text
 
@@ -582,7 +592,7 @@ def ordered_shape_owner(text):
 def graph_unit(name, text, profile=PRODUCTION):
     if name == HIP_REBUILT_SHAPE_UNIT:
         return ordered_shape_owner(text)
-    if name == 'unit_008F.cpp':
+    if name in (HIP_JOINT_UNIT, 'unit_008F.cpp'):
         return hip_pose_unit(name,text)
     if name in RETIRED_VU1_WRITERS:
         for lo,hi,pin in RETIRED_VU1_WRITERS[name]:

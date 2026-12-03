@@ -415,6 +415,7 @@ void clip_guardband(float x,float w,bool rejected,float near=.125f) {
 
 namespace {
 constexpr unsigned pose_state=0x1b40000, pose_joints=0x1b50000;
+constexpr unsigned reference_joints=pose_joints+8192;
 constexpr unsigned pose_clips=0x1b60000, pose_pivots=0x1b70000, pose_parent=0x1b80000;
 constexpr unsigned frames_state=0x1b90000, frames_tracks=frames_state+64;
 constexpr unsigned frames_modes=frames_state+160, frames_times=frames_state+192, frames_values=frames_state+224;
@@ -437,8 +438,15 @@ void compare_pose(unsigned joint_count) {
     std::vector<std::uint8_t> authored(g_ram+actual_address,g_ram+actual_address+bytes);
     at1_geometry::world_resources.release(comparison,bytes);
     std::memcpy(g_ram+comparison,authored.data(),bytes);
+    const auto joint_address=ld32(pose_state);
+    const auto &channels=hip_pose::joint_channels(joint_address);
+    std::memcpy(g_ram+reference_joints,g_ram+joint_address,16+64*joint_count);
+    for(unsigned index=0;index<joint_count;++index)
+        std::memcpy(g_ram+reference_joints+16+64*index,&channels.rows[index].local,sizeof(hip_pose::LocalJoint));
+    st32(pose_state,reference_joints);
     auto c=call_pose(pose_state);
     original_hrchy::run(c);
+    st32(pose_state,joint_address);
     check(c.pc==0x123450,"retail hierarchy returns to its caller");
     std::vector<scene_source::Matrix> expected;
     for (unsigned i=0;i<joint_count;++i) {
@@ -446,7 +454,6 @@ void compare_pose(unsigned joint_count) {
         expected.push_back(hip_pose::read<scene_source::Matrix>(actual_address+96+144*i));
     }
     st32(pose_state+4,comparison);
-    at1_geometry::world_resource_written(ld32(pose_state),16+64*joint_count);
     hip_pose::update_hierarchy(pose_state,ld32(pose_state+12));
     const auto pose=hip_pose::clip_transforms(comparison);
     check(!std::memcmp(g_ram+comparison,authored.data(),bytes),"Hrchy leaves source Clip data intact");
@@ -483,6 +490,7 @@ void check_hierarchy_and_attachment() {
     }
     for (unsigned order:{0u,64u,128u,256u,512u,1024u,2048u}) {
         store(pose_joints+8,order);
+        at1_geometry::world_resource_written(pose_joints+8,4);
         compare_pose(count);
     }
     store(pose_state+8,0u);
@@ -497,8 +505,10 @@ void check_hierarchy_and_attachment() {
     check(pose->revision==stable,"unchanged hierarchy leaves its pose stable");
     const auto child=pose->rows[0].world, independent=pose->rows[1].world, root=pose->rows[2].world;
     const auto source_before=hip_pose::read<Matrix>(pose_clips+32);
-    store(pose_joints+16+64*2,Vector{10.f,20.f,30.f,1.f});
-    at1_geometry::world_resource_written(pose_joints+16+64*2,16);
+    const auto &channels=hip_pose::joint_channels(pose_joints);
+    auto changed=channels.rows[2].local;
+    changed.translation={10.f,20.f,30.f,1.f};
+    channels.replace(2,changed);
     hip_pose::update_hierarchy_node(hrchy_node);
     check(child!=pose->rows[0].world && independent==pose->rows[1].world && root!=pose->rows[2].world,
           "a changed root updates exactly its branch");
@@ -508,7 +518,20 @@ void check_hierarchy_and_attachment() {
     const auto expected_normal=pose->rows[0].normal;
     state::Writer checkpoint;
     hip_pose::clip_state(checkpoint);
+    state::Writer joint_checkpoint;
+    hip_pose::joint_state(joint_checkpoint);
     at1_geometry::world_resources.clear();
+    const auto authored_joint=hip_pose::read<hip_pose::LocalJoint>(pose_joints+16+64*2);
+    state::Reader truncated_joints(joint_checkpoint.out.data(),joint_checkpoint.out.size()-1);
+    bool refused_joint=false;
+    try { hip_pose::joint_state(truncated_joints); }
+    catch(const std::runtime_error &) { refused_joint=true; }
+    check(refused_joint && hip_pose::joint_channels(pose_joints).rows[2].local.translation==authored_joint.translation,
+          "truncated Joint state leaves the authored resource intact");
+    state::Reader restored_joints(joint_checkpoint.out.data(),joint_checkpoint.out.size());
+    hip_pose::joint_state(restored_joints);
+    check(hip_pose::joint_channels(pose_joints).rows[2].local.translation==changed.translation,
+          "Joint checkpoint restores the live local channel");
     state::Reader truncated(checkpoint.out.data(),checkpoint.out.size()-1);
     bool refused=false;
     try { hip_pose::clip_state(truncated); }
@@ -618,9 +641,19 @@ void check_hierarchy_and_attachment() {
             near_pose(delta,0.f,"attachment orientation vs original");
         }
     }
+    const auto &active_channels=hip_pose::joint_channels(pose_joints);
+    auto scaled=active_channels.rows[0].local;
+    scaled.scale={7,5,3,1};
+    active_channels.replace(0,scaled);
+    c=invocation();
+    check(hip_pose::query_attachment(c) && hip_pose::read<Vector>(position+32)==scaled.scale &&
+          hip_pose::read<Vector>(pose_joints+48)!=scaled.scale,
+          "an attachment reads the current native scale before the next Clip update");
     at1_geometry::world_resources.release(pose_joints,16);
     c=invocation();
     check(!hip_pose::query_attachment(c),"attachment rejects a retired source");
+    check(hip_pose::joint_channels(pose_joints).rows[2].local.translation==authored_joint.translation,
+          "reused Joint storage starts from the new resource");
     at1_geometry::world_resources.release(pose_clips,16+144*count);
     check(hip_pose::clip_transforms(pose_clips)->rows[0].world==source_before,
           "reused Clip storage starts from the new resource");
@@ -634,6 +667,10 @@ void check_keyed_animation() {
     store(frames_state+8,frames_modes); store(frames_state+12,frames_times); store(frames_state+16,frames_values);
     store(frames_tracks+12,5u);
     store(pose_joints+12,3u);
+    store(reference_joints+12,3u);
+    const Vector initial{13,17,19,23};
+    for(unsigned i=0;i<3;++i)
+        for(unsigned j=0;j<3;++j)store(pose_joints+16+64*i+16*j,initial);
     constexpr std::array<unsigned,5> modes{1,2,4,8,16};
     constexpr std::array<unsigned,5> targets{0,1,1,2,0};
     for (unsigned track=0;track<modes.size();++track) {
@@ -652,25 +689,40 @@ void check_keyed_animation() {
     for (unsigned frame:{0u,2u,3u,4u,5u,6u,7u,19u,77u,57u}) {
         auto c=call_pose(frames_state);
         c.r[5].w[0]=frame;
-        const auto reset=[&] {
-            for (unsigned i=0;i<3;++i)
-                for (unsigned j=0;j<3;++j) store(pose_joints+16+64*i+16*j,Vector{13,17,19,23});
-        };
-        reset();
+        store(frames_state+4,reference_joints);
+        for (unsigned i=0;i<3;++i)
+            for (unsigned j=0;j<3;++j) store(reference_joints+16+64*i+16*j,initial);
         original_animation::run(c);
         std::array<std::array<Vector,3>,3> original{};
         for (unsigned i=0;i<3;++i)
-            original[i]=hip_pose::read<std::array<Vector,3>>(pose_joints+16+64*i);
+            original[i]=hip_pose::read<std::array<Vector,3>>(reference_joints+16+64*i);
+        store(frames_state+4,pose_joints);
         const auto oldreturn=c.r[2].w[0];
-        reset();
         check(hip_pose::sample_animation(frames_state,frame)==oldreturn,"native Anime returns the original result");
+        const auto &channels=hip_pose::joint_channels(pose_joints);
         for (unsigned i=0;i<3;++i) {
-            const auto result=hip_pose::read<std::array<Vector,3>>(pose_joints+16+64*i);
+            const auto result=std::bit_cast<std::array<Vector,3>>(channels.rows[i].local);
+            check(hip_pose::read<Vector>(pose_joints+16+64*i)==initial,
+                  "Anime samples without publishing local channels to the source resource");
             for (unsigned j=0;j<3;++j)
                 for (unsigned lane=0;lane<4;++lane)
                     near_pose(result[j][lane],original[i][j][lane],"native Anime channel vs original");
         }
+        const auto revision=channels.revision;
+        const auto expected=channels.rows[1].local.translation;
+        check(hip_pose::sample_animation(frames_state,frame)==oldreturn && channels.revision==revision,
+              "unchanged Anime frame reuses the sampled channels");
+        auto edit=channels.rows[1].local;
+        edit.translation={39,41,43,47};
+        channels.replace(1,edit);
+        check(hip_pose::sample_animation(frames_state,frame)==oldreturn && channels.rows[1].local.translation==expected,
+              "Anime reapplies the same frame after a different author edits its destination");
     }
+    check(hip_pose::sample_animation(frames_state,0)==0,"Anime samples the start of the clip");
+    const auto &channels=hip_pose::joint_channels(pose_joints);
+    const auto revision=channels.revision;
+    check(hip_pose::sample_animation(frames_state,10)==0 && channels.revision==revision,
+          "overlapping tracks commit only their final channels after a wrap");
     constexpr unsigned clock=frames_state+48;
     store(frames_state+32,15u);
     store(clock,29u);
@@ -680,6 +732,95 @@ void check_keyed_animation() {
     store(clock+4,1u);
     check(hip_pose::update_animation_node(frames_state,clock)==0 && ld32(clock+8)==29 &&
         ld32(frames_state+32)==30,"Anime seeks before sampling and increments afterwards");
+}
+
+void check_scripted_joint_authors() {
+    using hip_pose::store;
+    using scene_source::Vector;
+    using scene_source::Matrix;
+    constexpr unsigned author_object=pose_parent+1536, owner=author_object+1024;
+    constexpr unsigned common=owner+256, eye=0xc26a00;
+    constexpr Vector initial{.3f,-.5f,.8f,19.f};
+    constexpr Matrix view{{{0,1,0,0},{1,0,0,0},{0,0,1,0},{50,60,70,1}}};
+    constexpr Matrix projection{{{2,0,0,0},{0,3,0,0},{0,0,4,0},{5,6,7,1}}};
+    at1_geometry::world_resources.clear();
+    store(author_object+12,owner); store(author_object+20,common);
+    store(owner+4,pose_joints);
+    store(pose_joints+12,2u);
+    store(pose_joints+16+52,~0u); store(pose_joints+16+64+52,0u);
+    store(pose_joints+16+64+16,initial);
+    store(pose_joints+16+64+32,Vector{2,3,4,0});
+    store(author_object+572,1u); store(author_object+520,1u);
+    store(0xc26930,view); store(0xc268b0,projection);
+    constexpr auto source=pose_joints+16+64, reference=reference_joints+16+64;
+    const auto run_original=[&](auto call,const Vector *translation=nullptr) {
+        std::memcpy(g_ram+reference_joints,g_ram+pose_joints,16+64*2);
+        if(translation)store(reference,*translation);
+        store(owner+4,reference_joints);
+        auto cpu=call_pose(author_object);
+        cpu.r[17].w[0]=author_object;
+        set32(cpu.r[15],ld32(author_object+520));
+        call(cpu);
+        store(owner+4,pose_joints);
+        return cpu;
+    };
+    const auto run_native=[&](auto call,unsigned start,unsigned resume,unsigned end,bool suspend) {
+        auto cpu=call_pose(author_object);
+        cpu.r[17].w[0]=author_object;
+        set32(cpu.r[15],ld32(author_object+520));
+        yield_attachment_lookups=suspend;
+        call(cpu,start);
+        if(suspend) {
+            check(cpu.pc==(0x33b9b0|kUnwind) && cpu.r[31].w[0]==resume,
+                  "joint resource lookup preserves resumable dispatch");
+            model_call(cpu,0x33b9b0);
+            check(cpu.pc==resume,"joint resource lookup returns to its author");
+            call(cpu,cpu.pc);
+        }
+        yield_attachment_lookups=false;
+        check(cpu.pc==end && cpu.r[29].w[0]==sp,"joint author returns to the live model continuation");
+        return cpu;
+    };
+    const auto &channels=hip_pose::joint_channels(pose_joints);
+    for(const auto &point:{Vector{5,17,-24,1},Vector{-20,15,37,1},Vector{0,0,-12,1},
+                          Vector{0,5,0,1},Vector{0,0,0,1}}) {
+        auto row=channels.rows[1].local;
+        row.translation=point; row.euler=initial;
+        store(eye,Vector{});
+        channels.replace(1,row);
+        const auto old=run_original(original_joint_face::run,&point);
+        const auto expected=hip_pose::read<Vector>(reference+16);
+        for(bool suspend:{false,true}) {
+            channels.replace(1,row);
+            store(common,Matrix{}); store(common+64,Matrix{});
+            const auto next=run_native(native_joint_face::run,0x14f924,0x14f99c,0x14fa04,suspend);
+            check(next.r[4].w[0]==old.r[4].w[0] && hip_pose::read<Matrix>(common)==view &&
+                  hip_pose::read<Matrix>(common+64)==projection,"billboard publishes the source camera matrices");
+            const auto &actual=channels.rows[1].local.euler;
+            for(unsigned axis=0;axis<3;++axis)
+                near_pose(std::remainder(actual[axis]-expected[axis],6.28318530718f),0.f,
+                          "billboard geometry matches the source Euler angles");
+            check(actual[3]==initial[3] && hip_pose::read<Vector>(source+16)==initial,
+                  "billboard preserves authored W and leaves the source row intact");
+        }
+    }
+    store(author_object+528,Vector{8.3f,-16.2f,3.8f,91.f});
+    const auto expected_path=run_original(original_joint_advance::run);
+    const auto expected=hip_pose::read<Vector>(reference+16);
+    for(bool suspend:{false,true}) {
+        auto row=channels.rows[1].local;
+        row.euler=initial;
+        channels.replace(1,row);
+        const auto actual=run_native(native_joint_advance::run,0x14fbf8,0x14fc78,0x14fca4,suspend);
+        check(actual.budget==expected_path.budget && actual.fcr31==expected_path.fcr31,
+              "wrapped joint offsets keep the live source timing and FP status");
+        check(channels.rows[1].local.euler==expected && hip_pose::read<Vector>(source+16)==initial,
+              "scripted offsets wrap XYZ exactly and retain the authored W");
+    }
+    store(author_object+520,~0u);
+    const auto unchanged=channels.revision;
+    run_native(native_joint_advance::run,0x14fbf8,0x14fc78,0x14fca4,false);
+    check(channels.revision==unchanged,"a negative joint selection skips the author");
 }
 
 void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
@@ -815,17 +956,19 @@ void check_retail_pose(const std::vector<std::uint8_t> &asset) {
     store(frames_state+16,frames_values);
     store(frames_modes,ld32(times+16)); store(frames_times,times+32);
     store(frames_values,values+32);
-    const auto rotation=joints+32;
-    const auto authored=hip_pose::read<Vector>(rotation);
+    const auto rotation=reference_joints+32;
+    const auto authored=hip_pose::read<Vector>(joints+32);
     for (auto frame:{0u,37u,120u,239u,372u}) {
         auto c=call_pose(frames_state);
         c.r[5].w[0]=frame;
-        store(rotation,authored);
+        std::memcpy(g_ram+reference_joints,g_ram+joints,16+64*2);
+        store(frames_state+4,reference_joints);
         original_animation::run(c);
         const auto expected=hip_pose::read<Vector>(rotation);
-        store(rotation,authored);
+        store(frames_state+4,joints);
         check(hip_pose::sample_animation(frames_state,frame)==0,"retail Grathnode Anime frame");
-        const auto animated=hip_pose::read<Vector>(rotation);
+        const auto animated=hip_pose::joint_channels(joints).rows[0].local.euler;
+        check(hip_pose::read<Vector>(joints+32)==authored,"retail Anime leaves the authored joint resource intact");
         for (unsigned i=0;i<4;++i)
             near_pose(animated[i],expected[i],"retail Grathnode rotation channel");
         compare_pose(2);
@@ -1200,6 +1343,7 @@ int main(int argc,char**argv) { try {
     }
     check_hierarchy_and_attachment();
     check_keyed_animation();
+    check_scripted_joint_authors();
     initial.assign(g_ram,g_ram+kRamSize);source_memory_revision::replace_ram(g_ram);auto &wide=at1_widescreen::session();std::string error;
     paired_first(-80,96,1,false,false);
     paired_first(80,96,1,true,true);

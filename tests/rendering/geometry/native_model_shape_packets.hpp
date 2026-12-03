@@ -123,10 +123,13 @@ void translate_model(float x) {
     hip_pose::store(state,joints);hip_pose::store(state+4,clip);
     hip_pose::store(state+8,0u);
     hip_pose::store(joints+8,0u);hip_pose::store(joints+12,1u);
-    hip_pose::store(joints+16,scene_source::Vector{x,0,0,1});
     hip_pose::store(joints+32,scene_source::Vector{});
     hip_pose::store(joints+48,scene_source::Vector{1,1,1,0});
     hip_pose::store(joints+68,~0u);
+    const auto &channels=hip_pose::joint_channels(joints);
+    auto local=channels.rows[0].local;
+    local.translation={x,0,0,1};
+    channels.replace(0,local);
     hip_pose::update_hierarchy(state,0);
 }
 std::vector<unsigned> model_source(unsigned kind,const std::vector<unsigned> &counts,bool coefficients=false) {

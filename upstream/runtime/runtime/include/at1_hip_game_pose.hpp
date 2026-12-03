@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_geometry.hpp"
+#include "at1_model_transform.hpp"
 #include "at1_scene_camera.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
@@ -147,13 +148,112 @@ inline Matrix rotation(const Vector &euler, unsigned order) {
              {xz+wy,yz-wx,1-xx-yy,0}, origin}};
 }
 
-struct JointSources {};
-struct JointInput {};
+struct JointLayout {};
 struct Pivots {};
 struct ClipLayout {};
 
-inline unsigned clip_count(unsigned block) {
+inline unsigned row_count(unsigned block) {
     return unsigned(std::max(0,std::bit_cast<std::int32_t>(ld32(block+12))));
+}
+
+struct LocalJoint {
+    Vector translation, euler, scale;
+};
+static_assert(sizeof(LocalJoint)==48);
+
+struct JointChannels {
+    struct Row {
+        LocalJoint local;
+        unsigned parent;
+        std::uint64_t modified{};
+    };
+    mutable std::vector<Row> rows;
+    mutable Watch layout;
+    mutable std::uint64_t generation{}, revision{};
+    mutable unsigned rotation_order{};
+
+    void import(unsigned block) const {
+        const auto count=row_count(block);
+        const auto bytes=extent(block,block_header+std::uint64_t(joint_stride)*count);
+        const std::array ranges{std::pair{block+8,8u}};
+        layout.bind<JointLayout>(block,bytes,ranges);
+        std::vector<Row> imported;
+        imported.reserve(count);
+        for(unsigned index=0;index<count;++index) {
+            const auto row=block+block_header+joint_stride*index;
+            imported.push_back({read<LocalJoint>(row),ld32(row+52)});
+        }
+        rows=std::move(imported);
+        rotation_order=ld32(block+8)&0xfc0u;
+        generation=revision=at1_geometry::world_resources.next_revision();
+        layout.sample();
+    }
+
+    void replace(unsigned index,const LocalJoint &local) const {
+        auto &row=rows.at(index);
+        if(!std::memcmp(&row.local,&local,sizeof(local)))return;
+        row.local=local;
+        row.modified=revision=at1_geometry::world_resources.next_revision();
+    }
+};
+
+inline const JointChannels &joint_channels(unsigned block) {
+    extent(block,block_header);
+    auto &resources=at1_geometry::world_resources;
+    auto channels=resources.get_attachment<JointChannels>(block,0).first;
+    if(!channels) {
+        const auto bytes=extent(block,block_header+std::uint64_t(joint_stride)*row_count(block));
+        if(!resources.watch_input<JointLayout>(block,bytes,{{block+8,8}}))
+            throw std::runtime_error("HiP Joint channels have no source allocation");
+        channels=resources.get_attachment<JointChannels>(block,0).first;
+    }
+    if(!channels->generation || channels->layout.changed())channels->import(block);
+    return *channels;
+}
+
+inline void joint_state(state::Stream &stream) {
+    struct EditedRow { unsigned index; LocalJoint local; };
+    stream.tag("hip-joints");
+    if(stream.saving()) {
+        std::vector<std::pair<unsigned,std::vector<EditedRow>>> live;
+        at1_geometry::world_resources.visit_attachments<JointChannels>([&](unsigned block,const auto &owner) {
+            if(owner.layout.changed())return;
+            std::vector<EditedRow> edits;
+            for(unsigned index=0;index<owner.rows.size();++index)
+                if(const auto &row=owner.rows[index];row.modified)edits.push_back({index,row.local});
+            if(!edits.empty())live.emplace_back(block,std::move(edits));
+        });
+        stream.count(live.size());
+        for(auto &[block,edits]:live) {
+            stream.pod(block);
+            stream.vec(edits);
+        }
+        return;
+    }
+    std::vector<std::pair<unsigned,std::vector<EditedRow>>> restored;
+    unsigned previous=0;
+    const auto count=stream.count(0);
+    for(unsigned i=0;i<count;++i) {
+        unsigned block{};
+        stream.pod(block);
+        if(block<=previous || (block&15u))throw std::runtime_error("Invalid HiP Joint identity");
+        previous=block;
+        extent(block,block_header);
+        const auto rows=row_count(block);
+        extent(block,block_header+std::uint64_t(joint_stride)*rows);
+        std::vector<EditedRow> edits;
+        stream.vec(edits);
+        unsigned next=0;
+        for(const auto &[index,local]:edits) {
+            if(index<next || index>=rows)throw std::runtime_error("Invalid HiP Joint index");
+            next=index+1;
+        }
+        restored.emplace_back(block,std::move(edits));
+    }
+    for(const auto &[block,edits]:restored) {
+        const auto &channels=joint_channels(block);
+        for(const auto &[index,local]:edits)channels.replace(index,local);
+    }
 }
 
 struct JointTransform {
@@ -170,7 +270,7 @@ struct ClipTransforms {
     mutable bool published{};
 
     void import(unsigned block) const {
-        const auto count=clip_count(block);
+        const auto count=row_count(block);
         const auto bytes=extent(block,block_header+std::uint64_t(clip_stride)*count);
         const std::array ranges{std::pair{block+12,4u}};
         layout.bind<ClipLayout>(block,bytes,ranges);
@@ -200,7 +300,7 @@ inline std::shared_ptr<const ClipTransforms> clip_transforms(unsigned block) {
     auto pose=resources.get_attachment<ClipTransforms>(block,0).first;
     if(!pose) {
         extent(block,block_header);
-        const auto bytes=extent(block,block_header+std::uint64_t(clip_stride)*clip_count(block));
+        const auto bytes=extent(block,block_header+std::uint64_t(clip_stride)*row_count(block));
         if(!resources.watch_input<ClipLayout>(block,bytes,{{block+12,4}}))
             throw std::runtime_error("HiP Clip transforms have no source allocation");
         pose=resources.get_attachment<ClipTransforms>(block,0).first;
@@ -232,7 +332,7 @@ inline void clip_state(state::Stream &stream) {
         if(block<=previous || (block&15u))throw std::runtime_error("Invalid HiP Clip pose identity");
         previous=block;
         extent(block,block_header);
-        const auto size=clip_count(block);
+        const auto size=row_count(block);
         extent(block,block_header+std::uint64_t(clip_stride)*size);
         std::vector<JointTransform> rows;
         stream.vec(rows);
@@ -248,23 +348,23 @@ inline void clip_state(state::Stream &stream) {
 
 struct Hierarchy {
     struct Joint {
-        unsigned source{}, ordinal{}, parent{};
+        unsigned ordinal{}, parent{};
         Vector pivot{};
-        Watch input;
     };
     static constexpr unsigned root=~0u;
     mutable std::vector<Joint> order;
-    mutable Watch joints, pivots;
+    mutable Watch pivots;
     mutable std::vector<bool> changed_joints;
     mutable Matrix parent_matrix{};
     mutable std::uint64_t pose_revision{};
-    mutable unsigned rotation_order{};
+    mutable std::uint64_t joint_generation{}, joint_revision{};
     mutable bool evaluated{};
 
-    void rebuild(unsigned first,unsigned count,unsigned pivot) const {
+    void rebuild(const JointChannels &joints,unsigned pivot) const {
+        const auto count=unsigned(joints.rows.size());
         std::vector<std::vector<unsigned>> children(count+1);
         for (unsigned index=0;index<count;++index) {
-            const auto parent=ld32(first+block_header+joint_stride*index+52);
+            const auto parent=joints.rows[index].parent;
             if (parent==root || parent<count)
                 children[parent==root ? count : parent].push_back(index);
         }
@@ -276,46 +376,43 @@ struct Hierarchy {
         while (!pending.empty()) {
             const auto [index,parent]=pending.back();
             pending.pop_back();
-            const auto row=first+block_header+joint_stride*index;
-            Joint joint{row,index,parent,pivot ? read<Vector>(pivot+block_header+16*index) : Vector{}, {}};
-            joint.input.bind<JointInput>(row,48);
-            order.push_back(std::move(joint));
+            order.push_back({index,parent,pivot ? read<Vector>(pivot+block_header+16*index) : Vector{}});
             for (auto child:children[index] | std::views::reverse) pending.emplace_back(child,index);
         }
     }
 
     void evaluate(unsigned binding, unsigned parent) const {
         const auto first=ptr(binding);
-        const auto count=ld32(first+12);
+        if(!first)return;
+        const auto &joints=joint_channels(first);
+        const auto count=joints.rows.size();
         if (!count) return;
         const auto pivot=ptr(binding+8);
         const auto pose=clip_transforms(ptr(binding+4));
         if(count>pose->rows.size())throw std::runtime_error("HiP hierarchy exceeds its Clip rows");
-        bool topology_changed=joints.bind<JointSources>(first,extent(first,16ull+joint_stride*std::uint64_t(count))) || pivots.at!=pivot;
+        bool topology_changed=joint_generation!=joints.generation || pivots.at!=pivot;
         if (pivot)
             topology_changed|=pivots.bind<Pivots>(pivot,extent(pivot,16ull+16ull*count)) || pivots.changed();
         else pivots={};
         const auto world=parent ? read<Matrix>(parent) : identity;
         const bool moved=std::memcmp(world.data(),parent_matrix.data(),sizeof(world))!=0;
         const bool pose_replaced=pose_revision!=pose->revision;
-        if (!topology_changed && !joints.changed() && !pose_replaced && !moved && evaluated) return;
-        if (topology_changed || !evaluated) rebuild(first,count,pivot);
-        const auto euler_order=ld32(first+8)&0xfc0u;
-        const bool update_all=topology_changed || moved || pose_replaced || !evaluated ||
-            rotation_order!=euler_order;
+        if (!topology_changed && joint_revision==joints.revision && !pose_replaced && !moved && evaluated) return;
+        if (topology_changed || !evaluated) rebuild(joints,pivot);
+        const bool update_all=topology_changed || moved || pose_replaced || !evaluated;
         std::fill(changed_joints.begin(),changed_joints.end(),false);
-        // The layout is immutable under the live Hrchy/Anime ABI. Both
-        // animation and scripted model mutations write the shared local rows.
         auto world_normal=world;
         world_normal[3]=origin;
         bool changed_pose=false;
-        for (auto &joint:order) {
+        for (const auto &joint:order) {
             const bool inherited=joint.parent!=root && changed_joints[joint.parent];
-            if (!update_all && !inherited && !joint.input.changed()) continue;
-            auto basis=rotation(read<Vector>(joint.source+16),euler_order);
+            const auto &row=joints.rows[joint.ordinal];
+            if (!update_all && !inherited && row.modified<=joint_revision) continue;
+            const auto &local_channels=row.local;
+            auto basis=rotation(local_channels.euler,joints.rotation_order);
             Matrix local=basis;
-            auto translation=read<Vector>(joint.source);
-            const auto scale=read<Vector>(joint.source+32);
+            auto translation=local_channels.translation;
+            const auto &scale=local_channels.scale;
             const auto rotated_pivot=transform(basis,joint.pivot);
             for (unsigned axis=0;axis<3;++axis) {
                 translation[axis]+=joint.pivot[axis]-rotated_pivot[axis];
@@ -331,20 +428,75 @@ struct Hierarchy {
             const bool changed=pose->replace(joint.ordinal,{position,basis});
             changed_joints[joint.ordinal]=changed;
             changed_pose|=changed;
-            joint.input.sample();
         }
         if(changed_pose)pose->publish();
         pose_revision=pose->revision;
-        joints.sample();
+        joint_generation=joints.generation;
+        joint_revision=joints.revision;
         pivots.sample();
         parent_matrix=world;
-        rotation_order=euler_order;
         evaluated=true;
     }
 };
 
 inline void update_hierarchy(unsigned state, unsigned parent) {
     owner<Hierarchy>(state,16).evaluate(state,parent);
+}
+
+inline Vector camera_euler(const Vector &translation,const Vector &eye,Vector euler,Word &status) {
+    std::array<Word,3> delta;
+    for(unsigned axis=0;axis<delta.size();++axis)delta[axis]=fp::sub(bits(translation[axis]),bits(eye[axis]));
+    const auto square=[&](unsigned axis) {return fp::mul(delta[axis],delta[axis]);};
+    const auto norm=fp::sqrt(fp::add(fp::add(square(0),square(1)),square(2)));
+    const auto inverse=fp::div(bits(1.f),norm).value;
+    const Vector direction{value(fp::mul(delta[0],inverse)),value(fp::mul(delta[1],inverse)),
+        value(fp::mul(delta[2],inverse)),0};
+    euler[1]=std::atan2(-direction[0],-direction[2]);
+    const auto [sy,cy]=at1_model_transform::sin_cos(bits(euler[1])^fp::kSign,status);
+    auto yaw=identity;
+    yaw[0]={value(cy),0,value(fp::sub(0,sy)),0};
+    yaw[2]={value(sy),0,value(cy),0};
+    const auto forward=project(yaw,direction);
+    euler[0]=std::atan2(-direction[1],forward[2]);
+    const auto [sx,cx]=at1_model_transform::sin_cos(bits(euler[0])^fp::kSign,status);
+    auto pitch=identity;
+    pitch[1]={0,value(cx),value(sx),0};
+    pitch[2]={0,value(fp::sub(0,sx)),value(cx),0};
+    constexpr Vector world_up{0.f,1.f,0.f,1.f}; // Authored basis at 0x592DC0.
+    const auto up=project(clip_product(pitch,yaw),world_up);
+    euler[2]=std::atan2(-up[0],up[1]);
+    return euler;
+}
+
+inline void face_joint(Cpu &c) {
+    const auto object=address(c.r[17].w[0]);
+    const auto common=ptr(object+20);
+    // The following Shape callback still accepts the two Common matrices.
+    store(common,read<Matrix>(0xc26930));
+    store(common+64,read<Matrix>(0xc268b0));
+    const auto &joints=joint_channels(address(c.r[2].w[0]));
+    const auto index=ld32(object+572);
+    auto local=joints.rows.at(index).local;
+    local.euler=camera_euler(local.translation,read<Vector>(0xc26a00),local.euler,c.fcr31);
+    joints.replace(index,local);
+    c.r[4].d[0]=ld32(object+20);
+    // Charge both remaining Common copies and the retired caller slice.
+    c.budget-=48;
+}
+
+inline void advance_joint(Cpu &c) {
+    const auto object=address(c.r[17].w[0]);
+    const auto &joints=joint_channels(address(c.r[2].w[0]));
+    const auto index=ld32(object+520);
+    auto local=joints.rows.at(index).local;
+    const auto offset=read<Vector>(object+528);
+    for(unsigned axis=0;axis<3;++axis) {
+        const auto angle=fp::add(bits(local.euler[axis]),bits(offset[axis]));
+        local.euler[axis]=value(at1_model_transform::normalize(angle,c.fcr31,&c.budget));
+    }
+    joints.replace(index,local);
+    c.fcr31&=~kFpuCondition;
+    c.budget-=17;
 }
 
 inline void update_blend_matrix(unsigned destination,unsigned clips,unsigned joint,unsigned inverse_bind) {
@@ -372,12 +524,12 @@ inline bool update_hierarchy_node(unsigned node) {
 
 enum class Interpolation : unsigned { linear, step=1, hermite=4, bezier=8, hold=16 };
 struct Track {
-    unsigned joint{};
     Interpolation interpolation{};
     std::array<bool,3> group{};
     std::vector<Word> times;
     std::vector<Vector> keys;
     bool ordered{};
+    Word frame{};
 
     unsigned interval(Word frame) const {
         if (times.size()<2) return 0;
@@ -394,7 +546,7 @@ struct Track {
         return interpolation==Interpolation::hermite || interpolation==Interpolation::bezier;
     }
     unsigned groups() const { return unsigned(group[0])+unsigned(group[1])+unsigned(group[2]); }
-    void sample(Word frame) const {
+    void sample(LocalJoint &local) const {
         if (keys.empty()) return;
         const auto index=interval(frame);
         const auto active=groups();
@@ -407,6 +559,7 @@ struct Track {
         }
         constexpr Matrix hermite{{{2,-3,0,1},{-2,3,0,0},{1,-2,1,0},{1,-1,0,0}}};
         constexpr Matrix bezier{{{-1,3,-3,1},{3,-6,3,0},{-3,3,0,0},{1,0,0,0}}};
+        constexpr std::array channels{&LocalJoint::translation,&LocalJoint::euler,&LocalJoint::scale};
         unsigned component=first;
         for (unsigned g=0;g<group.size();++g) {
             if (!group[g]) continue;
@@ -426,30 +579,35 @@ struct Track {
                     sampled[3]=0.f;
                 }
             }
-            store(joint+16*g,sampled);
+            local.*channels[g]=sampled;
         }
     }
 };
 
 struct Animation {
+    struct Destination {
+        unsigned joint{};
+        std::vector<unsigned> tracks;
+    };
     mutable std::vector<Track> tracks;
+    mutable std::vector<Destination> destinations;
     mutable std::array<Word,5> binding{};
     mutable bool decoded{};
     mutable bool valid{};
-    mutable Watch joint_input;
+    mutable std::uint64_t joint_generation{}, joint_revision{};
     mutable std::optional<Word> sampled_frame;
-    void decode(const std::array<Word,5> &link) const {
+    void decode(const std::array<Word,5> &link,const JointChannels &joints) const {
         std::vector<Track> result;
-        const auto [track_header,joints,modes,times,values]=link;
+        const auto track_header=link[0], modes=link[2], times=link[3], values=link[4];
         const auto count=ld32(track_header+12);
-        const auto joint_count=ld32(joints+12);
+        std::vector<Destination> resolved(joints.rows.size());
         extent(track_header,16ull+16ull*count);
         result.reserve(count);
         bool complete=true;
         for (unsigned i=0;i<count;++i) {
             const auto row=read<std::array<Word,4>>(track_header+16+16*i);
             const auto [target,count,time_index,value_index]=row;
-            if (target>=joint_count) {
+            if (target>=joints.rows.size()) {
                 complete=false;
                 break;
             }
@@ -457,7 +615,6 @@ struct Animation {
             const auto params=ptr(values+4*value_index);
             const auto mode=ld32(modes+4*i);
             Track track;
-            track.joint=joints+16+joint_stride*target;
             track.interpolation=static_cast<Interpolation>(mode);
             if (count) {
                 extent(timestamps,4ull*count);
@@ -474,10 +631,16 @@ struct Animation {
                 track.keys.reserve(vectors);
                 for (unsigned key=0;key<vectors;++key) track.keys.push_back(read<Vector>(params+16*key));
             }
+            auto &destination=resolved[target];
+            destination.joint=target;
+            destination.tracks.push_back(i);
             result.push_back(std::move(track));
         }
+        std::erase_if(resolved,[](const auto &destination) {return destination.tracks.empty();});
         tracks=std::move(result);
+        destinations=std::move(resolved);
         binding=link;
+        joint_generation=joints.generation;
         valid=complete;
         decoded=true;
         sampled_frame.reset();
@@ -485,20 +648,23 @@ struct Animation {
     bool sample(unsigned state, Word frame) const {
         auto link=read<std::array<Word,5>>(state);
         for (auto &entry:link) entry=address(entry);
-        const auto joints=link[1];
-        const auto bytes=extent(joints,16ull+joint_stride*std::uint64_t(ld32(joints+12)));
-        const bool rebound=joint_input.bind<JointSources>(joints,bytes);
-        if (!decoded || rebound || binding!=link) decode(link);
-        if (sampled_frame==frame && !joint_input.changed()) return valid;
+        const auto &joints=joint_channels(link[1]);
+        if (!decoded || joint_generation!=joints.generation || binding!=link) decode(link,joints);
+        if (sampled_frame==frame && joint_revision==joints.revision) return valid;
         sampled_frame=frame;
-        // The operator sequence passes the reduced frame to subsequent
-        // tracks. It also lets a later track overwrite an earlier channel.
-        for (const auto &track:tracks) {
+        // The original operator sequence passes a reduced frame even to
+        // tracks on other joints. Each destination commits its final channels.
+        for (auto &track:tracks) {
             const auto end=track.times.empty() ? 0u : track.times.back();
             frame=end ? frame%end : 0u;
-            track.sample(frame);
+            track.frame=frame;
         }
-        joint_input.sample();
+        for(const auto &[joint,indices]:destinations) {
+            auto local=joints.rows[joint].local;
+            for(const auto index:indices)tracks[index].sample(local);
+            joints.replace(joint,local);
+        }
+        joint_revision=joints.revision;
         return valid;
     }
 };
@@ -618,20 +784,22 @@ inline void update_visibility(unsigned state, Word &fcr) {
 
 struct Attachment {
     mutable unsigned joints{}, clips{};
-    mutable Watch joint_source, clip_source;
+    mutable std::uint64_t joint_lifetime{};
+    mutable Watch clip_source;
     bool valid() const {
-        return joints && clips && joint_source.revision->value && clip_source.revision->value;
+        return joints && clips && joint_lifetime==at1_geometry::world_resources.lifetime(joints) &&
+            clip_source.revision->value;
     }
     void bind(unsigned joint_header,unsigned clip_header) const {
-        joint_source.bind<Attachment>(joint_header,16);
+        joint_channels(joint_header);
         clip_source.bind<Attachment>(clip_header,16);
         joints=joint_header;
+        joint_lifetime=at1_geometry::world_resources.lifetime(joints);
         clips=clip_header;
     }
     void write(unsigned object, unsigned descriptor, unsigned position, unsigned angles,
                unsigned scale) const {
         const auto selected=ld32(descriptor+8);
-        const auto joint=joints+16+joint_stride*selected;
         const auto pose=clip_transforms(clips);
         const auto world=clip_product(read<Matrix>(object+320),pose->rows.at(selected).world);
         store(position,project(world,read<Vector>(descriptor+16)));
@@ -652,7 +820,7 @@ struct Attachment {
         store(angles,bits(x));
         store(angles+4,bits(y));
         store(angles+8,bits(z));
-        store(scale,read<Vector>(joint+32));
+        store(scale,joint_channels(joints).rows.at(selected).local.scale);
     }
 };
 

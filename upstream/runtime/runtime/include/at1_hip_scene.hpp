@@ -1415,6 +1415,7 @@ inline void source_state(state::Stream &stream) {
     stream.pod(binding.input_side);stream.pod(binding.headers);binding.uv.state(stream);
     ordered_shape_state(stream);
     scroll_state(stream);
+    hip_pose::joint_state(stream);
     hip_pose::clip_state(stream);
     if(stream.loading()) {
         binding.epoch=scene_source::world_epoch.load(std::memory_order_acquire);

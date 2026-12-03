@@ -78,17 +78,28 @@ inline void write_changed(unsigned address,const Matrix &matrix) {
                 st32((address&~15u)+16*column+4*lane,matrix[column][lane]);
 }
 
-inline std::uint32_t normalize(std::uint32_t angle,unsigned &status) {
+inline std::uint32_t normalize(std::uint32_t angle,unsigned &status,int *budget=nullptr) {
     const auto turn=ld32(0xa76efc);
-    while(fp::key(angle)<fp::key(ld32(0xa76ef8))) {
-        const auto next=fp::ee::add(status,angle,turn);
-        if(next==angle)throw std::runtime_error("Source model rotation cannot be reduced");
-        angle=next;
+    const auto minimum=fp::key(ld32(0xa76ef8));
+    const auto maximum=fp::key(ld32(0xa76f00));
+    if(budget)*budget-=16;
+    if(fp::key(angle)<minimum) {
+        if(budget)*budget-=4;
+        do {
+            const auto next=fp::ee::add(status,angle,turn);
+            if(next==angle)throw std::runtime_error("Source model rotation cannot be reduced");
+            angle=next;
+            if(budget)*budget-=4;
+        } while(fp::key(angle)<minimum);
     }
-    while(fp::key(angle)>fp::key(ld32(0xa76f00))) {
-        const auto next=fp::ee::sub(status,angle,turn);
-        if(next==angle)throw std::runtime_error("Source model rotation cannot be reduced");
-        angle=next;
+    if(fp::key(angle)>maximum) {
+        if(budget)*budget-=4;
+        do {
+            const auto next=fp::ee::sub(status,angle,turn);
+            if(next==angle)throw std::runtime_error("Source model rotation cannot be reduced");
+            angle=next;
+            if(budget)*budget-=4;
+        } while(fp::key(angle)>maximum);
     }
     return angle;
 }
