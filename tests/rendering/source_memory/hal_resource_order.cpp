@@ -661,18 +661,14 @@ static void surface_acquisition(Context &c) {
         at1HalSurfaceGetCurrentTexture(surface,true,&result);
         return result;
     };
-    const auto acquire = [&] {
+    const auto acquire = [&](const char *reason = "surface acquisition") {
         auto result = next();
         require(result.texture && (result.status==At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal ||
-                result.status==At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal), "surface acquisition");
+                result.status==At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal), reason);
         return result.texture;
     };
     at1HalTextureRelease(acquire());
-    const auto abandoned = next();
-    require(!abandoned.texture && abandoned.status==At1HalSurfaceGetCurrentTextureStatus_Outdated,
-            "abandoned acquisition requests swapchain reconfiguration");
-    at1HalSurfaceConfigure(surface,&config);
-    const auto shown = acquire();
+    const auto shown = acquire("native discard returns its image without swapchain reconfiguration");
     at1HalTextureAddRef(shown);
     at1HalTextureRelease(shown);
     auto view = at1HalTextureCreateView(shown,nullptr);
@@ -688,7 +684,7 @@ static void surface_acquisition(Context &c) {
     at1HalRenderPassEnd(pass);
     at1HalRenderPassRelease(pass);
     c.submit(c.finish(e));
-    require(at1HalSurfacePresent(surface)==At1HalStatus_Success,"present after reconfiguration");
+    require(at1HalSurfacePresent(surface)==At1HalStatus_Success,"present after discard and reacquire");
     at1HalTextureViewRelease(view);
     const auto current=acquire();
     at1HalTextureRelease(shown);
@@ -696,10 +692,12 @@ static void surface_acquisition(Context &c) {
     require(view,"new frame survives release of the previously presented frame");
     at1HalTextureViewRelease(view);
     at1HalTextureRelease(current);
+    at1HalSurfaceConfigure(surface,&config);
+    at1HalTextureRelease(acquire("acquire after explicit swapchain reconfiguration"));
     at1HalSurfaceRelease(surface);
     XDestroyWindow(display,window);
     XCloseDisplay(display);
-    std::puts("PASS X11 swapchain acquisition, abandonment, reconfiguration and present");
+    std::puts("PASS X11 swapchain discard, direct reacquisition, reconfiguration and present");
 }
 #endif
 
