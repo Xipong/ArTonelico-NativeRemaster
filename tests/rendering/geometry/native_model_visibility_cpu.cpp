@@ -45,6 +45,7 @@ void bad_entry(Cpu&, unsigned) { throw std::runtime_error("bad native model entr
 void dispatch(Cpu& c,unsigned,unsigned);
 unsigned g_vi24{}, scroll_group_stub{}, scroll_shape_stub{};
 bool yield_attachment_lookups=false;
+bool yield_model_camera_setup=false;
 bool native_blend_reference=false;
 }
 #include "model_visibility_aot.inc"
@@ -105,6 +106,7 @@ void model_call(Cpu &c, unsigned address) {
     case 0x341f00: return original_copy_matrix::run(c);
     case 0x341f68: return original_identity_matrix::run(c);
     case 0x3427d8: return original_multiply_scalar::run(c);
+    case 0x14f364: break; // controlled model program callback
     case 0x34c108: case 0x34c158: c.r[2].d[0]=0; break; // controlled VU semaphore
     case 0x14f7c4:
         draw_order.at(draws++) = c.r[4].w[0];
@@ -125,6 +127,10 @@ void model_call(Cpu &c, unsigned address) {
 }
 void dispatch(Cpu &c,unsigned,unsigned) { model_call(c,c.pc); }
 void attachment_call(Cpu &c,unsigned address) {
+    if(yield_model_camera_setup && address==0x14f364) {
+        c.pc=address|kUnwind;
+        return;
+    }
     if(yield_attachment_lookups && (address==0x32bd50 || address==0x33b7a8 || address==0x33b9b0)) {
         c.pc=address|kUnwind;
         return;
@@ -447,12 +453,14 @@ void check_model_bounds_loader(unsigned shape) {
     native_billboard_bounds::run(billboard);
     for(unsigned corner=0;corner<8;++corner)
         check(bounds_at(model).corner(corner)==cube[corner],"billboard preserves the source enclosing cube");
-    check(bounds_at(model).center==cube[8] && ld32(model+568)==1 && ld32(model+572)==3 &&
+    const auto *model_entry=at1_model_collection::registry.find(model);
+    check(bounds_at(model).center==cube[8] &&
+          model_entry->facing==at1_model_collection::CameraFacing::joint && model_entry->facing_joint==3 &&
           billboard.pc==authored_billboard.pc && billboard.budget==authored_billboard.budget &&
           billboard.fcr31==authored_billboard.fcr31,
           "billboard keeps its center, selected joint, virtual credit and live FP status");
-    check(std::all_of(g_ram+first_corner,g_ram+first_corner+sizeof(oracle),[](auto byte){return byte==0x65;}),
-          "billboard leaves the retired guest corners untouched");
+    check(std::all_of(g_ram+first_corner,g_ram+first_corner+sizeof(oracle),[](auto byte){return byte==0x65;}) &&
+          ld32(model+568)==0 && ld32(model+572)==~0u,"billboard leaves the retired guest values untouched");
     at1_model_collection::retire(model);
     scroll_group_stub=scroll_shape_stub=0;
 }
@@ -973,6 +981,82 @@ void check_keyed_animation() {
         ld32(frames_state+32)==30,"Anime seeks before sampling and increments afterwards");
 }
 
+void check_model_camera_author() {
+    using namespace at1_model_collection;
+    using scene_source::Matrix;
+    using scene_source::Vector;
+    constexpr unsigned original=0x1850000, original_common=0x1851000;
+    constexpr unsigned native=0x1860000, native_common=0x1861000, micro=native_common+1024;
+    constexpr Matrix projection{{{2,0,0,.1f},{0,3,-.25f,0},{.25f,0,4,.5f},{7,11,13,1}}};
+    constexpr Matrix view{{{0,1,0,0},{1,0,0,0},{0,0,-1,0},{-10,15,-20,1}}};
+    constexpr Vector clip{.5f,.5f,100.f,640.f};
+    hip_pose::store(0xc26870,projection);hip_pose::store(0xc268b0,view);
+    hip_pose::store(0xc26930,hip_pose::clip_product(projection,view));
+    st32(original+20,original_common);st32(native+20,native_common);
+    const auto run_camera=[&](auto routine,unsigned object,bool yield) {
+        auto cpu=call_pose(object);
+        yield_model_camera_setup=yield;
+        routine(cpu,0x14f7c4);
+        if(yield) {
+            check(cpu.pc==(0x14f364|kUnwind) && cpu.r[31].w[0]==0x14f7e0,
+                  "model camera waits for the genuine program callback");
+            model_call(cpu,0x14f364);
+            routine(cpu,cpu.pc);
+        }
+        yield_model_camera_setup=false;
+        return cpu;
+    };
+    for(const auto mode:{CameraFacing::scene,CameraFacing::translation,CameraFacing::joint}) {
+        const auto joint=mode==CameraFacing::translation ? -1 : 2;
+        st32(original+568,mode!=CameraFacing::scene);st32(original+572,std::uint32_t(joint));
+        std::memset(g_ram+original_common,0,128);
+        std::memset(g_ram+native_common,0,128);
+        hip_pose::store(original_common+224,clip);hip_pose::store(native_common+224,clip);
+        publish(native,0,8);
+        if(mode!=CameraFacing::scene)face_camera(native,joint);
+        hip_scene::bind_model_common(native,native_common);
+        const auto expected=run_camera(original_model_camera::run,original,false);
+        for(const bool suspend:{false,true}) {
+            const auto actual=run_camera(native_model_camera::run,native,suspend);
+            const auto matrices=hip_scene::common_camera(native_common);
+            check(actual.pc==expected.pc && actual.budget==expected.budget,
+                  "model camera preserves both directions of the program callback");
+            check(std::memcmp(matrices.combined.data(),g_ram+original_common,64)==0 &&
+                  std::memcmp(matrices.view.data(),g_ram+original_common+64,64)==0,
+                  "ordinary and billboard models keep the exact source camera projection");
+            check(hip_pose::read<Matrix>(native_common)==Matrix{} &&
+                  hip_pose::read<Matrix>(native_common+64)==Matrix{},
+                  "the model camera reaches consumers without a Common matrix copy");
+        }
+        hip_pose::Visibility raw_clip, owned_clip;
+        auto old_fpu=0u,new_fpu=0u;
+        check(raw_clip.update_camera(original_common,old_fpu) &&
+              owned_clip.update_camera(native_common,new_fpu) &&
+              raw_clip.camera_matrix==owned_clip.camera_matrix &&
+              raw_clip.lower==owned_clip.lower && raw_clip.upper==owned_clip.upper,
+              "Clip consumes the current camera and clipping parameters from the same model");
+        st32(micro+32,0);st32(micro+36,micro+64);st32(micro+40,micro+80);
+        st32(micro+44,native_common);st32(micro+52,1);
+        st32(micro+64,hip_scene::programs[8]);st32(micro+80,0);
+        hip_scene::bind_micro(micro);
+        for(unsigned slot=0;slot<8;++slot) {
+            const auto captured=hip_scene::binding.uv.sample(16+slot,0);
+            check(captured->source->literal==hip_scene::read<hip_scene::UvWord>(original_common+16*slot),
+                  "Bank8 can inherit the source camera words in their original slots");
+        }
+        const auto before=hip_scene::common_camera(native_common);
+        state::Writer checkpoint;
+        registry.state(checkpoint);
+        reset();
+        state::Reader restored(checkpoint.out.data(),checkpoint.out.size());
+        registry.state(restored);
+        const auto after=hip_scene::common_camera(native_common);
+        check(after.view==before.view && after.combined==before.combined &&
+              registry.find(native)->facing==mode,"camera matrices and facing survive a checkpoint");
+        check(retire(native),"camera owner retires with its model");
+    }
+}
+
 void check_scripted_joint_authors() {
     using hip_pose::store;
     using scene_source::Vector;
@@ -991,6 +1075,9 @@ void check_scripted_joint_authors() {
     store(pose_joints+16+64+32,Vector{2,3,4,0});
     store(author_object+572,1u); store(author_object+520,1u);
     store(0xc26930,view); store(0xc268b0,projection);
+    at1_model_collection::publish(author_object,0,6);
+    at1_model_collection::face_camera(author_object,1);
+    hip_scene::bind_model_common(author_object,common);
     constexpr auto source=pose_joints+16+64, reference=reference_joints+16+64;
     const auto run_original=[&](auto call,const Vector *translation=nullptr) {
         std::memcpy(g_ram+reference_joints,g_ram+pose_joints,16+64*2);
@@ -1027,14 +1114,16 @@ void check_scripted_joint_authors() {
         row.translation=point; row.euler=initial;
         store(eye,Vector{});
         channels.replace(1,row);
-        const auto old=run_original(original_joint_face::run,&point);
+        run_original(original_joint_face::run,&point);
         const auto expected=hip_pose::read<Vector>(reference+16);
         for(bool suspend:{false,true}) {
             channels.replace(1,row);
             store(common,Matrix{}); store(common+64,Matrix{});
-            const auto next=run_native(native_joint_face::run,0x14f924,0x14f99c,0x14fa04,suspend);
-            check(next.r[4].w[0]==old.r[4].w[0] && hip_pose::read<Matrix>(common)==view &&
-                  hip_pose::read<Matrix>(common+64)==projection,"billboard publishes the source camera matrices");
+            run_native(native_joint_face::run,0x14f924,0x14f99c,0x14fa04,suspend);
+            const auto matrices=hip_scene::common_camera(common);
+            check(matrices.combined==view && matrices.view==projection &&
+                  hip_pose::read<Matrix>(common)==Matrix{} && hip_pose::read<Matrix>(common+64)==Matrix{},
+                  "billboard publishes the source camera matrices through the model owner");
             const auto &actual=channels.rows[1].local.euler;
             for(unsigned axis=0;axis<3;++axis)
                 near_pose(std::remainder(actual[axis]-expected[axis],6.28318530718f),0.f,
@@ -1273,7 +1362,7 @@ void check_original_auv(const char *model_file,const char *auv_file) {
         const auto now=uv_model(native,asset,auv,enabled);
         if(owned) {
             at1_model_collection::publish(now.model,0,8);
-            hip_scene::bind_model_appearance(now.model,now.common);
+            hip_scene::bind_model_common(now.model,now.common);
             for(const auto offset:{244u,248u,252u})st32(old.common+offset,offset==244 ? bits(.05f) : bits(1.f));
         }
         scroll_group_stub=old.group;
@@ -1364,7 +1453,7 @@ void check_appearance_authors() {
                 st32(common+244,bits(.05f));st32(common+248,bits(1.f));st32(common+252,bits(1.f));
             }
             at1_model_collection::publish(new_model,0,program);
-            hip_scene::bind_model_appearance(new_model,new_common);
+            hip_scene::bind_model_common(new_model,new_common);
             auto old=stage(old_model,descriptor,battle), now=stage(new_model,descriptor,battle);
             if(battle) {
                 original_battle_appearance::run(old);native_battle_appearance::run(now);
@@ -1456,7 +1545,7 @@ void check_retail_appearance_asset(const char *file,unsigned program,unsigned sh
         st32(node+244,bits(.05f));st32(node+248,bits(1.f));st32(node+252,bits(1.f));
     }
     at1_model_collection::publish(model,0,program);
-    hip_scene::bind_model_appearance(model,common);
+    hip_scene::bind_model_common(model,common);
     const auto setup=[&](Cpu &cpu,unsigned object) {
         set32(cpu.r[13],608);set32(cpu.r[17],descriptor);set32(cpu.r[18],authored);
         set32(cpu.r[20],object);set32(cpu.r[23],object);set32(cpu.r[29],sp);
@@ -1474,7 +1563,7 @@ void check_retail_appearance_asset(const char *file,unsigned program,unsigned sh
         original_model_appearance::run(old);native_model_appearance::run(now);
         hip_scene::bind_micro(micro);
         const auto appearance=hip_scene::model_appearance(common);
-        const auto renderer=hip_scene::model_state({},coefficients,appearance);
+        const auto renderer=hip_scene::model_state({},coefficients,appearance,hip_scene::common_camera(common).combined);
         check(renderer.program==program && std::memcmp(&renderer.eye,g_ram+reference_common+192,16)==0 &&
               std::memcmp(&renderer.color,g_ram+reference_common+240,16)==0,
               "retail sky or cloud publishes original appearance to its real shader program");
@@ -1774,6 +1863,7 @@ int main(int argc,char**argv) { try {
     check_appearance_authors();
     check_hierarchy_and_attachment();
     check_keyed_animation();
+    check_model_camera_author();
     check_scripted_joint_authors();
     check_model_lifetime_authors();
     check_spatial_bound_authors();
