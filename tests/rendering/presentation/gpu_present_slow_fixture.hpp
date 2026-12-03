@@ -701,36 +701,16 @@ void verify_retained_visibility(const ps2::renderer::gpu::DisplaySource &src, co
     advance(16ms);
     fake::poll_completed_index=oldest;
 
-    if (post::enabled()) {
-        std::lock_guard lock(fake::mutex);
-        fake::block=true;
-        fake::release=false;
-    }
+    fake::PresentGate gate(post::enabled());
     const auto presents=fake::presents;
     const auto waits=fake::waited.size();
-    try {
-        const auto result=present_scheduled_picture(true,false);
-        check(result==(post::enabled()?PictureAdmission::pending:PictureAdmission::completed),
-              "idle repeat did not resume after the oldest GPU work completed");
-        if (post::enabled()) {
-            std::unique_lock lock(fake::mutex);
-            check(fake::cv.wait_until(lock,system_clock::now()+seconds(3),[]{return fake::inside_present;}),
-                  "admitted repeat did not reach native present");
-            lock.unlock();
-            check(present_scheduled_picture(true,false)==PictureAdmission::pending && fake::acquisitions==acquired+4,
-                  "in-flight native repeat allowed a second drawable");
-        }
-    } catch (...) {
-        std::lock_guard lock(fake::mutex);
-        fake::release=true;
-        fake::cv.notify_all();
-        throw;
-    }
-    {
-        std::lock_guard lock(fake::mutex);
-        fake::release=true;
-        fake::cv.notify_all();
-    }
+    const auto result=present_scheduled_picture(true,false);
+    check(result==(post::enabled()?PictureAdmission::pending:PictureAdmission::completed),
+          "idle repeat did not resume after the oldest GPU work completed");
+    gate.inspect_and_release("admitted repeat did not reach native present",[&] {
+        check(present_scheduled_picture(true,false)==PictureAdmission::pending && fake::acquisitions==acquired+4,
+              "in-flight native repeat allowed a second drawable");
+    });
     post::drain();
     check(fake::presents==presents+1 && fake::acquisitions==acquired+4 &&
           fake::waited.size()==waits && fake::events().size()==1 && fake::seal_calls==seals,

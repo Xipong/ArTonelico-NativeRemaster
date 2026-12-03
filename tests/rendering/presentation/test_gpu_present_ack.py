@@ -163,7 +163,14 @@ def run_presentation_case(binary: Path, mode: int, *args, depth=None):
     env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
     if depth is not None:
         env['AT1_GPU_SUBMISSION_DEPTH_QA'] = str(depth)
-    return subprocess.run([str(binary), *args], env=env, capture_output=True, text=True, timeout=20)
+    try:
+        return subprocess.run([str(binary), *args], env=env, capture_output=True, text=True, timeout=20)
+    except subprocess.TimeoutExpired as exc:
+        # TimeoutExpired carries bytes even with text=True. Report the failing
+        # mode and the child output in the portable runner's JUnit diagnostics.
+        output = b'\n'.join(part for part in (exc.stdout, exc.stderr) if part)
+        details = output.decode(errors='replace')
+        raise AssertionError(f'presentation case {args or ("default",)} timed out in mode {mode}\n{details}') from None
 
 
 class GPUPresentAcknowledgementCPU(unittest.TestCase):
