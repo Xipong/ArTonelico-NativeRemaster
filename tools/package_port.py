@@ -145,7 +145,7 @@ RESOURCE_OPTIONAL_HOOK_PCS = {
     'at1_qmap_atlas.hpp': {'0015C000', '0015C33C', '0015CAD0', '0015D184', '0015D848', '0015F730'},
     'at1_field_camera.hpp': {'001A1FA8', '001A271C', '001A2C98', '001A3024', '001A350C', '001A2964', '001A3134', '00342308'},
     'at1_item_effects.hpp': {'00184FF4', '0031ABE0', '00327DA0'},
-    'at1_event_script.hpp': {'00195D4C', '00195DA0'},
+    'at1_event_script.hpp': {'00195D4C', '00195D74'},
     'at1_event_vm.hpp': {'00194FD0', '00195040'},
     'at1_field_collision_source.hpp': {'0019E388', '0019F360', '0019F730', '0019F818', '0019F980', '0019FAC4'},
 }
@@ -1623,7 +1623,7 @@ def archive_slice_adapters(mode, source_pins, tools, resource_inputs):
                    *(stem + ext for stem in ('at1_native_resources', 'at1_native_lzr',
                                              'at1_native_strings', 'at1_native_memory')
                      for ext in ('.hpp', '.cpp')))
-        runtime_sources = build_helper().resource_profile().RESOURCE_WORLD_ADAPTERS
+        runtime_sources = build_helper().resource_profile().RESOURCE_RUNTIME_ADAPTERS
         inputs = resource_inputs
     else:
         fail('unknown native slice: ' + mode)
@@ -2387,7 +2387,7 @@ def verify_archive(path: Path) -> dict:
                 resource_inputs = (*resource_helper.BUILD_INPUTS, *resource_helper.DISC_INPUTS,
                                    *edited_resource_tools(resource_manifest['package']), *selected)
                 slice_source_pins = {**canonical, **{name: bound[name.removeprefix('upstream/runtime/')]
-                                     for name in resource_helper.RESOURCE_WORLD_ADAPTERS}}
+                                     for name in resource_helper.RESOURCE_RUNTIME_ADAPTERS}}
                 previous = None
                 for mode,filename in SLICE_RECEIPTS.items():
                     member = 'diagnostics/build/'+filename

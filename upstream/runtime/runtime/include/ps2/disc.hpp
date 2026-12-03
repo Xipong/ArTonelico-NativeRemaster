@@ -25,6 +25,7 @@ struct Entry {
 bool open(const std::string &path);
 void close();
 bool is_open();
+std::uint64_t mount_revision();
 // Named PC assets; null output queries size. Zero indicates an unavailable member.
 std::uint32_t named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output);
 // Resolve SYSTEM.CNF without loading a second ELF buffer.

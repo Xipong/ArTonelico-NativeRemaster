@@ -79,7 +79,7 @@ def install(test, port, project, put, json_put):
                  port.PC_SETTINGS_TEXT_GUIDE, 'localization/README.md'):
         put(test.project, name, (project / name).read_bytes())
     resource_tools = build.resource_profile(test.project)
-    resource_adapters = (name.removeprefix('upstream/runtime/') for name in resource_tools.RESOURCE_WORLD_ADAPTERS)
+    resource_adapters = (name.removeprefix('upstream/runtime/') for name in resource_tools.RESOURCE_RUNTIME_ADAPTERS)
     for name in (*build.ADX_SOURCES, *build.FMV_PRODUCER_HEADERS, *port.COMPONENT_CONSUMERS, *resource_adapters,
                  'runtime/include/ps2/battle_pointer_setter.hpp',
                  'runtime/include/ps2/recipe_pointer_setter.hpp',

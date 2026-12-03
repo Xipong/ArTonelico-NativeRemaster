@@ -19,6 +19,7 @@ import build_native_resources as resources
 import resource_profile as profiles
 import instrument_display_units as display_source
 import instrument_hip_texture_units as hip_textures
+import instrument_pointer_units as pointer_source
 from instrument_fastboot_units import plain_path, read_inputs, load_binding, sha
 
 PROFILE = profiles.load_profile()
@@ -206,16 +207,26 @@ EVENT_VM_BODIES = (
     (0x194FD0, 0x195040, 165, 'substitute_variables',
      'af4051c3b23db9ac757189fdb6826fb87576d9f1a0898d1e7dbddcb0cf693321',
      'ea6db6992fca051d8eca0ed9998406c85f3a866e7421d34407e43ba4a684fa1f'),
-    (0x195040, 0x195100, 167, 'link_labels',
-     'e9ac87c902db1f96e0436fb4ed875e5436c1e28fbe832f8fed5e73b3c208ca9c',
-     '3034d961e45d16cf4635a1c412776962a8a25f02f058fb33178ced9899640949'),
+    (0x195040, 0x195104, 167, 'link_labels',
+     '95d2c74e94ba339b6b1c3037684de87cd5f2082090c9cf590cb3c052312b0c8d',
+     'c53c9b9dd0013afb216ad485cf40c7ea83d9a26c0faa4f76994fbb9da517cb5a'),
 )
 EVENT_VM_CALLERS = {
     0x195324: 0x0c0653f4,
     0x195b08: 0x0c065410,
     0x195ba0: 0x0c065410,
+    0x19607c: 0x0c065753,
+    0x196094: 0x0c065753,
+    0x1960ac: 0x0c06575d,
     0x1960fc: 0x0c065410,
+    0x196188: 0x0c0654bb,
 }
+EVENT_LOADER_BODIES = (
+    (0x195D28, 0x195D74, '5d8a01301fbe3b9bb40a0d423bdf010546c1d1353faf8cb7847ac000dcbc2b1c',
+     '4eada5b32a2c7fd1d567b55979f4208c352ce4d2f055a2068317b6505e6f69cc'),
+    (0x195D74, 0x196014, '33923df81458280e0c4909e5697d2ba77eddfde2880595826fdb685b4949beed',
+     '52cf8a72773055b4fc6bd1502a7f54477aaa62069fa55c36a4156efd4cc7def2'),
+)
 
 
 def validate_event_vm(files, image):
@@ -231,17 +242,80 @@ def validate_event_vm(files, image):
     for pc, word in EVENT_VM_CALLERS.items():
         if image.u32(pc) != word:
             raise ValueError(f'native Event VM caller drift at {pc:08X}')
+    for lo, hi, source_sha, code_sha in EVENT_LOADER_BODIES:
+        original = block(source, lo, hi)
+        if lo == 0x195D74:
+            label = 'L_00195D74:\n'
+            observers = (pointer_source.call(lo).replace(pointer_source.SESSION, pointer_source.DESKTOP_SESSION),
+                         pointer_source.call(lo),
+                         '    if (ps2::at1_text::observe(c, 0x00195D74u)) return;\n')
+            for observer in observers:
+                original = original.replace(label + observer, label, 1)
+        if (sha(original.encode()) != source_sha or
+                sha(image.read(lo, hi - lo)) != code_sha):
+            raise ValueError(f'native event loader source drift at {lo:08X}')
+    if (image.u32(0x1952f8) != 0xffbf0010 or
+            sha(image.read(0x73abb0, 456 * 4)) != 'a2adc2c395ff4bc1e3f2cad83a844e3814cceeb2132732f84434f09dd39675ab'):
+        raise ValueError('native event context ABI or opcode table drift')
+
+
+def replace_event_span(text, lo, hi, replacement, public_entry):
+    original = block(text, lo, hi)
+    retired = set(re.findall(r'^(L_[0-9A-F]{8}):', original, re.M)) - {f'L_{public_entry:08X}'}
+    text = text.replace(original, replacement, 1)
+    retired_entries = set()
+
+    def remove_case(match):
+        if match[2] not in retired:
+            return match[0]
+        retired_entries.add(match[1])
+        return ''
+
+    text = re.sub(r'^    case (\d+)u: goto (L_[0-9A-F]{8});\n', remove_case, text, flags=re.M)
+    if retired.intersection(re.findall(r'goto (L_[0-9A-F]{8});', text)):
+        raise ValueError('native event migration leaves a caller to a retired label')
+    table = re.search(r'(const std::uint16_t entries_0025\[4096\] = \{)(.*?)(\n\};)', text, re.S)
+    if not table:
+        raise ValueError('native event dispatch table missing')
+    values = re.findall(r'\b\d+\b', table[2])
+    if len(values) != 4096 or not retired_entries.issubset(values):
+        raise ValueError('native event continuation table drift')
+    updated = re.sub(r'\b\d+\b', lambda match: '0' if match[0] in retired_entries else match[0], table[2])
+    return text[:table.start(2)] + updated + text[table.end(2):]
 
 
 def instrument_event_vm(text):
     if 'at1_event_vm' in text:
         raise ValueError('duplicate native Event VM instrumentation')
-    for pc, _, _, name, _, _ in EVENT_VM_BODIES:
-        label = f'L_{pc:08X}:\n'
-        if text.count(label) != 1:
-            raise ValueError(f'native Event VM transform drift at {pc:08X}')
-        text = text.replace(label, label + f'    if (ps2::at1_event_vm::{name}(c)) return;\n', 1)
+    for pc, end, _, name, _, _ in EVENT_VM_BODIES:
+        replacement = f'L_{pc:08X}:\n    ps2::at1_event_vm::{name}(c);\n    return;\n'
+        text = replace_event_span(text, pc, end, replacement, pc)
     return '#include "at1_event_vm.hpp"\n' + text
+
+
+def instrument_event_loader(text):
+    text = replace_event_span(text, 0x195D28, 0x195D74,
+                              'L_00195D4C:\n    ps2::at1_event::size(c);\n    return;\n', 0x195D4C)
+    original = block(text, 0x195D74, 0x196014)
+    # Text and pointer ownership observe the dispatch entry and the successful
+    # epilogue. Retain the frame binding used by those existing consumers.
+    prologue = original[:original.index('    c.r[15].d[0] = c.r[4].d[0] + 0ull;\n')]
+    native = (
+        '    c.r[18].d[0] = c.r[5].d[0];\n'
+        '    c.r[16].d[0] = c.r[6].d[0];\n'
+        '    c.budget -= 11;\n'
+        '    if (ps2::at1_event::load(c)) goto L_00196014;\n'
+        '    set32(c.r[2], 0u);\n'
+        '    goto L_at1_event_return;\n')
+    text = replace_event_span(text, 0x195D74, 0x196014, prologue + native, 0x195D74)
+    tail_start = text.index('L_00196014:\n')
+    tail = text[tail_start:]
+    success = '    set32(c.r[2], 0u + 1u);\n'
+    observer = '    if (ps2::at1_text::observe(c, 0x00196014u)) return;\n'
+    if not tail.removeprefix('L_00196014:\n').removeprefix(observer).startswith(success):
+        raise ValueError('native event loader epilogue drift')
+    return '#include "at1_event_script.hpp"\n' + text[:tail_start] + tail.replace(
+        success, success + 'L_at1_event_return:\n', 1)
 
 
 FADE_OWNER = 'unit_000C.cpp'
@@ -289,13 +363,6 @@ def validate(files, elf):
     instrument_field_collision(files[COLLISION_OWNER].decode(), image)
     display_source.validate(files, data)
     hip_textures.validate(files, data)
-    event_source = files['unit_0025.cpp'].decode()
-    for lo, hi, digest in (
-        (0x195d4c, 0x195d74, 'cf760ff391493e21319de72e48611a16a19386eea89f536dd68fc9eb5923c414'),
-        (0x195da0, 0x196014, '01a61f35a09247d09fb5f1a4569a1b950f5d21cd4ef5ccb080c79d92f968b192'),
-    ):
-        if sha(block(event_source, lo, hi).encode()) != digest:
-            raise ValueError('retail event loader source drift')
     text = files[OWNER].decode('utf-8')
     if (sha(block(text,LOADER['loader_start'],LOADER['loader_end']).encode())!=LOADER_SHA256 or
             sha(block(text,LOADER['allocator_start'],LOADER['allocator_end']).encode())!=ALLOCATOR_SHA256):
@@ -477,14 +544,8 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         transformed[owner]=hip_textures.instrument_unit(transformed[owner].decode(),owner,resources.bound_elf(elf)).encode()
     for owner,*_ in SPRITE_SPANS:
         transformed[owner]=instrument_sprite_capture(files[owner].decode(),owner).encode()
-    event_owner = 'unit_0025.cpp'
-    event_source = transformed[event_owner].decode()
-    for pc, transfer in ((0x195d4c, 'if (ps2::at1_event::size(c)) return;'),
-                         (0x195da0, 'if (ps2::at1_event::load(c)) goto L_00196014;')):
-        label = f'L_{pc:08X}:\n'
-        event_source = event_source.replace(label, label + '    ' + transfer + '\n', 1)
-    transformed[event_owner] = ('#include "at1_event_script.hpp"\n' + event_source).encode()
-    transformed[EVENT_VM_OWNER] = instrument_event_vm(transformed[EVENT_VM_OWNER].decode()).encode()
+    event_source = instrument_event_loader(transformed[EVENT_VM_OWNER].decode())
+    transformed[EVENT_VM_OWNER] = instrument_event_vm(event_source).encode()
     for name in ITEM_EFFECT_HOOKS:
         transformed[name] = instrument_item_effects(transformed[name].decode(), name).encode()
     collision_image = profiles.validate_elf(resources.bound_elf(elf), PROFILE)
@@ -497,7 +558,7 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         hooks={f"{LOADER['loader_start']:08X}":'handled pre-prologue or unchanged original fallthrough',
                f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
                '00195D4C':'named PC event file size for the original campaign allocator',
-               '00195DA0':'load named PC event and publish native dialogue, choices and command streams',
+               '00195D74':'publish native dialogue, choices and commands from the installed EVD catalog',
                '001037F0':'native LZR token engine and serialized partial-run continuations; original diagnostic/epilogue retained',
                '00103A4C':'LZR allocation failure returns without writing output',
                '0033EF60':'source-owned color/depth surfaces and explicit draw/present bank; complete display MMIO and GIF publisher retired',

@@ -1,6 +1,7 @@
 #include "at1/event.hpp"
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace at1::event {
 namespace {
@@ -43,7 +44,7 @@ Script parse(std::span<const std::uint8_t> bytes) {
     for (auto &stream : script.streams) {
         const auto words = word();
         if (words > (bytes.size() - cursor) / 4) throw std::runtime_error("truncated EVD command stream");
-        stream = static_cast<std::uint32_t>(take(std::size_t(words) * 4));
+        stream = {static_cast<std::uint32_t>(take(std::size_t(words) * 4)), words};
     }
     const auto groups = word();
     if (groups > 20) throw std::runtime_error("too many EVD choice groups");
@@ -59,22 +60,19 @@ Script parse(std::span<const std::uint8_t> bytes) {
 }
 
 std::optional<LabelIndex> index_labels(std::span<const std::uint8_t> program,
-                                       std::span<const std::uint8_t> opcode_widths,
-                                       std::uint32_t budget) {
+                                      std::span<const std::uint8_t> opcode_widths) {
     const auto word_count = program.size() / 4;
     if (!word_count || program.size() % 4 || word_count > std::numeric_limits<std::uint32_t>::max() ||
-        opcode_widths.size() != opcode_width_entries * 4 || budget < minimum_label_budget)
+        opcode_widths.size() != opcode_width_entries * 4)
         return std::nullopt;
 
     LabelIndex result{};
     result.entries.fill(0xffffffffu);
     const auto word = [&](std::size_t index) { return little_endian_word(program.data() + index * 4); };
-    std::uint64_t cost = word(0) == stream_end ? minimum_label_budget : 371;
     for (std::size_t index = 0; index < word_count;) {
         const auto code = word(index);
         if (code == stream_end) {
-            result.terminator_word = static_cast<std::uint32_t>(index);
-            result.instruction_cost = static_cast<std::uint32_t>(cost);
+            result.words = static_cast<std::uint32_t>(index + 1);
             return result;
         }
         const auto opcode = code - opcode_base;
@@ -84,19 +82,44 @@ std::optional<LabelIndex> index_labels(std::span<const std::uint8_t> program,
         if (!width || width >= word_count - index)
             return std::nullopt;
 
-        result.last_opcode_word = static_cast<std::uint32_t>(index);
-        cost += 16;
+        ++result.commands;
         if (code == label_opcode) {
+            if (width < 2) return std::nullopt;
             const auto label = word(index + 1);
             if (label >= result.entries.size())
                 return std::nullopt;
             result.entries[label] = static_cast<std::uint32_t>(index);
-            cost += 5;
+            ++result.definitions;
         }
-        if (cost > budget)
-            return std::nullopt;
         index += width;
     }
     return std::nullopt;
+}
+
+std::optional<VariableBindings> bind_variables(std::span<const std::uint8_t> program) {
+    const auto word_count = program.size() / 4;
+    if (program.size() % 4 || word_count > std::numeric_limits<std::uint32_t>::max())
+        return std::nullopt;
+
+    VariableBindings result{};
+    for (std::uint32_t i = 0; i < word_count; ++i) {
+        const auto word = little_endian_word(program.data() + std::size_t(i) * 4);
+        if (word == stream_end) {
+            result.words = i + 1;
+            return result;
+        }
+        const auto slot = word - first_variable;
+        if (slot < variable_slots)
+            result.uses.push_back({i, static_cast<std::uint8_t>(slot)});
+    }
+    return std::nullopt;
+}
+
+Program decode(std::span<const std::uint8_t> program, std::span<const std::uint8_t> opcode_widths) {
+    auto labels = index_labels(program, opcode_widths);
+    auto variables = bind_variables(program);
+    if (!labels || !variables || labels->words != program.size() / 4 || variables->words != labels->words)
+        throw std::runtime_error("invalid EVD command stream");
+    return {*labels, std::move(*variables)};
 }
 } // namespace at1::event

@@ -1,59 +1,153 @@
 #include "at1_event_script.hpp"
 #include "at1_event_vm.hpp"
 #include "at1/event.hpp"
-#include <cstring>
-#include <stdexcept>
 #include "ps2/disc.hpp"
+#include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
-#include <charconv>
 #include <cstdio>
+#include <memory>
+#include <optional>
+#include <stdexcept>
 #include <string>
+#include <utility>
 
-namespace ps2::at1_event {
+namespace ps2 {
 namespace {
+namespace event = ::at1::event;
 constexpr unsigned max_file = 1u << 20;
+constexpr unsigned event_count = 976;
+constexpr unsigned event_id_offset = 1440;
+constexpr unsigned label_offset = 1184;
+constexpr unsigned variable_offset = 23276;
+constexpr unsigned width_address = 0x73abb0;
+constexpr unsigned width_bytes = event::opcode_width_entries * 4;
+constexpr unsigned campaign_link_return = 0x196104;
+constexpr unsigned substitute_return = 0x19532c;
+constexpr unsigned campaign_start_return = 0x196190;
+static_assert(width_address + width_bytes <= kRamSize);
+
 struct Range {
     std::uint32_t start;
     std::size_t length;
-    bool valid() const { return !length || (start >= 0x100000 && start < kRamSize && length <= kRamSize-start); }
+    bool valid() const {
+        return !length || (start >= 0x100000 && start < kRamSize && length <= kRamSize - start);
+    }
     bool overlaps(Range other) const {
-        return length && other.length && start < other.start+other.length && other.start < start+length;
+        return length && other.length && start < other.start + other.length && other.start < start + length;
     }
 };
+
+std::span<const std::uint8_t> opcode_widths() {
+    return {PS2_RAM + width_address, width_bytes};
 }
 
-bool size(Cpu &c) {
+struct EventAsset {
+    event::Script script;
+    event::Program primary;
+    std::vector<std::uint8_t> bytes;
+};
+
+// Only decoded immutable resources live here. An invocation's ID and guest
+// pointers already live in its EE event context, including across nested events.
+class EventCatalog {
+public:
+    const EventAsset *find(unsigned id) {
+        const auto mount = disc::mount_revision();
+        if (mount_ != mount) {
+            events_ = {};
+            mount_ = mount;
+        }
+        if (id >= events_.size()) return nullptr;
+        auto &slot = events_[id];
+        if (slot) return slot.get();
+
+        std::vector<std::uint8_t> bytes;
+        if (!disc::named_resource("Event/" + std::to_string(id) + ".evd", max_file, &bytes))
+            return nullptr;
+        auto script = event::parse(bytes);
+        if (script.dialogue.size() > 400)
+            throw std::runtime_error("EVD exceeds dialogue record storage");
+        const std::span<const std::uint8_t> source = bytes;
+        const auto decode_stream = [&](event::Stream stream) {
+            return event::decode(source.subspan(stream.offset, std::size_t(stream.words) * 4), opcode_widths());
+        };
+        auto primary = decode_stream(script.streams[0]);
+        decode_stream(script.streams[1]);
+        slot = std::make_unique<EventAsset>(EventAsset{std::move(script), std::move(primary), std::move(bytes)});
+        return slot.get();
+    }
+private:
+    std::uint64_t mount_{};
+    std::array<std::unique_ptr<const EventAsset>, event_count> events_;
+};
+
+EventCatalog &event_catalog() {
+    static EventCatalog catalog;
+    return catalog;
+}
+
+struct GuestProgram {
+    std::uint32_t context;
+    std::uint32_t address;
+
+    std::span<const std::uint8_t> memory() const { return {PS2_RAM + address, kRamSize - address}; }
+    Range range(std::uint32_t words) const { return {address, std::size_t(words) * 4}; }
+};
+
+GuestProgram guest_program(const Cpu &cpu, unsigned context_size) {
+    const auto context = cpu.r[4].w[0];
+    const auto address = cpu.r[5].w[0];
+    if (context != cpu.r[4].d[0] || address != cpu.r[5].d[0] ||
+        ((context | address) & 3) || !Range{context, context_size}.valid() ||
+        !Range{address, 4}.valid() || ld32(context + 8) != address)
+        throw std::runtime_error("invalid event program arguments");
+    return {context, address};
+}
+
+const event::Program &campaign_program(GuestProgram guest) {
+    if (!Range{guest.context, event_id_offset + 2}.valid())
+        throw std::runtime_error("invalid campaign event context");
+    const auto *asset = event_catalog().find(ld16(guest.context + event_id_offset));
+    if (!asset) throw std::runtime_error("campaign event resource is missing");
+    const auto primary = asset->script.streams[0];
+    const auto secondary = asset->script.streams[1];
+    if (guest.address < primary.offset)
+        throw std::runtime_error("invalid campaign event publication");
+    const auto base = guest.address - primary.offset;
+    if (!Range{base, asset->bytes.size()}.valid() || ld32(guest.address - 4) != primary.words ||
+        ld32(guest.context + 12) != base + secondary.offset)
+        throw std::runtime_error("invalid campaign event publication");
+    return asset->primary;
+}
+
+void retire(Cpu &cpu, std::int32_t cost) {
+    cpu.budget -= cost;
+    const auto resume = cpu.r[31].w[0];
+    // The guest scheduler still consumes this time. Publication of the private
+    // event context is atomic and low budgets resume at the guest caller.
+    const bool unwind = cpu.budget < 0 && preempt(cpu);
+    cpu.pc = resume | (unwind ? kUnwind : 0u);
+}
+}
+
+namespace at1_event {
+
+void size(Cpu &c) {
     const auto id = c.r[4].d[0];
-    if (id >= 976) return false;
-    const auto bytes = disc::named_resource("Event/" + std::to_string(id) + ".evd", max_file, nullptr);
-    if (!bytes) return false;
-    c.r[2].d[0] = bytes;
+    const auto *asset = id < event_count ? event_catalog().find(static_cast<unsigned>(id)) : nullptr;
+    c.r[2].d[0] = asset ? asset->bytes.size() : 0;
     c.pc = c.r[31].w[0];
-    return true;
 }
 
 bool load(Cpu &c) {
+    const auto id = c.r[4].d[0];
     const Range frame{c.r[29].w[0],304}, descriptor{c.r[18].w[0],818};
-    if (!frame.valid() || !descriptor.valid() || descriptor.overlaps(frame) ||
+    if (id >= event_count || !frame.valid() || !descriptor.valid() || descriptor.overlaps(frame) ||
         ((frame.start | descriptor.start | c.r[16].w[0]) & 3)) return false;
-    // The original formatter has completed and both caller-owned destinations
-    // are live. Only canonical paths from the mounted resource roster can open.
-    const char *name = reinterpret_cast<const char *>(PS2_RAM + frame.start);
-    const auto *end = static_cast<const char *>(std::memchr(name, 0, 32));
-    if (!end) return false;
-    const std::string_view path(name, end-name);
-    if (!path.starts_with("Event/") || !path.ends_with(".evd") || path.size() <= 10) return false;
-    const auto number = path.substr(6, path.size()-10);
-    unsigned id = 0;
-    auto [stop, error] = std::from_chars(number.data(), number.data()+number.size(), id);
-    if (error != std::errc{} || stop != number.data()+number.size() || id >= 976) return false;
-    std::vector<std::uint8_t> data;
-    if (!disc::named_resource(path, max_file, &data)) return false;
-
-    auto script = ::at1::event::parse(data);
-    // The retail event context reserves 400 dialogue records starting at +23344.
-    // Check every destination before publishing a new descriptor.
-    if (script.dialogue.size() > 400) throw std::runtime_error("EVD exceeds dialogue record storage");
+    const auto *asset = event_catalog().find(static_cast<unsigned>(id));
+    if (!asset) return false;
+    const auto &data = asset->bytes;
+    const auto &script = asset->script;
     const Range raw{c.r[16].w[0],data.size()};
     const Range records{ld32(descriptor.start+4),script.dialogue.size()*24};
     if (!raw.valid() || !records.valid() || (records.length && records.start % 4) ||
@@ -72,8 +166,8 @@ bool load(Cpu &c) {
         st32(record+20,raw.start+line.text);
         record += 24;
     }
-    st32(descriptor.start+8, raw.start+script.streams[0]);
-    st32(descriptor.start+12, raw.start+script.streams[1]);
+    st32(descriptor.start+8, raw.start+script.streams[0].offset);
+    st32(descriptor.start+12, raw.start+script.streams[1].offset);
     st16(descriptor.start+816, static_cast<std::uint16_t>(script.choices.size()));
     auto group_slot = descriptor.start+16;
     for (const auto &group : script.choices) {
@@ -82,60 +176,57 @@ bool load(Cpu &c) {
         st32(slot,0);
         group_slot += 40;
     }
-    st32(frame.start+256, static_cast<std::uint32_t>(script.choices.size()));
     static unsigned reports = 0;
     if (reports++ < 8)
-        std::fprintf(stderr,"[at1-event] loaded %.*s directly: %zu dialogues, %zu choice groups\n",
-                     int(path.size()),path.data(),script.dialogue.size(),script.choices.size());
+        std::fprintf(stderr,"[at1-event] Event/%u.evd: %zu dialogues, %zu choice groups\n",
+                     static_cast<unsigned>(id),script.dialogue.size(),script.choices.size());
     return true;
 }
 }
 
-namespace ps2::at1_event_vm {
+namespace at1_event_vm {
 
-bool link_labels(Cpu &cpu) {
-    namespace event = ::at1::event;
-    static_assert(detail::end == event::stream_end);
-    constexpr unsigned label_offset = 1184, widths = 0x73abb0;
+void link_labels(Cpu &cpu) {
     constexpr unsigned label_bytes = event::label_slots * 4;
-    constexpr unsigned width_bytes = event::opcode_width_entries * 4;
-    static_assert(widths + width_bytes <= kRamSize);
-    if (cpu.budget < event::minimum_label_budget || ld32(0x195040) != 0x0000102du)
-        return false;
-    const auto stream = detail::primary_stream(cpu, label_offset, label_bytes);
-    if (!stream.count)
-        return false;
+    const auto guest = guest_program(cpu, label_offset + label_bytes);
+    const Range table{guest.context + label_offset, label_bytes};
+    const bool campaign = cpu.r[31].w[0] == campaign_link_return;
+    std::optional<event::LabelIndex> embedded;
+    if (!campaign) embedded = event::index_labels(guest.memory(), opcode_widths());
+    if (!campaign && !embedded) throw std::runtime_error("invalid embedded event labels");
+    const auto &labels = campaign ? campaign_program(guest).labels : *embedded;
+    if (table.overlaps(guest.range(labels.words)) || table.overlaps({width_address, width_bytes}))
+        throw std::runtime_error("overlapping event label table");
 
-    const auto table = cpu.r[4].w[0] + label_offset;
-    // The retail prologue clears these slots before reading the widths.
-    // Leave an overlapping table to the original routine.
-    if (table < widths + width_bytes && widths < table + label_bytes)
-        return false;
-    const auto result = event::index_labels({PS2_RAM + stream.address, std::size_t(stream.count) * 4},
-                                            {PS2_RAM + widths, width_bytes},
-                                            static_cast<std::uint32_t>(cpu.budget));
-    if (!result)
-        return false;
+    for (unsigned i = 0; i < labels.entries.size(); ++i)
+        st32(table.start + i * 4, labels.entries[i]);
 
-    for (unsigned i = 0; i < result->entries.size(); ++i)
-        st32(table + i * 4, result->entries[i]);
+    cpu.r[2].d[0] = labels.words;
+    const auto cost = labels.commands ? 371 + 16 * labels.commands + 5 * labels.definitions : 363;
+    retire(cpu, static_cast<std::int32_t>(cost));
+}
 
-    const auto index = result->terminator_word;
-    if (index) {
-        cpu.r[10].d[0] = widths;
-        cpu.r[11].d[0] = event::label_opcode;
-        cpu.r[12].sd[0] = -2147479552LL;
-        cpu.r[13].d[0] = event::stream_end;
-        cpu.r[14].d[0] = stream.address + result->last_opcode_word * 4;
-        cpu.r[15].d[0] = index * 4;
-    } else {
-        cpu.r[13].sd[0] = -1;
-        cpu.r[14].d[0] = event::stream_end;
-        cpu.r[15].d[0] = 0x740000;
-    }
-    cpu.r[2].d[0] = index + 1;
-    cpu.budget -= static_cast<std::int32_t>(result->instruction_cost);
-    cpu.pc = cpu.r[31].w[0];
-    return true;
+void substitute_variables(Cpu &cpu) {
+    constexpr unsigned variable_bytes = event::variable_slots * 4;
+    const auto guest = guest_program(cpu, variable_offset + variable_bytes);
+    const Range frame{cpu.r[29].w[0], 24};
+    // 0x1952ec saved its caller at SP+16. The campaign supplies a named
+    // program here. Both embedded entry points supply an ELF or live stack span.
+    const bool campaign = cpu.r[31].w[0] == substitute_return && frame.valid() &&
+        ld32(frame.start + 16) == campaign_start_return;
+    std::optional<event::VariableBindings> embedded;
+    if (!campaign) embedded = event::bind_variables(guest.memory());
+    if (!campaign && !embedded) throw std::runtime_error("unterminated embedded event program");
+    const auto &bindings = campaign ? campaign_program(guest).variables : *embedded;
+    const Range variables{guest.context + variable_offset, variable_bytes};
+    if (variables.overlaps(guest.range(bindings.words)))
+        throw std::runtime_error("event variables overlap the command stream");
+
+    for (const auto &use : bindings.uses)
+        st32(guest.address + use.word * 4, ld32(variables.start + use.slot * 4));
+
+    const auto cost = bindings.words == 1 ? 7 : 13 + 10 * (bindings.words - 1) + 5 * bindings.uses.size();
+    retire(cpu, static_cast<std::int32_t>(cost));
+}
 }
 }
