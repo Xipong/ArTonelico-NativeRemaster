@@ -1039,8 +1039,12 @@ At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     desc.layout=indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
     desc.vertex.module=module;desc.vertex.entryPoint=sv(indirect ? "vs_world_indirect" : "vs_world");
     desc.vertex.bufferCount=indirect ? 2 : 1;desc.vertex.buffers=vertices.data();
-    const At1HalConstantEntry world_path{sv("WORLD_PATH"),double(path)};
-    desc.vertex.constantCount=1;desc.vertex.constants=&world_path;
+    const At1HalConstantEntry vertex_constants[]{
+        {sv("WORLD_PATH"),double(path)},
+        {sv("INDIRECT_LOCAL_VERTEX_INDEX"),double(g_gpu.ctx->indirect_vertex_index_is_local)},
+    };
+    desc.vertex.constantCount=indirect ? std::size(vertex_constants) : 1;
+    desc.vertex.constants=vertex_constants;
     desc.primitive.topology=At1HalPrimitiveTopology_TriangleList;
     desc.primitive.cullMode=At1HalCullMode_None;desc.primitive.frontFace=At1HalFrontFace_CCW;
     desc.depthStencil=&depth;desc.fragment=&fragment;
