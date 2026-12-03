@@ -3410,6 +3410,9 @@ int run_window(const std::function<int()> &emulate) {
         int result = emulate();
         if (!write_closing_native_snapshot() && result == 0) result = 1;
         finish_audio();
+#if defined(_WIN32) && defined(PS2_GPU)
+        if (result == 0) ps2::renderer::gpu::save_vulkan_pipeline_cache();
+#endif
         report_presentation_statistics();
         if(ps2::tail_trace::defer_slow_steps()) ps2::tail_trace::slow_journal().finish(stderr);
         host_presentation::finish_source_ack_route();
@@ -3646,6 +3649,9 @@ int run_window(const std::function<int()> &emulate) {
 
     ps2::flush_memory_card();
     finish_audio();
+#if defined(_WIN32) && defined(PS2_GPU)
+    if (result == 0) ps2::renderer::gpu::save_vulkan_pipeline_cache();
+#endif
     report_presentation_statistics();
 #ifdef __APPLE__
     destroy_metal_view();
