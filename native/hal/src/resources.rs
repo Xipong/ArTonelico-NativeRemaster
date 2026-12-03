@@ -1,5 +1,6 @@
 //! Vulkan resources with explicit allocation policy and submission-owned lifetime.
 use crate::*;
+use ash::vk::TaggedStructure;
 use ffi::*;
 use gpu_allocator::{
     vulkan::{Allocation, AllocationCreateDesc, AllocationScheme},
@@ -377,7 +378,7 @@ fn create_buffer_named(
             )
             .map_err(|e| format!("vkCreateBuffer: {e}"))?;
         let mut dedicated = vk::MemoryDedicatedRequirements::default();
-        let mut requirements2 = vk::MemoryRequirements2::default().push_next(&mut dedicated);
+        let mut requirements2 = vk::MemoryRequirements2::default().push(&mut dedicated);
         device.raw.get_buffer_memory_requirements2(
             &vk::BufferMemoryRequirementsInfo2::default().buffer(raw),
             &mut requirements2,
@@ -633,14 +634,14 @@ unsafe fn create_texture(
         .sharing_mode(vk::SharingMode::EXCLUSIVE)
         .initial_layout(vk::ImageLayout::UNDEFINED);
     if view_formats.len() > 1 {
-        info = info.push_next(&mut format_list);
+        info = info.push(&mut format_list);
     }
     let raw = device
         .raw
         .create_image(&info, None)
         .map_err(|e| format!("vkCreateImage: {e}"))?;
     let mut dedicated = vk::MemoryDedicatedRequirements::default();
-    let mut requirements = vk::MemoryRequirements2::default().push_next(&mut dedicated);
+    let mut requirements = vk::MemoryRequirements2::default().push(&mut dedicated);
     device.raw.get_image_memory_requirements2(
         &vk::ImageMemoryRequirementsInfo2::default().image(raw),
         &mut requirements,
@@ -824,7 +825,7 @@ unsafe fn create_view(
             usage |= vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
         }
         usage_info = usage_info.usage(usage);
-        info = info.push_next(&mut usage_info);
+        info = info.push(&mut usage_info);
     }
     let raw = if let Some(raw) = shared {
         raw
