@@ -160,6 +160,9 @@ def run_presentation_case(binary: Path, mode: int, *args, depth=None):
     for key in ('PS2_PRESENT_FAKE', 'PS2_PRESENT_LOG', 'PS2_HITCH_LOG', 'AT1_FUSE_DX12_SOURCE',
                 'AT1_GPU_SUBMISSION_DEPTH_QA', 'AT1_DX12_REPEAT_GRACE'):
         env.pop(key, None)
+    env.pop('AT1_VULKAN_EARLY_ACQUIRE_QA', None)
+    if args and args[0] == 'vulkan-early-acquire':
+        env['AT1_VULKAN_EARLY_ACQUIRE_QA'] = '1'
     env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
     if depth is not None:
         env['AT1_GPU_SUBMISSION_DEPTH_QA'] = str(depth)
@@ -237,6 +240,13 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         proc = self.run_case(self.binary, 0, 'clocked-originals-win32-vulkan')
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('clocked Win32 Vulkan FIFO: acquire delay preserves all three source turns PASS', proc.stdout)
+
+    def test_early_win32_vulkan_acquire_preserves_admission_and_retirement(self):
+        for scenario in ('due', 'late', 'resize', 'credit', 'epoch'):
+            with self.subTest(scenario=scenario):
+                proc = self.run_case(self.binary, 0, 'vulkan-early-acquire', scenario)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn('Vulkan early acquire:', proc.stdout)
 
     def test_device_loss_during_worker_acquire_fails_its_exact_source(self):
         proc = self.run_case(self.binary, 0, 'vulkan-fifo-acquire-device-lost')
