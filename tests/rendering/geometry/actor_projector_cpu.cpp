@@ -66,6 +66,16 @@ int main() {
                 assert(point.depth==reference[j][2] && point.masked==bool(reference[j][3]&0x8000));
             }
             if(source.r[2].d[0]) ++culled; else ++accepted;
+            if(i%100==0) {
+                const auto before=actual->pick_points();
+                state::Writer saved;
+                projection::source_state(saved);
+                projection::reset();
+                assert(!projection::current(native));
+                state::Reader restored(saved.out.data(),saved.out.size());
+                projection::source_state(restored);
+                assert(projection::current(native)->pick_points()==before);
+            }
         } else {
             assert(!actual);
             ++incomplete;

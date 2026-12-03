@@ -216,16 +216,19 @@ void target_part(int offset,bool scratch,unsigned triangles,unsigned actor){
  st32(s+296,0x127ab0);st32(s+352,0x1db93c);st32(s+384,0x1d582c);
  st8(actor+28080+119,128);st32(part+20,0);st32(p+44,0);
  const int xy[4][2]={{300,120},{360,120},{300,200},{360,200}};
+ at1_actor_projection::Part projection;
  for(int i=0;i<4;++i){
-  st32(s+128+16*i,(1728+xy[i][0]+offset)*16);st32(s+132+16*i,(1824+xy[i][1])*16);
-  st32(s+140+16*i,i>=2 && !(triangles&(1u<<(i-2))) ? 0x8000u : 0u);
+  projection.add({std::uint16_t((1728+xy[i][0]+offset)*16),std::uint16_t((1824+xy[i][1])*16),0,
+                  i>=2 && !(triangles&(1u<<(i-2)))});
  }
  constexpr unsigned image=23,descriptor=0xadeae0+320*image;
  st16(descriptor+16,4);st16(descriptor+304,2);st16(descriptor+306,2);
  st64(descriptor+32,0x20157c85ddb09d00ull);
  c.r[29].w[0]=s;c.r[20].w[0]=actor+28080;c.r[19].w[0]=part;c.r[21].w[0]=image;
  screen_source::submit.store(+[](Cpu&,const screen_source::Draw &){return true;});
+ at1_actor_projection::pending.push_back({s,actor+28080,part,projection});
  at1_primitive_source::projected_hse(c,at1_primitive_source::HseShape::strip);
+ at1_actor_projection::release(c);
 }
 void target_present(int offset=0,bool scratch=false,bool viewport_matches=true,bool source_matches=true,bool success=true,
                     unsigned playout_ticks=0,unsigned triangles=3,bool overlap=false){

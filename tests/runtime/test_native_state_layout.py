@@ -50,7 +50,8 @@ def built_state_machine(tmp_path_factory):
               R / 'include/at1_hip_textures.hpp', R / 'include/at1_model_collection.hpp', R / 'include/at1_tim2_transfer.hpp',
               R / 'include/source_memory_revision.hpp', *(P / 'native' / name for name in (
                   'at1_native_resources.hpp', 'at1_resource_file.hpp', 'at1_native_lzr.hpp',
-                  'at1_native_strings.hpp', 'at1_display_resources.hpp', 'at1_actor_projection.hpp')), *sources]
+                  'at1_native_strings.hpp', 'at1_display_resources.hpp', 'at1_actor_projection.hpp',
+                  'at1_field_collision.hpp')), *sources]
     hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
     source = inputs[0].read_text()
     body = re.search(r'^void machine_state\(state::Stream &s\) \{.*?^\}', source, re.M | re.S)[0]
