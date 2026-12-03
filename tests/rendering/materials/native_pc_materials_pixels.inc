@@ -896,6 +896,10 @@ void atlas_framebuffer_only_coverage() {
         const auto left=block*8;
         auto draw=recipe(leaf,PSMCT24,1,depth_format);
         auto geometry=std::make_shared<scene_source::WorldGeometry>(*draw.source.geometry);
+        geometry->topology=scene_source::WorldTopology::strip;
+        geometry->vertices[3]=geometry->vertices[4];
+        geometry->vertices.resize(4);
+        geometry->count=4;
         for (auto &vertex:geometry->vertices) {
             vertex.uv[0]=format==0x13u ? left+vertex.uv[0]*8 : left+1+vertex.uv[0]*6;
             vertex.uv[1]=top+vertex.uv[1]*(bottom+1);
