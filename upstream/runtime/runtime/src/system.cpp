@@ -625,7 +625,7 @@ std::uint32_t video_options() { return g_video_options.load(std::memory_order_re
 namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t kStateVersion = 47;
+constexpr std::uint32_t kStateVersion = 51;
 
 enum class TimelineOperation { state, elf, boot };
 
@@ -1305,7 +1305,6 @@ bool parse_axis(const std::string &spec, AxisPress &press) {
     return press.frame || press.frames;
 }
 
-double gpu_busy_ms() { return renderer::gpu_busy_ms(); }
 
 std::uint64_t frames_run() { return g_frames; }
 std::uint64_t primitives_drawn() { return renderer::primitives_drawn(); }

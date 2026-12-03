@@ -109,6 +109,33 @@ void delayed_cells() {
                    out[3][0] == 165 && out[3][1] == 0,
                    "all-pass delay wraps its authored address before the physical ring");
 }
+// A work-area clear must also revoke the interpolator's preceding wet sample.
+// Prime the real filter from a nonzero room, clear it through the production
+// transition, then supply silence and observe the resulting wet PCM.
+void cleared_work_has_no_tail() {
+    for (unsigned scenario = 0; scenario < 3; ++scenario) {
+        const unsigned core = scenario == 1 ? 1 : 0;
+        configure();
+        spu::configure_game_mixer(true);
+        spu::set_sequence_studio_reverb(core);
+        const auto start = core == 0 ? 0x8c810u : 0xc810u;
+        std::fill_n(spu::ram() + start, 0x37f0u, 12000);
+        std::int32_t in[spu::kBatch][2]{}, out[spu::kBatch][2]{};
+        spu::run_reverb(spu::g_cores[core], 0, in, out, spu::g_reverb_history[core]);
+        fixture::check(out[spu::kBatch-1][0] != 0 || out[spu::kBatch-1][1] != 0,
+                       "fixture primes a nonzero preceding wet sample");
+        if (scenario == 2) {
+            spu::begin_cinematic_audio();
+            spu::end_cinematic_audio(true);
+        } else {
+            spu::clear_game_reverb_work();
+        }
+        spu::run_reverb(spu::g_cores[core], spu::kBatch / 2, in, out, spu::g_reverb_history[core]);
+        fixture::check(std::ranges::all_of(out, [](const auto &frame) {
+                           return frame[0] == 0 && frame[1] == 0;
+                       }), "cleared room produces silence including its first interpolated sample");
+    }
+}
 // Optional timing for the real two-core mixer and sink, not the audio device.
 // Keep out of the default test run. Include the same fixture in both builds.
 void benchmark() {
@@ -169,6 +196,7 @@ int main(int argc, char **argv) {
     if (argc == 2 && std::string_view(argv[1]) == "bench-wet") { benchmark(); return 0; }
     delayed_cells();
     continuation();
+    cleared_work_has_no_tail();
     if (argc == 1) versions();
     std::printf("native wet-state contract: %u/%u passed\n", fixture::checks - fixture::failed, fixture::checks);
     return fixture::failed ? 1 : 0;

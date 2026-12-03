@@ -1,6 +1,7 @@
 #include "sif.hpp"
 
 #include "../hw.hpp"
+#include "../kernel.hpp"
 #include "iop.hpp"
 #include "io.hpp"
 #include "kernel.hpp"
@@ -31,6 +32,7 @@ void put_ram(const char *what, std::uint32_t dst, const void *data, std::size_t 
 namespace ps2::sif {
 
 namespace {
+constexpr std::uint32_t kCinematicAudioServer = 0x90000200;
 
 // A copy between the two memories with a size the game chose, cut so it neither reads nor writes past either one (EE 32 MiB at
 // `ee`, IOP 2 MiB at `iop_address`). Real games never reach the end, so for them the size comes back unchanged.
@@ -995,6 +997,8 @@ void install_iop_side() {
         if (active == g_servers.end() || active->second.hle) g_servers[id] = s;
         if (iop::kernel::g_trace_modules) std::fprintf(stderr, "[sif] server 0x%08X registered (func 0x%08X buf 0x%08X)\n", id, s.func, s.buf);
         complete_pending_bind(id);
+        if (id == kCinematicAudioServer)
+            ps2::kernel::wake_game_audio(ps2::kernel::GameAudioEvent::cinematic_device_ready);
         c.r[2] = 0;
     });
     def("sifcmd", 19, "sceSifSetRpcQueue", [](iop::Cpu &c) {
@@ -1604,6 +1608,8 @@ void register_hle_server(std::uint32_t id, HleServer server) {
     g_servers[id] = std::move(s);
     complete_pending_bind(id);
 }
+
+bool cinematic_audio_ready() { return first_guest_server(kCinematicAudioServer) != nullptr; }
 
 void dump() {
     for (const auto &[id, c] : g_held_calls) std::fprintf(stderr, "[sif] endpoint 0x%08X call fn %u is waiting for its reply\n", id, c.rpc_number);

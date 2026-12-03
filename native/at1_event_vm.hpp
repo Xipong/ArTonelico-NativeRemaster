@@ -12,6 +12,7 @@ void link_labels(Cpu &);
 const ::at1::event::Program &campaign_execution(std::uint32_t context, std::uint32_t address, bool secondary);
 bool embedded_execution(std::uint32_t address, ::at1::event::Program &);
 void run(Cpu &, std::uint32_t entry, std::uint32_t depth);
+void actor_motion_pending(Cpu &);
 void begin_context(std::uint32_t context);
 void end_context(std::uint32_t context);
 void publish_labels(std::uint32_t context, const ::at1::event::LabelIndex &);

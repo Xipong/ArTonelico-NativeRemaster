@@ -331,8 +331,11 @@ void control(Cpu &cpu) {
     }
     const auto *file = owned(cpu.r[4].w[0]);
     if (!file) return finish(cpu);
-    if (command == 200) return finish(cpu, static_cast<std::uint32_t>(file->completed >> 32));
-    if (command == 201) return finish(cpu, static_cast<std::uint32_t>(file->completed));
+    if (command == 200 || command == 201) {
+        if (!disc::native_read_current(file->source.mount)) return finish(cpu);
+        return finish(cpu, command == 200 ? static_cast<std::uint32_t>(file->completed >> 32) :
+                      static_cast<std::uint32_t>(file->completed));
+    }
     return finish(cpu, command == 299);
 }
 

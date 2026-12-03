@@ -629,8 +629,7 @@ inline void expand_billboard_bounds(Cpu &c) {
     }
     bounds.lower[3]=bounds.upper[3]=ld32(0xa77b3c);
     at1_model_collection::prepare_bounds(address,bounds);
-    st32(address+568,1);
-    st32(address+572,c.r[5].w[0]);
+    at1_model_collection::face_camera(address,c.r[5].sw[0]);
     c.budget-=160;
     c.pc=c.r[31].w[0];
 }
@@ -776,8 +775,10 @@ inline std::shared_ptr<const ScrollLayout> model_scroll_layout(unsigned file) {
     layout->channels=std::move(channels);
     return layout;
 }
-inline void bind_model_appearance(unsigned model,unsigned common) {
-    auto &appearance=at1_model_collection::registry.bind_common(model,common).appearance;
+inline void bind_model_common(unsigned model,unsigned common) {
+    auto &entry=at1_model_collection::registry.bind_common(model,common);
+    entry.camera={read<scene_source::Matrix>(common),read<scene_source::Matrix>(common+64)};
+    auto &appearance=entry.appearance;
     appearance.eye=read<at1_model_collection::MaterialVector>(common+192);
     appearance.clip=read<at1_model_collection::MaterialVector>(common+224);
     // The Common allocation already contains its other authored values.
@@ -1537,18 +1538,22 @@ public:
         assign(at,count,{});
         write_words(at,data,count);
     }
-    void common(unsigned address,const std::uint8_t *data,
-                std::optional<std::array<UvWord,3>> appearance={}) {
+    struct CommonWords {
+        std::array<UvWord,8> camera;
+        UvWord eye, clip, color;
+    };
+    void common(unsigned address,const std::uint8_t *data,const CommonWords *model=nullptr) {
         assign(16,52,{});
-        if(appearance) {
-            write_words(16,data,12);
+        if(model) {
+            std::copy(model->camera.begin(),model->camera.end(),inline_words_.begin()+16);
+            write_words(24,data+128,4);
             write_words(29,data+208,1);
-            inline_words_[30]=(*appearance)[1];
-            inline_words_[31]=(*appearance)[2];
+            inline_words_[30]=model->clip;
+            inline_words_[31]=model->color;
             write_words(32,data+256,36);
         } else write_words(16,data,52);
         // The eye parameter interpolates. Other Common words remain discrete.
-        const auto eye=appearance ? (*appearance)[0] : uv_word(data+192);
+        const auto eye=model ? model->eye : uv_word(data+192);
         literal(28,eye,true,address+192);
     }
     void words(unsigned at,std::span<const UvWord> values) {
@@ -1730,10 +1735,16 @@ inline void bind_micro(unsigned state,bool publish=true) {
     const auto *common=source(binding.common,832).data();
     for(unsigned i=0;i<4;++i)binding.coefficients[i]=binding.common+128+16*i;
     if(publish) {
-        if(const auto *appearance=at1_model_collection::registry.appearance_for(binding.common))
-            binding.uv.common(binding.common,common,std::array{uv_word(appearance->eye.data()),
-                uv_word(appearance->clip.data()),uv_word(appearance->color.data())});
-        else binding.uv.common(binding.common,common);
+        if(const auto *model=at1_model_collection::registry.model_for_common(binding.common)) {
+            const auto &appearance=model->appearance;
+            UvBoundary::CommonWords words{{},uv_word(appearance.eye.data()),uv_word(appearance.clip.data()),
+                uv_word(appearance.color.data())};
+            for(unsigned column=0;column<4;++column) {
+                words.camera[column]=uv_word(model->camera.combined[column].data());
+                words.camera[column+4]=uv_word(model->camera.view[column].data());
+            }
+            binding.uv.common(binding.common,common,&words);
+        } else binding.uv.common(binding.common,common);
     }
 }
 inline void author_part(Cpu &c) {
@@ -1799,20 +1810,24 @@ inline void begin_binding(unsigned) {
             throw std::runtime_error("HiP draw has no source Micro binding");
     }
 }
-inline scene_source::Camera model_camera(unsigned common,const scene_source::Matrix &combined) {
+inline at1_model_collection::ModelCamera common_camera(unsigned common) {
+    if(const auto *model=at1_model_collection::registry.model_for_common(common))return model->camera;
+    return {read<scene_source::Matrix>(common),read<scene_source::Matrix>(common+64)};
+}
+inline scene_source::Camera model_camera(unsigned common,const at1_model_collection::ModelCamera &matrices) {
     constexpr unsigned camera=0xc26870;
-    const auto view=read<scene_source::Matrix>(common+64);
     const auto projection=read<scene_source::Matrix>(camera);
-    if(combined==read<scene_source::Matrix>(camera+192) && view==read<scene_source::Matrix>(camera+64))
-        if(const auto known=field_camera::find_matrices(view,projection))return *known;
+    if(matrices.combined==read<scene_source::Matrix>(camera+192) && matrices.view==read<scene_source::Matrix>(camera+64))
+        if(const auto known=field_camera::find_matrices(matrices.view,projection))return *known;
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
-    return *field_camera::hold_matrices(common,combined,identity);
+    return *field_camera::hold_matrices(common,matrices.combined,identity);
 }
 inline scene_source::WorldModelState model_state(const scene_source::Matrix &normal,
-        const std::array<unsigned,4> &coefficients,const std::array<scene_source::Vector,4> &appearance) {
+        const std::array<unsigned,4> &coefficients,const std::array<scene_source::Vector,4> &appearance,
+        const scene_source::Matrix &view_projection) {
     scene_source::WorldModelState result;
     result.program=program_index(binding.program);
-    result.camera=read<scene_source::Matrix>(binding.common);
+    result.camera=view_projection;
     result.normal=normal;
     result.eye=appearance[0];result.fog=appearance[1];result.clip=appearance[2];result.color=appearance[3];
     result.lights=read<scene_source::Basis>(binding.common+256);
@@ -1839,21 +1854,24 @@ inline bool same_model_state(const scene_source::WorldModelState &a,
 class InstanceParameters {
     const scene_source::Matrix &normal_;
     const std::array<scene_source::Vector,4> &appearance_;
+    const scene_source::Matrix &view_projection_;
     std::array<unsigned,4> section_coefficients_;
     std::array<unsigned,4> sampled_coefficients_{};
     bool coefficients_changed_{};
     ModelStateLease current_;
 public:
     InstanceParameters(const scene_source::Matrix &normal,const std::array<unsigned,4> &coefficients,
-                       const std::array<scene_source::Vector,4> &appearance) noexcept
-        : normal_(normal),appearance_(appearance),section_coefficients_(coefficients) {}
+                       const std::array<scene_source::Vector,4> &appearance,
+                       const scene_source::Matrix &view_projection) noexcept
+        : normal_(normal),appearance_(appearance),view_projection_(view_projection),
+          section_coefficients_(coefficients) {}
     void bind_coefficients(const std::array<unsigned,4> &coefficients) noexcept {
         section_coefficients_=coefficients;
         coefficients_changed_=sampled_coefficients_!=section_coefficients_;
     }
     ModelStateLease get(const std::shared_ptr<scene_source::WorldUvValue> &uv,ModelStateLease *previous=nullptr) {
         if(current_ && !coefficients_changed_ && current_->uv==uv)return current_;
-        auto value=current_ ? *current_ : model_state(normal_,section_coefficients_,appearance_);
+        auto value=current_ ? *current_ : model_state(normal_,section_coefficients_,appearance_,view_projection_);
         if(current_ && coefficients_changed_)for(unsigned i=0;i<section_coefficients_.size();++i)
             if(section_coefficients_[i]!=sampled_coefficients_[i])
                 value.coefficients[i]=coefficient_value(section_coefficients_[i]);
@@ -1973,8 +1991,9 @@ inline void draw(Cpu &c,unsigned state) {
     const auto submit_group=at1_geometry::world_batch_submit.load(std::memory_order_acquire);
     const auto submit_roster=at1_geometry::world_retained_submit.load(std::memory_order_acquire);
     if(!submit)throw std::runtime_error("HiP persistent scene consumer is unavailable");
-    const auto view_projection=read<scene_source::Matrix>(binding.common);
-    const auto camera=model_camera(binding.common,view_projection);
+    const auto matrices=common_camera(binding.common);
+    const auto &view_projection=matrices.combined;
+    const auto camera=model_camera(binding.common,matrices);
     const auto shader_program=program_index(binding.program);
     const auto mode=uv_mode(shader_program);
     const auto appearance=model_appearance(binding.common);
@@ -2000,7 +2019,7 @@ inline void draw(Cpu &c,unsigned state) {
         auto coefficients=binding.coefficients;
         const auto &model=transform.world;
         PartUvEvaluation animation(*part,mode,common_attributes);
-        InstanceParameters parameters(transform.normal,coefficients,appearance);
+        InstanceParameters parameters(transform.normal,coefficients,appearance,view_projection);
         auto *retained=mode==UvMode::animated ? nullptr : &node.instance(part);
         std::shared_ptr<scene_source::WorldUvValue> uv;
         const bool grouped=part->meshes.size()>1;

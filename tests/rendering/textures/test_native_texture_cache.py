@@ -16,6 +16,7 @@ def texture_cache(tmp_path_factory):
     command = [*shlex.split(os.environ.get("CXX", "g++")), "-std=c++20", "-O1",
                "-Wall", "-Wextra", "-Werror", "-ffunction-sections", "-fdata-sections",
                "-Wl,--gc-sections", "-pthread",
+               "-I" + str(ROOT / "upstream/runtime/runtime/include"),
                "-I" + str(GPU), "-I" + str(ROOT / "native"),
                "-I" + str(ROOT / "native/hal/include"),
                str(Path(__file__).with_name("native_texture_cache_cpu.cpp")),

@@ -399,13 +399,13 @@ inline bool submit_room_segment(Cpu &c,unsigned depth) {
     }
     scene_source::WorldRoomView view;
     std::memcpy(view.billboard.data(),PS2_RAM+context+336,sizeof view.billboard);
+    view.visibility=segment.visibility;
     for(unsigned i=0;i<4;++i)view.rgba|=(ld32(0xc265d0+4*i)&255u)<<(8*i);
     view.authored_alpha=ld32(0xc265dc)==128;
     const auto ambient=ld32(0x58eba8);
     const bool active_lights=segment.lighting && !field_light::inactive();
     const auto start=entry.member;
-    const auto effect=segment.effects.lower_bound(start);
-    const auto stop=effect==segment.effects.end() ? unsigned(segment.tiles.size()) : *effect;
+    const auto stop=segment.effects.next(start,unsigned(segment.tiles.size()));
     unsigned count=1;
     auto charge=segment.costs[start+1]-segment.costs[start];
     const bool batch=!ambient && !active_lights && start!=stop;
@@ -427,8 +427,7 @@ inline bool submit_room_segment(Cpu &c,unsigned depth) {
     }
     const auto &roster=segment.bind(c,ld32(context),start);
     if(batch) {
-        const auto pending=segment.pending_textures.upper_bound(start);
-        const auto limit=pending==segment.pending_textures.end() ? stop : std::min(stop,*pending);
+        const auto limit=segment.pending_textures.next(start+1,stop);
         const auto available=segment.costs[start]+unsigned(std::max(c.budget,0));
         const auto end=std::upper_bound(segment.costs.begin()+start+1,segment.costs.begin()+limit,available);
         count=unsigned(end-(segment.costs.begin()+start));

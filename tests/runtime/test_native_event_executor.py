@@ -16,13 +16,14 @@ from game_source_bindings import ElfImage
 import instrument_event_waits as waits
 
 
-def test_native_event_executor(tmp_path):
+@pytest.fixture(scope="module")
+def executor(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp("event-executor")
     aot = os.environ.get('AT1_EVENT_AOT_UNIT')
     if not aot and os.environ.get('AT1_GENERATED'):
         aot = Path(os.environ['AT1_GENERATED']) / hooks.EVENT_VM_OWNER
-    directory = os.environ.get('AT1_EVENT_RETAIL_DIR')
-    if not aot or not directory:
-        pytest.skip('set AT1_EVENT_AOT_UNIT and AT1_EVENT_RETAIL_DIR to the original inputs')
+    if not aot:
+        pytest.skip('set AT1_EVENT_AOT_UNIT or AT1_GENERATED to the original AOT')
     elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
     source = Path(aot).read_text()
     image = ElfImage(elf.read_bytes())
@@ -42,6 +43,7 @@ def test_native_event_executor(tmp_path):
     waiter = hooks.block(retail['unit_0023.cpp'], 0x18C110, 0x18C428)
     predicates = (hooks.block(retail['unit_0026.cpp'], 0x1988BC, 0x1988CC) +
                   hooks.block(retail['unit_0026.cpp'], 0x19A4EC, 0x19A524))
+    actor_motion = hooks.block(retail['unit_002D.cpp'], 0x1B447C, 0x1B44D8)
     dispatch = 'switch (c.r[15].w[0]) { '
     targets = {image.u32(0xa09cac + 4*i) for i in range(18)}
     dispatch += ''.join(f'case {pc:#x}: goto L_{pc:08X}; ' for pc in sorted(targets))
@@ -56,7 +58,7 @@ def test_native_event_executor(tmp_path):
                0x1988BC, 0x19A4EC)
     body = '#include "at1_scene_fade.hpp"\n'
     for flavor, text, addresses in (
-        ('retail_wait', world + overlay + waiter + predicates, entries),
+        ('retail_wait', world + overlay + waiter + predicates + actor_motion, (*entries, 0x1B447C)),
         ('native_world', waits.advance_overlays(world + 'L_0018BDD0:\n').removesuffix('L_0018BDD0:\n'), (0x18B828,)),
     ):
         body += f'namespace {flavor} {{ using namespace ps2; void run(Cpu& c) {{ switch(c.pc) {{\n'
@@ -77,5 +79,17 @@ def test_native_event_executor(tmp_path):
         str(ROOT / 'native/at1_event_executor.cpp'), str(ROOT / 'native/at1_event_script.cpp'),
         str(engine / 'event.cpp'), '-o', str(fixture),
     ], check=True, timeout=120)
-    subprocess.run([str(fixture), str(elf), directory], check=True, timeout=120,
+    return [str(fixture), str(elf)]
+
+
+def test_native_event_executor_embedded(executor):
+    subprocess.run([*executor, '--embedded'], check=True, timeout=120,
+                   env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+
+
+def test_native_event_executor(executor):
+    directory = os.environ.get('AT1_EVENT_RETAIL_DIR')
+    if not directory:
+        pytest.skip('set AT1_EVENT_RETAIL_DIR to the original 976 EVD files')
+    subprocess.run([*executor, directory], check=True, timeout=120,
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))

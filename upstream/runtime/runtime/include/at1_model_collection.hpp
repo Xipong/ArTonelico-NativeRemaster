@@ -21,6 +21,7 @@ enum class DrawClass : unsigned {
     foreground, scene_ordered, scene_ordered_with_depth, depth, overlay, background
 };
 enum class CollectionPhase : unsigned { background, foreground, ordered };
+enum class CameraFacing : unsigned { scene, translation, joint };
 
 using BoundPoint = std::array<std::uint32_t,4>;
 struct Bounds {
@@ -33,6 +34,11 @@ struct Bounds {
 };
 
 using MaterialVector = std::array<std::uint32_t,4>;
+using CameraMatrix = std::array<std::array<float,4>,4>;
+struct ModelCamera {
+    CameraMatrix combined{}, view{};
+};
+
 struct ModelAppearance {
     std::array<std::uint32_t,2> phase{}, rate{};
     MaterialVector tint{0x3f800000u,0x3f800000u,0x3f800000u,0x3f800000u};
@@ -48,6 +54,9 @@ struct Model {
     std::uint64_t lifetime{};
     Bounds bounds;
     unsigned common{};
+    CameraFacing facing{};
+    unsigned facing_joint{};
+    ModelCamera camera;
     ModelAppearance appearance;
 };
 
@@ -88,7 +97,8 @@ public:
         address=ram_address::offset(address);
         if(address<16 || (address&15) || !ModelRange{address,1}.valid())
             throw std::runtime_error("invalid native model identity");
-        const auto [it,inserted]=models.try_emplace(address,Model{address,type,program,ready,ready,false,0,0,{},0,{}});
+        const auto [it,inserted]=models.try_emplace(address,Model{address,type,program,ready,ready,false,0,0,
+            {},0,CameraFacing::scene,0,{},{}});
         if(inserted) {
             try { index(type).insert(address); }
             catch(...) { models.erase(it); throw; }
@@ -130,10 +140,15 @@ public:
         return *model;
     }
 
-    ModelAppearance *appearance_for(unsigned common) {
+    Model *model_for_common(unsigned common) {
         const auto owner=common_owners.find(ram_address::offset(common));
         if(owner==common_owners.end())return nullptr;
-        return &find(owner->second)->appearance;
+        return find(owner->second);
+    }
+
+    ModelAppearance *appearance_for(unsigned common) {
+        if(auto *model=model_for_common(common))return &model->appearance;
+        return nullptr;
     }
 
     unsigned next(ModelRange range,unsigned ordinal,CollectionPhase phase) const {
@@ -156,6 +171,9 @@ public:
             s.pod(model.lifetime);
             s.pod(model.bounds);
             s.pod(model.common);
+            s.pod(model.facing);
+            s.pod(model.facing_joint);
+            s.pod(model.camera);
             s.pod(model.appearance);
         };
         if(s.saving()) {
@@ -173,7 +191,8 @@ public:
             Model model;
             record(model);
             if(model.address!=ram_address::offset(model.address) || restored.find(model.address) ||
-               !model.lifetime || model.lifetime>lifetime || !lifetimes.insert(model.lifetime).second)
+               !model.lifetime || model.lifetime>lifetime || !lifetimes.insert(model.lifetime).second ||
+               model.facing>CameraFacing::joint)
                 throw std::runtime_error("invalid native model identity");
             restored.publish(model.address,model.type,model.program,model.ready);
             *restored.find(model.address)=model;
@@ -198,6 +217,12 @@ inline void prepare_bounds(unsigned address,const Bounds &bounds) {
 inline const Bounds &bounds_at(unsigned address) {
     if(const auto *model=registry.find(address))return model->bounds;
     throw std::runtime_error("model bounds have no owner");
+}
+inline void face_camera(unsigned address,std::int32_t joint) {
+    auto *model=registry.find(address);
+    if(!model)throw std::runtime_error("HiP billboard has no model owner");
+    model->facing=joint<0 ? CameraFacing::translation : CameraFacing::joint;
+    model->facing_joint=joint<0 ? 0u : unsigned(joint);
 }
 inline void enable(unsigned address,bool enabled) {
     if(auto *model=registry.find(address))model->enabled=enabled;

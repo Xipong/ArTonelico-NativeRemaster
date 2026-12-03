@@ -390,6 +390,60 @@ static void static_units17(Cpu &c,unsigned entry,unsigned depth) {
     }
 }
 
+static void check_room_visibility(const scene_source::RoomVisibility &bounds,
+                                  const at1_geometry::WorldRoomRoster &roster) {
+    using namespace scene_source;
+    constexpr Basis billboard{{{1,0,0,0},{0,1,0,0},{0,0,1,0}}};
+    constexpr Matrix view{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    constexpr Matrix chart{{{1280,0,0,0},{0,1280,0,0},{0,0,-1280,0},{2097152,2097152,0,1024}}};
+    constexpr std::array origin{1728u*16u,1824u*16u};
+    Camera camera{.identity=1,.generation=1,.sample=1,.view=view,.projection=chart};
+    const auto count=unsigned(roster.size());
+    unsigned excluded=0;
+    for(float scale:{1.f,.75f,.625f,.375f})for(int pan=-1700;pan<=900;pan+=11) {
+        camera.view[3][0]=float(pan)+.125f;
+        camera.view[3][1]=float(pan%480)-.125f;
+        const auto aperture=RoomAperture::make(camera,billboard,{640,448,scale},origin);
+        check(bool(aperture),"authored affine billboard admitted");
+        for(unsigned first=0;first<count;++first)for(unsigned end=first+1;end<=count;++end) {
+            RoomVisibility::Last terminal{RoomVisibility::absent,RoomVisibility::absent},observed=terminal;
+            std::vector<unsigned> visible;
+            const auto select=[&](unsigned index) {observed[(roster[index].prim>>9)&1u]=index;};
+            const auto emitted=bounds.consume(first,end-first,{aperture,aperture},[&](unsigned index) {
+                check(visible.empty() || visible.back()<index,"visibility preserves author order");
+                visible.push_back(index);
+                select(index);
+            },select);
+            check(emitted==visible.size(),"room returns only submitted geometry");
+            excluded+=end-first-emitted;
+            for(unsigned index=first;index<end;++index) {
+                const auto &member=roster[index];
+                terminal[(member.prim>>9)&1u]=index;
+                std::array<float,2> lo{INFINITY,INFINITY},hi{-INFINITY,-INFINITY};
+                for(unsigned i=0;i<member.geometry->count;++i) {
+                    const auto &vertex=member.geometry->vertices[i].local;
+                    for(unsigned axis=0;axis<2;++axis) {
+                        const auto gs=(vertex[axis]+member.source.anchor[axis]+camera.view[3][axis])*1.25f+2048.f;
+                        auto logical=(std::trunc(gs*16.f)-float(origin[axis]))/16.f;
+                        if(!axis)logical=std::fma(logical-320.f,scale,320.f);
+                        lo[axis]=std::min(lo[axis],logical);
+                        hi[axis]=std::max(hi[axis],logical);
+                    }
+                }
+                const auto retained=std::ranges::binary_search(visible,index);
+                if(hi[0]>=0.f && hi[1]>=0.f && lo[0]<=640.f && lo[1]<=448.f)
+                    check(retained,"room source clips no possibly visible original raster sample");
+            }
+            check(observed==terminal,"clipped suffix preserves the last source texture for each context");
+        }
+    }
+    check(excluded!=0,"authored world ranges outside the chart are omitted");
+    check(bounds.consume(0,count,{},[](unsigned){},[](unsigned){})==count,
+          "without a certified viewport all original draws remain available");
+    camera.projection[2][3]=1;
+    check(!RoomAperture::make(camera,billboard,{640,448,.75f},origin),"perspective path retains the complete room");
+}
+
 static void exercise_registered_room_qmap() {
     constexpr unsigned owner=0x1740000,roster=0x1750000,meshes=0x1760000;
     constexpr unsigned descriptors=0x1770000,rows=0x1780000,pixels=0x1790000;
@@ -406,6 +460,7 @@ static void exercise_registered_room_qmap() {
         std::memcpy(PS2_RAM+mesh,PS2_RAM+data,128);
         const auto layout=at1_qmap_atlas::world_records[kind];
         st8(mesh+layout.fog+3,255);st8(mesh+layout.fog+7,255);
+        st8(mesh+layout.handle+3,i&1u);
         st32(entry,descriptors+16*i);st8(entry+32,kind);st32(entry+36,mesh);
         st32(entry+16,std::bit_cast<unsigned>(float(100*i)));
         st32(entry+28,std::bit_cast<unsigned>(1.f));
@@ -432,17 +487,19 @@ static void exercise_registered_room_qmap() {
     publish(texture,false);
     rooms.publish(owner);
 
-    static std::shared_ptr<const at1_geometry::WorldPlacementRoster> held;
+    static std::shared_ptr<const at1_geometry::WorldRoomRoster> held;
     static scene_source::WorldRoomView room_view;
     static unsigned first_seen,count_seen;
     static std::uint64_t sample_seen;
     at1_geometry::world_room_submit.store(+[](Cpu &,
-        const std::shared_ptr<const at1_geometry::WorldPlacementRoster> &placements,
+        const std::shared_ptr<const at1_geometry::WorldRoomRoster> &placements,
         const std::shared_ptr<const scene_source::Camera> &camera,unsigned first,unsigned size,
         const scene_source::WorldRoomView &view) {
         held=placements;room_view=view;first_seen=first;count_seen=size;sample_seen=camera->sample;
-        for(const auto &item:std::span(*placements).subspan(first,size))
-            check(item && item->image_source && scene_source::valid(*item,camera.get()),"bound material receipt");
+        for(unsigned i=first;i<first+size;++i) {
+            const auto &item=(*placements)[i];
+            check(item.image_source && scene_source::valid(item,camera.get()),"bound material receipt");
+        }
         return true;
     });
     screen_source::submit_material.store(+[](Cpu &,const scene_source::WorldMaterial &){return true;});
@@ -462,20 +519,22 @@ static void exercise_registered_room_qmap() {
           "the resource is prepared when its placement is actually visited");
     const auto stable=held;
     for(unsigned i=0;i<10;++i) {
-        const auto &member=*stable->at(i);
+        const auto &member=(*stable)[i];
         const auto &mesh=*member.geometry;
         check(mesh.count==(i%5==1 || i%5==3 ? 4u : 2u) &&
               mesh.vertices[0].local==scene_source::Vector{12,16,2,1} &&
               mesh.vertices[0].uv==std::array{8.f,12.f},"all five room formats publish authored XYZ and UV");
         check(bool(member.atlas_cell)==(i<5),"only matching Type 50 charts own an atlas cell");
     }
+    check(bool(room_view.visibility),"the room import owns its visibility intervals");
+    check_room_visibility(*room_view.visibility,*stable);
     const auto first_pair=sample_seen;
     st32(context+128,std::bit_cast<unsigned>(4.f));st32(0xc265d0,111);
     st32(context+336,std::bit_cast<unsigned>(2.f));
     run(0);
     check(held==stable && first_pair!=sample_seen && count_seen==10 &&
           room_view.billboard[0][0]==2.f && (room_view.rgba&255u)==111 &&
-          room_view.authored_alpha && ((held->at(4)->tint>>24)==91),
+          room_view.authored_alpha && (((*held)[4].tint>>24)==91),
           "camera, tint and billboard use a new view of the same room and preserve compact alpha");
     for(unsigned i=10;i<14;++i) {
         Cpu c{};
@@ -515,18 +574,33 @@ static void exercise_registered_room_qmap() {
     st64(texture+32,1ull<<34);
     publish(texture,false);
     run(0);
-    check(held!=stable && held->at(0)->tex0==1ull<<34 && stable->at(0)->tex0==0 &&
-          held->at(5)==stable->at(5) && held->at(0)->geometry==stable->at(0)->geometry,
+    check(held!=stable && (*held)[0].tex0==1ull<<34 && (*stable)[0].tex0==0 &&
+          &(*held)[5]==&(*stable)[5] && (*held)[0].geometry==(*stable)[0].geometry,
           "texture replacement changes only its own material bindings and retains queued versions");
 
-    const auto old_lifetime=stable->front()->lifetime;
+    const auto old_lifetime=(*stable)[0].lifetime;
     rooms.retire(0);
-    check(!rooms.at(0) && stable->front()->geometry->vertices[0].uv==std::array{8.f,12.f},
+    check(!rooms.at(0) && (*stable)[0].geometry->vertices[0].uv==std::array{8.f,12.f},
           "room release leaves queued immutable leases valid");
     rooms.publish(owner);
     run(0,10000,1);
-    check(held->front()->lifetime!=old_lifetime,
+    check((*held)[0].lifetime!=old_lifetime,
           "reusing the same source address starts a new room lifetime");
+    rooms.clear();
+    // A cold binding in two different flag words must split the range at its
+    // first use. Admitting it once unblocks both placements, not just that word.
+    constexpr unsigned long_count=130;
+    st16(owner+16,long_count);
+    for(unsigned i=1;i<long_count;++i) {
+        std::memcpy(PS2_RAM+roster+48*i,PS2_RAM+roster,48);
+        if(i==64 || i==128)st32(roster+48*i+36,meshes+128*5);
+    }
+    at1_tim2_transfer::invalidate(cold);
+    rooms.publish(owner);
+    run(0,100000);check(count_seen==64 && !at1_texture_manager::image_ready(cold),
+          "room stops at the first unpublished material after slot 63");
+    run(64,100000);check(count_seen==66 && (*held)[64].image_source==(*held)[128].image_source,
+          "one material publication completes both cold runs in order");
     rooms.clear();
     at1_geometry::world_room_submit.store(nullptr);
     screen_source::submit_material.store(nullptr);

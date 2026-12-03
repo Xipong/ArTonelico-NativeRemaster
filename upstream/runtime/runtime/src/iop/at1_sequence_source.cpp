@@ -302,14 +302,6 @@ void attach_environment_music(Cpu &c) {
     result(c, changed);
 }
 
-void omit_sequence_module(Cpu &c) {
-    const auto slot = c.r[4].w[0];
-    st32(0xa7d440 + 4 * slot, -1u);
-    st32(0xa7d478 + 4 * slot, 0u);
-    result(c, 0);
-    c.pc = c.r[31].w[0];
-}
-
 void load_bgm_instruments(Cpu &c) { result(c, load_bgm_bank(c.r[4].w[0])); }
 
 void attach_bgm_instruments(Cpu &c) {
@@ -347,13 +339,6 @@ void bind_current_bgm(Cpu &c) {
     prepare_bgm_id(c, c.r[18].w[0]);
     set32(c.r[30], 1);
     st32(c.r[28].w[0] - 30080, 1);
-}
-
-void publish_movie_reverb() {
-    // Movie entry has read both wet levels through sdrdrv. libsd cannot report
-    // the mode that the native sequencer installed directly in the mixer.
-    constexpr unsigned saved_movie_effect_mode = 0xa7ebc4;
-    if (iop::spu2::sequence_studio_reverb(0)) st32(saved_movie_effect_mode, 4);
 }
 
 void command(Cpu &c) {

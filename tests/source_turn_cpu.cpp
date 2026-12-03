@@ -222,7 +222,7 @@ int main(int argc,char **){
         Fixture f(60);
         const auto held_slot=hp::boundary.deadline();
         now=held_slot-7ms;
-        f.stamp_predecessor(held_slot-10ms,16666666ns);
+        f.stamp_predecessor(held_slot,16666666ns);
         q::ring.message_cost=10ms; // the successor's native world seal
         assert(f.render()==Rendered::source_turn && now==held_slot-7ms);
         assert(f.source_turn.clocked_deadline()==held_slot);
@@ -247,7 +247,7 @@ int main(int argc,char **){
         Fixture f(60);
         const auto held_slot=hp::boundary.deadline();
         now=held_slot-13ms;
-        f.stamp_predecessor(held_slot-16ms,16666666ns);
+        f.stamp_predecessor(held_slot,16666666ns);
         const auto epoch=hp::source_edge.timing_epoch();
         hp::source_edge.time_motion_source(epoch,9,held_slot-33ms,16666666ns);
         hp::source_edge.time_motion_source(epoch,11,held_slot+1ms,16666666ns);
@@ -271,7 +271,7 @@ int main(int argc,char **){
         Fixture f(60);
         const auto slot=hp::boundary.deadline();
         now=slot-13ms;
-        f.stamp_predecessor(slot-16ms,16666666ns);
+        f.stamp_predecessor(slot,16666666ns);
         const auto epoch=hp::source_edge.timing_epoch();
         hp::source_edge.time_motion_source(epoch,9,slot-33ms,16666666ns);
         if (veto!=2) hp::source_edge.time_motion_source(epoch,11,slot+1ms,16666666ns);
@@ -286,7 +286,7 @@ int main(int argc,char **){
         Fixture f(60);
         const auto slot=hp::boundary.deadline();
         now=slot-9ms; // more than half the exact source period
-        f.stamp_predecessor(slot-10ms,16666666ns);
+        f.stamp_predecessor(slot,16666666ns);
         assert(f.render()==Rendered::presented && retired==Frames{10});
     }
     {
@@ -300,10 +300,10 @@ int main(int argc,char **){
         Fixture f(replace_epoch ? 60 : 240);
         const auto slot=hp::boundary.deadline();
         now=slot-3ms;
-        f.stamp_predecessor(slot-5ms,16666666ns);
+        f.stamp_predecessor(slot,16666666ns);
         assert(f.render()==Rendered::source_turn);
         hp::source_edge.configure_motion(0);
-        if (replace_epoch) f.stamp_predecessor(slot-5ms,16666666ns);
+        if (replace_epoch) f.stamp_predecessor(slot,16666666ns);
         now=slot-100us; // the old turn would have covered this probe
         assert(f.render()==Rendered::presented && retired==Frames{10});
     }
@@ -311,7 +311,7 @@ int main(int argc,char **){
         Fixture f(60);
         const auto slot=hp::boundary.deadline();
         now=slot-7ms;
-        f.stamp_predecessor(slot-10ms,16666666ns);
+        f.stamp_predecessor(slot,16666666ns);
         gpu::allow_submit=false;
         assert(f.render()==Rendered::source_turn);
         now=slot+249us;
@@ -411,7 +411,7 @@ int main(int argc,char **){
         Fixture f(60);
         const auto due=hp::boundary.deadline();
         now=due-292us;
-        f.stamp_predecessor(due-10ms,16666666ns);
+        f.stamp_predecessor(due,16666666ns);
         q::ring.pending.push_front({kind,0});
         q::ring.message_cost=31ms;
 
@@ -438,7 +438,7 @@ int main(int argc,char **){
         Fixture f(60);
         const auto due=hp::boundary.deadline();
         now=due;
-        f.stamp_predecessor(due-10ms,16666666ns);
+        f.stamp_predecessor(due,16666666ns);
         q::ring.pending.push_front({kind,0});
         q::ring.message_cost=31ms;
         q::ring.pressure=pressure;
@@ -456,7 +456,7 @@ int main(int argc,char **){
         Fixture f(60);
         const auto due=hp::boundary.deadline();
         now=due-292us;
-        f.stamp_predecessor(due-10ms,16666666ns);
+        f.stamp_predecessor(due,16666666ns);
         q::ring.pending.push_front({kind,0});
         q::ring.message_cost=31ms;
         q::ring.pressure=true;

@@ -178,6 +178,10 @@ def original_model_fixture(tmp_path_factory):
         ('advance', 0x14fbf8, 0x14fc78, 0x14fca4),
     )
     generated_joints = graph_unit('unit_0013.cpp', transformed['unit_0013.cpp'].decode())
+    for variant,source in (('original',raw['0013']),('native',generated_joints)):
+        first,last='L_0014F7C4:\n','L_0014F924:\n'
+        parts[f'{variant}_model_camera']=source[source.index(first):source.index(last)]+last+(
+            '    c.pc=0x14f924; return;\nL_0014FA04:\n    c.pc=0x14fa04; return;\n')
     for action,unit,start,end in (
         ('model_appearance','0013',0x14fa04,0x14fb78),
         ('field_appearance','0014',0x153b24,0x153c98),
@@ -209,7 +213,8 @@ def original_model_fixture(tmp_path_factory):
     output = 'namespace ps2 {\n' + cop[cop.index('std::uint32_t cfc2('):cop.index('bool vu0_busy(')] + '}\n'
     for name, body in parts.items():
         invoke = 'attachment_call' if name in (
-            'native_attachment', 'native_joint_face', 'native_joint_advance','native_model_bounds') else 'model_call'
+            'native_attachment', 'native_joint_face', 'native_joint_advance','native_model_bounds',
+            'original_model_camera','native_model_camera') else 'model_call'
         body = re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
                       rf'{invoke}(c, \1);', body)
         body = body.replace('[[clang::musttail]] return unit_0093(c, 11u, depth);',
@@ -250,6 +255,10 @@ def original_model_fixture(tmp_path_factory):
             body = (f'switch(entry) {{case {start:#x}: goto L_{start:08X}; '
                     f'case {resume:#x}: goto L_{resume:08X}; '
                     'default: throw std::runtime_error("unknown joint author entry"); }\n') + body
+        if name in ('original_model_camera','native_model_camera'):
+            signature += ',unsigned entry'
+            body = ('switch(entry) { case 0x14f7c4: goto L_0014F7C4; case 0x14f7e0: goto L_0014F7E0; '
+                    'default: throw std::runtime_error("unknown model camera entry"); }\n')+body
         if name == 'native_model_bounds':
             signature += ',unsigned entry'
             entries = (0x150698, 0x1506e8, 0x15071c)

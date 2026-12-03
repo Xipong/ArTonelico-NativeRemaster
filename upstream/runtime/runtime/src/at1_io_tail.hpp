@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2/at1_hitch_history.hpp"
+
 // Diagnostic journal owned by the EE thread, not by the render/window owner.
 // Keep clocks on the native source ACK's steady-clock axis; flush only after run.
 #include <array>
@@ -83,7 +85,9 @@ inline void start(Frame frame) {
 
 struct ReadScope {
     Read *row = nullptr;
-    ReadScope(const char *kind, std::uint64_t disc_byte, std::size_t bytes, std::string_view member = {}) {
+    hitch_history::Scope history;
+    ReadScope(const char *kind, std::uint64_t disc_byte, std::size_t bytes, std::string_view member = {})
+        : history(kind, "native-io", 0, disc_byte, bytes, std::chrono::milliseconds(1)) {
         if (!journal) return;
         const auto ee = journal->frame();
         if (journal->slot(ee) < 0) return;

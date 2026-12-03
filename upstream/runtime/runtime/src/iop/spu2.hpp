@@ -34,6 +34,11 @@ void set_native_sequence_input(NativeSequenceInput);
 bool sequence_studio_reverb(unsigned core);
 void set_sequence_studio_reverb(unsigned core);
 void set_sequence_reverb_depth(unsigned core, std::uint16_t amount);
+bool voice_transfer_active(unsigned core);
+void configure_game_mixer(bool clear_work);
+void clear_game_reverb_work();
+void begin_cinematic_audio();
+void end_cinematic_audio(bool clear_work);
 // Both callbacks belong to the serialized producer/EE owner. A discontinuity
 // revokes queued host output before reset/load starts, including failed loads.
 // The host callback must only request a callback-thread flush; it must not wait
