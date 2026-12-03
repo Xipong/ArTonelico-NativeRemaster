@@ -1575,11 +1575,23 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
             ];
             let dynamic =
                 vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
+            // Lavapipe 25.0.7 and 26.1.6 clear independent_blend_enable when a
+            // zero-color pipeline is bound, then fail to restore it for MRT.
+            // A single unused slot avoids that driver path; logical formats
+            // remain empty and hardware drivers keep the ordinary depth pass.
+            let unused_color = [vk::Format::UNDEFINED];
+            let pad_colorless =
+                color_formats.is_empty() && device.adapter.driver_id == vk::DriverId::MESA_LLVMPIPE;
+            let native_colors = if pad_colorless {
+                unused_color.as_slice()
+            } else {
+                color_formats.as_slice()
+            };
             let mut rendering = vk::PipelineRenderingCreateInfo::default()
-                .color_attachment_formats(&color_formats)
+                .color_attachment_formats(native_colors)
                 .depth_attachment_format(depth_format.unwrap_or(vk::Format::UNDEFINED))
                 .stencil_attachment_format(stencil_format);
-            let info = vk::GraphicsPipelineCreateInfo::default()
+            let mut info = vk::GraphicsPipelineCreateInfo::default()
                 .stages(&stages)
                 .vertex_input_state(&vertex_input)
                 .input_assembly_state(&assembly)
@@ -1587,10 +1599,12 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                 .rasterization_state(&raster)
                 .multisample_state(&multisample)
                 .depth_stencil_state(&depth_state)
-                .color_blend_state(&blend)
                 .dynamic_state(&dynamic)
                 .layout(layout.raw)
                 .push_next(&mut rendering);
+            if !color_formats.is_empty() {
+                info = info.color_blend_state(&blend);
+            }
             let cache = device.pipeline_cache.lock();
             let raw = pipeline_result(
                 &device,

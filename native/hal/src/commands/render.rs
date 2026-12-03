@@ -24,6 +24,7 @@ struct VertexRange {
 }
 struct RenderState {
     colors: Vec<Option<ColorAttachment>>,
+    pad_colorless: bool,
     depth: Option<DepthAttachment>,
     extent: vk::Extent2D,
     samples: u32,
@@ -207,17 +208,19 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
     }
     locked.active = true;
     drop(locked);
+    let pad_colorless = encoder.device.adapter.driver_id == vk::DriverId::MESA_LLVMPIPE;
     arc_handle(Arc::new(RenderPass {
         encoder,
         state: UnsafeCell::new(RenderState {
             colors,
+            pad_colorless,
             depth,
             extent,
             samples,
             timestamps: Timestamps::read(desc.timestampWrites),
             pipeline: None,
-            groups: vec![None; 8],
-            vertices: (0..16).map(|_| None).collect(),
+            groups: vec![None; MAX_BIND_GROUPS as usize],
+            vertices: (0..MAX_VERTEX_BUFFERS).map(|_| None).collect(),
             indirect: [None, None],
             viewport: vk::Viewport {
                 x: 0.,
@@ -607,7 +610,7 @@ impl RenderState {
         if encoder.failed {
             return false;
         }
-        let colors: Vec<_> = self
+        let mut colors: Vec<_> = self
             .colors
             .iter()
             .map(|color| match color {
@@ -675,6 +678,11 @@ impl RenderState {
                 }
             })
             .collect();
+        // Match the unused native slot in pipeline.rs without adding a logical
+        // attachment or a resource dependency to the depth-only pass.
+        if colors.is_empty() && self.pad_colorless {
+            colors.push(vk::RenderingAttachmentInfo::default());
+        }
         let depth_info;
         let stencil_info;
         let mut info = vk::RenderingInfo::default()
