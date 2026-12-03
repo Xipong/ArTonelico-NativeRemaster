@@ -123,6 +123,27 @@ int main() {
     authored.acknowledged(1003, 3, true, base + 16s + 22ms);
     assert(authored.snapshot(Metric::new_image_present_gap).samples == 3);
 
+    // Failed source ACK, followed by a successful retained-color retry: image
+    // visibility starts there without manufacturing a successful source ACK.
+    Session retry;
+    retry.image_selected(100, 10, 20, 1, 7, base);
+    retry.ready(1, 3, base + 1ms);
+    retry.acknowledged(1, 3, false, base + 2ms);
+    retry.image_visible(1, 3, base + 10ms);
+    retry.image_visible(1, 3, base + 20ms);
+    assert(retry.snapshot(Metric::source_to_present).samples == 0);
+    assert(retry.snapshot(Metric::source_present_gap).samples == 0);
+    assert(retry.snapshot(Metric::image_to_present).samples == 1);
+    assert(retry.snapshot(Metric::image_to_present).worst[0].duration() == 10ms);
+    retry.ready(2, 3, base + 30ms);
+    retry.acknowledged(2, 3, true, base + 32ms);
+    assert(retry.snapshot(Metric::image_to_present).samples == 1);
+    assert(retry.snapshot(Metric::new_image_present_gap).samples == 0);
+    retry.image_selected(101, 10, 20, 2, 8, base + 40ms);
+    retry.ready(3, 3, base + 41ms);
+    retry.acknowledged(3, 3, true, base + 42ms);
+    assert(retry.snapshot(Metric::new_image_present_gap).worst[0].duration() == 32ms);
+
     Session concurrent;
     std::thread producer([&] {
         for (unsigned i = 1; i < 5000; ++i) {

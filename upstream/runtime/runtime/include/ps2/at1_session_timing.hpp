@@ -148,6 +148,13 @@ class Session {
             interval(metric, frame, epoch, previous.time, now, previous.frame, previous.epoch, image);
         previous = {frame, epoch, now, !paused_, image ? *image : Image{}};
     }
+    void image_visible_locked(const Source &entry, std::uint64_t frame, std::uint64_t epoch, Time now) {
+        if (!entry.image || shown_image_.same(entry.image)) return;
+        if (!paused_ && entry.image.selected != Time{})
+            interval(Metric::image_to_present, frame, epoch, entry.image.selected, now, 0, 0, &entry.image);
+        observe_locked(Metric::new_image_present_gap, frame, epoch, now, &entry.image);
+        shown_image_ = entry.image;
+    }
     Source *source(std::uint64_t frame, std::uint64_t epoch) {
         auto &entry = sources_[frame % sources_.size()];
         return entry.valid && entry.frame == frame && entry.epoch == epoch ? &entry : nullptr;
@@ -205,14 +212,16 @@ public:
         if (entry) {
             entry->shown = true;
             if (!paused_) interval(Metric::source_to_present, frame, epoch, entry->ready, now, 0, 0, &entry->image);
-            if (entry->image && !shown_image_.same(entry->image)) {
-                if (!paused_ && entry->image.selected != Time{})
-                    interval(Metric::image_to_present, frame, epoch, entry->image.selected, now, 0, 0, &entry->image);
-                observe_locked(Metric::new_image_present_gap, frame, epoch, now, &entry->image);
-                shown_image_ = entry->image;
-            }
+            image_visible_locked(*entry, frame, epoch, now);
         } else ++missing_sources_;
         observe_locked(Metric::source_present_gap, frame, epoch, now);
+    }
+    // A successful retry of retained original pixels can show an image after
+    // its source ACK failed. Count visibility without reviving that ACK/credit.
+    void image_visible(std::uint64_t frame, std::uint64_t epoch, Time now = Clock::now()) {
+        if (!frame) return;
+        std::lock_guard lock(mutex_);
+        if (const auto *entry = source(frame, epoch)) image_visible_locked(*entry, frame, epoch, now);
     }
     void phase(const Span &span) {
         if (!span.phase || span.end - span.begin < 1ms) return;

@@ -251,6 +251,8 @@ void acknowledge_present(std::uint64_t frame,bool success,WindowReceipts receipt
             desktop_input::pointer_bridge().shown_optional_scene(
                 native_pointer_source_timeline(visible),native_pointer_source_frame(visible),false,
                 source_viewport_matches ? geometry : desktop_input::GeometryReceipt{});
+            session_timing::session.image_visible(native_pointer_source_frame(visible),
+                                                   native_pointer_source_timeline(visible));
         }
         g_presented_overlay_revision.store(g_inflight_overlay_revision,std::memory_order_release);
         if (frame && source && host_presentation::interpolation_hz()) {
