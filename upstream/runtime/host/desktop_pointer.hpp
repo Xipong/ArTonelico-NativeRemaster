@@ -6,7 +6,9 @@
 #include "native_input_coordinates.hpp"
 #include "../runtime/include/at1_source_playout.hpp"
 #include <array>
+#include <atomic>
 #include <cstdint>
+#include <limits>
 #include <mutex>
 #include <functional>
 
@@ -19,18 +21,24 @@ namespace desktop_input {
 class KeyboardNavigation {
 public:
     void publish(std::uint64_t frame,std::uint64_t viewport) {
-        std::lock_guard lock(mutex_);frame_=frame;viewport_=viewport;admitted_=true;
+        std::lock_guard lock(mutex_);
+        viewport_=viewport;frame_.store(frame,std::memory_order_relaxed);
     }
-    void revoke() { std::lock_guard lock(mutex_);admitted_=false; }
+    void revoke() { std::lock_guard lock(mutex_);frame_.store(invalid_frame,std::memory_order_relaxed); }
+    bool fresh(std::uint64_t frame) const {
+        const auto granted=frame_.load(std::memory_order_relaxed);
+        return granted!=invalid_frame && frame>=granted && frame-granted<=2;
+    }
     bool active(std::uint64_t frame,const HostEnvironment &environment) {
         std::lock_guard lock(mutex_);
-        return admitted_ && environment.published && environment.focused && environment.viewport_revision &&
-            environment.viewport_revision==viewport_ && frame>=frame_ && frame-frame_<=2;
+        return fresh(frame) && environment.published && environment.focused && environment.viewport_revision &&
+            environment.viewport_revision==viewport_;
     }
 private:
+    static constexpr auto invalid_frame=std::numeric_limits<std::uint64_t>::max();
     std::mutex mutex_;
-    std::uint64_t frame_{},viewport_{};
-    bool admitted_{};
+    std::atomic<std::uint64_t> frame_{invalid_frame};
+    std::uint64_t viewport_{};
 };
 inline KeyboardNavigation &keyboard_navigation() { static KeyboardNavigation owner;return owner; }
 
