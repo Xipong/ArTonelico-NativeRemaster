@@ -19,6 +19,32 @@ On port 0, hold Select then press Start for the PC menu. `SelectGate` delays con
 
 Each newly opened controller also has its own connection gate. Both ports wait for physically released buttons/triggers and neutral sticks before admitting the new device to gameplay; port 0 applies the same rule to the PC menu and input-activity hints. Polling reconciles missing release events. This gate is independent of the shared focus/menu gate, so a controller held during connection does not suppress a valid keyboard action on port 0. Reconnect resets the Select chord and menu-stick history; the first fresh press after neutral is usable. If both ports were occupied, an already connected spare fills a freed port without needing to be unplugged again. A controller already assigned to the other port stays there.
 
+## Match a test key to a displayed source
+
+In an isolated PLAYER with default keys, `AT1_INPUT_EDGE_TRACE_QA=1` and
+`AT1_RENDER_TAIL_TRACE=first:last` add three records to the deferred timing
+journal. Use isolated taps, with no scripted holds in the measured interval.
+
+| Record | Evidence | `a` | `b` |
+| --- | --- | --- | --- |
+| `input-sdl-key` | SDL millisecond timestamp for a non-repeat key in the window controller path; `begin` and `end` bracket the nearby tick sample | `SDL_KeyboardEvent.timestamp` | high 32 bits `SDL_GetTicks()`, bit 16 down, low 16 bits scancode |
+| `input-ee-latch` | digital desktop D-pad or R2 edge in the game input batch | exact input sequence | high 32 bits dispatcher ticks, bit 31 press, bits 16–30 native action, low 16 bits pad buttons |
+| `input-sio2-response` | first port 0 poll returning a changed D-pad/R2 mask | monitored button mask | full returned buttons |
+
+The host `input-sdl-key` frame is the last renderer marker. Use the midpoint
+of its monotonic bracket and subtract the unsigned 32-bit difference between
+the nearby SDL tick and the event timestamp in milliseconds. Report timer
+resolution and bracket width with this estimate of the SDL queue time. Match
+one key and action by direction, edge, order and the bounded timestamps.
+Discard ambiguous matches. EE latch then SIO2 poll are guest delivery evidence. The
+picture posted at the same EE vblank was drawn before that latch. Use the
+first later source with a verified effect, such as a changed area-map region
+relative to a no-input run. Join that exact token's native Present bracket
+to the unique, non-dropped Windows display event for the same process and
+swapchain. An inactive private desktop can establish SDL acceptance and EE/ACK
+timing. It does not establish visible display. An injected SDL event excludes
+device and operating-system ingress, and ETW does not measure optical response.
+
 ## Verify and stage a change
 
 Run `python -m pytest -q tests/input/test_native_input_events.py tests/input/test_native_action_queue.py tests/input/test_host_input_lifecycle.py` from the repository root. These cover tick projection, event order, revocation, focus, device changes and SDL routing. SDL legs need `sdl2-config` or `SDL2_INCLUDE_DIR` and `SDL2_LIBRARY`; an SDK skip is not input acceptance. Exercise the changed menu/action in a PLAYER with an isolated profile to verify the result.

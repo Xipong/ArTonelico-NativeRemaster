@@ -6,6 +6,7 @@
 #include "ps2/system.hpp"
 
 #include "ps2/state.hpp"
+#include "ps2/at1_tail_trace.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -171,6 +172,15 @@ void controller(int port, std::size_t at, std::uint32_t out_size) {
         break;
     case 0x42: {
         data();
+        if (port==0 && !p.config && out_size>=5 && tail_trace::trace_input_edges(ps2::frames_run())) {
+            static unsigned previous=~0u;
+            const unsigned current=p.buttons & tail_trace::observed_pad_buttons;
+            if (current!=previous) {
+                const auto now=tail_trace::Clock::now();
+                tail_trace::event("input-sio2-response",ps2::frames_run(),current,p.buttons,now,now);
+                previous=current;
+            }
+        }
         std::uint8_t small = 0, large = 0;
         for (std::size_t i = 0; i < 6 && 3 + i < in.size(); ++i) {
             if (f.motors[i] == 0x00) small = in[3 + i] & 1u;

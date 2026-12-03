@@ -291,6 +291,20 @@ void latch_pads() {
         }
         pads[0] = g_pad_in[0];
         pads[1] = g_pad_in[1];
+        if (!replay && tail_trace::trace_input_edges(g_frames) && g_input_frame.count) {
+            const auto now=tail_trace::Clock::now();
+            for (std::size_t n=0;n<g_input_frame.count;++n) {
+                const auto &edge=g_input_frame.events[n];
+                if (edge.port || edge.source!=at1::input::Source::desktop ||
+                    (edge.edge!=at1::input::Edge::press && edge.edge!=at1::input::Edge::release)) continue;
+                const auto button=at1::input::source_buttons(at1::input::bit(edge.action));
+                if (!(button & tail_trace::observed_pad_buttons)) continue;
+                const auto detail=std::uint64_t(edge.timestamp)<<32 |
+                    std::uint64_t(edge.edge==at1::input::Edge::press)<<31 |
+                    std::uint64_t(unsigned(edge.action))<<16 | pads[0].buttons;
+                tail_trace::event("input-ee-latch",g_frames,edge.sequence,detail,now,now);
+            }
+        }
         apply = g_pad_dirty;
         g_pad_dirty = 0;
     }

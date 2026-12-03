@@ -2253,6 +2253,17 @@ void poll() {
         // Sampling also retires stale pointer pulses; only the old prompt
         // observer's use of the returned snapshot is obsolete.
         (void)g_desktop.sample(ps2::frames_run());
+        if ((e.type==SDL_KEYDOWN || e.type==SDL_KEYUP) && !e.key.repeat) {
+            const auto marker=ps2::picture_frame();
+            if (ps2::tail_trace::trace_input_edges(marker)) {
+                using Clock=ps2::tail_trace::Clock;
+                const auto before=Clock::now();
+                const auto ticks=SDL_GetTicks();
+                const auto after=Clock::now();
+                const auto key=std::uint64_t(ticks)<<32 | std::uint64_t(e.type==SDL_KEYDOWN)<<16 | unsigned(e.key.keysym.scancode);
+                ps2::tail_trace::event("input-sdl-key",marker,e.key.timestamp,key,before,after);
+            }
+        }
         g_desktop.handle(e, !g_menu.is_open() && !g_port_gate[0].blocked(), ps2::g_options.widescreen, ps2::frames_run());
         const auto pad_id = g_pads[0] ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0])) : -1;
         const auto pad_family = g_pads[0] ? at1_host_input::family(SDL_GameControllerGetType(g_pads[0]),

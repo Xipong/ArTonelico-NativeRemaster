@@ -67,6 +67,15 @@ inline const Range &range() {
     return value;
 }
 inline bool includes(std::uint64_t frame) { const auto &r = range(); return r.first && r.first <= frame && frame <= r.last; }
+inline bool trace_input_edges(std::uint64_t frame) {
+    static const bool enabled=[] {
+        const auto *setting=std::getenv("AT1_INPUT_EDGE_TRACE_QA");
+        return setting && std::string_view(setting)=="1";
+    }();
+    return enabled && includes(frame);
+}
+// Original controller bits for the D-pad and the area-map button (R2).
+inline constexpr std::uint16_t observed_pad_buttons=0xf0u | (1u<<9);
 // Render owner only. Source posts carry their own frame/queue identity instead.
 inline thread_local std::uint64_t source_frame = 0;
 struct Event {
