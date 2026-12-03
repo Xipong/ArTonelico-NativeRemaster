@@ -1162,6 +1162,33 @@ void atlas_framebuffer_only_coverage() {
     }
 }
 
+void clipped_direct_field_coverage() {
+    initialize(PSMCT24);
+    Layer edge;
+    edge.x=width-4;edge.w=16;edge.z=200;
+    edge.blend=Blend::over;edge.alpha_test=true;edge.alpha_fail=1;edge.reference=96;
+    edge.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5355ull;
+    edge.texels={0x80684828u,0x80684828u,0x20806448u,0x20806448u};
+    auto outside=edge;
+    outside.x=width+20;
+    auto visible=recipe(edge,PSMCT24,1);
+    const auto hidden=recipe(outside,PSMCT24,2);
+    const auto tracking=std::exchange(pc_track_materials,true);
+    auto begin=pc_material_draws;
+    const auto reference=render({visible});
+    const auto draws=pc_material_draws-begin;
+    begin=pc_material_draws;
+    const auto actual=render({visible,hidden});
+    pc_track_materials=tracking;
+
+    oracle(actual,std::span(&edge,1),PSMCT24,"clipped mixed direct field RGB and depth");
+    need(actual.color==reference.color && actual.depth==reference.depth,
+         "off-scissor mixed coverage leaves both attachments unchanged");
+    need(draws>0 && pc_material_draws-begin==draws,
+         "off-scissor mixed coverage records no material draws");
+    std::puts("PASS direct off-scissor mixed coverage retires before recording and retains the clipped edge.");
+}
+
 void textured_alpha_comparisons() {
     using A=AlphaTest;
     constexpr unsigned reference=64,fail_modes=4;
