@@ -6,6 +6,7 @@
 #include "ps2/system.hpp"
 
 #include "ps2/state.hpp"
+#include "ps2/at1_tail_trace.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -29,6 +30,12 @@
 #else
 #include <unistd.h>
 #endif
+
+namespace ps2::input_edge_trace {
+bool includes(std::uint64_t frame);
+bool all_polls();
+unsigned monitored_buttons(std::uint16_t buttons);
+}
 
 namespace ps2::iop::sio2 {
 
@@ -171,6 +178,18 @@ void controller(int port, std::size_t at, std::uint32_t out_size) {
         break;
     case 0x42: {
         data();
+        if (port==0 && !p.config && out_size>=5 && input_edge_trace::includes(ps2::frames_run())) {
+            static unsigned previous=~0u;
+            const unsigned current=input_edge_trace::monitored_buttons(p.buttons);
+            const bool changed=current!=previous, all=input_edge_trace::all_polls();
+            if (changed || all) {
+                const auto now=tail_trace::Clock::now();
+                const auto frame=ps2::frames_run();
+                if (all) tail_trace::event("input-sio2-poll",frame,current,p.buttons,now,now);
+                if (changed) tail_trace::event("input-sio2-response",frame,current,p.buttons,now,now);
+                previous=current;
+            }
+        }
         std::uint8_t small = 0, large = 0;
         for (std::size_t i = 0; i < 6 && 3 + i < in.size(); ++i) {
             if (f.motors[i] == 0x00) small = in[3 + i] & 1u;

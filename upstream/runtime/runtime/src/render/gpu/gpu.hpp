@@ -132,10 +132,16 @@ ScheduledMotionPair scheduled_motion_pair();
 void prepare_nominal_motion(const ScheduledMotionSlot &slot); // optional draw preparation; never acquires or presents
 bool pending_midpoint_turn(); // nonblocking render-queue handoff to the host pump
 PresentationClock::time_point scheduled_source_deadline();
+PresentationClock::time_point scheduled_source_acquire_wake();
+PresentationClock::time_point protected_source_acquire_until();
+bool prepare_scheduled_source_drawable();
 PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw);
 PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw,
                                             const ScheduledMotionSlot *motion);
 void finish_motion_output();
+#ifdef _WIN32
+void save_vulkan_pipeline_cache();
+#endif
 // Render owner: an explicitly requested source is held for its next normal
 // capped present (at most two seconds). Pump host events/presentation before
 // consuming more native messages; normal gameplay never takes this barrier.

@@ -23,6 +23,7 @@ mod commands;
 mod convert;
 mod device;
 mod pipeline;
+mod pipeline_cache;
 mod queue_timing;
 mod resources;
 pub(crate) use device::*;

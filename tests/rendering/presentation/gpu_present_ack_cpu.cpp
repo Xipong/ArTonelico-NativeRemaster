@@ -113,6 +113,7 @@ std::size_t world_pending_draws{};
 std::uintptr_t encoder_id=20000;
 bool queue_empty = true;
 bool trace_present_completion=false;
+bool prefetch_credit_pressure=false;
 std::vector<std::string_view> present_completion_steps;
 At1HalSubmissionIndex poll_completed_index{};
 At1HalSubmissionIndex completed_index{};
@@ -401,9 +402,10 @@ At1HalBool at1HalDevicePoll(At1HalDevice, At1HalBool sync, const At1HalSubmissio
         fake::check(!sync && !index,"optional completion poll blocked on a queue fence");
         fake::present_completion_steps.push_back("poll");
     }
-    // The recording stand-in never emits a dependent prefix under acquire.
-    // A routine completion poll is not required to make a real surface ACK.
-    fake::check(!fake::outstanding_image || sync, "opportunistic poll before acquired image presented");
+    // Ordinary successful presents do not poll while holding the image. A
+    // prefetched image may need to recheck the oldest live credit without waiting.
+    fake::check(!fake::outstanding_image || sync || (fake::prefetch_credit_pressure && !index),
+                "opportunistic poll before acquired image presented");
     if (fake::queue_empty || (sync && !index)) fake::complete_work(fake::submissions);
     else if (sync && index) fake::complete_work(*index);
     else if (fake::poll_completed_index) fake::complete_work(std::exchange(fake::poll_completed_index,0));
@@ -615,6 +617,10 @@ int main(int argc, char **argv) {
             if (std::string_view(argv[1]) == "clocked-originals") { verify_clocked_originals(src); return 0; }
             if (std::string_view(argv[1]) == "clocked-originals-win32-vulkan") {
                 verify_clocked_originals(src,true); return 0;
+            }
+            if (std::string_view(argv[1])=="vulkan-source-lead") { verify_vulkan_source_lead(src); return 0; }
+            if (argc==3 && std::string_view(argv[1])=="vulkan-early-acquire") {
+                verify_vulkan_early_acquire(src,argv[2]); return 0;
             }
             if (const std::string_view scenario=argv[1]; scenario.starts_with("vulkan-fifo-acquire")) {
                 using namespace std::chrono_literals;

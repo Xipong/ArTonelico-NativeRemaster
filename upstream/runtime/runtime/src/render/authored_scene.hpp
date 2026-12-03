@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2/at1_hitch_history.hpp"
+
 #include "queue.hpp"
 #include "at1_scene_epoch.hpp"
 #include "../../../engine/include/at1/scene_transport.hpp"
@@ -51,6 +53,8 @@ inline bool stage_for_cutover(transport::Stamp stamp, ::at1::effect_author::Grou
     if(group.passes.empty())return false;
     cutover_receipt.store(static_cast<std::uint32_t>(Admission::pending),std::memory_order_relaxed);
     if (offer(stamp,std::move(group),true)!=transport::Publish::queued) return false;
+    const hitch_history::Scope wait("effect-cutover", "ee", 0, stamp.scene, stamp.layout,
+                                    std::chrono::microseconds(250));
     queue::render().flush();
     std::uint32_t value;
     while ((value=cutover_receipt.load(std::memory_order_acquire))==static_cast<std::uint32_t>(Admission::pending))

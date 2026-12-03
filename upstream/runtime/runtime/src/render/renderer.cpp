@@ -11,6 +11,7 @@
 #include "at1_surface_resources.hpp"
 #include "at1_surface_source.hpp"
 #include "ps2/at1_tail_trace.hpp"
+#include "ps2/at1_hitch_history.hpp"
 #include "ps2/at1_draw_trace.hpp"
 #include "ps2/at1_motion_ingress.hpp"
 #include "ps2/native_pointer.hpp"
@@ -239,6 +240,8 @@ bool submit_world_work(authored_scene::transport::WorkStream<Capacity,Work> &str
         // selected source window is over. Keep the actual wait intervals.
         const tail_trace::Scope stall("ee-world-lease-wait", frame_count(),kind,0,
                                       std::chrono::microseconds(50));
+        const hitch_history::Scope wait("world-lease-wait", "ee", frame_count(), kind, 0,
+                                        std::chrono::microseconds(250));
         queue::render().flush();
         stream.wait_for_space(queue::wait);
     }
@@ -537,6 +540,8 @@ void consume_world_geometry(const queue::Header &header,const std::uint8_t *payl
     const auto status=header.arg1==0
         ? g_world_draws.consume(ticket,current,[&](const auto &work) {
             const bool raster=work.stamp.layout==stamp.layout;
+            const hitch_history::Scope item("world-draw-work", "window", tail_trace::source_frame+1,
+                                           work.group.index(),ticket.serial,std::chrono::microseconds(250));
             if(const auto *world=std::get_if<scene_source::WorldDraw>(&work.group))draw_world(*world,raster);
             else if(const auto *draws=std::get_if<std::vector<scene_source::WorldDraw>>(&work.group)) {
                 if (draw_trace::current) [[unlikely]] {
@@ -1383,6 +1388,7 @@ void flush_and_wait() {
     g_flush_error = {};
     const auto seen = g_flush_done.load(std::memory_order_acquire);
     const tail_trace::Scope span("ee-render-flush", frame_count(), seen);
+    const hitch_history::Scope wait("render-flush", "ee", frame_count(), seen);
     queue::post_boundary(queue::kFlush, 0, 0, nullptr, 0);
     while (g_flush_done.load(std::memory_order_acquire) == seen) queue::wait(g_flush_done, seen);
     if (g_flush_error) std::rethrow_exception(g_flush_error);
@@ -1500,12 +1506,14 @@ void post_present() {
     const QueuedPicture picture{source,display_picture(),::at1::camera::latch_aspect()};
     {
         const tail_trace::Scope enqueue("ee-present-enqueue", frame);
+        const hitch_history::Scope publish("source-enqueue", "ee", frame, source.token, queued_aspect);
         queue::post_boundary(queue::kPresent, source.token, queued_aspect | (movie ? 4u : 0u), &picture, sizeof picture);
     }
     ++g_published_sources;
     for (auto received = g_received_sources.load(std::memory_order_acquire);
          g_published_sources - received > 2; received = g_received_sources.load(std::memory_order_acquire)) {
         tail_trace::Scope span("ee-ack-wait", frame, g_published_sources-2, received);
+        const hitch_history::Scope wait("source-receipt-wait", "ee", frame, g_published_sources-2, received);
         queue::wait(g_received_sources, received);
     }
 }
@@ -1526,6 +1534,7 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
     static std::uint32_t messages[16] = {}, last_frame = 0;
     static double cpu_at_start = 0;
     const bool hitch_on = hitch::on();
+    const bool hitch_history_on = hitch_history::enabled();
     for (std::uint32_t n = 1; queue::render().peek(h, payload); ++n) {
         // One native item can consume the entire host slice. Checking only
         // every eighth message let six more expensive items cross a source
@@ -1541,6 +1550,9 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
             (motion || host_presentation::source_edge.original_clocked())) {
             if (!original_before_work) original_before_work = gpu::prepared_original();
             const auto &original = *original_before_work;
+            if (!original.token && !queue::render().producer_waiting_for_space() &&
+                gpu::protected_source_acquire_until()!=host_presentation::Clock::time_point{})
+                return Rendered::source_turn;
             if (original.token) {
                 using Turn = host_presentation::SourceTurn::WorkTurn;
                 const auto turn = source_turn.before_work(original.token, original.deadline, now,
@@ -1549,7 +1561,12 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
                 if (turn == Turn::present) return Rendered::busy;
             }
         }
-        if (h.type == queue::kPresent && gpu::hold_for_canonical_present()) return Rendered::busy;
+        if (h.type == queue::kPresent && gpu::hold_for_canonical_present()) {
+            if (host_presentation::source_edge.original_clocked() &&
+                gpu::scheduled_source_deadline()>std::chrono::steady_clock::now())
+                return Rendered::source_turn;
+            return Rendered::busy;
+        }
         // Keep the future marker at the head, before the next scene seal can replace the
         // eligible predecessor. Return to the normal host pump, not an EE
         // fence, capture hold, sleep or new presentation slot.
@@ -1581,6 +1598,12 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
         if (tail_trace::range().first) draw_trace::begin_source(draw_frame);
         const auto draw_capture=draw_trace::source_frame;
         const draw_trace::Current draw_scope(draw_capture);
+        const bool trace_message = hitch_history_on && (h.type == queue::kWorldScene || h.type == queue::kAuthoredScene ||
+            h.type == queue::kNativeUi || h.type == queue::kPresent || h.type == queue::kFlush ||
+            h.type == queue::kWorldUvResolve || h.type == queue::kNativeCapture || h.type == queue::kVblank);
+        const auto trace_arg=h.type==queue::kWorldScene ? h.arg1 : h.arg0;
+        const hitch_history::Scope message(trace_message ? "render-message" : nullptr, "window", next_seal, h.type, trace_arg,
+                                          std::chrono::microseconds(250));
         switch (h.type) {
         case queue::kWorldScene:
             consume_world_geometry(h,payload);

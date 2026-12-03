@@ -18,6 +18,7 @@
 #include "at1_hd_textures.hpp"
 
 #include "ps2/at1_tail_trace.hpp"
+#include "ps2/at1_hitch_history.hpp"
 #include "ps2/at1_draw_trace.hpp"
 #include "ps2/at1_motion_ingress.hpp"
 #include "ps2/hitch.hpp"
@@ -629,6 +630,14 @@ bool force_split_afail() {
     return force;
 }
 
+bool qmap_raster_depth_qa() {
+    static const bool enabled=[] {
+        const auto *v=std::getenv("AT1_QMAP_RASTER_DEPTH_QA");
+        return v && std::string_view(v)=="1";
+    }();
+    return enabled;
+}
+
 void corner(std::vector<Vtx> &out, float x, float y, double z, std::uint32_t colour, float s, float t, float q, float fog, std::uint32_t si) {
     Vtx v;
     v.x = x, v.y = y;
@@ -918,7 +927,10 @@ At1HalRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_o
     using Clock = std::chrono::steady_clock;
     const auto mark = [trace, count_miss] { return (trace || count_miss) ? Clock::now() : Clock::time_point{}; };
     const auto start = mark();
-    const auto pipeline = memlog::new_rpipe(c.device, &d);
+    const auto pipeline = [&] {
+        const hitch_history::Scope compile("render-pipeline-miss", "window", frame, key, static_cast<unsigned>(path));
+        return memlog::new_rpipe(c.device, &d);
+    }();
     const auto created = mark();
     if (count_miss) {
         tail_trace::event("scene-pipeline-miss", frame, key, pipeline != nullptr, start, created);
@@ -967,14 +979,15 @@ At1HalBlendFactor pc_factor(pc_material::Factor factor,bool dual) {
 // Every key describes a PC pipeline, independently of the source register
 // encoding. References and fixed fade values remain material parameters.
 std::uint64_t pc_pipeline_key(const pc_material::Material &material,
-        const pc_material::CoveragePass &pass,WorldPath path,bool replacement) {
+        const pc_material::CoveragePass &pass,WorldPath path,bool replacement,bool raster_depth=false) {
     return std::uint64_t(material.source) | (std::uint64_t(material.destination)<<3) |
         (std::uint64_t(material.operation)<<6) | (std::uint64_t(material.depth)<<8) |
         (std::uint64_t(pass.gate)<<10) | (std::uint64_t(pass.color_mask)<<13) |
         (std::uint64_t(pass.depth_write)<<17) | (std::uint64_t(pass.alpha_only)<<18) |
         (std::uint64_t(pass.dual_source)<<19) | (std::uint64_t(material.premultiply)<<20) |
         (std::uint64_t(material.uses_alpha_factor())<<22) | (std::uint64_t(replacement)<<23) |
-        (std::uint64_t(path)<<24) | (std::uint64_t(material.exact_texel_filter)<<28);
+        (std::uint64_t(path)<<24) | (std::uint64_t(material.exact_texel_filter)<<28) |
+        (std::uint64_t(raster_depth)<<29);
 }
 
 At1HalShaderModule pc_dual_module() {
@@ -992,6 +1005,14 @@ struct PcDualOutput {
     let source=pc_material_source(in);
     return PcDualOutput(source.color,vec4f(source.weight),sample_depth(source_depth(in)));
 }
+struct PcDualColor {
+    @location(0) @blend_src(0) color: vec4f,
+    @location(0) @blend_src(1) weight: vec4f,
+}
+@fragment fn fs_pc_dual_raster_depth(raw: VOut) -> PcDualColor {
+    let source=pc_material_source(discrete_fragment(raw));
+    return PcDualColor(source.color,vec4f(source.weight));
+}
 )WGSL";
     auto desc=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
     desc.label=sv("native material color and coverage");
@@ -1000,11 +1021,13 @@ struct PcDualOutput {
 }
 
 At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
-        const pc_material::CoveragePass &pass,WorldPath path,bool replacement,PipelineUse use,bool indirect=false) {
-    const auto key=pc_pipeline_key(material,pass,path,replacement)|(std::uint64_t(indirect)<<27);
+        const pc_material::CoveragePass &pass,WorldPath path,bool replacement,PipelineUse use,
+        bool indirect=false,bool raster_depth=false) {
+    const auto key=pc_pipeline_key(material,pass,path,replacement,raster_depth)|(std::uint64_t(indirect)<<27);
     if(const auto found=g_gpu.pc_pipelines.find(key);found!=g_gpu.pc_pipelines.end())return found->second;
     if(use==PipelineUse::Cached)return nullptr;
     const auto frame=tail_trace::source_frame;
+    const hitch_history::Scope compile("world-pipeline-miss", "window", frame, key, static_cast<unsigned>(path));
     const bool log=trace_pipeline_miss(),trace=tail_trace::includes(frame);
     const auto begin=log || trace ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     const auto module=pass.dual_source ? pc_dual_module() : g_gpu.render_module;
@@ -1036,7 +1059,9 @@ At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     };
     auto fragment=AT1_HAL_FRAGMENT_STATE_INIT;
     fragment.module=module;
-    fragment.entryPoint=sv(pass.dual_source ? "fs_pc_dual" : "fs_pc_material");
+    fragment.entryPoint=sv(raster_depth ?
+        (pass.dual_source ? "fs_pc_dual_raster_depth" : "fs_pc_raster_depth") :
+        (pass.dual_source ? "fs_pc_dual" : "fs_pc_material"));
     fragment.targetCount=1;fragment.targets=&color;
     fragment.constantCount=std::size(constants);fragment.constants=constants;
     auto index=AT1_HAL_VERTEX_ATTRIBUTE_INIT;
@@ -1048,9 +1073,11 @@ At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     vertices[0].arrayStride=sizeof(std::uint32_t);vertices[0].attributeCount=1;vertices[0].attributes=&index;
     vertices[1]=vertices[0];vertices[1].stepMode=At1HalVertexStepMode_Instance;vertices[1].attributes=&candidate;
     auto desc=AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
-    desc.label=sv(indirect ? "native indirect world material" : "native world material");
+    desc.label=sv(raster_depth ? "native Qmap raster depth material" :
+        indirect ? "native indirect world material" : "native world material");
     desc.layout=indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
-    desc.vertex.module=module;desc.vertex.entryPoint=sv(indirect ? "vs_world_indirect" : "vs_world");
+    desc.vertex.module=module;
+    desc.vertex.entryPoint=sv(raster_depth ? "vs_world_raster_depth" : indirect ? "vs_world_indirect" : "vs_world");
     desc.vertex.bufferCount=indirect ? 2 : 1;desc.vertex.buffers=vertices.data();
     const At1HalConstantEntry vertex_constants[]{
         {sv("WORLD_PATH"),double(path)},
@@ -3120,7 +3147,7 @@ void record_motion_authored(const LOp &op,const SceneWork::AuthoredWork &work) n
     }
 } catch (const std::bad_alloc &) { op.g->motion.reset(); }
 
-void make_depth(Gen &g,bool working_float=true) {
+void make_depth(Gen &g,bool working_float=true,std::uint64_t trace_source=0) {
     if (g.depth_owner) return;
     auto owner = std::make_shared<SceneDepth>();
     At1HalTextureDescriptor td = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
@@ -3129,6 +3156,8 @@ void make_depth(Gen &g,bool working_float=true) {
     td.format = At1HalTextureFormat_Depth32Float;
     td.usage = At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_TextureBinding | At1HalTextureUsage_CopySrc;
     if (working_float) {
+        const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-float-depth" : nullptr,
+                                           "window",trace_source,g.w,g.h,std::chrono::microseconds(250));
         owner->texture = memlog::new_texture(g_gpu.ctx->device,&td);
         if (owner->texture) owner->view = at1HalTextureCreateView(owner->texture,nullptr);
     }
@@ -3139,16 +3168,24 @@ void make_depth(Gen &g,bool working_float=true) {
     td.usage = At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_TextureBinding |
         At1HalTextureUsage_StorageBinding | At1HalTextureUsage_CopySrc | At1HalTextureUsage_CopyDst;
     auto &exact = *g.depth_owner;
-    exact.integer = memlog::new_texture(g_gpu.ctx->device,&td);
-    if (exact.integer) exact.integer_view = at1HalTextureCreateView(exact.integer,nullptr);
+    {
+        const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-integer-depth" : nullptr,
+                                           "window",trace_source,g.w,g.h,std::chrono::microseconds(250));
+        exact.integer = memlog::new_texture(g_gpu.ctx->device,&td);
+        if (exact.integer) exact.integer_view = at1HalTextureCreateView(exact.integer,nullptr);
+    }
     td.usage = At1HalTextureUsage_TextureBinding | At1HalTextureUsage_CopyDst;
     if (!working_float) td.usage |= At1HalTextureUsage_RenderAttachment;
+    const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-depth-snapshot" : nullptr,
+                                       "window",trace_source,g.w,g.h,std::chrono::microseconds(250));
     exact.snapshot = memlog::new_texture(g_gpu.ctx->device,&td);
     if (exact.snapshot) exact.snapshot_view = at1HalTextureCreateView(exact.snapshot,nullptr);
 }
 
 std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::uint32_t logical_h = 0,
-                              bool depth = true, bool optional_color = false) {
+                              bool depth = true, bool optional_color = false,std::uint64_t trace_source=0) {
+    const hitch_history::Scope generation(trace_source ? "display-bank-make-gen" : nullptr,"window",trace_source,
+                                         w,h,std::chrono::microseconds(250));
     Context &c = *g_gpu.ctx;
     auto g = std::make_unique<Gen>();
     static std::uint64_t ids = 0;
@@ -3173,6 +3210,11 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
         }
         break;
     }
+    if(trace_source) {
+        const unsigned recycled=unsigned(bool(g->color)) | (unsigned(bool(g->depth_owner))<<1) |
+                                (unsigned(bool(g->view_buf))<<2);
+        hitch_history::mark("display-bank-recycle-mask","window",trace_source,g->id,recycled);
+    }
     At1HalTextureDescriptor td = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
     td.size = {static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), 1};
     td.mipLevelCount = 1;
@@ -3182,15 +3224,23 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
     if (logical_w) td.usage |= At1HalTextureUsage_CopyDst;
     const auto create = [&] {
         if (!g->color) {
+            const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-color" : nullptr,
+                                               "window",trace_source,w,h,std::chrono::microseconds(250));
             g->color = memlog::new_texture(c.device, &td);
             if (g->color) g->color_view = at1HalTextureCreateView(g->color, nullptr);
         }
         if (!g->color_view) return false;
-        if (depth && !g->depth_owner) make_depth(*g);
+        if (depth && !g->depth_owner) make_depth(*g,true,trace_source);
         if (depth && (!g->depth || !g->depth_view)) return false;
         if (!g->view_buf) {
-            g->view_buf = make_buffer(c, 16, At1HalBufferUsage_Uniform | At1HalBufferUsage_CopyDst);
+            {
+                const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-view-uniform" : nullptr,
+                                                   "window",trace_source,w,h,std::chrono::microseconds(250));
+                g->view_buf = make_buffer(c, 16, At1HalBufferUsage_Uniform | At1HalBufferUsage_CopyDst);
+            }
             if (g->view_buf) {
+                const hitch_history::Scope upload(trace_source ? "display-bank-write-view-uniform" : nullptr,
+                                                 "window",trace_source,w,h,std::chrono::microseconds(250));
                 const float wh[4] = {static_cast<float>(logical_w ? logical_w : w), static_cast<float>(logical_h ? logical_h : h),
                                      logical_w ? static_cast<float>(h) : 0.0f, logical_w ? static_cast<float>(c.scale * c.scale) : 0.0f};
                 at1HalQueueWriteBuffer(c.queue, g->view_buf, 0, wh, sizeof wh);
@@ -3207,15 +3257,17 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
 
 // A leased present owns color. Recorded operations retain the old Gen and
 // its exact views, while the new generation shares the working depth plane.
-Gen *writable_scene(Gen *old, SceneForkReason reason) try {
+Gen *writable_scene(Gen *old, SceneForkReason reason,std::uint64_t trace_source=0) try {
     if (!old || old->sealed_color.expired()) return old;
+    const hitch_history::Scope fork_trace(trace_source ? "display-bank-fork-sealed-color" : nullptr,"window",
+                                         trace_source,old->color_resource,old->id,std::chrono::microseconds(250));
     std::unique_ptr<Gen> *owner = SC.gen.get() == old ? &SC.gen : nullptr;
     if (!owner) for (auto *bank : retained_scenes())
         if (bank->gen.get() == old) { owner = &bank->gen; break; }
     if (!owner) return nullptr;
     LV.retired.reserve(LV.retired.size()+1);
     LV.ops.reserve(LV.ops.size()+1);
-    auto next = make_gen(old->w,old->h,old->logical_w,old->logical_h,false,true);
+    auto next = make_gen(old->w,old->h,old->logical_w,old->logical_h,false,true,trace_source);
     if (!next || !next->color || !next->color_view || !next->view_buf) return nullptr;
     // Source presentation never samples depth. Sharing this still-working
     // plane preserves partial writes without another full-frame transfer.
@@ -3876,18 +3928,20 @@ static bool warm_pc_pipeline(std::uint64_t key) {
     material.operation=pc_material::Operation((key>>6)&3u);
     material.depth=pc_material::DepthCompare((key>>8)&3u);
     material.premultiply=pc_material::Premultiply((key>>20)&3u);
+    material.exact_texel_filter=key&(1u<<28);
     const pc_material::CoveragePass pass{pc_material::Gate((key>>10)&7u),static_cast<std::uint8_t>((key>>13)&15u),
         bool(key&(1u<<17)),bool(key&(1u<<18)),bool(key&(1u<<19))};
     const auto path=WorldPath((key>>24)&7u);
-    const bool replacement=key&(1u<<23),indirect=key&(1u<<27);
+    const bool replacement=key&(1u<<23),indirect=key&(1u<<27),raster_depth=key&(1u<<29);
     if (path>=WorldPath::none || material.source>pc_material::Factor::inverse_constant ||
         material.destination>pc_material::Factor::inverse_constant || material.operation>pc_material::Operation::reverse_subtract ||
         material.depth>pc_material::DepthCompare::greater || material.premultiply>pc_material::Premultiply::inverse_weight ||
         pass.gate>pc_material::Gate::all_filtered || (pass.dual_source && !g_gpu.pc_dual_source) ||
         (indirect && !g_gpu.world_indirect) ||
-        (pc_pipeline_key(material,pass,path,replacement)|(std::uint64_t(indirect)<<27))!=key)
+        (raster_depth && (indirect || path!=WorldPath::field || !qmap_raster_depth_qa())) ||
+        (pc_pipeline_key(material,pass,path,replacement,raster_depth)|(std::uint64_t(indirect)<<27))!=key)
         return false;
-    return pc_pipeline_for(material,pass,path,replacement,PipelineUse::Startup,indirect)!=nullptr;
+    return pc_pipeline_for(material,pass,path,replacement,PipelineUse::Startup,indirect,raster_depth)!=nullptr;
 }
 
 static void prepare_native_scene_pipelines() {
@@ -4788,13 +4842,23 @@ static void scene_bind_target(const SceneBatch &b) {
     bool same=SC.valid && SC.gen && SC.gen->color_resource==color_resource &&
         SC.gen->depth_owner->resource==depth_resource && SC.logical_w==logical_w && SC.logical_h>=logical_h &&
         SC.widescreen==wide && SC.x_scale==x_scale;
+    if(same && b.trace_display_bank)
+        hitch_history::mark("display-bank-current-target","window",b.input_source,color_resource,SC.gen->id);
     if(!same) {
         if(auto *retained=scene_retained_target(color_resource,depth_resource,true);
            retained && retained->gen->logical_w==logical_w && retained->gen->logical_h>=logical_h &&
-           retained->gen->widescreen==wide && retained->gen->x_scale==x_scale)
+           retained->gen->widescreen==wide && retained->gen->x_scale==x_scale) {
+            if(b.trace_display_bank)
+                hitch_history::mark("display-bank-retained-target","window",b.input_source,color_resource,retained->gen->id);
+            const hitch_history::Scope resume(b.trace_display_bank ? "display-bank-resume-retained" : nullptr,
+                                             "window",b.input_source,color_resource,retained->gen->id,
+                                             std::chrono::microseconds(250));
             same=scene_resume_retained(retained);
+        }
     }
     if(!same) {
+        const hitch_history::Scope rebind(b.trace_display_bank ? "display-bank-rebind" : nullptr,"window",
+                                         b.input_source,color_resource,depth_resource,std::chrono::microseconds(250));
         const auto density=scene_output.logical_h ? double(scene_output.height)/scene_output.logical_h : double(LV.ctx.scale);
         const auto width=display_chart ? scene_output.width : std::max(1u,std::uint32_t(std::ceil(logical_w*density)));
         const auto height=display_chart ? scene_output.height : std::max(1u,std::uint32_t(std::ceil(logical_h*density)));
@@ -4824,7 +4888,8 @@ static void scene_bind_target(const SceneBatch &b) {
             break;
         }
         SC.valid=SC.depth=false;
-        SC.gen=make_gen(SC.width,SC.height,SC.logical_w,SC.logical_h,!shared_depth);
+        SC.gen=make_gen(SC.width,SC.height,SC.logical_w,SC.logical_h,!shared_depth,false,
+                        b.trace_display_bank ? b.input_source : 0);
         if(SC.gen && shared_depth) {
             SC.gen->depth_owner=shared_depth;
             SC.gen->depth=shared_depth->texture;
@@ -5722,7 +5787,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
     const bool color_fork=effects.color || LV.motion_capture || auxiliary_fork;
     const auto fork_reason=effects.color ? SceneForkReason::raster_color :
         auxiliary_fork ? SceneForkReason::raster_auxiliary : SceneForkReason::raster_motion_depth;
-    if(color_fork && !writable_scene(SC.gen.get(),fork_reason)) {refuse("sealed color allocation");return;}
+    if(color_fork && !writable_scene(SC.gen.get(),fork_reason,b.trace_display_bank ? b.input_source : 0)) {
+        refuse("sealed color allocation");return;
+    }
     if (effects.color) pointer_color_write(*SC.gen,b.input_source);
     const bool detach_backdrop=backdrop && LV.ops.size()!=fork_at;
     SC.gen->surface_layout.color=effects.color;
@@ -7836,30 +7903,53 @@ scene_snapshot_batch::Rect particle_sample_bounds(scene_snapshot_batch::Rect box
 // Project the immutable resource's bounds to limit ordered snapshots.
 // Both source and sampled draws project and rasterize the fan's surviving
 // corners on the GPU.
+template<bool prove_empty=false>
 scene_snapshot_batch::Rect world_sample_bounds(const WorldInstance &node,const WorldUniform &state,
                                                 const scene_source::Camera &camera) {
     const auto &clip=node.scissor;
     auto box=scene_snapshot_batch::Rect{clip[0],clip[1],clip[2],clip[3]};
-    const auto multiply=[](const scene_source::Matrix &matrix,const scene_source::Vector &v) {
+    const auto multiply=[](const scene_source::Matrix &matrix,const scene_source::Vector &v,bool magnitude=false) {
         scene_source::Vector result{};
-        for (unsigned row=0;row<4;++row) for (unsigned col=0;col<4;++col) result[row]+=matrix[col][row]*v[col];
+        for (unsigned row=0;row<4;++row) for (unsigned col=0;col<4;++col)
+            result[row]+=magnitude ? std::abs(matrix[col][row])*std::abs(v[col]) : matrix[col][row]*v[col];
         return result;
     };
+    const bool billboard=(unsigned(state.xy_kind[2])&1u)==0;
     auto basis=state.billboard;
     basis[3]=multiply(camera.view,basis[3]);
+    auto magnitude_basis=state.billboard;
+    if constexpr (prove_empty) magnitude_basis[3]=multiply(camera.view,magnitude_basis[3],true);
     std::array<float,2> lo{INFINITY,INFINITY},hi{-INFINITY,-INFINITY};
     for (unsigned corner=0;corner<8;++corner) {
         scene_source::Vector local{};
         for (unsigned axis=0;axis<3;++axis) local[axis]=node.mesh->bounds[(corner>>axis)&1u][axis];
         local[3]=1;
-        const auto view=(unsigned(state.xy_kind[2])&1u)==0 ? multiply(basis,multiply(state.model,local)) :
-            multiply(camera.view,multiply(state.model,local));
+        const auto view=multiply(billboard ? basis : camera.view,multiply(state.model,local));
         const auto p=multiply(camera.projection,view);
         if (!scene_source::finite(p) || p[3]<=0.f) return box; // near crossing: GPU owns clipping
+        scene_source::Vector error{};
+        if constexpr (prove_empty) {
+            // Bound either matrix grouping used by the CPU and shader, as in
+            // indirect_visible. A cancellation or a near-plane crossing keeps the draw.
+            const auto view_bound=multiply(billboard ? magnitude_basis : camera.view,
+                                           multiply(state.model,local,true),true);
+            const auto clip_bound=multiply(camera.projection,view_bound,true);
+            for (unsigned axis=0;axis<4;++axis) error[axis]=clip_bound[axis]*0x1p-12f+1.e-6f;
+            if (!scene_source::finite(error) || !(p[3]>2.f*error[3])) return box;
+        }
         for (unsigned axis=0;axis<2;++axis) {
-            float value=(p[axis]/p[3]*16.f-state.xy_kind[axis])/16.f;
+            const float projected=p[axis]/p[3];
+            float value=(projected*16.f-state.xy_kind[axis])/16.f;
             if (!axis) value=scene_project_x(value,unsigned(state.rect[0]),state.rect[3]);
-            lo[axis]=std::min(lo[axis],value); hi[axis]=std::max(hi[axis],value);
+            float padding=0.f;
+            if constexpr (prove_empty) {
+                const float quotient=(error[axis]+std::abs(projected)*error[3])/(p[3]-error[3]);
+                const float aperture=axis ? 1.f : state.rect[3];
+                // The shader snaps to 1/16 logical pixel before applying the aperture.
+                padding=(quotient+1.f/16.f)*aperture+0x1p-16f*(std::abs(value)+state.rect[axis]);
+                if (!std::isfinite(value) || !std::isfinite(padding)) return box;
+            }
+            lo[axis]=std::min(lo[axis],value-padding); hi[axis]=std::max(hi[axis],value+padding);
         }
     }
     return clamp_world_sample_bounds(box,state,lo,hi);
@@ -8799,15 +8889,72 @@ bool record_prepared_world(At1HalEncoder encoder,SceneRenderPass &world_pass,
     return true;
 }
 
+// This proof covers the authored two-corner Qmap chart with identity model
+// and its source camera. With positive W at both corners, the six emitted
+// vertices use W=1. Near-plane intersections keep the export path.
+bool qmap_rectangle_in_front(const scene_source::WorldDraw &object) {
+    using namespace scene_source;
+    constexpr Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    const auto &geometry=*object.geometry;
+    const auto kind=(object.resource>>48)&255u;
+    if ((object.resource>>56)!=(field_qmap_resource>>56) || (kind!=0 && kind!=2 && kind!=4) ||
+        object.source.version!=qmap_version || object.source.kind!=qmap_rectangle ||
+        geometry.topology!=WorldTopology::rectangle || geometry.count!=2 || object.space!=WorldSpace::billboard ||
+        object.model!=identity)
+        return false;
+
+    const auto bounded=[](const Vector &v) {
+        return std::ranges::all_of(v,[](float n) {return std::abs(n)<=0x1p24f;});
+    };
+    const auto &source=object.source;
+    const auto &camera=source.camera;
+    if (!bounded(source.anchor) || !std::ranges::all_of(source.billboard,bounded) ||
+        !std::ranges::all_of(camera.view,bounded) || !std::ranges::all_of(camera.projection,bounded))
+        return false;
+
+    // Evaluate the shader's W row and absolute term magnitudes in double.
+    // The margin covers single-precision products, additions, contraction
+    // and denorm flushing over the bounded input domain.
+    std::array<double,4> w{}, error_scale{};
+    for (unsigned col=0;col<4;++col) {
+        for (unsigned row=0;row<4;++row) {
+            double value=0, magnitude=0;
+            if (col<3) {
+                value=source.billboard[col][row];
+                magnitude=std::abs(value);
+            } else {
+                for (unsigned term=0;term<4;++term) {
+                    const auto product=double(camera.view[term][row])*source.anchor[term];
+                    value+=product;
+                    magnitude+=std::abs(product);
+                }
+            }
+            w[col]+=double(camera.projection[row][3])*value;
+            error_scale[col]+=std::abs(double(camera.projection[row][3]))*magnitude;
+        }
+    }
+    for (const auto &vertex:std::span(geometry.vertices).first(2)) {
+        const auto &local=vertex.local;
+        if (local[3]!=1.f || !bounded(local)) return false;
+        double clip_w=0,magnitude=0;
+        for (unsigned col=0;col<4;++col) {
+            clip_w+=w[col]*local[col];
+            magnitude+=error_scale[col]*std::abs(double(local[col]));
+        }
+        if (!(clip_w>magnitude*0x1p-16+0x1p-20)) return false;
+    }
+    return true;
+}
+
 bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
-        WorldPath path,PipelineUse use,std::array<At1HalRenderPipeline,4> &out) {
+        WorldPath path,PipelineUse use,std::array<At1HalRenderPipeline,4> &out,bool raster_depth=false) {
     const auto &material=plan.material;
-    auto &resident=plan.pipelines[static_cast<unsigned>(path)];
+    auto &resident=raster_depth ? out : plan.pipelines[static_cast<unsigned>(path)];
     if (!resident[0] && material.pass_count) {
         std::array<At1HalRenderPipeline,4> pipelines{};
         for(unsigned i=0;i<material.pass_count;++i) {
             pipelines[i]=pc_pipeline_for(material,material.passes[i],path,bool(node.material->replacement),use,
-                g_gpu.world_indirect && material.pass_count==1);
+                g_gpu.world_indirect && material.pass_count==1,raster_depth);
             if(!pipelines[i])return false;
         }
         resident=pipelines;
@@ -8974,6 +9121,15 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     if ((destination || exact) && !state.parameters[2] && !program.info[1] && state.xy_kind[3]<2.f &&
         (particle || node.mesh->unit_w))
         bounds=particle ? particle_sample_bounds(bounds,pose()) : world_sample_bounds(node,state,sample_camera);
+    // Mixed native coverage is recorded directly, outside the single-pass
+    // indirect culler. Reject the entire source draw only when its affine
+    // projection cannot reach the scissor in either coverage pass.
+    if (!replay && native && pc.pass_count>1 && path==WorldPath::field && !clipped &&
+        node.mesh->unit_w && !state.parameters[2] && state.xy_kind[3]<2.f &&
+        !world_sample_bounds<true>(node,state,sample_camera).area()) {
+        world_pass.audit_object(node,depth,pc,nullptr,0,0,"outside_scissor");
+        return true;
+    }
     if (!bounds.area()) {
         world_pass.audit_object(node,depth,pc,nullptr,0,0,"empty_bounds");
         return true;
@@ -9069,7 +9225,10 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     paint.blend_constant=look.constant;
     if (world_pass.audits_draws()) paint.indirect_key=key;
     if(native) {
-        if(!world_pc_pipelines(node,pc_plan,path,use,paint.pipelines))return false;
+        const bool raster_depth=qmap_raster_depth_qa() && !replay && !LV.motion_capture &&
+            path==WorldPath::field && !clipped && state.parameters[2]==0.f && pc.pass_count==2 &&
+            qmap_rectangle_in_front(sample.object);
+        if(!world_pc_pipelines(node,pc_plan,path,use,paint.pipelines,raster_depth))return false;
         using Factor=pc_material::Factor;
         paint.blend=pc.source==Factor::constant || pc.source==Factor::inverse_constant ||
             pc.destination==Factor::constant || pc.destination==Factor::inverse_constant;
@@ -9116,7 +9275,8 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
             if(!node.prepared_native)node.prepared_native=std::make_shared<WorldPreparedNative>();
             node.prepared_native->prepare(paint,pc,key,*camera,draw_count,instances);
         }
-        world_pass.audit_object(node,depth,pc,&paint,draw_count,instances,indirect ? "indirect" : "native_direct");
+        world_pass.audit_object(node,depth,pc,&paint,draw_count,instances,
+            raster_depth ? "native_direct_raster_depth" : indirect ? "indirect" : "native_direct");
         for(paint.instance=0;paint.instance<instances;++paint.instance)
             for(paint.first=first_vertex;paint.first-first_vertex<draw_count;paint.first+=paint.count)
                 if(!world_pass.record(encoder,attachments,paint))return false;

@@ -191,7 +191,7 @@ struct {
 } source_edge;
 }
 namespace hp = host_presentation;
-hp::Clock::time_point deadline{}, original_due{};
+hp::Clock::time_point deadline{}, original_due{}, acquire_wake{}, protected_handoff{};
 namespace ps2 {
 std::uint32_t render_wake_ticket(){return ticket;}
 bool wait_render_deadline(hp::Clock::time_point at,std::uint32_t observed,bool held_marker,bool passive) {
@@ -204,6 +204,8 @@ hp::Clock::time_point scheduled_source_deadline() {
     if (wake_during_lookup) ++ticket;
     return deadline;
 }
+hp::Clock::time_point scheduled_source_acquire_wake() { return acquire_wake; }
+hp::Clock::time_point protected_source_acquire_until() { return protected_handoff; }
 struct PreparedOriginal { hp::Clock::time_point deadline; };
 PreparedOriginal prepared_original() {
     if (wake_during_lookup) ++ticket;
@@ -214,7 +216,15 @@ PreparedOriginal prepared_original() {
 ''' + helper + r'''
 int main(){
     deadline=hp::Clock::now()+3500us;
+    acquire_wake=hp::Clock::now()+1500us;
+    assert(wait_for_original_deadline(false,9) && target==101500us && !waited_for_marker && passive_wait);
+    acquire_wake=hp::Clock::now()-500us;
     assert(wait_for_original_deadline(false,9) && target==103500us && !waited_for_marker && passive_wait);
+    acquire_wake={};
+    deadline=hp::Clock::now()-200us; protected_handoff=hp::Clock::now()+600us;
+    assert(wait_for_original_deadline(true,9) && target==100600us && waited_for_marker && passive_wait);
+    assert(!wait_for_original_deadline(false,9));
+    protected_handoff={};
     deadline=hp::Clock::now()+5500us;
     assert(wait_for_original_deadline(false,9) && target==104ms && !waited_for_marker && passive_wait);
     assert(wait_for_original_deadline(true,9) && target==102ms && waited_for_marker && passive_wait);
@@ -269,6 +279,7 @@ bool trace_slow=false,trace_prior=false;
 std::unique_ptr<int> present_trace;
 std::string steps;
 namespace ps2::renderer::gpu {
+bool prepare_scheduled_source_drawable(){return false;}
 bool scheduled_picture_available(){return available;}
 bool scheduled_picture_needs_present(){return novel;}
 }
@@ -325,6 +336,7 @@ namespace ps2 {
 std::uint32_t picture_frame(){return marker;}
 namespace renderer::gpu {
 void suspend_presentation(){assert(false);}
+bool prepare_scheduled_source_drawable(){return false;}
 bool scheduled_picture_available(){return available;}
 bool scheduled_picture_needs_present(){return needs_present;}
 bool scheduled_repeat_due(){return repeat_due;}
@@ -505,6 +517,7 @@ Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn, double budget
                     self.assertEqual(result.stderr, "next native draw crossed the prepared original's presentation deadline\n")
                 if guarded and not batched_budget and protect_native_work:
                     subprocess.run([str(binary),'motion'],check=True,timeout=10)
+                    subprocess.run([str(binary),'handoff'],check=True,timeout=10)
 
     def test_clock_edge_publishes_the_source_without_changing_diagnostic_order(self):
         host = (ROOT/'upstream/runtime/host/window.cpp').read_text()

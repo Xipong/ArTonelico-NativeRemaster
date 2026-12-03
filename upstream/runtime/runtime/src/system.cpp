@@ -65,6 +65,26 @@
 #include <thread>
 #include <vector>
 
+namespace ps2::input_edge_trace {
+namespace {
+unsigned mode() {
+    static const auto selected=[] {
+        const auto *setting=std::getenv("AT1_INPUT_EDGE_TRACE_QA");
+        const std::string_view value=setting ? setting : "";
+        if (value=="2") return 2u;
+        return value=="1" ? 1u : 0u;
+    }();
+    return selected;
+}
+}
+bool includes(std::uint64_t frame) { return mode() && tail_trace::includes(frame); }
+bool all_polls() { return mode()==2; }
+unsigned monitored_buttons(std::uint16_t buttons) {
+    // Original controller bits for the D-pad and the area-map button (R2).
+    return buttons & (0xf0u | (1u<<9));
+}
+} // namespace ps2::input_edge_trace
+
 namespace ps2 {
 
 Cpu g_cpu;
@@ -291,6 +311,20 @@ void latch_pads() {
         }
         pads[0] = g_pad_in[0];
         pads[1] = g_pad_in[1];
+        if (!replay && input_edge_trace::includes(g_frames) && g_input_frame.count) {
+            const auto now=tail_trace::Clock::now();
+            for (std::size_t n=0;n<g_input_frame.count;++n) {
+                const auto &edge=g_input_frame.events[n];
+                if (edge.port || edge.source!=at1::input::Source::desktop ||
+                    (edge.edge!=at1::input::Edge::press && edge.edge!=at1::input::Edge::release)) continue;
+                const auto button=at1::input::source_buttons(at1::input::bit(edge.action));
+                if (!(input_edge_trace::monitored_buttons(button))) continue;
+                const auto detail=std::uint64_t(edge.timestamp)<<32 |
+                    std::uint64_t(edge.edge==at1::input::Edge::press)<<31 |
+                    std::uint64_t(unsigned(edge.action))<<16 | pads[0].buttons;
+                tail_trace::event("input-ee-latch",g_frames,edge.sequence,detail,now,now);
+            }
+        }
         apply = g_pad_dirty;
         g_pad_dirty = 0;
     }

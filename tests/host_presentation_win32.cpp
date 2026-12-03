@@ -25,6 +25,7 @@ Options g_options;
 std::uint32_t picture_frame(){return 0;}
 double gpu_busy_ms(){return 0;}
 namespace renderer::gpu {
+bool prepare_scheduled_source_drawable(){return false;}
 bool scheduled_picture_available(){return available;}
 bool scheduled_picture_needs_present(){return needs_present;}
 bool scheduled_repeat_due(){return repeat_due;}

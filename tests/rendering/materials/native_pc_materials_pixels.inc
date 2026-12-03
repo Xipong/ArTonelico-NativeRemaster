@@ -989,6 +989,112 @@ void atlas_framebuffer_only_coverage() {
     }
 }
 
+void clipped_direct_field_coverage() {
+    initialize(PSMCT24);
+    Layer edge;
+    edge.x=width-4;edge.w=16;edge.z=200;
+    edge.blend=Blend::over;edge.alpha_test=true;edge.alpha_fail=1;edge.reference=96;
+    edge.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5355ull;
+    edge.texels={0x80684828u,0x80684828u,0x20806448u,0x20806448u};
+    auto outside=edge;
+    outside.x=width+20;
+    auto visible=recipe(edge,PSMCT24,1);
+    const auto hidden=recipe(outside,PSMCT24,2);
+    const auto tracking=std::exchange(pc_track_materials,true);
+    auto begin=pc_material_draws;
+    const auto reference=render({visible});
+    const auto draws=pc_material_draws-begin;
+    begin=pc_material_draws;
+    const auto actual=render({visible,hidden});
+    pc_track_materials=tracking;
+
+    oracle(actual,std::span(&edge,1),PSMCT24,"clipped mixed direct field RGB and depth");
+    need(actual.color==reference.color && actual.depth==reference.depth,
+         "off-scissor mixed coverage leaves both attachments unchanged");
+    need(draws>0 && pc_material_draws-begin==draws,
+         "off-scissor mixed coverage records no material draws");
+    std::puts("PASS direct off-scissor mixed coverage retires before recording and retains the clipped edge.");
+}
+
+void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physical_h) {
+    initialize(format,physical_w,physical_h);
+    constexpr unsigned z=0x9abcde,opaque=0x80684828u,fringe=0x20684828u;
+    Layer leaf;
+    leaf.z=z;leaf.blend=Blend::over;
+    leaf.alpha_test=true;leaf.alpha_fail=1;leaf.reference=96;
+    leaf.image=at1_tim2_transfer::kNativeSourceBit|0x514d415044ull;
+    leaf.texels={opaque,fringe,opaque,fringe};
+    auto sprite=recipe(leaf,format,100);
+    auto mesh=std::make_shared<scene_source::WorldGeometry>(*sprite.source.geometry);
+    mesh->topology=scene_source::WorldTopology::rectangle;
+    mesh->vertices[1]=mesh->vertices[4];
+    mesh->vertices[0].local[2]=z-9;
+    mesh->vertices[1].uv={2,2};
+    mesh->vertices.resize(2);
+    mesh->count=2;
+    sprite.source.geometry=mesh;
+    sprite.source.space=scene_source::WorldSpace::billboard;
+    sprite.source.source.kind=scene_source::qmap_rectangle;
+    sprite.source.prim=(sprite.source.prim&~7u)|6u|256u;
+    sprite.state.prim=sprite.source.prim;
+
+    Layer base=leaf; base.image=0;base.alpha_test=false;base.blend=Blend::replace;
+    base.z=z-1;base.color=0x80322117u;
+    Layer blocker=base;blocker.x=28;blocker.w=8;blocker.z=z+1;blocker.color=0x80123964u;
+    auto behind=recipe(base,format,1),ahead=recipe(blocker,format,2);
+    const auto indirect=std::exchange(g_gpu.world_indirect,false);
+    const auto tracking=std::exchange(pc_track_materials,true);
+    const auto draw=[&](const Recipe *item) {
+        queue(behind);queue(ahead);
+        if (item) gpu::draw_world_geometry(item->state,item->source);
+        return read(encode(),SC.gen->color,SC.gen->depth,physical_w,physical_h);
+    };
+    const auto compare=[](const Pixels &a,const Pixels &b) {
+        return a.color==b.color && std::ranges::equal(a.depth,b.depth,[](float x,float y) {
+            return std::bit_cast<unsigned>(x)==std::bit_cast<unsigned>(y);
+        });
+    };
+    const auto baseline=draw(&sprite);
+    const auto at=[&](unsigned x,unsigned y) {
+        return y*physical_h/height*physical_w+x*physical_w/width;
+    };
+    const auto pass=at(20,12),fail=at(44,12),blocked=at(31,12);
+    need(baseline.depth[pass]==z*depth_unit && baseline.depth[fail]==(z-1)*depth_unit &&
+         baseline.depth[blocked]==(z+1)*depth_unit,"fixture exercises second-corner Z, FB_ONLY and occlusion");
+    const auto without_sprite=draw(nullptr);
+    need(baseline.color[pass]!=without_sprite.color[pass] &&
+         baseline.color[fail]!=without_sprite.color[fail] &&
+         baseline.color[blocked]==without_sprite.color[blocked],
+         "fixture exercises both color outcomes and an occluded overlap");
+
+    const auto *enabled=std::getenv("AT1_QMAP_RASTER_DEPTH_QA");
+    const unsigned expected=enabled && std::string_view(enabled)=="1" ? 2 : 0;
+    for (const unsigned kind:{0u,2u,4u}) {
+        sprite.source.instance+=1;
+        sprite.source.resource=scene_source::field_qmap_resource|(std::uint64_t(kind)<<48)|100u;
+        const auto count=pc_qmap_raster_draws;
+        need(compare(draw(&sprite),baseline),"Qmap raster and exported depth must match RGBA8 and D32 bitwise");
+        need(pc_qmap_raster_draws-count==expected,"verified both Qmap coverage draws use the selected route");
+    }
+
+    auto &projection=sprite.source.source.camera.projection;
+    projection[0][3]=0.1f;
+    projection[3][3]=-1.f;
+    need(!qmap_rectangle_in_front(sprite.source),"mixed clip W excludes a rectangle");
+    const auto count=pc_qmap_raster_draws;
+    draw(&sprite);
+    need(pc_qmap_raster_draws==count,"a rectangle crossing W=0 retains fragment depth");
+    g_gpu.world_indirect=indirect;
+    pc_track_materials=tracking;
+    std::cout<<"PASS Qmap kinds 0/2/4, two coverage draws per sprite, bitwise RGBA8/D32, near-plane exclusion; raster="
+             <<expected<<" dual="<<(format==PSMCT32)<<" extent="<<physical_w<<"x"<<physical_h<<'\n';
+}
+
+void qmap_raster_depth() {
+    qmap_raster_depth_case(PSMCT24,width,height);
+    if (g_gpu.pc_dual_source) qmap_raster_depth_case(PSMCT32,width*5/4,height*5/4);
+}
+
 void textured_alpha_comparisons() {
     using A=AlphaTest;
     constexpr unsigned reference=64,fail_modes=4;

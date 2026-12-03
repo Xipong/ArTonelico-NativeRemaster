@@ -31,13 +31,20 @@ def test_live_submission_depths(tmp_path):
                     tests / 'live_submission_depth_wgpu.cpp', f'-Wl,-rpath,{lib.parent}',
                     lib, '-pthread', '-o', binary], check=True, timeout=60)
     key = 'AT1_GPU_SUBMISSION_DEPTH_QA'
+    overlap_key = 'AT1_VULKAN_SOURCE_ENCODE_BEFORE_FENCE_QA'
     env.pop(key, None)
-    for value, depth in ((None, 2), ('2', 2), ('3', 3), ('4', 4), ('4x', 2), ('5', 2)):
+    env.pop(overlap_key, None)
+    cases = ((None, 2, False), ('2', 2, False), ('3', 3, False), ('4', 4, False),
+             ('4x', 2, False), ('5', 2, False), ('2', 2, True))
+    for value, depth, overlap in cases:
+        case_env = env if value is None else env | {key: value}
+        if overlap:
+            case_env = case_env | {overlap_key: '1'}
         result = subprocess.run([binary], check=True, timeout=30, capture_output=True, text=True,
-                                env=env if value is None else env | {key: value})
+                                env=case_env)
         print(result.stdout + result.stderr)
-        proof = re.search(rf'PASS depth={depth} digest=([0-9a-f]+) peak=(\d+) waits=(\d+) partial=(\d+)',
-                          result.stdout)
+        proof = re.search(rf'PASS depth={depth} digest=([0-9a-f]+) peak=(\d+) waits=\d+ partial=\d+ '
+                          rf'optional=\d+ overlap={int(overlap)}', result.stdout)
         assert proof and 1 <= int(proof[2]) <= depth
         digests.add(proof[1])
     assert len(digests) == 1
