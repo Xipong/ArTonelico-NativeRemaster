@@ -2651,12 +2651,12 @@ struct FrameLog {
 FrameLog g_frame_log;
 
 void on_vblank() {
-    ps2::hitch_history::observe(ps2::hitch_history::Counter::ee, ps2::frames_run());
     host_presentation::boundary.ee_vblank();
     show_speed();
     poll();
     present();
     pace();
+    ps2::hitch_history::observe(ps2::hitch_history::Counter::ee, ps2::frames_run());
     if (g_frame_log.file) g_frame_log.frame(0.0, 0.0, queued_ms());
     if (g_menu.is_open()) {  // the quick menu: this thread is the window's too, so it answers the window while the game waits
         const ps2::session_timing::Pause pause;

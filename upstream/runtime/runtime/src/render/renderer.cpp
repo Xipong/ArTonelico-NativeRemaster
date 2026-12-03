@@ -1269,6 +1269,7 @@ void soft_reset() {
 }
 
 void reset() {
+    session_timing::session.clear_image();
     g_native_display_control.reset();
     ::at1::surface_resources::reset();
     at1_surface_source::clear();
@@ -1338,6 +1339,7 @@ void retire_battle_numbers(const at1::battle_numbers::Draw &draw) {
 }
 
 void reset_source_surfaces() {
+    session_timing::session.clear_image();
     g_native_display_control.reset();
     if(queue::active())queue::post_boundary(queue::kSoftReset,0,0,nullptr,0);
     else soft_reset();
@@ -1826,7 +1828,10 @@ void native_display_state(ps2::state::Stream &s) {
     bool active=g_native_display_control.has_value();
     s.pod(active);
     if(!active) {
-        if(s.loading()) {g_native_display_control.reset();g_native_display_render.reset();}
+        if(s.loading()) {
+            session_timing::session.clear_image();
+            g_native_display_control.reset();g_native_display_render.reset();
+        }
         return;
     }
     auto turn=g_native_display_control.value_or(display::Turn{});
@@ -1850,6 +1855,8 @@ void native_display_state(ps2::state::Stream &s) {
             scene_source::world_epoch.load(std::memory_order_acquire));
         turn.resources=restored.current();
         if(!valid_native_display(turn))throw std::runtime_error("invalid native display control state");
+        session_timing::session.image_selected(frame_count(), turn.resources->epoch,
+            turn.resources->lifetime, turn.serial, turn.source_counter);
         g_native_display_control=std::move(turn);
         g_native_display_render=g_native_display_control;
     }

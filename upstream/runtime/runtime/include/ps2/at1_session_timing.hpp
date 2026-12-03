@@ -1,5 +1,7 @@
 #pragma once
 
+#include "terminal_log.hpp"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -167,6 +169,10 @@ public:
         current_image_ = image;
         observe_locked(Metric::image_publish_gap, frame, epoch, now, &image);
     }
+    void clear_image() {
+        std::lock_guard lock(mutex_);
+        current_image_ = {}; // older source tickets retain their exact image
+    }
     // Source authoring is complete, immediately before the ordered FIFO post.
     // This precedes publication because the consumer may run before post returns.
     void ready(std::uint64_t frame, std::uint64_t epoch, Time now = Clock::now()) {
@@ -288,6 +294,21 @@ public:
     }
 };
 inline Session session;
+
+// Fatal HAL callbacks use _Exit and cannot run normal session teardown. Use
+// the existing bounded host preservation path with the lock-free maxima.
+inline void write_terminal() noexcept {
+    for (std::size_t i = 0; i != metric_count; ++i) {
+        Session::CrashSample row;
+        if (!session.crash_sample(static_cast<Metric>(i), row)) continue;
+        terminal_log::report("[session-timing-terminal] metric=%s frame=%llu epoch=%llu image_serial=%llu image_lifetime=%llu image_epoch=%llu begin=%lld end=%lld phase=%s route=%s overlap_ns=%lld\n",
+            names[i], static_cast<unsigned long long>(row.frame), static_cast<unsigned long long>(row.epoch),
+            static_cast<unsigned long long>(row.image_serial), static_cast<unsigned long long>(row.image_lifetime),
+            static_cast<unsigned long long>(row.image_epoch), static_cast<long long>(row.begin),
+            static_cast<long long>(row.end), row.phase ? row.phase : "unattributed",
+            row.route ? row.route : "unknown", static_cast<long long>(row.overlap));
+    }
+}
 
 class Scope {
     Span span_{};
