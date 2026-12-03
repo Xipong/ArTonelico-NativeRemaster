@@ -198,19 +198,27 @@ pub unsafe extern "C" fn at1HalBufferUnmap(b: At1HalBuffer) {
         return;
     }
     let buffer = clone_handle::<Buffer, _>(b);
-    let _queue = buffer.device.state.lock();
+    let queue = buffer.device.state.lock();
     let previous = std::mem::replace(&mut *buffer.mapping.lock(), Mapping::Unmapped);
     let write = match previous {
         Mapping::Initial(size) => Some(0..size as u64),
         Mapping::Ready { range, mode } if mode == At1HalMapMode_Write => Some(range),
         _ => None,
     };
-    if let Some(range) = write {
-        if let Err(error) = buffer.flush(range.start, range.end - range.start) {
-            driver_error(&buffer.device, error);
-            buffer.device.device_lost("Mapped write flush failed");
-        }
+    let flush_error = if let Some(range) = write {
+        let error = buffer.flush(range.start, range.end - range.start).err();
         *buffer.state.get() = host_write();
-    }
+        error
+    } else {
+        None
+    };
     buffer.set_cpu_owned(false);
+    let notify = flush_error.is_some() && buffer.device.mark_lost();
+    drop(queue);
+    if let Some(error) = flush_error {
+        driver_error(&buffer.device, error);
+        if notify {
+            buffer.device.notify_lost("Mapped write flush failed");
+        }
+    }
 }
