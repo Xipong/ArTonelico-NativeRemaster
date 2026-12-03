@@ -1,7 +1,9 @@
 #include "analysis.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <deque>
+#include <map>
 #include <format>
 #include <stdexcept>
 
@@ -206,87 +208,175 @@ std::vector<std::uint32_t> computed_branches(const Image &image, const Program &
     return found;
 }
 
-// A compiler may split the bound check across an unconditional J and its delay slot. Prove the sole direct
-// predecessor, exclude alternate discovered entries and physical fall-through, and check the exact SLTIU.
-// Scan the ELF text, not just the current discovery result: newly admitted cases must not bypass the guard.
-std::uint32_t split_indexed_bound(const Image &image, const Program &p, const Insn &previous,
-                                  const Insn &previous_delay, const Insn &guard, const Insn &delay,
-                                  std::uint32_t index, std::uint32_t offset) {
-    if (previous.op != Op::J || p.dynamic.count(previous.pc) || p.dynamic.count(previous_delay.pc) ||
-        previous_delay.op == Op::Invalid || flow(previous_delay.op) != Flow::None) return 0;
-    for (std::uint32_t pc = guard.pc; pc <= delay.pc; pc += 4)
-        if (p.entries.count(pc) || p.functions.count(pc)) return 0;
+// Build the static ingress index once per image, not once per switch. Scan all initialized
+// text, including cases the weak explorer has not yet reached; a new case must not bypass a guard.
+struct IndexedIngress {
+    std::map<std::uint32_t, std::vector<Insn>> direct;
+    std::set<std::uint32_t> pointers;
 
+    explicit IndexedIngress(const Image &image) {
+        const auto [begin, end] = image.text();
+        for (std::uint32_t pc = begin; pc < end; pc += 4) {
+            const auto word = image.word(pc, true);
+            if (!word) continue;
+            const auto insn = decode(*word, pc);
+            const auto f = flow(insn.op);
+            if (f != Flow::Branch && f != Flow::BranchLikely && f != Flow::Jump && f != Flow::Call) continue;
+            const auto target = insn.branch_target_of();
+            if (target >= begin && target < end) direct[target].push_back(insn);
+        }
+        // A literal pointer is an alternate entry even if another direct edge has
+        // already registered the address and thus hidden it from Program::weak.
+        for (const auto &segment : image.segments()) {
+            for (std::size_t at = 0; at + 4 <= segment.initialized_size; at += 4) {
+                std::uint32_t word;
+                std::memcpy(&word, segment.bytes.data() + at, 4);
+                if (!(word & 3u) && word >= begin && word < end) pointers.insert(word);
+            }
+        }
+    }
+
+    bool alternate_entry(const Program &p, std::uint32_t pc) const {
+        return p.entries.count(pc) || p.functions.count(pc) || pointers.count(pc) || direct.count(pc);
+    }
+};
+
+std::uint32_t unsigned_bound(const Insn &insn, std::uint32_t index, std::uint32_t offset) {
+    return insn.op == Op::Sltiu && insn.rs() == index && insn.rt() == offset && insn.simm() > 0
+        ? static_cast<std::uint32_t>(insn.simm()) : 0;
+}
+
+// A non-likely guard executes its delay instruction even on the table path.
+// Admit only operations whose integer-register destination is known, or which
+// have no EE GPR destination at all. In particular do not guess from rt alone.
+bool preserves_index(const Insn &slot, std::uint32_t index) {
+    switch (slot.op) {
+    case Op::Sll: case Op::Srl: case Op::Sra: case Op::Sllv: case Op::Srlv: case Op::Srav:
+    case Op::Addu: case Op::Subu: case Op::And: case Op::Or: case Op::Xor: case Op::Nor:
+    case Op::Slt: case Op::Sltu: case Op::Daddu: case Op::Dsubu: case Op::Movz: case Op::Movn:
+    case Op::Dsll: case Op::Dsrl: case Op::Dsra: case Op::Dsll32: case Op::Dsrl32: case Op::Dsra32:
+        return slot.rd() != index;
+    case Op::Addiu: case Op::Daddiu: case Op::Slti: case Op::Sltiu: case Op::Andi: case Op::Ori: case Op::Xori: case Op::Lui:
+    case Op::Lb: case Op::Lbu: case Op::Lh: case Op::Lhu: case Op::Lw: case Op::Lwu:
+    case Op::Lwl: case Op::Lwr: case Op::Ld: case Op::Ldl: case Op::Ldr: case Op::Lq:
+    case Op::Mfc0: case Op::Mfc1: case Op::Cfc1: case Op::Qmfc2: case Op::Cfc2:
+        return slot.rt() != index;
+    case Op::Sb: case Op::Sh: case Op::Sw: case Op::Swl: case Op::Swr:
+    case Op::Sd: case Op::Sdl: case Op::Sdr: case Op::Sq: case Op::Lwc1: case Op::Swc1:
+    case Op::Lqc2: case Op::Sqc2: case Op::Mtc1: case Op::Ctc1:
+    case Op::AddS: case Op::SubS: case Op::MulS: case Op::DivS: case Op::SqrtS:
+    case Op::AbsS: case Op::MovS: case Op::NegS: case Op::RsqrtS:
+    case Op::AddaS: case Op::SubaS: case Op::MulaS: case Op::MaddS: case Op::MsubS:
+    case Op::MaddaS: case Op::MsubaS: case Op::CvtWS: case Op::CvtSW:
+    case Op::MaxS: case Op::MinS: case Op::CF: case Op::CEq: case Op::CLt: case Op::CLe:
+        return true;
+    default:
+        return false;
+    }
+}
+
+std::uint32_t indexed_bound(const Image &image, const Program &p, const IndexedIngress &ingress,
+                            const Insn &guard, const Insn &delay, std::uint32_t index, std::uint32_t offset) {
     const auto [text_begin, text_end] = image.text();
-    std::uint32_t count = 0;
-    for (std::uint32_t pc = text_begin; pc < text_end; pc += 4) {
-        const auto word = image.word(pc, true);
-        if (!word) continue;
-        const Insn insn = decode(*word, pc);
-        const auto f = flow(insn.op);
-        if (f != Flow::Branch && f != Flow::BranchLikely && f != Flow::Jump && f != Flow::Call) continue;
-        const auto target = insn.branch_target_of();
-        if (target < guard.pc || target > delay.pc) continue;
-        if (count || insn.op != Op::J || target != guard.pc || pc == previous.pc ||
-            pc + 4 >= text_end || !p.is_code(pc) || !p.is_code(pc + 4) ||
-            p.dynamic.count(pc) || p.dynamic.count(pc + 4)) return 0;
-        const auto slot = image.word(pc + 4, true);
-        if (!slot) return 0;
-        const Insn bound = decode(*slot, pc + 4);
-        if (bound.op != Op::Sltiu || bound.rs() != index || bound.rt() != offset || bound.simm() <= 0) return 0;
-        count = static_cast<std::uint32_t>(bound.simm());
+    if (guard.pc < text_begin + 8 || p.functions.count(guard.pc) || p.weak.count(guard.pc) ||
+        ingress.pointers.count(guard.pc)) return 0;
+    for (std::uint32_t pc = guard.pc + 4; pc <= delay.pc; pc += 4)
+        if (ingress.alternate_entry(p, pc)) return 0;
+
+    const auto before_word = image.word(guard.pc - 8, true);
+    const auto bound_word = image.word(guard.pc - 4, true);
+    if (!before_word || !bound_word) return 0;
+    const auto before = decode(*before_word, guard.pc - 8);
+    const auto bound = decode(*bound_word, guard.pc - 4);
+    if (p.dynamic.count(before.pc) || p.dynamic.count(bound.pc)) return 0;
+    std::uint32_t count = unsigned_bound(bound, index, offset);
+    const bool inline_bound = count != 0;
+    if (inline_bound) {
+        if (!p.is_code(bound.pc)) return 0;
+        // A likely branch can annul the bound, and a call can return here with
+        // changed registers. Neither is a valid physical predecessor.
+        const auto f = flow(before.op);
+        if (f == Flow::BranchLikely || f == Flow::Call || f == Flow::CallRegister) return 0;
+    } else {
+        // A separate J/delay-slot bound is admissible only when the physically
+        // preceding case cannot fall through (including entry into its slot).
+        if (before.op != Op::J || bound.op == Op::Invalid || flow(bound.op) != Flow::None ||
+            ingress.alternate_entry(p, bound.pc)) return 0;
+    }
+
+    const auto it = ingress.direct.find(guard.pc);
+    if (it == ingress.direct.end()) {
+        if (!inline_bound || p.entries.count(guard.pc)) return 0;
+        return count;
+    }
+    // Multiple incoming branches are common in the retail battle dispatcher.
+    // Every taken predecessor must establish the same unsigned bound in its
+    // own delay slot. A direct entry into any later instruction was excluded above.
+    for (const auto &pred : it->second) {
+        const auto f = flow(pred.op);
+        if ((f != Flow::Branch && f != Flow::BranchLikely && f != Flow::Jump) ||
+            (pred.pc >= guard.pc && pred.pc <= delay.pc) || pred.pc + 4 >= text_end ||
+            p.dynamic.count(pred.pc) || p.dynamic.count(pred.pc + 4)) return 0;
+        const auto word = image.word(pred.pc + 4, true);
+        if (!word) return 0;
+        const auto n = unsigned_bound(decode(*word, pred.pc + 4), index, offset);
+        if (!n || (count && n != count)) return 0;
+        count = n;
     }
     return count;
 }
 
-// Unlike the executable stubs above, these switches dereference a table of absolute addresses. Admit only a
-// proved unsigned bound and guard, followed by shift by two; materialize base; add; load; jump.
-std::vector<std::uint32_t> indexed_jump_targets(const Image &image, const Program &p, std::uint32_t jr_pc) {
+// Three compiler forms share this absolute table tail: a normal BEQ with an
+// independent slot, a BEQL that annuls its slot on the table path, or a BEQ
+// with SLL itself in the slot. The bound can also come from a remote branch.
+std::vector<std::uint32_t> indexed_jump_targets(const Image &image, const Program &p,
+                                                const IndexedIngress &ingress, std::uint32_t jr_pc) {
     const auto [text_begin, text_end] = image.text();
     if (jr_pc < 36u || jr_pc > UINT32_MAX - 4u || jr_pc - 36u < text_begin || jr_pc + 4u >= text_end) return {};
-    const std::uint32_t begin = jr_pc - 36u;
     Insn insns[11];
     for (unsigned k = 0; k < 11; ++k) {
-        const auto pc = begin + 4u * k;
+        const auto pc = jr_pc - 36u + 4u * k;
         const auto word = image.word(pc, true);
-        if (!word || (k >= 2 && (!p.is_code(pc) || p.dynamic.count(pc)))) return {};
+        if (!word) return {};
         insns[k] = decode(*word, pc);
     }
-    const auto &[normalize, bound, guard, slot, scale, high, low, add, load, jump, delay] = insns;
+    const auto &scale = insns[4], &high = insns[5], &low = insns[6], &add = insns[7],
+               &load = insns[8], &jump = insns[9], &delay = insns[10];
     const std::uint32_t index = scale.rt(), offset = scale.rd(), base = high.rt();
     if (!index || !offset || !base || index == offset || offset == base || offset == 31) return {};
-    if (guard.op != Op::Beq || guard.rs() != offset || guard.rt() != 0) return {};
-    const auto fallback = guard.branch_target();
-    if (!p.is_code(fallback) || (fallback >= begin && fallback <= delay.pc)) return {};
-    if (scale.op != Op::Sll || scale.sa() != 2) return {};
-    if (high.op != Op::Lui || low.op != Op::Addiu || low.rs() != base || low.rt() != base) return {};
-    if (add.op != Op::Addu || add.rs() != offset || add.rt() != base || add.rd() != offset) return {};
-    if (load.op != Op::Lw || load.rs() != offset || load.rt() != offset || load.simm() != 0) return {};
-    if (jump.op != Op::Jr || jump.rs() != offset || delay.op == Op::Invalid || flow(delay.op) != Flow::None) return {};
+    if (scale.op != Op::Sll || scale.sa() != 2 || high.op != Op::Lui ||
+        low.op != Op::Addiu || low.rs() != base || low.rt() != base) return {};
+    if (add.op != Op::Addu || add.rd() != offset ||
+        !((add.rs() == offset && add.rt() == base) || (add.rs() == base && add.rt() == offset))) return {};
+    if (load.op != Op::Lw || load.rs() != offset || load.simm() != 0 ||
+        jump.op != Op::Jr || !jump.rs() || jump.rs() == 31 || jump.rs() != load.rt() ||
+        delay.op == Op::Invalid || flow(delay.op) != Flow::None) return {};
 
-    std::uint32_t count = 0;
-    if (normalize.op == Op::Addiu && normalize.rt() == index &&
-        bound.op == Op::Sltiu && bound.rs() == index && bound.rt() == offset && bound.simm() > 0 &&
-        p.is_code(normalize.pc) && p.is_code(bound.pc) &&
-        !p.dynamic.count(normalize.pc) && !p.dynamic.count(bound.pc)) {
-        // Only accept a nop or the independent LD epilogue restore used by this compiler's guard delay slot.
-        if (slot.word != 0 && !(slot.op == Op::Ld && slot.rt() != index)) return {};
-        count = static_cast<std::uint32_t>(bound.simm());
-    } else {
-        count = split_indexed_bound(image, p, normalize, bound, guard, delay, index, offset);
-        // The split retail form computes the default-path index in the guard's delay slot.
-        // On the table path it is overwritten by LUI; neither the checked index nor offset is changed.
-        if (!count || base == index || slot.op != Op::Addiu || slot.rt() != base ||
-            slot.rs() != index || slot.simm() != -static_cast<std::int32_t>(count)) return {};
-    }
+    const auto is_guard = [&](const Insn &i) {
+        return (i.op == Op::Beq || i.op == Op::Beql) && i.rs() == offset && !i.rt();
+    };
+    const bool scale_in_slot = is_guard(insns[3]);
+    const auto &guard = insns[scale_in_slot ? 3 : 2];
+    const auto &slot = insns[scale_in_slot ? 4 : 3];
+    if (!is_guard(guard) || (scale_in_slot && guard.op != Op::Beq) ||
+        slot.op == Op::Invalid || flow(slot.op) != Flow::None) return {};
+    if (!scale_in_slot && guard.op == Op::Beq && !preserves_index(slot, index)) return {};
+    for (std::uint32_t pc = guard.pc; pc <= delay.pc; pc += 4)
+        if (!p.is_code(pc) || p.dynamic.count(pc)) return {};
+    const auto fallback = guard.branch_target();
+    if (!p.is_code(fallback) || (fallback >= guard.pc - 4 && fallback <= delay.pc)) return {};
+    const auto count = indexed_bound(image, p, ingress, guard, delay, index, offset);
+    if (!count) return {};
+
     const std::uint32_t table = (high.uimm() << 16) + static_cast<std::uint32_t>(low.simm());
     const auto end = std::uint64_t(table) + 4u * count;
-    // ELF load segments may be RWX even when .rodata and .text are distinct. Check both .text and the loaded image.
+    // ELF load segments may be RWX even when .rodata and .text are distinct.
     if ((table & 3u) || end > (std::uint64_t{1} << 32) || (table < text_end && end > text_begin)) return {};
     std::vector<std::uint32_t> targets;
     for (std::uint32_t k = 0; k < count; ++k) {
         const auto target = image.word(table + 4u * k, true);
-        if (!target || (*target & 3u) || *target < text_begin || *target >= text_end || !image.executable(*target)) return {};
+        if (!target || (*target & 3u) || *target < text_begin || *target >= text_end ||
+            (*target >= guard.pc && *target <= delay.pc) || !image.executable(*target)) return {};
         const auto code = image.word(*target, true);
         if (!code || decode(*code, *target).op == Op::Invalid) return {};
         targets.push_back(*target);
@@ -395,16 +485,46 @@ Program analyse_code(const Image &image, const std::vector<std::uint32_t> &extra
 
 Program analyse(const Image &image, const std::vector<std::uint32_t> &extra_entries,
                 const std::set<std::uint32_t> &dynamic, const Search &search) {
-    Program baseline = analyse_code(image, extra_entries, dynamic, search, {});
-    if (search.indexed_jump_tables.empty()) return baseline;
+    Program program = analyse_code(image, extra_entries, dynamic, search, {});
+    if (search.indexed_jump_tables.empty() && !search.discover_indexed_jump_tables) return program;
+    const IndexedIngress ingress(image);
     std::set<std::uint32_t> targets;
+    std::map<std::uint32_t, std::vector<std::uint32_t>> tables;
     for (const auto site : search.indexed_jump_tables) {
-        const auto proved = indexed_jump_targets(image, baseline, site);
+        auto proved = indexed_jump_targets(image, program, ingress, site);
         if (proved.empty()) throw std::runtime_error(std::format("unproven indexed jump table at 0x{:08X}", site));
         targets.insert(proved.begin(), proved.end());
+        tables.emplace(site, std::move(proved));
     }
-    // After proving the site in already-discovered code, walk the cases as actual control-flow entries, not pointer guesses.
-    return analyse_code(image, extra_entries, dynamic, search, targets);
+    const auto [text_begin, text_end] = image.text();
+    std::size_t translated_targets = 0;
+    for (;;) {
+        if (search.discover_indexed_jump_tables) {
+            for (std::uint32_t pc = text_begin; pc < text_end; pc += 4) {
+                if (!program.is_code(pc) || tables.count(pc)) continue;
+                const auto word = image.word(pc, true);
+                if (!word || decode(*word, pc).op != Op::Jr) continue;
+                auto proved = indexed_jump_targets(image, program, ingress, pc);
+                if (proved.empty()) continue;
+                targets.insert(proved.begin(), proved.end());
+                tables.emplace(pc, std::move(proved));
+            }
+        }
+        if (targets.size() == translated_targets) break;
+        // Strong case entries may reach another switch. Repeat to a fixed point;
+        // no runtime fallback, and no partial promotion of a malformed table.
+        program = analyse_code(image, extra_entries, dynamic, search, targets);
+        translated_targets = targets.size();
+    }
+    for (const auto &[site, proved] : tables) {
+        if (indexed_jump_targets(image, program, ingress, site) != proved)
+            throw std::runtime_error(std::format("indexed jump table proof changed at 0x{:08X}", site));
+        for (const auto target : proved)
+            if (!program.is_code(target) || !program.entries.count(target) || program.weak.count(target))
+                throw std::runtime_error(std::format("untranslated indexed jump target at 0x{:08X}", target));
+    }
+    program.indexed_tables = std::move(tables);
+    return program;
 }
 
 }

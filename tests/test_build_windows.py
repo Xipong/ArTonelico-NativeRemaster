@@ -1331,7 +1331,8 @@ def portable_aot_source_roster():
 
 def test_battle_aot_args_only_enable_the_exact_retail_executable():
     retail = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-    assert module.retail_aot_args(retail) == ('--indexed-jump-table', '24f8e8', '--indexed-jump-table', '26c3c8')
+    assert module.retail_aot_args(retail) == ('--discover-indexed-jump-tables', '--indexed-jump-table', '24f8e8',
+                                              '--indexed-jump-table', '26c3c8')
     assert module.retail_aot_args(retail[:-1] + '0') == ()
 
 

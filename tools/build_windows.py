@@ -792,12 +792,13 @@ def bootstrap_entries(path: Path) -> dict[str, int]:
 
 
 def retail_aot_args(elf_sha256: str) -> tuple[str, ...]:
-    # The retail battle dispatcher uses bounded absolute-address tables in .rodata.
-    # The 95-case table (JR 24f8e8) has its SLTIU in the delay slot of J 223ea0;
-    # the 51-case table (JR 26c3c8) uses the contiguous form. Prove both in AOT.
-    # Scope stronger entry discovery to this exact ELF.
+    # The retail ELF contains hundreds of bounded absolute-address switches.
+    # Discover proved tables automatically; the two observed battle sites are
+    # mandatory regression anchors, not the discovery roster. Keep the opt-in
+    # scoped to the exact retail executable rather than arbitrary overlays.
     if elf_sha256 == '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15':
-        return ('--indexed-jump-table', '24f8e8', '--indexed-jump-table', '26c3c8')
+        return ('--discover-indexed-jump-tables', '--indexed-jump-table', '24f8e8',
+                '--indexed-jump-table', '26c3c8')
     return ()
 
 
