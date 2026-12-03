@@ -1664,6 +1664,8 @@ mod tests {
 
     unsafe fn test_surface(
         errors: Arc<AtomicUsize>,
+        api_version: u32,
+        maintenance: bool,
     ) -> (Arc<Instance>, At1HalSurface, ValidationOwner) {
         let entry =
             ash::Entry::load().expect("Vulkan loader is required for the WSI integration test");
@@ -1675,10 +1677,17 @@ mod tests {
             ext::validation_features::NAME,
         ];
         let available = entry.enumerate_instance_extension_properties(None).unwrap();
-        for name in [khr::surface_maintenance1::NAME, ext::surface_maintenance1::NAME] {
-            if available.iter().any(|extension| {
-                extension.extension_name_as_c_str().is_ok_and(|found| found == name)
-            }) {
+        for name in [
+            khr::surface_maintenance1::NAME,
+            ext::surface_maintenance1::NAME,
+        ] {
+            if maintenance
+                && available.iter().any(|extension| {
+                    extension
+                        .extension_name_as_c_str()
+                        .is_ok_and(|found| found == name)
+                })
+            {
                 extensions.push(name);
             }
         }
@@ -1698,7 +1707,7 @@ mod tests {
             .user_data(Arc::as_ptr(&errors).cast_mut().cast());
         let app = vk::ApplicationInfo::default()
             .application_name(c"at1-native-wsi-test")
-            .api_version(vk::API_VERSION_1_4);
+            .api_version(api_version);
         let raw = entry
             .create_instance(
                 &vk::InstanceCreateInfo::default()
@@ -1709,12 +1718,12 @@ mod tests {
                     .push(&mut debug_info),
                 None,
             )
-            .expect("EXT_headless_surface, maintenance1 and Khronos validation are required");
+            .expect("EXT_headless_surface and Khronos validation are required");
         let loader = ext::debug_utils::Instance::load(&entry, &raw);
         let messenger = loader
             .create_debug_utils_messenger(&debug_info, None)
             .unwrap();
-        let instance = Instance::test_from_raw(entry, raw, extensions);
+        let instance = Instance::test_from_raw_with_api(entry, raw, extensions, api_version);
         let raw_surface = ext::headless_surface::Instance::load(&instance.entry, &instance.raw)
             .create_headless_surface(&vk::HeadlessSurfaceCreateInfoEXT::default(), None)
             .unwrap();
@@ -1794,9 +1803,26 @@ mod tests {
     #[test]
     #[ignore = "requires EXT_headless_surface, swapchain maintenance1 and Khronos validation"]
     fn native_wsi_acquire_present_discard_and_resize() {
+        run_native_wsi(vk::API_VERSION_1_4, true);
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan 1.3, EXT_headless_surface and Khronos validation"]
+    fn native_wsi_vulkan13_without_maintenance() {
+        run_native_wsi(vk::API_VERSION_1_3, false);
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan 1.4, EXT_headless_surface and Khronos validation"]
+    fn native_wsi_vulkan14_without_maintenance() {
+        run_native_wsi(vk::API_VERSION_1_4, false);
+    }
+
+    fn run_native_wsi(api_version: u32, maintenance: bool) {
         unsafe {
             let errors = Arc::new(AtomicUsize::new(0));
-            let (instance, surface, validation) = test_surface(errors.clone());
+            let (instance, surface, validation) =
+                test_surface(errors.clone(), api_version, maintenance);
             let context = arc_handle(instance.clone());
             let adapter = at1HalSelectAdapter(
                 context,
@@ -1808,6 +1834,11 @@ mod tests {
             assert!(!adapter.is_null());
             let device = at1HalOpenDevice(adapter, ptr::null());
             assert!(!device.is_null());
+            assert_eq!(
+                ref_handle::<Device, _>(device).swapchain_maintenance1,
+                maintenance,
+                "the integration run must exercise its requested WSI capability path"
+            );
             let queue = at1HalDeviceGetQueue(device);
             let mut capabilities = At1HalSurfaceCapabilities::default();
             assert_eq!(
@@ -1836,6 +1867,12 @@ mod tests {
                 ..Default::default()
             };
             at1HalSurfaceConfigure(surface, &config);
+            // A new image can be abandoned before it has ever been rendered.
+            // Core WSI initializes and minimally presents it, then continued
+            // acquires must work without requiring an intervening Configure.
+            for _ in 0..8 {
+                at1HalTextureRelease(acquire(surface));
+            }
             let mut retained_default = ptr::null_mut();
             for frame in 0..12 {
                 let texture = acquire(surface);
@@ -1872,6 +1909,7 @@ mod tests {
                 // Copy-only configurations do not support native image views.
                 config.usage = At1HalTextureUsage_CopyDst;
                 at1HalSurfaceConfigure(surface, &config);
+                at1HalTextureRelease(acquire(surface));
                 let transfer_only = acquire(surface);
                 // The first upload only initializes one texel. The untouched
                 // image area must be cleared without using an attachment.
@@ -1890,7 +1928,11 @@ mod tests {
                         rowsPerImage: 1,
                         ..Default::default()
                     },
-                    &At1HalExtent3D { width: 1, height: 1, depthOrArrayLayers: 1 },
+                    &At1HalExtent3D {
+                        width: 1,
+                        height: 1,
+                        depthOrArrayLayers: 1,
+                    },
                 );
                 assert_ne!(at1HalSubmit(queue, 0, ptr::null()), 0);
                 assert_eq!(at1HalSurfacePresent(surface), At1HalStatus_Success);
@@ -1901,11 +1943,33 @@ mod tests {
 
             // Both cancellation cases consume the appropriate binary signal
             // and release the image; neither may exhaust subsequent acquires.
-            let unused = acquire(surface);
-            at1HalTextureRelease(unused);
-            let unpresented = acquire(surface);
-            clear_submit(device, queue, unpresented);
-            at1HalTextureRelease(unpresented);
+            for _ in 0..16 {
+                let unused = acquire(surface);
+                at1HalTextureRelease(unused);
+                let unpresented = acquire(surface);
+                clear_submit(device, queue, unpresented);
+                at1HalTextureRelease(unpresented);
+            }
+
+            // Recreate again before the replacement's first presentation has
+            // been reacquired. Older swapchains must travel with the chain,
+            // and retire only once a later generation establishes progress.
+            for size in 0..12 {
+                config.width = 32 + size;
+                config.height = 24 + size;
+                at1HalSurfaceConfigure(surface, &config);
+                let texture = acquire(surface);
+                clear_submit(device, queue, texture);
+                assert_eq!(at1HalSurfacePresent(surface), At1HalStatus_Success);
+                at1HalTextureRelease(texture);
+            }
+            for _ in 0..12 {
+                let texture = acquire(surface);
+                clear_submit(device, queue, texture);
+                assert_eq!(at1HalSurfacePresent(surface), At1HalStatus_Success);
+                at1HalTextureRelease(texture);
+                at1HalDevicePoll(device, 1, ptr::null());
+            }
 
             let old = acquire(surface);
             let old_view = at1HalTextureCreateView(old, ptr::null());
@@ -1938,6 +2002,10 @@ mod tests {
 
             let retained = acquire(surface);
             let retained_view = at1HalTextureCreateView(retained, ptr::null());
+            clear_submit(device, queue, retained);
+            // Destroy the public surface before polling this submission. Its
+            // final generation lease may be released by queue retirement;
+            // teardown must not reenter a still-held queue-state mutex.
             at1HalSurfaceUnconfigure(surface);
             at1HalSurfaceRelease(surface);
             at1HalTextureRelease(retained);
