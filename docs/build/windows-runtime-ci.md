@@ -60,8 +60,11 @@ Notices берутся из закреплённых SDK и проверенны
 
 Публичный workflow
 [`rendering-components.yml`](../../.github/workflows/rendering-components.yml)
-проверяет GPU-контракты отдельно от Windows runtime artifact. Его обычный
-World-набор и полная группа motion-prefix запускают `native-pc-batching`
+проверяет GPU-контракты отдельно от Windows runtime artifact. Его
+Linux GPU runtime проходит отдельную проверку настоящего loader и Lavapipe
+на Vulkan 1.4; подготовка и локальные команды описаны в
+[portable validation](../testing/portable-validation.md).
+Обычный World-набор и полная группа motion-prefix запускают `native-pc-batching`
 через канонический `run_native_motion_prefix_wgpu.py`: общие страницы
 материалов, сохранение исходного порядка и удерживаемые выборки после
 замены ресурсов сравниваются с независимым RGBA/D32-эталоном на Vulkan.

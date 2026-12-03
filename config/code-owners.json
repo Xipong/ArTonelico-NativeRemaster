@@ -164,11 +164,11 @@
       "id": "build",
       "label": "Build, SOURCE, PLAYER, hooks, mirrors",
       "aliases": ["package", "source", "player", "mirror", "mirrors", "hooks", "cmake", "ci", "сборка", "пакет", "упаковка", "зеркало", "зеркала", "компиляция"],
-      "owners": [{"path": "tools/build_local_translator.py"}, {"path": "tools/build_workspace.py", "symbols": ["TransformCache"]}, {"path": "tools/build_vulkan_hal.py"}, {"path": "native/hal/"}, {"path": "upstream/runtime/cmake/hal.cmake"}, {"path": "native/hal/include/at1/hal.h"}, {"path": "tools/build_windows.py", "symbols": ["NATIVE_TRANSFORMS", "native_profile_sources", "validate_native_sources"]}, {"path": "tools/native_sources.py", "symbols": ["tracked_mirrors"]}, {"path": "tools/package_port.py"}, {"path": "tools/ci_windows_runtime.py"}, {"path": "upstream/runtime/CMakeLists.txt"}],
+      "owners": [{"path": "tools/build_local_translator.py"}, {"path": "tools/build_workspace.py", "symbols": ["TransformCache"]}, {"path": "tools/build_vulkan_hal.py"}, {"path": "tools/ci_vulkan_runtime.py"}, {"path": "native/hal/"}, {"path": "upstream/runtime/cmake/hal.cmake"}, {"path": "native/hal/include/at1/hal.h"}, {"path": "tools/build_windows.py", "symbols": ["NATIVE_TRANSFORMS", "native_profile_sources", "validate_native_sources"]}, {"path": "tools/native_sources.py", "symbols": ["tracked_mirrors"]}, {"path": "tools/package_port.py"}, {"path": "tools/ci_windows_runtime.py"}, {"path": "upstream/runtime/CMakeLists.txt"}],
       "adapters": [],
       "consumers": [],
       "contracts": ["SOURCE-BUILD.md", "docs/build/portable-package.md", "docs/build/windows-runtime-ci.md", "docs/testing/portable-validation.md"],
-      "tests": ["tests/test_native_slice_pipeline.py", "tests/run_portable.py", "tests/test_package_port.py", "tests/build_tools/test_source_tree_binding.py", "tests/build_tools/test_build_workspace.py", "tests/test_instrumentation_composition.py", "tests/hal_test_support.py"]
+      "tests": ["tests/test_native_slice_pipeline.py", "tests/run_portable.py", "tests/test_package_port.py", "tests/build_tools/test_source_tree_binding.py", "tests/build_tools/test_build_workspace.py", "tests/build_tools/test_ci_vulkan_runtime.py", "tests/test_instrumentation_composition.py", "tests/hal_test_support.py"]
     },
     {
       "id": "navigation",
