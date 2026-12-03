@@ -246,6 +246,21 @@ EVENT_VM_BODIES = (
      '95d2c74e94ba339b6b1c3037684de87cd5f2082090c9cf590cb3c052312b0c8d',
      'c53c9b9dd0013afb216ad485cf40c7ea83d9a26c0faa4f76994fbb9da517cb5a'),
 )
+EVENT_EXECUTION_BODIES = (
+    (0x195104, 0x1952ec, 171, 'primary',
+     '133c047ff35b738be6099b5301e9bf8981fce6a4c23f60527799207e03b4ecb0',
+     '4b696712934bca44690acb3c7e7d3a0b92bb1d7f832ca36994c7d1bf865ca0e8'),
+    (0x1953a4, 0x195440, 191, 'secondary',
+     'cde2fb2063958d5c69ce89acaa7db6b08b80e4860c2b2d8e984b8fc1f4a15fec',
+     'a7a719b7383d9e5c4c0fd6d0f419dba0baf59a58ba0ab4bf94c6d5850c8cd206'),
+)
+EVENT_EXECUTION_RESUME = (0x1951a0, 175)
+EVENT_EXECUTION_TABLES = (
+    (0xa0a32c, 259, 'ed2d06f1bdcc5c2d2d42c34ab1b7ac87b2431665507eacce2118f9ceab89ccc0'),
+    (0xa09eb4, 196, '1772a943b1a9d51caae70465a0149b65e5b524c9fca3df13125ca1c4ec5bb091'),
+    (0xa0a1c4, 90, 'ea702e6011c03f7e96452514580f2dec8f55367751e8b660e4601f219e786e8c'),
+    (0xa09cac, 18, '2074838772d508139e4efa5455b6b1ea6ee5951b65f2f998c027298f440ba4c7'),
+)
 EVENT_VM_CALLERS = {
     0x195324: 0x0c0653f4,
     0x195b08: 0x0c065410,
@@ -255,6 +270,12 @@ EVENT_VM_CALLERS = {
     0x1960ac: 0x0c06575d,
     0x1960fc: 0x0c065410,
     0x196188: 0x0c0654bb,
+    **dict.fromkeys((0x18c8a8, 0x18ca6c, 0x18cbc4, 0x18ccb0, 0x18d064, 0x195330), 0x0c065441),
+    0x1961ac: 0x0c0654e9,
+    0x194648: 0x0c062f74,  # Choice presentation.
+    0x194ba4: 0x0c063044,  # Event wait service.
+    0x1927b0: 0x0c06337c,  # Dialogue presentation.
+    0x1914f4: 0x0c061746,  # Dynamic actor resolver.
 }
 EVENT_LOADER_BODIES = (
     (0x195D28, 0x195D74, '5d8a01301fbe3b9bb40a0d423bdf010546c1d1353faf8cb7847ac000dcbc2b1c',
@@ -266,7 +287,7 @@ EVENT_LOADER_BODIES = (
 
 def validate_event_vm(files, image):
     source = files[EVENT_VM_OWNER].decode()
-    for lo, hi, entry, _, source_sha, code_sha in EVENT_VM_BODIES:
+    for lo, hi, entry, _, source_sha, code_sha in EVENT_VM_BODIES + EVENT_EXECUTION_BODIES:
         if (sha(block(source, lo, hi).encode()) != source_sha or
                 sha(image.read(lo, hi - lo)) != code_sha or
                 source.count(f'case {entry}u: goto L_{lo:08X};') != 1):
@@ -277,6 +298,14 @@ def validate_event_vm(files, image):
     for pc, word in EVENT_VM_CALLERS.items():
         if image.u32(pc) != word:
             raise ValueError(f'native Event VM caller drift at {pc:08X}')
+    resume, entry = EVENT_EXECUTION_RESUME
+    if source.count(f'case {entry}u: goto L_{resume:08X};') != 1:
+        raise ValueError('native Event VM continuation drift')
+    for pc, count, expected in EVENT_EXECUTION_TABLES:
+        if sha(image.read(pc, count * 4)) != expected:
+            raise ValueError(f'native Event VM dispatch table drift at {pc:08X}')
+    if sha(image.read(0x18c110, 0x318)) != 'cb130194ef4ba5cff11e6ed091d7f37f2566db31cc76391bb487194afe6df5b9':
+        raise ValueError('native Event VM wait-service drift')
     for lo, hi, source_sha, code_sha in EVENT_LOADER_BODIES:
         original = block(source, lo, hi)
         if lo == 0x195D74:
@@ -325,6 +354,11 @@ def instrument_event_vm(text):
     for pc, end, _, name, _, _ in EVENT_VM_BODIES:
         replacement = f'L_{pc:08X}:\n    ps2::at1_event_vm::{name}(c);\n    return;\n'
         text = replace_bound_span(text, '0025', pc, end, replacement, pc)
+    for pc, end, _, name, _, _ in EVENT_EXECUTION_BODIES:
+        continuations = (EVENT_EXECUTION_RESUME[0],) if name == 'primary' else ()
+        replacement = ''.join(f'L_{entry:08X}:\n    ps2::at1_event_vm::run(c, 0x{entry:08X}u, depth);\n    return;\n'
+                              for entry in (pc, *continuations))
+        text = replace_bound_span(text, '0025', pc, end, replacement, pc, *continuations)
     return '#include "at1_event_vm.hpp"\n' + text
 
 
@@ -568,7 +602,7 @@ def validate(files, elf):
                       for _,lo,_,aot,code in hip_textures.SPANS},
         scene_registry={f'{pc:08X}': {'aot_sha256': v[3], 'elf_sha256': v[4]} for pc, v in SCENE_QUERIES.items()},
         event_vm={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code}
-                  for lo, _, _, _, aot, code in EVENT_VM_BODIES},
+                  for lo, _, _, _, aot, code in EVENT_VM_BODIES + EVENT_EXECUTION_BODIES},
         archive={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code} for lo, _, aot, code in ARCHIVE_SPANS},
         item_effects={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code}
                       for _, lo, _, aot, code in ITEM_EFFECT_BODIES},
@@ -708,6 +742,8 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                '001B248C':'opt-in source actor and camera observation begin',
                '001B24B0':'opt-in source actor and camera observation completion',
                **{f'{pc:08X}': 'native Event VM '+name for pc, _, _, name, _, _ in EVENT_VM_BODIES},
+               **{f'{pc:08X}': 'native Event VM '+name + ' execution' for pc, _, _, name, _, _ in EVENT_EXECUTION_BODIES},
+               '001951A0': 'resume the active native event after a game-service return or scheduler yield',
                **{f'{pc:08X}': 'native campaign item effects: '+call for pc, _, call in ITEM_EFFECT_HOOKS.values()},
                **{f'{pc:08X}':'native memset owner, including tails and serialized '+name+' continuation'
                   for pc, (_, name) in MEMSET_CONTINUATIONS.items()},

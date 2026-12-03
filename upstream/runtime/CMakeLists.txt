@@ -141,6 +141,7 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_native_resources.hpp"
         runtime/src/at1_native_effect_assets.cpp
         "${AT1_NATIVE_SOURCE_DIR}/at1_event_script.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_event_executor.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_event_script.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_event_vm.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_archive_io.cpp"

@@ -109,7 +109,7 @@ COMPONENT_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.GAME_DATA_NATIVE_SOURC
 COMPONENT_CONSUMERS = ('CMakeLists.txt', 'host/game_data_boot.hpp', 'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp')
 SLICE_OPTIONAL_GROUPS = (
     ('at1_item_effects.hpp',),
-    ('at1_event_vm.hpp',),
+    ('at1_event_vm.hpp', 'at1_event_executor.cpp'),
     ('at1_event_script.hpp', 'at1_event_script.cpp'),
     ('at1_field_grid.hpp', 'at1_field_collision.hpp', 'at1_field_collision_source.hpp', 'at1_field_support.hpp'),
     ('at1_room_objects.hpp', 'at1_room_objects_source.hpp'),
@@ -147,7 +147,7 @@ RESOURCE_OPTIONAL_HOOK_PCS = {
     'at1_field_camera.hpp': {'001A1FA8', '001A271C', '001A2C98', '001A3024', '001A350C', '001A2964', '001A3134', '00342308'},
     'at1_item_effects.hpp': {'00184FF4', '0031ABE0', '00327DA0'},
     'at1_event_script.hpp': {'00195D4C', '00195D74'},
-    'at1_event_vm.hpp': {'00194FD0', '00195040'},
+    'at1_event_vm.hpp': {'00194FD0', '00195040', '00195104', '001951A0', '001953A4'},
     'at1_archive_io.hpp': {'00102610', '00102A70', '001028D0', '00102944'},
     'at1_field_collision_source.hpp': {'0019E388', '0019F360', '0019F730', '0019F818', '0019F980', '0019FAC4'},
     'at1_field_support.hpp': {'001A6668', '001A6F50'},

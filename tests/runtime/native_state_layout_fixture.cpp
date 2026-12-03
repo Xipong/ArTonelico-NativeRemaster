@@ -48,6 +48,10 @@ void reset_native_input() { ++input_resets; }
 // Capture and packet lifetimes need no renderer here. The dispatch invalidation
 // is observable: a load must discard any matched code window before replacing RAM.
 namespace at1_scene_capture { void retire_for_guest_reset(bool) {} }
+namespace at1_event_vm {
+void reset() {}
+void state(ps2::state::Stream &s) { s.tag("event-vm"); s.count(0); }
+}
 unsigned window_invalidations = 0;
 void invalidate_window_instances() { ++window_invalidations; }
 // Controlled dependencies of the verbatim native_labels_cold_boot helper.

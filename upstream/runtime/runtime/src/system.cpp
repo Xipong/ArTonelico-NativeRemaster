@@ -10,6 +10,7 @@
 #include "at1_room_objects_source.hpp"
 #include "at1_model_collection.hpp"
 #include "at1_archive_io.hpp"
+#include "at1_event_vm.hpp"
 #include "dmac.hpp"
 #include "graphics_sync.hpp"
 #include "vif.hpp"
@@ -692,6 +693,7 @@ void retire_native_timeline(bool replacing_elf) {
     at1_actor_projection::reset();
     at1_hse_timeline::reset();
     at1_model_collection::reset();
+    at1_event_vm::reset();
     scene_source::world_epoch.fetch_add(1,std::memory_order_acq_rel);
     // ELF and state loads may replace RAM without going through guest stores.
     source_memory_revision::replace_ram(g_ram);
@@ -751,6 +753,7 @@ void machine_state(state::Stream &s) {
     hip_scene::source_state(s);
     at1_model_collection::source_state(s);
     at1_game_cadence::source_state(s);
+    at1_event_vm::state(s);
     at1_actor_projection::source_state(s);
     at1_display_source::state(s);
     hip_textures::source_state(s);

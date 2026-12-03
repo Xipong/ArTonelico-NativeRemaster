@@ -43,7 +43,7 @@ std::span<const std::uint8_t> opcode_widths() {
 
 struct EventAsset {
     event::Script script;
-    event::Program primary;
+    std::array<event::Program, 2> programs;
     std::vector<std::uint8_t> bytes;
 };
 
@@ -71,9 +71,8 @@ public:
         const auto decode_stream = [&](event::Stream stream) {
             return event::decode(source.subspan(stream.offset, std::size_t(stream.words) * 4), opcode_widths());
         };
-        auto primary = decode_stream(script.streams[0]);
-        decode_stream(script.streams[1]);
-        slot = std::make_unique<EventAsset>(EventAsset{std::move(script), std::move(primary), std::move(bytes)});
+        std::array programs{decode_stream(script.streams[0]), decode_stream(script.streams[1])};
+        slot = std::make_unique<EventAsset>(EventAsset{std::move(script), std::move(programs), std::move(bytes)});
         return slot.get();
     }
 private:
@@ -104,20 +103,21 @@ GuestProgram guest_program(const Cpu &cpu, unsigned context_size) {
     return {context, address};
 }
 
-const event::Program &campaign_program(GuestProgram guest) {
+const event::Program &campaign_program(GuestProgram guest, bool secondary = false) {
     if (!Range{guest.context, event_id_offset + 2}.valid())
         throw std::runtime_error("invalid campaign event context");
     const auto *asset = event_catalog().find(ld16(guest.context + event_id_offset));
     if (!asset) throw std::runtime_error("campaign event resource is missing");
-    const auto primary = asset->script.streams[0];
-    const auto secondary = asset->script.streams[1];
-    if (guest.address < primary.offset)
+    const unsigned channel = secondary ? 1u : 0u;
+    const auto stream = asset->script.streams[channel];
+    if (guest.address < stream.offset)
         throw std::runtime_error("invalid campaign event publication");
-    const auto base = guest.address - primary.offset;
-    if (!Range{base, asset->bytes.size()}.valid() || ld32(guest.address - 4) != primary.words ||
-        ld32(guest.context + 12) != base + secondary.offset)
+    const auto base = guest.address - stream.offset;
+    if (!Range{base, asset->bytes.size()}.valid() || ld32(guest.address - 4) != stream.words ||
+        ld32(guest.context + 8) != base + asset->script.streams[0].offset ||
+        ld32(guest.context + 12) != base + asset->script.streams[1].offset)
         throw std::runtime_error("invalid campaign event publication");
-    return asset->primary;
+    return asset->programs[channel];
 }
 
 void retire(Cpu &cpu, std::int32_t cost) {
@@ -185,6 +185,18 @@ bool load(Cpu &c) {
 }
 
 namespace at1_event_vm {
+
+const event::Program &campaign_execution(std::uint32_t context, std::uint32_t address, bool secondary) {
+    return campaign_program({context, address}, secondary);
+}
+
+bool embedded_execution(std::uint32_t address, event::Program &program) {
+    if ((address & 3) || !Range{address, 4}.valid()) return false;
+    auto decoded = event::decode_embedded(GuestProgram{0, address}.memory(), opcode_widths());
+    if (!decoded) return false;
+    program = std::move(*decoded);
+    return true;
+}
 
 void link_labels(Cpu &cpu) {
     constexpr unsigned label_bytes = event::label_slots * 4;
