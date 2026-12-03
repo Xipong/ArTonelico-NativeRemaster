@@ -6,6 +6,7 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "../../host/input_response_qpc.hpp"
 #else
 #include <cerrno>
 #include <fcntl.h>
@@ -16,6 +17,13 @@
 
 #include <cstdio>
 #include <limits>
+
+#ifdef _WIN32
+std::uint64_t at1_input_response::qpc() noexcept {
+    LARGE_INTEGER tick{};
+    return QueryPerformanceCounter(&tick) ? static_cast<std::uint64_t>(tick.QuadPart) : 0;
+}
+#endif
 
 namespace ps2::os {
 
