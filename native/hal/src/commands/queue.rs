@@ -106,6 +106,7 @@ pub(super) unsafe fn initialize_image(
         .fetch_add(1, Ordering::Relaxed);
     let view = Arc::new(TextureView {
         raw: view_raw,
+        owns_raw: true,
         texture: texture.clone(),
         range,
         format: texture.format,

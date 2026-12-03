@@ -210,6 +210,9 @@ impl Drop for Texture {
 }
 pub(crate) struct TextureView {
     pub raw: vk::ImageView,
+    // Default swapchain views belong to the generation retained by `texture`.
+    // Counters still track HAL view leases, including these shared native views.
+    pub owns_raw: bool,
     pub texture: Arc<Texture>,
     pub range: vk::ImageSubresourceRange,
     pub format: vk::Format,
@@ -222,7 +225,9 @@ impl TextureView {
 }
 impl Drop for TextureView {
     fn drop(&mut self) {
-        unsafe { self.texture.device.raw.destroy_image_view(self.raw, None) }
+        if self.owns_raw {
+            unsafe { self.texture.device.raw.destroy_image_view(self.raw, None) }
+        }
         self.texture
             .device
             .counters
@@ -790,6 +795,20 @@ unsafe fn create_view(
     if d.usage & !texture.usage != 0 {
         return Err("view usage exceeds image usage".into());
     }
+    // A native swapchain image always has one color mip and one layer. Keep
+    // its ordinary 2D view for the whole generation instead of allocating and
+    // destroying a driver object on every presentation. Other view shapes or
+    // usage restrictions keep their independent native ownership.
+    let shared = texture.surface_frame().filter(|_| {
+        view_type == vk::ImageViewType::TYPE_2D
+            && format == texture.format
+            && aspects == vk::ImageAspectFlags::COLOR
+            && d.baseMipLevel == 0
+            && mips == 1
+            && d.baseArrayLayer == 0
+            && layers == 1
+            && (d.usage == 0 || d.usage == texture.usage)
+    });
     let mut info = vk::ImageViewCreateInfo::default()
         .image(texture.raw)
         .view_type(view_type)
@@ -807,14 +826,19 @@ unsafe fn create_view(
         usage_info = usage_info.usage(usage);
         info = info.push_next(&mut usage_info);
     }
-    let raw = texture
-        .device
-        .raw
-        .create_image_view(&info, None)
-        .map_err(|e| format!("vkCreateImageView: {e}"))?;
-    if let Some(label) = label_view(d.label) {
-        texture.device.debug_name(raw, &label);
-    }
+    let raw = if let Some(frame) = shared {
+        frame.default_view()
+    } else {
+        let raw = texture
+            .device
+            .raw
+            .create_image_view(&info, None)
+            .map_err(|e| format!("vkCreateImageView: {e}"))?;
+        if let Some(label) = label_view(d.label) {
+            texture.device.debug_name(raw, &label);
+        }
+        raw
+    };
     texture
         .device
         .counters
@@ -822,6 +846,7 @@ unsafe fn create_view(
         .fetch_add(1, Ordering::Relaxed);
     Ok(Arc::new(TextureView {
         raw,
+        owns_raw: shared.is_none(),
         texture,
         range,
         format,

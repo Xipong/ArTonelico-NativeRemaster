@@ -80,6 +80,7 @@ struct SwapchainGeneration {
     format_c: u32,
     usage: u64,
     images: Vec<vk::Image>,
+    views: Vec<vk::ImageView>,
     present: Vec<vk::Semaphore>,
     slots: Vec<FrameSlot>,
     poisoned: AtomicBool,
@@ -102,6 +103,12 @@ pub(crate) struct SurfaceFrame {
 }
 
 impl SurfaceFrame {
+    /// The generation keeps this native view alive across image acquisitions;
+    /// each HAL view still leases its own acquisition and its generation.
+    pub fn default_view(&self) -> vk::ImageView {
+        self.generation.views[self.image as usize]
+    }
+
     pub fn acquire_wait(&self) -> Option<vk::Semaphore> {
         (!self.acquire_consumed.swap(true, Ordering::AcqRel))
             .then_some(self.generation.slots[self.slot].acquire)
@@ -326,6 +333,7 @@ impl SwapchainGeneration {
             format_c: config.format,
             usage: config.usage,
             images: Vec::new(),
+            views: Vec::new(),
             present: Vec::new(),
             slots: Vec::new(),
             poisoned: AtomicBool::new(false),
@@ -337,6 +345,27 @@ impl SwapchainGeneration {
             .map_err(|error| error.to_string())?;
         if generation.images.is_empty() {
             return Err("Vulkan returned a swapchain without images".into());
+        }
+        for &image in &generation.images {
+            generation.views.push(
+                generation
+                    .device
+                    .raw
+                    .create_image_view(
+                        &vk::ImageViewCreateInfo::default()
+                            .image(image)
+                            .view_type(vk::ImageViewType::TYPE_2D)
+                            .format(format)
+                            .subresource_range(
+                                vk::ImageSubresourceRange::default()
+                                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                                    .level_count(1)
+                                    .layer_count(1),
+                            ),
+                        None,
+                    )
+                    .map_err(|error| error.to_string())?,
+            );
         }
         for _ in &generation.images {
             generation.present.push(
@@ -494,6 +523,9 @@ impl Drop for SwapchainGeneration {
             }
             for semaphore in &self.present {
                 self.device.raw.destroy_semaphore(*semaphore, None);
+            }
+            for view in &self.views {
+                self.device.raw.destroy_image_view(*view, None);
             }
             self.loader.destroy_swapchain(self.raw, None);
         }
@@ -1419,13 +1451,37 @@ mod tests {
                 ..Default::default()
             };
             at1HalSurfaceConfigure(surface, &config);
-            for _ in 0..12 {
+            let mut retained_default = ptr::null_mut();
+            for frame in 0..12 {
                 let texture = acquire(surface);
+                // Multiple HAL views may lease the same native image view.
+                // Dropping one must not invalidate another or a later reuse
+                // of that swapchain image. Keep the first view across presents
+                // so native lifetime is exercised independently of its lease.
+                let transient = at1HalTextureCreateView(texture, ptr::null());
+                assert!(!transient.is_null());
+                at1HalTextureViewRelease(transient);
+                if frame == 0 {
+                    retained_default = at1HalTextureCreateView(texture, ptr::null());
+                    assert!(!retained_default.is_null());
+                    let array_view = at1HalTextureCreateView(
+                        texture,
+                        &At1HalTextureViewDescriptor {
+                            dimension: At1HalTextureViewDimension_2DArray,
+                            mipLevelCount: 1,
+                            arrayLayerCount: 1,
+                            ..Default::default()
+                        },
+                    );
+                    assert!(!array_view.is_null());
+                    at1HalTextureViewRelease(array_view);
+                }
                 clear_submit(device, queue, texture);
                 assert_eq!(at1HalSurfacePresent(surface), At1HalStatus_Success);
                 at1HalTextureRelease(texture);
                 at1HalDevicePoll(device, 0, ptr::null());
             }
+            at1HalTextureViewRelease(retained_default);
 
             // Both cancellation cases consume the appropriate binary signal
             // and release the image; neither may exhaust subsequent acquires.
