@@ -2,6 +2,8 @@
 #include "at1_event_script.hpp"
 #include "at1_event_vm.hpp"
 #include "ps2/disc.hpp"
+#include "ps2/generated.hpp"
+#include "ps2/memory.hpp"
 #include "ps2/mmi.hpp"
 #include "ps2/system.hpp"
 #include <cstring>
