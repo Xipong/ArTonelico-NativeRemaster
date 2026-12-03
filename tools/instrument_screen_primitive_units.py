@@ -51,7 +51,8 @@ def native_hooks(name):
         arms=((0x127ee0,0x127efc,'rectangle'),)
         accepted='[[clang::musttail]] return unit_000A(c, 26u, depth);'
     else:
-        from instrument_authored_effect_units import BATTLE_BODY_FINISH
+        from instrument_authored_effect_units import ACTOR_PROJECTION_RELEASE, BATTLE_BODY_FINISH
+        result.setdefault(0x128728,[]).append(ACTOR_PROJECTION_RELEASE)
         result.setdefault(0x128740,[]).append(BATTLE_BODY_FINISH)
         arms=((0x1281e4,0x128200,'strip'),(0x128598,0x1285b4,'rotated_strip'))
         accepted='goto L_00128728;'

@@ -259,22 +259,22 @@ def authenticate_projected_hse(name, text):
 
 
 def replace_actor_projector(text):
-    # The authenticated generated switch has three legal entries. Replacing
-    # the complete interval means the old body cannot execute in PLAYER.
+    # A complete HSE part is one native operation. The original loop's entries
+    # remain numbered in the generated switch, with no executable continuation.
     first, end = 0x128f2c, 0x12903c
     source = body(text,first,end)
-    entries = ((0x128f2c,'begin'),(0x128f48,'vertex'),(0x128ff8,'finish_y'))
     prefix, suffix = text.split(source)
     for pc in (0x128fc0,0x128fc8,0x129010,0x129034):
         if f'L_{pc:08X}' in prefix or f'L_{pc:08X}' in suffix:
             raise ValueError('new external actor projector continuation')
-    target = ''.join(f'\nL_{pc:08X}:\n    ps2::at1_scene_lists::project_actor(c, '
-                     f'ps2::at1_scene_lists::ActorProjectionEntry::{entry});\n    return;'
-                     for pc,entry in entries)
-    return '#include "at1_scene_lists.hpp"\n'+prefix+target+suffix
+    target = ('\nL_00128F2C:\n    ps2::at1_actor_projection::run(c);\n    return;'
+              '\nL_00128F48:\nL_00128FF8:\n'
+              '    throw std::runtime_error("Retired HSE projector instruction continuation");')
+    return '#include "at1_actor_projection.hpp"\n'+prefix+target+suffix
 
 
 BATTLE_BODY_FINISH = "    ps2::at1_scene_capture::battle_body::finish(c);\n"
+ACTOR_PROJECTION_RELEASE = "    ps2::at1_actor_projection::release(c);\n"
 
 
 def instrument_battle_body(name, text):
@@ -288,6 +288,8 @@ def instrument_battle_body(name, text):
         accepted = "goto L_00128728;"
         end = "\nL_00128740:\n"
         text = exact(text, end, end + BATTLE_BODY_FINISH)
+        finish = "\nL_00128728:\n"
+        text = exact(text, finish, finish + ACTOR_PROJECTION_RELEASE)
     else:
         return text
     owner = "ps2::at1_scene_capture::battle_body"

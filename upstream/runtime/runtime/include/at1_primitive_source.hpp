@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_actor_projection.hpp"
 
 #include "at1_art_trace.hpp"
 #include "at1_battle_pointer.hpp"
@@ -208,16 +209,19 @@ inline void projected_hse(Cpu &c,HseShape shape) {
     const bool rectangle=shape==HseShape::rectangle;
     screen_source::Draw draw;draw.topology=rectangle?scene_source::WorldTopology::rectangle:scene_source::WorldTopology::strip;
     draw.textured=true;draw.blend=true;draw.count=rectangle?2:4;draw.texture=texture(c.r[21].w[0]);
+    const auto *projected=at1_actor_projection::current(c);
+    require(projected && projected->count==draw.count,"Native HSE part lacks a complete projection");
     const auto override_depth=ld32(stack+192);std::array<bool,4> emit{};
     for(unsigned i=0;i<draw.count;++i) {
-        const auto corner=rectangle && i?3u:i,p=stack+128+16*i;
-        draw.vertices[i]=vertex(ld32(p),ld32(p+4),override_depth?override_depth:ld32(p+8),rgba,
-            corner&1?u1:u0,corner&2?v1:v0);emit[i]=!(ld32(p+12)&0x8000u);
+        const auto corner=rectangle && i?3u:i;
+        const auto &point=projected->corners[i];
+        draw.vertices[i]=vertex(point.x16,point.y16,override_depth?override_depth:point.depth,rgba,
+            corner&1?u1:u0,corner&2?v1:v0);emit[i]=!point.masked;
     }
     material(draw,rectangle?0x156:0x154,std::uint64_t(rgba)|(std::uint64_t(fp::kOne)<<32));
     const bool complete=publish_projected(c,draw,emit);
     const unsigned triangles=rectangle ? (complete ? 3u : 0u) : unsigned(emit[2])|(unsigned(emit[3])<<1);
-    if(triangles)at1_battle_pointer::observe_body_draw({stack,sprite,part,draw.count,triangles});
+    if(triangles)at1_battle_pointer::observe_body_draw({stack,sprite,part,draw.count,triangles,projected->pick_points()});
     if(complete)at1_art_trace::write(c,draw,draw.frame);
     set32(c.r[14],ld32(stack+208));c.budget-=rectangle?78:94;
 }

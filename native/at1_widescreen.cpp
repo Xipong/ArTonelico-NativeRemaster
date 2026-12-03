@@ -341,25 +341,19 @@ void Patch::fit_battle_camera(const Cpu &c) {
 }
 
 bool Patch::native_sprite_visible(const Cpu &c, std::uint32_t continuation) noexcept {
-    // The original 128f2c projector returns early on negative W or a coordinate
-    // outside the 16-bit GS range. Only its completed loop reaches r12=count.
-    // Native owns horizontal visibility for authenticated completed projections
-    // on either branch; other source decisions, including W/Y, remain intact.
+    // A wide aperture can admit an otherwise complete part outside the
+    // original horizontal bounds. Vertical and projection admission stay fixed.
     const bool source_visible=c.r[2].d[0]==0;
     const auto x_scale=::at1::camera::active_x_scale();
     const unsigned count = continuation == 0x127e40 ? 2u :
         (continuation == 0x128144 || continuation == 0x1284f8 ? 4u : 0u);
     if (x_scale == ::at1::camera::classic_x_scale || !enabled_ || !active_frame_ || frame_movies_ || !count ||
-        c.pc != continuation || c.r[31].w[0] != continuation ||
-        (!source_visible && c.r[2].sd[0] != -1) ||
-        c.r[6].d[0] != count || c.r[12].d[0] != count ||
-        c.r[7].d[0] != 1 || c.r[9].d[0] != 1 ||
-        c.r[8].d[0] > 1 || c.r[10].d[0] > 1) return source_visible;
+        c.pc != continuation || c.r[31].w[0] != continuation) return source_visible;
+    const auto *projected=at1_actor_projection::current(c);
+    if(!projected || projected->count!=count) return source_visible;
     constexpr unsigned context = 0xd01850, table = 0xd11e20;
     const auto sp = c.r[29].w[0], sprite = c.r[20].w[0];
-    if (sp < 0x100000 || (sp & 15) || sp > kRamSize - 352 ||
-        c.r[4].w[0] != sp + 128 || c.r[5].w[0] != sp + 64 ||
-        c.r[30].w[0] != context) return source_visible;
+    if (c.r[30].w[0] != context) return source_visible;
     if (ld32(sp + 296) == 0x1b5294) {
         if (sprite < 0x100040 || ((sprite - 64) & 15) || sprite - 64 > kRamSize - 432)
             return source_visible;
@@ -376,16 +370,8 @@ bool Patch::native_sprite_visible(const Cpu &c, std::uint32_t continuation) noex
             if ((c.vu0.vf[column].w[lane] & 0x7f800000u) == 0x7f800000u)
                 return source_visible;
     if (!actor_code_matches()) return source_visible;
-    std::int32_t xmin=65535,xmax=0;
-    for (unsigned i = 0; i < count; ++i) {
-        const auto vertex = sp + 128 + i * 16;
-        const auto x = ld32(vertex), y = ld32(vertex + 4);
-        if (x > 65535 || y > 65535 || (ld32(vertex + 12) & 0x80000000u))
-            return source_visible;
-        xmin=std::min(xmin,static_cast<std::int32_t>(x));
-        xmax=std::max(xmax,static_cast<std::int32_t>(x));
-    }
-    const bool visible=at1_scene_visibility::horizontal(xmin,xmax,true,x_scale);
+    if(!projected->inside_vertical_view()) return source_visible;
+    const bool visible=at1_scene_visibility::horizontal(projected->min_x,projected->max_x,true,x_scale);
     if(visible && !source_visible)++frame_scene_;
     return visible;
 }

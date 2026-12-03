@@ -233,9 +233,7 @@ bool Bridge::body_draw(Ram r, BodyDraw draw) {
 
     Quad quad{};
     for (unsigned i=0;i<draw.vertices;++i) {
-        const auto p=draw.stack+128+16*i;
-        const auto x=u32(r,p),y=u32(r,p+4);
-        if (x>65535 || y>65535) return false;
+        const auto [x,y]=draw.points[i];
         quad.strip[i]={double(x)/16.0-1728,double(y)/16.0-1824};
     }
     if (draw.vertices==2) {

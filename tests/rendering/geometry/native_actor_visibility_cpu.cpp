@@ -132,8 +132,11 @@ Cpu projected(unsigned continuation, float x, float y, float width=32, float hei
         store(g_ram+p,bits(x+(right?width:0)));store(g_ram+p+4,bits(y+(bottom?height:0)));
         store(g_ram+p+8,bits(0));store(g_ram+p+12,bits(1));
     }
-    original_projector::run(c);
-    check(c.pc==continuation,"original projector continuation");
+    auto projected_source=c;
+    original_projector::run(projected_source); // raw packet oracle
+    at1_actor_projection::run(c);
+    check(c.pc==continuation && c.r[2].d[0]==projected_source.r[2].d[0],
+        "native projector continuation and classic admission");
     material_calls=0;
     return c;
 }
@@ -757,7 +760,7 @@ int main(int argc,char **argv) { try {
         check(!decision(outward,pc),"stock acceptance overrides native aperture");
         auto c=projected(pc,-80,96);
         const auto valid=c;
-        c.r[12].w[0]=0;check(!decision(c,pc),"incomplete projection rescued");c=valid;
+        c.r[19].w[0]+=28;check(!decision(c,pc),"foreign part projection reused");c=valid;
         c.r[30].w[0]+=16;check(!decision(c,pc),"foreign camera accepted");c=valid;
         c.r[31].w[0]+=4;check(!decision(c,pc),"foreign continuation accepted");c=valid;
         c.vu0.vf[20].w[0]^=1;check(!decision(c,pc),"camera matrix drift accepted");c=valid;
@@ -796,6 +799,7 @@ int main(int argc,char **argv) { try {
         ++motion_frame;
         auto c=projected(pc,-80,96);
         set32(c.r[20],actor+battle::sprite_at);
+        at1_actor_projection::run(c);
         st32(0x863dd0,actor-battle::first);
         st8(actor+8,1);
         st8(actor+35817,1);
@@ -849,6 +853,7 @@ int main(int argc,char **argv) { try {
         const auto first_camera=draw.source.camera;
         ++motion_frame;
         c=continuation;
+        at1_actor_projection::run(c);
         resident_effect::run(c);
         check(battle_parts.back()==first && world_draws.back().frame==motion_frame &&
               world_draws.back().source.camera==first_camera,"unchanged battle pose rebuilt its placement");
@@ -856,6 +861,7 @@ int main(int argc,char **argv) { try {
               "unchanged battle pose skipped the source picking or close");
         st16(image_descriptor+306,3);
         c=continuation;
+        at1_actor_projection::run(c);
         resident_effect::run(c);
         const auto changed=battle_parts.back();
         check(changed!=first && changed->geometry==first->geometry && changed->palette_source.image.bank==3 &&

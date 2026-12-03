@@ -69,6 +69,7 @@ struct BodyEnter { std::uint32_t pc{}, actor{}, stack{}; }; // 1d573c / 1db800
 struct BodyDraw {
     std::uint32_t stack{}, sprite{}, part{};
     unsigned vertices{}, triangles{}; // bits for strip triangles; rectangle supplies both
+    std::array<std::array<std::uint16_t,2>,4> points{};
 };
 struct Update { std::uint32_t pc{}, ring{}, stack{}; }; // PRE 2b9df4 r16=W / 1e2704 a0=T
 struct Read {

@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_actor_projection.hpp"
 // Motion source and opt-in evidence at the real scene draw wrapper. Neither
 // observes a whole scene or replays a guest draw. Moving parts carry values,
 // not dereferenceable guest pointers, into the ordered render stream.
@@ -580,9 +581,12 @@ inline bool prepare(Cpu &cpu,Shape shape) {
        ld32(sprite+140)!=fp::kOne || ld32(sprite+144)!=fp::kOne)
         return false;
     const bool rectangle=shape==Shape::rectangle;
+    const auto *projected=at1_actor_projection::current(cpu);
+    if(!projected || projected->count!=(rectangle ? 2u : 4u)) return false;
+    const auto &corners=projected->corners;
     if(rectangle) {
         if(ld64(0xa76e28)!=0x60ab400000008001ull || !ld32(context+1156) ||
-           ld32(sp+128)>=ld32(sp+144) || ld32(sp+132)>=ld32(sp+148))return false;
+           corners[0].x16>=corners[1].x16 || corners[0].y16>=corners[1].y16)return false;
     } else if(ld64(0xa76e30)!=0xa0aa400000008001ull || ld64(0xa76e38)!=0xffffff5353535316ull)
         return false;
     const auto model_at=actor+30064;
@@ -602,7 +606,7 @@ inline bool prepare(Cpu &cpu,Shape shape) {
         scene_source::Vector corner;
         std::memcpy(corner.data(),PS2_RAM+sp+64+16*i,16);
         if(!scene_source::finite(corner) || corner[2]!=0.f || corner[3]!=1.f ||
-           ld32(sp+136+16*i)>0xffffffu || (ld32(sp+140+16*i)&0x8000u))return false;
+           corners[i].depth>0xffffffu || corners[i].masked)return false;
     }
     // The pose matrix at sp+0 was temporary scale work earlier in the leaf.
     // Retain the authored view-space model across a yielding resource flush.
@@ -652,9 +656,10 @@ inline bool submit(Cpu &cpu) {
     const unsigned vertices_count=rectangle ? 2u : 4u;
     const auto actor=owner(cpu),ordinal=ld32(sp+208);
     const auto emit=at1_geometry::world_ordered_part_submit.load(std::memory_order_acquire);
+    const auto *projected=at1_actor_projection::current(cpu);
     const auto image=cpu.r[18].w[0];
     const auto descriptor=std::uint64_t(0xadeae0)+std::uint64_t(image)*320;
-    if(!actor || !emit || !frame_number ||
+    if(!actor || !emit || !frame_number || !projected || projected->count!=vertices_count ||
        ordinal>=actor_scene::max_parts || descriptor>kRamSize-320u ||
        !range(context,kContextBytes) || !field_camera::span(part,28))return false;
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
@@ -709,7 +714,7 @@ inline bool submit(Cpu &cpu) {
     }
     if(!emit(cpu,actor,record.placement,*camera,frame_number()))return false;
     pending_stack=sp;
-    at1_battle_pointer::observe_body_draw({sp,cpu.r[20].w[0],part,vertices_count,3});
+    at1_battle_pointer::observe_body_draw({sp,cpu.r[20].w[0],part,vertices_count,3,projected->pick_points()});
     set32(cpu.r[14],ordinal);set32(cpu.r[12],0);
     return true;
 }

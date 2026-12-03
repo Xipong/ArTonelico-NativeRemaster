@@ -208,7 +208,7 @@ void unit_0036(Cpu &c,unsigned e,unsigned d){if(e==339){sprite_body(c,0,d);retur
 void unit_0009(Cpu &c,unsigned e,unsigned d){if(e==198){sprite_gate(c,0,d);return;}if(e==200){sprite_render(c,0,d);return;}throw std::runtime_error("unselected sprite dependency");}
 void unit_000A(Cpu &c,unsigned e,unsigned){
  if(e!=54)throw std::runtime_error("unselected projection dependency");
- at1_scene_lists::project_actor(c,at1_scene_lists::ActorProjectionEntry::begin);
+ at1_actor_projection::run(c);
 }
 void unit_003B(Cpu&,unsigned,unsigned){throw std::runtime_error("unselected attachment");}
 void unit_001F(Cpu&,unsigned,unsigned){throw std::runtime_error("unsupported alternate body renderer");}
