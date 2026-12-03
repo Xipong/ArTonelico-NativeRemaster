@@ -20,7 +20,7 @@ int main(int argc, char **argv) {
     assert(argc == 2);
     const std::string_view mode(argv[1]);
     const bool bounded = mode.ends_with("bounded");
-    const bool split = mode.starts_with("split-");
+    const bool exact_budget = mode.starts_with("inline-");
     register_generated_code();
     assert(has_code(0x10060) == bounded && has_code(0x14010) == bounded);
     assert(!has_code(0x100A0) && !has_code(0x100C0));
@@ -40,12 +40,12 @@ int main(int argc, char **argv) {
         assert(c.r[6].d[0] == (in_range ? 1u : 0u));
         if (!bounded && in_range) {
             assert(stop_reason.starts_with("missing code at "));
-            if (!split) assert(c.budget == 89);
+            if (exact_budget) assert(c.budget == 89);
             continue;
         }
         assert(stop_reason.empty() && c.pc == kHandlerReturn);
         assert(c.r[2].d[0] == (id == 7 ? 0x11u : id == 8 ? 0x22u : 0x99u));
         assert(c.r[5].d[0] == (in_range ? 1u : 0u));
-        if (!split) assert(c.budget == (in_range ? 84 : 93));
+        if (exact_budget) assert(c.budget == (in_range ? 84 : 93));
     }
 }

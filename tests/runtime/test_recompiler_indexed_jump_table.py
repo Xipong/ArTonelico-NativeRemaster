@@ -13,9 +13,10 @@ RUNTIME = ROOT / 'upstream/runtime'
 BASE, TABLE = 0x10000, 0x1FFFC
 JR, FIRST, LAST = BASE + 0x24, BASE + 0x60, BASE + 0x4010
 SPLIT_JR = BASE + 0x38
+SCALE_DELAY_JR = BASE + 0x20
 
 
-def elf_fixture(path, fault=None, split=False):
+def elf_fixture(path, fault=None, split=False, variant='inline'):
     code = bytearray(0x4070)
     data = struct.pack('<4I', BASE + 0xA0, FIRST, LAST, BASE + 0xC0)
     if fault in ('nonexec', 'outside_text', 'misaligned'):
@@ -23,6 +24,12 @@ def elf_fixture(path, fault=None, split=False):
         data = struct.pack('<4I', BASE + 0xA0, FIRST, second, BASE + 0xC0)
     if fault == 'truncated':
         data = data[:8]  # second slot exists only in zero-fill, not in the ELF
+    if fault == 'inline_pointer_entry':
+        data = struct.pack('<I', BASE + 0x10) + data[4:]
+    if fault == 'split_delay_entry':
+        data = struct.pack('<I', BASE + 0x18) + data[4:]
+    if variant == 'nested':
+        data += struct.pack('<2I', BASE + 0x200, BASE + 0x240)
 
     def emit(pc, *words):
         struct.pack_into(f'<{len(words)}I', code, pc - BASE, *words)
@@ -60,6 +67,21 @@ def elf_fixture(path, fault=None, split=False):
             emit(BASE + 0x20, 0x25CEFFFE)
         if fault == 'split_fallthrough':
             emit(BASE + 0x14, 0)
+    if variant == 'likely':
+        # The out-of-range branch executes the slot; the table path annuls it.
+        emit(BASE + 8, 0x51E0000D, 0x25CEFFFE)
+    if variant == 'scale-delay':
+        code[:0x30] = bytes(0x30)
+        emit(BASE, 0x248EFFF9, 0x2DCF0002,
+             0x51E0000D if fault == 'scale_delay_likely' else 0x11E0000D,
+             0x000E7880, 0x3C0E0002, 0x25CEFFFC,
+             0x01EE7821, 0x8DEF0000, 0x01E00008, 0x24C60001)
+    if variant == 'other-load':
+        emit(BASE, 0x648EFFF9)  # daddiu instead of addiu before the bound
+        emit(BASE + 12, 0x25C80001)  # independent ALU operation in the guard slot
+        emit(BASE + 0x20, 0x8DED0000, 0x01A00008)  # lw t5,0(t7); jr t5
+    if fault == 'annulled_bound':
+        emit(BASE, 0x5004000F)  # beql zero,a0,default can annul the SLTIU
     if fault == 'index_clobber':
         emit(BASE + 12, 0xDFAE0000)  # ld t6,0(sp) after the bound check
     if fault == 'negative_bound':
@@ -71,11 +93,24 @@ def elf_fixture(path, fault=None, split=False):
         emit(BASE + 0x40, 0x08004007, 0)
     if fault == 'split_interior_entry':
         emit(BASE + 0x40, 0x08004009, 0)
+    if fault == 'inline_guard_bypass':
+        emit(BASE + 0x40, 0x08004002, 0)
+    if fault == 'inline_interior_entry':
+        emit(BASE + 0x40, 0x08004004, 0)
     for target, value in [(FIRST, 0x11), (LAST, 0x22), (BASE + 0xA0, 0x33), (BASE + 0xC0, 0x44)]:
         # The linear weak-candidate walk rejects this valid case: it explores
         # the impossible fall-through of an unconditional beq into an invalid word.
         emit(target, 0x10000003, 0x24A50001, 0x74000000, 0,
              0x24020000 | value, 0x03E00008, 0)
+    if variant == 'nested':
+        # FIRST's unconditional branch skips an invalid word. Only admitting
+        # FIRST through its parent table exposes this second switch.
+        emit(FIRST + 16, 0x248EFFF9, 0x2DCF0002, 0x11E00011, 0,
+             0x000E7880, 0x3C0E0002, 0x25CE0008,
+             0x01EE7821, 0x8DEF0000, 0x01E00008, 0)
+        for target in (BASE + 0x200, BASE + 0x240):
+            emit(target, 0x10000003, 0x24A50001, 0x74000000, 0,
+                 0x24020044, 0x03E00008, 0)
     emit(BASE + 0x4060, 0x24020077, 0x03E00008, 0)
 
     note = b'\0.text\0.shstrtab\0'
@@ -85,7 +120,7 @@ def elf_fixture(path, fault=None, split=False):
     struct.pack_into('<HHIIIIIHHHHHH', raw, 16, 2, 8, 1, BASE, 52, 0x4300, 0, 52, 32, 3 if nonexec else 2, 40, 3, 2)
     exec_size = 0x4060 if nonexec else len(code)
     struct.pack_into('<8I', raw, 52, 1, 0x100, BASE, BASE, exec_size, exec_size, 5, 4)
-    struct.pack_into('<8I', raw, 84, 1, 0x4200, TABLE - 4, TABLE - 4, len(data), 16, 4, 4)
+    struct.pack_into('<8I', raw, 84, 1, 0x4200, TABLE - 4, TABLE - 4, len(data), max(16, len(data)), 4, 4)
     if nonexec:
         # Decodable and in the declared .text extent, but not in an executable PT_LOAD.
         struct.pack_into('<8I', raw, 116, 1, 0x4160, BASE + 0x4060, BASE + 0x4060, 16, 16, 4, 4)
@@ -111,25 +146,31 @@ def toolchain(tmp_path_factory):
     return compiler, out
 
 
-@pytest.mark.parametrize('split', (False, True), ids=('inline', 'split-delay-bound'))
-def test_emitted_switch_consumer(toolchain, tmp_path, split):
+@pytest.mark.parametrize('variant', ('inline', 'split', 'likely', 'scale-delay', 'other-load'))
+def test_emitted_switch_consumer(toolchain, tmp_path, variant):
     compiler, translator = toolchain
     elf = tmp_path / 'switch.elf'
-    elf_fixture(elf, split=split)
-    site = SPLIT_JR if split else JR
-    for name, options in [('old', []), ('bounded', ['--indexed-jump-table', f'{site:x}'])]:
+    elf_fixture(elf, split=variant == 'split', variant=variant)
+    site = SPLIT_JR if variant == 'split' else SCALE_DELAY_JR if variant == 'scale-delay' else JR
+    for name, options in [('old', []), ('bounded', ['--indexed-jump-table', f'{site:x}']),
+                          ('auto-bounded', ['--discover-indexed-jump-tables', '--stats'])]:
         generated = tmp_path / name
-        subprocess.run([translator, elf, '--out', generated, *options], check=True, timeout=60)
+        result = subprocess.run([translator, elf, '--out', generated, *options], check=True, timeout=60,
+                                capture_output=True, text=True)
+        if name == 'auto-bounded':
+            assert f'indexed-table {site:08X} {FIRST:08X} {LAST:08X}' in result.stdout
         exe = tmp_path / f'consumer-{name}'
         subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                         '-I', RUNTIME/'runtime/include', '-I', ROOT/'native',
                         ROOT/'tests/runtime/recompiler_indexed_jump_table.cpp',
                         RUNTIME/'runtime/src/dispatch.cpp', *sorted(generated.glob('*.cpp')), '-o', exe], check=True, timeout=90)
-        subprocess.run([exe, ('split-' if split else '') + name], check=True, timeout=10)
+        subprocess.run([exe, variant + '-' + name], check=True, timeout=10)
 
 
 @pytest.mark.parametrize('fault', ('wrong_scale', 'index_clobber', 'negative_bound', 'unreached',
-                                   'nonexec', 'outside_text', 'misaligned', 'truncated'))
+                                   'nonexec', 'outside_text', 'misaligned', 'truncated',
+                                   'inline_guard_bypass', 'inline_interior_entry',
+                                   'inline_pointer_entry', 'annulled_bound'))
 def test_rejects_unproven_table(toolchain, tmp_path, fault):
     _, translator = toolchain
     elf = tmp_path / 'switch.elf'
@@ -142,7 +183,8 @@ def test_rejects_unproven_table(toolchain, tmp_path, fault):
     assert not generated.exists()  # in particular, do not emit a valid prefix of a malformed table
 
 @pytest.mark.parametrize('fault', ('split_missing_bound', 'split_wrong_bound_reg', 'split_index_clobber',
-                                   'split_fallthrough', 'split_second_predecessor', 'split_interior_entry'))
+                                   'split_fallthrough', 'split_second_predecessor', 'split_interior_entry',
+                                   'split_delay_entry'))
 def test_rejects_unproven_split_table(toolchain, tmp_path, fault):
     _, translator = toolchain
     elf = tmp_path / 'split.elf'
@@ -153,3 +195,29 @@ def test_rejects_unproven_split_table(toolchain, tmp_path, fault):
     assert result.returncode == 1, result.stdout + result.stderr
     assert f'unproven indexed jump table at 0x{SPLIT_JR:08X}' in result.stderr
     assert not generated.exists()
+
+
+
+@pytest.mark.parametrize('variant,fault', (
+    ('inline', 'inline_guard_bypass'), ('inline', 'inline_pointer_entry'),
+    ('inline', 'annulled_bound'), ('inline', 'index_clobber'),
+    ('inline', 'truncated'), ('split', 'split_delay_entry'),
+    ('split', 'split_second_predecessor'), ('scale-delay', 'scale_delay_likely')))
+def test_automatic_discovery_does_not_promote_unproven_tables(toolchain, tmp_path, variant, fault):
+    _, translator = toolchain
+    elf = tmp_path / 'invalid.elf'
+    elf_fixture(elf, fault, split=variant == 'split', variant=variant)
+    result = subprocess.run([translator, elf, '--discover-indexed-jump-tables', '--stats'],
+                            check=True, capture_output=True, text=True, timeout=20)
+    assert 'indexed-table ' not in result.stdout
+
+
+def test_discovery_reaches_nested_tables_to_a_fixed_point(toolchain, tmp_path):
+    _, translator = toolchain
+    elf = tmp_path / 'nested.elf'
+    elf_fixture(elf, variant='nested')
+    result = subprocess.run([translator, elf, '--discover-indexed-jump-tables', '--stats'],
+                            check=True, capture_output=True, text=True, timeout=20)
+    child = FIRST + 16 + 36
+    assert f'indexed-table {JR:08X} {FIRST:08X} {LAST:08X}' in result.stdout
+    assert f'indexed-table {child:08X} {BASE + 0x200:08X} {BASE + 0x240:08X}' in result.stdout

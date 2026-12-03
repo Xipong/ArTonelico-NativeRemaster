@@ -278,17 +278,17 @@ bool preserves_index(const Insn &slot, std::uint32_t index) {
 std::uint32_t indexed_bound(const Image &image, const Program &p, const IndexedIngress &ingress,
                             const Insn &guard, const Insn &delay, std::uint32_t index, std::uint32_t offset) {
     const auto [text_begin, text_end] = image.text();
-    if (guard.pc < text_begin + 8 || p.functions.count(guard.pc) || p.weak.count(guard.pc) ||
+    if (guard.pc < text_begin + 4 || p.functions.count(guard.pc) || p.weak.count(guard.pc) ||
         ingress.pointers.count(guard.pc)) return 0;
     for (std::uint32_t pc = guard.pc + 4; pc <= delay.pc; pc += 4)
         if (ingress.alternate_entry(p, pc)) return 0;
 
-    const auto before_word = image.word(guard.pc - 8, true);
+    const auto before_word = guard.pc >= text_begin + 8 ? image.word(guard.pc - 8, true) : std::nullopt;
     const auto bound_word = image.word(guard.pc - 4, true);
-    if (!before_word || !bound_word) return 0;
-    const auto before = decode(*before_word, guard.pc - 8);
+    if (!bound_word || (!before_word && guard.pc != text_begin + 4)) return 0;
+    const auto before = before_word ? decode(*before_word, guard.pc - 8) : Insn{};
     const auto bound = decode(*bound_word, guard.pc - 4);
-    if (p.dynamic.count(before.pc) || p.dynamic.count(bound.pc)) return 0;
+    if ((before_word && p.dynamic.count(before.pc)) || p.dynamic.count(bound.pc)) return 0;
     std::uint32_t count = unsigned_bound(bound, index, offset);
     const bool inline_bound = count != 0;
     if (inline_bound) {
@@ -332,16 +332,16 @@ std::uint32_t indexed_bound(const Image &image, const Program &p, const IndexedI
 std::vector<std::uint32_t> indexed_jump_targets(const Image &image, const Program &p,
                                                 const IndexedIngress &ingress, std::uint32_t jr_pc) {
     const auto [text_begin, text_end] = image.text();
-    if (jr_pc < 36u || jr_pc > UINT32_MAX - 4u || jr_pc - 36u < text_begin || jr_pc + 4u >= text_end) return {};
-    Insn insns[11];
-    for (unsigned k = 0; k < 11; ++k) {
-        const auto pc = jr_pc - 36u + 4u * k;
+    if (jr_pc < 28u || jr_pc > UINT32_MAX - 4u || jr_pc - 28u < text_begin || jr_pc + 4u >= text_end) return {};
+    Insn insns[9];
+    for (unsigned k = 0; k < 9; ++k) {
+        const auto pc = jr_pc - 28u + 4u * k;
         const auto word = image.word(pc, true);
         if (!word) return {};
         insns[k] = decode(*word, pc);
     }
-    const auto &scale = insns[4], &high = insns[5], &low = insns[6], &add = insns[7],
-               &load = insns[8], &jump = insns[9], &delay = insns[10];
+    const auto &scale = insns[2], &high = insns[3], &low = insns[4], &add = insns[5],
+               &load = insns[6], &jump = insns[7], &delay = insns[8];
     const std::uint32_t index = scale.rt(), offset = scale.rd(), base = high.rt();
     if (!index || !offset || !base || index == offset || offset == base || offset == 31) return {};
     if (scale.op != Op::Sll || scale.sa() != 2 || high.op != Op::Lui ||
@@ -355,9 +355,9 @@ std::vector<std::uint32_t> indexed_jump_targets(const Image &image, const Progra
     const auto is_guard = [&](const Insn &i) {
         return (i.op == Op::Beq || i.op == Op::Beql) && i.rs() == offset && !i.rt();
     };
-    const bool scale_in_slot = is_guard(insns[3]);
-    const auto &guard = insns[scale_in_slot ? 3 : 2];
-    const auto &slot = insns[scale_in_slot ? 4 : 3];
+    const bool scale_in_slot = is_guard(insns[1]);
+    const auto &guard = insns[scale_in_slot ? 1 : 0];
+    const auto &slot = insns[scale_in_slot ? 2 : 1];
     if (!is_guard(guard) || (scale_in_slot && guard.op != Op::Beq) ||
         slot.op == Op::Invalid || flow(slot.op) != Flow::None) return {};
     if (!scale_in_slot && guard.op == Op::Beq && !preserves_index(slot, index)) return {};

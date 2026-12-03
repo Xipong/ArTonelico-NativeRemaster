@@ -151,6 +151,52 @@ def composed():
         (out/'instrumentation-composition.json').write_text(json.dumps(report, indent=2)+'\n')
 
 
+def test_discovered_retail_switch_entries_survive_production_composition(composed):
+    _, _, stages, report = composed
+    if '--discover-indexed-jump-tables' not in report['translation']['command']:
+        pytest.skip('fresh retail discovery translator required')
+    import build_windows
+    command = [report['translator']['path'], report['elf'], '--entries',
+               str(stages['raw'] / 'bootstrap-entries.txt'),
+               *build_windows.retail_aot_args(report['elf_sha256']), '--stats']
+    checked = subprocess.run(command, capture_output=True, text=True, timeout=180, check=True)
+    tables = {}
+    for line in checked.stdout.splitlines():
+        if line.startswith('indexed-table '):
+            site, *targets = map(lambda value: int(value, 16), line.split()[1:])
+            assert targets
+            tables[site] = targets
+    assert len(tables) > 2, 'automatic retail discovery only found the mandatory crash anchors'
+    assert len(tables[0x24F8E8]) == 95 and len(tables[0x26C3C8]) == 51
+    slots = set(pc for targets in tables.values() for pc in targets)
+
+    # Check every proved address, not just the two battle tables. Dense entry
+    # indices are consumed by the real dispatcher; the runtime witness below
+    # separately invokes the actual emitted code for the known crash anchors.
+    for stage in ('raw', 'texture_label'):
+        root = stages[stage]
+        registered = (root / 'table.cpp').read_text()
+        registry = re.findall(r'\{(0x[0-9A-F]+)u, (\d+)u, &(unit_[0-9A-F]+), (entries_[0-9A-F]+)\}', registered)
+        remaining = set(slots)
+        for base, size, unit, entries in registry:
+            base, size = int(base, 16), int(size)
+            expected = {pc for pc in remaining if base <= pc < base + size}
+            if not expected:
+                continue
+            body = (root / (unit + '.cpp')).read_text()
+            dense = re.search(r'const std::uint16_t ' + entries + r'\[\d+\]\s*=\s*\{([^}]+)\};', body)
+            assert dense, (stage, unit)
+            ids = [int(value) for value in re.findall(r'\d+', dense[1])]
+            entry_switch = body.split('dispatch_entry:', 1)[1].split('default: bad_entry', 1)[0]
+            destinations = {int(key): int(pc, 16)
+                            for key, pc in re.findall(r'case (\d+)u: goto L_([0-9A-F]+);', entry_switch)}
+            for pc in expected:
+                entry = ids[(pc - base) // 4]
+                assert entry and destinations.get(entry) == pc, (stage, hex(pc), entry)
+            remaining.difference_update(expected)
+        assert not remaining, (stage, sorted(map(hex, remaining)))
+
+
 def test_retail_battle_switch_survives_production_composition(composed, tmp_path):
     _, _, stages, report = composed
     if '--indexed-jump-table' not in report['translation']['command']:
