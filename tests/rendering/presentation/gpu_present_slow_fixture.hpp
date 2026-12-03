@@ -764,7 +764,8 @@ void verify_source_history(const ps2::renderer::gpu::DisplaySource &src) {
     std::puts("source retention: duplicate, skipped, rewind, progressive and reset PASS");
 }
 
-void verify_clocked_originals(const ps2::renderer::gpu::DisplaySource &src,bool win32_fifo=false) {
+void verify_clocked_originals(const ps2::renderer::gpu::DisplaySource &src,bool win32_fifo=false,
+                               bool scene_only_middle=false) {
     using namespace std::chrono;
     using namespace ps2::renderer::gpu;
     using fake::check;
@@ -818,7 +819,10 @@ void verify_clocked_originals(const ps2::renderer::gpu::DisplaySource &src,bool 
     stamp(a,first);
     check(scheduled_source_deadline()==first+period,"original did not retain its exact deadline");
     advance(first+period-500us);
+    const auto submissions_before_b=fake::submissions;
     stamp(b,first+period);
+    if (scene_only_middle)
+        check(fake::submissions==submissions_before_b+1,"the scene-only source must still submit its native scene");
     check(pending_original_frame()==a && fake::events().empty() && !pending_source_precedes(b),
           "eligible B displaced the immutable A before its cap turn");
     check(present_scheduled_picture(false,false)==PictureAdmission::no_work,"A presented early");
@@ -832,17 +836,25 @@ void verify_clocked_originals(const ps2::renderer::gpu::DisplaySource &src,bool 
     advance(first+period*2-300us);
     stamp(c,first+period*2);
     advance(first+period*2);
-    show_original();
-    fake::expect_ack(2,source(b),true);
+    if (scene_only_middle) {
+        const auto submissions=fake::submissions;
+        service_gpu_presentation(false);
+        post::drain();
+        check(fake::acquisitions==1 && fake::presents==1 && fake::submissions==submissions &&
+              !hold_for_canonical_present(),"scene-only turn spent drawable or blit work");
+    } else show_original();
+    fake::expect_ack(2,source(b),!scene_only_middle);
     check(scheduled_source_deadline()==first+period*3 && pending_original_frame()==c,
           "third source lost the stamped deadline");
     if (win32_fifo) {
         advance(first+period*3);
         show_original();
         fake::expect_ack(3,source(c),true);
-        check(fake::acquisitions==3 && fake::presents==3 && fake::texture_releases==3,
+        const int expected=scene_only_middle ? 2 : 3;
+        check(fake::acquisitions==expected && fake::presents==expected && fake::texture_releases==expected,
               "Win32 FIFO originals did not each spend one surface turn");
-        std::puts("clocked Win32 Vulkan FIFO: acquire delay preserves all three source turns PASS");
+        std::puts(scene_only_middle ? "scene-only Vulkan: native scene submitted, no WSI or blit, following source shown PASS" :
+                  "clocked Win32 Vulkan FIFO: acquire delay preserves all three source turns PASS");
     } else {
         hp::source_edge.configure_motion(0);
         suspend_presentation();
