@@ -11,6 +11,12 @@ int main() {
     for(int configured=0;configured<2;++configured) {
         if(configured)assert(configure_font([](char32_t c,Glyph &g){g.advance=c<128?9:15;g.tile.fill(255);return true;}));
         else assert(!configure_font([](char32_t,Glyph&){return false;}));
+        const auto notice=player_text("Saved (F5)","Игра сохранена (F5)");
+        assert(notice==(configured ? "Игра сохранена (F5)" : "Saved (F5)"));
+        assert(player_text("Report complete",{})=="Report complete");
+        Picture result;
+        Menu::draw_note(800,480,std::string(notice),result);
+        assert(!result.rgba.empty() && result.height==(configured ? 68 : 36));
         const auto normalized=at1::utf8::sanitize(broken);
         assert(ui_width(broken)==ui_width(normalized));
         assert(fit_control_text(broken,ui_width(broken)+24)==normalized);

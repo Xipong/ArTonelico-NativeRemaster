@@ -93,16 +93,22 @@ int main(int argc,char** argv) {
         out.close();
         check(bool(out), "write isolated F8 fixture");
     };
-    auto expect_quick = [] (int kind, const char* message, ps2::QuickKey key = ps2::QuickKey::load) {
+    auto expect_quick = [] (int kind, const char* message, ps2::QuickKey key = ps2::QuickKey::load,
+                            std::string_view russian = {}) {
         ps2::QuickNotice notice;
         check(ps2::quick_notice(notice) && notice.kind == kind && notice.key == key, message);
         check(notice.show_on_picture() == (kind != 0 && key != ps2::QuickKey::report),
               "only final F5/F8 answers belong over the game picture");
+        check(notice.russian_text.empty() == (key == ps2::QuickKey::report),
+              "every quick save or load result has Russian player text");
+        if (!russian.empty())
+            check(notice.russian_text == russian, "the notice describes the actual outcome in Russian");
     };
     ps2::quick_request(ps2::QuickKey::load);
     expect_quick(0, "F8 acknowledges a pending load");
     ps2::quick::load();
-    expect_quick(4, "F8 without a save shows visible trouble");
+    expect_quick(4, "F8 without a save shows visible trouble", ps2::QuickKey::load,
+                 "Нет быстрого сохранения. Нажмите F5");
     // Public F8 admission precedes even the rollback snapshot. Neither a
     // cold-only feature nor a bad package prefix may disturb the live image.
     for(bool guarded:{false,true}) {
@@ -125,7 +131,7 @@ int main(int argc,char** argv) {
     auto bindings_resets = fixture::music_bindings_resets;
     auto loop_resets = fixture::music_loop_resets;
     ps2::quick::load();
-    expect_quick(2, "F8 reports successful load");
+    expect_quick(2, "F8 reports successful load", ps2::QuickKey::load, "Игра загружена (F8)");
     check_input_reset();
     check(run() == 2, "F8 restores executable image B");
     check(fixture::input_timeline_audio_resets == audio_resets + 1 &&
@@ -182,7 +188,7 @@ int main(int argc,char** argv) {
     expect_quick(0, "F5 acknowledges a pending save", ps2::QuickKey::save);
     ps2::quick::save();
     ps2::quick::finish(); // Wait for the real file worker's completion.
-    expect_quick(1, "F5 confirms a completed save", ps2::QuickKey::save);
+    expect_quick(1, "F5 confirms a completed save", ps2::QuickKey::save, "Игра сохранена (F5)");
     ps2::quick_request(ps2::QuickKey::report);
     expect_quick(0, "F9 progress remains out of the picture", ps2::QuickKey::report);
     std::remove(argv[1]);std::printf("hot-load cache: %d failed\n",failed);return failed?1:0;

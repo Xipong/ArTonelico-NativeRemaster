@@ -261,6 +261,9 @@ bool configure_font(GlyphProvider provider) {
     }
     g_glyphs=std::move(next);g_russian=true;return true;
 }
+std::string_view player_text(std::string_view english, std::string_view russian) {
+    return g_russian && !russian.empty() ? russian : english;
+}
 int Menu::count() const {
     return page_ == Page::keys ? key_rows_ + 3 : kEntries;
 }

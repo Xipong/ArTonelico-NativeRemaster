@@ -1576,9 +1576,9 @@ def main() -> int:
         receipt['compiler_target'] = target
         if target != WINDOWS_TARGET:
             raise ValueError('unexpected compiler target: ' + target)
-        # Explicit archive import/patch is a separate, checked request. The
-        # normal build needs no previous generated path or manually kept receipt.
-        persistent = not args.no_build_cache and args.game_cache is None and args.game_cache_patch is None
+        # A checked full game archive also works with the incremental runtime
+        # object cache. Archive patching still compiles delta objects in isolation.
+        persistent = not args.no_build_cache and args.game_cache_patch is None
         if persistent:
             workspace = workspace_stack.enter_context(workspace_tools.Workspace(
                 (args.cache_dir or sdk / 'at1-build-cache').resolve(), {

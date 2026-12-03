@@ -1039,7 +1039,7 @@ void complete_motion_regression() {
 void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_fan=false,bool panorama=false,bool replacement=false,bool affine=false,unsigned discrete=0,int model_program=-1,unsigned particle=0,bool verify_held_source=false,bool right_panorama=false) {
     using namespace scene_source;
     namespace scene=::at1::wgpu_scene;
-    const bool modeled=model_program>=0,skinned=model_program==5;
+    const bool modeled=model_program>=0,skinned=model_program==5,mirrored=particle>=5;
     // The affine case uses distinct immutable tints, so consecutive arena
     // uploads cannot accidentally hide per-instance camera writes.
     const unsigned instances=affine ? 8u : 1u;
@@ -1114,7 +1114,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         const auto j=world_fan ? std::array{0u,1u,3u,2u}[i] : i;
         const auto divisor=world_fan ? 32.f : 16.f;
         geometry->vertices[i]={local[j],{float(4+(j%2)*23)/divisor,float(5+(j/2)*23)/divisor},
-            world_fan ? 0x80808080u : 118u|(111u<<8)|(126u<<16)|(87u<<24),world_fan ? 255.f : 231.f};
+            world_fan || mirrored ? 0x80808080u : 118u|(111u<<8)|(126u<<16)|(87u<<24),world_fan || mirrored ? 255.f : 231.f};
         if(discrete)geometry->vertices[i].rgba=(118+i*21u)|((111-i*17u)<<8)|((126+i*13u)<<16)|((87+i*9u)<<24);
     }
     if(particle==1) {
@@ -1200,13 +1200,15 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         auto field=ground;
         field.prim=right_panorama ? 0x15u : world_fan ? 0x75u : 0x174u;
         if(particle==1)field.prim=0x176u;
+        // Mirrored coverage isolates authored geometry and UVs with exact opaque texels.
+        if(mirrored)field.prim&=~0x60u;
         if(discrete)field.prim=0x178u+(discrete-1u);
         if(modeled)field.prim=discrete ? 0x58u+discrete-1u : 0x5cu; // lit, textured Gouraud; these banks have no FGE
         field.fogcol=0x005f9182u;
         auto &c=field.ctx[0];
         c.xyoffset=(std::uint64_t(2048-h/2)<<36)|(std::uint64_t(2048-w/2)<<4);
         c.tex0=tbp|(1ull<<14)|(1ull<<26)|(1ull<<30)|(1ull<<34);
-        c.tex1=right_panorama ? 0u : 1u<<5;
+        c.tex1=right_panorama || mirrored ? 0u : 1u<<5;
         c.alpha=0x44u|(128ull<<32);
         c.test=0x50000u;
         std::array<Reg128,4> corners{};
@@ -1229,10 +1231,14 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             if(time==1) {cosine=c1;sinus=s1;}
             else if(time>0) {
                 const auto angle0=std::atan2(double(s0),double(c0)),angle1=std::atan2(double(s1),double(c1));
-                const auto angle=angle0+std::remainder(angle1-angle0,2*std::acos(-1.0))*time;
+                // Dot/cross give the mirrored oracle its own shortest-turn solution.
+                const auto turn=mirrored ? std::atan2(double(c0)*s1-double(s0)*c1,double(c0)*c1+double(s0)*s1)
+                    : std::remainder(angle1-angle0,2*std::acos(-1.0));
+                const auto angle=angle0+turn*time;
                 cosine=float(std::cos(angle));sinus=float(std::sin(angle));
             }
-            particle_state.extent_rotation={std::lerp(300.375f,382.625f,t),std::lerp(210.625f,165.375f,t),cosine,sinus};
+            const auto x=std::lerp(300.375f,382.625f,t),y=std::lerp(210.625f,165.375f,t);
+            particle_state.extent_rotation={particle==5 ? -x : x,particle==6 ? -y : y,cosine,sinus};
             if(particle==3)particle_state.camera_transform={Vector{.984375f,0,-.1760848f,0},Vector{0,1,0,0},
                 Vector{.1760848f,0,.984375f,0},Vector{std::lerp(.75f,1.125f,t),-.375f,.625f,1}};
         }
@@ -1264,6 +1270,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             v[i].x=p.w[0]; v[i].y=p.w[1]; v[i].z=std::max(0,std::int32_t(p.w[2]));
             v[i].u=4+(i%2)*23; v[i].v=5+(i/2)*23;
             v[i].r=118; v[i].g=111; v[i].b=126; v[i].a=87; v[i].f=231;
+            if(mirrored) { v[i].r=v[i].g=v[i].b=v[i].a=128; v[i].f=255; }
             if(discrete) {v[i].r+=i*21;v[i].g-=i*17;v[i].b+=i*13;v[i].a+=i*9;}
             if(world_fan) {
                 v[i].q=1.f/float(std::int32_t(p.w[3]));
@@ -1502,14 +1509,15 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
 
     const auto mesh_uploaded=world_mesh_allocations,material_uploaded=world_material_allocations;
     const auto uploaded_camera=world_camera_writes,uploaded_object=world_parameter_writes;
+    hw::SceneTexture held_source;
     if (verify_held_source) {
         hw::scene_motion_audit(first+1);
         const auto picture=hw::scene_picture({fixture_color,w,h,first+1},true,true);
-        auto held=hw::scene_seal_texture();
-        need(picture.width==w && bool(held) && !held.motion_candidate,
+        held_source=hw::scene_seal_texture();
+        need(picture.width==w && bool(held_source) && !held_source.motion_candidate,
              "world hold did not publish the retained source");
         submit();
-        need(read_color(held.color)==read_color(left.color),"world hold changed the retained source pixels");
+        need(read_color(held_source.color)==read_color(left.color),"world hold changed the retained source pixels");
         need(!hw::take_scene_motion(first+1,layout),"world hold invented a pose");
         hw::scene_extent(w,h,w,h,true,x_scale);
     }
@@ -1534,6 +1542,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     const auto target=scene::HeldSceneTarget::retain(left_pose->target->layout(),UINT64_MAX-2,out,z,0xffffff,x_scale);
     need(bool(target),"world Qmap motion output");
     ApronDepthProbe probe;
+    std::vector<unsigned> midpoint_color,midpoint_depth;
     unsigned n=0;
     for (const auto sample:{::at1::scene_motion::Sample{1,4},{1,2},{3,4},{23,61}}) {
         const auto enc=at1HalBeginEncoding(g_device,nullptr);
@@ -1550,8 +1559,8 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             need((rgba[body]>>24)==(rgba[edge]>>24) && (rgba[body]>>24)!=(rgba[ground]>>24),
                  "panorama side must write the source alpha through the last column");
         }
-        const auto [reference,unused,expected_z]=frame(right_token+1+n++,source(sample.alpha()),false,sample.alpha());
-        const auto expected_rgba=read_color(reference.color);
+        auto [reference,unused,expected_z]=frame(right_token+1+n++,source(sample.alpha()),false,sample.alpha());
+        auto expected_rgba=read_color(reference.color);
         if(rgba!=expected_rgba || depth!=expected_z) {
             unsigned color_changes=0,z_changes=0,shown=0;
             for(unsigned p=0;p<w*h;++p) {
@@ -1564,6 +1573,11 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         }
         need(rgba==expected_rgba && depth==expected_z,"Qmap GPU sample differs from independent source camera/raster");
         need(rgba!=rgba_a && rgba!=rgba_b,"Qmap sample repeated a source image");
+        if(mirrored) need(depth!=left_z && depth!=right_z,"mirrored particle sample repeated an endpoint depth plane");
+        if (sample.offset_ns*2==sample.span_ns) {
+            midpoint_color=std::move(expected_rgba);
+            midpoint_depth=std::move(expected_z);
+        }
     }
     const auto [control_a,unused_a,control_z_a]=frame(right_token+5,source(0),false);
     const auto [control_b,unused_b,control_z_b]=frame(right_token+6,source(1),false,1);
@@ -1644,9 +1658,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         <<micros<<" us/sample.\n";
     if(affine) std::cout<<"Shared camera: "<<instances<<" stationary Qmap instances, "<<world_camera_writes-camera_writes_before
         <<" camera writes and "<<world_parameter_writes-writes_before<<" object writes over 32 visual poses.\n";
-    record({1,2});
-    const auto retained_color=read_color(out);
-    const auto retained_depth=probe.read(target->views().depth,w,h);
+
     const auto stable_writes=world_parameter_writes;
     const auto stable_uv_writes=world_uv_writes,stable_uv_dispatches=world_uv_dispatches;
     const auto stable_model_writes=world_model_writes;
@@ -1662,8 +1674,13 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
 
     // Outstanding frame leases must survive a location/resource unload.
     record({1,2});
-    need(read_color(out)==retained_color && probe.read(target->views().depth,w,h)==retained_depth,
-        "retiring a resource invalidated a retained visual frame");
+    need(read_color(out)==midpoint_color && probe.read(target->views().depth,w,h)==midpoint_depth,
+        "post-retirement midpoint differs from independent source RGBA or depth");
+    if (particle && held_source) {
+        need(read_color(left_pose->target->color())==control_rgba_a &&
+             read_color(held_source.color)==control_rgba_a,
+             "retired particle source lost its original or intervening held image");
+    }
     at1HalTextureRelease(z);at1HalTextureRelease(out);
     hw::scene_motion_capture(false);
     std::cout<<(particle ? "Resident particle center/size/rotation" : skinned ? "Resident HiP skin and lighting" : modeled ? "Resident HiP source clip guard" : discrete ? "GPU logical cells" : replacement ? "Resident DDS material" : panorama ? "Reflected panorama" : world_fan ? "World STQ fan" : "Qmap local strip")
@@ -2086,6 +2103,11 @@ int field_regression(std::string_view test) {
     if (test=="particle-motion") {
         for(unsigned mode=1;mode<=4;++mode)
             world_qmap_motion_regression(3.f/4,70001+mode*8,false,false,false,false,0,-1,mode);
+        return 0;
+    }
+    if (test=="mirrored-particle-motion") {
+        world_qmap_motion_regression(3.f/4,70041,false,false,false,false,0,-1,5,true); // mirrored X
+        world_qmap_motion_regression(1.f,70049,false,false,false,false,0,-1,6,true); // mirrored Y
         return 0;
     }
     if (test=="world-qmap-motion") {

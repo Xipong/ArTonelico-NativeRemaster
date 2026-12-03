@@ -1185,6 +1185,19 @@ void overbright() {
     std::puts("PASS PC materials: untextured gains above one preserve authored blend equations and depth.");
 }
 
+void screen_prefix(unsigned format,unsigned color,unsigned z) {
+    auto screen=gpu::state(0,format,width,height);
+    auto &raster=screen.ctx[0];
+    raster.zbuf=std::uint64_t(PSMZ24&15u)<<24;
+    raster.test=(1u<<16)|(1u<<17); // always pass depth
+    auto vertices=gpu::make_sprite({0,0,width,height},color);
+    for(auto &vertex:vertices) {
+        vertex.a=color>>24;
+        vertex.z=z;
+    }
+    gpu::queue_state(screen,vertices,0);
+}
+
 void texture_motion() {
     using namespace live;
     initialize(PSMCT32);
@@ -1252,19 +1265,29 @@ void texture_motion() {
     atlas.alpha_test=false;
     atlas.texels={0x80473129u,0x80651975u,0x803e5c27u,0x803b2f6au};
     auto stationary=recipe(atlas,PSMCT32,0x3002);
-    const auto original=queue(stationary);
-    const auto original_pixels=read(encode(),SC.gen->color,SC.gen->depth);
+    const auto endpoint=[&] {
+        screen_prefix(PSMCT32,background,0);
+        const auto node=queue(stationary);
+        const auto selected=scene_picture({fixture_color,width,height,stationary.source.frame},true);
+        need(selected.width==width && selected.height==height,"select the atlas source endpoint");
+        auto texture=scene_seal_texture();
+        need(bool(texture),"retain the atlas source endpoint");
+        auto pixels=read(encode(false),texture.color,SC.gen->depth);
+        return std::tuple{node,std::move(texture),std::move(pixels)};
+    };
+    const auto [original,original_texture,original_pixels]=endpoint();
     oracle(original_pixels,std::span(&atlas,1),PSMCT32,"original stationary atlas phase",0);
 
-    auto phase=std::make_shared<scene_source::WorldGeometry>(*stationary.source.geometry);
+    const auto original_geometry=stationary.source.geometry;
+    auto phase=std::make_shared<scene_source::WorldGeometry>(*original_geometry);
     ++phase->revision;
     for (auto &vertex:std::span(phase->vertices).first(phase->count)) vertex.uv[0]+=.5f;
     stationary.source.geometry=std::move(phase);
     ++stationary.source.frame;
-    const auto advanced=queue(stationary);
-    const auto advanced_pixels=read(encode(),SC.gen->color,SC.gen->depth);
-    atlas.texels[0]=atlas.texels[1];atlas.texels[2]=atlas.texels[3];
-    oracle(advanced_pixels,std::span(&atlas,1),PSMCT32,"advanced stationary atlas phase",0);
+    const auto [advanced,advanced_texture,advanced_pixels]=endpoint();
+    auto advanced_atlas=atlas;
+    advanced_atlas.texels[0]=atlas.texels[1];advanced_atlas.texels[2]=atlas.texels[3];
+    oracle(advanced_pixels,std::span(&advanced_atlas,1),PSMCT32,"advanced stationary atlas phase",0);
     need(advanced_pixels.color!=original_pixels.color && advanced_pixels.depth==original_pixels.depth,
          "switching a stationary atlas phase changes RGBA and preserves depth");
 
@@ -1274,7 +1297,46 @@ void texture_motion() {
     auto after=before;after.identity=std::make_shared<const unsigned>(0);++after.picture;
     after.world_nodes.at(atlas_key)=advanced;after.actions={advanced};
     need(!before.moves_to(after),"a stationary atlas phase switch requested an interpolated frame");
-    std::cout<<"PASS stationary Qmap atlas phase switches exact RGBA, preserves Z and refuses interpolation.\n";
+
+    // Translate the instance by four pixels as its UVs return to the original
+    // phase. Interior poses keep the advanced UVs while the placement moves.
+    constexpr float travel=-4.f;
+    auto returned_phase=std::make_shared<scene_source::WorldGeometry>(*original_geometry);
+    returned_phase->revision+=2;
+    stationary.source.geometry=std::move(returned_phase);
+    stationary.source.model[3][0]=travel;
+    ++stationary.source.frame;
+    const auto [returned,returned_texture,returned_pixels]=endpoint();
+    oracle(returned_pixels,std::span(&atlas,1),PSMCT32,"original atlas phase at the moved endpoint",0,travel);
+    auto moved=after;moved.identity=std::make_shared<const unsigned>(0);++moved.picture;
+    moved.world_nodes.at(atlas_key)=returned;moved.actions={returned};
+    need(after.moves_to(moved),"a moving atlas phase switch lost the instance translation");
+
+    auto replacement=atlas;
+    replacement.texels.fill(0x80751943u);
+    publish(replacement);
+    ++stationary.source.frame;
+    screen_prefix(PSMCT32,background,0);
+    queue(stationary);
+    oracle(read(encode(false),SC.gen->color,SC.gen->depth),std::span(&replacement,1),
+           PSMCT32,"replacement atlas at the moved endpoint",0,travel);
+
+    for(const auto weight:{::at1::scene_motion::Sample{1,2},{3,4}}) {
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        need(after.prepare_pair(moved,encoder),"prepare moving atlas pair");
+        need(after.record_sample(moved,weight,encoder,*output),"record moving atlas sample");
+        const auto pixels=read(encoder,output->color(),output->depth());
+        oracle(pixels,std::span(&advanced_atlas,1),PSMCT32,"moving sample keeps the left atlas phase",
+               0,travel*float(weight.alpha()));
+    }
+    const auto verify_source=[&](const SceneTexture &texture,const Pixels &expected) {
+        const auto pixels=read(at1HalBeginEncoding(g_device,nullptr),texture.color,output->depth());
+        need(pixels.color==expected.color,"new atlas publication changed retained original RGBA");
+    };
+    verify_source(original_texture,original_pixels);
+    verify_source(advanced_texture,advanced_pixels);
+    verify_source(returned_texture,returned_pixels);
+    std::cout<<"PASS Qmap atlas phases: exact stationary and moving RGBA/Z, held interior phase and retained originals.\n";
     std::cout<<"PASS PC materials: camera endpoints/quarter/midpoint, immutable image replacement and retained interpolation resource lifetime.\n";
 }
 
