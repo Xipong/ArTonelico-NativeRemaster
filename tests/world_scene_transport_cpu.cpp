@@ -191,12 +191,13 @@ void draw_world(const scene_source::WorldDraw &source,bool raster,const scene_so
 }
 
 void draw_field_placement(const scene_source::WorldDraw &instance,const scene_source::Camera &camera,
-                          std::uint64_t frame,bool raster) {
-    if (!instance.geometry) {
-        observed_placements.push_back({instance.instance,camera.sample,instance.tint,frame,raster});
+                          std::uint64_t frame,bool raster,const scene_source::WorldActorPose *actor) {
+    auto sampled=instance;
+    if (actor) scene_source::apply_actor_pose(sampled,*actor);
+    if (!sampled.geometry) {
+        observed_placements.push_back({sampled.instance,camera.sample,sampled.tint,frame,raster});
         return;
     }
-    auto sampled=instance;
     sampled.frame=frame;
     sampled.source.camera=camera;
     draw_world(sampled,raster,nullptr,{});
@@ -450,6 +451,7 @@ void owned_world_batches() {
     auto first=std::make_shared<scene_source::WorldDraw>();first->instance=4;
     auto second=std::make_shared<scene_source::WorldDraw>();second->instance=6;
     auto edited=std::make_shared<scene_source::WorldDraw>(*second);edited->tint=0xfeedface;
+    edited->actor_opacity=64;
     auto roster=std::make_shared<const at1_geometry::WorldPlacementRoster>(
         at1_geometry::WorldPlacementRoster{first,second});
     const std::weak_ptr<const at1_geometry::WorldPlacementRoster> original=roster;
@@ -458,6 +460,8 @@ void owned_world_batches() {
     roster=std::make_shared<const at1_geometry::WorldPlacementRoster>(
         at1_geometry::WorldPlacementRoster{first,edited});
     assert(submit_world_placement_batch(cpu,0,roster,camera,101));
+    const scene_source::WorldActorPose pose{{0,0,0,1},{},0x40ccbbaa};
+    assert(submit_world_actor(cpu,0,roster,camera,102,pose));
     ++authored_scene::layout;
 
     const auto consume_batch=[&] {
@@ -480,10 +484,12 @@ void owned_world_batches() {
     consume_batch();
     assert(original.expired());
     consume_batch();
+    consume_batch();
     assert((observed_placements==std::vector{
         Placement{4,8,0x80808080,0,false},Placement{6,8,0x80808080,0,false},
         Placement{4,8,0x80808080,100,false},Placement{6,8,0x80808080,100,false},
-        Placement{4,8,0x80808080,101,false},Placement{6,8,0xfeedface,101,false}}));
+        Placement{4,8,0x80808080,101,false},Placement{6,8,0xfeedface,101,false},
+        Placement{4,8,0x40ccbbaa,102,false},Placement{6,8,0x20ccbbaa,102,false}}));
     observed_placements.clear();
     assert(ring.empty());
 }
