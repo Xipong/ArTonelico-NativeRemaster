@@ -233,6 +233,11 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('native runtime motion hz240-vulkan-fifo: PASS', proc.stdout)
 
+    def test_clocked_win32_vulkan_originals_preserve_cadence_during_acquire(self):
+        proc = self.run_case(self.binary, 0, 'clocked-originals-win32-vulkan')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('clocked Win32 Vulkan FIFO: acquire delay preserves all three source turns PASS', proc.stdout)
+
     def test_device_loss_during_worker_acquire_fails_its_exact_source(self):
         proc = self.run_case(self.binary, 0, 'vulkan-fifo-acquire-device-lost')
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)

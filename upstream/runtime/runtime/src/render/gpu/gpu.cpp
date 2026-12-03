@@ -4361,7 +4361,7 @@ class RetainedAcquire {
 public:
     struct Key {
         At1HalSurface surface{};
-        std::uint64_t token{}, revision{}, frame{};
+        std::uint64_t token{}, revision{}, frame{}, clock_epoch{};
         bool operator==(const Key &) const = default;
     };
     struct Result {
@@ -4381,15 +4381,17 @@ public:
     bool active() const { return phase.load(std::memory_order_acquire)!=idle; }
     bool ready() const { return phase.load(std::memory_order_acquire)==available; }
     Key key() const { return request; }
+    PresentationClock::time_point source_cap() const { return original_due; }
     bool needs_configuration() const { return abandoned; }
     void configured() { abandoned=false; }
 
-    bool start(Key key,void (*wake)()) {
+    bool start(Key key,void (*wake)(),PresentationClock::time_point source_due) {
         if (!worker.joinable()) {
             try { worker=std::thread([this] { run(); }); }
             catch (const std::system_error &) { return false; }
         }
         request=key;
+        original_due=source_due;
         completion=wake;
         phase.store(acquiring,std::memory_order_release);
         phase.notify_one();
@@ -4450,12 +4452,18 @@ private:
     }
 
     Key request;
+    PresentationClock::time_point original_due{};
     Result result;
     void (*completion)(){};
     bool abandoned{};
     std::atomic<std::uint32_t> phase{idle};
     std::thread worker;
 } retained_acquire;
+
+RetainedAcquire::Key retained_acquire_key(const RetainedPicture &picture,bool original) {
+    return {g_surface,pending_original_token(),picture.revision,picture.frame,
+            original ? picture.original_timing.epoch : 0};
+}
 }
 
 void configure_surface() {
@@ -5669,8 +5677,7 @@ PictureAdmission present_retained(bool handoff_idle, const AcquiredDrawable *acq
     auto &picture=older ? g_delayed_sources[g_delayed_head].picture : g_picture;
     // Admission is before acquire (a capped acquired DX12 image would be stranded).
     const bool original=g_scheduled_presentation && pending_original_frame()==picture.frame && clocked_original(picture);
-    const auto source_cap=original ? original_surface_deadline(picture) : host_presentation::boundary.deadline();
-    const RetainedAcquire::Key key{g_surface,pending_original_token(),picture.revision,picture.frame};
+    const auto key=retained_acquire_key(picture,original);
     if (waiting_drawable) {
         if (retained_acquire.key()!=key) {
             retained_acquire.cancel();
@@ -5683,6 +5690,23 @@ PictureAdmission present_retained(bool handoff_idle, const AcquiredDrawable *acq
             if (g_live_submissions.size>=g_live_submissions.limit()) return PictureAdmission::pending;
         }
     }
+    const auto source_cap=original ? (waiting_drawable ? retained_acquire.source_cap() :
+        original_surface_deadline(picture)) : host_presentation::boundary.deadline();
+    const auto admit_surface=[&] {
+        if (!begin_source_surface(picture,original)) {
+            if (source_ledger.includes(picture.frame) && pending_original_frame()==picture.frame)
+                source_ledger.record("gate-cap",picture.frame,picture.held_world_of,picture.motion_deadline,0,{},true);
+            return false;
+        }
+        if (picture.original_timing.epoch && tail_trace::includes(picture.frame))
+            std::fprintf(stderr,"[source-clock] frame=%llu phase=attempt stamp_ns=%lld cap_ns=%lld now_ns=%lld\n",
+                (unsigned long long)picture.frame,(long long)motion::ns(picture.original_timing.deadline),
+                (long long)motion::ns(source_cap),(long long)motion::ns(PresentationClock::now()));
+        return true;
+    };
+    // A clocked original advances the cadence at admission, before the
+    // driver wait. A matching worker already owns this turn.
+    if (original && !waiting_drawable && !admit_surface()) return PictureAdmission::deferred;
     static const bool plain_acquire=!std::getenv("PS2_PRESENT_FAKE") && !std::getenv("PS2_PRESENT_LOG");
     if (!waiting_drawable && !acquired && g_scheduled_presentation && g_scheduled_window_visible &&
                post::render_wake && key.token &&
@@ -5697,23 +5721,15 @@ PictureAdmission present_retained(bool handoff_idle, const AcquiredDrawable *acq
             // hold its ACK and the next endpoint behind unrelated queue work.
             source_ledger.record("retained-acquire-motion",picture.frame,0,picture.motion_deadline);
         } else {
-            // Keep the cap and source ticket unclaimed until the drawable is ready.
+            // The token stays with the picture until its exact drawable returns.
             g_live_submissions.admit("retained",picture.frame);
-            if (retained_acquire.start(key,post::render_wake)) {
+            if (retained_acquire.start(key,post::render_wake,source_cap)) {
                 source_ledger.record("retained-acquire-worker",picture.frame,0,picture.motion_deadline);
                 return PictureAdmission::pending;
             }
         }
     }
-    if (!begin_source_surface(picture,original)) {
-        if (source_ledger.includes(picture.frame) && pending_original_frame()==picture.frame)
-            source_ledger.record("gate-cap",picture.frame,picture.held_world_of,picture.motion_deadline,0,{},true);
-        return PictureAdmission::deferred;
-    }
-    if (picture.original_timing.epoch && tail_trace::includes(picture.frame))
-        std::fprintf(stderr,"[source-clock] frame=%llu phase=attempt stamp_ns=%lld cap_ns=%lld now_ns=%lld\n",
-            (unsigned long long)picture.frame,(long long)motion::ns(picture.original_timing.deadline),
-            (long long)motion::ns(source_cap),(long long)motion::ns(PresentationClock::now()));
+    if (!original && !admit_surface()) return PictureAdmission::deferred;
     // A timer may arrive between native draws. Pending source recording is not
     // part of the already submitted source, even on its first scheduled present.
     if (!acquired && !waiting_drawable)
@@ -6247,8 +6263,13 @@ ScheduledMotionPair scheduled_motion_pair() {
 PresentationClock::time_point scheduled_source_deadline() {
     refresh_motion_receipt();
     const auto &picture=scheduled_picture();
-    if (pending_original_frame()==picture.frame && clocked_original(picture))
+    if (pending_original_frame()==picture.frame && clocked_original(picture)) {
+        // The global cadence now belongs to the next admission. Keep the
+        // current drawable eligible at the deadline it already claimed.
+        if (retained_acquire.active() && retained_acquire.key()==retained_acquire_key(picture,true))
+            return retained_acquire.source_cap();
         return original_surface_deadline(picture);
+    }
     if (!motion::enabled() || !scheduled_picture_needs_present()) return {};
     const auto now=PresentationClock::now();
     if (motion::owns_held_source(pending_original_frame(),now))
