@@ -45,6 +45,7 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <charconv>
 #include <chrono>
 #include <exception>
 #include <cmath>
@@ -94,6 +95,10 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include "../runtime/src/render/gpu/gpu.hpp"  // retained presentation/deadline owner
 #include "../runtime/src/render/gpu/overlay.hpp"  // the quick menu's panel in the WebGPU present pass
 #endif
+
+namespace ps2::input_edge_trace {
+bool includes(std::uint64_t frame);
+}
 
 namespace {
 
@@ -2169,6 +2174,44 @@ struct EventTimer {
     }
 };
 
+void queue_qa_map_key() {
+    static const auto target=[] {
+        const auto *setting=std::getenv("AT1_INPUT_MAP_KEY_FRAME_QA");
+        if (!setting) return std::uint32_t{};
+        const std::string_view number(setting);
+        std::uint32_t frame{};
+        const auto last=number.data()+number.size();
+        const auto [end,error]=std::from_chars(number.data(),last,frame);
+        return error==std::errc{} && end==last ? frame : 0u;
+    }();
+    if (!target || !g_window) return;
+    static bool attempted{}, release_pending{};
+    if (attempted && !release_pending) return;
+    const auto marker=ps2::picture_frame();
+    if (!attempted && marker<target) return;
+    const auto post=[&](bool down) {
+        SDL_Event event{};
+        event.type=down ? SDL_KEYDOWN : SDL_KEYUP;
+        event.key.windowID=SDL_GetWindowID(g_window);
+        event.key.state=down ? SDL_PRESSED : SDL_RELEASED;
+        event.key.keysym.scancode=SDL_SCANCODE_M;
+        event.key.keysym.sym=SDLK_m;
+        const auto before=ps2::tail_trace::Clock::now();
+        const bool queued=SDL_PushEvent(&event)==1;
+        const auto after=ps2::tail_trace::Clock::now();
+        if (ps2::input_edge_trace::includes(marker))
+            ps2::tail_trace::event("input-qa-enqueue",marker,target,unsigned(down)*2+unsigned(queued),before,after);
+        return queued;
+    };
+    if (!attempted) {
+        attempted=true;
+        if (marker!=target || !g_desktop.focused() || g_menu.is_open() ||
+            g_controls_capture>=0 || g_port_gate[0].blocked()) return;
+        release_pending=post(true);
+    }
+    if (release_pending) release_pending=!post(false);
+}
+
 void show_speed();
 
 void poll() {
@@ -2210,6 +2253,7 @@ void poll() {
 
     g_desktop.publish_environment(ps2::g_options.widescreen, !g_menu.is_open() && !g_port_gate[0].blocked());
     if (!g_script.empty()) play_pad_script();
+    queue_qa_map_key();
     ps2::quick_watchdog();
     take_key_card_answer();
     SDL_Event e;
@@ -2253,6 +2297,17 @@ void poll() {
         // Sampling also retires stale pointer pulses; only the old prompt
         // observer's use of the returned snapshot is obsolete.
         (void)g_desktop.sample(ps2::frames_run());
+        if ((e.type==SDL_KEYDOWN || e.type==SDL_KEYUP) && !e.key.repeat) {
+            const auto marker=ps2::picture_frame();
+            if (ps2::input_edge_trace::includes(marker)) {
+                using Clock=ps2::tail_trace::Clock;
+                const auto before=Clock::now();
+                const auto ticks=SDL_GetTicks();
+                const auto after=Clock::now();
+                const auto key=std::uint64_t(ticks)<<32 | std::uint64_t(e.type==SDL_KEYDOWN)<<16 | unsigned(e.key.keysym.scancode);
+                ps2::tail_trace::event("input-sdl-key",marker,e.key.timestamp,key,before,after);
+            }
+        }
         g_desktop.handle(e, !g_menu.is_open() && !g_port_gate[0].blocked(), ps2::g_options.widescreen, ps2::frames_run());
         const auto pad_id = g_pads[0] ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0])) : -1;
         const auto pad_family = g_pads[0] ? at1_host_input::family(SDL_GameControllerGetType(g_pads[0]),

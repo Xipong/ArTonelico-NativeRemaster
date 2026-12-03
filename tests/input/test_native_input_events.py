@@ -8,15 +8,20 @@ import unittest
 ROOT=Path(__file__).resolve().parents[2]
 
 class NativeInputEvents(unittest.TestCase):
-    def compile_run(self,source):
+    def compile_run(self, source, environment=None):
         with tempfile.TemporaryDirectory() as directory:
             path=Path(directory)
             cpp=path/'events.cpp';cpp.write_text(source)
             exe=path/'events'
             subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O1','-Wall','-Wextra','-Werror',
                 '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread',
-                '-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/host'),str(cpp),'-o',str(exe)],check=True,timeout=60)
-            subprocess.run([str(exe)],check=True,timeout=30,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
+                '-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/host'),
+                '-I'+str(ROOT/'upstream/runtime/runtime/include'),
+                str(cpp),'-o',str(exe)],check=True,timeout=60)
+            run = subprocess.run([str(exe)],capture_output=True,text=True,timeout=30,
+                                 env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0',**(environment or {})})
+            self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+            return run.stderr
 
     def test_timeline(self):
         self.compile_run((ROOT/'tests/input/native_input_events.cpp').read_text())
@@ -24,15 +29,21 @@ class NativeInputEvents(unittest.TestCase):
     def test_actual_runtime_frame_adapter(self):
         code=(ROOT/'upstream/runtime/runtime/src/system.cpp').read_text()
         pad=code[code.index('struct PadSample {'):code.index('// the quick keys F5')]
+        tracing=code[code.index('namespace ps2::input_edge_trace {'):code.index('\nnamespace ps2 {')]
         latch=code[code.index('std::mutex g_pad_lock;'):code.index('void time_frames()')]
         setters=code[code.index('void submit_native_input('):code.index('std::uint16_t pad_rumble(')]
-        self.compile_run('''
+        trace = self.compile_run('''
 #include "at1_input_events.hpp"
 #include "desktop_pointer.hpp"
+#include "ps2/at1_tail_trace.hpp"
+'''+tracing+'''
+namespace tail_trace=ps2::tail_trace;
+namespace input_edge_trace=ps2::input_edge_trace;
 #include <mutex>
 #include <cstring>
 #include <cassert>
 #include <cstdio>
+std::uint64_t g_frames=1;
 '''+pad+'''
 PadSample observed[2];
 bool replay_active(){return false;}
@@ -46,6 +57,11 @@ void set_connected(int p,bool v){observed[p].connected=v;}
 '''+latch+setters+'''
 int main(){
  using namespace at1::input;
+ tail_trace::DeferEvents trace;
+ submit_native_input({Action::right,Edge::press,Source::desktop,0,0,42});
+ latch_pads_now();assert(observed[0].buttons==(1u<<5));
+ submit_native_input({Action::right,Edge::release,Source::desktop,0,0,43});
+ latch_pads_now();assert(!observed[0].buttons);
  submit_native_input({Action::confirm,Edge::press,Source::desktop});
  submit_native_input({Action::confirm,Edge::release,Source::desktop});
  latch_pads_now();assert(observed[0].buttons==(1u<<13));
@@ -85,12 +101,18 @@ int main(){
  latch_pads_now();assert(observed[1].axes[0]==128 && observed[0].buttons==0);
  std::puts("actual runtime input latch PASS");
 }
-''')
+''', {'AT1_INPUT_EDGE_TRACE_QA':'1','AT1_RENDER_TAIL_TRACE':'1:1'})
+        press = (42 << 32) | (1 << 31) | (3 << 16) | (1 << 5)
+        release = (43 << 32) | (3 << 16)
+        rows = [line.split()[1:5] for line in trace.splitlines()]
+        self.assertEqual(rows,[['kind=input-ee-latch','frame=1','a=1',f'b={press}'],
+                               ['kind=input-ee-latch','frame=1','a=2',f'b={release}']])
 
     def test_actual_replay_frame_adapter(self):
         code=(ROOT/'upstream/runtime/runtime/src/system.cpp').read_text()
         quick=(ROOT/'upstream/runtime/runtime/src/quick_keys.inc').read_text()
         pad=code[code.index('struct PadSample {'):code.index('// the quick keys F5')]
+        tracing=code[code.index('namespace ps2::input_edge_trace {'):code.index('\nnamespace ps2 {')]
         latch=code[code.index('std::mutex g_pad_lock;'):code.index('void time_frames()')]
         setters=code[code.index('void submit_native_input('):code.index('std::uint16_t pad_rumble(')]
         recorder=quick[quick.index('struct Recorder {'):quick.index('\nvoid rec_flush()')]
@@ -99,6 +121,10 @@ int main(){
         self.compile_run('''
 #include "at1_input_events.hpp"
 #include "desktop_pointer.hpp"
+#include "ps2/at1_tail_trace.hpp"
+'''+tracing+'''
+namespace tail_trace=ps2::tail_trace;
+namespace input_edge_trace=ps2::input_edge_trace;
 #include <mutex>
 #include <cstring>
 #include <cassert>
