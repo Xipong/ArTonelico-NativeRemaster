@@ -35,6 +35,7 @@ bool set_controller_motors(unsigned port, bool small, std::uint8_t large);
 std::uint16_t rumble(int pad);
 card::Result card_capacity();
 card::Result list_card_files(std::string_view pattern, std::size_t skip, std::span<card::Entry> entries);
+card::Result count_card_files(std::string_view pattern, std::size_t skip);
 card::Status stat_card_file(std::string_view path, card::Entry &entry);
 card::Result read_card_data(std::string_view path, std::size_t offset, std::span<std::uint8_t> destination);
 card::Result write_card_data(std::string_view path, std::size_t offset, std::span<const std::uint8_t> source);

@@ -20,6 +20,7 @@ constexpr auto status_code(unsigned low) { return static_cast<std::int32_t>(0x81
 constexpr auto invalid = status_code(0x5b);
 constexpr unsigned directory_stride = 56;
 constexpr unsigned card_page_count = 16384;
+constexpr std::uint32_t count_directory_entries = UINT32_MAX;
 
 struct Job {
     Operation operation{};
@@ -137,6 +138,12 @@ std::int32_t complete(const Job &job) {
         return code(result);
     }
     case Operation::list: {
+        if (job.length == count_directory_entries) {
+            const auto result = owner::count_card_files(path, job.offset);
+            if (result.status != Status::ok) return code(result.status);
+            if (job.count) st32(ram_address::offset(job.count), static_cast<std::uint32_t>(result.count));
+            return 0;
+        }
         std::vector<card::Entry> entries(job.length);
         const auto result = owner::list_card_files(path, job.offset, entries);
         if (result.status != Status::ok) return code(result.status);
@@ -174,9 +181,7 @@ bool decode(Cpu &cpu, Job &job) {
         job.length = cpu.r[7].w[0];
         job.data = cpu.r[8].w[0];
         job.count = cpu.r[9].w[0];
-        return job.length <= card_page_count &&
-               valid_buffer(job.data, job.length * directory_stride) &&
-               (!job.count || valid_buffer(job.count, 4));
+        return true;
     case Operation::stat:
         job.data = cpu.r[6].w[0];
         return valid_buffer(job.data, directory_stride);
@@ -217,9 +222,11 @@ bool request_buffers_valid(const Job &job) {
     case Operation::info: return valid_buffer(job.data, 12);
     case Operation::stat: return valid_buffer(job.data, directory_stride);
     case Operation::list:
-        return job.length <= card_page_count &&
-               valid_buffer(job.data, job.length * directory_stride) &&
-               (!job.count || valid_buffer(job.count, 4));
+        // Gust's existence check passes signed -1 and only consumes the
+        // count. Its temporary directory entry has room for a single record.
+        return (!job.count || valid_buffer(job.count, 4)) &&
+               (job.length == count_directory_entries ||
+                (job.length <= card_page_count && valid_buffer(job.data, job.length * directory_stride)));
     case Operation::read:
     case Operation::write: return valid_buffer(job.data, job.length);
     default: return true;
