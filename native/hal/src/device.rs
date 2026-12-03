@@ -152,17 +152,25 @@ impl Device {
         }
     }
     pub fn device_lost(&self, message: &str) {
-        if !self.lost.swap(true, Ordering::AcqRel) {
-            if let Some(callback) = self.lost_callback.callback {
-                let handle = self as *const Self as At1HalDevice;
-                unsafe {
-                    callback(
-                        &handle,
-                        At1HalDeviceLostReason_Unknown,
-                        message_view(message),
-                        self.lost_callback.userdata1,
-                    )
-                }
+        if self.mark_lost() {
+            self.notify_lost(message);
+        }
+    }
+    /// Mark loss while an internal operation is still serialized. The caller
+    /// winning this transition must notify only after releasing its locks.
+    pub(crate) fn mark_lost(&self) -> bool {
+        !self.lost.swap(true, Ordering::AcqRel)
+    }
+    pub(crate) fn notify_lost(&self, message: &str) {
+        if let Some(callback) = self.lost_callback.callback {
+            let handle = self as *const Self as At1HalDevice;
+            unsafe {
+                callback(
+                    &handle,
+                    At1HalDeviceLostReason_Unknown,
+                    message_view(message),
+                    self.lost_callback.userdata1,
+                )
             }
         }
     }

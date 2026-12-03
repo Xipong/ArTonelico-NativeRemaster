@@ -301,6 +301,21 @@ unsafe fn prepare(device: &Arc<Device>, recorded: &mut Recorded) -> Result<(), S
     Ok(())
 }
 
+fn fail_submission(
+    device: &Device,
+    queue: parking_lot::MutexGuard<'_, QueueState>,
+    message: &str,
+) -> u64 {
+    // Keep speculative resource states inaccessible before another thread
+    // obtains the queue, then permit caller-controlled loss handling to reenter.
+    let notify = device.mark_lost();
+    drop(queue);
+    if notify {
+        device.notify_lost(message);
+    }
+    0
+}
+
 pub(super) unsafe fn submit(
     device: &Arc<Device>,
     handles: &[At1HalCommandBuffer],
@@ -375,6 +390,14 @@ pub(super) unsafe fn submit(
         match pending.finish() {
             Ok(recorded) => lists.push(recorded),
             Err(error) => {
+                if error == vk::Result::ERROR_DEVICE_LOST {
+                    return fail_submission(
+                        device,
+                        queue,
+                        "Vulkan device lost while finishing uploads",
+                    );
+                }
+                drop(queue);
                 driver_error(device, error);
                 return 0;
             }
@@ -399,14 +422,12 @@ pub(super) unsafe fn submit(
     let index = match queue.last.checked_add(1) {
         Some(index) => index,
         None => {
-            device.device_lost("Timeline submission index exhausted");
-            return 0;
+            return fail_submission(device, queue, "Timeline submission index exhausted");
         }
     };
     for record in &mut lists {
         if let Err(message) = prepare(device, record) {
-            device.device_lost(&message);
-            return 0;
+            return fail_submission(device, queue, &message);
         }
     }
     let timing_pair = if let Some(timing) = queue.timing.as_mut() {
@@ -424,8 +445,11 @@ pub(super) unsafe fn submit(
         match new_state(device) {
             Ok(state) => Some(state),
             Err(error) => {
-                device.device_lost(&format!("Cannot encode final transitions: {error}"));
-                return 0;
+                return fail_submission(
+                    device,
+                    queue,
+                    &format!("Cannot encode final transitions: {error}"),
+                );
             }
         }
     } else {
@@ -466,8 +490,11 @@ pub(super) unsafe fn submit(
                 match state.finish() {
                     Ok(record) => start = Some(record),
                     Err(error) => {
-                        device.device_lost(&format!("Cannot finish submitted batch: {error}"));
-                        return 0;
+                        return fail_submission(
+                            device,
+                            queue,
+                            &format!("Cannot finish submitted batch: {error}"),
+                        );
                     }
                 }
                 device.raw.cmd_write_timestamp2(
@@ -478,8 +505,11 @@ pub(super) unsafe fn submit(
                 );
             }
             Err(error) => {
-                device.device_lost(&format!("Cannot finish submitted batch: {error}"));
-                return 0;
+                return fail_submission(
+                    device,
+                    queue,
+                    &format!("Cannot finish submitted batch: {error}"),
+                );
             }
         }
     }
@@ -487,8 +517,11 @@ pub(super) unsafe fn submit(
         Some(state) => match state.finish() {
             Ok(record) => Some(record),
             Err(error) => {
-                device.device_lost(&format!("Cannot finish submitted batch: {error}"));
-                return 0;
+                return fail_submission(
+                    device,
+                    queue,
+                    &format!("Cannot finish submitted batch: {error}"),
+                );
             }
         },
         None => None,
@@ -554,7 +587,7 @@ pub(super) unsafe fn submit(
         for texture in &surfaces {
             texture.surface_frame().unwrap().mark_submission_failed();
         }
-        device.device_lost(&format!("vkQueueSubmit2 failed: {error}"));
+        let notify = device.mark_lost();
         if device
             .raw
             .device_wait_idle()
@@ -564,6 +597,10 @@ pub(super) unsafe fn submit(
             std::mem::forget(tail);
             std::mem::forget(start);
             std::mem::forget(device.clone());
+        }
+        drop(queue);
+        if notify {
+            device.notify_lost(&format!("vkQueueSubmit2 failed: {error}"));
         }
         return 0;
     }
@@ -791,4 +828,60 @@ pub unsafe extern "C" fn at1HalDeviceGetCompletedSubmissionIndex(
     h: At1HalDevice,
 ) -> At1HalSubmissionIndex {
     ref_handle::<Device, _>(h).state.lock().completed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe extern "C" fn lost_callback(
+        handle: *const At1HalDevice,
+        _: At1HalDeviceLostReason,
+        _: At1HalStringView,
+        userdata: *mut c_void,
+    ) {
+        let device = ref_handle::<Device, _>(*handle);
+        assert!(device.lost.load(Ordering::Acquire));
+        assert_eq!(at1HalDeviceGetCompletedSubmissionIndex(*handle), 0);
+        (&*userdata.cast::<std::sync::atomic::AtomicUsize>()).fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan 1.3 device"]
+    fn terminal_submit_loss_callback_reenters_completion() {
+        unsafe {
+            let callbacks = std::sync::atomic::AtomicUsize::new(0);
+            let context = at1HalCreateContext(ptr::null());
+            assert!(!context.is_null());
+            let adapter = at1HalSelectAdapter(context, ptr::null());
+            assert!(!adapter.is_null());
+            let handle = at1HalOpenDevice(
+                adapter,
+                &At1HalDeviceDescriptor {
+                    deviceLostCallbackInfo: At1HalDeviceLostCallbackInfo {
+                        callback: Some(lost_callback),
+                        userdata1: (&callbacks as *const std::sync::atomic::AtomicUsize)
+                            .cast_mut()
+                            .cast(),
+                    },
+                    ..Default::default()
+                },
+            );
+            assert!(!handle.is_null());
+            let device = clone_handle::<Device, _>(handle);
+            // Exhaust the counter only in this test. The next call exercises
+            // the production terminal-submit path without a driver fault or
+            // a production-only failure-injection switch.
+            device.state.lock().last = u64::MAX;
+            assert_eq!(submit(&device, &[], None), 0);
+            assert_eq!(callbacks.load(Ordering::Acquire), 1);
+            assert_eq!(submit(&device, &[], None), 0);
+            assert_eq!(callbacks.load(Ordering::Acquire), 1);
+            device.state.lock().last = 0;
+            drop(device);
+            at1HalDeviceRelease(handle);
+            at1HalAdapterRelease(adapter);
+            at1HalContextRelease(context);
+        }
+    }
 }
