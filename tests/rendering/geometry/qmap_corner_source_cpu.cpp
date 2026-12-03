@@ -506,6 +506,7 @@ static void exercise_registered_room_qmap() {
     run(0);check(count_seen==1 && room_view.fog==137 && held==stable,
           "an active field light preserves the retail shared-anchor attenuation");
     st8(at1_qmap_atlas::field_light::slots+19,0);
+    st32(at1_qmap_atlas::field_light::anchor_slot,0);
 
     publish(multi,false);
     at1_tim2_transfer::invalidate(multi);
