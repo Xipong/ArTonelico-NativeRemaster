@@ -65,6 +65,22 @@ def test_field_retail_decoder(tmp_path):
     src.write_text(template.replace('@HEIGHT@',part(s,0x1a6320,0x1a64f4)).replace('@SHAPE@',shape))
     cpp_consumer(src,tmp_path,elf)
 
+
+def test_field_collision_retail_queries(tmp_path, monkeypatch):
+    elf, raw = private_inputs()
+    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
+    import instrument_resource_units as resources
+
+    original = (raw / resources.COLLISION_OWNER).read_text()
+    image = resources.profiles.validate_elf(elf.read_bytes(), resources.PROFILE)
+    resources.instrument_field_collision(original, image)
+    height = part((raw / 'unit_0029.cpp').read_text(), 0x1A6320, 0x1A64F4)
+    queries = part(original, 0x19F818, 0x19FBA8)
+    template = (ROOT / 'tests/input/field_collision_oracle.cpp.in').read_text()
+    src = tmp_path / 'field-collision-retail.cpp'
+    src.write_text(template.replace('@HEIGHT@', height).replace('@QUERIES@', queries))
+    cpp_consumer(src, tmp_path, elf)
+
 def test_field_retail_projection(tmp_path):
     _,raw=private_inputs()
     data=(raw/'unit_0016.cpp').read_bytes()

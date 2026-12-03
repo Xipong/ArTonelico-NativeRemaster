@@ -90,6 +90,61 @@ from instrument_scene_units import (
 )
 
 
+COLLISION_OWNER = 'unit_0027.cpp'
+COLLISION_FUNCTIONS = (
+    (0x19F818, 0x19F980, 352, 'point_height(c, true)',
+     'cc6062b02d4d2c9a594b7408cd67a198d3c38130756fdadd3d5046d37ff32b88',
+     'afad9ae135fb5f1ef441fd0ece89c738d8d795fba48ccf6e596ed5e350d588f0'),
+    (0x19F980, 0x19FAC4, 356, 'point_height(c, false)',
+     'ced535b3d7ba2f82a890bc79ca83f25e3b0dabf977e0b50e601e9af074bdb62a',
+     'c29404e4e549b6870a54f29621601677776861d656ecbd80581e434ae95a04d0'),
+    (0x19FAC4, 0x19FBA8, 361, 'obstacle(c)',
+     '0581da9d8802178522e95bd70f01c6f3212051ebc4f218c335db0cc5363eb05d',
+     '0cb488ec0566e4cfa15bc53602da3616aa13b0bde12ea7c377477a7068bdf7eb'),
+)
+COLLISION_LIFETIME = (
+    (0x19E388, 0x19E3D8, 201, 'retire(c.r[4].w[0])',
+     '84bc0fe70a1d332c4b3770db821082543ca6f8434b7550a855d4f3597d021532',
+     'ec353b8f852b8628d122e9855323baac1fe0920cbb7e47250fda347994b94cda'),
+    (0x19F360, 0x19F75C, 322, 'retire(c.r[4].w[0])',
+     '474d172476ec74c652d60d56d510c62781b023947323abe149486e6f90ce1f9c',
+     '2e4461e5fcec130f15ad59692ad5639ead9c571db78d687e18d74a9d8e2a37f1'),
+)
+COLLISION_IMPORT_COMPLETE = 'L_0019F730:\n'
+
+
+def instrument_field_collision(source, image):
+    if 'at1_field_collision_source' in source or source.count(COLLISION_IMPORT_COMPLETE) != 1:
+        raise ValueError('field collision owner is missing or already instrumented')
+    for pc, end, entry, _, aot_hash, elf_hash in COLLISION_FUNCTIONS + COLLISION_LIFETIME:
+        original = block(source, pc, end)
+        if (sha(original.encode()) != aot_hash or sha(image.read(pc, end - pc)) != elf_hash or
+                source.count(f'case {entry}u: goto L_{pc:08X};') != 1):
+            raise ValueError(f'native field collision source drift at {pc:08X}')
+    for pc, word in ((0x19AC8C, 0x0C067E06), (0x19AD30, 0x0C067E60),
+                     (0x19AFE4, 0x0C067EB1), (0x19B0B0, 0x0C067EB1)):
+        if image.u32(pc) != word:
+            raise ValueError(f'native field collision caller drift at {pc:08X}')
+
+    for pc, end, _, call, _, _ in COLLISION_FUNCTIONS:
+        original = block(source, pc, end)
+        replacement = f'L_{pc:08X}:\n    ps2::at1_field_collision_source::{call};\n    return;\n'
+        # Old query loops can no longer yield. Keep diagnostic dispatch labels
+        # as refusals for a stored mid-function PC, with no executable old body.
+        for label in re.findall(r'^L_[0-9A-F]{8}:', original, re.MULTILINE)[1:]:
+            if f'goto {label[:-1]};' in source.replace(original, ''):
+                replacement += label + '\n'
+        replacement += '    throw std::runtime_error("Retired field collision continuation");\n'
+        source = source.replace(original, replacement, 1)
+
+    for pc, _, _, call, _, _ in COLLISION_LIFETIME:
+        label = f'L_{pc:08X}:\n'
+        source = source.replace(label, label + f'    ps2::at1_field_collision_source::{call};\n', 1)
+    source = source.replace(COLLISION_IMPORT_COMPLETE, COLLISION_IMPORT_COMPLETE +
+        '    ps2::at1_field_collision_source::publish(c.r[17].w[0]);\n', 1)
+    return '#include "at1_field_collision_source.hpp"\n#include <stdexcept>\n' + source
+
+
 ITEM_EFFECT_HOOKS = {
     'unit_0021.cpp': (0x184FF4, 116, 'apply_vital_delta(c, depth)'),
     'unit_0086.cpp': (0x31ABE0, 307, 'consume_inventory_delta(c)'),
@@ -231,6 +286,7 @@ def validate(files, elf):
         raise ValueError('already resource-instrumented')
     validate_item_effects(files, image)
     validate_event_vm(files, image)
+    instrument_field_collision(files[COLLISION_OWNER].decode(), image)
     display_source.validate(files, data)
     hip_textures.validate(files, data)
     event_source = files['unit_0025.cpp'].decode()
@@ -322,6 +378,8 @@ def validate(files, elf):
         scene_capture={f'{v[1]:08X}': {'aot_sha256':v[3], 'elf_sha256':v[4]} for v in CAPTURE_SPANS+SPRITE_SPANS},
         world_free={'aot_sha256':WORLD_FREE_SPAN[2], 'elf_sha256':WORLD_FREE_SPAN[3]},
         qmap_field_basis={'aot_sha256':QMAP_FIELD_BASIS[2], 'elf_sha256':QMAP_FIELD_BASIS[3]},
+        field_collision={f'{pc:08X}': {'aot_sha256':aot, 'elf_sha256':code}
+                         for pc, _, _, _, aot, code in COLLISION_FUNCTIONS + COLLISION_LIFETIME},
         field_camera={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code}
                       for _,lo,_,aot,code in FIELD_CAMERA_SPANS},
         qmap_atlas={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code} for lo, _, _, aot, code in QMAP_SPANS},
@@ -429,6 +487,9 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
     transformed[EVENT_VM_OWNER] = instrument_event_vm(transformed[EVENT_VM_OWNER].decode()).encode()
     for name in ITEM_EFFECT_HOOKS:
         transformed[name] = instrument_item_effects(transformed[name].decode(), name).encode()
+    collision_image = profiles.validate_elf(resources.bound_elf(elf), PROFILE)
+    transformed[COLLISION_OWNER] = instrument_field_collision(
+        transformed[COLLISION_OWNER].decode(), collision_image).encode()
     receipt=dict(format='at1-resource-aot-output-v1',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
@@ -450,6 +511,9 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                **{pc:'persistent Qmap local geometry and GPU projection with original material continuations'
                   for pc in ('0015C33C','0015CAD0','0015D184','0015D848')},
                '0015F730':'source Qmap scene traversal and preserved game callbacks',
+               '0019F730':'publish native collision field after authored base cells and room overlays are complete',
+               **{f'{pc:08X}':'native field collision '+call for pc, _, _, call, _, _ in
+                  COLLISION_FUNCTIONS + COLLISION_LIFETIME},
                '003DBF5C':'retire native geometry at actual SDK allocation free before coalescing',
                **{f'{pc:08X}':'source-owned field camera publication/cut; original simulation and view stores retained'
                   for pc,_,_ in FIELD_CAMERA_HOOKS},

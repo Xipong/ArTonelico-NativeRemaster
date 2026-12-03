@@ -1,9 +1,7 @@
 #pragma once
 
 #include <array>
-#include <cmath>
 #include <cstdint>
-#include <optional>
 
 namespace at1::field_grid {
 
@@ -66,33 +64,6 @@ constexpr Footprint quad(Point a, Point b, Point c, Point d) { return {{a,b,c,d}
     case 20: return quad(A, G, I, C);
     default: return {};
     }
-}
-
-// Positive encoded heights go in negative world Y. This is the height
-// function, not a hit test: it can extrapolate before the start of a ramp
-// and does not reject points outside the footprint.
-[[nodiscard]] inline std::optional<float> decode_height(
-    Record record, std::int32_t cell_x, std::int32_t cell_z, Point world) {
-    const unsigned shape = record.shape();
-    if (shape > 20u || !std::isfinite(world.x) || !std::isfinite(world.z)) return std::nullopt;
-    const float y1 = -static_cast<float>(record.height1) * kHeightUnit;
-    if (shape < 17u) return y1;
-
-    float t;
-    if (shape == 17u || shape == 20u) {
-        t = (world.x - static_cast<float>(cell_x) * kCellSize) / kCellSize;
-        if (shape == 17u) t = 1.0f - t;
-    } else {
-        t = (world.z - static_cast<float>(cell_z) * kCellSize) / kCellSize;
-        if (shape == 19u) t = 1.0f - t;
-    }
-    if (t >= 1.0f) return y1;
-    const float y0 = -static_cast<float>(record.height0) * kHeightUnit;
-    const float delta = -static_cast<float>(static_cast<int>(record.height1) -
-                                             static_cast<int>(record.height0)) * kHeightUnit;
-    const float y = y0 + delta * t;
-    if (!std::isfinite(y)) return std::nullopt;
-    return y > 0.0f ? 0.0f : y;
 }
 
 } // namespace at1::field_grid

@@ -1,6 +1,6 @@
 #include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
-#include "at1_field_grid.hpp"
+#include "at1_field_collision.hpp"
 namespace ps2 { inline void set32(Reg128 &r,std::uint32_t x){r.sd[0]=static_cast<std::int32_t>(x);} }
 #include <bit>
 #include <algorithm>
@@ -68,8 +68,10 @@ int main(int n,char**argv){
             if(kind==19)t=1-z;
             if(kind==20)t=x;
             const double expect=-height_unit*(lo*(1-t)+hi*t);
-            const auto decoded=at1::field_grid::decode_height({std::uint8_t(kind|(mode<<5)),std::uint8_t(lo),std::uint8_t(hi)},4,5,{readf(P),readf(P+8)});
-            check(decoded&&close(*decoded,std::bit_cast<float>(c.f[0])),"native height contrast mismatch");
+            using namespace at1::field_grid;
+            const auto decoded=decode_surface({std::uint8_t(kind|(mode<<5)),std::uint8_t(lo),std::uint8_t(hi)});
+            const auto observed=decoded.height({source_cell_axis(4),source_cell_axis(5)}, {readf(P),readf(P+8)});
+            check(observed==std::bit_cast<float>(c.f[0]),"native height contrast mismatch");
             if(!close(std::bit_cast<float>(c.f[0]),expect))std::cerr<<"height mismatch "<<kind<<" "<<mode<<" "<<i<<" "<<j<<" "<<lo<<" "<<hi<<" actual="<<std::bit_cast<float>(c.f[0])<<" expected="<<expect<<"\n";
             check(close(std::bit_cast<float>(c.f[0]),expect),"retail encoded height mismatch");
             ++count;
