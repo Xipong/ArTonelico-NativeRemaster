@@ -611,6 +611,15 @@ bool force_snapshot_z() {
     return force;
 }
 
+bool snapshot_census_enabled() {
+    static const bool on=[] {
+        const auto *v=std::getenv("AT1_RENDER_SNAPSHOT_CENSUS");
+        const auto &r=tail_trace::range();
+        return v && std::string_view(v)=="1" && r.first && r.last-r.first<8;
+    }();
+    return on;
+}
+
 bool force_split_afail() {
     static const bool force = [] {
         const char *v=std::getenv("AT1_NATIVE_SPLIT_AFAIL_QA");
@@ -2035,6 +2044,7 @@ struct LOp {
     bool snapshot_shape = false; // Copy for one ordinary, unrelocated composition shape
     bool backdrop = false, clear_color = false, clear_depth = false;
     bool storage_depth = false;
+    std::uint16_t snapshot_probe = 0;
     At1HalBindGroup canvas_group = nullptr;
     At1HalTexture canvas_scratch = nullptr;
     std::shared_ptr<WorldInstance> world;
@@ -5656,6 +5666,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
     const auto source_access=scene_batch_writes(b);
     if(!source_access.valid) throw std::runtime_error("Native draw has an invalid primitive setup");
     const bool ordinary=b.portraits.empty() && b.party.empty();
+    const bool capture_snapshot_gate=snapshot_census_enabled();
     const auto effects=ordinary ? source_access : SceneWrites{true,b.zwrite,source_access.needs_depth};
     if(!effects.any()) return;
     const auto refuse=[&](const char *reason) {
@@ -6167,6 +6178,15 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                     LV.runs.back().snapshot_afail=(s[7]>>4)&3u;
                 copy.snapshot_shape = ordinary && (triangle || primitive_kind==1) &&
                     !b.wide_only && !feedback && !bank_copy;
+                if (capture_snapshot_gate) {
+                    // Batch portraits, batch party, wide-only, feedback, bank,
+                    // replacement, this portrait, this party, forced snapshot.
+                    const unsigned gate=unsigned(!b.portraits.empty()) | (unsigned(!b.party.empty())<<1) |
+                        (unsigned(b.wide_only)<<2) | (unsigned(feedback)<<3) | (unsigned(bank_copy!=nullptr)<<4) |
+                        (unsigned(l.scene_rgba8)<<5) | (unsigned(portrait!=nullptr)<<6) |
+                        (unsigned(part!=nullptr)<<7) | (unsigned(force_snapshot_z())<<8);
+                    copy.snapshot_probe=static_cast<std::uint16_t>(primitive_kind | (gate<<2));
+                }
                 if (!empty) std::copy_n(rect,4,copy.rect);
             }
         }
@@ -10013,7 +10033,7 @@ struct SnapshotCensus {
     struct Key {
         std::uint64_t color_resource,depth_resource;
         unsigned width,height,color_format,depth_format,zmask,fbmask,flags,modes,aref,fix;
-        unsigned texture_format,texture_extent,texture,source,state,flat,span_x,span_y,planes;
+        unsigned texture_format,texture_extent,texture,source,state,flat,shape,gate,color_mode,span_x,span_y,planes;
         auto operator<=>(const Key &) const = default;
     };
     struct Row {
@@ -10024,16 +10044,8 @@ struct SnapshotCensus {
     std::map<Key,Row> rows;
     std::uint64_t frame{}, dropped{}, unpaired{}, rgb{}, depth{};
 
-    static bool enabled() {
-        static const bool on=[] {
-            const auto *v=std::getenv("AT1_RENDER_SNAPSHOT_CENSUS");
-            const auto &r=tail_trace::range();
-            return v && std::string_view(v)=="1" && r.first && r.last-r.first<8;
-        }();
-        return on;
-    }
     static SnapshotCensus *for_frame(std::uint64_t frame) {
-        if (!tail_trace::includes(frame) || !enabled()) return nullptr;
+        if (!tail_trace::includes(frame) || !snapshot_census_enabled()) return nullptr;
         static thread_local SnapshotCensus census;
         if (census.frame!=frame) { census.finish(); census.frame=frame; }
         return &census;
@@ -10052,7 +10064,8 @@ struct SnapshotCensus {
             (unsigned(draw.g->depth_owner->z16_range)<<13);
         const Key key{draw.surface_layout.color_resource,draw.surface_layout.depth_resource,
             draw.surface_layout.logical_w,draw.surface_layout.logical_h,s[3],s[6],s[23],s[4],s[0],s[7],s[8]&255u,s[9]&255u,
-            s[14],s[15],s[41],source,state,flat,unsigned(std::bit_width(w)),unsigned(std::bit_width(h)),planes};
+            s[14],s[15],s[41],source,state,flat,copy.snapshot_probe&3u,unsigned(copy.snapshot_probe>>2),s[51],
+            unsigned(std::bit_width(w)),unsigned(std::bit_width(h)),planes};
         auto at=rows.lower_bound(key);
         if (at==rows.end() || at->first!=key) {
             if (rows.size()>=max_rows) { ++dropped; return; }
@@ -10071,9 +10084,10 @@ struct SnapshotCensus {
         for (const auto &[k,r]:rows) std::fprintf(stderr,
             "[at1-snapshot-census] frame=%llu color=%llu depth=%llu size=%ux%u format=%02x/%02x zmask=%08x fbmask=%08x "
             "flags=%08x modes=%08x aref=%u fix=%u texture_format=%02x texture_extent=%x texmode=%x source=%x state=%x flat=%u "
-            "zorigin=%08x:%08x spanclass=%ux%u span=%ux%u planes=%u draws=%u rgb_rect_bytes=%llu z_rect_bytes=%llu\n",
+            "shape=%u gate=%03x color_mode=%u zorigin=%08x:%08x spanclass=%ux%u span=%ux%u planes=%u draws=%u rgb_rect_bytes=%llu z_rect_bytes=%llu\n",
             u64(frame),u64(k.color_resource),u64(k.depth_resource),k.width,k.height,k.color_format,k.depth_format,k.zmask,k.fbmask,k.flags,k.modes,k.aref,k.fix,
-            k.texture_format,k.texture_extent,k.texture,k.source,k.state,k.flat,r.z_min,r.z_max,k.span_x,k.span_y,r.width,r.height,
+            k.texture_format,k.texture_extent,k.texture,k.source,k.state,k.flat,k.shape,k.gate,k.color_mode,
+            r.z_min,r.z_max,k.span_x,k.span_y,r.width,r.height,
             k.planes,r.count,u64(r.rgb),u64(r.depth));
         std::fprintf(stderr,"[at1-snapshot-census-summary] frame=%llu rows=%zu dropped=%llu unpaired=%llu "
             "rgb_rect_bytes=%llu z_rect_bytes=%llu\n",u64(frame),rows.size(),u64(dropped),u64(unpaired),u64(rgb),u64(depth));
