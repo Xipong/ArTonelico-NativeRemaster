@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_field_collision.hpp"
+#include "at1_field_support.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/memory.hpp"
 
@@ -42,6 +43,29 @@ inline void obstacle(Cpu& c) {
     const auto* cell = field ? field->cell(c.r[5].sw[0], c.r[6].sw[0]) : nullptr;
     c.r[2].d[0] = !cell || !cell->valid || field->obstructed(*cell, c.r[7].sw[0], c.r[8].sw[0]);
     c.budget -= cell ? 25 + 18 * int(cell->size) : 12;
+    c.pc = c.r[31].w[0];
+}
+
+inline void support(Cpu& c) {
+    const auto* field = collision::collision_owner().field({PS2_RAM, kRamSize}, c.r[4].w[0]);
+    const auto actor = c.r[5].w[0], nearer = c.r[6].w[0], farther = c.r[7].w[0];
+    const auto read_float = [](std::uint32_t address) { return std::bit_cast<float>(ld32(address)); };
+    unsigned visited = 0;
+    if (field) {
+        const collision::ActorFoot foot{{read_float(actor + 96), read_float(actor + 104)},
+                                        read_float(actor + 100), read_float(actor + 24)};
+        collision::SupportBands bands{};
+        for (unsigned i = 0; i < bands.nearer.size(); ++i) {
+            bands.nearer[i] = read_float(nearer + i * 4);
+            bands.farther[i] = read_float(farther + i * 4);
+        }
+        visited = collision::sample_support(*field, foot, bands);
+        for (unsigned i = 0; i < bands.nearer.size(); ++i) {
+            st32(nearer + i * 4, std::bit_cast<std::uint32_t>(bands.nearer[i]));
+            st32(farther + i * 4, std::bit_cast<std::uint32_t>(bands.farther[i]));
+        }
+    }
+    c.budget -= 160 + 88 * int(visited);
     c.pc = c.r[31].w[0];
 }
 

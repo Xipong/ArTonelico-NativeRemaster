@@ -35,35 +35,22 @@ inline constexpr Point G{0, kCellSize}, H{kCellSize / 2, kCellSize}, I{kCellSize
 constexpr Footprint tri(Point a, Point b, Point c) { return {{a,b,c,{}},3}; }
 constexpr Footprint quad(Point a, Point b, Point c, Point d) { return {{a,b,c,d},4}; }
 
+inline constexpr std::array footprints{
+    quad(A,G,I,C), quad(A,G,H,B), quad(B,H,I,C), quad(A,D,F,C),
+    quad(D,G,I,F), quad(D,G,H,E), quad(B,E,F,C), quad(E,H,I,F),
+    quad(A,D,E,B), tri(A,G,I), tri(A,I,C), tri(G,I,C), tri(A,G,C),
+    tri(A,G,E), tri(G,I,E), tri(A,E,C), tri(C,E,I),
+};
+inline constexpr Footprint empty_footprint{};
+
 } // namespace detail
 
 // Local X/Z coordinates relative to the cell origin, in retail vertex order.
-[[nodiscard]] constexpr Footprint decode_footprint(Record record) {
+[[nodiscard]] constexpr const Footprint& decode_footprint(Record record) {
     using namespace detail;
-    switch (record.shape()) {
-    case 0: return quad(A, G, I, C);
-    case 1: return quad(A, G, H, B);
-    case 2: return quad(B, H, I, C);
-    case 3: return quad(A, D, F, C);
-    case 4: return quad(D, G, I, F);
-    case 5: return quad(D, G, H, E);
-    case 6: return quad(B, E, F, C);
-    case 7: return quad(E, H, I, F);
-    case 8: return quad(A, D, E, B);
-    case 9: return tri(A, G, I);
-    case 10: return tri(A, I, C);
-    case 11: return tri(G, I, C);
-    case 12: return tri(A, G, C);
-    case 13: return tri(A, G, E);
-    case 14: return tri(G, I, E);
-    case 15: return tri(A, E, C);
-    case 16: return tri(C, E, I);
-    case 17: return quad(A, G, I, C);
-    case 18: return quad(A, G, I, C);
-    case 19: return quad(A, G, I, C);
-    case 20: return quad(A, G, I, C);
-    default: return {};
-    }
+    const unsigned shape = record.shape();
+    if (shape < footprints.size()) return footprints[shape];
+    return shape <= 20 ? footprints[0] : empty_footprint;
 }
 
 } // namespace at1::field_grid

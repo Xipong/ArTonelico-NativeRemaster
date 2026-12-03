@@ -81,6 +81,35 @@ def test_field_collision_retail_queries(tmp_path, monkeypatch):
     src.write_text(template.replace('@HEIGHT@', height).replace('@QUERIES@', queries))
     cpp_consumer(src, tmp_path, elf)
 
+
+def test_field_collision_retail_support(tmp_path, monkeypatch):
+    elf, raw = private_inputs()
+    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
+    import instrument_resource_units as resources
+
+    original = (raw / resources.FIELD_SUPPORT_OWNER).read_text()
+    image = resources.profiles.validate_elf(elf.read_bytes(), resources.PROFILE)
+    resources.instrument_field_support(original, image)
+
+    source = ''.join(part(original, lo, hi) for lo, hi in (
+        (0x1A5E74, 0x1A6010), (0x1A6060, 0x1A64F4), (0x1A6668, 0x1A76BC),
+    ))
+    cases = ''.join(f'case 0x{label}: goto L_{label};\n'
+                    for label in re.findall(r'^L_([0-9A-F]{8}):', source, re.MULTILINE))
+    source, jumps = re.subn(r'^    \{ const std::uint32_t t = c\.r\[15\].w\[0\];.*entries_0029.*$',
+                           '    c.pc = c.r[15].w[0]; goto shape_dispatch;', source, flags=re.MULTILINE)
+    assert jumps > 2
+    source += 'shape_dispatch:\n    switch (c.pc) {\n' + cases + \
+        'default: throw std::runtime_error("unexpected source shape dispatch");\n}\n'
+    angle = part((raw / 'unit_00B2.cpp').read_text(), 0x3CB078, 0x3CB090)
+    math = (raw / 'unit_00B3.cpp').read_text()
+    trig = part(math, 0x3CCD58, 0x3CD168) + part(math, 0x3CE258, 0x3CE338)
+    src = tmp_path / 'field-support-retail.cpp'
+    template = (ROOT / 'tests/input/field_support_oracle.cpp.in').read_text()
+    src.write_text(template.replace('@FIELD_SOURCE@', source).replace('@ANGLE_WRAPPER@', angle)
+                   .replace('@TRIGONOMETRY@', trig))
+    cpp_consumer(src, tmp_path, elf, avx=True)
+
 def test_field_retail_projection(tmp_path):
     _,raw=private_inputs()
     data=(raw/'unit_0016.cpp').read_bytes()

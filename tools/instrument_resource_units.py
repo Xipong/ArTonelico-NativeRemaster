@@ -112,6 +112,48 @@ COLLISION_LIFETIME = (
      '2e4461e5fcec130f15ad59692ad5639ead9c571db78d687e18d74a9d8e2a37f1'),
 )
 COLLISION_IMPORT_COMPLETE = 'L_0019F730:\n'
+FIELD_SUPPORT_OWNER = 'unit_0029.cpp'
+FIELD_SUPPORT_FUNCTIONS = (
+    (0x1A6668, 0x1A69A8, 98, 'support(c)',
+     'a06791da3106b24b44c27d8c65a3fb80c8b6424dd6fb8b50d8f2cb33dfaf96b3',
+     '01ed07f36106680e1f105065323b7f5af7931f2a0fca8f1547fe42a64100db8b'),
+    (0x1A6F50, 0x1A720C, 128, None,
+     'e087d6d535a64e57da4f22d7b78ac2780913ff5fe247ad940480a7d8ba04e6b2',
+     '05ac7d9bd9d25976dffb14f070904217b76391fa31ed5bf78f14f9eef5450638'),
+)
+
+
+def replace_field_query(source, pc, end, call):
+    original = block(source, pc, end)
+    entry = f'L_{pc:08X}:'
+    replacement = ''
+    if call:
+        replacement = f'{entry}\n    ps2::at1_field_collision_source::{call};\n    return;\n'
+    # Keep retired dispatch labels as refusals for a stored mid-function PC.
+    remainder = source.replace(original, '')
+    for label in re.findall(r'^L_[0-9A-F]{8}:', original, re.MULTILINE):
+        if call and label == entry:
+            continue
+        if f'goto {label[:-1]};' in remainder:
+            replacement += label + '\n'
+    return source.replace(original, replacement +
+                          '    throw std::runtime_error("Retired field collision continuation");\n', 1)
+
+
+def instrument_field_support(source, image):
+    for pc, end, entry, _, aot_hash, elf_hash in FIELD_SUPPORT_FUNCTIONS:
+        if (sha(block(source, pc, end).encode()) != aot_hash or sha(image.read(pc, end - pc)) != elf_hash or
+                source.count(f'case {entry}u: goto L_{pc:08X};') != 1):
+            raise ValueError(f'native field support source drift at {pc:08X}')
+    # The initialized residual 0 selects table [0][0], which returns empty
+    # (shape 21). The first accepted layer therefore terminates that cell.
+    for pc, word in ((0x19AE34, 0x0C06999A), (0xA0BBEC, 0x1A7234), (0xA0BC40, 0x1A7518),
+                     (0x1A7518, 0x03E00008), (0x1A751C, 0x24020015)):
+        if image.u32(pc) != word:
+            raise ValueError(f'native field support binding drift at {pc:08X}')
+    for pc, end, _, call, _, _ in FIELD_SUPPORT_FUNCTIONS:
+        source = replace_field_query(source, pc, end, call)
+    return '#include "at1_field_collision_source.hpp"\n#include <stdexcept>\n' + source
 
 
 def instrument_field_collision(source, image):
@@ -128,15 +170,7 @@ def instrument_field_collision(source, image):
             raise ValueError(f'native field collision caller drift at {pc:08X}')
 
     for pc, end, _, call, _, _ in COLLISION_FUNCTIONS:
-        original = block(source, pc, end)
-        replacement = f'L_{pc:08X}:\n    ps2::at1_field_collision_source::{call};\n    return;\n'
-        # Old query loops can no longer yield. Keep diagnostic dispatch labels
-        # as refusals for a stored mid-function PC, with no executable old body.
-        for label in re.findall(r'^L_[0-9A-F]{8}:', original, re.MULTILINE)[1:]:
-            if f'goto {label[:-1]};' in source.replace(original, ''):
-                replacement += label + '\n'
-        replacement += '    throw std::runtime_error("Retired field collision continuation");\n'
-        source = source.replace(original, replacement, 1)
+        source = replace_field_query(source, pc, end, call)
 
     for pc, _, _, call, _, _ in COLLISION_LIFETIME:
         label = f'L_{pc:08X}:\n'
@@ -434,6 +468,7 @@ def validate(files, elf):
     validate_event_vm(files, image)
     validate_archive(files[OWNER].decode(), image)
     instrument_field_collision(files[COLLISION_OWNER].decode(), image)
+    instrument_field_support(files[FIELD_SUPPORT_OWNER].decode(), image)
     display_source.validate(files, data)
     hip_textures.validate(files, data)
     text = files[OWNER].decode('utf-8')
@@ -519,7 +554,8 @@ def validate(files, elf):
         world_free={'aot_sha256':WORLD_FREE_SPAN[2], 'elf_sha256':WORLD_FREE_SPAN[3]},
         qmap_field_basis={'aot_sha256':QMAP_FIELD_BASIS[2], 'elf_sha256':QMAP_FIELD_BASIS[3]},
         field_collision={f'{pc:08X}': {'aot_sha256':aot, 'elf_sha256':code}
-                         for pc, _, _, _, aot, code in COLLISION_FUNCTIONS + COLLISION_LIFETIME},
+                         for pc, _, _, _, aot, code in
+                         COLLISION_FUNCTIONS + COLLISION_LIFETIME + FIELD_SUPPORT_FUNCTIONS},
         field_camera={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code}
                       for _,lo,_,aot,code in FIELD_CAMERA_SPANS},
         qmap_atlas={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code} for lo, _, _, aot, code in QMAP_SPANS},
@@ -625,6 +661,8 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
     collision_image = profiles.validate_elf(resources.bound_elf(elf), PROFILE)
     transformed[COLLISION_OWNER] = instrument_field_collision(
         transformed[COLLISION_OWNER].decode(), collision_image).encode()
+    transformed[FIELD_SUPPORT_OWNER] = instrument_field_support(
+        transformed[FIELD_SUPPORT_OWNER].decode(), collision_image).encode()
     receipt=dict(format='at1-resource-aot-output-v1',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
@@ -651,6 +689,8 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                   for pc in ('0015C33C','0015CAD0','0015D184','0015D848')},
                '0015F730':'source Qmap scene traversal and preserved game callbacks',
                '0019F730':'publish native collision field after authored base cells and room overlays are complete',
+               '001A6668':'native support under the actor footprint using the resolved collision field',
+               '001A6F50':'retire layer covering loop used only by the replaced support query',
                **{f'{pc:08X}':'native field collision '+call for pc, _, _, call, _, _ in
                   COLLISION_FUNCTIONS + COLLISION_LIFETIME},
                '003DBF5C':'retire native geometry at actual SDK allocation free before coalescing',

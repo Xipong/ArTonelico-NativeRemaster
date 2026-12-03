@@ -111,7 +111,7 @@ SLICE_OPTIONAL_GROUPS = (
     ('at1_item_effects.hpp',),
     ('at1_event_vm.hpp',),
     ('at1_event_script.hpp', 'at1_event_script.cpp'),
-    ('at1_field_grid.hpp', 'at1_field_collision.hpp', 'at1_field_collision_source.hpp'),
+    ('at1_field_grid.hpp', 'at1_field_collision.hpp', 'at1_field_collision_source.hpp', 'at1_field_support.hpp'),
 )
 SLICE_OPTIONAL_FILES = {name for group in SLICE_OPTIONAL_GROUPS for name in group}
 SLICE_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.SLICE_NATIVE_SOURCES)
@@ -149,6 +149,7 @@ RESOURCE_OPTIONAL_HOOK_PCS = {
     'at1_event_vm.hpp': {'00194FD0', '00195040'},
     'at1_archive_io.hpp': {'00102610', '00102A70', '001028D0', '00102944'},
     'at1_field_collision_source.hpp': {'0019E388', '0019F360', '0019F730', '0019F818', '0019F980', '0019FAC4'},
+    'at1_field_support.hpp': {'001A6668', '001A6F50'},
 }
 
 

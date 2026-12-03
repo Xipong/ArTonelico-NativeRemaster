@@ -15,7 +15,7 @@ namespace floor_picker_detail {
 
 using World = std::array<float, 3>;
 
-[[nodiscard]] inline bool contains(Footprint polygon, double x, double z) {
+[[nodiscard]] inline bool contains(const Footprint& polygon, double x, double z) {
     // All proven footprints wind clockwise in local X/Z.
     constexpr double edge_epsilon = 1e-6 * kCellSize * kCellSize;
     for (unsigned i = 0; i < polygon.count; ++i) {
@@ -81,7 +81,7 @@ using World = std::array<float, 3>;
             examined += cell.size;
             const double base_x = x * double(kCellSize), base_z = z * double(kCellSize);
             for (const auto& layer : field.layers(cell)) {
-                const Footprint polygon = layer.footprint();
+                const auto& polygon = layer.footprint();
                 if (!polygon.count) return {};
                 const Plane& plane = layer.picking_plane;
 

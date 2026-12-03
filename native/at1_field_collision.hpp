@@ -21,7 +21,7 @@ struct Surface {
     float start_y{}, end_y{}, delta{};
     Plane picking_plane{};
 
-    [[nodiscard]] Footprint footprint() const {
+    [[nodiscard]] const Footprint& footprint() const {
         return decode_footprint(Record{shape});
     }
 
