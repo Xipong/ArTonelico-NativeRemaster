@@ -1,6 +1,7 @@
 """Collect a conservative Cargo.lock-wide notice superset, executing no crates.
 
-All source archives are checked against the project's Cargo.lock checksums.
+Registry archives are checked against Cargo.lock checksums. Git dependencies
+must name an exact reviewed revision and SHA256-pinned metadata/legal files.
 The inventory intentionally includes non-Windows/build-only packages rather than
 claiming binary-level linked-crate discovery. Fail closed on missing legal text.
 Requires Python 3.11+ (tomllib).
@@ -16,19 +17,56 @@ import tomllib
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 def get(url,sha):
+    cargo=Path(os.environ.get('CARGO_HOME',str(Path.home()/'.cargo')))
     if url.startswith('https://static.crates.io/crates/'):
-        cargo=Path(os.environ.get('CARGO_HOME',str(Path.home()/'.cargo')))
         for archive in (cargo/'registry/cache').glob('*/'+url.rsplit('/',1)[1]):
             data=archive.read_bytes()
             if len(data)<=64*1024*1024 and hashlib.sha256(data).hexdigest()==sha:
                 return data
+    raw=re.fullmatch(r'https://raw\.githubusercontent\.com/[A-Za-z0-9_.-]+/([A-Za-z0-9_.-]+)/[0-9a-f]{40}/(.+)',url)
+    if raw:
+        path=PurePosixPath(raw[2])
+        if not path.is_absolute() and '..' not in path.parts:
+            for checkout in (cargo/'git/checkouts').glob(raw[1]+'-*/*'):
+                cached=checkout/path
+                if cached.is_file() and cached.stat().st_size<=4*1024*1024:
+                    data=cached.read_bytes()
+                    if hashlib.sha256(data).hexdigest()==sha:return data
     with urllib.request.urlopen(url,timeout=90) as r:data=r.read(64*1024*1024+1)
     if len(data)>64*1024*1024 or hashlib.sha256(data).hexdigest()!=sha:raise ValueError('notice source checksum/size mismatch: '+url)
     return data
 
+def collect_git_package(p):
+    match=re.fullmatch(r'git\+https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\?rev=([0-9a-f]{40})#([0-9a-f]{40})',p['source'])
+    if not match or match[2]!=match[3]:raise ValueError('unsupported notice source: '+p['name'])
+    base,commit=match[1],match[3]
+    pins=json.loads(Path(__file__).with_name('ci_vulkan_legal_pins.json').read_text())
+    entries=pins.get(f'{base}@{commit}')
+    if not entries:raise ValueError('unreviewed Git notice source: '+p['name'])
+    metadata=None;manifest=None;legal=[]
+    for filename,sha in entries.items():
+        path=PurePosixPath(filename)
+        if path.is_absolute() or '..' in path.parts:raise ValueError('invalid pinned legal path')
+        raw=get(f'https://raw.githubusercontent.com/{base}/{commit}/{filename}',sha)
+        if not raw.strip() or len(raw)>4*1024*1024:raise ValueError('empty/oversized upstream legal blob')
+        if path.name=='Cargo.toml':
+            if metadata is not None:raise ValueError('ambiguous Git package metadata')
+            metadata=tomllib.loads(raw.decode('utf-8'))['package'];manifest=filename
+        else:
+            legal.append((f'https://github.com/{base}/blob/{commit}/{filename}',raw.decode('utf-8')))
+    if not metadata or metadata.get('name')!=p['name'] or metadata.get('version')!=p['version']:
+        raise ValueError('Git notice package identity mismatch: '+p['name'])
+    if not legal:raise ValueError('missing Git legal texts: '+p['name'])
+    return {'name':p['name'],'version':p['version'],'url':f'https://github.com/{base}/tree/{commit}',
+            'source':p['source'],'manifest':manifest,'manifest_sha256':entries[manifest],
+            'files_sha256':entries,'license':metadata.get('license',''),
+            'authors':metadata.get('authors',[]),'texts':sorted(legal)}
+
 def collect_package(p):
     name,version=p['name'],p['version']
     if not re.fullmatch(r'[A-Za-z0-9_-]+',name) or not re.fullmatch(r'[A-Za-z0-9.+_-]+',version):raise ValueError('invalid registry identity')
+    if p.get('source','').startswith('git+'):
+        return collect_git_package(p)
     if p.get('source')!='registry+https://github.com/rust-lang/crates.io-index':raise ValueError('unsupported notice source: '+name)
     url=f'https://static.crates.io/crates/{name}/{name}-{version}.crate'
     data=get(url,p['checksum']);legal=[];metadata={};vcs={}
