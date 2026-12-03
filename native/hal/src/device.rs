@@ -355,9 +355,13 @@ unsafe fn create_instance(
     if debug_enabled {
         info = info.push(&mut debug_info);
     }
-    let raw = entry
-        .create_instance(&info, None)
-        .map_err(|e| format!("create Vulkan instance: {e}"))?;
+    trace_vulkan(format_args!("begin vkCreateInstance api={api_version:#x}"));
+    let result = entry.create_instance(&info, None);
+    trace_vulkan(format_args!(
+        "end vkCreateInstance result={:?}",
+        result.as_ref().map(|_| ())
+    ));
+    let raw = result.map_err(|e| format!("create Vulkan instance: {e}"))?;
     let surface_loader = ash::khr::surface::Instance::load(&entry, &raw);
     let debug = debug_enabled.then(|| ash::ext::debug_utils::Instance::load(&entry, &raw));
     let messenger = if let Some(debug) = &debug {
@@ -778,11 +782,19 @@ unsafe fn open_device(
     if adapter.swapchain_maintenance1 {
         info = info.push(&mut maintenance);
     }
-    let raw = adapter
-        .instance
-        .raw
-        .create_device(adapter.raw, &info, None)
-        .map_err(|e| format!("vkCreateDevice: {e}"))?;
+    trace_vulkan(format_args!(
+        "begin vkCreateDevice driver={:?} maintenance5={} swapchainMaintenance1={} interlock={}",
+        adapter.driver_id,
+        adapter.maintenance5,
+        adapter.swapchain_maintenance1,
+        adapter.ordered_fragment_interlock
+    ));
+    let result = adapter.instance.raw.create_device(adapter.raw, &info, None);
+    trace_vulkan(format_args!(
+        "end vkCreateDevice result={:?}",
+        result.as_ref().map(|_| ())
+    ));
+    let raw = result.map_err(|e| format!("vkCreateDevice: {e}"))?;
     let mut timeline_type = vk::SemaphoreTypeCreateInfo::default()
         .semaphore_type(vk::SemaphoreType::TIMELINE)
         .initial_value(0);
