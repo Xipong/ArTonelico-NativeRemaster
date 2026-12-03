@@ -6,6 +6,7 @@
 //! fence is inserted into the ordinary frame path.
 use crate::*;
 use ash::{ext, khr, vk};
+use ffi::*;
 use std::{
     cell::UnsafeCell,
     ffi::CStr,
@@ -81,6 +82,7 @@ struct SwapchainGeneration {
     images: Vec<vk::Image>,
     present: Vec<vk::Semaphore>,
     slots: Vec<FrameSlot>,
+    poisoned: AtomicBool,
 }
 
 /// The renderer submits all commands using an acquired image in one queue
@@ -119,6 +121,280 @@ impl SurfaceFrame {
             .submission
             .store(index, Ordering::Release);
         self.submission.store(index, Ordering::Release);
+    }
+
+    /// A failed submission cannot be retried: the binary semaphore's state
+    /// may be unknown. Preserve its native owners until process termination.
+    pub fn mark_submission_failed(&self) {
+        self.generation.poisoned.store(true, Ordering::Release);
+    }
+
+    unsafe fn discard(&self) -> Result<(), vk::Result> {
+        if self.retired.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let generation = &self.generation;
+        if generation.poisoned.load(Ordering::Acquire) {
+            return Err(vk::Result::ERROR_DEVICE_LOST);
+        }
+        // Consume whichever binary semaphore currently owns the image. This
+        // rare cancellation path does not advance the renderer's timeline or
+        // wait for unrelated submissions. Normal rendering never comes here.
+        let semaphore = if self.submitted() == 0 {
+            generation.slots[self.slot].acquire
+        } else {
+            self.present_signal()
+        };
+        let fence = match generation.device.raw.create_fence(&vk::FenceCreateInfo::default(), None) {
+            Ok(fence) => fence,
+            Err(error) => {
+                generation.poisoned.store(true, Ordering::Release);
+                return Err(error);
+            }
+        };
+        let waits = [vk::SemaphoreSubmitInfo::default()
+            .semaphore(semaphore)
+            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+        let submits = [vk::SubmitInfo2::default().wait_semaphore_infos(&waits)];
+        let queued = {
+            let _queue = generation.device.state.lock();
+            generation.device.raw.queue_submit2(generation.device.queue, &submits, fence)
+        };
+        if let Err(error) = queued {
+            generation.poisoned.store(true, Ordering::Release);
+            if error == vk::Result::ERROR_DEVICE_LOST {
+                generation.device.raw.destroy_fence(fence, None);
+            }
+            return Err(error);
+        }
+        match generation.device.raw.wait_for_fences(&[fence], true, u64::MAX) {
+            Ok(()) => generation.device.raw.destroy_fence(fence, None),
+            Err(error) => {
+                generation.poisoned.store(true, Ordering::Release);
+                if error == vk::Result::ERROR_DEVICE_LOST {
+                    generation.device.raw.destroy_fence(fence, None);
+                }
+                return Err(error);
+            }
+        }
+        generation.maintenance.release_swapchain_images(
+            &vk::ReleaseSwapchainImagesInfoEXT::default()
+                .swapchain(generation.raw).image_indices(&[self.image]),
+        )
+    }
+}
+
+impl SwapchainGeneration {
+    unsafe fn create(
+        surface: &Surface,
+        device: Arc<Device>,
+        config: &At1HalSurfaceConfiguration,
+        old: vk::SwapchainKHR,
+    ) -> Result<Arc<Self>, String> {
+        if !device.swapchain_enabled || !device.swapchain_maintenance1 {
+            return Err("window rendering requires VK_KHR_swapchain and VK_EXT_swapchain_maintenance1 with swapchainMaintenance1; headless rendering does not".into());
+        }
+        if !Arc::ptr_eq(&surface.instance, &device.adapter.instance) {
+            return Err("surface and device were created from different Vulkan instances".into());
+        }
+        let loader = &surface.instance.surface_loader;
+        let physical = device.adapter.raw;
+        if !loader.get_physical_device_surface_support(physical, device.adapter.queue_family, surface.raw)
+            .map_err(|error| error.to_string())?
+        {
+            return Err("the selected graphics queue cannot present to this surface".into());
+        }
+        let caps = loader.get_physical_device_surface_capabilities(physical, surface.raw)
+            .map_err(|error| error.to_string())?;
+        let formats = loader.get_physical_device_surface_formats(physical, surface.raw)
+            .map_err(|error| error.to_string())?;
+        let modes = loader.get_physical_device_surface_present_modes(physical, surface.raw)
+            .map_err(|error| error.to_string())?;
+        let format = convert::format(config.format).ok_or("unsupported surface texture format")?;
+        if !srgb_formats(&formats).contains(&config.format) {
+            return Err("surface format is unavailable in the sRGB nonlinear color space".into());
+        }
+        if config.viewFormatCount != 0 && config.viewFormats.is_null() {
+            return Err("null surface view format array".into());
+        }
+        if slice(config.viewFormats, config.viewFormatCount).iter().any(|entry| *entry != config.format) {
+            return Err("native swapchain views use the selected surface format; format reinterpretation is unsupported".into());
+        }
+        let mode = present_mode(config.presentMode).ok_or("unsupported present mode")?;
+        if !modes.contains(&mode) {
+            return Err("requested present mode is not supported by this surface".into());
+        }
+        let alpha = alpha_mode(config.alphaMode, caps.supported_composite_alpha)
+            .ok_or("requested composite alpha mode is not supported")?;
+        let usage = convert::texture_usage(config.usage);
+        if usage.is_empty() || config.usage & !usage_c(caps.supported_usage_flags) != 0 {
+            return Err("surface image usage is not supported".into());
+        }
+        let extent = if caps.current_extent.width == u32::MAX {
+            vk::Extent2D {
+                width: config.width.clamp(caps.min_image_extent.width, caps.max_image_extent.width),
+                height: config.height.clamp(caps.min_image_extent.height, caps.max_image_extent.height),
+            }
+        } else {
+            caps.current_extent
+        };
+        if extent.width == 0 || extent.height == 0 {
+            return Err("surface is minimized".into());
+        }
+        let latency = config.maximumFrameLatency.clamp(1, MAX_FRAME_SLOTS);
+        let mut image_count = latency.saturating_add(1).max(caps.min_image_count);
+        if caps.max_image_count != 0 {
+            image_count = image_count.min(caps.max_image_count);
+        }
+        let slot_count = latency.min(image_count).max(1);
+        let loader = khr::swapchain::Device::new(&surface.instance.raw, &device.raw);
+        let maintenance = ext::swapchain_maintenance1::Device::new(&surface.instance.raw, &device.raw);
+        let transform = if caps.supported_transforms.contains(vk::SurfaceTransformFlagsKHR::IDENTITY) {
+            vk::SurfaceTransformFlagsKHR::IDENTITY
+        } else {
+            caps.current_transform
+        };
+        let create = vk::SwapchainCreateInfoKHR::default()
+            .surface(surface.raw).min_image_count(image_count)
+            .image_format(format).image_color_space(vk::ColorSpaceKHR::SRGB_NONLINEAR)
+            .image_extent(extent).image_array_layers(1).image_usage(usage)
+            .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
+            .pre_transform(transform).composite_alpha(alpha).present_mode(mode)
+            .clipped(true).old_swapchain(old);
+        let raw = loader.create_swapchain(&create, None).map_err(|error| error.to_string())?;
+        let mut generation = Self {
+            raw, loader, maintenance, device, _surface: surface.native.clone(),
+            extent, format, format_c: config.format, usage: config.usage,
+            images: Vec::new(), present: Vec::new(), slots: Vec::new(),
+            poisoned: AtomicBool::new(false),
+        };
+        generation.images = generation.loader.get_swapchain_images(raw).map_err(|error| error.to_string())?;
+        if generation.images.is_empty() {
+            return Err("Vulkan returned a swapchain without images".into());
+        }
+        for _ in &generation.images {
+            generation.present.push(generation.device.raw
+                .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
+                .map_err(|error| error.to_string())?);
+        }
+        for _ in 0..slot_count {
+            let acquire = generation.device.raw
+                .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
+                .map_err(|error| error.to_string())?;
+            let fence = match generation.device.raw.create_fence(&vk::FenceCreateInfo::default(), None) {
+                Ok(fence) => fence,
+                Err(error) => {
+                    generation.device.raw.destroy_semaphore(acquire, None);
+                    return Err(error.to_string());
+                }
+            };
+            generation.slots.push(FrameSlot {
+                acquire, present_fence: fence, submission: AtomicU64::new(0),
+                present_pending: AtomicBool::new(false),
+            });
+        }
+        Ok(Arc::new(generation))
+    }
+
+    unsafe fn slot_ready(&self, index: usize, timeout: u64) -> Result<bool, vk::Result> {
+        let slot = &self.slots[index];
+        let submission = slot.submission.load(Ordering::Acquire);
+        if submission != 0 && self.device.raw.get_semaphore_counter_value(self.device.timeline)? < submission {
+            if timeout == 0 {
+                return Ok(false);
+            }
+            match self.device.raw.wait_semaphores(
+                &vk::SemaphoreWaitInfo::default().semaphores(&[self.device.timeline]).values(&[submission]),
+                timeout,
+            ) {
+                Err(vk::Result::TIMEOUT) => return Ok(false),
+                result => result?,
+            }
+        }
+        if slot.present_pending.load(Ordering::Acquire) {
+            if !self.device.raw.get_fence_status(slot.present_fence)? {
+                if timeout == 0 {
+                    return Ok(false);
+                }
+                match self.device.raw.wait_for_fences(&[slot.present_fence], true, timeout) {
+                    Err(vk::Result::TIMEOUT) => return Ok(false),
+                    result => result?,
+                }
+            }
+            self.device.raw.reset_fences(&[slot.present_fence])?;
+            slot.present_pending.store(false, Ordering::Release);
+        }
+        Ok(true)
+    }
+
+    unsafe fn completed(&self) -> Result<bool, vk::Result> {
+        if self.poisoned.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        let completed = self.device.raw.get_semaphore_counter_value(self.device.timeline)?;
+        for slot in &self.slots {
+            if slot.submission.load(Ordering::Acquire) > completed {
+                return Ok(false);
+            }
+            if slot.present_pending.load(Ordering::Acquire)
+                && !self.device.raw.get_fence_status(slot.present_fence)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    unsafe fn retire(&self) -> Result<(), vk::Result> {
+        let submission = self.slots.iter().map(|slot| slot.submission.load(Ordering::Acquire))
+            .max().unwrap_or(0);
+        if submission != 0 {
+            self.device.raw.wait_semaphores(
+                &vk::SemaphoreWaitInfo::default().semaphores(&[self.device.timeline]).values(&[submission]),
+                u64::MAX,
+            )?;
+        }
+        let fences: Vec<_> = self.slots.iter()
+            .filter(|slot| slot.present_pending.load(Ordering::Acquire))
+            .map(|slot| slot.present_fence).collect();
+        if !fences.is_empty() {
+            self.device.raw.wait_for_fences(&fences, true, u64::MAX)?;
+        }
+        Ok(())
+    }
+
+    fn quarantine(&self) {
+        // A terminal driver/submission failure may leave binary ownership
+        // unknown. Keeping both parents alive is safer than destroying native
+        // resources still in use; the OS reclaims them when the process exits.
+        std::mem::forget(self.device.clone());
+        std::mem::forget(self._surface.clone());
+        eprintln!("[at1-vulkan] retaining failed swapchain resources until process exit");
+    }
+}
+
+impl Drop for SwapchainGeneration {
+    fn drop(&mut self) {
+        unsafe {
+            if self.poisoned.load(Ordering::Acquire) {
+                self.quarantine();
+                return;
+            }
+            if let Err(error) = self.retire() {
+                if error != vk::Result::ERROR_DEVICE_LOST {
+                    self.quarantine();
+                    return;
+                }
+            }
+            for slot in &self.slots {
+                self.device.raw.destroy_semaphore(slot.acquire, None);
+                self.device.raw.destroy_fence(slot.present_fence, None);
+            }
+            for semaphore in &self.present {
+                self.device.raw.destroy_semaphore(*semaphore, None);
+            }
+            self.loader.destroy_swapchain(self.raw, None);
+        }
     }
 }
 
