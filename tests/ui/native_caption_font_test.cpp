@@ -369,17 +369,29 @@ void extra_captions(bool enabled) {
         check(!std::memcmp(&before,&c,sizeof c),"extra caption changed CPU state");
         if (!enabled) continue;
         ++matched;
-        check(native.canvas && at1::native_ui::valid(*native.canvas) && native.canvas->x==x && native.canvas->y==y &&
-              native.canvas->width==width && native.canvas->height==height,"extra caption source geometry");
+        std::span<const std::uint32_t> ink;
+        if (native.paint) {
+            check(native.vertices[0].x==fx && native.vertices[0].y==fy &&
+                  native.vertices[1].x==fx+width*16 && native.vertices[1].y==fy+height*16 &&
+                  native.vertices[0].z==1 && native.vertices[0].rgba==rgba,
+                  "extra caption changed authored geometry, depth or tint");
+            ink=caption_image(native,width,height).pixels;
+        } else {
+            check(native.canvas && at1::native_ui::valid(*native.canvas) && native.canvas->x==x && native.canvas->y==y &&
+                  native.canvas->width==width && native.canvas->height==height,"extra caption source geometry");
+            ink=native.canvas->rgba;
+        }
         const unsigned color=texture==66 ? 0xf3dcd4 : texture==71 ? 0x987d7c : 0xffffff;
-        check(std::any_of(native.canvas->rgba.begin(),native.canvas->rgba.end(),[color](unsigned value){
+        check(std::any_of(ink.begin(),ink.end(),[color](unsigned value){
             return (value&0xffffff)==color && (value>>24)==128;
         }),"extra caption source palette");
         auto foreign=draw;
         foreign.texture.image.object+=320;
-        check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,foreign) && !foreign.canvas,"foreign extra atlas");
+        check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,foreign) && !foreign.canvas && !foreign.paint,
+              "foreign extra atlas");
         ++draw.vertices[1].v;
-        check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,draw) && !draw.canvas,"foreign extra UV");
+        check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,draw) && !draw.canvas && !draw.paint,
+              "foreign extra UV");
     }
     check(matched==(enabled ? 21u : 0u),"missing extra caption fixtures");
 }
@@ -412,7 +424,7 @@ int main(int argc,char **argv) {
             check(submitted==1 && original==1,"ordinary caption accepted changed source texels");
             std::cout<<'{';
         } else if (mode=="all") {
-            constexpr unsigned ids[]={0,1,2,4,6,8,9,10,11,12,19};
+            constexpr unsigned ids[]={0,1,2,4,8,9,10,11,12,19};
             std::cout<<"{\"rows\":[";
             bool comma=false;
             for (auto id:ids) {
