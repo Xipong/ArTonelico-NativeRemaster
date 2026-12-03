@@ -1411,6 +1411,10 @@ int main(int argc,char **argv) try {
         hw::pc_material_test::map_ordered_feedback();
         return 0;
     }
+    if (argc == 2 && std::string_view(argv[1]) == "native-hip-snapshot-bounds") {
+        hw::pc_material_test::hip_snapshot_bounds();
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-materials") {
         hw::pc_material_test::pixels();
         hw::pc_material_test::overbright();

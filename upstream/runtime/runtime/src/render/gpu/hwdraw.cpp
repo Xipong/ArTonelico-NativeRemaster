@@ -8091,6 +8091,192 @@ scene_snapshot_batch::Rect world_sample_bounds(const WorldInstance &node,const W
     return clamp_world_sample_bounds(box,state,lo,hi);
 }
 
+// Input charts of the ordinary HiP model programs are model_compose(camera,
+// model) followed by model_product and the 16-bit GS coordinate conversion.
+// Snapshot sampling is pixel-local, so a conservative raster box covers
+// both previous attachments without changing their ordered update.
+class HipSnapshotProjection {
+    struct Interval {
+        double center{},error{};
+        double low() const {return center-error;}
+        double high() const {return center+error;}
+    };
+    using Corner=std::array<Interval,3>; // GS X/Y and positive homogeneous W
+    std::array<std::array<double,4>,3> chart_{},magnitude_{};
+    std::array<float,4> clip_;
+    bool check_winding_;
+    // Strip and fan primitives reuse two source corners. Retain even failed
+    // projections, so a pole/clip boundary does not cause repeated work.
+    std::array<std::optional<Corner>,3> corners_{};
+    unsigned next_triangle_{};
+
+    // Covers f32 dot-product composition, division and contraction over the
+    // bounded chart, including hardware which flushes subnormal intermediates.
+    static double margin(double magnitude) {return magnitude*0x1p-16+0x1p-20;}
+    static bool bounded(const scene_source::Vector &v) {
+        return std::ranges::all_of(v,[](float n) {return std::abs(n)<=0x1p24f;});
+    }
+    static Interval difference(Interval a,Interval b) {
+        const auto error=a.error+b.error;
+        return {a.center-b.center,error+margin(std::abs(a.center)+std::abs(b.center)+error)};
+    }
+    static Interval product(Interval a,Interval b) {
+        const auto error=std::abs(a.center)*b.error+std::abs(b.center)*a.error+a.error*b.error;
+        return {a.center*b.center,error+margin(std::abs(a.center*b.center)+error)};
+    }
+
+    std::optional<Corner> project(const scene_source::Vector &position) const {
+        const scene_source::Vector point{position[0],position[1],position[2],1};
+        if (!bounded(point)) return {};
+        Corner result;
+        for (unsigned row=0;row<3;++row) {
+            double value=0,magnitude=0;
+            for (unsigned col=0;col<4;++col) {
+                value+=chart_[row][col]*point[col];
+                magnitude+=magnitude_[row][col]*std::abs(double(point[col]));
+            }
+            result[row]={value,margin(magnitude)};
+        }
+        const auto w=result[2];
+        if (w.low()<=0x1p-20) return {};
+        for (unsigned axis=0;axis<2;++axis) {
+            const auto v=result[axis];
+            const auto center=v.center/w.center;
+            const auto error=(v.error+std::abs(center)*w.error)/w.low();
+            result[axis]={center,error+margin(std::abs(center)+error)};
+            // Crossing the mask boundary can wrap part of a triangle to
+            // the opposite side of the raw GS screen chart.
+            if (result[axis].low()<0 || result[axis].high()>=4096) return {};
+        }
+        return result;
+    }
+
+    // Some programs reject the entire triangle when a corner fails their
+    // clip test. If CPU intervals straddle a threshold at any corner, the
+    // ordinary full-bounds path covers even a mixed rejected vertex.
+    int inside(const Corner &corner) const {
+        const std::array tests{product(difference(corner[0],{2048,0}),{clip_[0],0}),
+            product(difference(corner[1],{2048,0}),{clip_[1],0}),difference({clip_[2],0},corner[2])};
+        const auto limit=std::abs(clip_[3]);
+        bool uncertain=false;
+        for (const auto &test:tests) {
+            if (test.low()>limit || test.high()<-limit) return -1;
+            uncertain|=test.high()>=limit || test.low()<=-limit;
+        }
+        return uncertain ? 0 : 1;
+    }
+
+public:
+    struct Primitive {
+        scene_snapshot_batch::Footprint footprint{};
+        std::array<unsigned,3> indices{};
+    };
+
+    static bool supports(const WorldUniform &state,const WorldModelUniform &model) {
+        const auto program=model.info[0];
+        return (program==6 || program==7 || program==9 || program==10) &&
+            std::ranges::all_of(model.camera,bounded) && std::ranges::all_of(state.model,bounded) &&
+            bounded(model.clip) && bounded(state.xy_kind) &&
+            state.xy_kind[3]==0 && state.parameters[2]==0 && !state.floor_info[0] &&
+            state.rect[3]>0 && state.rect[3]<=2 &&
+            std::ranges::all_of(std::array{state.rect[0],state.rect[1],state.rect[2],state.parameters[1]},
+                [](float extent) {return extent>=1 && extent<=16384;});
+    }
+    HipSnapshotProjection(const WorldUniform &state,const WorldModelUniform &model)
+        :clip_(model.clip),check_winding_(model.info[0]==6 || model.info[0]==9) {
+        constexpr std::array rows{0u,1u,3u};
+        for (unsigned row=0;row<3;++row) for (unsigned col=0;col<4;++col)
+            for (unsigned i=0;i<4;++i) {
+                const auto term=double(model.camera[i][rows[row]])*state.model[col][i];
+                chart_[row][col]+=term;
+                magnitude_[row][col]+=std::abs(term);
+            }
+    }
+    Primitive primitive(scene_snapshot_batch::Rect full,const WorldUniform &state,
+            const scene_source::WorldGeometry &mesh,unsigned triangle) {
+        using Topology=scene_source::WorldTopology;
+        const auto local=mesh.topology==Topology::triangles ? triangle*3 : triangle;
+        const unsigned first=mesh.topology==Topology::fan ? 0 : local;
+        Primitive result{{full,{},false},{first,local+1,local+2}};
+        if (triangle && triangle==next_triangle_ && mesh.topology!=Topology::triangles) {
+            if (mesh.topology==Topology::strip) corners_[0]=corners_[1];
+            corners_[1]=corners_[2];
+        } else {
+            corners_[0]=project(mesh.vertices[first].local);
+            corners_[1]=project(mesh.vertices[local+1].local);
+        }
+        corners_[2]=project(mesh.vertices[local+2].local);
+        next_triangle_=triangle+1;
+        const auto &[a,b,c]=corners_;
+        if (!a || !b || !c) return result;
+        const std::array clips{inside(*a),inside(*b),inside(*c)};
+        if (std::ranges::find(clips,-1)!=clips.end()) return {};
+        if (std::ranges::find(clips,0)!=clips.end()) return result;
+        if (check_winding_) {
+            const auto left=product(difference((*b)[0],(*a)[0]),difference((*c)[1],(*a)[1]));
+            const auto right=product(difference((*b)[1],(*a)[1]),difference((*c)[0],(*a)[0]));
+            const auto area=difference(left,right);
+            if (area.low()<=0 && area.high()>=0) return result;
+        }
+        std::array<float,2> lo,hi;
+        for (unsigned axis=0;axis<2;++axis) {
+            // Fixed-point GS positions can truncate down by one subpixel.
+            const auto bias=double(state.xy_kind[axis])/16;
+            lo[axis]=float(std::min({(*a)[axis].low(),(*b)[axis].low(),(*c)[axis].low()})-bias-1.0/16);
+            hi[axis]=float(std::max({(*a)[axis].high(),(*b)[axis].high(),(*c)[axis].high()})-bias);
+        }
+        const auto center=state.rect[0]*0.5f;
+        lo[0]=std::fma(lo[0]-center,state.rect[3],center);
+        hi[0]=std::fma(hi[0]-center,state.rect[3],center);
+        result.footprint.bounds=clamp_world_sample_bounds(full,state,lo,hi);
+
+        // The shared raster helper assumes <=1 pixel of position error.
+        // Include GS truncation, the aperture/viewport f32 operations and
+        // reserve a quarter pixel for raster rounding. Only unclipped
+        // vertices may participate in a shared-edge proof.
+        const std::array<double,2> extent{state.parameters[1],state.rect[2]};
+        const std::array density{extent[0]/state.rect[0],extent[1]/state.rect[1]};
+        result.footprint.inside=true;
+        for (unsigned i=0;i<3;++i) {
+            const auto &corner=*corners_[i];
+            std::array<double,2> pixel{};
+            for (unsigned axis=0;axis<2;++axis) {
+                const auto bias=double(state.xy_kind[axis])/16;
+                const auto aperture=axis ? 1.0 : double(state.rect[3]);
+                const auto origin=axis ? 0.0 : double(center);
+                const auto v=(corner[axis].center-bias-origin)*aperture+origin;
+                pixel[axis]=v*density[axis];
+                const auto error=(corner[axis].error+1.0/16)*aperture*density[axis]+
+                    (std::abs(corner[axis].center)+std::abs(bias)+2*origin+
+                     double(state.rect[axis]))*aperture*density[axis]*0x1p-20;
+                result.footprint.inside &= error<=0.75 &&
+                    pixel[axis]>scene_snapshot_batch::raster_pad &&
+                    pixel[axis]<extent[axis]-scene_snapshot_batch::raster_pad;
+            }
+            result.footprint.xy[i]={pixel[0],pixel[1]};
+        }
+        return result;
+    }
+
+    static bool disjoint(const Primitive &a,const Primitive &b,const scene_source::WorldGeometry &mesh) {
+        using namespace scene_snapshot_batch;
+        if (!snapshot_conflict(a.footprint.bounds,color,b.footprint.bounds,color)) return true;
+        if (!a.footprint.inside || !b.footprint.inside) return false;
+        // Equal CPU projections alone do not prove an invariant GPU edge:
+        // distinct source points could round to the same chart position.
+        // The ordinary model shader's position depends only on local XYZ
+        // and the shared uniforms, and its clip-space output is invariant.
+        for (unsigned i=0;i<3;++i) for (unsigned j=0;j<3;++j) {
+            if (a.footprint.xy[i]!=b.footprint.xy[j] || a.indices[i]==b.indices[j]) continue;
+            const auto &p=mesh.vertices[a.indices[i]].local;
+            const auto &q=mesh.vertices[b.indices[j]].local;
+            for (unsigned axis=0;axis<3;++axis)
+                if (std::bit_cast<std::uint32_t>(p[axis])!=std::bit_cast<std::uint32_t>(q[axis])) return false;
+        }
+        return scene_snapshot_batch::disjoint(a.footprint,b.footprint);
+    }
+};
+
 struct WorldAttachments {
     At1HalTexture color{},exact{},shadow{},depth_snapshot{};
     At1HalTextureView color_view{},exact_view{},depth_view{},shadow_view{},depth_snapshot_view{};
@@ -9475,9 +9661,58 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     const std::unique_ptr<std::remove_pointer_t<At1HalBindGroup>,decltype(&at1HalBindGroupRelease)>
         material_lease(paint.material,at1HalBindGroupRelease);
     world_pass.audit_object(node,depth,pc,&paint,draw_count,instances,pc.hardware() ? "depth_domain" : "material_effect");
-    for (paint.instance=0;paint.instance<instances;++paint.instance)
-    for (paint.first=first_vertex;paint.first-first_vertex<draw_count;paint.first+=paint.count)
-        if (!world_pass.record(encoder,attachments,paint)) return false;
+    const auto &geometry=*node.mesh->source;
+    const auto topology=geometry.topology;
+    using Topology=scene_source::WorldTopology;
+    std::optional<HipSnapshotProjection> hip_bounds;
+    if (!replay && path==WorldPath::model && sample.object.space==scene_source::WorldSpace::world &&
+        (sample.object.resource>>63)!=0 && pc.effect==pc_material::Effect::extrapolated_blend &&
+        destination && exact && paint.count==3 && instances==1 &&
+        (topology==Topology::triangles || topology==Topology::strip || topology==Topology::fan) &&
+        HipSnapshotProjection::supports(state,program))
+        hip_bounds.emplace(state,program);
+    if (hip_bounds) {
+        // One immutable frontier suffices for adjacent pixel-disjoint
+        // primitives. The expanded triangle list can then be issued as a
+        // contiguous draw per pipeline, including split FB_ONLY passes.
+        // Bound both admission work and copy area; never bridge overlaps
+        // or increase logical copy traffic to save a render pass.
+        std::array<HipSnapshotProjection::Primitive,8> batch;
+        unsigned count=0,start=0;
+        scene_snapshot_batch::Rect combined{};
+        std::uint64_t pixels=0;
+        const auto flush=[&] {
+            if (!count) return true;
+            paint.first=first_vertex+start;paint.count=count*3;paint.bounds=combined;
+            count=0;combined={};pixels=0;
+            return world_pass.record(encoder,attachments,paint);
+        };
+        paint.instance=0;
+        for (unsigned at=0;at<draw_count;at+=3) {
+            auto primitive=hip_bounds->primitive(bounds,state,geometry,at/3);
+            const auto box=primitive.footprint.bounds;
+            if (!box.area()) {
+                if (!flush()) return false;
+                continue;
+            }
+            if (count && (count==batch.size() ||
+                scene_snapshot_batch::unite(combined,box).area()>pixels+box.area() ||
+                !std::ranges::all_of(std::span(batch).first(count),[&](const auto &prior) {
+                    return HipSnapshotProjection::disjoint(prior,primitive,geometry);
+                }))) {
+                if (!flush()) return false;
+            }
+            if (!count) start=at;
+            batch[count++]=std::move(primitive);
+            combined=scene_snapshot_batch::unite(combined,box);
+            pixels+=box.area();
+        }
+        if (!flush()) return false;
+    } else {
+        for (paint.instance=0;paint.instance<instances;++paint.instance)
+        for (paint.first=first_vertex;paint.first-first_vertex<draw_count;paint.first+=paint.count)
+            if (!world_pass.record(encoder,attachments,paint)) return false;
+    }
     if(paint.writes&scene_snapshot_batch::depth)
         depth.native_write(look.sloped_depth,depth_mask,!look.storage_depth);
     return true;
