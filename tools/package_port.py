@@ -1622,20 +1622,12 @@ def archive_slice_adapters(mode, source_pins, tools, resource_inputs):
                    'at1_audio_guest_read.inc', 'at1_audio_trace.inc', 'at1_audio_replacement.inc',
                    'at1_audio_loop.inc', 'at1_audio_adx.inc', 'at1_mono_audio.hpp')
         runtime_sources = tuple('upstream/runtime/' + name for name in _NATIVE_SOURCES.AUDIO_RUNTIME_ADAPTERS)
-        inputs = ()
+        paths = (*('native/' + name for name in modules), *runtime_sources)
     elif mode == 'resource':
-        modules = (*SLICE_OPTIONAL_FILES, 'at1_scene_registry.hpp', 'at1_scene_capture.hpp',
-                   'at1_display_resources.hpp', 'at1_native_capture.hpp',
-                   'at1_surface_resources.hpp', 'at1_hse_owner_epoch.hpp',
-                   'at1_model_sha256.hpp', 'at1_archive_io.hpp', 'at1_archive_io.cpp',
-                   *(stem + ext for stem in ('at1_native_resources', 'at1_native_lzr',
-                                             'at1_native_strings', 'at1_native_memory')
-                     for ext in ('.hpp', '.cpp')))
-        runtime_sources = build_helper().resource_profile().RESOURCE_RUNTIME_ADAPTERS
-        inputs = resource_inputs
+        profile = build_helper().resource_profile()
+        paths = (*profile.RESOURCE_PROJECT_ADAPTERS, *profile.RESOURCE_RUNTIME_ADAPTERS, *resource_inputs)
     else:
         fail('unknown native slice: ' + mode)
-    paths = (*('native/' + name for name in modules), *runtime_sources, *inputs)
     return {name: source_pins[name] if name.startswith(('native/', 'upstream/runtime/'))
             else tools[name]['sha256'] for name in paths}
 
