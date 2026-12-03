@@ -139,26 +139,6 @@ inline constexpr bool adjustment_command(Command c) {
 inline constexpr bool setting_enabled(Command c, bool fullscreen) {
     return c != Command::resolution || !fullscreen;
 }
-enum class CommandPage : std::uint8_t { basic, advanced, audio, display, controls, packs, audio_levels };
-inline constexpr std::array<std::array<Command,5>,7> page_command_dispatch{{
-    {Command::resolution,Command::fullscreen,Command::fps,Command::display,Command::audio},
-    {Command::cursor,Command::interpolation_hz,Command::present_mode,Command::frame_latency,Command::controls},
-    {Command::basic,Command::audio_mode,Command::background_audio,Command::audio_output,Command::audio_levels},
-    {Command::aspect,Command::render_percent,Command::advanced,Command::language,Command::basic},
-    {Command::key_edit,Command::key_edit,Command::key_edit,Command::key_edit,Command::key_page},
-    {Command::choose_textures,Command::clear_textures,Command::choose_music,Command::clear_music,Command::packs_back},
-    {Command::audio_buffer,Command::basic,Command::audio_mode,Command::background_audio,Command::audio},
-}};
-inline constexpr std::array<Command,5> row_commands(bool advanced,bool audio=false,bool walls_available=false,bool soundtrack_available=false,bool controls=false,bool packs=false,bool packs_available=false,bool audio_levels=false) {
-    // The two existing page identity bits also key the presented mouse ticket.
-    const auto page=audio_levels?CommandPage::audio_levels:packs?CommandPage::packs:controls?CommandPage::controls:
-        advanced&&audio?CommandPage::display:audio?CommandPage::audio:advanced?CommandPage::advanced:CommandPage::basic;
-    auto rows=page_command_dispatch[static_cast<std::size_t>(page)];
-    if(page==CommandPage::audio_levels && soundtrack_available)rows[1]=Command::soundtrack;
-    if(page==CommandPage::packs && walls_available)rows[4]=Command::wall_textures;
-    if(page==CommandPage::display && packs_available)rows[4]=Command::packs;
-    return rows;
-}
 struct HostRequest { std::uint64_t id{}; Command command{}; int step = 1; };
 
 // A cold-start read-only catalog for authored PC labels. The fallback
@@ -219,6 +199,7 @@ struct PointerSnapshot {
     std::array<std::array<int,4>,2> arrows{}; // shown wide child decrement/increment
     unsigned arrow_row = ::at1::pc_settings::row_count;
     unsigned selected{};
+    ::at1::pc_settings::Layout layout{};
     std::uint64_t completed{};
     std::array<std::array<std::uint8_t,61>,7> text{};
 };

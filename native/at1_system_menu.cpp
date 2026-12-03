@@ -182,15 +182,17 @@ constexpr unsigned line_glyphs = 30;
 constexpr unsigned glyph_pixels = 14;
 // The last option's retail type-25 bezel is 30px high (not the 26px
 // plate under it). Leave five logical pixels after its bottom at y=231.
-constexpr unsigned help_y = 236, help_pitch = glyph_pixels, child_canvas_y = 4, canvas_height = 268;
+constexpr unsigned help_y = 302, help_pitch = glyph_pixels, child_canvas_y = 4, canvas_height = 342;
 constexpr unsigned help_caption_inset_y = 8; // inside the unscaled Sound-frame caps
 // The source surface is 640 pixels wide even at a 16:9 presentation.
 constexpr unsigned child_canvas_width = 432, wide_child_canvas_width = 456;
 struct Plate { std::uint16_t x, y, width, height; };
-constexpr Plate entry_plate{16,224,132,26};
+// Widget 40, the retail STEREO information card, is (142,190,262,126).
+// Center the seventh entry beneath it, leaving the full Sound frame intact.
+constexpr Plate entry_plate{142+(262-132)/2,190+126+10,132,26};
 constexpr int wide_left = 43, wide_step = 4, wide_width = 384;
 constexpr Plate row_plate(unsigned row) {
-    return {std::uint16_t(56 + 6 * row), std::uint16_t(27 + 29 * row), 322, 26};
+    return {std::uint16_t(56 + 6 * row), std::uint16_t(27 + 38 * row), 322, 26};
 }
 constexpr Plate help_plate(const PageBinding &b, bool wide = false) {
     return {std::uint16_t(wide ? wide_left + wide_step*(rows-1) : b.pc_help[0]),
@@ -513,9 +515,10 @@ void create_child(std::uint32_t h, const PageBinding &b) {
     string(h,help_index,{});
 }
 bool child_adjustable(const HostView &v, unsigned selected, bool waiting) {
-    const auto commands = row_commands(v.advanced,v.audio,v.walls_available,v.soundtrack_available,v.controls,v.packs,v.packs_available,v.audio_levels);
-    return !v.controls && !waiting && !v.preview && !v.recovery && selected < commands.size() &&
-        adjustment_command(commands[selected]) && setting_enabled(commands[selected],v.fullscreen);
+    const auto p=::at1::pc_settings::layout(v);
+    return !v.controls && !waiting && !v.preview && !v.recovery && selected+1<p.count &&
+        p.actions[selected]!=Command::apply && adjustment_command(p.actions[selected]) &&
+        setting_enabled(p.actions[selected],v.fullscreen);
 }
 bool child_chrome_at(std::uint32_t h,unsigned slot,Plate p,bool arrow) {
     const auto addr=h+child_offset+slot*widget_bytes;
@@ -543,10 +546,11 @@ void decorate_child_chrome(std::uint32_t h, const PageBinding &b, const HostView
         if (art < arrow_left) put(addr + 16, std::uint32_t(p.width));
         place_chrome(addr, p, visible);
     };
+    const auto count=::at1::pc_settings::layout(v).count;
     for (unsigned i = 0; i < rows; ++i) {
         const auto p = child_plate(i,v.widescreen);
-        place(i,plate,p,true);
-        place(bezel_slot+i,bezel,p,true);
+        place(i,plate,p,i<count);
+        place(bezel_slot+i,bezel,p,i<count);
     }
     const auto help=help_plate(b,v.widescreen);
     for (const auto slot:{rows,bezel_slot+rows}) {
@@ -556,7 +560,7 @@ void decorate_child_chrome(std::uint32_t h, const PageBinding &b, const HostView
         put(address+16,std::uint32_t(help.width));
     }
     const auto p = child_plate(selected < rows ? selected : 0,v.widescreen);
-    place(highlight_slot,selection,p,selected < rows);
+    place(highlight_slot,selection,p,selected < count);
     const bool adjust = child_adjustable(v,selected,waiting);
     place(arrow_slot,arrow_left,child_arrow(p,false,v.widescreen),adjust);
     place(arrow_slot+1,arrow_right,child_arrow(p,true,v.widescreen),adjust);
@@ -567,6 +571,7 @@ void root(std::uint32_t owner, std::uint32_t h, const PageBinding &b) {
     desktop_input::keyboard_navigation().close_settings(h);
     pointer_reset();
     put(owner, h + root_offset);
+    put(owner+b.rows_offset,std::uint16_t(rows));
     put(owner + b.selected_offset, std::uint16_t(6));
     put(h + 12, std::uint32_t(1));
 }
@@ -789,24 +794,20 @@ bool update_page(Cpu &c, const PageBinding &b) {
         at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
         return true;
     }
-    if(result==2 || (result==1&&selected==6)) {
-        send(h,::at1::pc_settings::back_action(state.view).command,1);
-    } else if(state.view.controls) {
-        if(result==1&&selected==5)send(h,Command::key_save,1);
-        else if(result==1&&selected<4)send(h,Command::key_edit,int(selected)+1);
-        else if(selected==4) {
-            const auto buttons=read<std::uint32_t>(b.input+8);
-            const int step=mouse?mouse_step:(buttons&128)?-1:(buttons&32)||result==1?1:0;
-            if(step)send(h,Command::key_page,step);
-        }
-    } else if (result == 1 && selected == 5) send(h, Command::apply, 1);
-    else if (selected < 5) {
-        const auto buttons = read<std::uint32_t>(b.input + 8);
-        const int step = mouse ? mouse_step : (buttons & 128) ? -1 : (buttons & 32) || result == 1 ? 1 : 0;
-        const auto commands=row_commands(state.view.advanced,state.view.audio,state.view.walls_available,state.view.soundtrack_available,false,state.view.packs,state.view.packs_available,state.view.audio_levels);
-        const auto command=commands[selected];
-        if (step && setting_enabled(command,state.view.fullscreen) &&
-            (adjustment_command(command) || result==1)) send(h, command, step);
+    const auto layout=::at1::pc_settings::layout(state.view);
+    if(result==2)send(h,::at1::pc_settings::back_action(state.view).command,1);
+    else if(selected<layout.count) {
+        const auto command=layout.actions[selected];
+        const auto buttons=read<std::uint32_t>(b.input+8);
+        const int step=mouse?mouse_step:(buttons&128)?-1:(buttons&32)||result==1?1:0;
+        if(command==Command::key_edit) {
+            if(result==1)send(h,command,int(selected)+1);
+        } else if(command==Command::key_page) {
+            if(step)send(h,command,step);
+        } else if(selected+1u==layout.count || command==Command::apply || command==Command::key_save ||
+                  !adjustment_command(command)) {
+            if(result==1)send(h,command,1);
+        } else if(step && setting_enabled(command,state.view.fullscreen))send(h,command,step);
     }
     if (mouse && read<std::uint64_t>(h+24))
         at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
@@ -835,14 +836,21 @@ void decorate_page(Cpu &c, const PageBinding &b) {
     const auto owner = c.r[17].w[0], h = header(owner, b);
     if (!h || c.r[17].d[0] != owner || c.r[29].d[0] + 32 != owner ||
         c.r[31].d[0] != b.prepare_continuation || c.r[28].d[0] != b.global_pointer) return;
-    const auto selected = read<std::uint16_t>(owner + b.selected_offset);
+    auto selected = read<std::uint16_t>(owner + b.selected_offset);
     if (read<std::uint32_t>(h + 12) == 1) {
         prepare_root_entry(h,b,selected==6);
     }
     if (read<std::uint32_t>(h + 12) != 2 || read<std::uint32_t>(owner) != h + child_offset) return;
     const auto state = view();
     const bool waiting = read<std::uint64_t>(h+24)!=0;
+    const auto layout=::at1::pc_settings::layout(state.view);
+    put(owner+b.rows_offset,std::uint16_t(layout.count));
+    if(selected>=layout.count) {
+        selected=std::uint16_t(layout.count-1);
+        put(owner+b.selected_offset,selected);
+    }
     decorate_child_chrome(h,b,state.view,selected,waiting);
+    string(h,0,::at1::pc_settings::heading(state.view));
     const auto page=::at1::pc_settings::build(state.view,selected,waiting);
     for(unsigned i=0;i<page.rows.size();++i)string(h,i+1,page.rows[i].c_str());
     string(h,help_index,page.note);
@@ -1182,7 +1190,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     const int origin_x=int(fx/16-1728), origin_y=int(fy/16-1824);
     const int canvas_y = is_root ? 0 : child_canvas_y;
     ui::Canvas canvas{origin_x,origin_y+canvas_y,wide_child ? wide_child_canvas_width : child_canvas_width,
-                      canvas_height,{},2};
+                      is_root ? entry_plate.y+entry_plate.height : canvas_height,{},2};
     std::vector<ui::Quad> quads;
     const auto language = [] {
         std::lock_guard lock(pc_settings_text_mutex);
@@ -1205,6 +1213,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     pointer.packs=!is_root&&capture_view.view.packs;pointer.packs_available=!is_root&&capture_view.view.packs_available;
     pointer.selected=read<std::uint16_t>(owner+b.selected_offset);
     pointer.completed=capture_view.completed;
+    pointer.layout=::at1::pc_settings::layout(capture_view.view);
     pointer.frame=ps2::frame_count()+1;
     const auto pointer_environment=desktop_input::pointer_bridge().environment();
     pointer.viewport=pointer_environment.viewport_revision;
@@ -1226,8 +1235,8 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         if (!is_root && i == help_index && !help_layout_valid(b)) return refuse(5);
         if (!read_pc_source(source,ascii)) return refuse(6);
         std::u32string text;
-        const auto first=quads.size();
         const bool row = style.role==TextRole::row;
+        if(row && i-1>=pointer.layout.count)continue;
         auto raster=page_raster;
         const auto draw_line = [&] {
             switch (style.role) {
@@ -1259,30 +1268,18 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
             if (!draw_line()) return refuse(8);
         }
         if (is_root || row) {
-            if (quads.size()==first) return refuse(8);
             auto &box=pointer.bounds[is_root?0:i-1];
-            if (is_root) {
-                box=plate_box(entry_plate,origin_x,origin_y,pointer.wide,x_scale);
-            } else if (wide_child) {
-                const auto plate=child_plate(i-1,true);
-                box=plate_box(plate,origin_x,origin_y,true,x_scale);
-            }
-            else {
-                const auto left=canvas.x*24+ui::origin24(quads[first]);
-                const auto right=canvas.x*24+run_right24(std::span(quads).subspan(first));
-                box={presented_x24(left,pointer.wide,x_scale),pointer_units*(canvas.y+y),
-                     presented_x24(right,pointer.wide,x_scale),pointer_units*(canvas.y+y+int(style.size))};
-            }
+            box=plate_box(is_root?entry_plate:child_plate(i-1,wide_child),origin_x,origin_y,pointer.wide,x_scale);
             std::copy_n(PS2_RAM+source,61,pointer.text[is_root?0:i-1].begin());
         }
     }
-    if (wide_child) {
+    if (!is_root) {
         const auto selected=read<std::uint16_t>(owner+b.selected_offset);
         if (child_adjustable(capture_view.view,selected,read<std::uint64_t>(h+24)!=0)) {
-            const auto p=child_plate(selected,true), left=child_arrow(p,false,true), right=child_arrow(p,true,true);
+            const auto p=child_plate(selected,wide_child), left=child_arrow(p,false,wide_child), right=child_arrow(p,true,wide_child);
             if (child_chrome_at(h,arrow_slot,left,true) && child_chrome_at(h,arrow_slot+1,right,true)) {
                 pointer.arrow_row=selected;
-                pointer.arrows={plate_box(left,origin_x,origin_y,true,x_scale),plate_box(right,origin_x,origin_y,true,x_scale)};
+                pointer.arrows={plate_box(left,origin_x,origin_y,wide_child,x_scale),plate_box(right,origin_x,origin_y,wide_child,x_scale)};
             }
         }
     }
@@ -1305,7 +1302,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         pointer_draw.root==pointer.root && pointer_draw.owner==pointer.owner && pointer_draw.epoch==pointer.epoch &&
         pointer_draw.viewport==pointer.viewport && pointer_draw.wide==pointer.wide && pointer_draw.fullscreen==pointer.fullscreen &&
         pointer_draw.bounds==pointer.bounds && pointer_draw.arrows==pointer.arrows && pointer_draw.arrow_row==pointer.arrow_row &&
-        pointer_draw.selected==pointer.selected && pointer_draw.completed==pointer.completed &&
+        pointer_draw.layout==pointer.layout && pointer_draw.selected==pointer.selected && pointer_draw.completed==pointer.completed &&
         pointer_draw.text==pointer.text && pointer_draw.original==pointer.original;
     if (!same) {
         if (pointer_serial==UINT64_MAX) { pointer_reset();return 2; }
@@ -1339,16 +1336,17 @@ bool pointer_matches(const PointerSnapshot &p) {
         p.viewport!=pointer_draw.viewport || read<std::uint64_t>(p.header+24) ||
         !span(pointer_binding.fade,1) || read<std::uint8_t>(pointer_binding.fade)!=128) return false;
     if(read<std::uint16_t>(p.owner+pointer_binding.selected_offset)!=p.selected || view().completed!=p.completed)return false;
-    for(unsigned i=0;i<(p.root?1u:7u);++i)if(!std::equal(p.text[i].begin(),p.text[i].end(),
+    if(!p.root && p.layout!=::at1::pc_settings::layout(view().view))return false;
+    for(unsigned i=0;i<(p.root?1u:p.layout.count);++i)if(!std::equal(p.text[i].begin(),p.text[i].end(),
         PS2_RAM+p.header+strings_offset+(p.root?9:i+1)*string_bytes))return false;
-    if (!p.root && p.wide) {
-        for(unsigned i=0;i<rows;++i)if(!child_chrome_at(p.header,i,child_plate(i,true),false))return false;
+    if (!p.root) {
+        for(unsigned i=0;i<p.layout.count;++i)if(!child_chrome_at(p.header,i,child_plate(i,p.wide),false))return false;
         if (p.arrow_row<rows) {
             const auto selected=read<std::uint16_t>(p.owner+pointer_binding.selected_offset);
             if (selected!=p.arrow_row || !child_adjustable(view().view,selected,false))return false;
-            const auto plate=child_plate(selected,true);
-            if(!child_chrome_at(p.header,arrow_slot,child_arrow(plate,false,true),true) ||
-               !child_chrome_at(p.header,arrow_slot+1,child_arrow(plate,true,true),true))return false;
+            const auto plate=child_plate(selected,p.wide);
+            if(!child_chrome_at(p.header,arrow_slot,child_arrow(plate,false,p.wide),true) ||
+               !child_chrome_at(p.header,arrow_slot+1,child_arrow(plate,true,p.wide),true))return false;
         }
     }
     if(p.root)for(unsigned i=0;i<20;++i)if(p.original[i].shown) {
@@ -1386,11 +1384,12 @@ bool pointer_take(unsigned &row,bool &cancel,int *step,int *level) {
             for(unsigned i=0;i<p.arrows.size();++i)if(within(p.arrows[i])) {
                 row=p.arrow_row;cancel=false;if(step)*step=i?1:-1;pointer_revoke();bridge.clear();return true;
             }
-        for(unsigned i=0;i<(p.root?1u:7u);++i) if(within(p.bounds[i])) {
+        for(unsigned i=0;i<(p.root?1u:p.layout.count);++i) if(within(p.bounds[i])) {
             const bool adjustment=cmd.action==desktop_input::PointerAction::increment || cmd.action==desktop_input::PointerAction::decrement;
             if(adjustment) {
-                if(p.root || i>=5)continue; // never scroll Apply/Back/page navigation
-                const auto command=row_commands(p.advanced,p.audio,p.walls_available,p.soundtrack_available,p.controls,p.packs,p.packs_available,p.audio_levels)[i];
+                if(p.root || i+1==p.layout.count)continue;
+                const auto command=p.layout.actions[i];
+                if(command==Command::apply || command==Command::key_save)continue;
                 if(!adjustment_command(command) || !setting_enabled(command,p.fullscreen))continue;
             }
             row=i;cancel=false;if(step)*step=cmd.action==desktop_input::PointerAction::decrement?-1:1;pointer_revoke();bridge.clear();return true;
