@@ -776,9 +776,79 @@ inline std::shared_ptr<const ScrollLayout> model_scroll_layout(unsigned file) {
     layout->channels=std::move(channels);
     return layout;
 }
+inline void bind_model_appearance(unsigned model,unsigned common) {
+    auto &appearance=at1_model_collection::registry.bind_common(model,common).appearance;
+    appearance.eye=read<at1_model_collection::MaterialVector>(common+192);
+    appearance.clip=read<at1_model_collection::MaterialVector>(common+224);
+    // The Common allocation already contains its other authored values.
+    appearance.color={read<std::uint32_t>(common+240),0x3d4ccccdu,fp::kOne,fp::kOne};
+}
+
+inline void model_uv_rate(unsigned model,unsigned axis,std::uint32_t rate) {
+    auto *entry=at1_model_collection::registry.find(model);
+    if(!entry)throw std::runtime_error("HiP texture motion has no model owner");
+    entry->appearance.rate[axis]=rate;
+}
+
+inline void model_color(unsigned model,unsigned source,std::uint32_t scale) {
+    auto *entry=at1_model_collection::registry.find(model);
+    if(!entry)throw std::runtime_error("HiP coloration has no model owner");
+    const auto color=read<at1_model_collection::MaterialVector>(source);
+    for(unsigned lane=0;lane<color.size();++lane)
+        entry->appearance.tint[lane]=fp::mul(color[lane],scale);
+}
+
+inline void model_fade_rgb(unsigned model,std::uint32_t amount) {
+    if(auto *entry=at1_model_collection::registry.find(model))
+        std::fill_n(entry->appearance.tint.begin(),3,amount);
+}
+
+inline void model_fade_alpha(unsigned model,std::uint32_t amount) {
+    if(auto *entry=at1_model_collection::registry.find(model))entry->appearance.tint[3]=amount;
+}
+
+inline unsigned advance_model_appearance(Cpu &c,unsigned address) {
+    auto *model=at1_model_collection::registry.find(address);
+    if(!model || !model->common)throw std::runtime_error("HiP draw has no model appearance owner");
+    auto &appearance=model->appearance;
+    appearance.eye=read<at1_model_collection::MaterialVector>(0xc26a00);
+    appearance.eye[3]=0;
+    appearance.clip=read<at1_model_collection::MaterialVector>(0xc26a40);
+    // Keep source-time credits at the next live AUV/draw boundary.
+    c.budget-=25+(model->program!=7 ? 2 : 0);
+    if(model->program==7 || model->program==10) {
+        std::copy(appearance.phase.begin(),appearance.phase.end(),appearance.eye.begin());
+        c.budget-=21+15+1;
+        for(unsigned axis=0;axis<appearance.phase.size();++axis) {
+            auto &phase=appearance.phase[axis];
+            phase=fp::ee::add(c.fcr31,phase,appearance.rate[axis]);
+            // A signed integral period yields |rate| <= 1. The source
+            // truncates each add, so a phase in [0,1) needs at most one wrap.
+            if(fp::key(phase)>=fp::key(fp::kOne)) {
+                phase=fp::ee::sub(c.fcr31,phase,fp::kOne);
+                c.budget-=6+axis;
+            }
+            const auto negative=fp::key(phase)<fp::key(0u);
+            fpu_compare(c,negative);
+            if(negative) {
+                phase=fp::ee::add(c.fcr31,phase,fp::kOne);
+                fpu_compare(c,false);
+                c.budget-=8;
+            }
+        }
+    }
+    c.budget-=4;
+    if(model->program==9 || model->program==10) {
+        appearance.color=appearance.tint;
+        c.budget-=6;
+    }
+    return model->program;
+}
+
 inline void advance_model_uv(Cpu &c) {
     const auto model=physical(c.r[4].w[0]), common=pointer(model+20);
     const auto layout=model_scroll_layout(pointer(model+76));
+    auto *appearance=at1_model_collection::registry.appearance_for(common);
     constexpr std::uint32_t period=0x3f800000u;
     unsigned destination=common+192;
     for(const auto address:layout->channels) {
@@ -791,9 +861,11 @@ inline void advance_model_uv(Cpu &c) {
                 offset=fp::ee::sub(c.fcr31,offset,period);
             while(fp::key(offset)<fp::key(0u))
                 offset=fp::ee::add(c.fcr31,offset,period);
-            // Common is still read by the model's real fog, clipping and
-            // lighting consumers when material phases overlap those rows.
-            if(ld32(destination+4*axis)!=offset)st32(destination+4*axis,offset);
+            // Coefficients can override other Common parameters, in section order.
+            if(appearance && destination==common+192)appearance->eye[axis]=offset;
+            else if(appearance && destination==common+224)appearance->clip[axis]=offset;
+            else if(appearance && destination==common+240)appearance->color[axis]=offset;
+            else if(ld32(destination+4*axis)!=offset)st32(destination+4*axis,offset);
         }
         destination+=16;
     }
@@ -1455,10 +1527,29 @@ public:
                         const std::shared_ptr<const UvWords> &values,unsigned first) {
         assign(at,count,{0,0,first,values,{},false});
     }
-    void words(unsigned at,const void *data,unsigned count) {
-        assign(at,count,{});
+private:
+    void write_words(unsigned at,const void *data,unsigned count) {
         const auto *bytes=static_cast<const std::uint8_t *>(data);
         for(unsigned i=0;i<count;++i)inline_words_[(at+i)&uv_slot_mask]=uv_word(bytes+16*i);
+    }
+public:
+    void words(unsigned at,const void *data,unsigned count) {
+        assign(at,count,{});
+        write_words(at,data,count);
+    }
+    void common(unsigned address,const std::uint8_t *data,
+                std::optional<std::array<UvWord,3>> appearance={}) {
+        assign(16,52,{});
+        if(appearance) {
+            write_words(16,data,12);
+            write_words(29,data+208,1);
+            inline_words_[30]=(*appearance)[1];
+            inline_words_[31]=(*appearance)[2];
+            write_words(32,data+256,36);
+        } else write_words(16,data,52);
+        // The eye parameter interpolates. Other Common words remain discrete.
+        const auto eye=appearance ? (*appearance)[0] : uv_word(data+192);
+        literal(28,eye,true,address+192);
     }
     void words(unsigned at,std::span<const UvWord> values) {
         assign(at,unsigned(values.size()),{});
@@ -1635,13 +1726,14 @@ inline void bind_micro(unsigned state,bool publish=true) {
             binding.uv.literal(8,binding.headers[0]);binding.uv.literal(9,binding.headers[1]);
         }
     }
-    binding.common=pointer(state+44);source(binding.common,832);
+    binding.common=pointer(state+44);
+    const auto *common=source(binding.common,832).data();
     for(unsigned i=0;i<4;++i)binding.coefficients[i]=binding.common+128+16*i;
     if(publish) {
-        binding.uv.words(16,source(binding.common,832).data(),52);
-        // Common owns this continuous UV/eye parameter. Other raw words,
-        // including wrapped source/output headers, remain discrete values.
-        binding.uv.literal(28,uv_word(source(binding.common+192,16).data()),true,binding.common+192);
+        if(const auto *appearance=at1_model_collection::registry.appearance_for(binding.common))
+            binding.uv.common(binding.common,common,std::array{uv_word(appearance->eye.data()),
+                uv_word(appearance->clip.data()),uv_word(appearance->color.data())});
+        else binding.uv.common(binding.common,common);
     }
 }
 inline void author_part(Cpu &c) {
@@ -1717,15 +1809,12 @@ inline scene_source::Camera model_camera(unsigned common,const scene_source::Mat
     return *field_camera::hold_matrices(common,combined,identity);
 }
 inline scene_source::WorldModelState model_state(const scene_source::Matrix &normal,
-        const std::array<unsigned,4> &coefficients) {
+        const std::array<unsigned,4> &coefficients,const std::array<scene_source::Vector,4> &appearance) {
     scene_source::WorldModelState result;
     result.program=program_index(binding.program);
     result.camera=read<scene_source::Matrix>(binding.common);
     result.normal=normal;
-    result.eye=read<scene_source::Vector>(binding.common+192);
-    result.fog=read<scene_source::Vector>(binding.common+208);
-    result.clip=read<scene_source::Vector>(binding.common+224);
-    result.color=read<scene_source::Vector>(binding.common+240);
+    result.eye=appearance[0];result.fog=appearance[1];result.clip=appearance[2];result.color=appearance[3];
     result.lights=read<scene_source::Basis>(binding.common+256);
     result.light_color=read<std::array<scene_source::Vector,4>>(binding.common+384);
     for(unsigned i=0;i<4;++i)result.coefficients[i]=coefficient_value(coefficients[i]);
@@ -1749,20 +1838,22 @@ inline bool same_model_state(const scene_source::WorldModelState &a,
 // program has no UV expression tied to ordered history.
 class InstanceParameters {
     const scene_source::Matrix &normal_;
+    const std::array<scene_source::Vector,4> &appearance_;
     std::array<unsigned,4> section_coefficients_;
     std::array<unsigned,4> sampled_coefficients_{};
     bool coefficients_changed_{};
     ModelStateLease current_;
 public:
-    InstanceParameters(const scene_source::Matrix &normal,const std::array<unsigned,4> &coefficients) noexcept
-        : normal_(normal),section_coefficients_(coefficients) {}
+    InstanceParameters(const scene_source::Matrix &normal,const std::array<unsigned,4> &coefficients,
+                       const std::array<scene_source::Vector,4> &appearance) noexcept
+        : normal_(normal),appearance_(appearance),section_coefficients_(coefficients) {}
     void bind_coefficients(const std::array<unsigned,4> &coefficients) noexcept {
         section_coefficients_=coefficients;
         coefficients_changed_=sampled_coefficients_!=section_coefficients_;
     }
     ModelStateLease get(const std::shared_ptr<scene_source::WorldUvValue> &uv,ModelStateLease *previous=nullptr) {
         if(current_ && !coefficients_changed_ && current_->uv==uv)return current_;
-        auto value=current_ ? *current_ : model_state(normal_,section_coefficients_);
+        auto value=current_ ? *current_ : model_state(normal_,section_coefficients_,appearance_);
         if(current_ && coefficients_changed_)for(unsigned i=0;i<section_coefficients_.size();++i)
             if(section_coefficients_[i]!=sampled_coefficients_[i])
                 value.coefficients[i]=coefficient_value(section_coefficients_[i]);
@@ -1867,6 +1958,15 @@ public:
         if(plan_.reverse_side)binding.input_side=!binding.input_side;
     }
 };
+inline std::array<scene_source::Vector,4> model_appearance(unsigned common) {
+    if(const auto *appearance=at1_model_collection::registry.appearance_for(common)) {
+        return {std::bit_cast<scene_source::Vector>(appearance->eye),
+            read<scene_source::Vector>(common+208),std::bit_cast<scene_source::Vector>(appearance->clip),
+            std::bit_cast<scene_source::Vector>(appearance->color)};
+    }
+    return read<std::array<scene_source::Vector,4>>(common+192);
+}
+
 inline void draw(Cpu &c,unsigned state) {
     begin_binding(state);
     const auto submit=at1_geometry::world_submit.load(std::memory_order_acquire);
@@ -1877,7 +1977,7 @@ inline void draw(Cpu &c,unsigned state) {
     const auto camera=model_camera(binding.common,view_projection);
     const auto shader_program=program_index(binding.program);
     const auto mode=uv_mode(shader_program);
-    const auto appearance=read<std::array<scene_source::Vector,4>>(binding.common+192);
+    const auto appearance=model_appearance(binding.common);
     const auto common_attributes=read<std::uint32_t>(binding.common+216);
     const auto prepare_uv=at1_geometry::world_uv_prepare.load(std::memory_order_acquire);
     const auto clip=pointer(state+12);
@@ -1900,7 +2000,7 @@ inline void draw(Cpu &c,unsigned state) {
         auto coefficients=binding.coefficients;
         const auto &model=transform.world;
         PartUvEvaluation animation(*part,mode,common_attributes);
-        InstanceParameters parameters(transform.normal,coefficients);
+        InstanceParameters parameters(transform.normal,coefficients,appearance);
         auto *retained=mode==UvMode::animated ? nullptr : &node.instance(part);
         std::shared_ptr<scene_source::WorldUvValue> uv;
         const bool grouped=part->meshes.size()>1;

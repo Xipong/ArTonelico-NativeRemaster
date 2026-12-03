@@ -94,6 +94,7 @@ def original_model_fixture(tmp_path_factory):
         'original_clip_matrix': span('0090', 0x341c70, 0x341cb8),
         'original_clip_bounds': span('0090', 0x342898, 0x342988),
         'original_clip_copy': span('0090', 0x341ef0, 0x341f00),
+        'original_eye_copy': span('0090', 0x342788, 0x3427d8),
         'original_hrchy': span('008E', 0x338c18, 0x338cf0),
         'original_joint_pose': span('008E', 0x3387d0, 0x338c18),
         'original_axis_quaternions': span('008E', 0x338e90, 0x338f98),
@@ -177,6 +178,17 @@ def original_model_fixture(tmp_path_factory):
         ('advance', 0x14fbf8, 0x14fc78, 0x14fca4),
     )
     generated_joints = graph_unit('unit_0013.cpp', transformed['unit_0013.cpp'].decode())
+    for action,unit,start,end in (
+        ('model_appearance','0013',0x14fa04,0x14fb78),
+        ('field_appearance','0014',0x153b24,0x153c98),
+        ('battle_appearance','0073',0x2ceaac,0x2cec0c),
+    ):
+        filename=f'unit_{unit}.cpp'
+        native=generated_joints if unit=='0013' else graph_unit(
+            filename,transformed[filename].decode() if filename in transformed else raw[unit])
+        first,last=f'L_{start:08X}:\n',f'L_{end:08X}:\n'
+        for variant,source in (('original',raw[unit]),('native',native)):
+            parts[f'{variant}_{action}']=source[source.index(first):source.index(last)]+last+f'    c.pc={end:#x}; return;\n'
     for action, start, resume, end in joint_scopes:
         for variant in ('original', 'native'):
             source = raw['0013'] if variant == 'original' else generated_joints
@@ -286,6 +298,29 @@ def original_model_fixture(tmp_path_factory):
 def test_original_model_cull_and_callers(original_model_fixture):
     binary, elf = original_model_fixture
     subprocess.run([str(binary), str(elf)], check=True,
+                   env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+
+
+def test_retail_animated_appearance_and_mesh(original_model_fixture, tmp_path):
+    rpk = os.environ.get('AT1_RPK')
+    if not rpk:
+        pytest.skip('set AT1_RPK for the original animated cloud and sky meshes')
+    from artonelico_resources import decompress_lzr
+    binary, elf = original_model_fixture
+    assets = (
+        ('holse_cloud_03n_va_uv.bin', 0x4acdd000, 23978, '91cd1b9c1da18b066ebfc4d56f131b68013a1e651ac171efb8493e43a6fd6612'),
+        ('nearth_03_uv.bin', 0x4958a000, 36424, 'f1d9c6869f5aa936fc580a2ffe482a54b7b3d542988e7c1c54efcdd92f6d722f'),
+    )
+    paths = []
+    with Path(rpk).open('rb') as archive:
+        for name, offset, size, digest in assets:
+            archive.seek(offset)
+            data = archive.read(size)
+            assert hashlib.sha256(data).hexdigest() == digest
+            path = tmp_path / name
+            path.write_bytes(decompress_lzr(data))
+            paths.append(path)
+    subprocess.run([str(binary), str(elf), '--appearance', *map(str, paths)], check=True,
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
 
 

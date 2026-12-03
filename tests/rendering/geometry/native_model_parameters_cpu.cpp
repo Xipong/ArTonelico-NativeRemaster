@@ -38,16 +38,17 @@ int main() {
     put(alternate,0x7fc54321u);
     put(alternate+4,0x80000000u);
     const std::array<unsigned,4> coefficients{common+128,common+144,common+160,common+176};
-    auto expected=hip_scene::model_state(normal,coefficients);
+    auto appearance=hip_scene::model_appearance(common);
+    auto expected=hip_scene::model_state(normal,coefficients,appearance);
     auto uv=std::make_shared<scene_source::WorldUvValue>();
     expected.uv=uv;
-    hip_scene::InstanceParameters instance(normal,coefficients);
+    hip_scene::InstanceParameters instance(normal,coefficients,appearance);
     const auto first=instance.get(uv);
     equal_parameters(*first,expected);
     for(unsigned mesh=0;mesh<1024;++mesh)assert(instance.get(uv)==first);
 
     auto other_coefficients=coefficients;other_coefficients[2]=alternate;
-    auto expected_other=hip_scene::model_state(normal,other_coefficients);expected_other.uv=uv;
+    auto expected_other=hip_scene::model_state(normal,other_coefficients,appearance);expected_other.uv=uv;
     instance.bind_coefficients(other_coefficients);
     const auto other=instance.get(uv);
     assert(other!=first);
@@ -64,8 +65,8 @@ int main() {
     // queued snapshots survive changes to the current authored state.
     put(common+128,0x7fc98765u);normal[0][0]=std::bit_cast<float>(0x80000000u);
     hip_scene::binding.blend_values[2][3][1]=17.f;
-    hip_scene::InstanceParameters next_instance(normal,coefficients);
-    auto expected_next=hip_scene::model_state(normal,coefficients);expected_next.uv=uv;
+    hip_scene::InstanceParameters next_instance(normal,coefficients,appearance);
+    auto expected_next=hip_scene::model_state(normal,coefficients,appearance);expected_next.uv=uv;
     const auto next=next_instance.get(uv);
     assert(next!=first);
     equal_parameters(*next,expected_next);
@@ -74,7 +75,7 @@ int main() {
     // Missing weighted-pose state must still refuse publication at its first
     // consumer. Sharing cannot invent an initialized blend from another model.
     hip_scene::binding.blend_known=false;
-    hip_scene::InstanceParameters unknown(normal,coefficients);
+    hip_scene::InstanceParameters unknown(normal,coefficients,appearance);
     bool refused=false;
     try {(void)unknown.get({});}catch(const std::runtime_error &) {refused=true;}
     assert(refused);

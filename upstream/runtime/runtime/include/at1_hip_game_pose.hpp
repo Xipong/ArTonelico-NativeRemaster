@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_geometry.hpp"
+#include "at1_model_collection.hpp"
 #include "at1_model_transform.hpp"
 #include "at1_scene_camera.hpp"
 #include "ps2/fpu.hpp"
@@ -703,11 +704,12 @@ struct Visibility {
     bool update_camera(unsigned view, Word &fcr) const {
         constexpr unsigned params_offset=224;
         const std::array<std::pair<Word,unsigned>,2> ranges{{{view,64},{view+params_offset,16}}};
-        const bool rebound=camera.bind<ClipCamera>(view,240,ranges);
-        if (!rebound && !camera.changed()) return false;
+        const auto *model=at1_model_collection::registry.appearance_for(view);
+        const bool rebound=model ? camera.bind<ClipCamera>(view,64) : camera.bind<ClipCamera>(view,240,ranges);
+        if (!rebound && !camera.changed() && (!model || camera_parameters==model->clip)) return false;
         camera.sample();
         const auto matrix=read<Matrix>(view);
-        const auto params=read<std::array<Word,4>>(view+params_offset);
+        const auto params=model ? model->clip : read<std::array<Word,4>>(view+params_offset);
         const bool changed_matrix=std::memcmp(camera_matrix.data(),matrix.data(),sizeof(matrix))!=0;
         const bool changed_params=!have_camera || camera_parameters!=params;
         if (changed_matrix) camera_matrix=matrix;

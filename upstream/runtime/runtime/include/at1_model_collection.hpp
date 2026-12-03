@@ -32,6 +32,13 @@ struct Bounds {
     }
 };
 
+using MaterialVector = std::array<std::uint32_t,4>;
+struct ModelAppearance {
+    std::array<std::uint32_t,2> phase{}, rate{};
+    MaterialVector tint{0x3f800000u,0x3f800000u,0x3f800000u,0x3f800000u};
+    MaterialVector eye{}, clip{}, color{};
+};
+
 struct Model {
     unsigned address{};
     DrawClass type{};
@@ -40,6 +47,8 @@ struct Model {
     std::uint32_t depth{};
     std::uint64_t lifetime{};
     Bounds bounds;
+    unsigned common{};
+    ModelAppearance appearance;
 };
 
 struct ModelRange {
@@ -63,6 +72,7 @@ class Registry {
     }
 
     std::map<unsigned,Model> models;
+    std::map<unsigned,unsigned> common_owners;
     std::array<std::set<unsigned>,3> indices;
     std::uint64_t last_lifetime{};
 
@@ -78,7 +88,7 @@ public:
         address=ram_address::offset(address);
         if(address<16 || (address&15) || !ModelRange{address,1}.valid())
             throw std::runtime_error("invalid native model identity");
-        const auto [it,inserted]=models.try_emplace(address,Model{address,type,program,ready,ready,false,0,0,{}});
+        const auto [it,inserted]=models.try_emplace(address,Model{address,type,program,ready,ready,false,0,0,{},0,{}});
         if(inserted) {
             try { index(type).insert(address); }
             catch(...) { models.erase(it); throw; }
@@ -101,9 +111,29 @@ public:
         const auto it=models.find(ram_address::offset(address));
         if(it==models.end())return false;
         const bool ready=it->second.ready;
+        if(it->second.common)common_owners.erase(it->second.common);
         index(it->second.type).erase(it->first);
         models.erase(it);
         return ready;
+    }
+
+    Model &bind_common(unsigned address,unsigned common) {
+        auto *model=find(address);
+        common=ram_address::offset(common);
+        if(!model || common<16 || (common&15) || common>kRamSize-832)
+            throw std::runtime_error("invalid native model appearance binding");
+        const auto [owner,inserted]=common_owners.try_emplace(common,model->address);
+        if(!inserted && owner->second!=model->address)
+            throw std::runtime_error("HiP Common has multiple model owners");
+        if(model->common && model->common!=common)common_owners.erase(model->common);
+        model->common=common;
+        return *model;
+    }
+
+    ModelAppearance *appearance_for(unsigned common) {
+        const auto owner=common_owners.find(ram_address::offset(common));
+        if(owner==common_owners.end())return nullptr;
+        return &find(owner->second)->appearance;
     }
 
     unsigned next(ModelRange range,unsigned ordinal,CollectionPhase phase) const {
@@ -125,6 +155,8 @@ public:
             s.pod(model.enabled); s.pod(model.visible); s.pod(model.depth);
             s.pod(model.lifetime);
             s.pod(model.bounds);
+            s.pod(model.common);
+            s.pod(model.appearance);
         };
         if(s.saving()) {
             s.pod(last_lifetime);
@@ -145,6 +177,7 @@ public:
                 throw std::runtime_error("invalid native model identity");
             restored.publish(model.address,model.type,model.program,model.ready);
             *restored.find(model.address)=model;
+            if(model.common)restored.bind_common(model.address,model.common);
         }
         restored.last_lifetime=lifetime;
         *this=std::move(restored);

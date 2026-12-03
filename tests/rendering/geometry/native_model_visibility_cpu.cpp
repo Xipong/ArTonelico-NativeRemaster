@@ -101,6 +101,7 @@ void model_call(Cpu &c, unsigned address) {
     case 0x339220: return original_normal_matrix::run(c);
     case 0x341c40: return original_transform_vector::run(c);
     case 0x341ef0: return original_clip_copy::run(c);
+    case 0x342788: return original_eye_copy::run(c);
     case 0x341f00: return original_copy_matrix::run(c);
     case 0x341f68: return original_identity_matrix::run(c);
     case 0x3427d8: return original_multiply_scalar::run(c);
@@ -110,7 +111,7 @@ void model_call(Cpu &c, unsigned address) {
         break;
     case 0x1511f0: ++auxiliary; break;
     case 0x100388: c.r[2].w[0]=0x1900000; break;
-    case 0x1003c0: break;
+    case 0x1003c0: case 0x1028b8: break;
     case 0x10ec9c: case 0x12c888: break;
     case 0x32d5b8: case 0x32d808: case 0x10694c: case 0x33fa78: case 0x33dd00:
         if(native_projector)throw std::runtime_error("native model called retired graphics transport");
@@ -1264,11 +1265,17 @@ void check_original_auv(const char *model_file,const char *auv_file) {
     check(asset.size()==137040 && auv.size()==56 && load<unsigned>(auv.data()+16)==3,
           "retail UV validation assets");
     constexpr unsigned reference=0x1c00000,native=0x1c10000;
-    for(bool enabled:{false,true}) {
+    for(bool enabled:{false,true})for(bool owned:{false,true}) {
         hip_scene::reset_source(true);
+        at1_model_collection::reset();
         at1_geometry::world_resources.clear();
         const auto old=uv_model(reference,asset,auv,enabled);
         const auto now=uv_model(native,asset,auv,enabled);
+        if(owned) {
+            at1_model_collection::publish(now.model,0,8);
+            hip_scene::bind_model_appearance(now.model,now.common);
+            for(const auto offset:{244u,248u,252u})st32(old.common+offset,offset==244 ? bits(.05f) : bits(1.f));
+        }
         scroll_group_stub=old.group;
         scroll_shape_stub=old.shape;
         std::array<hip_scene::UvWord,3> original_data{};
@@ -1279,7 +1286,13 @@ void check_original_auv(const char *model_file,const char *auv_file) {
             original_scroll::run(a);
             advance_model_uv(b);
             check(a.pc==b.pc && b.pc==0x123450,"UV animation returns to the model draw site");
-            check(std::memcmp(g_ram+old.common,g_ram+now.common,832)==0,"retail Common phase writes vs original");
+            if(owned) {
+                const auto appearance=hip_scene::model_appearance(now.common);
+                check(std::memcmp(g_ram+old.common+192,appearance.data(),64)==0,
+                      "retail AUV overlap with native eye and Clip parameters");
+                check(ld32(now.common+192)==0x1e1e1e1eu && ld32(now.common+224)==0x1e1e1e1eu,
+                      "retail AUV kept a single native appearance owner");
+            } else check(std::memcmp(g_ram+old.common,g_ram+now.common,832)==0,"retail Common phase writes vs original");
             if(enabled)for(unsigned i=0;i<original_data.size();++i) {
                 const auto actual=hip_scene::coefficient_value(now.rows[i]);
                 const auto expected=hip_scene::read<scene_source::Vector>(old.rows[i]);
@@ -1304,6 +1317,176 @@ void check_original_auv(const char *model_file,const char *auv_file) {
         at1_geometry::world_resources.release(now.shape,4096);
         check(hip_scene::coefficient_value(now.rows[0])[0]==.9f,"retired UV allocation releases its accumulator");
     }
+}
+
+void check_appearance_authors() {
+    using at1_model_collection::MaterialVector;
+    constexpr unsigned authored=0x5930a0, old_model=0x1800000, new_model=0x1810000;
+    constexpr unsigned old_common=0x1820000, new_common=0x1821000;
+    const auto properties=[](unsigned address) {
+        return hip_scene::read<MaterialVector>(address);
+    };
+    const auto stage=[](unsigned model,unsigned descriptor,bool battle) {
+        Cpu c{};
+        c.budget=100000;
+        set32(c.r[29],sp);
+        if(battle) {
+            set32(c.r[13],1);
+            set32(c.r[16],model-1056);
+            set32(c.r[18],descriptor);
+            set32(c.r[20],608);set32(c.r[22],608);
+            set32(c.r[23],authored+64);
+            st32(model-1056+31456,0);
+        } else {
+            set32(c.r[13],608);
+            set32(c.r[17],descriptor);
+            set32(c.r[18],authored);
+            set32(c.r[20],model);
+            set32(c.r[23],model);
+            st32(sp+260,model);
+            st32(model+30504,0);
+        }
+        return c;
+    };
+    unsigned checked{};
+    for(unsigned descriptor=0;descriptor<364;++descriptor) {
+        const auto program=ld32(authored+96*descriptor+8);
+        if(program!=6 && program!=7 && program!=9 && program!=10)continue;
+        ++checked;
+        for(const bool battle:{false,true}) {
+            at1_model_collection::reset();
+            for(const auto model:{old_model,new_model}) {
+                const auto common=model==old_model ? old_common : new_common;
+                std::memset(g_ram+model,0,608);
+                std::memset(g_ram+common,0,832);
+                for(unsigned lane=0;lane<4;++lane)st32(model+576+4*lane,bits(1.f));
+                st32(model+20,common);st32(model+44,program);
+                st32(common+244,bits(.05f));st32(common+248,bits(1.f));st32(common+252,bits(1.f));
+            }
+            at1_model_collection::publish(new_model,0,program);
+            hip_scene::bind_model_appearance(new_model,new_common);
+            auto old=stage(old_model,descriptor,battle), now=stage(new_model,descriptor,battle);
+            if(battle) {
+                original_battle_appearance::run(old);native_battle_appearance::run(now);
+            } else {
+                original_field_appearance::run(old);native_field_appearance::run(now);
+            }
+            auto &appearance=at1_model_collection::registry.find(new_model)->appearance;
+            check(old.pc==now.pc && old.budget==now.budget && old.fcr31==now.fcr31,
+                  "retail HiP appearance author schedule and numeric state");
+            check(appearance.rate==hip_scene::read<hip_scene::UvWord>(old_model+552) &&
+                  appearance.tint==properties(old_model+576),
+                  "field and battle select authored motion periods and scaled RGBA");
+            for(unsigned axis=0;axis<2;++axis) {
+                appearance.phase[axis]=appearance.rate[axis]&fp::kSign ? 0u : 0x3f7fffffu;
+                st32(old_model+544+4*axis,appearance.phase[axis]);
+            }
+            for(unsigned index=0;index<4;++index) {
+                st32(0xc26a00+4*index,bits(float(index)+.125f));
+                st32(0xc26a40+4*index,bits(float(index)+.625f));
+            }
+            for(unsigned step=0;step<4;++step) {
+                if(step==1) {
+                    hip_scene::model_fade_rgb(new_model,bits(.25f));
+                    hip_scene::model_fade_alpha(new_model,bits(.5f));
+                    for(unsigned lane=0;lane<4;++lane)st32(old_model+576+4*lane,bits(lane<3 ? .25f : .5f));
+                }
+                old=Cpu{};now=Cpu{};old.budget=now.budget=100000;
+                set32(old.r[4],old_common);set32(now.r[4],new_common);
+                set32(old.r[17],old_model);set32(now.r[17],new_model);
+                original_model_appearance::run(old);native_model_appearance::run(now);
+                const auto applied=hip_scene::model_appearance(new_common);
+                check(old.pc==now.pc && old.budget==now.budget && old.fcr31==now.fcr31,
+                      "retail HiP appearance update preserves clock and following source callback");
+                check(std::memcmp(g_ram+old_common+192,applied.data(),64)==0 &&
+                      appearance.phase==hip_scene::read<hip_scene::UvWord>(old_model+544),
+                      "native render uses the pre-tick phase and complete tint including alpha");
+                check(ld32(new_common+192)==0 && ld32(new_common+224)==0 &&
+                      ld32(new_model+544)==0 && ld32(new_model+552)==0,
+                      "HiP draw keeps no guest appearance or phase mirror");
+            }
+        }
+    }
+    check(checked==244,"retail Banks 6, 7, 9 and 10 descriptor coverage");
+    const auto expected=*at1_model_collection::registry.appearance_for(new_common);
+    state::Writer checkpoint;
+    at1_model_collection::registry.state(checkpoint);
+    at1_model_collection::reset();
+    check(!at1_model_collection::registry.appearance_for(new_common),"model reset removes Common ownership");
+    state::Reader restored(checkpoint.out.data(),checkpoint.out.size());
+    at1_model_collection::registry.state(restored);
+    check(at1_model_collection::registry.appearance_for(new_common)->phase==expected.phase &&
+          at1_model_collection::registry.appearance_for(new_common)->clip==expected.clip,
+          "HiP appearance round trip reconstructs reverse Common ownership");
+    check(at1_model_collection::retire(new_model) && !at1_model_collection::registry.appearance_for(new_common),
+          "model retirement releases Common ownership");
+}
+
+void check_retail_appearance_asset(const char *file,unsigned program,unsigned shape_offset) {
+    constexpr unsigned authored=0x5930a0, model=0x1830000, common=0x1831000;
+    constexpr unsigned reference=0x1840000, reference_common=0x1841000;
+    constexpr unsigned resource=0x1870000, shape_state=0x18a0000, part_table=shape_state+64;
+    constexpr unsigned micro=shape_state+128, program_table=micro+64, flags_table=micro+80;
+    std::ifstream input(file,std::ios::binary);
+    const std::vector<std::uint8_t> asset((std::istreambuf_iterator<char>(input)),{});
+    check(asset.size()>shape_offset+64,"retail animated Shape asset size");
+    const auto shape=resource+shape_offset;
+    std::memcpy(g_ram+resource,asset.data(),asset.size());
+    check(ld32(shape+12)==1,"retail animated Shape contains one Part");
+    st32(shape_state,shape);st32(shape_state+56,part_table);st32(shape_state+16,250);
+    st32(part_table,shape+16);
+    const auto part=hip_scene::prepare_part(shape_state,0);
+    check(!part->meshes.empty() && part->meshes.front().source_geometry,
+          "retail animated Shape prepares addressable local geometry");
+
+    unsigned descriptor{};
+    const std::string_view authored_name=program==7 ? "lw/holse_main_B/holse_cloud_03n_va_uv" : "lw/nearth/nearth_03_uv";
+    for(;descriptor<364;++descriptor) {
+        const auto row=authored+96*descriptor;
+        const auto name=ld32(row+4);
+        if(name && authored_name==reinterpret_cast<const char*>(g_ram+name) &&
+           ld32(row+8)==program && ld32(row+48)==3000 && ld32(row+52)==std::uint32_t(-8000))break;
+    }
+    check(descriptor<364,"retail cloud and sky motion uses signed authored periods");
+    auto old=Cpu{}, now=Cpu{};
+    for(const auto &[object,node]:{std::pair{model,common},std::pair{reference,reference_common}}) {
+        std::memset(g_ram+object,0,608);
+        std::memset(g_ram+node,0,832);
+        st32(object+20,node);st32(object+44,program);
+        st32(node+244,bits(.05f));st32(node+248,bits(1.f));st32(node+252,bits(1.f));
+    }
+    at1_model_collection::publish(model,0,program);
+    hip_scene::bind_model_appearance(model,common);
+    const auto setup=[&](Cpu &cpu,unsigned object) {
+        set32(cpu.r[13],608);set32(cpu.r[17],descriptor);set32(cpu.r[18],authored);
+        set32(cpu.r[20],object);set32(cpu.r[23],object);set32(cpu.r[29],sp);
+        st32(sp+260,object);st32(object+30504,0);
+    };
+    setup(old,reference);original_field_appearance::run(old);
+    setup(now,model);native_field_appearance::run(now);
+    st32(micro+32,0);st32(micro+36,program_table);st32(micro+40,flags_table);
+    st32(micro+44,common);st32(micro+52,1);
+    st32(program_table,hip_scene::programs[program]);st32(flags_table,0);
+    const std::array coefficients{common+128,common+144,common+160,common+176};
+    for(unsigned tick=0;tick<6;++tick) {
+        set32(old.r[4],reference_common);set32(now.r[4],common);
+        set32(old.r[17],reference);set32(now.r[17],model);
+        original_model_appearance::run(old);native_model_appearance::run(now);
+        hip_scene::bind_micro(micro);
+        const auto appearance=hip_scene::model_appearance(common);
+        const auto renderer=hip_scene::model_state({},coefficients,appearance);
+        check(renderer.program==program && std::memcmp(&renderer.eye,g_ram+reference_common+192,16)==0 &&
+              std::memcmp(&renderer.color,g_ram+reference_common+240,16)==0,
+              "retail sky or cloud publishes original appearance to its real shader program");
+        for(const auto &[slot,offset]:{std::pair{28u,192u},std::pair{30u,224u},std::pair{31u,240u}}) {
+            const auto value=hip_scene::binding.uv.sample(slot,tick);
+            check(value->source->literal==hip_scene::read<hip_scene::UvWord>(reference_common+offset),
+                  "retail typed appearance supplies original UV lineage words");
+        }
+        check(hip_scene::prepare_part(shape_state,0)==part,
+              "moving sky or cloud texture reuses its retail geometry");
+    }
+    check(at1_model_collection::retire(model),"retail animated model retires");
 }
 
 void check_inventory_model(const char *path,bool mixed) {
@@ -1568,7 +1751,7 @@ void long_mixed_model_sections() {
 }
 
 int main(int argc,char**argv) { try {
-    using namespace ps2;check(argc==2||argc==4||argc==6,"ELF and optional Inventory models required");
+    using namespace ps2;check(argc==2||argc==4||argc==5||argc==6,"ELF and optional model resources required");
     std::ifstream input(argv[1],std::ios::binary);const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
     check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
     if(argc==4) {
@@ -1576,11 +1759,19 @@ int main(int argc,char**argv) { try {
         std::cout<<checks<<" retail HiP UV author and phase checks PASS (ASan/UBSan)\n";
         return 0;
     }
+    if(argc==5) {
+        check(std::string_view(argv[2])=="--appearance","retail animated resources mode");
+        check_retail_appearance_asset(argv[3],7,0x82c0);
+        check_retail_appearance_asset(argv[4],10,0x22c0);
+        std::cout<<checks<<" retail animated resource checks PASS (ASan/UBSan)\n";
+        return 0;
+    }
     if(argc==6) {
         for(int i=2;i<argc;++i)check_inventory_model(argv[i],i==2);
         std::cout<<checks<<" retail Inventory constructor and native publication checks PASS (ASan/UBSan)\n";
         return 0;
     }
+    check_appearance_authors();
     check_hierarchy_and_attachment();
     check_keyed_animation();
     check_scripted_joint_authors();
