@@ -8,6 +8,12 @@ else
     # A native abort otherwise leaves only SIGABRT in the Python traceback.
     # Capture a bounded backtrace from the same fixture without turning the
     # original failure into a successful retry.
+    if [[ -x "$RUNNER_TEMP/hal-compute/hal-resource-order" ]] && ! command -v gdb >/dev/null; then
+        timeout 120s sudo apt-get install -y --no-install-recommends gdb || {
+            timeout 60s sudo apt-get update -qq &&
+                timeout 120s sudo apt-get install -y --no-install-recommends gdb
+        } || true
+    fi
     if command -v gdb >/dev/null && [[ -x "$RUNNER_TEMP/hal-compute/hal-resource-order" ]]; then
         timeout 90s xvfb-run -a gdb --batch -ex 'set pagination off' -ex run \
             -ex 'thread apply all bt 16' --args \
