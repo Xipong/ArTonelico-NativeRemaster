@@ -442,6 +442,7 @@ struct Overlay {
     std::uint32_t x = 0, y = 0, width = 0, height = 0;
     bool on = false;
 } g_overlay;
+bool prepare_overlay_resources(std::uint64_t bytes);
 struct WindowLayer {
     at1::window_ui::Packet packet;
     // Presentation tickets belong to a source frame; unchanged GPU data does not.
@@ -4752,6 +4753,13 @@ bool attach_surface(const SurfaceTarget &target) {
     const bool window_ready = make_window_ui_pipeline();
     const auto ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
     std::fprintf(stderr,"[gpu] window UI pipeline prepared in %.2f ms (%s)\n",ms,window_ready ? "ready" : "unavailable");
+    // Settings/notifications use a separate compositor. Its immutable shader
+    // and layout also belong to the surface, not the first menu-open event.
+    const auto overlay_begin=std::chrono::steady_clock::now();
+    const bool overlay_ready=prepare_overlay_resources(1u<<20);
+    std::fprintf(stderr,"[gpu] settings overlay prepared in %.2f ms (%s)\n",
+        std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-overlay_begin).count(),
+        overlay_ready ? "ready" : "unavailable");
     return true;
 }
 
@@ -5387,6 +5395,39 @@ bool make_overlay_pipeline(OverlayAllocation &pending) {
     return pending.rect != nullptr;
 }
 
+bool prepare_overlay_resources(std::uint64_t bytes) {
+    if (!g_device || !g_surface || !bytes) return false;
+    const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize);
+    if (bytes>limit) return false;
+    const bool new_pipeline=!g_overlay.pipeline || g_overlay.format!=g_surface_format;
+    if (new_pipeline || bytes>g_overlay.capacity || !g_overlay.group) {
+        // WGPU can return non-null error objects. No partial transaction is
+        // published until validation/OOM scopes and every handle are checked.
+        OverlayAllocation pending;
+        if (new_pipeline && !make_overlay_pipeline(pending)) return false;
+        const auto capacity=std::min(limit,std::max<std::uint64_t>(bytes,1u<<20));
+        pending.pixels=make_optional_overlay_buffer(capacity,At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst);
+        if (!pending.pixels) return false;
+        At1HalBindGroupEntry be[2] = {AT1_HAL_BIND_GROUP_ENTRY_INIT, AT1_HAL_BIND_GROUP_ENTRY_INIT};
+        be[0].binding=0;be[0].buffer=pending.pixels;be[0].size=AT1_HAL_WHOLE_SIZE;
+        be[1].binding=1;be[1].buffer=new_pipeline?pending.rect:g_overlay.rect;be[1].size=16;
+        auto bd=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        bd.layout=new_pipeline?pending.layout:g_overlay.layout;bd.entryCount=2;bd.entries=be;
+        pending.group=at1HalDeviceCreateBindGroup(g_device,&bd);
+        if (!pending.group) return false;
+        std::swap(g_overlay.group,pending.group);
+        std::swap(g_overlay.pixels,pending.pixels);
+        g_overlay.capacity=capacity;
+        if (new_pipeline) {
+            std::swap(g_overlay.pipeline,pending.pipeline);
+            std::swap(g_overlay.layout,pending.layout);
+            std::swap(g_overlay.rect,pending.rect);
+            g_overlay.format=g_surface_format;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height, std::uint32_t x, std::uint32_t y) {
@@ -5401,32 +5442,7 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
     const auto texels=std::uint64_t(width)*height;
     if (texels>limit/4) { hide(); return; }
     const std::uint64_t bytes=texels*4;
-    const bool new_pipeline=!g_overlay.pipeline || g_overlay.format!=g_surface_format;
-    if (new_pipeline || bytes>g_overlay.capacity || !g_overlay.group) {
-        // WGPU can return non-null error objects. No partial transaction is
-        // published until validation/OOM scopes and every handle are checked.
-        OverlayAllocation pending;
-        if (new_pipeline && !make_overlay_pipeline(pending)) { hide(); return; }
-        const auto capacity=std::min(limit,std::max<std::uint64_t>(bytes,1u<<20));
-        pending.pixels=make_optional_overlay_buffer(capacity,At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst);
-        if (!pending.pixels) { hide(); return; }
-        At1HalBindGroupEntry be[2] = {AT1_HAL_BIND_GROUP_ENTRY_INIT, AT1_HAL_BIND_GROUP_ENTRY_INIT};
-        be[0].binding=0;be[0].buffer=pending.pixels;be[0].size=AT1_HAL_WHOLE_SIZE;
-        be[1].binding=1;be[1].buffer=new_pipeline?pending.rect:g_overlay.rect;be[1].size=16;
-        auto bd=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
-        bd.layout=new_pipeline?pending.layout:g_overlay.layout;bd.entryCount=2;bd.entries=be;
-        pending.group=at1HalDeviceCreateBindGroup(g_device,&bd);
-        if (!pending.group) { hide(); return; }
-        std::swap(g_overlay.group,pending.group);
-        std::swap(g_overlay.pixels,pending.pixels);
-        g_overlay.capacity=capacity;
-        if (new_pipeline) {
-            std::swap(g_overlay.pipeline,pending.pipeline);
-            std::swap(g_overlay.layout,pending.layout);
-            std::swap(g_overlay.rect,pending.rect);
-            g_overlay.format=g_surface_format;
-        }
-    }
+    if (!prepare_overlay_resources(bytes)) { hide(); return; }
     at1HalQueueWriteBuffer(g_queue,g_overlay.pixels,0,rgba,bytes);
     const std::uint32_t rect[4]={x,y,width,height};
     at1HalQueueWriteBuffer(g_queue,g_overlay.rect,0,rect,sizeof rect);

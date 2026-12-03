@@ -79,6 +79,7 @@ void reset() {
     g_instance = nullptr; g_adapter = nullptr; g_device = nullptr; g_surface = nullptr;
     g_surface_target = {};
     g_blit = nullptr; g_mode = Mode::off;
+    g_overlay = {};
     incompatible_mask = empty_caps_mask = 0;
     surfaces_created = surfaces_released = caps_queried = caps_freed = devices_requested = 0;
     expect_surface = live_surface = caps_validated = false;
@@ -612,6 +613,8 @@ int main(int argc, char **argv) {
             check(fake::caps_freed == fake::caps_queried, "startup capabilities allocation leaked");
             g_mode = Mode::primary;
             check(attach_surface(fake::target), "prepared surface attach failed");
+            check(g_overlay.pipeline && g_overlay.layout && g_overlay.group && g_overlay.pixels &&
+                  g_overlay.rect && !g_overlay.on,"surface attach left the first settings compositor cold or visible");
             check(fake::surfaces_created-fake::surfaces_released==int(fake::live_surface),"surface attachment leaked a prior resource");
             auto other = fake::target; ++other.window;
             check(!prepare_surface(other) && g_surface == fake::surface, "different target silently reused startup surface");

@@ -1346,6 +1346,7 @@ int main(int argc, char **argv) {
         fake::expect_ack(++expected, 600, false);
         g_surface = reinterpret_cast<At1HalSurface>(1);
         g_surface_format=At1HalTextureFormat_RGBA8Unorm;
+        g_device=reinterpret_cast<At1HalDevice>(2);
         g_video_limits.maxBufferSize=g_video_limits.maxStorageBufferBindingSize=8u<<20;
         std::vector<std::uint32_t> panel(800*800,0xff123456);
         const auto overlay_visible=[&] {
@@ -1359,8 +1360,12 @@ int main(int argc, char **argv) {
         set_overlay(panel.data(),16,16,0,0);
         check(!overlay_visible() && fake::overlay_allocated-fake::overlay_released==resources_before,
               "failed overlay pipeline creation drew pixels or leaked GPU resources");
+        check(prepare_overlay_resources(1u<<20) && !g_overlay.on,
+              "surface preparation displayed a menu before its first open");
+        const auto prepared_overlay=fake::overlay_allocated;
         set_overlay(panel.data(),16,16,0,0);
-        check(overlay_visible(),"same-size overlay retry did not draw");
+        check(overlay_visible() && fake::overlay_allocated==prepared_overlay,
+              "first menu open did not use the already prepared compositor");
         fake::fail_overlay_group=true;
         set_overlay(panel.data(),800,800,0,0);
         check(!overlay_visible(),"failed overlay resize drew stale pixels");
