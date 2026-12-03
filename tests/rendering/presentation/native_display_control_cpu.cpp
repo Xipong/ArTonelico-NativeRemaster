@@ -101,6 +101,10 @@ void upload_surface_rgb24(std::uint64_t,unsigned,unsigned,std::span<const std::u
 void draw_raster_band(const State &,const Vertex *,const ::at1::display_resources::RasterBand &) {
     std::abort();
 }
+std::optional<scene_source::RoomViewport> room_viewport(const Context &) {
+    // Room visibility certification belongs to the GPU path, not this fixture.
+    std::abort();
+}
 void draw(const State &,const Vertex *,int,std::uint32_t){std::abort();}
 bool dialogue_scope(at1::dialogue_scene::Edge,const at1::dialogue_scene::Ticket &){std::abort();}
 bool draw_native_ui(const State &,const at1::native_ui::Canvas &,const char **){std::abort();}
