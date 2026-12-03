@@ -453,9 +453,14 @@ int main(int argc, char **argv) {
         install(source, {op(0x05e),17,19, op(0x0f0),6,2, op(0x0d0),5,2,
                          op(0x057),6, op(0x0d3),6, op(0x057),7, op(0x031),81, op(0x058), op(0x03f)});
         install(nested, {op(0x031),17, op(0x03f)});
-        st32(context + 1184 + 6 * 4, 9);
-        st32(context + 1184 + 7 * 4, 13);
-        st32(context + 23272, 1);
+        st32(context + 8, source);
+        auto linker = make(source, 0x195b10);
+        at1_event_vm::link_labels(linker);
+        check(at1_event_vm::label_target(context, 6) == 9 && at1_event_vm::label_target(context, 7) == 13 &&
+              at1_event_vm::label_target(context, 49) == UINT32_MAX, "event choice labels were linked incorrectly");
+        at1_event_vm::set_branch_selector(context, 1);
+        fill_ram(context + 1184, 0xac, 50 * 4);
+        st32(context + 23272, 0xacedacedu);
         st8(actor, 1);
         nested_dialogue = true;
         blocked = 0x18bdd0;
@@ -466,11 +471,14 @@ int main(int argc, char **argv) {
               wait_argument == 8,
               "frame barriers, embedded dialogue, or dynamic actor resolution changed");
         roundtrip();
+        check(at1_event_vm::branch_selector(context) == 1 && at1_event_vm::label_target(context, 7) == 13,
+              "checkpoint lost the event branch selector or its target");
         set32(cpu.r[2], UINT32_MAX);  // Choice service resumes with no answer yet.
         at1_event_vm::run(cpu, resume, 0);
         check(cpu.pc == done && cpu.r[29].w[0] == stack && cpu.r[2].w[0] == 17 &&
               choices == 2 && frame_calls == 5 && effects == std::vector<unsigned>({0x031, 0x031}) &&
-              ld32(source + 5 * 4) == 2 && ld8(context + 1118) == 2,
+              ld32(source + 5 * 4) == 2 && ld8(context + 1118) == 2 &&
+              ld32(context + 1184 + 7 * 4) == 0xacacacacu && ld32(context + 23272) == 0xacedacedu,
               "restored choice did not wait, branch, and present on the same script frames");
 
         install(source, {op(0x031),1, op(0x031),2, op(0x0d8), op(0x031),3, op(0x03f)});

@@ -4,6 +4,7 @@
 #include "at1_screen_material_source.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/state.hpp"
+#include <algorithm>
 #include <map>
 #include <stdexcept>
 #include <utility>
@@ -24,8 +25,7 @@ constexpr std::uint32_t dialogue_available = 0x00863dd0;
 constexpr std::uint32_t cue_state = 981;
 constexpr std::uint32_t skip_state = 1114;
 constexpr std::uint32_t text_status = 1118;
-constexpr std::uint32_t label_table = 1184;
-constexpr std::uint32_t branch_value = 23272;
+constexpr std::uint32_t context_minimum_bytes = 23276;
 constexpr std::uint32_t absent_label = 0xffffffffu;
 
 enum class Phase : std::uint8_t {
@@ -83,16 +83,6 @@ struct Execution {
         cursor = static_cast<std::uint32_t>(program->command_index(word));
     }
 
-    std::uint32_t destination(std::uint32_t label) const {
-        // Stack programs can reference the parent's label table. Campaign
-        // labels come from the mounted program that defined them.
-        if (campaign && !secondary && label < event::label_slots)
-            return program->labels.entries[label];
-        const auto address = context + label_table + label * 4;
-        if (address < 0x100000 || address > kRamSize - 4)
-            throw std::runtime_error("invalid event label address");
-        return ld32(address);
-    }
 };
 
 using Invocation = std::pair<int, std::uint32_t>;
@@ -118,7 +108,7 @@ bool valid_invocation(Invocation id, const Execution &execution) {
     const auto [thread, stack] = id;
     const auto stack_size = execution.secondary ? 64u : 96u;
     return thread >= 0 && thread < 256 && stack >= 0x100000 && stack <= kRamSize - stack_size &&
-           execution.context >= 0x100000 && execution.context <= kRamSize - branch_value - 4 &&
+           execution.context >= 0x100000 && execution.context <= kRamSize - context_minimum_bytes &&
            !((stack | execution.context) & 3) && !(execution.caller & 3) &&
            execution.phase <= Phase::wait_voice && execution.wake <= Wake::mode &&
            execution.wake_state <= (execution.wake == Wake::overlays ? 7u : 1u);
@@ -338,6 +328,28 @@ void end_context(std::uint32_t address) {
     wake_overlays(address, 0);
 }
 
+void publish_labels(std::uint32_t address, const event::LabelIndex &index) {
+    auto &scene = context_state(address);
+    scene.labels = index.entries;
+    scene.label_words = index.words;
+}
+
+std::uint32_t label_target(std::uint32_t address, std::uint32_t label) {
+    const auto scene = contexts.find(address);
+    if (scene == contexts.end() || !scene->second.label_words)
+        throw std::runtime_error("event context has no linked labels");
+    const auto &labels = scene->second.labels;
+    return label < labels.size() ? labels[label] : absent_label;
+}
+
+void set_branch_selector(std::uint32_t address, std::uint32_t value) {
+    context_state(address).branch_selector = value;
+}
+
+std::uint32_t branch_selector(std::uint32_t address) {
+    return context_state(address).branch_selector;
+}
+
 void snap_overlay(std::uint32_t address, OverlayLayer layer, std::uint32_t value) {
     auto& scene = context_state(address);
     scene.overlay(layer).snap(value);
@@ -536,7 +548,7 @@ void run(Cpu &c, std::uint32_t entry, std::uint32_t depth) {
                 complete(c, execution, true, execution.dispatch_more);
                 break;
             case CommandKind::branch: {
-                const auto word = execution.destination(command.operands[0] + ld32(context + branch_value));
+                const auto word = label_target(context, command.operands[0] + branch_selector(context));
                 c.budget -= word == absent_label ? 13 : 12;
                 if (word != absent_label) execution.set_destination(word);
                 complete(c, execution, false, execution.dispatch_more);
@@ -652,7 +664,7 @@ void run(Cpu &c, std::uint32_t entry, std::uint32_t depth) {
             const auto option = c.r[2].w[0];
             c.budget -= 4;
             if (option != absent_label) {
-                const auto word = execution.destination(execution.current().operands[0] + option);
+                const auto word = label_target(context, execution.current().operands[0] + option);
                 c.budget -= 10;
                 if (word != absent_label) execution.set_destination(word);
             }
@@ -793,6 +805,9 @@ void state(ps2::state::Stream &s) {
     const auto scene_count = s.count(contexts.size());
     const auto transfer_scene = [&](EventContext& scene) {
         s.pod(scene.thread);
+        s.pod(scene.branch_selector);
+        s.pod(scene.label_words);
+        if (scene.label_words) s.pod(scene.labels);
         auto& wait = scene.wait;
         s.pod(wait.clock);
         s.pod(wait.deadline);
@@ -822,8 +837,12 @@ void state(ps2::state::Stream &s) {
             s.pod(address);
             transfer_scene(scene);
             const auto& wait = scene.wait;
-            if (address < 0x100000 || address > kRamSize - branch_value - 4 || (address & 3) ||
+            if (address < 0x100000 || address > kRamSize - context_minimum_bytes || (address & 3) ||
                 scene.thread < 0 || scene.thread >= 256 || wait.clock > UINT64_MAX - 0x8000u ||
+                scene.label_words > kRamSize / 4 ||
+                (scene.label_words && std::ranges::any_of(scene.labels, [&](auto target) {
+                    return target != absent_label && target >= scene.label_words;
+                })) ||
                 (wait.frame_pending && (!wait.active || wait.deadline <= wait.clock ||
                                         wait.deadline - wait.clock > 0x7fffu))) {
                 throw std::runtime_error("invalid event wait context");

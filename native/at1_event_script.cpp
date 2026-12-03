@@ -210,9 +210,7 @@ void link_labels(Cpu &cpu) {
     if (table.overlaps(guest.range(labels.words)) || table.overlaps({width_address, width_bytes}))
         throw std::runtime_error("overlapping event label table");
 
-    for (unsigned i = 0; i < labels.entries.size(); ++i)
-        st32(table.start + i * 4, labels.entries[i]);
-
+    publish_labels(guest.context, labels);
     cpu.r[2].d[0] = labels.words;
     const auto cost = labels.commands ? 371 + 16 * labels.commands + 5 * labels.definitions : 363;
     retire(cpu, static_cast<std::int32_t>(cost));
