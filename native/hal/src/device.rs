@@ -25,6 +25,19 @@ fn require_api_version(version: u32, owner: &str) -> Result<(), String> {
     Ok(())
 }
 
+// Inline shader creation is an optional CPU-side optimization, not a
+// renderer requirement. Keep the existing cached VkShaderModule path on
+// the proprietary Windows AMD ICD while investigating startup AVs.
+// An explicit A/B override may re-enable it only if advertised.
+fn select_inline_spirv(
+    supported: bool,
+    driver_id: vk::DriverId,
+    windows: bool,
+    opt_in: bool,
+) -> bool {
+    supported && (!windows || driver_id != vk::DriverId::AMD_PROPRIETARY || opt_in)
+}
+
 pub(crate) struct Instance {
     pub entry: ash::Entry,
     pub raw: ash::Instance,
@@ -651,7 +664,18 @@ pub unsafe extern "C" fn at1HalSelectAdapter(
             _ => 3,
         }
     });
-    candidates.into_iter().next().map_or(ptr::null_mut(), |a| {
+    candidates.into_iter().next().map_or(ptr::null_mut(), |mut a| {
+        let inline = select_inline_spirv(
+            a.maintenance5,
+            a.driver_id,
+            cfg!(windows),
+            std::env::var_os("AT1_HAL_INLINE_SPIRV").is_some_and(|v| v == "1"),
+        );
+        if a.maintenance5 && !inline {
+            eprintln!("[at1-vulkan] Windows AMD ICD: using cached VkShaderModule objects");
+            // No other owner has been handed this candidate yet.
+            Arc::get_mut(&mut a).unwrap().maintenance5 = false;
+        }
         if a.instance.gpu_profile {
             eprintln!(
                 "[at1-vulkan] adapter={:?} driver={} {} api={}.{}.{}",
@@ -1217,6 +1241,18 @@ mod tests {
             assert!(require_api_version(vk::make_api_version(0, 1, 4, 352), owner).is_ok());
             assert!(require_api_version(vk::make_api_version(0, 1, 5, 0), owner).is_ok());
         }
+    }
+
+    #[test]
+    fn windows_amd_uses_cached_shader_modules_unless_explicitly_requested() {
+        let amd = vk::DriverId::AMD_PROPRIETARY;
+        let mesa = vk::DriverId::MESA_LLVMPIPE;
+        assert!(!select_inline_spirv(true, amd, true, false));
+        assert!(select_inline_spirv(true, amd, true, true));
+        assert!(select_inline_spirv(true, amd, false, false));
+        assert!(select_inline_spirv(true, mesa, true, false));
+        assert!(!select_inline_spirv(false, amd, true, true));
+        assert!(!select_inline_spirv(false, mesa, false, false));
     }
 
     extern "C" {
