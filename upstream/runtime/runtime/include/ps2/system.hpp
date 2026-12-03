@@ -153,7 +153,6 @@ bool wait_render_deadline(std::chrono::steady_clock::time_point deadline,
 void wake_render_thread();
 bool parse_press(const std::string &spec, Press &press);
 bool parse_axis(const std::string &spec, AxisPress &press);
-double gpu_busy_ms();
 std::uint64_t frames_run();
 std::uint64_t primitives_drawn();
 // pad 0 is the first controller port, pad 1 the second, which starts unplugged

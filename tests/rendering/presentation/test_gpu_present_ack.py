@@ -53,7 +53,7 @@ def presentation_scopes(source: str) -> str:
     const bool async = post::enabled() && (!present_view || post::g_present_texture);
     const bool card_work = false;
     post::g_presented_async = false;
-    const bool measure = false, post_writes = post::mode() == 1;
+    const bool post_writes = post::mode() == 1;
     const bool post_blit = post::g_blit_pending && post_writes && present_view;
     // Controlled raster boundary; real immutable picture selection and receipt
     // handover/completion remain below. No test treats submit as presentation.
