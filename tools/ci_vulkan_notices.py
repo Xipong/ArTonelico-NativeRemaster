@@ -124,7 +124,7 @@ def prepare(out):
     with ThreadPoolExecutor(max_workers=4) as pool:
         records=list(pool.map(collect_package,[p for p in packages if 'source' in p]))
     hal=next(r for r in records if r['name']=='naga')
-    chunks=['Ar tonelico native Vulkan 1.3 renderer (ash, Naga and gpu-allocator).\n'
+    chunks=['Ar tonelico native Vulkan 1.4 renderer (ash, Naga and gpu-allocator).\n'
             'Dependencies bound by native/hal/Cargo.lock, including build/other-platform crates.\n'
             'The Rust standard library is MIT OR Apache-2.0, copyright The Rust Project Developers.\n'
             'No claim of exact linked-crate selection.\n']

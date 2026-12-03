@@ -1,6 +1,6 @@
 # Сборка единственного native PC player
 
-Поддерживается один полный профиль `at1-native-pc-v1`: **SDL2 + нативный Vulkan 1.3 + встроенный `ArTonelico.exe`**. Исходники runtime находятся в `upstream/runtime`; общий список обязательных преобразований — `NATIVE_TRANSFORMS` в `tools/build_windows.py`.
+Поддерживается один полный профиль `at1-native-pc-v1`: **SDL2 + нативный Vulkan 1.4 + встроенный `ArTonelico.exe`**. Исходники runtime находятся в `upstream/runtime`; общий список обязательных преобразований — `NATIVE_TRANSFORMS` в `tools/build_windows.py`.
 
 `eerecomp` и `vurecomp` работают на этапе сборки. Готовый runtime не компилирует EE/VU-код во время игры: для EE используются AOT-модули, VU0 сохраняет AOT и интерпретатор для игровой логики. Графический VU1 заменён нативной HiP-сценой и GPU-шейдерами. `game-data/disc.at1layout` и файлы компонентов нужны для запуска; импорт ISO/AT1PAK выполняется отдельно. [Какие части оригинального runtime ещё используются](docs/build/native-only-pipeline.md).
 
@@ -76,14 +76,20 @@ python3 tools/build_windows.py \
 [`native/hal/Cargo.lock`](native/hal/Cargo.lock). Игровой C++ обращается к
 нативным командам Vulkan через внутренний C ABI версии 3 в
 [`native/hal/include/at1/hal.h`](native/hal/include/at1/hal.h).
-Устройство должно поддерживать Vulkan 1.3, synchronization2, timeline semaphores
-и dynamic rendering; оконный вывод также требует `VK_EXT_swapchain_maintenance1`.
+Loader и устройство должны поддерживать Vulkan 1.4 или новее. Используются
+synchronization2, timeline semaphores, dynamic rendering и core maintenance5/6;
+оконный вывод также требует согласованной пары surface/swapchain maintenance1
+с именами KHR либо EXT. Vulkan 1.3 не принимается. Patch-номер драйвера
+не приравнивается к версии заголовков: достаточен API 1.4 с нужными features.
 Точный набор обязательных возможностей проверяет
 [`device.rs`](native/hal/src/device.rs), доступность форматов и режимов поверхности —
 [`wsi.rs`](native/hal/src/wsi.rs). Отсутствие нужных возможностей даёт явный отказ
 инициализации. Других графических backend в PLAYER нет.
 Windows-драйверы автоматически собирают статический `at1_vulkan_hal` из текущего
 исходника и сохраняют хеш библиотеки и `Cargo.lock` в build receipt.
+`ash` и совместимый upstream `gpu-allocator` закреплены точными Git revisions
+в Cargo, включая транзитивный `ash` аллокатора. Сборка не использует плавающие
+ветки; packaging проверяет исходную metadata и тексты лицензий по SHA-256.
 
 Для Linux GPU-проверок (нужны Rust, libclang и Vulkan-драйвер):
 

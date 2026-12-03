@@ -1,4 +1,4 @@
-//! Ar tonelico's Vulkan 1.3 renderer boundary. Commands lower directly to Vulkan.
+//! Ar tonelico's Vulkan 1.4 renderer boundary. Commands lower directly to Vulkan.
 #![allow(non_snake_case, non_upper_case_globals, dead_code)]
 
 pub(crate) use ash::vk;

@@ -2600,7 +2600,7 @@ static bool surface_capabilities(At1HalAdapter adapter, At1HalSurfaceCapabilitie
 // Startup either creates the complete native Vulkan device or releases all
 // resources. Headless probes may explicitly request a CPU Vulkan adapter.
 static bool open_vulkan(const SurfaceTarget *target = nullptr) {
-    constexpr const char *name = "Vulkan 1.3";
+    constexpr const char *name = "Vulkan 1.4";
     const bool software_probe = !target && std::getenv("AT1_TEST_SOFTWARE_ADAPTER") != nullptr;
     auto id = AT1_HAL_CONTEXT_DESCRIPTOR_INIT;
     id.backends = At1HalInstanceBackend_Vulkan;
@@ -2711,12 +2711,12 @@ static bool select_vulkan(const SurfaceTarget *target = nullptr) {
     auto requested = os::env("PS2_GPU_BACKEND");
     for (char &c : requested) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (!requested.empty() && requested != "vulkan") {
-        std::fprintf(stderr, "[gpu] PS2_GPU_BACKEND=%s is unsupported: this renderer requires native Vulkan 1.3\n", requested.c_str());
+        std::fprintf(stderr, "[gpu] PS2_GPU_BACKEND=%s is unsupported: this renderer requires native Vulkan 1.4\n", requested.c_str());
         return false;
     }
     if (!open_vulkan(target)) return false;
-    std::fprintf(stderr, "[gpu] graphics API: Vulkan 1.3\n");
-    std::fprintf(stderr, "[gpu] shader route: WGSL -> Naga -> SPIR-V -> native Vulkan 1.3\n");
+    std::fprintf(stderr, "[gpu] graphics API: Vulkan 1.4\n");
+    std::fprintf(stderr, "[gpu] shader route: WGSL -> Naga -> SPIR-V -> native Vulkan 1.4\n");
     return true;
 }
 
@@ -2765,7 +2765,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     const bool early_locale = target && target->width && target->height && !locale_root.empty();
     if (early_locale) configure_hd(at1::hd::Consumer::UserHdLoading::background);
     if (!select_vulkan(target)) {
-        std::fprintf(stderr, "[video] native PC scene could not select a %s Vulkan 1.3 adapter\n",
+        std::fprintf(stderr, "[video] native PC scene could not select a %s Vulkan 1.4 adapter\n",
             target ? "surface-compatible hardware" : "headless");
         return false;
     }

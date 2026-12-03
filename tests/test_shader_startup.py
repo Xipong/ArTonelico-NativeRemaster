@@ -383,7 +383,7 @@ class ShaderStartupCPU(unittest.TestCase):
         proc = self.run_case()
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('shader startup CPU: PASS', proc.stdout)
-        self.assertIn('WGSL -> Naga -> SPIR-V -> native Vulkan 1.3', proc.stderr)
+        self.assertIn('WGSL -> Naga -> SPIR-V -> native Vulkan 1.4', proc.stderr)
         print(proc.stdout.strip())
 
     def assert_refusal(self, mode, diagnostic):
@@ -400,7 +400,7 @@ class ShaderStartupCPU(unittest.TestCase):
     def test_explicit_unavailable_backend_has_no_software_or_other_api_fallback(self):
         proc = self.run_case('unavailable')
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn('Vulkan 1.3', proc.stderr)
+        self.assertIn('Vulkan 1.4', proc.stderr)
         self.assertNotIn('Direct3D', proc.stderr)
         self.assertIn('startup refusal returned to caller', proc.stderr)
 
@@ -409,7 +409,7 @@ class ShaderStartupCPU(unittest.TestCase):
             with self.subTest(mode=mode):
                 proc = self.run_case(mode)
                 self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-                self.assertIn('Vulkan 1.3', proc.stderr)
+                self.assertIn('Vulkan 1.4', proc.stderr)
                 self.assertIn('forced surface refusal cleanup: PASS', proc.stderr)
                 self.assertNotIn('Direct3D', proc.stderr)
                 self.assertNotIn('graphics API:', proc.stderr)
@@ -422,7 +422,7 @@ class ShaderStartupCPU(unittest.TestCase):
         self.assertIn('startup refusal returned to caller', proc.stderr)
 
     def test_explicit_backend_does_not_silently_accept_software_adapter(self):
-        self.assert_refusal('software-only', 'Vulkan 1.3 CPU adapter refused')
+        self.assert_refusal('software-only', 'Vulkan 1.4 CPU adapter refused')
 
     def test_missing_required_native_canvas_refuses_renderer(self):
         proc = self.run_case('init-canvas-null')

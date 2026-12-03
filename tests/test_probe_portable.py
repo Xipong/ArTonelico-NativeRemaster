@@ -11,7 +11,7 @@ spec=importlib.util.spec_from_file_location('probe_portable',TOOLS/'probe_portab
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 
 BASE='[ee] halted: frame limit reached\n[ee] stopped after 1200 frames\n[pace] 1077 new pictures; held 0 times (pace: off)\n'
-NATIVE='[gpu] graphics API: Vulkan 1.3\n[window] presenting through the native HAL renderer\n'
+NATIVE='[gpu] graphics API: Vulkan 1.4\n[window] presenting through the native HAL renderer\n'
 
 
 @pytest.mark.parametrize('stdout,stderr,retried', [
@@ -435,7 +435,7 @@ def test_probe_rejects_removed_flags_before_preparing_launch(public_probe, capsy
 
 
 @pytest.mark.parametrize('log_backend,actual,frames,expected_code', [
-    ('Vulkan 1.3', 'vulkan', 60000, 0),
+    ('Vulkan 1.4', 'vulkan', 60000, 0),
     ('Vulkan', 'vulkan', 36000, 0),
     ('Direct3D 12', None, 600, 2),
     ('', None, 600, 2),

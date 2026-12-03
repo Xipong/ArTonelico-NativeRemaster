@@ -835,7 +835,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a Vulkan 1.3 device"]
+    #[ignore = "requires a Vulkan 1.4 device"]
     fn terminal_submit_loss_callback_reenters_completion() {
         unsafe {
             let callbacks = std::sync::atomic::AtomicUsize::new(0);

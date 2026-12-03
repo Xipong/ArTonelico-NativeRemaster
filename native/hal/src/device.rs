@@ -879,7 +879,7 @@ pub unsafe extern "C" fn at1HalAdapterGetInfo(
                 .into_owned(),
         ),
         description: output_string(format!(
-            "{} {} (native Vulkan 1.3)",
+            "{} {} (native Vulkan 1.4)",
             a.driver_name, a.driver_info
         )),
         backendType: At1HalBackendType_Vulkan,

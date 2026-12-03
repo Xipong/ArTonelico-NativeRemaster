@@ -48,7 +48,9 @@ Upload выполняется только после успешной пров�
 input маршрут этим workflow не проверяются. Их результат фиксируется отдельно
 на том же executable по [маршруту PLAYER](../testing/native-player-baseline.md).
 
-Notices берутся из закреплённых SDK и проверенных Cargo archives. Для
+Notices берутся из закреплённых SDK и проверенных Cargo archives. Git-зависимости
+содержат полный commit SHA в Cargo.lock; metadata пакета и тексты лицензий
+сверяются с отдельными SHA-256 в том же legal inventory. Для
 недостающего legal-файла допускается только exact upstream commit из
 проверенного crate и SHA-256 inventory
 [ci_vulkan_legal_pins.json](../../tools/ci_vulkan_legal_pins.json). Ошибка источника
