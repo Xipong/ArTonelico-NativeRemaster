@@ -729,8 +729,10 @@ void dynamic_binding_lifetime() {
     pass_desc.colorAttachments = &color;
     auto pass = at1HalEncoderBeginRenderPass(encoder, &pass_desc);
     assert(pass);
-    constexpr std::array<unsigned, width> choices{0, 1, 1, 2, 4, 5, 3, 0};
-    constexpr std::array<unsigned, width> pipeline_choices{0, 0, 1, 1, 0, 1, 0, 0};
+    // Repeated bindings, offset-only changes and pipeline changes with an
+    // identical binding all have to preserve the intended column color.
+    constexpr std::array<unsigned, width> choices{0, 0, 1, 1, 4, 5, 3, 0};
+    constexpr std::array<unsigned, width> pipeline_choices{0, 0, 0, 1, 0, 1, 0, 0};
     for (unsigned x = 0; x < width; ++x) {
         At1HalRenderDrawState draw{};
         draw.setPipeline = draw.setScissor = true;

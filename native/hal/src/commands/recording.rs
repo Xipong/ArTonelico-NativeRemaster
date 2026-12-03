@@ -429,33 +429,50 @@ pub(super) fn validate_group(
     }
     true
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GroupChange {
+    Unchanged,
+    Offsets,
+    Resources,
+}
 pub(super) unsafe fn update_group(
     groups: &mut [Option<BoundGroup>],
     index: u32,
     handle: At1HalBindGroup,
     offsets: &[u32],
-) -> Option<bool> {
+) -> Option<GroupChange> {
     let slot = groups.get_mut(index as usize)?;
-    let changed;
-    if handle.is_null() {
-        changed = slot.take().is_some();
+    let change = if handle.is_null() {
+        if slot.take().is_some() {
+            GroupChange::Resources
+        } else {
+            GroupChange::Unchanged
+        }
     } else if let Some(old) = slot {
-        changed = Arc::as_ptr(&old.group) != handle.cast();
+        let changed = Arc::as_ptr(&old.group) != handle.cast();
+        if !changed && old.offsets == offsets {
+            return Some(GroupChange::Unchanged);
+        }
         if changed {
             old.group = clone_handle::<BindGroup, _>(handle);
             old.retained = false;
         }
         old.offsets.clear();
         old.offsets.extend_from_slice(offsets);
+        if changed {
+            GroupChange::Resources
+        } else {
+            GroupChange::Offsets
+        }
     } else {
         *slot = Some(BoundGroup {
             group: clone_handle::<BindGroup, _>(handle),
             offsets: offsets.to_vec(),
             retained: false,
         });
-        changed = true;
-    }
-    Some(changed)
+        GroupChange::Resources
+    };
+    Some(change)
 }
 impl Timestamps {
     pub(super) unsafe fn read(pointer: *const At1HalPassTimestampWrites) -> Option<Self> {

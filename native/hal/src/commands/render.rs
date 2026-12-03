@@ -322,8 +322,10 @@ unsafe fn set_group(
 ) {
     match update_group(&mut state.groups, index, handle, offsets) {
         Some(changed) => {
-            state.dependencies_dirty |= changed;
-            state.groups_dirty |= 1u64 << index;
+            state.dependencies_dirty |= changed == GroupChange::Resources;
+            if changed != GroupChange::Unchanged {
+                state.groups_dirty |= 1u64 << index;
+            }
         }
         None => render_error(device, encoder, "Render bind group index out of bounds"),
     }

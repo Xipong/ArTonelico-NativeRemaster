@@ -103,8 +103,10 @@ pub unsafe extern "C" fn at1HalComputePassSetBindGroup(
     }
     match update_group(&mut state.groups, index, group, slice(offsets, count)) {
         Some(changed) => {
-            state.dependencies_dirty |= changed;
-            state.dirty |= 1u64 << index;
+            state.dependencies_dirty |= changed == GroupChange::Resources;
+            if changed != GroupChange::Unchanged {
+                state.dirty |= 1u64 << index;
+            }
         }
         None => {
             encoder.failed = true;
