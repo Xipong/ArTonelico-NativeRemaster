@@ -4,6 +4,7 @@
 import argparse
 from pathlib import Path
 import re
+import sys
 
 
 PATHS = ('field', 'model', 'particle', 'particle_model', 'screen')
@@ -18,6 +19,7 @@ def collect(logs: list[Path], screen: set[tuple[str, int]], native: set[int]) ->
             if tag not in ('[hw-pipeline]', '[hw-native-pipeline]'):
                 continue
             if tag == '[hw-pipeline]' and body == 'budget exhausted after the next miss record':
+                print(f'{log}:{number}: incomplete capture (use PS2_HW_PIPELINE_LOG=inventory)', file=sys.stderr)
                 continue
             fields = dict(piece.split('=', 1) for piece in body.split() if '=' in piece)
             if fields.get('result') == 'failed':
