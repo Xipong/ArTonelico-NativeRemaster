@@ -35,9 +35,8 @@ inline void require_source(const Binding &binding) {
     if(!source_matches(binding))throw std::runtime_error("Native graphics boot source changed");
 }
 
-// 1064CC is the sole caller of 335D08. The immutable source policy enables
-// interpolation and texturing for prepared models. It is not a mutable SDK
-// context, an emulated register, or a remembered result of graphics commands.
+// 1064CC enables IIP, TME, FGE, ABE and AA1 in the boot call to 335D08.
+// HiP Common uses the fog and blend bits when it prepares model primitives.
 inline unsigned model_attributes() {
     constexpr auto proof=source_memory_revision::Proof::graphics_boot;
     struct Span {unsigned first,bytes,hash;};
@@ -53,7 +52,7 @@ inline unsigned model_attributes() {
         }
         return true;
     }))throw std::runtime_error("Native model boot policy changed");
-    return 24u;
+    return 0xf8u;
 }
 
 inline unsigned source_object(const Cpu &c,unsigned reg) {

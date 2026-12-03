@@ -234,6 +234,25 @@ static void compare_wrapper(const Stream &stream, int budget, unsigned depth) {
     require(ld32(0x8fb808) == 0xe00008 && ld32(0xe0000c) == 0x100001, "original free restored heap");
     ++cases;
 }
+static void refuse_failed_allocation() {
+    Stream stream;
+    stream.run(64);
+    auto c = initial(stream, 20000);
+    const auto caller = c;
+    // Let the real wrapper create its guest frame and suspend at the allocator
+    // boundary. Complete that call with the same null result as an exhausted heap.
+    native::dispatch(c, kMaxDepth);
+    require(c.pc == 0x100388 && c.r[31].w[0] == 0x103a4c, "LZR wrapper did not request output");
+    c.pc = c.r[31].w[0];
+    c.r[2].d[0] = 0;
+    std::copy_n(g_ram, kRamSize, before_ram.begin());
+    accesses.clear();
+    running = &c;
+    native::dispatch(c, 0);
+    require(c.pc == kReturn && c.r[2].w[0] == 0 &&
+            c.r[29].d[0] == caller.r[29].d[0], "LZR allocation failure did not return to caller");
+    require(std::equal(before_ram.begin(), before_ram.end(), g_ram), "LZR wrote after allocation failure");
+}
 static void guards() {
     Stream stream; stream.run(10); stream.reference(1, 4);
     for (unsigned test = 1; test < 28; ++test) {
@@ -505,6 +524,7 @@ int main(int argc, char **argv) { try {
         compare_leaf(zero, 1000000); compare_wrapper(zero, 20000, kMaxDepth);
     }
     context = "transactional guards"; guards();
+    refuse_failed_allocation();
     general_engine();
     std::cout << "{\"cases\":" << cases << ",\"guard_cases\":" << guard_cases
               << ",\"backreference_combinations\":" << 4095 * 16

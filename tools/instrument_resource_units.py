@@ -374,6 +374,11 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
     )
     text=text.replace(start,start+begin,1)
     text=text.replace(continuation,continuation+'    if (ps2::at1_native_resources::session().finish(c)) { goto '+epilogue+'; }\n',1)
+    # The owned LZR wrapper must never hand a failed allocation to the decoder.
+    # Return its existing null result through the original frame epilogue.
+    lzr_allocated = 'L_00103A4C:\n'
+    text = text.replace(lzr_allocated, lzr_allocated +
+                        '    if (!c.r[2].w[0]) goto L_00103AAC;\n', 1)
     # Native owns all four token kinds and partial-run resumes. Retain the
     # serialized entry labels, original diagnostic call and completion frame;
     # none of the replaced instruction loops remains as a fallback.
@@ -433,6 +438,7 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                '00195D4C':'named PC event file size for the original campaign allocator',
                '00195DA0':'load named PC event and publish native dialogue, choices and command streams',
                '001037F0':'native LZR token engine and serialized partial-run continuations; original diagnostic/epilogue retained',
+               '00103A4C':'LZR allocation failure returns without writing output',
                '0033EF60':'source-owned color/depth surfaces and explicit draw/present bank; complete display MMIO and GIF publisher retired',
                **{f'{pc:08X}':'native live scene actor registry query; original lifecycle and resumed loops retained' for pc in SCENE_QUERIES},
                '00128728':'source actor part completion and serialized submission advance',

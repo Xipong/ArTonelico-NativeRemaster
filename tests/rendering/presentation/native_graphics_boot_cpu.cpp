@@ -157,7 +157,7 @@ void frames() {
         check(hardware[0x10000000]==0,"frame lost source timer reset");
     }
 }
-void material_values() {
+std::uint64_t material_values() {
     setup();std::memset(g_ram+local,0,80);std::memset(g_ram+global,0,80);
     oracle_material=true;auto reference=registers();oracle::defaults(reference,0x10642c);oracle_material=false;
     auto c=registers();c.r[18].d[0]=display;c.r[19].d[0]=env;c.r[2].d[0]=0;
@@ -168,13 +168,16 @@ void material_values() {
           m.test_value==ld64(local+64) && m.blend_value==ld64(local+72),"native boot local material differs from retail setters");
     check(v.fog_color_value==ld64(global+32) && v.texture_alpha_value==ld64(global+48),
           "native boot global material differs from retail setters");
-    check(graphics_boot_source::model_attributes()==(ld64(global+56)&24u),"model attributes differ from the actual boot source");
-    // Neither field policy nor native initialization consumes an SDK holder.
-    st32(0x8be684,0xffffffff);check(graphics_boot_source::model_attributes()==24,"model still reads SDK context");
+    const auto model_flags=ld64(global+56)&0x7f8u;
+    check(graphics_boot_source::model_attributes()==model_flags,"model attributes differ from the actual boot source");
+    st32(0x8be684,0xffffffff);
+    check(graphics_boot_source::model_attributes()==model_flags,"model still reads SDK context");
+    return model_flags;
 }
 template<class F> void refuses(F work) {bool rejected=false;try{work();}catch(const std::runtime_error&){rejected=true;}check(rejected,"unowned source was accepted");}
 void guards() {
-    setup();material_values();auto c=registers();c.r[18].d[0]=display;c.r[19].d[0]=env;c.r[2].d[0]=0;
+    const auto model_flags=material_values();
+    auto c=registers();c.r[18].d[0]=display;c.r[19].d[0]=env;c.r[2].d[0]=0;
     const auto count=materials.size();accept=false;
     refuses([&]{graphics_boot_source::initialize(c,at1_graphics_boot_binding);});accept=true;
     st16(display+52,641);refuses([&]{graphics_boot_source::initialize(c,at1_graphics_boot_binding);});st16(display+52,640);
@@ -183,7 +186,7 @@ void guards() {
         const auto old=ld8(address);st8(address,old^1);
         refuses([&]{graphics_boot_source::initialize(c,at1_graphics_boot_binding);});
         refuses([&]{(void)graphics_boot_source::model_attributes();});st8(address,old);
-        check(graphics_boot_source::model_attributes()==24,"restored source failed to revalidate");
+        check(graphics_boot_source::model_attributes()==model_flags,"restored source failed to revalidate");
     }
     for(unsigned pc:{0x10063cu,0x100908u,0x100934u})refuses([&]{oracle::allocation(c,pc);});
     for(unsigned pc:{0x1509d0u,0x1509e0u,0x1509f8u})refuses([&]{oracle::release(c,pc);});
