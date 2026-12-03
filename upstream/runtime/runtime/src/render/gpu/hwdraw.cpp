@@ -4245,8 +4245,8 @@ fn fs_map_ordered(raw: VOut) -> @builtin(frag_depth) f32 {
 bool scene_init(Context &ctx) {
     if (!init_scene(ctx)) return false;
     live::surface_resampler.prepare_capture(ctx.device);
-    // A DXC compiler belongs to its creation thread. Same-device batch
-    // creation is only opted into by the Vulkan startup owner.
+    // The Vulkan startup owner opts into parallel creation after checking
+    // device capabilities; frame recording does not compile optional work.
     const bool parallel = ctx.parallel_material_startup && std::thread::hardware_concurrency() >= 4 &&
         os::env("AT1_SERIAL_MATERIAL_STARTUP") != "1";
     prepare_scene_pipelines(parallel);
