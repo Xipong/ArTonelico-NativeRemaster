@@ -3553,7 +3553,6 @@ int run_window(const std::function<int()> &emulate) {
             const bool clock_originals=timing && prepare_source_early && !requested_motion &&
                 g_live_video.fps==int(source_hz);
             host_presentation::source_edge.configure_motion(timing ? hz : 0,clock_originals ? 0 : motion_playout_ticks,clock_originals);
-            if (!clock_originals) host_presentation::boundary.clear_original_admission();
             ps2::renderer::gpu::set_scheduled_surface_visible(visible);
         }
         // Once this source's simulation edge is open, try the already

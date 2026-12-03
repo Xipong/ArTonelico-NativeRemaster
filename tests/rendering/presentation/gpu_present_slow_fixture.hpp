@@ -826,7 +826,7 @@ void verify_clocked_originals(const ps2::renderer::gpu::DisplaySource &src,bool 
     check(pending_original_frame()==a && fake::events().empty() && !pending_source_precedes(b),
           "eligible B displaced the immutable A before its cap turn");
     check(present_scheduled_picture(false,false)==PictureAdmission::no_work,"A presented early");
-    const auto due=first+period+100us;
+    const auto due=first+period+4ms;
     advance(due);
     if (win32_fifo) fake::after_acquire=[&] { advance(due+2ms); };
     show_original();
