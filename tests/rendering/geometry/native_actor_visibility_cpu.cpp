@@ -869,6 +869,7 @@ int main(int argc,char **argv) { try {
         retired_actors.clear();
         battle::retire(actor);
         c=continuation;
+        at1_actor_projection::run(c);
         resident_effect::run(c);
         check(retired_actors==std::vector{std::pair{actor,battle::stride}} &&
               battle_parts.back()->lifetime!=changed->lifetime && battle_parts.back()->instance==changed->instance,
