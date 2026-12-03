@@ -149,8 +149,8 @@ bool open_device() {
     if (!g_adapter) return false;
     At1HalAdapterInfo info = AT1_HAL_ADAPTER_INFO_INIT;
     at1HalAdapterGetInfo(g_adapter, &info);
-    const char *api = "Vulkan 1.4";
-    std::printf("[probe] machine: %.*s on %s (adapter type %d)\n", static_cast<int>(info.device.length), info.device.data, api, static_cast<int>(info.adapterType));
+    std::printf("[probe] machine: %.*s (%.*s) on Vulkan (adapter type %d)\n", static_cast<int>(info.device.length), info.device.data,
+                static_cast<int>(info.description.length), info.description.data, static_cast<int>(info.adapterType));
     at1HalAdapterInfoFreeMembers(info);
     g_has_dual = at1HalAdapterHasFeature(g_adapter, At1HalFeatureName_DualSourceBlending);
     g_has_prim = at1HalAdapterHasFeature(g_adapter, At1HalFeatureName_PrimitiveIndex);

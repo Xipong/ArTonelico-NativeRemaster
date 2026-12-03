@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile and execute direct HAL pixel/lifetime contracts on native Vulkan 1.4."""
+"""Compile and execute direct HAL pixel/lifetime contracts on native Vulkan 1.3+."""
 from argparse import ArgumentParser
 import hashlib
 import os

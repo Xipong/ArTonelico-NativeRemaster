@@ -435,6 +435,7 @@ def test_probe_rejects_removed_flags_before_preparing_launch(public_probe, capsy
 
 
 @pytest.mark.parametrize('log_backend,actual,frames,expected_code', [
+    ('Vulkan 1.3', 'vulkan', 60000, 0),
     ('Vulkan 1.4', 'vulkan', 60000, 0),
     ('Vulkan', 'vulkan', 36000, 0),
     ('Direct3D 12', None, 600, 2),

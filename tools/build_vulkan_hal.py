@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the game's native Vulkan 1.4 HAL from the checked-in Cargo.lock.
+"""Build the game's native Vulkan 1.3+ HAL from the checked-in Cargo.lock.
 
 The optional SDK layout is for standalone GPU fixtures. It contains the same
 library and declarations as PLAYER; it never downloads a graphics implementation.

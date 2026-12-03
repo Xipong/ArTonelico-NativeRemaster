@@ -1016,7 +1016,7 @@ def inventory_dependencies(payload: Payload) -> dict:
                     fail('unbundled runtime dependency: ' + name + ' -> ' + dep)
                 resolutions[kind + ':' + dep] = resolution
         result[name] = {**info, 'resolutions': resolutions}
-    result['dynamic_loads'] = {'vulkan': 'Vulkan 1.4 loader; ash/Naga/gpu-allocator linked in the native renderer',
+    result['dynamic_loads'] = {'vulkan': 'Vulkan 1.3+ loader; ash/Naga/gpu-allocator linked in the native renderer',
                                'live_compilers': 'EE/VU live compilation disabled at game startup',
                                'limits': 'PE closure is not a GPU/audio/gameplay/Proton acceptance test'}
     return result
