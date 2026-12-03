@@ -47,6 +47,7 @@ inline Mode mode() { return g_current_mode; }
 bool init(Mode m, const SurfaceTarget *target = nullptr);
 void draw(const State &s, const Vertex *v, int count, std::uint32_t sample_u=0);
 void draw_raster_band(const State &,const Vertex *,const ::at1::display_resources::RasterBand &);
+std::optional<scene_source::RoomViewport> room_viewport(const Context &) noexcept;
 // Direct, ordered source object: transforms/camera never rebuild local vertices.
 void draw_world_geometry(const State &,const scene_source::WorldDraw &,const scene_source::Camera *camera=nullptr,
                          std::optional<std::uint64_t> frame=std::nullopt,const scene_source::WorldActorPose *actor=nullptr,

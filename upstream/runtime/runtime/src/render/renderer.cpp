@@ -15,6 +15,7 @@
 #include "ps2/at1_motion_ingress.hpp"
 #include "ps2/native_pointer.hpp"
 #include "at1_widescreen.hpp"
+#include "at1_room_visibility.hpp"
 #include "at1_system_menu.hpp"
 #include "at1_battle_numbers.hpp"
 #include "at1_window_ui.hpp"
@@ -196,6 +197,7 @@ using WorldPreparation=std::variant<std::shared_ptr<scene_source::WorldUvValue>,
 authored_scene::transport::WorkStream<512,WorldWork> g_world_draws{queue::notify};
 authored_scene::transport::WorkStream<1024,WorldPreparation> g_world_preparations{queue::notify};
 void apply_world_material(const scene_source::WorldMaterial &);
+void bind_field_placement_texture(const scene_source::WorldDraw &,bool load_palette);
 void draw_world(const scene_source::WorldDraw &,bool raster=true,const scene_source::Camera *camera=nullptr,
                 std::optional<std::uint64_t> frame={});
 void draw_field_placement(const scene_source::WorldDraw &,const scene_source::Camera &,
@@ -319,12 +321,52 @@ void draw_placement_run(const ActorPlacementRun &run,bool raster) {
 }
 
 void draw_placement_run(const RoomPlacementRun &run,bool raster) {
+    const auto &visibility=run.view.visibility;
+    const auto draw=[&](unsigned index) {
+        draw_field_placement(*(*run.roster)[index],*run.camera,run.camera->sample,raster,nullptr,&run.view);
+    };
+    unsigned draws=run.count;
+    bool bounded=false;
+    if(raster && visibility && !host_presentation::source_edge.motion_hz()) {
+        struct CachedAperture {
+            std::shared_ptr<const scene_source::Camera> camera;
+            scene_source::Basis billboard{};
+            scene_source::RoomViewport viewport;
+            std::array<unsigned,2> origin{};
+            std::optional<scene_source::RoomAperture> aperture;
+        };
+        static thread_local std::array<CachedAperture,2> cached;
+        scene_source::RoomVisibility::Apertures apertures;
+        using Visibility=scene_source::RoomVisibility;
+        const auto terminal=visibility->last(run.first,run.count);
+        for(unsigned index=0;index<2;++index) {
+            if(terminal[index]==Visibility::absent)continue;
+            const auto &ctx=g_state.ctx[index];
+            const auto aperture=gpu::room_viewport(ctx);
+            if(!aperture)continue;
+            const std::array origin{unsigned(ctx.xyoffset&65535u),unsigned((ctx.xyoffset>>32)&65535u)};
+            auto &known=cached[index];
+            if(known.camera!=run.camera || known.billboard!=run.view.billboard ||
+               known.viewport!=*aperture || known.origin!=origin)
+                known={run.camera,run.view.billboard,*aperture,origin,
+                       scene_source::RoomAperture::make(*run.camera,run.view.billboard,*aperture,origin)};
+            apertures[index]=known.aperture;
+        }
+        // Every used context must match the current target. Otherwise a
+        // visible context switch could make an earlier aperture stale.
+        bounded=(terminal[0]==Visibility::absent || apertures[0]) &&
+                (terminal[1]==Visibility::absent || apertures[1]);
+        if(bounded)
+            draws=visibility->consume(run.first,run.count,apertures,draw,[&](unsigned index) {
+                bind_field_placement_texture(*(*run.roster)[index],false);
+            });
+    }
+    if(!bounded)
+        for(unsigned index=run.first;index<run.first+run.count;++index)draw(index);
     if(auto *trace=draw_trace::current) [[unlikely]] {
         ++trace->placement_rosters;
-        trace->placement_roster_draws+=run.count;
+        trace->placement_roster_draws+=draws;
     }
-    for(const auto &instance:std::span(*run.roster).subspan(run.first,run.count))
-        draw_field_placement(*instance,*run.camera,run.camera->sample,raster,nullptr,&run.view);
 }
 
 template<class Run>
@@ -1030,9 +1072,7 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
     }
 }
 
-void draw_field_placement(const scene_source::WorldDraw &instance,const scene_source::Camera &camera,
-                          std::uint64_t frame,bool raster,const scene_source::WorldActorPose *actor,
-                          const scene_source::WorldRoomView *room) {
+void bind_field_placement_texture(const scene_source::WorldDraw &instance,bool load_palette) {
     // Every field placement authors one complete texture selection. The
     // ordered material latch still records it for subsequent native authors.
     if (instance.material) apply_world_material(*instance.material);
@@ -1041,8 +1081,14 @@ void draw_field_placement(const scene_source::WorldDraw &instance,const scene_so
         g_state.ctx[context].tex0=*instance.tex0;
         g_world_material_bindings[context]={instance.image_source,instance.palette_source,instance.mip_sources,0,{}};
         ++g_setup_generation;
-        if (!raster) load_world_palette(*instance.tex0,instance.palette_source);
+        if (load_palette) load_world_palette(*instance.tex0,instance.palette_source);
     }
+}
+
+void draw_field_placement(const scene_source::WorldDraw &instance,const scene_source::Camera &camera,
+                          std::uint64_t frame,bool raster,const scene_source::WorldActorPose *actor,
+                          const scene_source::WorldRoomView *room) {
+    bind_field_placement_texture(instance,!raster);
     if (raster) gpu::draw_world_geometry(g_state,instance,&camera,frame,actor,room);
 }
 
