@@ -417,14 +417,17 @@ bool clocked_original(const RetainedPicture &picture) {
     return timing.epoch && g_scheduled_window_visible && host_presentation::source_edge.original_clocked() &&
         timing.epoch==host_presentation::source_edge.timing_epoch();
 }
+PresentationClock::duration original_surface_lead(const RetainedPicture &picture);
 PresentationClock::time_point original_surface_deadline(const RetainedPicture &picture) {
     const auto &timing=picture.original_timing;
-    return host_presentation::boundary.original_deadline(timing.deadline,timing.nominal_period,timing.epoch);
+    return host_presentation::boundary.original_deadline(timing.deadline,timing.nominal_period,timing.epoch,
+                                                         original_surface_lead(picture));
 }
 bool begin_source_surface(const RetainedPicture &picture,bool original) {
     if (!original) return host_presentation::begin();
     const auto &timing=picture.original_timing;
-    return host_presentation::boundary.begin_original(timing.deadline,timing.nominal_period,timing.epoch);
+    return host_presentation::boundary.begin_original(timing.deadline,timing.nominal_period,timing.epoch,
+                                                      PresentationClock::now(),original_surface_lead(picture));
 }
 // The overlay (overlay.hpp): the quick menu's panel, drawn over the game's picture in the present pass with alpha blending. Its pixels
 // sit in a storage buffer like everything else here (no texture: the same code on every native backend).
@@ -4471,6 +4474,36 @@ RetainedAcquire::Key retained_acquire_key(const RetainedPicture &picture,bool or
     return {g_surface,pending_original_token(),picture.revision,picture.frame,
             original ? picture.original_timing.epoch : 0};
 }
+
+bool can_start_retained_acquire(const RetainedAcquire::Key &key) {
+    static const bool plain_acquire=!std::getenv("PS2_PRESENT_FAKE") && !std::getenv("PS2_PRESENT_LOG");
+    return g_scheduled_presentation && g_scheduled_window_visible && post::render_wake && key.token &&
+        native_pointer_source_frame(key.token)==key.frame &&
+        g_surface_target.kind==SurfaceTarget::Win32 && g_present_mode==At1HalPresentMode_Fifo &&
+        std::strcmp(g_shader_backend,"vulkan")==0 && !g_present_capture.armed() &&
+        !g_overlay.on && !ps2::hitch::on() && plain_acquire;
+}
+}
+
+// One admission clock for both the acquire worker and the present owner.
+// Unlike the archived prefetch trial, there is no second acquire lead.
+// Keep the policy opt-in because composed and independent flip had opposite
+// latency results. A quarter of the source period is a bound, not a display
+// refresh estimate. Only a sealed source with a clock-only EE wait may use it.
+PresentationClock::duration original_surface_lead(const RetainedPicture &picture) {
+    static const bool enabled=[] {
+        const auto *v=std::getenv("AT1_VULKAN_SOURCE_LEAD_QA");
+        return v && std::strcmp(v,"1")==0;
+    }();
+    const auto &timing=picture.original_timing;
+    if (!enabled || !timing.clock_only_wait || timing.playout_ticks || !clocked_original(picture) ||
+        host_presentation::interpolation_hz() || !g_surface || !g_surface_width || !g_surface_height ||
+        g_delayed_count || g_present_inflight.load(std::memory_order_acquire) ||
+        g_device_lost.load(std::memory_order_acquire) || !picture.source_viewport_matches ||
+        !picture.texture_scene || retained_acquire.needs_configuration()) return {};
+    const auto key=retained_acquire_key(picture,true);
+    if (key.token!=picture.pointer_source || !can_start_retained_acquire(key)) return {};
+    return timing.nominal_period/4;
 }
 
 void configure_surface() {
@@ -5552,9 +5585,20 @@ bool scheduled_picture_turn_available() {
     const auto &picture=scheduled_picture();
     const auto now=PresentationClock::now();
     const auto pending=pending_original_frame();
-    if (pending==picture.frame && clocked_original(picture) && now<picture.original_timing.deadline)
-        return false;
-    const bool eligible=host_presentation::source_edge.eligible(picture.frame);
+    bool eligible=host_presentation::source_edge.eligible(picture.frame);
+    if (pending==picture.frame && clocked_original(picture) && now<picture.original_timing.deadline) {
+        const auto stamp=picture.original_timing.deadline;
+        const auto due=original_surface_deadline(picture);
+        if (due>=stamp || now<due) return false;
+        // Never block the render owner or expand the GPU queue merely to
+        // advance a sealed source. The natural EE release stays unchanged.
+        if (!post::try_idle()) {
+            post::request_idle_wake();
+            return false;
+        }
+        if (g_live_submissions.size>=g_live_submissions.limit()) return false;
+        eligible=true;
+    }
     const bool own_stamp=eligible && motion::held(picture,now);
     const bool pair_owns=eligible && !own_stamp && motion::owns_held_source(pending,now);
     const bool available=eligible && !own_stamp && !pair_owns;
@@ -5571,7 +5615,15 @@ bool scheduled_picture_turn_available() {
 bool scheduled_picture_available() {
     if (retained_acquire.active()) {
         require_live_device();
-        return retained_acquire.ready();
+        if (!retained_acquire.ready()) return false;
+        const auto &picture=scheduled_picture();
+        const bool original=pending_original_frame()==picture.frame && clocked_original(picture);
+        if (retained_acquire.key()!=retained_acquire_key(picture,original)) return true; // retire stale drawable
+        // Recheck the early turn: an acquire completing after the natural
+        // stamp must not bypass an EE gate still held by the producer.
+        if (original && retained_acquire.source_cap()<picture.original_timing.deadline)
+            return scheduled_picture_turn_available();
+        return true;
     }
     if (!g_scheduled_presentation || !g_picture.available || !g_surface || !g_surface_width || !g_surface_height ||
         g_device_lost.load(std::memory_order_acquire)) return false;
@@ -5716,15 +5768,8 @@ PictureAdmission present_retained(bool handoff_idle, const AcquiredDrawable *acq
     // A clocked original advances the cadence at admission, before the
     // driver wait. A matching worker already owns this turn.
     if (original && !waiting_drawable && !admit_surface()) return PictureAdmission::deferred;
-    static const bool plain_acquire=!std::getenv("PS2_PRESENT_FAKE") && !std::getenv("PS2_PRESENT_LOG");
-    if (!waiting_drawable && !acquired && g_scheduled_presentation && g_scheduled_window_visible &&
-               post::render_wake && key.token &&
-               native_pointer_source_frame(key.token)==key.frame &&
-               g_surface_target.kind==SurfaceTarget::Win32 && g_present_mode==At1HalPresentMode_Fifo &&
-               std::strcmp(g_shader_backend,"vulkan")==0 &&
-               !g_present_capture.armed() && !g_overlay.on && !ps2::hitch::on() &&
-               plain_acquire &&
-               PresentationClock::now()>=source_cap) {
+    if (!waiting_drawable && !acquired && can_start_retained_acquire(key) &&
+        PresentationClock::now()>=source_cap) {
         if (motion::needs_inline_acquire(picture)) {
             // Complete the timeline source on this turn. A pending worker would
             // hold its ACK and the next endpoint behind unrelated queue work.
@@ -5738,6 +5783,11 @@ PictureAdmission present_retained(bool handoff_idle, const AcquiredDrawable *acq
             }
         }
     }
+    // Failure to start the early worker does not authorize an inline early
+    // acquire. Leave the normal source turn available after the EE release.
+    if (original && !waiting_drawable &&
+        PresentationClock::now()<picture.original_timing.deadline)
+        return PictureAdmission::deferred;
     if (!original && !admit_surface()) return PictureAdmission::deferred;
     // A timer may arrive between native draws. Pending source recording is not
     // part of the already submitted source, even on its first scheduled present.
@@ -6275,8 +6325,12 @@ PresentationClock::time_point scheduled_source_deadline() {
     if (pending_original_frame()==picture.frame && clocked_original(picture)) {
         // The global cadence now belongs to the next admission. Keep the
         // current drawable eligible at the deadline it already claimed.
-        if (retained_acquire.active() && retained_acquire.key()==retained_acquire_key(picture,true))
-            return retained_acquire.source_cap();
+        if (retained_acquire.active() && retained_acquire.key()==retained_acquire_key(picture,true)) {
+            const auto admitted=retained_acquire.source_cap();
+            if (admitted<picture.original_timing.deadline && original_surface_lead(picture)==PresentationClock::duration{})
+                return picture.original_timing.deadline;
+            return admitted;
+        }
         return original_surface_deadline(picture);
     }
     if (!motion::enabled() || !scheduled_picture_needs_present()) return {};
