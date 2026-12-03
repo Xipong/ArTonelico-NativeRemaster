@@ -42,6 +42,30 @@ At1HalEncoder captured_pass_encoder{};
 std::uint64_t world_color_copy_bytes{},world_depth_copy_bytes{};
 unsigned world_compute_dispatches{};
 unsigned world_texture_imports{};
+enum class LimitedWorldCaps { none, storage_buffers, dynamic_storage, indirect_feature, indirect_minimum };
+LimitedWorldCaps limited_world_caps{};
+}
+
+extern "C" At1HalStatus __real_at1HalDeviceGetLimits(At1HalDevice,At1HalLimits *);
+extern "C" At1HalStatus __wrap_at1HalDeviceGetLimits(At1HalDevice device,At1HalLimits *limits) {
+    const auto status=__real_at1HalDeviceGetLimits(device,limits);
+    if(status==At1HalStatus_Success) {
+        if(limited_world_caps==LimitedWorldCaps::storage_buffers)
+            limits->maxStorageBuffersPerShaderStage=std::min(limits->maxStorageBuffersPerShaderStage,4u);
+        if(limited_world_caps==LimitedWorldCaps::dynamic_storage)
+            limits->maxDynamicStorageBuffersPerPipelineLayout=0;
+        if(limited_world_caps==LimitedWorldCaps::indirect_minimum) {
+            limits->maxStorageBuffersPerShaderStage=std::min(limits->maxStorageBuffersPerShaderStage,7u);
+            limits->maxDynamicStorageBuffersPerPipelineLayout=std::min(limits->maxDynamicStorageBuffersPerPipelineLayout,1u);
+        }
+    }
+    return status;
+}
+extern "C" At1HalBool __real_at1HalDeviceHasFeature(At1HalDevice,At1HalFeatureName);
+extern "C" At1HalBool __wrap_at1HalDeviceHasFeature(At1HalDevice device,At1HalFeatureName feature) {
+    if(limited_world_caps==LimitedWorldCaps::indirect_feature && feature==At1HalFeatureName_IndirectFirstInstance)
+        return false;
+    return __real_at1HalDeviceHasFeature(device,feature);
 }
 
 extern "C" void __real_at1HalEncoderCopyTextureToTexture(At1HalEncoder,const At1HalTexelCopyTextureInfo *,
@@ -1398,6 +1422,10 @@ int main(int argc,char **argv) try {
     using namespace ps2::renderer::gpu;
     if (argc==2) {
         const std::string_view fixture=argv[1];
+        if(fixture=="native-pc-limited-storage")limited_world_caps=LimitedWorldCaps::storage_buffers;
+        if(fixture=="native-pc-no-dynamic-storage")limited_world_caps=LimitedWorldCaps::dynamic_storage;
+        if(fixture=="native-pc-no-indirect")limited_world_caps=LimitedWorldCaps::indirect_feature;
+        if(fixture=="native-pc-indirect-minimum")limited_world_caps=LimitedWorldCaps::indirect_minimum;
         namespace pso=hw::world_pso_test;
         if (fixture=="native-world-pso-serial") return pso::startup(false,false);
         if (fixture=="native-world-pso-parallel") return pso::startup(true,false);
@@ -1406,6 +1434,12 @@ int main(int argc,char **argv) try {
         if (fixture=="native-world-pso-diagnostics") return pso::diagnostics();
     }
     need(init(Mode::primary) && g_pc_scene,"headless renderer initialization");
+    if(limited_world_caps!=LimitedWorldCaps::none) {
+        need(__real_at1HalDeviceHasFeature(g_device,At1HalFeatureName_IndirectFirstInstance),
+             "limited-device fixture requires an indirect-capable backing device");
+        hw::pc_material_test::limited_device_pixels(limited_world_caps==LimitedWorldCaps::indirect_minimum);
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-atlas-coverage") {
         hw::pc_material_test::atlas_framebuffer_only_coverage();
         hw::pc_material_test::clipped_direct_field_coverage();

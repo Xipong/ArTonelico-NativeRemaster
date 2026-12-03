@@ -279,6 +279,31 @@ void run(const std::vector<Layer> &layers,unsigned format,const char *label,unsi
     oracle(render(recipes),layers,format,label,tolerance);
 }
 
+void limited_device_pixels(bool indirect) {
+    initialize(PSMCT24);
+    Layer layer;layer.x=4;layer.y=4;layer.w=24;layer.h=24;layer.z=100;
+    layer.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5102ull;
+    layer.texels.fill(0x40735129u);layer.blend=Blend::over;
+    const auto shared=recipe(layer,PSMCT24,1);
+    std::vector<Recipe> recipes;
+    std::vector<Layer> expected;
+    for(unsigned i=0;i<4;++i) {
+        auto item=shared;
+        item.source.instance=i+1;
+        item.source.model[3]={float(i*6),0,i==2 ? -20.f : float(i*7),1};
+        auto placed=layer;placed.x+=item.source.model[3][0];placed.z+=item.source.model[3][2];
+        recipes.push_back(std::move(item));expected.push_back(placed);
+    }
+    world_raster_draws=world_indirect_calls=0;
+    measure_world=true;
+    const auto pixels=render(recipes);
+    measure_world=false;
+    oracle(pixels,expected,PSMCT24,"limited device preserves ordered textured color and depth",3);
+    need(world_raster_draws>0 && (world_indirect_calls>0)==indirect,
+         "World must use indirect draw commands only when the advertised capabilities suffice");
+    std::puts("PASS limited World device: startup, supported draw route, textured overlap and D32 depth match the independent oracle.");
+}
+
 #ifndef AT1_NATIVE_PC_ONLY
 // Inspect the standard non-indexed GPU indirect ABI at the HAL boundary.
 struct IndirectWork { unsigned draws{},instances{},direct_calls{},api_calls{},counted_calls{},backend_calls{}; };

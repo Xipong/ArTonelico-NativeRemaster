@@ -193,6 +193,7 @@ def main():
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'native-motion-prefix'
     wraps = ('at1HalEncoderBeginRenderPass', 'at1HalSubmit', 'at1HalDeviceCreateTexture', 'at1HalEncoderCopyTextureToTexture',
+             'at1HalDeviceGetLimits', 'at1HalDeviceHasFeature',
              'at1HalQueueWriteRgba8MipChain',
              'at1HalComputePassDispatchWorkgroups', 'at1HalRenderPassDrawWithState',
              'at1HalRenderPassDrawIndirectWithState', 'at1HalRenderPassDrawIndirectCountWithState',

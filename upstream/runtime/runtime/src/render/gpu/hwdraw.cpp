@@ -4092,8 +4092,16 @@ static bool init_scene(Context &ctx) {
     LV.ctx.startup_canvas_module=nullptr;
     g_gpu.ctx = &LV.ctx;
     g_gpu.pc_dual_source=at1HalDeviceHasFeature(ctx.device,At1HalFeatureName_DualSourceBlending);
-    g_gpu.world_indirect=at1HalDeviceHasFeature(ctx.device,At1HalFeatureName_IndirectFirstInstance);
-    g_gpu.world_indirect_count=at1HalDeviceHasFeature(ctx.device,At1HalFeatureName_MultiDrawIndirectCount);
+    // The indirect layout adds candidates, poses and cameras to the four
+    // vertex storage buffers used by direct World draws. Keep the direct
+    // route when those optional descriptors or their dynamic offset do not fit.
+    g_gpu.world_indirect=limits.maxStorageBuffersPerShaderStage!=AT1_HAL_LIMIT_U32_UNDEFINED &&
+        limits.maxStorageBuffersPerShaderStage>=7 &&
+        limits.maxDynamicStorageBuffersPerPipelineLayout!=AT1_HAL_LIMIT_U32_UNDEFINED &&
+        limits.maxDynamicStorageBuffersPerPipelineLayout>=1 &&
+        at1HalDeviceHasFeature(ctx.device,At1HalFeatureName_IndirectFirstInstance);
+    g_gpu.world_indirect_count=g_gpu.world_indirect &&
+        at1HalDeviceHasFeature(ctx.device,At1HalFeatureName_MultiDrawIndirectCount);
     // Integer materials retain their own attachment layout; native materials use D32.
     if (!build_layouts(ctx)) return false;
     if (g_gpu.world_indirect) {
