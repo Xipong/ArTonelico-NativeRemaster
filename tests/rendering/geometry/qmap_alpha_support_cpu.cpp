@@ -28,6 +28,8 @@ std::vector<std::uint32_t> decode_palette(unsigned foreground,unsigned backgroun
     palette.entries[2]=0x8056789au;
     for(unsigned y=10;y<23;++y)for(unsigned x=5;x<14;++x)
         indices.samples[y*extent+x]=(x==5 || x==13) ? 1u : 2u;
+    for(unsigned y=6;y<19;++y)for(unsigned x=20;x<25;++x)
+        indices.samples[y*extent+x]=1;
     auto rgba=native_image::decode(indices,&palette,0,false,extent,extent);
     assert(rgba);
     return std::move(*rgba);
@@ -36,7 +38,7 @@ std::vector<std::uint32_t> decode_palette(unsigned foreground,unsigned backgroun
 coverage::Image archive_opacity(const std::vector<std::uint32_t> &pixels) {
     coverage::Image image;
     assert(image.allocate(extent,extent));
-    for(unsigned i=0;i<pixels.size();++i) if(pixels[i]>>24)image.set_nonzero(i);
+    for(unsigned i=0;i<pixels.size();++i)image.set_alpha(i,pixels[i]>>24);
     return image;
 }
 
@@ -76,6 +78,54 @@ struct Pixel {
     bool operator==(const Pixel &) const = default;
 };
 
+struct Drawn {
+    unsigned pass,size,first,instance;
+    coverage::Scissor scissor;
+    bool operator==(const Drawn &) const = default;
+};
+
+struct NativePassCommands {
+    std::vector<Drawn> draws;
+    coverage::Scissor current{};
+    unsigned pass{};
+    void vertices(unsigned,unsigned) {}
+    void binding(unsigned,unsigned,const std::uint32_t *,unsigned=1) {}
+    void blend(double) {}
+    void scissor(const std::uint32_t *s) { std::copy_n(s,4,current.begin()); }
+    void pipeline(unsigned value) {pass=value;}
+    void draw(unsigned size,unsigned first,unsigned instance) {draws.push_back({pass,size,first,instance,current});}
+};
+
+namespace draw_trace {
+struct Trace {unsigned coverage_passes{};};
+inline Trace *current{};
+}
+
+struct PaintFixture {
+    unsigned vertices{},material{},camera{},camera_offset{};
+    std::array<std::uint32_t,2> material_offsets{};
+    coverage::Scissor scissor{0,0,3200,1800};
+    std::optional<std::array<coverage::Scissor,2>> coverage_scissors;
+    std::array<unsigned,4> pipelines{1,2};
+    double blend_constant{};
+    bool blend{},paired_coverage{};
+    unsigned first=12,count=6,instance=3;
+#include "qmap_world_paint.inc"
+};
+
+void check_gate_order() {
+    PaintFixture painter;
+    constexpr coverage::Scissor core{100,30,40,50},fringe{10,15,320,500};
+    painter.coverage_scissors=std::array{core,fringe};
+    NativePassCommands regular;
+    painter.paint(regular);
+    assert((regular.draws==std::vector<Drawn>{{1,6,12,3,core},{2,6,12,3,fringe}}));
+    NativePassCommands paired;
+    painter.paired_coverage=true;
+    painter.paint(paired);
+    assert((paired.draws==std::vector<Drawn>{{1,3,12,3,core},{2,6,12,3,fringe},{1,3,15,3,core}}));
+}
+
 Pixel reference_overlay(Pixel prior,unsigned opacity,unsigned depth) {
     if(depth<prior.depth)return prior;
     prior.color=(180*opacity+prior.color*(128-opacity)+64)/128;
@@ -88,7 +138,7 @@ struct ScreenPoint { float x,y,z; };
 unsigned compare_pixels(const scene::WorldGeometry &geometry,const coverage::UvQuad &uv,
         const std::vector<std::uint32_t> &pixels,const scene::Vector &anchor,const scene::Camera &camera,
         const std::array<float,4> &viewport,unsigned width,const std::array<float,4> &origin,
-        unsigned mode,coverage::Scissor scissor) {
+        unsigned mode,coverage::Scissor common,const std::array<coverage::Scissor,2> &bands) {
     std::array<ScreenPoint,4> screen;
     for(unsigned i=0;i<4;++i) {
         const auto vertex=geometry.vertices[i].local;
@@ -102,6 +152,9 @@ unsigned compare_pixels(const scene::WorldGeometry &geometry,const coverage::UvQ
     }
 
     unsigned rejected=0;
+    const auto contains=[](coverage::Scissor s,unsigned x,unsigned y) {
+        return x>=s[0] && x<s[0]+s[2] && y>=s[1] && y<s[1]+s[3];
+    };
     // Sample the original raster directly from its projected screen vertices.
     // Prior color and depth vary across pixels so a bad crop can lose either.
     for(const auto &[ia,ib,ic]:faces) {
@@ -115,21 +168,33 @@ unsigned compare_pixels(const scene::WorldGeometry &geometry,const coverage::UvQ
             const double n=((x+.5-a.x)*(c.y-a.y)-(y+.5-a.y)*(c.x-a.x))/determinant;
             const double m=((y+.5-a.y)*(b.x-a.x)-(x+.5-a.x)*(b.y-a.y))/determinant;
             if(n<0 || m<0 || n+m>1.)continue;
-            if(unsigned(x)>=scissor[0] && unsigned(x)<scissor[0]+scissor[2] &&
-               unsigned(y)>=scissor[1] && unsigned(y)<scissor[1]+scissor[3])continue;
             const auto alpha=reference_alpha(pixels,{
                 uv[ia][0]+n*(uv[ib][0]-uv[ia][0])+m*(uv[ic][0]-uv[ia][0]),
                 uv[ia][1]+n*(uv[ib][1]-uv[ia][1])+m*(uv[ic][1]-uv[ia][1])},mode);
             const Pixel prior{32u+unsigned(x+y)%128u,580u+unsigned(y)%41u};
-            const auto source=reference_overlay(prior,alpha,unsigned(a.z+n*(b.z-a.z)+m*(c.z-a.z)));
-            assert(alpha==0 && source==prior);
-            ++rejected;
+            const auto depth=unsigned(a.z+n*(b.z-a.z)+m*(c.z-a.z));
+            const auto source=reference_overlay(prior,alpha,depth);
+            if(!contains(common,x,y))assert(alpha==0 && source==prior);
+            const bool pass=alpha>=64;
+            const auto &active=bands[pass ? 0u : 1u];
+            const bool visible=contains(active,x,y);
+            assert(alpha==0 || visible);
+            const auto bounded=visible ? reference_overlay(prior,alpha,depth) : prior;
+            assert(bounded==source);
+            // A new Z owner is visible to an equal-depth draw and rejects
+            // the next farther, positive-alpha layer at this sample.
+            if(depth>0) {
+                assert(reference_overlay(bounded,96,depth)==reference_overlay(source,96,depth));
+                assert(reference_overlay(bounded,96,depth-1)==reference_overlay(source,96,depth-1));
+            }
+            rejected+=!contains(bands[0],x,y)+!contains(bands[1],x,y);
         }
     }
     return rejected;
 }
 
 void run() {
+    check_gate_order();
     constexpr Pixel prior{32,20};
     assert(reference_overlay(prior,0,500)==prior);
     assert(reference_overlay(prior,1,500).color!=prior.color && reference_overlay(prior,63,500).depth==prior.depth);
@@ -139,7 +204,11 @@ void run() {
     assert(palette_chart);
     auto old_palette=archive_opacity(decode_palette(40));
     auto new_palette=archive_opacity(decode_palette(40,1));
-    assert(old_palette.support(*palette_chart) && !new_palette.support(*palette_chart));
+    const auto original_palette=old_palette.coverage(*palette_chart);
+    const auto replacement_palette=new_palette.coverage(*palette_chart);
+    assert(original_palette.positive && !replacement_palette.positive);
+    assert(original_palette.depth_writing && replacement_palette.depth_writing);
+    assert(original_palette.color_only && !replacement_palette.color_only);
     unsigned zero_pixels=0;
     for(unsigned alpha:{1u,63u,64u,128u})for(unsigned mode=0;mode<4;++mode) {
         const auto pixels=decode_palette(alpha);
@@ -166,10 +235,16 @@ void run() {
             const auto uv=coverage::source_uv(geometry);
             auto chart=coverage::authored_chart(setup.data(),uv);
             assert(chart);
-            auto support=image.support(*chart);
-            assert(support);
-            auto bounds=coverage::local_bounds(geometry,uv,*support);
+            const auto support=image.coverage(*chart);
+            assert(support.positive);
+            auto bounds=coverage::local_bounds(geometry,uv,*support.positive);
             assert(bounds);
+            const auto band_bounds=[&](const auto &band) {
+                return band ? coverage::local_bounds(geometry,uv,*band,1.) : std::nullopt;
+            };
+            const auto core=band_bounds(support.depth_writing);
+            const auto fringe=band_bounds(support.color_only);
+            assert(core && fringe);
             setup[52]=1;
             assert(!coverage::authored_chart(setup.data(),uv));
             setup[52]=0;setup[41]=1048576u;
@@ -188,7 +263,12 @@ void run() {
                                     {(2048.f+320.f)*1024.f,(2048.f+224.f)*1024.f,0.f,1024.f}}};
                 const auto crop=coverage::project(*bounds,anchor,camera,viewport,float(width),origin,full);
                 assert(crop!=full);
-                zero_pixels+=compare_pixels(geometry,uv,pixels,anchor,camera,viewport,width,origin,mode,crop);
+                const std::array bands{
+                    coverage::project(*core,anchor,camera,viewport,float(width),origin,crop),
+                    coverage::project(*fringe,anchor,camera,viewport,float(width),origin,crop),
+                };
+                if(alpha<64)assert(bands[0]!=crop);
+                zero_pixels+=compare_pixels(geometry,uv,pixels,anchor,camera,viewport,width,origin,mode,crop,bands);
                 const coverage::Scissor interior{crop[0]+crop[2]/3,crop[1]+crop[3]/3,crop[2]/3,crop[3]/3};
                 assert(coverage::project(*bounds,anchor,camera,viewport,float(width),origin,interior)==interior);
                 camera.projection[2][3]=.1f;

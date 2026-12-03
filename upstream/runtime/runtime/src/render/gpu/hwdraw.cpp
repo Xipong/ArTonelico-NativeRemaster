@@ -1563,6 +1563,7 @@ struct WorldMaterial {
     std::optional<qmap_alpha_support::Chart> qmap_chart;
     std::shared_ptr<const scene_source::WorldGeometry> qmap_geometry;
     std::optional<qmap_alpha_support::LocalFootprint> qmap_support;
+    std::array<std::optional<qmap_alpha_support::LocalFootprint>,2> qmap_outcomes;
     SceneBuffer buffer;
     std::uint32_t setup_words{};
     std::shared_ptr<DecodedTexture> texture;
@@ -7921,6 +7922,7 @@ struct WorldPaint {
     std::array<std::uint32_t,2> material_offsets{};
     std::uint32_t camera_offset{};
     std::array<std::uint32_t,4> scissor{};
+    std::optional<std::array<qmap_alpha_support::Scissor,2>> coverage_scissors;
     std::array<At1HalRenderPipeline,4> pipelines{};
     unsigned count{},first{},instance{};
     double blend_constant{};
@@ -7956,7 +7958,7 @@ struct WorldPaint {
         const bool order=a.source!=b.source || a.destination!=b.destination;
         if (!Diagnose && order) return world_split_order;
         const bool depth=a.depth!=b.depth;
-        const bool scissor_split=scissor!=other.scissor;
+        const bool scissor_split=scissor!=other.scissor || coverage_scissors!=other.coverage_scissors;
         if constexpr (!Diagnose)
             return depth ? world_split_depth : scissor_split ? world_split_scissor : 0u;
         const bool extra_direct_pipeline=!indirect && !other.indirect && pipelines!=other.pipelines;
@@ -7993,7 +7995,7 @@ struct WorldPaint {
         commands.vertices(0,vertices);
         commands.binding(0,material,material_offsets.data(),material_offsets.size());
         commands.binding(1,camera,&camera_offset);
-        commands.scissor(scissor.data());
+        if(!coverage_scissors)commands.scissor(scissor.data());
         if (blend) commands.blend(blend_constant);
         if (paired_coverage) {
             // The passed and failed gates cannot write the same sample of
@@ -8002,6 +8004,7 @@ struct WorldPaint {
             constexpr unsigned triangle=3;
             unsigned gate=0;
             const auto draw_gate=[&](unsigned size,unsigned start) {
+                if(coverage_scissors)commands.scissor((*coverage_scissors)[gate].data());
                 commands.pipeline(pipelines[gate]);
                 commands.draw(size,start,instance);
                 gate^=1;
@@ -8018,6 +8021,7 @@ struct WorldPaint {
         unsigned draws=0;
         for (const auto pipeline:pipelines) {
             if (!pipeline) break;
+            if(coverage_scissors)commands.scissor((*coverage_scissors)[draws].data());
             commands.pipeline(pipeline);
             commands.draw(count,first,instance);
             ++draws;
@@ -8779,13 +8783,27 @@ void apply_qmap_support(WorldPaint &paint,const WorldMaterial &owner,const pc_ma
     // intact. A sampled projection outside this affine billboard chart uses
     // its full asset bounds.
     const auto &sample=draw.object;
-    if(!owner.qmap_support || draw.native_image!=owner.native_image || draw.replacement ||
+    if((!owner.qmap_support && !owner.qmap_outcomes[0] && !owner.qmap_outcomes[1]) ||
+       draw.native_image!=owner.native_image || draw.replacement ||
        material.intent!=pc_material::Intent::source_over || material.pass_count!=2 ||
        sample.geometry!=owner.qmap_geometry || sample.uv_transform!=std::array{1.f,1.f,0.f,0.f} ||
        sample.space!=scene_source::WorldSpace::billboard || sample.model!=identity ||
        sample.source.billboard!=billboard || sample.program || sample.floor_plane_count || state.parameters[2]!=0.f)return;
-    paint.scissor=qmap_alpha_support::project(*owner.qmap_support,state.billboard[3],camera,state.rect,
-                                             state.parameters[1],state.xy_kind,paint.scissor);
+    const auto project=[&](const auto &footprint,qmap_alpha_support::Scissor region) {
+        return footprint ? qmap_alpha_support::project(*footprint,state.billboard[3],camera,state.rect,
+                   state.parameters[1],state.xy_kind,region) : region;
+    };
+    paint.scissor=project(owner.qmap_support,paint.scissor);
+    using Gate=pc_material::Gate;
+    if((!owner.qmap_outcomes[0] && !owner.qmap_outcomes[1]) ||
+       (owner.authored.texture_opacity==pc_material::TextureOpacity::modulate && state.tint[3]!=1.f) ||
+       material.passes[0].gate!=Gate::passed || !material.passes[0].depth_write ||
+       material.passes[1].gate!=Gate::failed || material.passes[1].depth_write ||
+       material.passes[0].color_mask!=7 || material.passes[1].color_mask!=7)return;
+    const std::array scissors{project(owner.qmap_outcomes[0],paint.scissor),
+                              project(owner.qmap_outcomes[1],paint.scissor)};
+    if(scissors[0]!=scissors[1])paint.coverage_scissors=scissors;
+    else paint.scissor=scissors[0];
 }
 
 bool record_prepared_world(At1HalEncoder encoder,SceneRenderPass &world_pass,
@@ -10857,10 +10875,20 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                         material.atlas_alpha=material.texture->atlas_opacity.range(left,top,right,bottom);
                     }
                     if(material.qmap_chart) {
-                        if(const auto support=material.texture->atlas_opacity.support(*material.qmap_chart)) {
-                            const auto &geometry=*material.qmap_geometry;
-                            material.qmap_support=qmap_alpha_support::local_bounds(geometry,
-                                qmap_alpha_support::source_uv(geometry),*support);
+                        const auto bounds=material.texture->atlas_opacity.coverage(*material.qmap_chart);
+                        const auto &geometry=*material.qmap_geometry;
+                        const auto uv=qmap_alpha_support::source_uv(geometry);
+                        if(bounds.positive)
+                            material.qmap_support=qmap_alpha_support::local_bounds(geometry,uv,*bounds.positive);
+                        const auto &raster=material.authored;
+                        const bool alpha_is_texture=raster.texture_opacity==pc_material::TextureOpacity::replace ||
+                            std::all_of(geometry.vertices.begin(),geometry.vertices.begin()+4,
+                                        [](const auto &vertex){return vertex.rgba>>24==128u;});
+                        if(raster.reference==qmap_alpha_support::field_alpha_reference && alpha_is_texture) {
+                            if(bounds.depth_writing)
+                                material.qmap_outcomes[0]=qmap_alpha_support::local_bounds(geometry,uv,*bounds.depth_writing,1.);
+                            if(bounds.color_only)
+                                material.qmap_outcomes[1]=qmap_alpha_support::local_bounds(geometry,uv,*bounds.color_only,1.);
                         }
                     }
                 }

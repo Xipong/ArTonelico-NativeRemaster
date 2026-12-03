@@ -48,6 +48,9 @@ struct Chart {
     auto operator<=>(const Chart &) const = default;
 };
 
+// The field draw phase writes TEST with alpha >= 64 (199768/1997BC).
+inline constexpr unsigned field_alpha_reference=64;
+
 inline bool zero_opacity_is_inert(const pc_material::AuthoredRaster &raster) noexcept {
     return raster.color_mask==7 && !raster.partial_mask && raster.blends_rgb() &&
         raster.blend_a==0 && raster.blend_b==1 && raster.blend_c==0 && raster.blend_d==1 &&
@@ -82,25 +85,35 @@ inline std::optional<Chart> authored_chart(const std::uint32_t *setup,const UvQu
     return chart;
 }
 
-// Uploaded RGBA owns this bit plane for its actual palette, TEXA and AEM
-// revision. A chart whose image lease expires cannot reuse another palette's
-// support. Only zero vs. nonzero is required for conservative geometry.
+struct CoverageBounds {
+    std::optional<Bounds> positive;
+    std::optional<Bounds> depth_writing;
+    std::optional<Bounds> color_only;
+};
+
+// The actual image and palette revision own both α>0 and α>=64. Their four
+// bilinear taps bound the possible source results throughout each UV cell.
 class Image {
 public:
     bool allocate(unsigned width,unsigned height) {
         charts_.clear();
         nonzero_.clear();
+        depth_writing_.clear();
         if(!width || !height || std::uint64_t(width)*height>(1u<<20))return false;
         width_=width;height_=height;
-        nonzero_.resize((std::size_t(width)*height+63)/64);
+        const auto words=(std::size_t(width)*height+63)/64;
+        nonzero_.resize(words);
+        depth_writing_.resize(words);
         return true;
     }
 
-    void set_nonzero(std::size_t pixel) noexcept {
-        nonzero_[pixel/64]|=std::uint64_t(1)<<(pixel%64);
+    void set_alpha(std::size_t pixel,unsigned alpha) noexcept {
+        const auto bit=std::uint64_t(1)<<(pixel%64);
+        if(alpha)nonzero_[pixel/64]|=bit;
+        if(alpha>=field_alpha_reference)depth_writing_[pixel/64]|=bit;
     }
 
-    std::optional<Bounds> support(const Chart &chart) const {
+    CoverageBounds coverage(const Chart &chart) const {
         if(nonzero_.empty())return {};
         if(const auto prior=charts_.find(chart);prior!=charts_.end())return prior->second;
         auto value=scan(chart);
@@ -109,7 +122,7 @@ public:
     }
 
 private:
-    std::optional<Bounds> scan(const Chart &chart) const {
+    CoverageBounds scan(const Chart &chart) const {
         // Include neighboring cells at the authored UV boundary and carry a
         // further half-texel halo into the projected chart. Any uncertainty
         // at a texel center enlarges raster support.
@@ -124,34 +137,49 @@ private:
         for(int x=low[0];x<=high[0];++x)
             columns.push_back({chart.axes[0].address(x,width_),chart.axes[0].address(x+1,width_)});
 
-        std::array<int,2> first=high,last=low;
-        bool positive=false;
+        struct Cells {
+            std::array<int,2> first,last;
+            bool occupied{};
+            void include(int x,int y) noexcept {
+                occupied=true;
+                first={std::min(first[0],x),std::min(first[1],y)};
+                last={std::max(last[0],x),std::max(last[1],y)};
+            }
+        };
+        Cells positive{high,low},depth_writing{high,low},color_only{high,low};
+        const auto contains=[](const auto &bits,std::size_t texel) {
+            return (bits[texel/64]>>(texel%64))&1u;
+        };
         for(int y=low[1];y<=high[1];++y) {
             const auto upper=std::size_t(chart.axes[1].address(y,height_))*width_;
             const auto lower=std::size_t(chart.axes[1].address(y+1,height_))*width_;
-            const auto nonzero=[&](std::size_t texel) {
-                return (nonzero_[texel/64]>>(texel%64))&1u;
-            };
             for(int x=low[0];x<=high[0];++x) {
                 const auto [left,right]=columns[x-low[0]];
-                if(!nonzero(upper+left) && !nonzero(upper+right) &&
-                   !nonzero(lower+left) && !nonzero(lower+right))continue;
-                positive=true;
-                first[0]=std::min(first[0],x);last[0]=std::max(last[0],x);
-                first[1]=std::min(first[1],y);last[1]=std::max(last[1],y);
+                const std::array taps{upper+left,upper+right,lower+left,lower+right};
+                if(!std::any_of(taps.begin(),taps.end(),[&](auto texel){return contains(nonzero_,texel);}))
+                    continue;
+                positive.include(x,y);
+                unsigned opaque=0;
+                for(auto texel:taps)opaque+=contains(depth_writing_,texel);
+                if(opaque)depth_writing.include(x,y);
+                if(opaque<taps.size())color_only.include(x,y);
             }
         }
-        if(!positive)return {};
         const Bounds area{{double(chart.extrema[0]),double(chart.extrema[1])},
                           {double(chart.extrema[2]),double(chart.extrema[3])}};
-        const Bounds support{{std::max(area.low[0],double(first[0])),std::max(area.low[1],double(first[1]))},
-                             {std::min(area.high[0],double(last[0])+2),std::min(area.high[1],double(last[1])+2)}};
-        return support!=area ? std::optional{support} : std::nullopt;
+        const auto bounds=[&](const Cells &cells)->std::optional<Bounds> {
+            if(!cells.occupied)return {};
+            const Bounds support{{std::max(area.low[0],double(cells.first[0])),std::max(area.low[1],double(cells.first[1]))},
+                                 {std::min(area.high[0],double(cells.last[0])+2),std::min(area.high[1],double(cells.last[1])+2)}};
+            if(support==area || !(support.area()>0))return {};
+            return support;
+        };
+        return {bounds(positive),bounds(depth_writing),bounds(color_only)};
     }
 
     unsigned width_{},height_{};
-    std::vector<std::uint64_t> nonzero_;
-    mutable std::map<Chart,std::optional<Bounds>> charts_;
+    std::vector<std::uint64_t> nonzero_,depth_writing_;
+    mutable std::map<Chart,CoverageBounds> charts_;
 };
 
 inline double cross(const Point &a,const Point &b,const Point &p) noexcept {
@@ -166,7 +194,7 @@ struct LocalFootprint {
 // A signed UV chart also covers Type 51 mirrors and irregular quads. Clip
 // each original triangle before mapping to the asset's local XY footprint.
 inline std::optional<LocalFootprint> local_bounds(const scene_source::WorldGeometry &geometry,
-        const UvQuad &uv,const Bounds &support) noexcept {
+        const UvQuad &uv,const Bounds &support,double max_fraction=.875) noexcept {
     using Topology=scene_source::WorldTopology;
     if(geometry.count!=4 || geometry.topology!=Topology::strip || geometry.guard_count)return {};
     Bounds original{{INFINITY,INFINITY},{-INFINITY,-INFINITY}};
@@ -223,7 +251,7 @@ inline std::optional<LocalFootprint> local_bounds(const scene_source::WorldGeome
         }
     }
     // A small margin does not pay for changing scissor per placement.
-    if(!occupied || !(result.area()<=original.area()*.875))return {};
+    if(!occupied || !(result.area()<=original.area()*max_fraction) || result==original)return {};
     return LocalFootprint{result,original};
 }
 

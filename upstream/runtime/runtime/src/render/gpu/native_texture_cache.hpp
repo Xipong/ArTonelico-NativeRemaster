@@ -54,7 +54,7 @@ public:
             auto &limits=limits_[std::size_t(y/tile)*columns_+x/tile];
             const auto pixel=std::size_t(y)*width+x;
             const unsigned alpha=words[pixel]>>24;
-            if(track_support && alpha)support_.set_nonzero(pixel);
+            if(track_support && alpha)support_.set_alpha(pixel,alpha);
             const auto low=std::min(unsigned(limits&255u),alpha);
             const auto high=std::max(unsigned(limits>>8),alpha);
             limits=std::uint16_t(low|(high<<8));
@@ -76,8 +76,8 @@ public:
         return result;
     }
 
-    std::optional<qmap_alpha_support::Bounds> support(const qmap_alpha_support::Chart &chart) const {
-        return support_.support(chart);
+    qmap_alpha_support::CoverageBounds coverage(const qmap_alpha_support::Chart &chart) const {
+        return support_.coverage(chart);
     }
 };
 
