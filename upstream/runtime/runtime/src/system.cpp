@@ -1,6 +1,7 @@
 #include "at1_geometry.hpp"
 #include "at1_display_source.hpp"
 #include "at1_scene_capture.hpp"
+#include "at1_scene_lists.hpp"
 #include "at1_scene_registry.hpp"
 #include "at1_effect_graph_state.hpp"
 #include "at1_hip_scene.hpp"
@@ -619,7 +620,7 @@ std::uint32_t video_options() { return g_video_options.load(std::memory_order_re
 namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t kStateVersion = 28;
+constexpr std::uint32_t kStateVersion = 29;
 
 enum class TimelineOperation { state, elf, boot };
 
@@ -775,6 +776,7 @@ void machine_state(state::Stream &s) {
     at1_room_objects_source::state(s);
     at1_scene_registry::actors.state(s);
     at1_field_rooms::source_state(s);
+    at1_scene_lists::stage_environment::source_state(s);
     s.tag("end");
 }
 

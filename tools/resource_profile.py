@@ -38,6 +38,7 @@ DISC_INPUTS = ('tools/at1_pak.py', 'tools/at1_iso_root.py')
 EDIT_INPUTS = ('tools/edit_native_resources.py', 'tools/asset_filesystem.py')
 RESOURCE_RUNTIME_ADAPTERS = ('upstream/runtime/runtime/include/at1_scene_source.hpp',
                              'upstream/runtime/runtime/include/at1_field_rooms.hpp',
+                             'upstream/runtime/runtime/include/source_memory_revision.hpp',
                              'upstream/runtime/runtime/include/at1_display_source.hpp',
                              'upstream/runtime/runtime/include/at1_native_capture_source.hpp',
                              'upstream/runtime/runtime/include/at1_ui_texture_source.hpp',
@@ -416,6 +417,7 @@ def adapter_sources(project, runtime=None):
                  'native/at1_item_effects.hpp', 'native/at1_event_vm.hpp', 'native/at1_display_resources.hpp', 'native/at1_native_capture.hpp',
                  'native/at1_scene_registry.hpp', 'native/at1_scene_capture.hpp', 'native/at1_actor_projection.hpp',
                  'native/at1_field_interaction.hpp',
+                 'native/at1_scene_lists.hpp',
                  'native/at1_surface_resources.hpp',
                  'native/at1_hse_owner_epoch.hpp', 'native/at1_model_sha256.hpp'):
         sources[name] = ar.digest((project / name).read_bytes())

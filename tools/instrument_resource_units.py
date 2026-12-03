@@ -529,6 +529,7 @@ def validate(files, elf):
     instrument_qmap_field_basis(files[CAPTURE_OWNER].decode(),image)
     for owner in field_rooms.SPANS:
         field_rooms.verify(files[owner].decode(),owner,image)
+    field_rooms.verify_stage_material(files['unit_0016.cpp'].decode(),image)
     for owner, lo, hi, aot_hash, elf_hash in CAPTURE_SPANS:
         if sha(block(files[owner].decode(),lo,hi).encode())!=aot_hash or sha(image.read(lo,hi-lo))!=elf_hash:
             raise ValueError('scene capture complete source/ELF drift')
@@ -757,6 +758,9 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                '001B04CC':'group and subgroup events update native room activation',
                '001B0590':'spatial room appearance updates include inactive objects',
                '00160E74':'compiled offscreen field appearance and material state effects',
+               '001DC27C':'retire previous stage environment before rebuilding its source',
+               '001DCC88':'publish stage layers, visual floor and decor at completed import',
+               '001CE43C':'retire stage environment before releasing its scene resources',
                '0019F730':'publish native collision field after authored base cells and room overlays are complete',
                '001A6668':'native support under the actor footprint using the resolved collision field',
                '001A3B4C':'native field movement through ordered terrain, actor and room-object contacts',

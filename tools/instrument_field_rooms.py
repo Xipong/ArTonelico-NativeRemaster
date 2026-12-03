@@ -1,4 +1,4 @@
-"""Bind native Type 29 room ownership to its retail authors and consumers."""
+"""Bind native field rooms and environment to their retail authors."""
 
 import re
 
@@ -34,8 +34,28 @@ SPANS = {
         (0x160e18,0x160f0c,'a99030eea00c40540c20de9c85e8a92531d065b292c98253bb4c04f3075da867',
          'bbfe65c32c2656a6df91fee1986a4b6980ceced569f89847fc4481528e4c3e84'),
     ),
-
+    'unit_0033.cpp':(
+        (0x1ce43c,0x1ce454,'5726b1787ae410523de23aeec2330c39f826b246608173f7e285af7945d0923d',
+         'd4b17ebfbc93217199ef50ef72f0ff0cd52707388abf27e478bfde598579bf88'),
+    ),
+    'unit_0037.cpp':(
+        (0x1dc27c,0x1dc338,'79ea6eccd7eac757d8a96bb3ded8ad3b3367e62001dd827bf05b55123e1de055',
+         '63b131efa5fb9c615d375eae624b66b10a56c1c3559c893c35c08b6593a76be7'),
+        (0x1dcc88,0x1dccbc,'6ab5d051f7c1f2774afc6af0a1809cfd935e96582517f8c6b6c39811d789e544',
+         '90b2fdd46ff23a07bf9108586f9130da0e1453170f4eeecbb5fce51246a3d5f9'),
+        (0x1dd90c,0x1ddb68,'f76523ba88c5bd7f5e82494742064fbd16f2ccf74a8fe2f50295e81bb51f954c',
+         'b17dca31eac13c16715aeebeea14c2896e29a1960e264e19be9a91eb381b8eda'),
+    ),
 }
+
+STAGE_MATERIAL_SPANS = (
+    (0x159e0c,0x159fb4,'59e9645832aec58ed9db5cfcaa5dac636c2e92c27e4b32057d1af5e76f9c1b9f',
+     'e08841fef7e5b8144a07dd5e555a2065fe8a1eb0703ec0e768a8081b1fbd9062'),
+    (0x15b480,0x15b640,'efe699bae39f3397a1d1699793d0d185d9feed204353ae9a5726afb3a5a8aae1',
+     'bc7497fcadd844098af5f4fc0d9d6b20920d70284b135f5fbdc5290df3c11294'),
+    (0x15bb44,0x15bb90,'aabc43f3ab4cfa63a3f52cb19a578b6c3c0a687b4b47d8d11d9900df2dfe8e26',
+     'cf76cf2ebc0b83f7ecfeaae4e590cd4dffd7367c0fee9e4e3a431667a44bde58'),
+)
 
 
 def verify(source, owner, image):
@@ -43,6 +63,15 @@ def verify(source, owner, image):
         if (sha(block(source, lo, hi).encode()) != aot or
                 (image is not None and sha(image.read(lo, hi-lo)) != elf)):
             raise ValueError(f'field room source drift at {lo:#x}')
+
+
+def verify_stage_material(source,image):
+    for lo,hi,aot,elf in STAGE_MATERIAL_SPANS:
+        if sha(block(source,lo,hi).encode())!=aot or sha(image.read(lo,hi-lo))!=elf:
+            raise ValueError(f'stage material source drift at {lo:#x}')
+    for address in (0x992a9c,0x992aa0):
+        if image.u32(address)!=0x159f38:
+            raise ValueError('stage Type 50/51 clamp author drift')
 
 
 def replace_once(source, old, new):
@@ -163,9 +192,35 @@ def instrument_rejection(source):
     return source
 
 
+def instrument_stage(source, owner):
+    stage = 'ps2::at1_scene_lists::stage_environment::'
+    registry = stage + 'stage_lists'
+    if owner == 'unit_0037.cpp':
+        for pc,call in ((0x1dc27c,f'{registry}.retire(c.r[4].w[0]);'),
+                        (0x1dcc88,f'{registry}.publish(c.r[22].w[0]);')):
+            label=f'L_{pc:08X}:\n'
+            source=replace_once(source,label,label+f'    {call}\n')
+        body=block(source,0x1dd90c,0x1ddb68)
+        next_layer=body.index('L_001DD95C:\n')+len('L_001DD95C:\n')
+        switch_end=body.index('    set32(c.r[14], ld32((c.r[29].w[0] + 16u)));',next_layer)
+        native=(body[:next_layer]+f'    c.f[1] = {stage}depth_switch(c.r[17].w[0],c.r[16].w[0]);\n'+
+                body[switch_end:])
+        for source_reg in (15,20):
+            native=replace_once(native,f'set32(c.r[15], ld32((c.r[{source_reg}].w[0] + 25760u)));',
+                f'set32(c.r[15], {stage}layer_count(c.r[17].w[0]));')
+        source=replace_once(source,body,native)
+    else:
+        label='L_001CE43C:\n'
+        source=replace_once(source,label,label+
+            f'    {registry}.retire(ld32(c.r[16].w[0]+15824u)+2480u);\n')
+    return '#include "at1_scene_lists.hpp"\n'+source
+
+
 def instrument(source, owner, image=None, verify_text=True):
     if verify_text:
         verify(source, owner, image)
+    if owner in ('unit_0033.cpp','unit_0037.cpp'):
+        return instrument_stage(source,owner)
     transform = {'unit_002B.cpp':instrument_lifetime, 'unit_002C.cpp':instrument_events,
                  'unit_002E.cpp':instrument_depth, 'unit_0018.cpp':instrument_rejection}[owner]
     return '#include "at1_field_rooms.hpp"\n' + transform(source)

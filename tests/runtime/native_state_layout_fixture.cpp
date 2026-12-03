@@ -61,6 +61,9 @@ namespace at1_archive_io {
 void reset() {}
 void source_state(ps2::state::Stream &s) { s.tag("rpk-read"); bool active=false; s.pod(active); }
 }
+namespace at1_scene_lists::stage_environment {
+void source_state(ps2::state::Stream &s) { s.tag("stageenv"); s.count(0); }
+}
 unsigned window_invalidations = 0;
 void invalidate_window_instances() { ++window_invalidations; }
 // Controlled dependencies of the verbatim native_labels_cold_boot helper.

@@ -241,6 +241,7 @@ inline constexpr BoundRange data_ranges[] = {
     {{0x9929c0, 0x9929e0}, Proof::field_material},
     {{0x9929e0, 0x992a00}, Proof::field_material},
     {{0x992a00, 0x992a20}, Proof::field_material},
+    {{0x992a9c, 0x992aa4}, Proof::field_material},
     {{0x40ff80, 0x410c64}, Proof::speaker_name},
     {{0x410cf0, 0x410d2c}, Proof::speaker_name},
     {{0x968110, 0x968114}, Proof::speaker_name},

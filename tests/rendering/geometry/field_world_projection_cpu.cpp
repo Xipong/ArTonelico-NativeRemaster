@@ -27,6 +27,8 @@ std::vector<scene_source::WorldDraw> field_draws;
 std::vector<unsigned> material_calls;
 bool ordinary_resources{};
 unsigned suspend_callback{};
+bool test_stage_callbacks{};
+std::vector<unsigned> stage_order;
 void publish(unsigned descriptor,bool palette,unsigned bank=0) {
     static constexpr std::array<std::uint8_t,16> pixels{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
     Cpu cpu{};
@@ -35,6 +37,12 @@ void publish(unsigned descriptor,bool palette,unsigned bank=0) {
     assert(at1_tim2_transfer::publish(cpu,0xade9c0,value));
 }
 void material(Cpu &c) {
+    if(test_stage_callbacks && c.pc==at1_scene_lists::decor.callback) {
+        stage_order.push_back(c.r[5].w[0]);
+        st32(at1_scene_lists::stage_environment::stage_tint,0x80607080);
+        c.pc=c.r[31].w[0];
+        return;
+    }
     assert(ordinary_resources && c.r[4].w[0]==0xade9c0);
     const auto target=c.pc;
     material_calls.push_back(target);
@@ -105,6 +113,119 @@ void exercise_registry_run() {
     at1_qmap_atlas::finish_qmap_run();
     assert((completed_registry_runs.back()==std::vector<unsigned>{0x1910000}));
     at1_geometry::finish_world_placements.store(nullptr);
+}
+
+std::vector<std::shared_ptr<const at1_geometry::WorldPlacementRoster>> stages_drawn;
+unsigned stage_clamps{};
+
+void exercise_stage_environment(unsigned context) {
+    using namespace at1_scene_lists;
+    namespace env=stage_environment;
+    constexpr unsigned stage=0x1900000,source=0x1a00000,material=source+0x1000;
+    constexpr unsigned panorama=stage+env::roster_offset;
+    constexpr unsigned floor_list=stage+env::visual_floor_offset;
+    constexpr unsigned decor_list=stage+env::decor_offset;
+    constexpr unsigned slot=42,texture=0xadeae0+320*slot;
+    const auto previous_camera=field_camera::cameras[0];
+    const scene_source::Matrix tex{{{0,0,1,0},{1,0,1,0},{1,1,1,0},{0,1,1,0}}};
+    st32(0x992a9c,0x159f38);st32(0x992aa0,0x159f38);
+    st32(stage+env::source_globals+env::layer_count_offset,1);
+    st32(stage+env::layer_depth_switch,std::bit_cast<unsigned>(120.f));
+    st32(env::stage_tint,0x80706050);
+    st16(texture+16,2);st16(texture+304,2);st16(texture+306,2);
+    st64(texture+32,(0x13ull<<20)|(1ull<<55));
+    publish(texture,false);publish(texture,true,2);
+    const auto placement=[&](unsigned record,unsigned desc,float left) {
+        st32(record,desc);st16(record+4,1);
+        st32(desc,material);st16(desc+8,0);st16(desc+12,50);
+        const scene_source::Matrix vertices{{{left,0,4,1},{left+8,0,4,1},{left+8,2,4,1},{left,2,4,1}}};
+        const auto mesh=record+16;
+        std::memcpy(PS2_RAM+mesh+176,vertices.data(),64);
+        std::memcpy(PS2_RAM+mesh+16,tex.data(),64);
+        st8(mesh+336,4);st8(mesh+337,left<0 ? 7u : 13u);st16(mesh+340,slot);
+    };
+    placement(panorama,source,-8);
+    placement(panorama+env::record_bytes,source+48,0);
+    placement(floor_list,source+0x200,-4);
+    placement(decor_list,source+0x300,-2);
+    st32(source+48+28,0x80656667);
+
+    env::stage_lists.publish(stage);
+    assert(env::layer_count(stage)==1 && std::bit_cast<float>(env::depth_switch(stage,0))==120.f);
+    at1_geometry::world_placement_batch_submit.store(+[](Cpu&,unsigned,
+        const std::shared_ptr<const at1_geometry::WorldPlacementRoster> &draws,
+        const std::shared_ptr<const scene_source::Camera> &camera,std::uint64_t sample) {
+        assert(camera->sample==sample && scene_source::valid(*camera));
+        if(test_stage_callbacks)stage_order.push_back(unsigned(draws->front()->resource&0xfffffffu)-32u);
+        stages_drawn.push_back(draws);
+        return true;
+    });
+    screen_source::submit_material.store(+[](Cpu&,const scene_source::WorldMaterial &material) {
+        const auto &mode=material.values.contexts[0];
+        assert(mode.fields==scene_source::WorldMaterialContext::clamp && mode.clamp_value==5);
+        ++stage_clamps;
+        return true;
+    });
+    st32(context+656,0);st32(context+660,0);
+    auto draw_list=[&](unsigned roster,FieldList list,unsigned caller) {
+        Cpu exec{};exec.budget=1000;
+        set32(exec.r[4],context);set32(exec.r[5],roster);set32(exec.r[29],0x1d0000);set32(exec.r[31],caller);
+        field_list(exec,list.entry,0,list);
+        assert(exec.pc==caller && exec.r[29].w[0]==0x1d0000);
+        return stages_drawn.back();
+    };
+    const auto first=draw_list(panorama,decor,0x1ddaac);
+    assert(first->size()==2 &&
+           (*first)[0]->panorama_edge==scene_source::PanoramaEdge::left &&
+           (*first)[1]->panorama_edge==scene_source::PanoramaEdge::right &&
+           (*first)[0]->tint==0x80706050 && (*first)[1]->tint==0x80656667 &&
+           (*first)[0]->palette_source.row==7 && (*first)[1]->palette_source.row==13 &&
+           (*first)[0]->material->values.palette_window_value==(1u|(7u<<12)) &&
+           ld32(0xc26534)==13);
+    field_camera::cameras[0].camera.sample++;
+    assert(draw_list(panorama,decor,0x1ddaac)==first && stage_clamps==1);
+    st32(env::stage_tint,0x80706040);
+    const auto faded=draw_list(panorama,decor,0x1ddaac);
+    assert((*faded)[0]->tint==0x80706040 && (*faded)[0]->geometry==(*first)[0]->geometry);
+    assert((*faded)[1]->tint==0x80656667);
+    assert(draw_list(panorama,backdrop,0x12fbd4)->front()->panorama_edge==scene_source::PanoramaEdge::none);
+    assert(draw_list(decor_list,decor,0x1dd904)->size()==1);
+    st32(context+1152,1);
+    const scene_source::Vector origin{1,2,3,1},normal{1,0,0,0};
+    std::memcpy(PS2_RAM+context+1024,origin.data(),16);
+    std::memcpy(PS2_RAM+context+1088,normal.data(),16);
+    const auto visual_floor=draw_list(floor_list,at1_scene_lists::floor,0x1ddcc0);
+    assert(visual_floor->front()->space==scene_source::WorldSpace::world &&
+           visual_floor->front()->floor_plane_count==1 &&
+           (visual_floor->front()->floor_planes[0]==scene_source::Vector{-1,0,0,1}));
+    st32(context+1152,0);
+
+    placement(decor_list+env::record_bytes,source+0x330,6);
+    st16(source+0x330+12,10);
+    placement(decor_list+2*env::record_bytes,source+0x360,14);
+    env::stage_lists.publish(stage);
+    test_stage_callbacks=true;
+    const auto after_event=draw_list(decor_list,decor,0x1dd904);
+    assert((stage_order==std::vector<unsigned>{decor_list,decor_list+env::record_bytes,
+            decor_list+2*env::record_bytes}));
+    assert(after_event->front()->tint==0x80607080);
+    test_stage_callbacks=false;
+
+    state::Writer checkpoint;
+    env::source_state(checkpoint);
+    env::stage_lists.retire(stage);
+    Cpu after{};set32(after.r[4],context);
+    assert(!env::submit(after,panorama,env::Role::panorama) && (*first)[0]->geometry->count==4);
+    state::Reader restored(checkpoint.out.data(),checkpoint.out.size());
+    env::source_state(restored);
+    const auto restored_layer=draw_list(panorama,decor,0x1ddaac);
+    assert(restored_layer->size()==2 &&
+           restored_layer->back()->panorama_edge==scene_source::PanoramaEdge::right);
+    at1_geometry::world_resources.release(stage,0x90000);
+    assert(!env::submit(after,panorama,env::Role::panorama));
+    at1_geometry::world_placement_batch_submit.store(nullptr);
+    screen_source::submit_material.store(nullptr);
+    field_camera::cameras[0]=previous_camera;
 }
 }
 namespace ps2 {void dispatch(Cpu &c,unsigned,unsigned) {material(c);}}
@@ -415,6 +536,7 @@ int main(int argc,char **argv){
         }
     }
     field_draws.resize(10);ordinary_resources=false;suspend_callback=0;
+    exercise_stage_environment(address);
 
     // The full entry paths must select a captured surface before consulting
     // any ordinary image descriptor. dispatch() rejects every ordinary resource
