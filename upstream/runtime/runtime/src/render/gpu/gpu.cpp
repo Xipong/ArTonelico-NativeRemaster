@@ -1265,8 +1265,8 @@ struct LiveStep {
 };
 
 // A drained CPU handoff is not a completed GPU submission. The render owner
-// admits live work after post::drain(), then either submits itself or hands
-// that slot to the single post worker. The next owner drains before reuse.
+// admits live work before submitting or handing a slot to the single post
+// worker. The next owner drains before reusing queue or CPU bookkeeping.
 struct LiveSubmissions {
     static constexpr unsigned default_limit = 2, max_limit = 4, capture_limit = 1;
     // Private same-binary QA selection, fixed before first admission. Invalid
@@ -2655,9 +2655,17 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
     const tail_trace::Scope source_submit("host-submit",trace_frame,g_commands.size(),present_view != nullptr);
 
     post::drain(); // reuse shared GPU command and surface state only after handoff
-    { // before cache/arena writes, encoder creation, or post handoff
-        g_live_submissions.admit("source", trace_frame);
-    }
+    static const bool encode_before_fence = [] {
+        const auto *value = std::getenv("AT1_VULKAN_SOURCE_ENCODE_BEFORE_FENCE_QA");
+        return value && std::strcmp(value, "1") == 0;
+    }();
+    const bool late_admission = encode_before_fence && !present_view && !can_post() &&
+        g_scheduled_presentation && hw::scene_pending() && !motion::enabled() &&
+        !g_timestamps && !g_present_capture.armed() && std::strcmp(g_shader_backend, "vulkan") == 0;
+    // Queue writes only stage copies. The HAL keeps staging pages and
+    // command buffer resources live until their own fence, and the next
+    // submit orders these copies after all older reads.
+    if (!late_admission) g_live_submissions.admit("source", trace_frame);
     cache_flush_writes();
     g_layered_ink.flush();
     if (!present_view) post::g_blit_pending = false; // the sealed tuple lives in g_picture, not in the GPU uniform
@@ -2790,6 +2798,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
         cmd = draw_trace::finish(enc);
     }
     {
+        if (late_admission) g_live_submissions.admit("source", trace_frame);
         wt::Scope s(wt::kSubmit);
         require_live_device();
         g_live_submissions.submit(cmd, "source", trace_frame, g_commands.size(), motion_seal);
