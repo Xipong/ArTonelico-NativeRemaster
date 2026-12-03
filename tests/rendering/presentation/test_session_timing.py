@@ -160,6 +160,10 @@ int main() {
     menu.acknowledged(2, 3, true, base + 200ms);
     menu.observe(Metric::present_gap, 2, 0, base + 200ms);
     assert(menu.snapshot(Metric::present_gap).worst[0].duration() == 198ms);
+    assert(menu.snapshot(Metric::source_present_gap).samples == 1);
+    assert(menu.snapshot(Metric::source_present_gap).worst[0].duration() == 198ms);
+    assert(menu.snapshot(Metric::new_image_present_gap).samples == 1);
+    assert(menu.snapshot(Metric::new_image_present_gap).worst[0].duration() == 198ms);
     assert(menu.snapshot(Metric::source_handoff).worst[0].duration() == 174ms);
     assert(menu.snapshot(Metric::image_to_present).worst[0].duration() == 185ms);
     for (unsigned n = 1; n <= 6250; ++n)
@@ -170,6 +174,23 @@ int main() {
     assert(menu.snapshot(Metric::ee_gap).worst[0].duration() == 20ms);
     assert(menu.snapshot(Metric::source_ready_gap).worst[0].duration() == 20ms);
     assert(menu.snapshot(Metric::present_gap).worst[0].duration() == 198ms);
+    menu.acknowledged(3, 3, true, base + 100s + 222ms);
+    // Normalizing the producer start must not attach an idle menu phase
+    // from the excluded dwell to the newly measured active interval.
+    menu.phase({"menu-idle", "window", 0, 0, 0, base + 100s + 199ms, base + 100s + 200ms});
+    menu.phase({"resume-work", "ee", 4, 0, 0, base + 100s + 202ms, base + 100s + 220ms});
+    menu.image_selected(4, 10, 20, 3, 3, base + 100s + 230ms);
+    const auto resumed_image = menu.snapshot(Metric::image_publish_gap).worst[0];
+    assert(resumed_image.duration() == 31ms);
+    assert(!std::strcmp(resumed_image.reasons[0].span.phase, "resume-work"));
+    for (const auto &reason : resumed_image.reasons)
+        assert(!reason.span.phase || std::strcmp(reason.span.phase, "menu-idle"));
+    menu.ready(4, 3, base + 100s + 231ms);
+    menu.acknowledged(4, 3, true, base + 100s + 232ms);
+    assert(menu.snapshot(Metric::source_present_gap).samples == 3);
+    assert(menu.snapshot(Metric::source_present_gap).worst[0].duration() == 198ms);
+    assert(menu.snapshot(Metric::new_image_present_gap).samples == 2);
+    assert(menu.snapshot(Metric::new_image_present_gap).worst[0].duration() == 198ms);
 
     Session concurrent;
     std::thread producer([&] {

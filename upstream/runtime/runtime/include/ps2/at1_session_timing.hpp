@@ -50,6 +50,7 @@ struct Interval {
     Time begin{}, end{};
     std::array<Reason, reason_capacity> reasons{};
     Image image{};
+    Time phase_begin{}; // actual post-resume boundary when begin was dwell-normalized
     Clock::duration duration() const { return end - begin; }
 };
 struct Series {
@@ -104,11 +105,11 @@ class Session {
     std::size_t recent_next_{}, recent_size_{};
     std::uint64_t failed_sources_{}, missing_sources_{}, deliberate_pauses_{};
     bool paused_{};
-    Time pause_started_{};
+    Time pause_started_{}, resumed_at_{};
     Image current_image_{}, shown_image_{};
 
     static void attach(Interval &interval, const Span &span) {
-        const auto begin = std::max(interval.begin, span.begin);
+        const auto begin = std::max({interval.begin, interval.phase_begin, span.begin});
         const auto end = std::min(interval.end, span.end);
         if (end <= begin) return;
         const auto overlap = end - begin;
@@ -135,7 +136,8 @@ class Session {
         const auto slot = std::min(series.retained++, worst_capacity - 1);
         series.retained = std::min(series.retained, worst_capacity);
         auto &entry = series.worst[slot];
-        entry = {frame, epoch, previous_frame, previous_epoch, begin, end, {}, image ? *image : Image{}};
+        entry = {frame, epoch, previous_frame, previous_epoch, begin, end, {}, image ? *image : Image{},
+                 metric == Metric::present_gap ? begin : std::max(begin, resumed_at_)};
         for (std::size_t i = 0; i != recent_size_; ++i) attach(entry, recent_[i]);
         for (std::size_t i = slot; i && series.worst[i].duration() > series.worst[i-1].duration(); --i)
             std::swap(series.worst[i], series.worst[i-1]);
@@ -145,7 +147,9 @@ class Session {
         auto &previous = previous_[static_cast<unsigned>(metric)];
         const bool same = image ? previous.image.same(*image) : frame == previous.frame && epoch == previous.epoch;
         if (previous.valid && same && metric != Metric::present_gap) return;
-        const bool suspended = paused_ && metric != Metric::present_gap;
+        const bool producer_clock = metric == Metric::ee_gap || metric == Metric::source_ready_gap ||
+            metric == Metric::source_publish_gap || metric == Metric::image_publish_gap;
+        const bool suspended = paused_ && producer_clock;
         if (!suspended && previous.valid && now >= previous.time)
             interval(metric, frame, epoch, previous.time, now, previous.frame, previous.epoch, image);
         previous = {frame, epoch, now, true, image ? *image : Image{}};
@@ -245,6 +249,7 @@ public:
         deliberate_pauses_ += paused;
         paused_ = paused;
         if (paused) { pause_started_ = now; return; }
+        resumed_at_ = now;
         // Exclude only the intentional producer dwell. Output remains live:
         // its first menu Present, slow rendering and already queued handoffs
         // must still expose the cost of opening the menu.
