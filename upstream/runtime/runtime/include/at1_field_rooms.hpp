@@ -289,6 +289,7 @@ private:
                 if(std::isfinite(x))nearby.emplace_back(x,Proximity{index,mesh+opacity_offsets[kind],member,origin});
             }
         }
+        room.qmap.seal();
         std::vector<std::pair<unsigned,unsigned>> effects;
         std::vector<std::pair<unsigned,QmapBlend>> materials;
         auto next=room.roster_end;

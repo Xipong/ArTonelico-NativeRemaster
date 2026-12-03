@@ -2,6 +2,7 @@
 
 #include "at1_geometry.hpp"
 #include "at1_qmap_records.hpp"
+#include "at1_room_visibility.hpp"
 #include "at1_texture_manager.hpp"
 #include <algorithm>
 #include <bit>
@@ -54,6 +55,7 @@ public:
 
 struct Segment {
     std::vector<Tile> tiles;
+    std::shared_ptr<const scene_source::RoomVisibility> visibility;
     std::vector<unsigned> costs{0};
     using Roster=at1_geometry::WorldRoomRoster;
     struct TextureMembers {
@@ -89,6 +91,14 @@ struct Segment {
         auto &tile=tiles[member];
         tile.base_fog=(tile.base_fog&0xffffffu)|(unsigned(alpha)<<24);
         effects.set(member,tile.fog()>>24!=255);
+    }
+
+    void seal() {
+        std::vector<scene_source::RoomBounds> bounds;
+        bounds.reserve(tiles.size());
+        for(const auto &tile:tiles)
+            bounds.push_back(scene_source::RoomBounds::placement(*tile.mesh.geometry,tile.anchor,(tile.primitive>>9)&1u));
+        visibility=std::make_shared<const scene_source::RoomVisibility>(bounds);
     }
 
     static bool ready(unsigned texture) {
@@ -210,6 +220,10 @@ struct Plan {
         order.push_back({unsigned(segments.size()),unsigned(segment.tiles.size())});
         segment.add(std::move(tile));
         contiguous=true;
+    }
+
+    void seal() {
+        for(auto &segment:segments)segment.seal();
     }
 };
 

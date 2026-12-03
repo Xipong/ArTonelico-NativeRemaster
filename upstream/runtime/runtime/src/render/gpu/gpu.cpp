@@ -4010,6 +4010,11 @@ void draw_raster_band(const State &state,const Vertex *vertices,
     draw_impl(state,vertices,2,0,band);
 }
 
+std::optional<scene_source::RoomViewport> room_viewport(const Context &context) {
+    // Pending raster batches can change the active target; certify after emission.
+    emit_all();
+    return hw::scene_room_viewport(context.native_color,context.native_depth,context.native_width,context.native_height);
+}
 
 void draw_world_geometry(const State &state,const scene_source::WorldDraw &source,const scene_source::Camera *camera,
                          std::optional<std::uint64_t> frame,const scene_source::WorldActorPose *actor,
