@@ -27,15 +27,15 @@ ENGINE = ROOT / 'upstream/runtime/engine'
 OBJECT = 0xD0AD50
 
 
-@pytest.mark.parametrize('offscreen', [False, True], ids=['source', 'native-wgpu'])
+@pytest.mark.parametrize('offscreen', [False, True], ids=['source', 'native-vulkan'])
 def test_hypnos_disk_quad_source(tmp_path, offscreen):
     data_path, retained_path, generated_path = (os.environ.get(k, '') for k in (
         'AT1_EFFECT_DATA', 'AT1_RETAINED_RUNS', 'AT1_SYSTEM_MENU_GENERATED'))
     if not all((data_path, retained_path, generated_path)):
         pytest.skip('requires installed retail data, retained battle state and pinned AOT')
-    sdk_path = os.environ.get('AT1_LINUX_WGPU_ROOT')
+    sdk_path = os.environ.get('AT1_LINUX_VULKAN_ROOT')
     if offscreen and not sdk_path:
-        pytest.skip('requires the pinned Linux WGPU SDK for Vulkan readback')
+        pytest.skip('requires the pinned Linux Vulkan SDK for Vulkan readback')
     sys.path.insert(0, str(ROOT / 'tools'))
     import artonelico_resources as ar
     from asset_registry import fp_tables
@@ -223,7 +223,7 @@ int main(int argc,char **argv){
     if offscreen:
         assert sdk_path
         sdk = Path(sdk_path)
-        library = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
+        library = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
         env.update(XDG_RUNTIME_DIR=str(tmp_path), XDG_CACHE_HOME=str(tmp_path / 'cache'))
         extra = ['-DAT1_QUAD_WGPU', '-I', sdk / 'include', '-I', ROOT / 'tests',
                  *(ENGINE / f for f in ('wgpu_effect.cpp', 'scene_renderer.cpp', 'wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'hse_geometry.cpp')),

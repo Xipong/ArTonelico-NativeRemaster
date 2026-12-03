@@ -1,6 +1,6 @@
 // Execute the shipping HUD adapter, exact state gate and immutable material
 // Consumer. Flush retirement and Canvas submission are controlled;
-// this is not a WGPU raster, presentation or live-game visual test.
+// this is not a Vulkan raster, presentation or live-game visual test.
 #include "gpu.hpp"
 #include "at1_hud_bridge.hpp"
 #include "at1_hud_canvas.hpp"

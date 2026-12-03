@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Verify retained native source pixels, resize, cancellation and recovery on WGPU."""
+"""Verify retained native source pixels, resize, cancellation and recovery on Vulkan."""
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import subprocess
 
-from wgpu_test_support import G, R, ROOT, painter_sources
+from vulkan_test_support import G, R, ROOT, painter_sources
 
 
 def main():
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     obj.mkdir(parents=True, exist_ok=True)
-    sdk = Path(os.environ['AT1_LINUX_WGPU_ROOT'])
-    library = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
+    sdk = Path(os.environ['AT1_LINUX_VULKAN_ROOT'])
+    library = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
     engine = ROOT / 'upstream/runtime/engine'
     sources = [ROOT / 'tests/scene_texture_seal_wgpu.cpp', *painter_sources(obj), G / 'authored_painter.cpp',
                *(engine / name for name in ('wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'wgpu_effect.cpp', 'scene_renderer.cpp', 'hse_geometry.cpp'))]
@@ -38,7 +38,7 @@ def main():
                AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', PS2_DECODE_CACHE='0')
     result = subprocess.run([binary], env=env, capture_output=True, text=True, timeout=120)
     if result.returncode or 'Validation Error' in result.stderr:
-        raise RuntimeError(f'WGPU native source exit {result.returncode}\n{result.stdout}{result.stderr}')
+        raise RuntimeError(f'Vulkan native source exit {result.returncode}\n{result.stdout}{result.stderr}')
     print(result.stdout, end='', flush=True)
 
 

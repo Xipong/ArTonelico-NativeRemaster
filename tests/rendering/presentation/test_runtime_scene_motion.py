@@ -1,6 +1,6 @@
 """Exercise native motion handoff on the actual PLAYER/host owners.
 
-The scene raster and WGPU API are controlled boundaries; source deadlines,
+The scene raster and Vulkan API are controlled boundaries; source deadlines,
 MotionPresenter, indexed completion, display admission and ACKs are production
 code. Pixel equivalence is covered separately by the Vulkan scene fixtures.
 """

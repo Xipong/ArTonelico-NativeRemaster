@@ -24,15 +24,15 @@ At1HalBuffer buffer(At1HalDevice d, unsigned size, At1HalBufferUsage usage) {
 }
 
 int main(int argc, char **argv) try {
-    check(argc==5, "usage: fixture SHADER INPUT READBACK vulkan|dx12|vulkan-cpu");
-    const bool dx12 = std::string(argv[4]) == "dx12";
+    check(argc==5, "usage: fixture SHADER INPUT READBACK vulkan|vulkan-cpu");
+
     const bool software = std::string(argv[4]) == "vulkan-cpu";
     auto id = AT1_HAL_CONTEXT_DESCRIPTOR_INIT;
-    id.backends = dx12 ? At1HalInstanceBackend_DX12 : At1HalInstanceBackend_Vulkan;
+    id.backends = At1HalInstanceBackend_Vulkan;
     id.flags = At1HalInstanceFlag_Validation;
     auto instance = at1HalCreateContext(&id); check(instance, "instance");
     At1HalAdapterOptions options = AT1_HAL_ADAPTER_OPTIONS_INIT;
-    options.backendType = dx12 ? At1HalBackendType_D3D12 : At1HalBackendType_Vulkan;
+    options.backendType = At1HalBackendType_Vulkan;
     options.forceFallbackAdapter = software;
     auto adapter = at1HalSelectAdapter(instance, &options);
     check(adapter, "adapter");

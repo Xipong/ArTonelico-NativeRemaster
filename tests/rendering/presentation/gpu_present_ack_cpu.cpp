@@ -1230,7 +1230,7 @@ int main(int argc, char **argv) {
         // Feed the same delayed-original receipt that a qualified geometry
         // publisher yields. Source A must survive staging B before A's first
         // attempt; only an actual native completion may ACK either option.
-        // Renderer proof is covered by retained-pointer-geometry on WGPU;
+        // Renderer proof is covered by retained-pointer-geometry on Vulkan;
         // here the boundary supplies two immutable receipts to the real jobs.
         const auto pointer_receipt=[](std::uint64_t source) -> desktop_input::GeometryReceipt {
             auto value=std::make_shared<desktop_input::PresentedGeometry>();

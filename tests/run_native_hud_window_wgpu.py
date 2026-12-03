@@ -130,7 +130,7 @@ def main():
         native.hud_window_end()
     if hashes != {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}:
         raise RuntimeError('production sources changed during connected acceptance')
-    report = {'scope': __doc__, 'adapter': adapter, 'backend': 'Vulkan', 'graphics': 'direct-wgpu-hal',
+    report = {'scope': __doc__, 'adapter': adapter, 'backend': 'Vulkan', 'graphics': 'native-vulkan',
               'actual_window_functions_sha256': hashlib.sha256('\n'.join(functions).encode()).hexdigest(),
               'source_sha256': hashes, 'source_draws_admitted': 3, 'source_draws_refused': 1,
               'cases': results, 'pixels_checked': sum(case['pixels'] for case in results)}

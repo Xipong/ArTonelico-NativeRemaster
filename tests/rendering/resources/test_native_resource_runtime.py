@@ -1,6 +1,6 @@
-"""Native source image/surface producer and consumer contract on real headless Linux WGPU.
+"""Native source image/surface producer and consumer contract on real headless Linux Vulkan.
 
-Set AT1_LINUX_WGPU_ROOT to the pinned SDK; run pytest via agent-storage.
+Set AT1_LINUX_VULKAN_ROOT to the pinned SDK; run pytest via agent-storage.
 """
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -25,11 +25,11 @@ SHADERS = {
 
 @pytest.fixture(scope='module')
 def native_runtime(tmp_path_factory):
-    sdk = os.environ.get('AT1_LINUX_WGPU_ROOT')
+    sdk = os.environ.get('AT1_LINUX_VULKAN_ROOT')
     if sys.platform != 'linux' or not sdk:
-        pytest.skip('set AT1_LINUX_WGPU_ROOT to the pinned Linux WGPU SDK')
-    sdk = Path(os.environ['AT1_LINUX_WGPU_ROOT']).resolve(strict=True)
-    lib = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
+        pytest.skip('set AT1_LINUX_VULKAN_ROOT to the pinned Linux Vulkan SDK')
+    sdk = Path(os.environ['AT1_LINUX_VULKAN_ROOT']).resolve(strict=True)
+    lib = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
     obj = tmp_path_factory.mktemp('native-resource-runtime')
     bound = obj / 'bound'
     test_dir = Path('tests')

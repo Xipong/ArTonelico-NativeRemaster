@@ -201,8 +201,8 @@ void prove_adapter(std::string_view backend) {
                 info.vendorID, info.deviceID, info.adapterType, info.backendType, at1HalAbiVersion(),
                 int(sv(info.device).size()), sv(info.device).data(), int(sv(info.description).size()), sv(info.description).data());
     std::fflush(stdout);
-    need(at1HalAbiVersion() == 2, "expected project direct HAL implementation");
-    need(info.backendType == (backend == "dx12" ? At1HalBackendType_D3D12 : At1HalBackendType_Vulkan),
+    need(at1HalAbiVersion() == 3, "expected project direct HAL implementation");
+    need(info.backendType == At1HalBackendType_Vulkan,
          "wrong adapter backend");
 #ifdef _WIN32
     need(info.vendorID == 0x1002 && info.deviceID == 0x73bf && info.adapterType == At1HalAdapterType_DiscreteGPU &&
@@ -219,7 +219,7 @@ std::uint64_t benchmark_source_id = 0;
 int main(int argc, char **argv) try {
     need(argc == 5, "expected backend workload warmup_batches timed_batches");
     const std::string_view backend(argv[1]), workload(argv[2]);
-    need(backend == "vulkan" || backend == "dx12", "invalid backend");
+    need(backend == "vulkan", "invalid backend");
     need(workload == "resident" || workload == "stream", "invalid workload");
     const auto warmup = count(argv[3]), samples = count(argv[4]);
     const bool stream = workload == "stream";

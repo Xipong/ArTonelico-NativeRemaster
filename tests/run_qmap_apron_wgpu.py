@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Check ordinary field raster, depth, clear/scanout and authored source ownership on WGPU."""
+"""Check ordinary field raster, depth, clear/scanout and authored source ownership on Vulkan."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import subprocess
 
-from wgpu_test_support import G, R, ROOT, SDK_ROOT, painter_sources
+from vulkan_test_support import G, R, ROOT, SDK_ROOT, painter_sources
 
 
 def main():
@@ -31,9 +31,9 @@ def main():
                         help='check pixels of native primitives and framebuffer feedback')
     args = parser.parse_args()
     obj = Path(os.environ['AGENT_OBJ_DIR'])
-    sdk = Path(os.environ.get('AT1_LINUX_WGPU_ROOT') or
-               SDK_ROOT / 'ps2-native-deps/linux-x64/at1-wgpu-hal').expanduser().resolve()
-    lib = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
+    sdk = Path(os.environ.get('AT1_LINUX_VULKAN_ROOT') or
+               SDK_ROOT / 'ps2-native-deps/linux-x64/at1-vulkan-hal').expanduser().resolve()
+    lib = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
     engine = ROOT / 'upstream/runtime/engine'
     sources = [ROOT / 'tests/qmap_apron_wgpu.cpp', *painter_sources(obj), G / 'authored_painter.cpp',
                *(engine / name for name in ('wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp',

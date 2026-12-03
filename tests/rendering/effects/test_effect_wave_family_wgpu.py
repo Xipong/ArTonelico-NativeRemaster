@@ -9,12 +9,12 @@ from rendering.effects.test_effect_recipe import ENGINE, ROOT, RUNTIME, prepare_
 
 
 def test_wave_family_retail_vulkan(tmp_path):
-    sdk_root = os.environ.get('AT1_LINUX_WGPU_ROOT')
+    sdk_root = os.environ.get('AT1_LINUX_VULKAN_ROOT')
     if not sdk_root:
-        pytest.skip('requires pinned Linux WGPU SDK and Vulkan adapter')
+        pytest.skip('requires pinned Linux Vulkan SDK and Vulkan adapter')
     elf = prepare_mode17_retail(tmp_path, family=True)
     sdk = Path(sdk_root).resolve()
-    library = (sdk/'lib/libat1_wgpu_hal.so').resolve(strict=True)
+    library = (sdk/'lib/libat1_vulkan_hal.so').resolve(strict=True)
     binary = tmp_path/'wave-family-vulkan'
     subprocess.run([
         os.environ.get('AT1_EFFECT_TRACE_CXX', 'clang++'), '-std=c++20', '-O1', '-UNDEBUG',

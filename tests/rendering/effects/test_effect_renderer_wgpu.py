@@ -11,11 +11,11 @@ ENGINE = ROOT / 'upstream' / 'runtime' / 'engine'
 
 
 def test_effect_renderer_warmup(tmp_path):
-    sdk_root = os.environ.get('AT1_LINUX_WGPU_ROOT')
+    sdk_root = os.environ.get('AT1_LINUX_VULKAN_ROOT')
     if not sdk_root:
-        pytest.skip('set AT1_LINUX_WGPU_ROOT to the HAL SDK for Vulkan readback')
+        pytest.skip('set AT1_LINUX_VULKAN_ROOT to the HAL SDK for Vulkan readback')
     sdk = Path(sdk_root).resolve()
-    library = (sdk / 'lib' / 'libat1_wgpu_hal.so').resolve(strict=True)
+    library = (sdk / 'lib' / 'libat1_vulkan_hal.so').resolve(strict=True)
     binary = tmp_path / 'effect-renderer'
     subprocess.run([
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
@@ -36,13 +36,13 @@ def test_effect_renderer_warmup(tmp_path):
 
 def test_mode5_retail_recipe_vulkan(tmp_path):
     """Original AOT author and native HSE/TIM recipe reach real color/depth targets."""
-    sdk_root = os.environ.get('AT1_LINUX_WGPU_ROOT')
+    sdk_root = os.environ.get('AT1_LINUX_VULKAN_ROOT')
     if not sdk_root:
-        pytest.skip('set AT1_LINUX_WGPU_ROOT for the retail mode-5 Vulkan comparison')
+        pytest.skip('set AT1_LINUX_VULKAN_ROOT for the retail mode-5 Vulkan comparison')
     from rendering.effects.test_effect_recipe import prepare_mode5_retail
     elf = prepare_mode5_retail(tmp_path)
     sdk = Path(sdk_root).resolve()
-    library = (sdk / 'lib' / 'libat1_wgpu_hal.so').resolve(strict=True)
+    library = (sdk / 'lib' / 'libat1_vulkan_hal.so').resolve(strict=True)
     binary = tmp_path / 'mode5-retail-vulkan'
     subprocess.run([
         os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')),
@@ -68,13 +68,13 @@ def test_mode5_retail_recipe_vulkan(tmp_path):
 
 
 def test_projected_hse_retail_world_vulkan(tmp_path):
-    sdk_root = os.environ.get('AT1_LINUX_WGPU_ROOT')
+    sdk_root = os.environ.get('AT1_LINUX_VULKAN_ROOT')
     if not sdk_root:
-        pytest.skip('set AT1_LINUX_WGPU_ROOT for the retail projected HSE comparison')
+        pytest.skip('set AT1_LINUX_VULKAN_ROOT for the retail projected HSE comparison')
     from rendering.effects.test_effect_projected_hse import prepare_projected_hse_retail
     elf = prepare_projected_hse_retail(tmp_path)
     sdk = Path(sdk_root).resolve()
-    library = (sdk / 'lib' / 'libat1_wgpu_hal.so').resolve(strict=True)
+    library = (sdk / 'lib' / 'libat1_vulkan_hal.so').resolve(strict=True)
     binary = tmp_path / 'projected-hse-world'
     subprocess.run([
         os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')),

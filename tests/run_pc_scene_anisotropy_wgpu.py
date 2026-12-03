@@ -14,7 +14,7 @@ import sys
 
 import numpy as np
 
-from wgpu_test_support import COMPILER, WGPU, require_windows_fixture, sha, winpath
+from vulkan_test_support import COMPILER, VULKAN, require_windows_fixture, sha, winpath
 
 ROOT = Path(__file__).resolve().parents[1]
 SHADER = Path('upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl')
@@ -175,13 +175,13 @@ def oracle(case, pixels):
     return result, sorted(taps)
 
 
-def build(fixture, obj, software, wgpu_library=None):
+def build(fixture, obj, software, vulkan_library=None):
     if software:
-        if wgpu_library is None:
+        if vulkan_library is None:
             from hal_test_support import library_path
             dll = library_path()
         else:
-            dll = wgpu_library.resolve(strict=True)
+            dll = vulkan_library.resolve(strict=True)
         exe = obj / 'pc-scene-anisotropy'
         headers = ROOT / 'native/hal/include'
         subprocess.run([os.getenv('CXX', 'g++'), '-std=c++20', '-O2', '-pthread', '-I' + str(headers),
@@ -189,31 +189,31 @@ def build(fixture, obj, software, wgpu_library=None):
                        check=True, timeout=120)
         return exe, dll, os.environ.copy()
 
-    dll = WGPU / 'lib/at1_wgpu_hal.dll'
+    dll = VULKAN / 'lib/at1_vulkan_hal.dll'
     exe = obj / 'pc-scene-anisotropy.exe'
     env = os.environ.copy()
     env.update(TEMP=winpath(obj), TMP=winpath(obj))
     env['WSLENV'] = ':'.join([k for k in env.get('WSLENV', '').split(':')
                               if k and k.split('/')[0] not in {'TEMP', 'TMP'}] + ['TEMP', 'TMP'])
     subprocess.run([str(COMPILER), '-std=c++20', '-O2', '-static-libgcc', '-static-libstdc++',
-                    '-I' + winpath(WGPU / 'include'), winpath(fixture),
-                    winpath(WGPU / 'lib/libat1_wgpu_hal.dll.a'), '-o', winpath(exe)],
+                    '-I' + winpath(VULKAN / 'include'), winpath(fixture),
+                    winpath(VULKAN / 'lib/libat1_vulkan_hal.dll.a'), '-o', winpath(exe)],
                    env=env, check=True, timeout=120)
     return exe, dll, env
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--backend', choices=('vulkan', 'dx12', 'vulkan-cpu'), default='vulkan')
+    p.add_argument('--backend', choices=('vulkan', 'vulkan-cpu'), default='vulkan')
     p.add_argument('--wgpu-library', type=Path, help='project direct HAL shared library (vulkan-cpu only)')
     args = p.parse_args()
     software = args.backend == 'vulkan-cpu'
-    if (software and sys.platform != 'linux') or (args.wgpu_library and not software):
+    if (software and sys.platform != 'linux') or (args.vulkan_library and not software):
         p.error('vulkan-cpu and --wgpu-library require Linux')
     powershell = require_windows_fixture() if not software else None
     obj, out = Path(os.environ['AGENT_OBJ_DIR']), Path(os.environ['AGENT_OUT_DIR'])
     fixture = Path(__file__).with_name('pc_scene_anisotropy_wgpu.cpp')
-    exe, dll, env = build(fixture, obj, software, args.wgpu_library)
+    exe, dll, env = build(fixture, obj, software, args.vulkan_library)
     y, x = np.mgrid[:8, :8]
     pixels = np.stack((16 + (x % 2) * 224, 16 + (y % 2) * 224,
                        ((x * 91) ^ (y * 67)) & 255, 64 + x * 3 + y * 5), axis=-1).astype(float)

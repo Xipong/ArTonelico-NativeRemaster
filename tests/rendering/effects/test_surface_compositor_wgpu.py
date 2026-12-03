@@ -10,11 +10,11 @@ ENGINE = ROOT / 'upstream/runtime/engine'
 
 
 def test_native_surface_coverage(tmp_path):
-    sdk_root = os.environ.get('AT1_LINUX_WGPU_ROOT')
+    sdk_root = os.environ.get('AT1_LINUX_VULKAN_ROOT')
     if not sdk_root:
-        pytest.skip('set AT1_LINUX_WGPU_ROOT for the native surface Vulkan witness')
+        pytest.skip('set AT1_LINUX_VULKAN_ROOT for the native surface Vulkan witness')
     sdk = Path(sdk_root).resolve()
-    library = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
+    library = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
     binary = tmp_path / 'surface-compositor'
     subprocess.run([
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',

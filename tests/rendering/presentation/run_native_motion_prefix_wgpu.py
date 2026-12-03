@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from wgpu_test_support import G, R, ROOT, painter_sources
+from vulkan_test_support import G, R, ROOT, painter_sources
 
 
 FRAME_KEY = ('route', 'source', 'next', 'serial')
@@ -169,8 +169,8 @@ def main():
     args = parser.parse_args()
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     obj.mkdir(parents=True, exist_ok=True)
-    sdk = Path(os.environ['AT1_LINUX_WGPU_ROOT'])
-    library = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
+    sdk = Path(os.environ['AT1_LINUX_VULKAN_ROOT'])
+    library = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
     engine = R.parent / 'engine'
     sources = [Path(__file__).with_name('native_motion_prefix_wgpu.cpp'), G / 'authored_painter.cpp',
                *(p for p in painter_sources(obj) if p != G / 'hwdraw.cpp'),

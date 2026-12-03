@@ -41,7 +41,7 @@ def main():
         raise RuntimeError('source changed during strip readback')
     report = {
         'adapter': {'device': adapter, 'backend_type': 'Vulkan'},
-        'graphics': 'direct-wgpu-hal',
+        'graphics': 'native-vulkan',
         'reference': 'shipping shader with independent edge-padded decoded strips and unchanged vertices',
         'source_sha256': inputs,
         'cases': results,

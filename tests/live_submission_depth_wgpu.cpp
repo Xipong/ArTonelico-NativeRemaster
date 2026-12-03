@@ -1,4 +1,4 @@
-// Production submission policy against real headless WGPU/Vulkan. No surface,
+// Production submission policy against real headless Vulkan/Vulkan. No surface,
 // scanout, game, or timing threshold; changing backlog does not change payload.
 #include <at1/hal.h>
 #include <algorithm>
@@ -52,7 +52,7 @@ void require(bool ok, const char *reason) {
         std::abort();
     }
 }
-void require_live_device() { require(!errors.load(), "WGPU error/device loss"); }
+void require_live_device() { require(!errors.load(), "Vulkan error/device loss"); }
 
 #include "live_submission_policy.hpp"
 
@@ -84,7 +84,7 @@ int main() {
     descriptor.backends = At1HalInstanceBackend_Vulkan;
     descriptor.flags = At1HalInstanceFlag_Validation;
     const auto instance = at1HalCreateContext(&descriptor);
-    require(instance, "WGPU instance");
+    require(instance, "Vulkan instance");
     auto opts = AT1_HAL_ADAPTER_OPTIONS_INIT;
     opts.backendType = At1HalBackendType_Vulkan;
     const auto adapter = at1HalSelectAdapter(instance, &opts);
@@ -94,7 +94,7 @@ int main() {
         ++errors;
     };
     g_device = at1HalOpenDevice(adapter, &dd);
-    require(g_device, "WGPU device");
+    require(g_device, "Vulkan device");
     g_queue = at1HalDeviceGetQueue(g_device);
     g_live_submissions.bind_queue();
 

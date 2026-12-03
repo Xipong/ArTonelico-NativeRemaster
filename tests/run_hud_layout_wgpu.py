@@ -74,7 +74,7 @@ def check_pixels(render, fixture, work, shader, sources):
         error=np.abs(got.astype(np.int16)-want.astype(np.int16))
         return error,np.max(error,axis=2)>2
     report={'scope':'full shipping WGSL + actual C++ HUD encoding/fitted instances; independent original-cell oracle',
-            'adapter':render.adapter,'graphics':'direct-wgpu-hal',
+            'adapter':render.adapter,'graphics':'native-vulkan',
             'source_sha256':sources,'cases':[],'negative_controls':[]}
     cases=[(320,240,(0,30,320,180),'anchors'),(480,300,(0,15,480,270),'anchors'),
            (640,360,(0,0,640,360),'anchors'),(481,301,(0,15,481,270),'anchors'),

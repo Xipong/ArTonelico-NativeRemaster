@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read the actual native WGPU swap-chain image on a non-input Win32 desktop."""
+"""Read the actual native Vulkan swap-chain image on a non-input Win32 desktop."""
 
 import sys
 from pathlib import Path
@@ -13,7 +13,7 @@ import subprocess
 import numpy as np
 from PIL import Image
 
-from wgpu_test_support import COMPILER, WGPU, require_windows_fixture, sha, winpath
+from vulkan_test_support import COMPILER, VULKAN, require_windows_fixture, sha, winpath
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNTIME = ROOT / 'upstream/runtime/runtime'
@@ -21,7 +21,7 @@ RUNTIME = ROOT / 'upstream/runtime/runtime'
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--backend', choices=('dx12', 'vulkan'), default='dx12')
+    parser.add_argument('--backend', choices=('vulkan',), default='vulkan')
     args = parser.parse_args()
     powershell = require_windows_fixture()
     obj, out = (Path(os.environ[key]) for key in ('AGENT_OBJ_DIR', 'AGENT_OUT_DIR'))
@@ -31,8 +31,8 @@ def main():
     private_launch = ROOT / 'tools/windows_private_launch.ps1'
     files = [renderer / name for name in ('gpu.cpp', 'present_capture.hpp', 'blit.wgsl')]
     files += [RUNTIME / 'include/ps2/native_video.hpp', RUNTIME / 'include/ps2/os.hpp',
-              ROOT / 'native/at1_camera_projection.hpp', WGPU / 'include/at1/hal.h',
-              WGPU / 'lib/at1_wgpu_hal.dll', WGPU / 'lib/libat1_wgpu_hal.dll.a',
+              ROOT / 'native/at1_camera_projection.hpp', VULKAN / 'include/at1/hal.h',
+              VULKAN / 'lib/at1_vulkan_hal.dll', VULKAN / 'lib/libat1_vulkan_hal.dll.a',
               fixture, Path(__file__), private_launch]
     binding = {str(p.relative_to(ROOT) if p.is_relative_to(ROOT) else p): sha(p) for p in files}
     env = os.environ.copy()
@@ -41,8 +41,8 @@ def main():
                               if k and k.split('/')[0] not in {'TEMP', 'TMP'}] + ['TEMP', 'TMP'])
     subprocess.run([str(COMPILER), '-std=c++20', '-O2', '-static-libgcc', '-static-libstdc++',
                     '-Wall', '-Wextra', '-Werror', '-I' + winpath(RUNTIME / 'src'), '-I' + winpath(RUNTIME / 'include'),
-                    '-I' + winpath(ROOT / 'native'), '-I' + winpath(WGPU / 'include'),
-                    winpath(fixture), winpath(WGPU / 'lib/libat1_wgpu_hal.dll.a'),
+                    '-I' + winpath(ROOT / 'native'), '-I' + winpath(VULKAN / 'include'),
+                    winpath(fixture), winpath(VULKAN / 'lib/libat1_vulkan_hal.dll.a'),
                     '-luser32', '-o', winpath(binary)], check=True, env=env, timeout=120)
     def win(path):
         return winpath(path).replace('/', '\\')
@@ -57,8 +57,8 @@ def main():
         (run / 'present_00045.ppm').write_bytes(sentinel)
         command = [win(binary), args.backend, win(shader), str(width), str(height)]
         # Set PATH for exactly this fixture process; the Windows dir is needed
-        # both to find native system DLLs and for wgpu's system backend probes.
-        native_path = win(WGPU / 'lib') + r';C:\Windows\System32;C:\Windows'
+        # both to find native system DLLs and to load the system Vulkan loader.
+        native_path = win(VULKAN / 'lib') + r';C:\Windows\System32;C:\Windows'
         cfg.write_text(json.dumps({'executable': win(binary), 'command_line': subprocess.list2cmdline(command),
                                    'cwd': win(run), 'log': win(log), 'timeout_seconds': 30,
                                    'environment': {'PATH': native_path, 'PS2_PRESENT_CAPTURE_FRAMES': '45,43,42,42',

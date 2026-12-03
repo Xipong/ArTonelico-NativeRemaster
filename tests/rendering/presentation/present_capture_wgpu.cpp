@@ -24,8 +24,8 @@ void message(At1HalStringView m) {
 
 int main(int argc, char **argv) {
     try {
-        require(argc == 5, "usage: present_capture_wgpu.exe dx12|vulkan blit.wgsl client-width client-height");
-        const bool dx12 = std::string_view(argv[1]) == "dx12";
+        require(argc == 5, "usage: present_capture_wgpu.exe vulkan blit.wgsl client-width client-height");
+
         const U width = std::stoul(argv[3]), height = std::stoul(argv[4]);
         constexpr U sw = 2560, sh = 1792;
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -40,7 +40,7 @@ int main(int argc, char **argv) {
         require(GetClientRect(hwnd, &client) && U(client.right) == width && U(client.bottom) == height, "client size");
 
         auto id = AT1_HAL_CONTEXT_DESCRIPTOR_INIT;
-        id.backends = dx12 ? At1HalInstanceBackend_DX12 : At1HalInstanceBackend_Vulkan;
+        id.backends = At1HalInstanceBackend_Vulkan;
         id.flags = At1HalInstanceFlag_Validation;
         auto instance = at1HalCreateContext(&id);
         const At1HalSurfaceDescriptor sd{At1HalNativeSurfaceKind_Win32, hinstance, hwnd, 0};
@@ -48,7 +48,7 @@ int main(int argc, char **argv) {
         require(surface, "at1HalCreateSurface");
         auto opts = AT1_HAL_ADAPTER_OPTIONS_INIT;
         opts.compatibleSurface = surface;
-        opts.backendType = dx12 ? At1HalBackendType_D3D12 : At1HalBackendType_Vulkan;
+        opts.backendType = At1HalBackendType_Vulkan;
         opts.powerPreference = At1HalPowerPreference_HighPerformance;
         const auto adapter = at1HalSelectAdapter(instance, &opts);
         require(adapter, "surface-compatible adapter unavailable");
@@ -138,12 +138,6 @@ int main(int argc, char **argv) {
             at1HalSurfaceGetCurrentTexture(surface, true, &image);
             if (frame == 41) {
                 std::cout << "first_acquire=" << image.status << std::endl;
-                if (dx12) {
-                    require(image.texture, "first DX12 acquire");
-                    at1HalTextureRelease(image.texture);
-                    // Dropping an unused image leaves its frame slot available.
-                    at1HalSurfaceGetCurrentTexture(surface, false, &image);
-                }
             }
             require(image.texture && (image.status == At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal ||
                                       image.status == At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal), "acquire");
@@ -172,7 +166,7 @@ int main(int argc, char **argv) {
             at1HalTextureViewRelease(view); at1HalTextureRelease(image.texture);
         }
         at1HalDevicePoll(device, true, nullptr);
-        require(!errors, "WGPU validation errors");
+        require(!errors, "Vulkan validation errors");
         at1HalBindGroupRelease(scene_group); at1HalBindGroupRelease(marker_group);
         at1HalBindGroupLayoutRelease(layout); at1HalRenderPipelineRelease(pipeline);
         at1HalSurfaceUnconfigure(surface); at1HalSurfaceRelease(surface);

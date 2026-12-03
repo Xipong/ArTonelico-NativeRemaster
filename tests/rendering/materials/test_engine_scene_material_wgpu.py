@@ -10,11 +10,11 @@ ENGINE = ROOT / 'upstream' / 'runtime' / 'engine'
 
 
 def test_engine_scene_material_wgpu(tmp_path):
-    sdk_root = os.environ.get('AT1_LINUX_WGPU_ROOT')
+    sdk_root = os.environ.get('AT1_LINUX_VULKAN_ROOT')
     if not sdk_root:
-        return pytest.skip('set AT1_LINUX_WGPU_ROOT to the pinned WGPU SDK for native Vulkan readback')
+        return pytest.skip('set AT1_LINUX_VULKAN_ROOT to the pinned Vulkan SDK for native Vulkan readback')
     sdk = Path(sdk_root).resolve()
-    library = (sdk / 'lib' / 'libat1_wgpu_hal.so').resolve(strict=True)
+    library = (sdk / 'lib' / 'libat1_vulkan_hal.so').resolve(strict=True)
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)
     cache = tmp_path / 'cache'

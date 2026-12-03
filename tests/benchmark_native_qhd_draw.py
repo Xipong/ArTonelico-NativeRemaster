@@ -82,7 +82,7 @@ def build(ref, data, args, work, bench, boundary):
     path = win if windows else str
     sdk = args.sdk
     compiler = shlex.split(args.cxx)
-    lib = sdk / ('lib/libat1_wgpu_hal.dll.a' if windows else 'lib/libat1_wgpu_hal.so')
+    lib = sdk / ('lib/libat1_vulkan_hal.dll.a' if windows else 'lib/libat1_vulkan_hal.so')
     flags = ['-std=c++20', '-DPS2_GPU', '-O2', '-DNDEBUG', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections',
              *['-I' + path(p) for p in (runtime / 'src', runtime / 'include', engine / 'include',
                                        bound / 'native', sdk / 'include')]]
@@ -111,7 +111,7 @@ def build(ref, data, args, work, bench, boundary):
     subprocess.run([*compiler, *runtime_flags, '-Wl,--gc-sections', *[path(obj) for _, obj in jobs],
                     path(lib), *link_flags, '-o', path(binary)], cwd=work, env=env, timeout=120, check=True)
     if windows:
-        shutil.copyfile(lib.parent / 'at1_wgpu_hal.dll', work / 'at1_wgpu_hal.dll')
+        shutil.copyfile(lib.parent / 'at1_vulkan_hal.dll', work / 'at1_vulkan_hal.dll')
     return binary
 
 
@@ -168,8 +168,8 @@ def main():
     p.add_argument('--compare', metavar='REF', help='alternate --ref and this native candidate revision')
 
     p.add_argument('--platform', choices=('windows', 'linux'), default='windows')
-    p.add_argument('--backend', choices=('vulkan', 'dx12'), default='vulkan')
-    p.add_argument('--sdk', type=Path, help='HAL SDK (or AT1_WGPU_ROOT / AT1_LINUX_WGPU_ROOT)')
+    p.add_argument('--backend', choices=('vulkan',), default='vulkan')
+    p.add_argument('--sdk', type=Path, help='HAL SDK (or AT1_VULKAN_ROOT / AT1_LINUX_VULKAN_ROOT)')
     p.add_argument('--cxx', help='compiler command (or AT1_WINDOWS_CXX / CXX)')
     p.add_argument('--software-vulkan', action='store_true', help='explicit Linux software adapter run')
     p.add_argument('--vulkan-icd', default=os.environ.get('VK_ICD_FILENAMES'), help='explicit Vulkan driver manifest')
@@ -179,15 +179,15 @@ def main():
 
     args = p.parse_args()
     windows = args.platform == 'windows'
-    if (args.backend == 'dx12' and not windows) or (args.software_vulkan and windows):
-        p.error('DX12 is Windows-only; --software-vulkan is Linux-only')
+    if args.software_vulkan and windows:
+        p.error('--software-vulkan is Linux-only')
     if not (1 <= args.warmup <= 4096 and 1 <= args.samples <= 4096 and 1 <= args.repeats <= 20):
         p.error('warmup/samples must be 1..4096 and repeats 1..20')
     if 'AGENT_OBJ_DIR' not in os.environ or 'AGENT_OUT_DIR' not in os.environ:
         p.error('set AGENT_OBJ_DIR and AGENT_OUT_DIR to isolated work directories')
-    sdk_variable = 'AT1_WGPU_ROOT' if windows else 'AT1_LINUX_WGPU_ROOT'
+    sdk_variable = 'AT1_VULKAN_ROOT' if windows else 'AT1_LINUX_VULKAN_ROOT'
     args.sdk = Path(args.sdk or os.environ.get(sdk_variable) or SDK_ROOT / 'ps2-native-deps' /
-                    ('windows-x64/at1-wgpu-hal' if windows else 'linux-x64/at1-wgpu-hal')).expanduser().resolve()
+                    ('windows-x64/at1-vulkan-hal' if windows else 'linux-x64/at1-vulkan-hal')).expanduser().resolve()
     if not args.sdk.is_dir():
         p.error(f'HAL SDK is unavailable; supply --sdk, {sdk_variable} or AT1_SDK_ROOT')
     try:
@@ -215,7 +215,7 @@ def main():
                   benchmark_sha256=sha(bench), runner_sha256=sha(Path(__file__).read_bytes()),
                   boundary_sha256=sha(boundary), source_archives_sha256={ref: sha(data) for ref, data in archives.items()},
                   compiler=read_cmd(*shlex.split(args.cxx), '--version').decode(),
-                  wgpu_sha256=sha((args.sdk / ('lib/at1_wgpu_hal.dll' if windows else 'lib/libat1_wgpu_hal.so')).read_bytes()),
+                  wgpu_sha256=sha((args.sdk / ('lib/at1_vulkan_hal.dll' if windows else 'lib/libat1_vulkan_hal.so')).read_bytes()),
                   measurements=[])
     binaries = {ref: build(ref, archives[ref], args, Path(os.environ['AGENT_OBJ_DIR']) / ref[:12], bench, boundary)
                 for ref in revisions}

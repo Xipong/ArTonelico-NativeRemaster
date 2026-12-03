@@ -161,7 +161,7 @@ def generate_map(domains):
         "## Что исполняется",
         "",
         "Embedded PLAYER → SDL2 host / clock → EE AOT и нативные игровые операции → "
-        "source adapters → owned native images, surfaces и draws → WGPU renderer → presentation.",
+        "source adapters → owned native images, surfaces и draws → Vulkan renderer → presentation.",
         "Мировые авторы передают локальные сетки и материалы в постоянную сцену; "
         "исходный кадр и промежуточные позы используют общие GPU-ресурсы.",
         "Нативные ресурсы, UI, ввод и звук имеют собственных потребителей; ISO нужен для "

@@ -22,7 +22,7 @@ from hal_test_support import HEADERS, ROOT, library_path
 SHADER=ROOT/'upstream/runtime/runtime/src/render/gpu/window_ui.wgsl'
 PROBE_SOURCES = [ROOT/'tests/window_ui_hal.cpp', ROOT/'tests/hal_offscreen.hpp',
                  HEADERS/'at1/hal.h']
-BACKENDS = {'vulkan': 'Vulkan', 'vulkan-cpu': 'Vulkan', 'dx12': 'D3D12', 'metal': 'Metal'}
+BACKENDS = {'vulkan': 'Vulkan', 'vulkan-cpu': 'Vulkan'}
 
 
 class WindowReadback:
@@ -34,7 +34,7 @@ class WindowReadback:
         if os.name == 'nt':
             probe = work / 'window-ui-hal.dll'
             flags = ['-shared']
-            import_library = hal.with_name('libat1_wgpu_hal.dll.a')
+            import_library = hal.with_name('libat1_vulkan_hal.dll.a')
             link = [str(import_library if import_library.is_file() else hal)]
         else:
             macos = sys.platform == 'darwin'
@@ -180,7 +180,7 @@ def check_pixels(render, fixture, work, shader, hashes):
     import numpy as np
 
     report={'scope':'shipping full-window WGSL + actual C++ Packet encoder; source-cell coverage/nearest oracle, no game acceptance',
-            'adapter':render.adapter,'graphics':'direct-wgpu-hal','source_sha256':hashes,'cases':[]}
+            'adapter':render.adapter,'graphics':'native-vulkan','source_sha256':hashes,'cases':[]}
     # Both surface formats, full window/aspect changes, high DPI and fractional
     # display scale. The 4K page still uses its owned24/96 source glyphs directly.
     cases=[(1280,720,1280,720),(1920,1080,1920,1080),(2560,1440,1280,720),

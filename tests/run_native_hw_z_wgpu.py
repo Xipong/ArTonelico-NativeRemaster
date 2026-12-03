@@ -6,15 +6,15 @@ from pathlib import Path
 import subprocess
 import sys
 
-from wgpu_test_support import G, R, ROOT, painter_sources
+from vulkan_test_support import G, R, ROOT, painter_sources
 
 
 def main():
     field = sys.argv[1:] == ['--field']
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     out = Path(os.environ['AGENT_OUT_DIR'])
-    sdk = Path(os.environ['AT1_LINUX_WGPU_ROOT'])
-    library = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
+    sdk = Path(os.environ['AT1_LINUX_VULKAN_ROOT'])
+    library = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
     engine = ROOT / 'upstream/runtime/engine'
     fixture = 'native_field_snapshot_wgpu.cpp' if field else 'native_hw_z_wgpu.cpp'
     sources = [ROOT / 'tests' / fixture, *painter_sources(obj), G / 'authored_painter.cpp',

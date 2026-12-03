@@ -6,7 +6,7 @@ import hashlib,json,os,shlex,subprocess,sys
 from pathlib import Path
 # Keep the shared scene harness at its current owner; use it from the nested runner.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from wgpu_test_support import G,R,ROOT,painter_sources
+from vulkan_test_support import G,R,ROOT,painter_sources
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -41,6 +41,6 @@ def main():
     result={'scope':__doc__,'backend':a.backend,'exit':run.returncode,'output':run.stdout+run.stderr,
         'gpu_source_sha256':hashlib.sha256(source.encode()).hexdigest()}
     (obj/'result.json').write_text(json.dumps(result,indent=2)+'\n')
-    if run.returncode or 'Validation Error' in run.stderr:raise RuntimeError('resident world WGPU pixel gate failed')
+    if run.returncode or 'Validation Error' in run.stderr:raise RuntimeError('resident world Vulkan pixel gate failed')
 
 if __name__=='__main__':main()

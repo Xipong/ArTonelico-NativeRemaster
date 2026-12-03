@@ -11,11 +11,11 @@ ENGINE = ROOT / 'upstream' / 'runtime' / 'engine'
 
 
 def test_native_effect_vertex_residency(tmp_path):
-    sdk_root = os.environ.get('AT1_LINUX_WGPU_ROOT')
+    sdk_root = os.environ.get('AT1_LINUX_VULKAN_ROOT')
     if not sdk_root:
-        pytest.skip('set AT1_LINUX_WGPU_ROOT to the pinned WGPU SDK for native Vulkan readback')
+        pytest.skip('set AT1_LINUX_VULKAN_ROOT to the pinned Vulkan SDK for native Vulkan readback')
     sdk = Path(sdk_root).resolve()
-    library = (sdk / 'lib' / 'libat1_wgpu_hal.so').resolve(strict=True)
+    library = (sdk / 'lib' / 'libat1_vulkan_hal.so').resolve(strict=True)
     binary = tmp_path / 'vertex-reuse'
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)

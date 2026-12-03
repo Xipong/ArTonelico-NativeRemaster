@@ -10,11 +10,11 @@ GPU = ROOT / 'upstream/runtime/runtime/src/render/gpu'
 
 
 def test_native_rgb_surface(tmp_path):
-    sdk_root = os.environ.get('AT1_LINUX_WGPU_ROOT')
+    sdk_root = os.environ.get('AT1_LINUX_VULKAN_ROOT')
     if not sdk_root:
-        pytest.skip('set AT1_LINUX_WGPU_ROOT for the native RGB surface Vulkan witness')
+        pytest.skip('set AT1_LINUX_VULKAN_ROOT for the native RGB surface Vulkan witness')
     sdk = Path(sdk_root).resolve()
-    library = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
+    library = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
     binary = tmp_path / 'native-rgb-surface'
     subprocess.run([
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',

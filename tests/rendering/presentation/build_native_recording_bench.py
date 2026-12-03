@@ -4,7 +4,7 @@
 First build run_native_motion_prefix_wgpu.py --optimize --build-only for the
 selected source tree. This command reuses those supporting objects and builds
 only the benchmark translation unit. The selected tree must contain the
-native-pc-batching fixture. AT1_LINUX_WGPU_ROOT identifies the same HAL SDK.
+native-pc-batching fixture. AT1_LINUX_VULKAN_ROOT identifies the same HAL SDK.
 """
 import argparse
 import hashlib
@@ -33,8 +33,8 @@ def main():
     objects = args.objects.resolve(strict=True)
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    sdk = Path(os.environ['AT1_LINUX_WGPU_ROOT']).resolve(strict=True)
-    library = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
+    sdk = Path(os.environ['AT1_LINUX_VULKAN_ROOT']).resolve(strict=True)
+    library = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
     runtime = root / 'upstream/runtime/runtime'
     gpu = runtime / 'src/render/gpu'
     engine = root / 'upstream/runtime/engine'

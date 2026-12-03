@@ -4,7 +4,7 @@ namespace ps2 {void dispatch(Cpu&c,unsigned,unsigned d){if(dispatch_mode==1){c.p
 // boundary. One controlled completed draw marker represents that endpoint;
 // source actions and hit rectangles always come from Coordinator's actual
 // submitted snapshot. HUD packet authentication and native color retention
-// are exercised separately by the portable transport and WGPU fixtures.
+// are exercised separately by the portable transport and Vulkan fixtures.
 namespace shop_wide {
 namespace pg=at1::presented_geometry;
 float scale{1.f};

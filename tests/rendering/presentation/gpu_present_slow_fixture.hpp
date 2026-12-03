@@ -1,6 +1,6 @@
 // Included after the fake C ABI. GPU Present, indexed handoff, render-only
 // pacing and MotionPresenter are production code; scene raster and drawable
-// come from controlled APIs here (the WGPU renderer has separate pixel tests).
+// come from controlled APIs here (the Vulkan renderer has separate pixel tests).
 namespace fake { std::atomic<std::int64_t> time_ns{}; }
 using TestClock=std::chrono::steady_clock;
 TestClock::time_point real_now() noexcept asm("__real__ZNSt6chrono3_V212steady_clock3nowEv");

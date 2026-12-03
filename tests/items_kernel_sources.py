@@ -28,7 +28,7 @@ def controlled_geometry(source: str, *, wide_geometry: str = "false") -> str:
     renderer endpoints. The controlled image uses only the real Coordinator's
     immutable Source, published by that draw, never a reconstructed action map.
     Actual packet emission, recording/rejection, clipping and retained native
-    colors are covered by native_hud_source and the real WGPU fixture.
+    colors are covered by native_hud_source and the real Vulkan fixture.
     """
     source = source.replace("co.on_frame_submitted(",
                             "fixture_render::submitted<[] { return " + wide_geometry + "; }>(co,")

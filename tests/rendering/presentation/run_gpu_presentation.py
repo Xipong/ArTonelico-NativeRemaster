@@ -58,7 +58,7 @@ def main():
         inputs.extend(directory.rglob('*.hpp'))
     sources = {path: digest(path) for path in sorted(set(inputs))}
     report = {
-        'scope': 'Actual GPU, host pacing, indexed completion and MotionPresenter owners with controlled scene raster/WGPU APIs; no GPU/game performance claim.',
+        'scope': 'Actual GPU, host pacing, indexed completion and MotionPresenter owners with controlled scene raster/Vulkan APIs; no GPU/game performance claim.',
         'source_sha256': hashlib.sha256(selected.encode()).hexdigest(),
         'sources': {str(path.relative_to(PROJECT)): value for path, value in sources.items()},
         'cases': [], 'status': 'started',

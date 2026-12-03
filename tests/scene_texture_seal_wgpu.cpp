@@ -348,7 +348,7 @@ int seal_run() {
     seal_expect(queued,red); seal_expect(following,green); seal_expect(latest,blue);
 
     // Refusing a new allocation must preserve the held source and must not
-    // pass a null texture into WGPU's view creation. A later clear recovers.
+    // pass a null texture into Vulkan's view creation. A later clear recovers.
     seal_reset();hw::scene_extent(pw+29,ph+23,width,height);
     count_seal_work=fail_color_allocation=true;
     bool allocation_refused=false;

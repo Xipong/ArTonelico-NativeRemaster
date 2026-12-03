@@ -1543,7 +1543,7 @@ int main(int argc,char **argv) {
     At1HalAdapter adapter{};
     auto options=AT1_HAL_ADAPTER_OPTIONS_INIT;
 #ifdef _WIN32
-    options.backendType=At1HalBackendType_D3D12;
+    options.backendType=At1HalBackendType_Vulkan;
 #else
     options.backendType=At1HalBackendType_Vulkan;
 #endif
@@ -1582,5 +1582,5 @@ int main(int argc,char **argv) {
     assert(!errors.load());
     at1HalQueueRelease(q); at1HalDeviceRelease(device); at1HalAdapterRelease(adapter); at1HalContextRelease(instance);
     if (argc!=2)
-        std::cout<<"Native WGPU: immutable source tickets, 240/120 Hz geometry and occlusion, Off/cut/target/reset controls; ordered texture reuse and both wave orientations\n";
+        std::cout<<"Native Vulkan: immutable source tickets, 240/120 Hz geometry and occlusion, Off/cut/target/reset controls; ordered texture reuse and both wave orientations\n";
 }

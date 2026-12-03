@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Run via agent-storage with AT1_LINUX_WGPU_ROOT set to the Linux WGPU SDK."""
+"""Run via agent-storage with AT1_LINUX_VULKAN_ROOT set to the Linux Vulkan SDK."""
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import subprocess
 
-from wgpu_test_support import G, R, ROOT, painter_sources
+from vulkan_test_support import G, R, ROOT, painter_sources
 
 
 def main():
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     out = Path(os.environ['AGENT_OUT_DIR'])
-    sdk = Path(os.environ['AT1_LINUX_WGPU_ROOT'])
-    library = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
+    sdk = Path(os.environ['AT1_LINUX_VULKAN_ROOT'])
+    library = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
     engine = ROOT / 'upstream/runtime/engine'
     sources = [ROOT / 'tests/native_afail_wgpu.cpp', *painter_sources(obj), G / 'authored_painter.cpp',
                *(engine / f'{name}.cpp' for name in ('wgpu_scene', 'material_pipeline', 'texture_resource_manager',

@@ -313,7 +313,7 @@ void world_attachment_materials() {
     std::cout<<"PASS World native attachment add, reverse subtract, opaque and RGB/Z masks\n";
 }
 int run(const char *folder) {
-    g_options.widescreen=true;need(init(Mode::primary),"headless WGPU init");
+    g_options.widescreen=true;need(init(Mode::primary),"headless Vulkan init");
     auto info=AT1_HAL_ADAPTER_INFO_INIT;need(at1HalAdapterGetInfo(g_adapter,&info)==At1HalStatus_Success,"adapter identity");
     std::cout<<"adapter="<<std::string(info.device.data,info.device.length)<<" backend="<<int(info.backendType)<<'\n';at1HalAdapterInfoFreeMembers(info);
     need(g_pc_scene,"production native HW init");

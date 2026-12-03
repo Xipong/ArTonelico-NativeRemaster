@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 PROJECT = Path(__file__).resolve().parents[3]
 RUNTIME = Path(os.environ.get('AT1_RUNTIME_ROOT', PROJECT / 'upstream/runtime'))
-WGPU = Path(os.environ.get('AT1_WGPU_ROOT', PROJECT / 'native/hal'))
+VULKAN = Path(os.environ.get('AT1_VULKAN_ROOT', PROJECT / 'native/hal'))
 RUNTIME_MOTION_CASES = (
     'slots', 'source-fence', 'draw-fence', 'expired', 'acquire-failure',
     'acquire-expiry', 'acquire-resize', 'completion-poll', 'reset', 'cut', 'epoch-cut',
@@ -111,7 +111,7 @@ def presentation_compile_flags(out: Path):
         link += ['-no-pie']
     includes = ['-I' + str(p) for p in (out, RUNTIME / 'runtime/src/render/gpu',
                 RUNTIME / 'runtime/src', RUNTIME / 'runtime/include', RUNTIME / 'engine/include',
-                PROJECT / 'native', WGPU / 'include')]
+                PROJECT / 'native', VULKAN / 'include')]
     return [*cxx, *flags, *includes], link
 
 

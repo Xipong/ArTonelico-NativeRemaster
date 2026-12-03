@@ -1,5 +1,5 @@
 // Actual typed admission and composition from the command's owned atlas.
-// Record the final Canvas commit; shader readback has a separate WGPU gate.
+// Record the final Canvas commit; shader readback has a separate Vulkan gate.
 #include "gpu.hpp"
 #include "at1_native_ui_bridge.hpp"
 #include "native_image_resources.hpp"

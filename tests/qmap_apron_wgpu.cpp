@@ -1,4 +1,4 @@
-// Ordinary GPU command owner and WGPU recorder: real field strips, color/depth and source ownership.
+// Ordinary GPU command owner and Vulkan recorder: real field strips, color/depth and source ownership.
 #include "native_scene_consumer_wgpu.cpp"
 #include "at1_scene_capture.hpp"
 #include "at1_scene_camera.hpp"
@@ -169,7 +169,7 @@ std::array<unsigned,256> apron_palette(unsigned high,unsigned low) {
     colors[0x95]=high; colors[0x1b]=low;
     return colors;
 }
-// Test-only read of every native depth sample through the real WGPU queue.
+// Test-only read of every native depth sample through the real Vulkan queue.
 struct ApronDepthProbe {
     At1HalComputePipeline pipeline{};
     At1HalBindGroupLayout layout{};
@@ -2082,7 +2082,7 @@ void world_pass_join_regression(unsigned draws=34,unsigned w=3200,unsigned h=180
 
 int field_regression(std::string_view test) {
     need(init(Mode::primary)&&g_scale==1,"offscreen GPU");
-    need(at1HalAbiVersion()==2,"direct HAL implementation");
+    need(at1HalAbiVersion()==3,"direct HAL implementation");
     need(g_pc_scene,"production headless scene pipelines");
     if (test=="depth-layers") { triangle_depth_layers(); projected_field_strips(); static_material_at_native_edge(); return 0; }
     if (test=="alpha-edge") { triangle_alpha_edge(); return 0; }
