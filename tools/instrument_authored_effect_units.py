@@ -62,11 +62,16 @@ HIP_SHAPE_RANGES = (
      ((0x33b888,'mesh'),(0x33b8b0,'next_mesh'))),
 )
 
+# HiP gameplay owners are kept separate from Shape and GS publication.
+HIP_ATTACHMENT_UNIT = 'unit_0015.cpp'
+HIP_POSE_UNITS = {'unit_008F.cpp', HIP_REBUILT_SHAPE_UNIT}
+
 SCOPES = {
     **{name: () for name in RETIRED_VU1_WRITERS},
     HIP_SHAPE_UNIT: (),
     HIP_PREPARE_UNIT: (),
     HIP_REBUILT_SHAPE_UNIT: (),
+    'unit_008F.cpp': (),
     'unit_000B.cpp': (), # raw attached battle camera transform
     'unit_001D.cpp': (), # ordinary pooled HSE actor/descriptor lifecycle
     'unit_001E.cpp': (), # resident surface leaves
@@ -169,7 +174,7 @@ PARTICLE_INGRESS = '#include "at1_battle_particle_ingress.hpp"\n'
 RESULT = 'at1-authored-effect-instrumentation.json'
 FORMAT = 'at1-authored-effect-source-v1'
 PRODUCTION = 'effect-families'
-EFFECT_UNITS = {'unit_000B.cpp', 'unit_0018.cpp', 'unit_001E.cpp', 'unit_001F.cpp', 'unit_001D.cpp', 'unit_0009.cpp', 'unit_000A.cpp', *RETIRED_VU1_WRITERS, HIP_SHAPE_UNIT, HIP_PREPARE_UNIT, HIP_REBUILT_SHAPE_UNIT}
+EFFECT_UNITS = {'unit_000B.cpp', 'unit_0018.cpp', 'unit_001E.cpp', 'unit_001F.cpp', 'unit_001D.cpp', 'unit_0009.cpp', 'unit_000A.cpp', *RETIRED_VU1_WRITERS, HIP_SHAPE_UNIT, HIP_PREPARE_UNIT, *HIP_POSE_UNITS}
 
 
 def units_for(profile):
@@ -348,6 +353,56 @@ def replace_hip_source_scope(text, lo, hi, pin, replacement, owner="HiP", fallth
     return text[:start]+enter+aliases+replacement+text[end:]
 
 
+def hip_pose_unit(name,text):
+    if name==HIP_SHAPE_UNIT:
+        changes=(
+            (0x3387d0,0x338c18,'b48597f4a52d85389fff5e3ecffda4397dd20d8a2095e626b775fe4fc3ef821e',''),
+            (0x338c18,0x338cf0,'4539f3873bfd8851540a68b8243c215096808a5e09ca9bf5780ebde7a3842e46',''),
+            (0x338e14,0x338e44,'d25fa9d22f8e4cd3aaea0c2a2b1637bcae812688928deb6624cf4a415c5dadd8',
+             '\nL_00338E14:\n'
+             '    if (!ps2::hip_pose::update_hierarchy_node(c.r[17].w[0])) goto L_00338E50;\n'
+             '    c.r[2].d[0]=0; goto L_00338E78;\n'),
+            (0x338e90,0x3392c0,'025c54e49e5735555bf516f192841fba8728035a1d492ffa9b496901c822370d',''),
+            (0x3394d8,0x339e90,'7ded25ea2b40565df6d47754aaff7cb08fc4fbcd53fbde876d9be33a45097ce9',''),
+            (0x339f2c,0x339f84,'59ffcfc0ec08b17aa0076e86bc83ef113bcd9716406adef3ef0e053c730fe4ec',
+             '\nL_00339F2C:\n'
+             '    set32(c.r[17],ld32(c.r[18].w[0]+24));\n'
+             '    if (!c.r[17].w[0]) goto L_00339F90;\n'
+             '    set32(c.r[2],ps2::hip_pose::update_animation_node(\n'
+             '        ps2::hip_pose::address(c.r[17].w[0]),ps2::hip_pose::ptr(c.r[18].w[0]+28)));\n'
+             '    c.r[31].d[0]=ld64(c.r[29].w[0]+48);\n'
+             '    if (c.r[2].d[0]) goto L_00339FF8;\n'
+             '    goto L_00339FF0;\n'),
+            (0x33bdf8,None,'1541892ababdc569da94c495abbb2f721adf2170e529d17599c9c8c056c785e7',''),
+        )
+    elif name=='unit_008F.cpp':
+        changes=(
+            (0x33c000,0x33c018,'bd1fbc4ca00136f5b28fae7113e65dd94725c3b10acff1cc2501d24bde0221ff',''),
+            (0x33c244,0x33c260,'a759c6ea97a4624812d922d24ac347ac948bea763fdac5f1e60f79da10f2ec4f',
+             '\nL_0033C244:\n'
+             '    set32(c.r[16],ld32(c.r[17].w[0]+24));\n'
+             '    if (!c.r[16].w[0]) goto L_0033C26C;\n'
+             '    ps2::hip_pose::update_visibility(ps2::hip_pose::address(c.r[16].w[0]),c.fcr31);\n'
+             '    ps2::hip_pose::store(c.r[17].w[0]+28,0u); goto L_0033C290;\n'),
+        )
+    else:
+        restore='    c.r[16].d[0] = ld64'
+        epilogue=restore+body(text,0x1546b4,0x1546f0).split(restore,1)[1]
+        changes=(
+            (0x1543a8,0x154400,'07f7ffee97b6f7b1c885e648d89f9e29c9e74b7e9a16d886c7b41182fde1e963',
+             '\nL_001543A8:\n    if(ps2::hip_pose::query_attachment(c)) return;\n'
+             +body(text,0x1543a8,0x154400).split('L_001543A8:\n',1)[1]),
+            (0x154468,0x154648,'62e1ab362c6afc112576acf3be01d0a7796ece9556334b4cd171e699c18c311f',
+             '\nL_00154468:\n    st32(c.r[29].w[0],c.r[2].w[0]); goto L_00154648;\n'),
+            (0x1546b4,0x1546f0,'586edc78f71968d97f0f6e030d3e7f860f6578dff2fc5e356fda3bdb063f3823',
+             '\nL_001546B4:\n    ps2::hip_pose::bind_attachment(c);\n'
+             +epilogue),
+        )
+    for lo,hi,pin,code in changes:
+        text=replace_hip_source_scope(text,lo,hi,pin,code,owner="HiP pose")
+    return '#include "at1_hip_game_pose.hpp"\n'+text
+
+
 def hip_source_unit(name,text):
     cut=lambda lo,hi,pin,code: replace_hip_source_scope(text,lo,hi,pin,code)
     if name==HIP_PREPARE_UNIT:
@@ -499,12 +554,16 @@ def ordered_shape_owner(text):
 def graph_unit(name, text, profile=PRODUCTION):
     if name == HIP_REBUILT_SHAPE_UNIT:
         return ordered_shape_owner(text)
+    if name == 'unit_008F.cpp':
+        return hip_pose_unit(name,text)
     if name in RETIRED_VU1_WRITERS:
         for lo,hi,pin in RETIRED_VU1_WRITERS[name]:
             text=replace_hip_source_scope(text,lo,hi,pin,'',owner='VU1 packet')
+        if name == HIP_ATTACHMENT_UNIT:
+            text=hip_pose_unit(name,text)
         return '#include <stdexcept>\n'+text
     if name == HIP_SHAPE_UNIT:
-        return hip_source_unit(name,replace_hip_shape_owner(text,HIP_SHAPE_RANGES,'locate','Entry',''))
+        return hip_pose_unit(name,hip_source_unit(name,replace_hip_shape_owner(text,HIP_SHAPE_RANGES,'locate','Entry','')))
     if name == HIP_PREPARE_UNIT:
         prepared = replace_hip_shape_owner(text,HIP_PREPARE_RANGE,
             'prepare<unit_008B,unit_008D>','Prepare',', depth')

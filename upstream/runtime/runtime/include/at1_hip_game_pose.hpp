@@ -1,0 +1,565 @@
+#pragma once
+#include "at1_geometry.hpp"
+#include "at1_scene_camera.hpp"
+#include "ps2/fpu.hpp"
+#include "ps2/memory.hpp"
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <optional>
+#include <ranges>
+#include <stdexcept>
+#include <vector>
+
+namespace ps2::hip_pose {
+using scene_source::Matrix;
+using scene_source::Vector;
+using Word = std::uint32_t;
+using Resources = at1_geometry::WorldResources;
+constexpr unsigned joint_stride = 64;
+constexpr unsigned clip_stride = 144;
+constexpr unsigned block_header = 16;
+constexpr Vector origin{0.f, 0.f, 0.f, 1.f};
+constexpr Matrix identity{{{1.f,0.f,0.f,0.f}, {0.f,1.f,0.f,0.f}, {0.f,0.f,1.f,0.f}, origin}};
+
+inline unsigned address(unsigned value) { return value & 0x1fffffffu; }
+inline unsigned ptr(unsigned at) { return address(ld32(at)); }
+inline unsigned extent(unsigned at, std::uint64_t bytes) {
+    if (at<16 || at>kRamSize || bytes>kRamSize-at)
+        throw std::runtime_error("HiP pose resource exceeds RAM");
+    return unsigned(bytes);
+}
+
+template<class T> T read(unsigned at) {
+    extent(at,sizeof(T));
+    T value;
+    std::memcpy(&value,PS2_RAM+at,sizeof(T));
+    return value;
+}
+inline Word bits(float x) { return std::bit_cast<Word>(x); }
+inline float value(Word x) { return std::bit_cast<float>(x); }
+inline void store(unsigned at, Word word) {
+    if (ld32(at)!=word) st32(at,word);
+}
+inline bool store(unsigned at, const Vector &v) {
+    const auto words=std::bit_cast<std::array<Word,4>>(v);
+    if (read<std::array<Word,4>>(at)==words) return false;
+    Reg128 raw;
+    std::memcpy(&raw,words.data(),16);
+    st128(at,raw);
+    return true;
+}
+inline bool store(unsigned at, const Matrix &m) {
+    bool changed=false;
+    for (unsigned col=0;col<4;++col) changed|=store(at+16*col,m[col]);
+    return changed;
+}
+
+struct Watch {
+    unsigned at{}, bytes{};
+    std::shared_ptr<const Resources::InputRevision> revision;
+    std::uint64_t sampled{};
+
+    template<class Tag> bool bind(unsigned source, unsigned size,
+            std::span<const std::pair<Word,unsigned>> ranges={}) {
+        if (at==source && bytes==size && revision && revision->value) return false;
+        extent(source,size);
+        auto lease=at1_geometry::world_resources.watch_input<Tag>(source,size,ranges);
+        if (!lease) throw std::runtime_error("HiP pose could not bind its resource");
+        at=source;
+        bytes=size;
+        revision=std::move(lease);
+        sampled=0;
+        return true;
+    }
+    bool changed() const { return revision && revision->value!=sampled; }
+    void sample() { if (revision) sampled=revision->value; }
+};
+
+template<class T> const T &owner(unsigned at, unsigned bytes) {
+    auto &resources=at1_geometry::world_resources;
+    if (const auto found=resources.get_attachment<T>(at,0); found.first) return *found.first;
+    extent(at,bytes);
+    if (!resources.watch_input<T>(at,bytes))
+        throw std::runtime_error("HiP pose could not bind its owner");
+    return *resources.get_attachment<T>(at,0).first;
+}
+
+// VU's truncation matters on Clip guard planes, where zero is outside.
+// The regular model matrix products can use PC arithmetic.
+inline Vector project(const Matrix &m, const Vector &p, unsigned terms=4) {
+    Vector out{};
+    for (unsigned lane=0;lane<4;++lane) {
+        auto word=fp::mul(bits(m[0][lane]),bits(p[0]));
+        for (unsigned column=1;column<terms;++column)
+            word=fp::add(word,fp::mul(bits(m[column][lane]),bits(p[column])));
+        out[lane]=value(word);
+    }
+    return out;
+}
+inline Matrix clip_product(const Matrix &a, const Matrix &b) {
+    return {project(a,b[0]),project(a,b[1]),project(a,b[2]),project(a,b[3])};
+}
+inline Vector transform(const Matrix &m, const Vector &p) {
+    Vector result{};
+    for (unsigned axis=0;axis<4;++axis)
+        result[axis]=m[0][axis]*p[0]+m[1][axis]*p[1]+m[2][axis]*p[2]+m[3][axis]*p[3];
+    return result;
+}
+
+inline Vector compose(const Vector &a, const Vector &b) {
+    return {a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1],
+            a[3]*b[1]+a[1]*b[3]+a[2]*b[0]-a[0]*b[2],
+            a[3]*b[2]+a[2]*b[3]+a[0]*b[1]-a[1]*b[0],
+            a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]};
+}
+inline float half_sine(float x) {
+    const float x2=x*x, x3=x*x2, x5=x3*x2, x7=x5*x2, x9=x7*x2;
+    return x+x3*value(0xbe2aaaa4u)+x5*value(0x3c08873eu)+
+        x7*value(0xb94fb21fu)+x9*value(0x362e9c14u);
+}
+inline Matrix rotation(const Vector &euler, unsigned order) {
+    constexpr std::array<std::array<unsigned,3>,6> axes{{
+        {{0,1,2}}, {{0,2,1}}, {{1,0,2}}, {{1,2,0}}, {{2,0,1}}, {{2,1,0}}
+    }};
+    std::array<Vector,3> axis_rotation{};
+    for (unsigned axis=0;axis<3;++axis) {
+        const auto angle=euler[axis];
+        const auto steps=std::int64_t(std::bit_cast<std::int32_t>(
+            fp::cvt_w_s(fp::mul(bits(angle),0x3ea2f983u))));
+        const auto turns=(steps+(steps<0 ? -1 : 1))/2;
+        const float reduced=angle-float(turns)*value(0x40c90fdbu);
+        axis_rotation[axis][axis]=half_sine(.5f*reduced);
+        axis_rotation[axis][3]=half_sine(.5f*(value(0x40490fdbu)-std::abs(reduced)));
+    }
+    const auto n=std::has_single_bit(order) ? unsigned(std::countr_zero(order)) : 8u;
+    const auto &axis=axes[n>=6 && n<=11 ? n-6 : 2];
+    const auto [x,y,z,w]=compose(compose(axis_rotation[axis[0]],axis_rotation[axis[1]]),
+                                axis_rotation[axis[2]]);
+    const auto xx=2*x*x, yy=2*y*y, zz=2*z*z, xy=2*x*y, xz=2*x*z, yz=2*y*z;
+    const auto wx=2*w*x, wy=2*w*y, wz=2*w*z;
+    return {{{1-yy-zz,xy+wz,xz-wy,0}, {xy-wz,1-xx-zz,yz+wx,0},
+             {xz+wy,yz-wx,1-xx-yy,0}, origin}};
+}
+
+struct JointSources {};
+struct ClipMatrices {};
+struct JointInput {};
+struct Pivots {};
+struct Hierarchy {
+    struct Joint {
+        unsigned source{}, clip{}, ordinal{}, parent{};
+        Vector pivot{};
+        Watch input;
+    };
+    static constexpr unsigned root=~0u;
+    mutable std::vector<Joint> order;
+    mutable Watch joints, clips, pivots;
+    mutable std::vector<std::pair<Word,unsigned>> clip_ranges;
+    mutable std::vector<bool> changed_joints;
+    mutable Matrix parent_matrix{};
+    mutable unsigned rotation_order{};
+    mutable bool evaluated{};
+
+    void rebuild(unsigned first,unsigned count,unsigned clip,unsigned pivot) const {
+        std::vector<std::vector<unsigned>> children(count+1);
+        for (unsigned index=0;index<count;++index) {
+            const auto parent=ld32(first+block_header+joint_stride*index+52);
+            if (parent==root || parent<count)
+                children[parent==root ? count : parent].push_back(index);
+        }
+        order.clear();
+        order.reserve(count);
+        changed_joints.assign(count,false);
+        std::vector<std::pair<unsigned,unsigned>> pending;
+        for (auto index:children[count] | std::views::reverse) pending.emplace_back(index,root);
+        while (!pending.empty()) {
+            const auto [index,parent]=pending.back();
+            pending.pop_back();
+            const auto row=first+block_header+joint_stride*index;
+            const auto out=clip+block_header+clip_stride*index;
+            Joint joint{row,out,index,parent,pivot ? read<Vector>(pivot+block_header+16*index) : Vector{}, {}};
+            joint.input.bind<JointInput>(row,48);
+            order.push_back(std::move(joint));
+            for (auto child:children[index] | std::views::reverse) pending.emplace_back(child,index);
+        }
+    }
+
+    void evaluate(unsigned binding, unsigned parent) const {
+        const auto first=ptr(binding);
+        const auto count=ld32(first+12);
+        if (!count) return;
+        const auto clip=ptr(binding+4), pivot=ptr(binding+8);
+        const bool different=joints.bind<JointSources>(first,extent(first,16ull+joint_stride*std::uint64_t(count)));
+        if (different || clips.at!=clip || clip_ranges.size()!=count) {
+            extent(clip,16ull+clip_stride*std::uint64_t(count));
+            clip_ranges.clear();
+            clip_ranges.reserve(count);
+            for (unsigned i=0;i<count;++i)
+                clip_ranges.emplace_back(clip+32+clip_stride*i,128);
+        }
+        const bool output_moved=clips.bind<ClipMatrices>(clip,16+clip_stride*count,clip_ranges);
+        bool topology_changed=different || output_moved || pivots.at!=pivot;
+        if (pivot)
+            topology_changed|=pivots.bind<Pivots>(pivot,extent(pivot,16ull+16ull*count)) || pivots.changed();
+        else pivots={};
+        const auto world=parent ? read<Matrix>(parent) : identity;
+        const bool moved=std::memcmp(world.data(),parent_matrix.data(),sizeof(world))!=0;
+        if (!topology_changed && !joints.changed() && !clips.changed() && !moved && evaluated) return;
+        if (topology_changed || !evaluated) rebuild(first,count,clip,pivot);
+        const auto euler_order=ld32(first+8)&0xfc0u;
+        const bool update_all=topology_changed || moved || clips.changed() || !evaluated ||
+            rotation_order!=euler_order;
+        std::fill(changed_joints.begin(),changed_joints.end(),false);
+        // The layout is immutable under the live Hrchy/Anime ABI. Both
+        // animation and scripted model mutations write the shared local rows.
+        auto world_normal=world;
+        world_normal[3]=origin;
+        for (auto &joint:order) {
+            const bool inherited=joint.parent!=root && changed_joints[joint.parent];
+            if (!update_all && !inherited && !joint.input.changed()) continue;
+            auto basis=rotation(read<Vector>(joint.source+16),euler_order);
+            Matrix local=basis;
+            auto translation=read<Vector>(joint.source);
+            const auto scale=read<Vector>(joint.source+32);
+            const auto rotated_pivot=transform(basis,joint.pivot);
+            for (unsigned axis=0;axis<3;++axis) {
+                translation[axis]+=joint.pivot[axis]-rotated_pivot[axis];
+                for (unsigned lane=0;lane<3;++lane) local[axis][lane]*=scale[axis];
+            }
+            translation[3]=1.f;
+            local[3]=translation;
+            const auto ancestor=clip+block_header+clip_stride*(joint.parent==root ? 0u : joint.parent);
+            const auto parent_world=joint.parent==root ? world : read<Matrix>(ancestor+16);
+            const auto parent_normal=joint.parent==root ? world_normal : read<Matrix>(ancestor+80);
+            const bool changed_world=store(joint.clip+16,scene_camera::multiply(parent_world,local));
+            basis=scene_camera::multiply(parent_normal,basis);
+            basis[3]=origin;
+            const bool changed_normal=store(joint.clip+80,basis);
+            changed_joints[joint.ordinal]=changed_world || changed_normal;
+            joint.input.sample();
+        }
+        joints.sample();
+        clips.sample();
+        pivots.sample();
+        parent_matrix=world;
+        rotation_order=euler_order;
+        evaluated=true;
+    }
+};
+
+inline void update_hierarchy(unsigned state, unsigned parent) {
+    owner<Hierarchy>(state,16).evaluate(state,parent);
+}
+inline bool update_hierarchy_node(unsigned node) {
+    const auto state=ptr(node+24);
+    if (!state) return false;
+    const auto link=ptr(node+28);
+    update_hierarchy(state,link ? ptr(link) : 0u);
+    return true;
+}
+
+enum class Interpolation : unsigned { linear, step=1, hermite=4, bezier=8, hold=16 };
+struct Track {
+    unsigned joint{};
+    Interpolation interpolation{};
+    std::array<bool,3> group{};
+    std::vector<Word> times;
+    std::vector<Vector> keys;
+    bool ordered{};
+
+    unsigned interval(Word frame) const {
+        if (times.size()<2) return 0;
+        if (ordered) {
+            if (frame<times.front()) return 0;
+            const auto end=std::lower_bound(times.begin()+1,times.end(),frame);
+            return end==times.end() ? 0u : unsigned(end-times.begin()-1);
+        }
+        for (unsigned i=0;i+1<times.size();++i)
+            if (frame>=times[i] && frame<=times[i+1]) return i;
+        return 0;
+    }
+    bool cubic() const {
+        return interpolation==Interpolation::hermite || interpolation==Interpolation::bezier;
+    }
+    unsigned groups() const { return unsigned(group[0])+unsigned(group[1])+unsigned(group[2]); }
+    void sample(Word frame) const {
+        if (keys.empty()) return;
+        const auto index=interval(frame);
+        const auto active=groups();
+        const auto first=index*active*(cubic() ? 3u : 1u);
+        const bool step=interpolation==Interpolation::step || times.size()==1;
+        float t=0.f;
+        if (!step) {
+            Word fcr=0;
+            t=value(fp::ee::div(fcr,bits(float(frame-times[index])),bits(float(times[index+1]-times[index]))));
+        }
+        constexpr Matrix hermite{{{2,-3,0,1},{-2,3,0,0},{1,-2,1,0},{1,-1,0,0}}};
+        constexpr Matrix bezier{{{-1,3,-3,1},{3,-6,3,0},{-3,3,0,0},{1,0,0,0}}};
+        unsigned component=first;
+        for (unsigned g=0;g<group.size();++g) {
+            if (!group[g]) continue;
+            Vector sampled{};
+            if (cubic()) {
+                const auto &curve=interpolation==Interpolation::hermite ? hermite : bezier;
+                for (unsigned axis=0;axis<3;++axis) {
+                    const auto p=project(curve,keys[component++]);
+                    sampled[axis]=((p[0]*t+p[1])*t+p[2])*t+p[3];
+                }
+            } else {
+                sampled=keys[component++];
+                if (!step) {
+                    const auto &next=keys[component-1+active];
+                    for (unsigned axis=0;axis<3;++axis)
+                        sampled[axis]=(1.f-t)*sampled[axis]+t*next[axis];
+                    sampled[3]=0.f;
+                }
+            }
+            store(joint+16*g,sampled);
+        }
+    }
+};
+
+struct Animation {
+    mutable std::vector<Track> tracks;
+    mutable std::array<Word,5> binding{};
+    mutable bool decoded{};
+    mutable bool valid{};
+    mutable Watch joint_input;
+    mutable std::optional<Word> sampled_frame;
+    void decode(const std::array<Word,5> &link) const {
+        std::vector<Track> result;
+        const auto [track_header,joints,modes,times,values]=link;
+        const auto count=ld32(track_header+12);
+        const auto joint_count=ld32(joints+12);
+        extent(track_header,16ull+16ull*count);
+        result.reserve(count);
+        bool complete=true;
+        for (unsigned i=0;i<count;++i) {
+            const auto row=read<std::array<Word,4>>(track_header+16+16*i);
+            const auto [target,count,time_index,value_index]=row;
+            if (target>=joint_count) {
+                complete=false;
+                break;
+            }
+            const auto timestamps=ptr(times+4*time_index);
+            const auto params=ptr(values+4*value_index);
+            const auto mode=ld32(modes+4*i);
+            Track track;
+            track.joint=joints+16+joint_stride*target;
+            track.interpolation=static_cast<Interpolation>(mode);
+            if (count) {
+                extent(timestamps,4ull*count);
+                track.times.reserve(count);
+                for (unsigned key=0;key<count;++key) track.times.push_back(ld32(timestamps+4*key));
+            }
+            track.ordered=std::ranges::is_sorted(track.times);
+            if (track.interpolation!=Interpolation::hold) {
+                auto flags=ld32(params-16);
+                if (!flags) flags=4608u;
+                track.group={bool(flags&0x200u),bool(flags&0xfc00u),bool(flags&0x10000u)};
+                const auto vectors=std::uint64_t(count)*track.groups()*(track.cubic() ? 3u : 1u);
+                if (vectors) extent(params,16ull*vectors);
+                track.keys.reserve(vectors);
+                for (unsigned key=0;key<vectors;++key) track.keys.push_back(read<Vector>(params+16*key));
+            }
+            result.push_back(std::move(track));
+        }
+        tracks=std::move(result);
+        binding=link;
+        valid=complete;
+        decoded=true;
+        sampled_frame.reset();
+    }
+    bool sample(unsigned state, Word frame) const {
+        auto link=read<std::array<Word,5>>(state);
+        for (auto &entry:link) entry=address(entry);
+        const auto joints=link[1];
+        const auto bytes=extent(joints,16ull+joint_stride*std::uint64_t(ld32(joints+12)));
+        const bool rebound=joint_input.bind<JointSources>(joints,bytes);
+        if (!decoded || rebound || binding!=link) decode(link);
+        if (sampled_frame==frame && !joint_input.changed()) return valid;
+        sampled_frame=frame;
+        // The operator sequence passes the reduced frame to subsequent
+        // tracks. It also lets a later track overwrite an earlier channel.
+        for (const auto &track:tracks) {
+            const auto end=track.times.empty() ? 0u : track.times.back();
+            frame=end ? frame%end : 0u;
+            track.sample(frame);
+        }
+        joint_input.sample();
+        return valid;
+    }
+};
+
+inline Word sample_animation(unsigned state, Word frame) {
+    return owner<Animation>(state,44).sample(state,frame) ? 0u : ld32(0xa63360);
+}
+inline Word update_animation_node(unsigned state, unsigned clock) {
+    auto frame=ld32(state+32);
+    if (clock) {
+        if (ld32(clock+4)) {
+            frame=ld32(clock);
+            store(state+32,frame);
+        }
+        store(clock+8,frame);
+    }
+    const auto status=sample_animation(state,frame);
+    if (!status) store(state+32,frame+1);
+    return status;
+}
+
+struct BoundsInput {};
+struct ClipInput {};
+struct ClipCamera {};
+struct Visibility {
+    struct Bounds { Vector low,high; };
+    mutable Watch input, poses, camera;
+    mutable std::vector<Bounds> bounds;
+    mutable std::vector<std::pair<Word,unsigned>> clip_ranges;
+    mutable Matrix camera_matrix{};
+    mutable std::array<Word,4> camera_parameters{};
+    mutable Vector lower{}, upper{};
+    mutable bool have_camera{};
+
+    bool update_camera(unsigned view, Word &fcr) const {
+        constexpr unsigned params_offset=224;
+        const std::array<std::pair<Word,unsigned>,2> ranges{{{view,64},{view+params_offset,16}}};
+        const bool rebound=camera.bind<ClipCamera>(view,240,ranges);
+        if (!rebound && !camera.changed()) return false;
+        camera.sample();
+        const auto matrix=read<Matrix>(view);
+        const auto params=read<std::array<Word,4>>(view+params_offset);
+        const bool changed_matrix=std::memcmp(camera_matrix.data(),matrix.data(),sizeof(matrix))!=0;
+        const bool changed_params=!have_camera || camera_parameters!=params;
+        if (changed_matrix) camera_matrix=matrix;
+        if (changed_params) {
+            camera_parameters=params;
+            const auto half_width=fp::ee::div(fcr,params[3],params[0]);
+            const auto half_height=fp::ee::div(fcr,params[3],params[1]);
+            lower={value(fp::ee::sub(fcr,bits(2048.f),half_width)),
+                value(fp::ee::sub(fcr,bits(2048.f),half_height)),0,
+                value(fp::ee::sub(fcr,params[2],params[3]))};
+            upper={value(fp::ee::add(fcr,bits(2048.f),half_width)),
+                value(fp::ee::add(fcr,bits(2048.f),half_height)),0,
+                value(fp::ee::add(fcr,params[2],params[3]))};
+        }
+        have_camera=true;
+        return changed_matrix || changed_params;
+    }
+
+    static bool outside(const Bounds &box, const Matrix &matrix, const Vector &min,
+                        const Vector &max) {
+        for (unsigned i=0;i<8;++i) {
+            const auto point=project(matrix,{i&1 ? box.high[0] : box.low[0],
+                i&2 ? box.high[1] : box.low[1], i&4 ? box.high[2] : box.low[2], 1.f});
+            bool inside=true;
+            for (unsigned lane:{0u,1u,3u}) {
+                const auto low=lane==3 ? bits(min[lane]) : fp::mul(bits(min[lane]),bits(point[3]));
+                const auto high=lane==3 ? bits(max[lane]) : fp::mul(bits(max[lane]),bits(point[3]));
+                const auto p=bits(point[lane]);
+                inside&=static_cast<std::int32_t>(fp::sub(p,low))>0 &&
+                    static_cast<std::int32_t>(fp::sub(high,p))>0;
+            }
+            if (inside) return false;
+        }
+        return true;
+    }
+    void evaluate(unsigned state, Word &fcr) const {
+        const auto count=ld32(state);
+        if (!count) return;
+        const auto rows=ptr(state+8), source=ptr(state+4), view=ptr(state+12);
+        const bool new_input=input.bind<BoundsInput>(source,extent(source,32ull*count));
+        if (new_input || poses.at!=rows || clip_ranges.size()!=count) {
+            extent(rows,std::uint64_t(clip_stride)*count);
+            clip_ranges.clear();
+            clip_ranges.reserve(count);
+            for (unsigned i=0;i<count;++i)
+                clip_ranges.emplace_back(rows+clip_stride*i+8,72);
+        }
+        const bool new_poses=poses.bind<ClipInput>(rows,clip_stride*count,clip_ranges);
+        const bool new_camera=update_camera(view,fcr);
+        const bool new_bounds=new_input || input.changed();
+        if (!new_bounds && !new_poses && !new_camera && !poses.changed()) return;
+        if (new_bounds) {
+            bounds.clear();
+            bounds.reserve(count);
+            for (unsigned i=0;i<count;++i) bounds.push_back(read<Bounds>(source+32*i));
+        }
+        for (unsigned i=0;i<count;++i) {
+            const auto row=rows+clip_stride*i;
+            const auto model_view=clip_product(camera_matrix,read<Matrix>(row+16));
+            store(row+8,Word(outside(bounds[i],model_view,lower,upper)));
+        }
+        input.sample();
+        poses.sample();
+    }
+};
+
+inline void update_visibility(unsigned state, Word &fcr) {
+    owner<Visibility>(state,16).evaluate(state,fcr);
+}
+
+struct Attachment {
+    mutable unsigned joints{}, clips{};
+    mutable Watch joint_source, clip_source;
+    bool valid() const {
+        return joints && clips && joint_source.revision->value && clip_source.revision->value;
+    }
+    void bind(unsigned joint_header,unsigned clip_header) const {
+        joint_source.bind<Attachment>(joint_header,16);
+        clip_source.bind<Attachment>(clip_header,16);
+        joints=joint_header;
+        clips=clip_header;
+    }
+    void write(unsigned object, unsigned descriptor, unsigned position, unsigned angles,
+               unsigned scale) const {
+        const auto selected=ld32(descriptor+8);
+        const auto joint=joints+16+joint_stride*selected;
+        const auto clip=clips+16+clip_stride*selected;
+        const auto world=clip_product(read<Matrix>(object+320),read<Matrix>(clip+16));
+        store(position,project(world,read<Vector>(descriptor+16)));
+
+        auto basis=world;
+        basis[3]=origin;
+        // The attachment author applies local Euler rotations Z, X, Y
+        // before extracting forward and up from the combined basis.
+        constexpr unsigned yxz=256;
+        const auto orientation=clip_product(basis,rotation(read<Vector>(descriptor+32),yxz));
+        const auto &forward=orientation[2];
+        const auto &up=orientation[1];
+        const auto y=std::atan2(-forward[0],-forward[2]);
+        const auto cy=std::cos(y), sy=std::sin(y);
+        const auto x=std::atan2(-forward[1],sy*forward[0]+cy*forward[2]);
+        const auto cx=std::cos(x), sx=std::sin(x);
+        const auto z=std::atan2(-(cy*up[0]-sy*up[2]),cx*up[1]+sx*(sy*up[0]+cy*up[2]));
+        store(angles,bits(x));
+        store(angles+4,bits(y));
+        store(angles+8,bits(z));
+        store(scale,read<Vector>(joint+32));
+    }
+};
+
+inline bool query_attachment(Cpu &c) {
+    const auto object=address(c.r[4].w[0]);
+    const auto graph=ptr(object+12);
+    const auto &attachment=owner<Attachment>(graph,32);
+    if (!attachment.valid()) return false;
+    attachment.write(object,address(c.r[5].w[0]),address(c.r[6].w[0]),
+        address(c.r[7].w[0]),address(c.r[8].w[0]));
+    c.pc=c.r[31].w[0];
+    return true;
+}
+
+inline void bind_attachment(Cpu &c) {
+    const auto object=address(c.r[17].w[0]);
+    const auto &attachment=owner<Attachment>(ptr(object+12),32);
+    attachment.bind(address(c.r[2].w[0]),ptr(c.r[29].w[0]));
+    attachment.write(object,address(c.r[16].w[0]),address(c.r[18].w[0]),
+        address(c.r[19].w[0]),address(c.r[20].w[0]));
+}
+} // namespace ps2::hip_pose

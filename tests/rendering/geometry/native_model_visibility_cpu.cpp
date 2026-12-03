@@ -3,6 +3,7 @@
 // compilation verifies the retail source before replacing its projection and sort owners.
 #include "at1_scene_lists.hpp"
 #include "at1_hip_scene.hpp"
+#include "at1_hip_game_pose.hpp"
 #include "ps2/generated.hpp"
 #include <array>
 #include <bit>
@@ -58,6 +59,38 @@ void model_call(Cpu &c, unsigned address) {
     if (address == 0x341c70) return original_clip_matrix::run(c);
     if (address == 0x342898) return original_clip_bounds::run(c);
     switch (address) {
+    case 0x33b9d8: return original_joint_row::run(c);
+    case 0x33b9e8: return original_pivot_row::run(c);
+    case 0x33b998: return original_clip_row::run(c);
+    case 0x33bbb0: return original_animation_track::run(c);
+    case 0x339810: case 0x339880: case 0x3398d8: case 0x339a50:
+    case 0x339bc8: case 0x339be8: case 0x339db0: return original_animation::run(c,address);
+    case 0x33b7a8: set32(c.r[2],ld32(c.r[4].w[0])); break; // controlled Clip resource link
+    case 0x33b9b0: set32(c.r[2],ld32(c.r[4].w[0]+4)); break; // controlled joint resource link
+    case 0x12dfec: return original_attachment_rotation::run(c);
+    case 0x12eb00: return original_attachment_forward::run(c);
+    case 0x12eb94: return original_attachment_angles::run(c);
+    case 0x341d00: return original_normalize_vector::run(c);
+    case 0x341f90: return original_sin_cos::run(c);
+    case 0x342008: return original_rotate_z::run(c);
+    case 0x3420b0: return original_rotate_x::run(c);
+    case 0x342158: return original_rotate_y::run(c);
+    case 0x3cb090: // Both callers use the standard atan2f ABI.
+        c.f[0]=hip_pose::bits(std::atan2(hip_pose::value(c.f[12]),hip_pose::value(c.f[13])));
+        break;
+    case 0x3387d0: return original_joint_pose::run(c);
+    case 0x338e90: return original_axis_quaternions::run(c);
+    case 0x338f98: return original_compose_quaternions::run(c);
+    case 0x339058: return original_normal_root::run(c);
+    case 0x339090: return original_pivot::run(c);
+    case 0x339120: return original_joint_matrix::run(c);
+    case 0x339220: return original_normal_matrix::run(c);
+    case 0x341c40: return original_transform_vector::run(c);
+    case 0x341ef0: return original_clip_copy::run(c);
+    case 0x341f00: return original_copy_matrix::run(c);
+    case 0x341f68: return original_identity_matrix::run(c);
+    case 0x3427d8: return original_multiply_scalar::run(c);
+    case 0x34c108: case 0x34c158: c.r[2].d[0]=0; break; // controlled VU semaphore
     case 0x14f7c4:
         draw_order.at(draws++) = c.r[4].w[0];
         break;
@@ -69,7 +102,9 @@ void model_call(Cpu &c, unsigned address) {
         if(native_projector)throw std::runtime_error("native model called retired graphics transport");
         break;
     case 0x10e8f8: case 0x10e6b8: ++materials; break;
-    default: throw std::runtime_error("unexpected model boundary");
+    default:
+        std::cerr<<"model boundary "<<std::hex<<address<<std::dec<<'\n';
+        throw std::runtime_error("unexpected model boundary");
     }
     c.pc=c.r[31].w[0];
 }
@@ -330,12 +365,196 @@ void clip_guardband(float x,float w,bool rejected,float near=.125f) {
     check(c.pc==0x33c260,"original HiP Clip return");
     if(ld32(micro+8)!=unsigned(rejected)) std::cerr<<"Clip x="<<x<<" w="<<w<<" flag="<<ld32(micro+8)<<" expected="<<rejected<<'\n';
     check(ld32(micro+8)==unsigned(rejected),"original HiP Clip guardband visibility");
+    at1_geometry::world_resources.clear();
+    st32(micro+8,~0u);
+    hip_pose::update_visibility(state,c.fcr31);
+    check(ld32(micro+8)==unsigned(rejected),"native HiP Clip guardband");
+    st32(micro+8,~0u);
+    at1_geometry::world_resource_written(micro+8,4);
+    hip_pose::update_visibility(state,c.fcr31);
+    check(ld32(micro+8)==unsigned(rejected),"native HiP Clip tracks external flags");
 }
 }
 
 #include "native_model_shape_packets.hpp"
 
 namespace {
+constexpr unsigned pose_state=0x1b40000, pose_joints=0x1b50000;
+constexpr unsigned pose_clips=0x1b60000, pose_pivots=0x1b70000, pose_parent=0x1b80000;
+constexpr unsigned frames_state=0x1b90000, frames_tracks=frames_state+64;
+constexpr unsigned frames_modes=frames_state+160, frames_times=frames_state+192, frames_values=frames_state+224;
+constexpr unsigned sample_times=frames_state+256, sample_values=frames_state+1024;
+
+Cpu call_pose(unsigned at) {
+    Cpu c{}; c.r[4].w[0]=at; c.r[29].w[0]=sp; c.r[31].w[0]=0x123450;
+    c.vu0.vf[0].w[3]=bits(1.f); c.budget=10000000;
+    return c;
+}
+void near_pose(float actual,float expected,const char *label) {
+    if (std::abs(actual-expected)>4e-4f)
+        std::cerr<<label<<": "<<actual<<" != "<<expected<<'\n';
+    check(std::abs(actual-expected)<=4e-4f,label);
+}
+void compare_pose(unsigned joint_count) {
+    const auto actual_address=ld32(pose_state+4);
+    auto c=call_pose(pose_state);
+    original_hrchy::run(c);
+    check(c.pc==0x123450,"retail hierarchy returns to its caller");
+    std::vector<scene_source::Matrix> expected;
+    for (unsigned i=0;i<joint_count;++i) {
+        expected.push_back(hip_pose::read<scene_source::Matrix>(actual_address+32+144*i));
+        expected.push_back(hip_pose::read<scene_source::Matrix>(actual_address+96+144*i));
+    }
+    const auto comparison=pose_clips+4096;
+    st32(pose_state+4,comparison);
+    at1_geometry::world_resource_written(ld32(pose_state),16+64*joint_count);
+    hip_pose::update_hierarchy(pose_state,ld32(pose_state+12));
+    for (unsigned i=0;i<joint_count;++i)
+        for (unsigned type=0;type<2;++type) {
+            const auto actual=hip_pose::read<scene_source::Matrix>(comparison+32+144*i+64*type);
+            for (unsigned col=0;col<4;++col)
+                for (unsigned row=0;row<4;++row) {
+                    const auto reference=expected[2*i+type][col][row];
+                    if (std::abs(actual[col][row]-reference)>4e-4f)
+                        std::cerr<<"joint "<<i<<", matrix "<<type<<", column "<<col<<", row "<<row<<": ";
+                    near_pose(actual[col][row],reference,"native hierarchy pose vs original");
+                }
+        }
+    st32(pose_state+4,actual_address);
+}
+void check_hierarchy_and_attachment() {
+    using hip_pose::store;
+    using scene_source::Vector;
+    using scene_source::Matrix;
+    at1_geometry::world_resources.clear();
+    constexpr unsigned count=3;
+    store(pose_state,pose_joints); store(pose_state+4,pose_clips);
+    store(pose_state+8,pose_pivots); store(pose_state+12,pose_parent);
+    store(pose_joints+12,count); store(pose_clips+12,count); store(pose_pivots+12,count);
+    store(pose_parent,Matrix{{{1.2f,0.2f,0,0},{0.1f,0.7f,0,0},{0,0.25f,1.3f,0},{2,3,7,1}}});
+    for (unsigned i=0;i<count;++i) {
+        auto joint=pose_joints+16+64*i;
+        store(joint,Vector{2.f+i,3.f-i,0.5f+i,1.f});
+        store(joint+16,Vector{0.51f+i,0.37f-i,0.5f,0.f});
+        store(joint+32,Vector{1.f+i,0.8f,1.5f,0.f});
+        store(joint+52,i==0 ? 2u : ~0u); // child before its root, plus an independent root
+        store(pose_pivots+16+16*i,Vector{0.5f+i,-0.4f,1.4f,1.f});
+    }
+    for (unsigned order:{0u,64u,128u,256u,512u,1024u,2048u}) {
+        store(pose_joints+8,order);
+        compare_pose(count);
+    }
+    store(pose_state+8,0u);
+    store(pose_state+12,0u);
+    compare_pose(count);
+    constexpr unsigned hrchy_node=pose_parent+64;
+    store(hrchy_node+24,pose_state);
+    check(hip_pose::update_hierarchy_node(hrchy_node),"native Hrchy node resolves current parent");
+    const auto &h=hip_pose::owner<hip_pose::Hierarchy>(pose_state,16);
+    const auto stable=h.clips.sampled;
+    hip_pose::update_hierarchy_node(hrchy_node);
+    check(h.clips.sampled==stable,"unchanged hierarchy does not rewrite Clip matrices");
+    const auto independent=hip_pose::read<Matrix>(pose_clips+32+144);
+    store(pose_joints+16+64*2,Vector{10.f,20.f,30.f,1.f});
+    at1_geometry::world_resource_written(pose_joints+16+64*2,16);
+    hip_pose::update_hierarchy_node(hrchy_node);
+    check(h.changed_joints[0] && !h.changed_joints[1] && h.changed_joints[2] &&
+          independent==hip_pose::read<Matrix>(pose_clips+32+144),"a changed root updates exactly its branch");
+
+    constexpr auto graph=pose_parent+128, descriptor=graph+64, position=descriptor+64;
+    store(object+12,graph);
+    store(graph,pose_clips);
+    store(graph+4,pose_joints);
+    store(object+320,hip_pose::identity);
+    store(descriptor+8,0u);
+    store(descriptor+16,Vector{10,20,30,1});
+    const auto invocation=[&] {
+        auto c=call_pose(object);
+        c.r[5].w[0]=descriptor; c.r[6].w[0]=position;
+        c.r[7].w[0]=position+16; c.r[8].w[0]=position+32;
+        return c;
+    };
+    auto c=invocation();
+    check(!hip_pose::query_attachment(c),"cold attachment resolves source payloads");
+    hip_pose::owner<hip_pose::Attachment>(graph,32).bind(pose_joints,pose_clips);
+    for (const auto &angles:{Vector{0,0,0,0},Vector{.29f,-.79f,.17f,0},Vector{1.7f,.13f,-.5f,0}}) {
+        store(descriptor+32,angles);
+        c=invocation();
+        store(position+28,bits(43.f));
+        original_attachment::run(c);
+        check(c.pc==0x123450,"source attachment returns to caller");
+        const auto original=hip_pose::read<std::array<Vector,3>>(position);
+        c=invocation();
+        check(hip_pose::query_attachment(c) && c.pc==0x123450,"warm attachment queries typed binding");
+        const auto result=hip_pose::read<std::array<Vector,3>>(position);
+        check(result[0]==original[0] && result[2]==original[2],"native attachment position and scale");
+        check(result[1][3]==43.f,"attachment preserves caller W");
+        for (unsigned axis=0;axis<3;++axis) {
+            const auto delta=std::remainder(result[1][axis]-original[1][axis],6.28318530718f);
+            near_pose(delta,0.f,"attachment orientation vs original");
+        }
+    }
+    at1_geometry::world_resources.release(pose_joints,16);
+    c=invocation();
+    check(!hip_pose::query_attachment(c),"attachment rejects a retired source");
+}
+
+void check_keyed_animation() {
+    using hip_pose::store;
+    using scene_source::Vector;
+    at1_geometry::world_resources.clear();
+    store(frames_state,frames_tracks); store(frames_state+4,pose_joints);
+    store(frames_state+8,frames_modes); store(frames_state+12,frames_times); store(frames_state+16,frames_values);
+    store(frames_tracks+12,5u);
+    store(pose_joints+12,3u);
+    constexpr std::array<unsigned,5> modes{1,2,4,8,16};
+    constexpr std::array<unsigned,5> targets{0,1,1,2,0};
+    for (unsigned track=0;track<modes.size();++track) {
+        const auto row=frames_tracks+16+16*track;
+        const auto times=sample_times+16*track, values=sample_values+512*track+16;
+        store(row,targets[track]); store(row+4,4u); store(row+8,track); store(row+12,track);
+        store(frames_modes+4*track,modes[track]); store(frames_times+4*track,times);
+        store(frames_values+4*track,values);
+        store(times,0u); store(times+4,2u+track); store(times+8,4u+track); store(times+12,10u-track);
+        // Translation and scale: the later Hermite track overwrites the
+        // earlier linear track on the same joint.
+        store(values-16,0x10200u);
+        for (unsigned i=0;i<(track==2 || track==3 ? 24u : 8u);++i)
+            store(values+16*i,Vector{float(i)+1.f,float(i)*0.4f-1.f,1.1f-float(i),float(i)*.02f});
+    }
+    for (unsigned frame:{0u,2u,3u,4u,5u,6u,7u,19u,77u,57u}) {
+        auto c=call_pose(frames_state);
+        c.r[5].w[0]=frame;
+        const auto reset=[&] {
+            for (unsigned i=0;i<3;++i)
+                for (unsigned j=0;j<3;++j) store(pose_joints+16+64*i+16*j,Vector{13,17,19,23});
+        };
+        reset();
+        original_animation::run(c);
+        std::array<std::array<Vector,3>,3> original{};
+        for (unsigned i=0;i<3;++i)
+            original[i]=hip_pose::read<std::array<Vector,3>>(pose_joints+16+64*i);
+        const auto oldreturn=c.r[2].w[0];
+        reset();
+        check(hip_pose::sample_animation(frames_state,frame)==oldreturn,"native Anime returns the original result");
+        for (unsigned i=0;i<3;++i) {
+            const auto result=hip_pose::read<std::array<Vector,3>>(pose_joints+16+64*i);
+            for (unsigned j=0;j<3;++j)
+                for (unsigned lane=0;lane<4;++lane)
+                    near_pose(result[j][lane],original[i][j][lane],"native Anime channel vs original");
+        }
+    }
+    constexpr unsigned clock=frames_state+48;
+    store(frames_state+32,15u);
+    store(clock,29u);
+    store(clock+4,0u);
+    check(hip_pose::update_animation_node(frames_state,clock)==0 && ld32(clock+8)==15 &&
+        ld32(frames_state+32)==16,"Anime external clock keeps an unforced local frame");
+    store(clock+4,1u);
+    check(hip_pose::update_animation_node(frames_state,clock)==0 && ld32(clock+8)==29 &&
+        ld32(frames_state+32)==30,"Anime seeks before sampling and increments afterwards");
+}
+
 void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
     (void)model_source(3,{});
     const auto load=[&] {
@@ -446,10 +665,51 @@ void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
           "native order wrote into the source model allocation");
 }
 
+void check_retail_pose(const std::vector<std::uint8_t> &asset) {
+    using hip_pose::store;
+    using scene_source::Vector;
+    const auto offset=[&](unsigned at) { return rebuild_source_file+at; };
+    at1_geometry::world_resources.clear();
+    std::memcpy(g_ram+rebuild_source_file,asset.data(),asset.size());
+    const auto clip=offset(ld32(offset(0x1e8))+16);
+    const auto joints=offset(ld32(offset(0x1d8))+16);
+    const auto pivots=offset(ld32(offset(0x1f8))+16);
+    const auto track=offset(ld32(offset(0x178))+16);
+    const auto times=offset(ld32(offset(0x188))+16);
+    const auto values=offset(ld32(offset(0x198))+16);
+    check(ld32(clip+12)==2 && ld32(joints+12)==2 && ld32(pivots+12)==2,
+        "retail Anime, Hrchy and Shape share two joint and Clip rows");
+    check(ld32(track+12)==1 && ld32(times+12)==1 && ld32(values+12)==1,
+        "retail Grathnode contains one keyed channel");
+    store(pose_state,joints); store(pose_state+4,clip);
+    store(pose_state+8,pivots); store(pose_state+12,0u);
+    store(frames_state,track); store(frames_state+4,joints);
+    store(frames_state+8,frames_modes); store(frames_state+12,frames_times);
+    store(frames_state+16,frames_values);
+    store(frames_modes,ld32(times+16)); store(frames_times,times+32);
+    store(frames_values,values+32);
+    const auto rotation=joints+32;
+    const auto authored=hip_pose::read<Vector>(rotation);
+    for (auto frame:{0u,37u,120u,239u,372u}) {
+        auto c=call_pose(frames_state);
+        c.r[5].w[0]=frame;
+        store(rotation,authored);
+        original_animation::run(c);
+        const auto expected=hip_pose::read<Vector>(rotation);
+        store(rotation,authored);
+        check(hip_pose::sample_animation(frames_state,frame)==0,"retail Grathnode Anime frame");
+        const auto animated=hip_pose::read<Vector>(rotation);
+        for (unsigned i=0;i<4;++i)
+            near_pose(animated[i],expected[i],"retail Grathnode rotation channel");
+        compare_pose(2);
+    }
+}
+
 void check_inventory_model(const char *path,bool mixed) {
     std::ifstream input(path,std::ios::binary);
     std::vector<std::uint8_t> asset((std::istreambuf_iterator<char>(input)),{});
     check(asset.size()==17456,"retail Grathnode source size");
+    check_retail_pose(asset);
     check_ordered_model(asset,true);
     if(!mixed)return;
     // Replace the source geometry in the same model envelope. Both appearance
@@ -715,6 +975,8 @@ int main(int argc,char**argv) { try {
         std::cout<<checks<<" retail Inventory constructor and native publication checks PASS (ASan/UBSan)\n";
         return 0;
     }
+    check_hierarchy_and_attachment();
+    check_keyed_animation();
     initial.assign(g_ram,g_ram+kRamSize);source_memory_revision::replace_ram(g_ram);auto &wide=at1_widescreen::session();std::string error;
     paired_first(-80,96,1,false,false);
     paired_first(80,96,1,true,true);

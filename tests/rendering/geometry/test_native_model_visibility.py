@@ -31,6 +31,7 @@ def original_model_fixture(tmp_path_factory):
         '000B': 'b0e6a28749830c236883a1c58ee27d0d05a161338bd8b0cb74bc99532aba1aa6',
         '0013': wide.COMPOSITION_UNITS['unit_0013.cpp'],
         '0014': '0caf6b81a85f1db6e42d12d6c127fb5c06af2602ecb4899441ed2b2f459a8a61',
+        '0015': 'dae468eb77a96afc69a7fd1f94ef6b7c83f111a2dc71bf317f309e62f72ad304',
         '008E': 'd73ae8fc68d1a8660c10466b5370276ccb41071b6b29c0894ada163ef6dd21f5',
         '008F': '52d759c7dbeb77d99a95ad003109abb681addca819c889e8a5f6b2cea12a9c53',
         '0090': 'e8b4bb0aba3a9eb45fb597e37ed6b7d7a4d648de078ca522cb6974a094a3416f',
@@ -84,6 +85,32 @@ def original_model_fixture(tmp_path_factory):
         'original_clip_matrix': span('0090', 0x341c70, 0x341cb8),
         'original_clip_bounds': span('0090', 0x342898, 0x342988),
         'original_clip_copy': span('0090', 0x341ef0, 0x341f00),
+        'original_hrchy': span('008E', 0x338c18, 0x338cf0),
+        'original_joint_pose': span('008E', 0x3387d0, 0x338c18),
+        'original_axis_quaternions': span('008E', 0x338e90, 0x338f98),
+        'original_compose_quaternions': span('008E', 0x338f98, 0x339058),
+        'original_normal_root': span('008E', 0x339058, 0x339090),
+        'original_pivot': span('008E', 0x339090, 0x339120),
+        'original_joint_matrix': span('008E', 0x339120, 0x339220),
+        'original_normal_matrix': span('008E', 0x339220, 0x3392c0),
+        'original_copy_matrix': span('0090', 0x341f00, 0x341f58),
+        'original_identity_matrix': span('0090', 0x341f68, 0x341f90),
+        'original_multiply_scalar': span('0090', 0x3427d8, 0x342898),
+        'original_transform_vector': span('0090', 0x341c40, 0x341c70),
+        'original_clip_row': span('008E', 0x33b998, 0x33b9b0),
+        'original_joint_row': span('008E', 0x33b9d8, 0x33b9e8),
+        'original_pivot_row': span('008E', 0x33b9e8, 0x33b9f8),
+        'original_animation_track': span('008E', 0x33bbb0, 0x33bbc0),
+        'original_animation': span('008E', 0x3394d8, 0x339e90),
+        'original_attachment': span('0015', 0x1543a8, 0x1546f0),
+        'original_attachment_rotation': span('000B', 0x12dfec, 0x12e070),
+        'original_attachment_forward': span('000B', 0x12eb00, 0x12eb94),
+        'original_attachment_angles': span('000B', 0x12eb94, 0x12ec28),
+        'original_normalize_vector': span('0090', 0x341d00, 0x341d88),
+        'original_sin_cos': span('0090', 0x341f90, 0x342008),
+        'original_rotate_z': span('0090', 0x342008, 0x3420b0),
+        'original_rotate_x': span('0090', 0x3420b0, 0x342158),
+        'original_rotate_y': span('0090', 0x342158, 0x342200),
         'original_part': span('008E', 0x33b7d0, 0x33b800),
         'original_section': span('008E', 0x33b800, 0x33b888),
         'original_descriptor': span('008E', 0x33b888, 0x33b8d8),
@@ -97,12 +124,42 @@ def original_model_fixture(tmp_path_factory):
     for name, body in parts.items():
         body = re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
                       r'model_call(c, \1);', body)
+        body = body.replace('[[clang::musttail]] return unit_0093(c, 11u, depth);',
+                            'model_call(c, 0x0034C158u); return;')
+        body = body.replace('[[clang::musttail]] return unit_0090(c, 162u, depth);',
+                            'model_call(c, 0x00341EF0u); return;')
+        if name == 'original_animation':
+            indexed = re.search(r'\{ const std::uint32_t t = c.r\[4\].w\[0\];  c.pc = t; .*?\}', body)
+            assert indexed
+            end = body.index('\nL_003395FC:', indexed.start())
+            branches = (0x3395fc, 0x339610, 0x3396a4, 0x339738, 0x3397c4)
+            switch = '    switch(c.r[4].w[0]) { '
+            switch += ''.join(f'case {pc:#x}: goto L_{pc:08X}; ' for pc in branches)
+            switch += 'default: throw std::runtime_error("unknown retail Anime interpolation"); }'
+            body = body[:indexed.start()] + switch + body[end:]
         assert not re.search(r'\bdepth\b', body)
         labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
         assert set(re.findall(r'goto (L_[0-9A-F]+)', body)) <= labels
-        output += 'namespace ' + name + ' { using namespace ps2; void run(Cpu &c) {\n' + body + '} }\n'
+        signature = 'Cpu &c'
+        if name == 'original_animation':
+            signature += ',unsigned entry=0x3394d8'
+            entries = (0x3394d8, 0x339810, 0x339880, 0x3398d8, 0x339a50, 0x339bc8, 0x339be8, 0x339db0)
+            enter = 'switch(entry) { '
+            enter += ''.join(f'case {pc:#x}: goto L_{pc:08X}; ' for pc in entries)
+            enter += 'default: throw std::runtime_error("unknown Anime leaf"); }\n'
+            body = enter + body
+        output += f'namespace {name} {{ using namespace ps2; void run({signature}) {{\n{body}}} }}\n'
+
     from instrument_authored_effect_units import HIP_REBUILT_SHAPE_UNIT, graph_unit
     generated_order = graph_unit(HIP_REBUILT_SHAPE_UNIT, raw['0014'])
+    generated_attachment = graph_unit('unit_0015.cpp', raw['0015'])
+    assert 'ps2::hip_pose::query_attachment(c)' in generated_attachment
+    generated_pose = graph_unit('unit_008E.cpp', raw['008E'])
+    assert all(f'ps2::hip_pose::{method}(' in generated_pose for method in
+               ('update_hierarchy_node', 'update_animation_node'))
+    generated_clip = graph_unit('unit_008F.cpp', raw['008F'])
+    assert 'ps2::hip_pose::update_visibility(' in generated_clip
+    assert 'Retired HiP pose graphics continuation' in generated_clip
     assert all(f'ps2::hip_scene::{method}(c); return;' in generated_order for method in
                ('admit_model_order', 'retire_model_order'))
     assert 'ps2::hip_scene::update_model_order(' not in generated_order
