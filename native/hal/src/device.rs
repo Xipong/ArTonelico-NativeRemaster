@@ -1,4 +1,4 @@
-//! Vulkan 1.4 device ownership, checked capabilities and game memory policy.
+//! Vulkan device ownership with a 1.3 baseline and checked optional capabilities.
 use crate::wsi::Surface;
 use crate::*;
 use ash::vk::TaggedStructure;
@@ -19,8 +19,8 @@ pub(crate) const MAX_BIND_GROUPS: u32 = 8;
 pub(crate) const MAX_VERTEX_BUFFERS: u32 = 16;
 
 fn require_api_version(version: u32, owner: &str) -> Result<(), String> {
-    if vk::api_version_variant(version) != 0 || version < vk::API_VERSION_1_4 {
-        return Err(format!("Vulkan 1.4 or newer {owner} is required"));
+    if vk::api_version_variant(version) != 0 || version < vk::API_VERSION_1_3 {
+        return Err(format!("Vulkan 1.3 or newer {owner} is required"));
     }
     Ok(())
 }
@@ -28,6 +28,7 @@ fn require_api_version(version: u32, owner: &str) -> Result<(), String> {
 pub(crate) struct Instance {
     pub entry: ash::Entry,
     pub raw: ash::Instance,
+    pub api_version: u32,
     pub surface_loader: ash::khr::surface::Instance,
     pub enabled_extensions: Vec<&'static CStr>,
     pub debug: Option<ash::ext::debug_utils::Instance>,
@@ -47,10 +48,21 @@ impl Instance {
         raw: ash::Instance,
         enabled_extensions: Vec<&'static CStr>,
     ) -> Arc<Self> {
+        Self::test_from_raw_with_api(entry, raw, enabled_extensions, vk::API_VERSION_1_4)
+    }
+
+    #[cfg(test)]
+    pub(crate) unsafe fn test_from_raw_with_api(
+        entry: ash::Entry,
+        raw: ash::Instance,
+        enabled_extensions: Vec<&'static CStr>,
+        api_version: u32,
+    ) -> Arc<Self> {
         let surface_loader = ash::khr::surface::Instance::load(&entry, &raw);
         Arc::new(Self {
             entry,
             raw,
+            api_version,
             surface_loader,
             enabled_extensions,
             debug: None,
@@ -84,6 +96,8 @@ pub(crate) struct Adapter {
     pub swapchain_enabled: bool,
     pub swapchain_maintenance1: bool,
     pub swapchain_maintenance1_khr: bool,
+    pub maintenance5: bool,
+    maintenance5_khr: bool,
     pub limits: At1HalLimits,
     driver_name: String,
     driver_info: String,
@@ -129,6 +143,7 @@ pub(crate) struct Device {
     pub swapchain_enabled: bool,
     pub swapchain_maintenance1: bool,
     pub swapchain_maintenance1_khr: bool,
+    pub maintenance5: bool,
     pub pipeline_cache: Mutex<Option<pipeline_cache::PipelineCache>>,
     pub counters: ResourceCounters,
     pub debug: Option<ash::ext::debug_utils::Device>,
@@ -239,7 +254,10 @@ unsafe extern "system" fn debug_callback(
     vk::FALSE
 }
 
-unsafe fn create_instance(desc: &At1HalContextDescriptor) -> Result<Arc<Instance>, String> {
+unsafe fn create_instance(
+    desc: &At1HalContextDescriptor,
+    api_limit: u32,
+) -> Result<Arc<Instance>, String> {
     if desc.backends != 0 && desc.backends & At1HalInstanceBackend_Vulkan == 0 {
         return Err("this renderer requires the native Vulkan backend".into());
     }
@@ -249,6 +267,8 @@ unsafe fn create_instance(desc: &At1HalContextDescriptor) -> Result<Arc<Instance
         .map_err(|e| format!("query Vulkan loader version: {e}"))?
         .unwrap_or(vk::API_VERSION_1_0);
     require_api_version(loader_version, "loader")?;
+    let api_version = loader_version.min(api_limit);
+    require_api_version(api_version, "application API")?;
     let available = entry
         .enumerate_instance_extension_properties(None)
         .map_err(|e| format!("enumerate Vulkan instance extensions: {e}"))?;
@@ -302,7 +322,7 @@ unsafe fn create_instance(desc: &At1HalContextDescriptor) -> Result<Arc<Instance
     let app = vk::ApplicationInfo::default()
         .application_name(c"Ar tonelico Native Remaster")
         .engine_name(c"AT1 native Vulkan")
-        .api_version(vk::API_VERSION_1_4);
+        .api_version(api_version);
     let mut debug_info = vk::DebugUtilsMessengerCreateInfoEXT::default()
         .message_severity(
             vk::DebugUtilsMessageSeverityFlagsEXT::WARNING
@@ -324,7 +344,7 @@ unsafe fn create_instance(desc: &At1HalContextDescriptor) -> Result<Arc<Instance
     }
     let raw = entry
         .create_instance(&info, None)
-        .map_err(|e| format!("create Vulkan 1.4 instance: {e}"))?;
+        .map_err(|e| format!("create Vulkan instance: {e}"))?;
     let surface_loader = ash::khr::surface::Instance::load(&entry, &raw);
     let debug = debug_enabled.then(|| ash::ext::debug_utils::Instance::load(&entry, &raw));
     let messenger = if let Some(debug) = &debug {
@@ -341,6 +361,7 @@ unsafe fn create_instance(desc: &At1HalContextDescriptor) -> Result<Arc<Instance
     Ok(Arc::new(Instance {
         entry,
         raw,
+        api_version,
         surface_loader,
         enabled_extensions,
         debug,
@@ -354,7 +375,7 @@ pub unsafe extern "C" fn at1HalCreateContext(
     desc: *const At1HalContextDescriptor,
 ) -> At1HalContext {
     let default = At1HalContextDescriptor::default();
-    match create_instance(desc.as_ref().unwrap_or(&default)) {
+    match create_instance(desc.as_ref().unwrap_or(&default), vk::API_VERSION_1_4) {
         Ok(instance) => arc_handle(instance),
         Err(e) => {
             eprintln!("[at1-vulkan] {e}");
@@ -368,6 +389,8 @@ unsafe fn inspect_adapter(
     physical: vk::PhysicalDevice,
     surface: Option<&Surface>,
 ) -> Result<Arc<Adapter>, String> {
+    let properties = instance.raw.get_physical_device_properties(physical);
+    require_api_version(properties.api_version, "device")?;
     let mut driver = vk::PhysicalDeviceDriverProperties::default();
     let mut v13props = vk::PhysicalDeviceVulkan13Properties::default();
     let mut properties2 = vk::PhysicalDeviceProperties2::default()
@@ -376,8 +399,6 @@ unsafe fn inspect_adapter(
     instance
         .raw
         .get_physical_device_properties2(physical, &mut properties2);
-    let properties = properties2.properties;
-    require_api_version(properties.api_version, "device")?;
     let extensions = instance
         .raw
         .enumerate_device_extension_properties(physical)
@@ -387,13 +408,19 @@ unsafe fn inspect_adapter(
             .iter()
             .any(|e| CStr::from_ptr(e.extension_name.as_ptr()) == name)
     };
-    let swapchain_enabled = has(ash::khr::swapchain::NAME);
+    let swapchain_enabled =
+        has(ash::khr::swapchain::NAME) && instance.has_extension(ash::khr::surface::NAME);
     if surface.is_some() && !swapchain_enabled {
         return Err("VK_KHR_swapchain is required for this surface".into());
     }
     let mut v12 = vk::PhysicalDeviceVulkan12Features::default();
     let mut v13 = vk::PhysicalDeviceVulkan13Features::default();
-    let mut v14 = vk::PhysicalDeviceVulkan14Features::default();
+    // maintenance5 is an optimization, available in core 1.4 or as a KHR
+    // extension on 1.3. Never query/enable a Vulkan 1.4 feature struct on an
+    // adapter that only implements the baseline.
+    let maintenance5_core = properties.api_version.min(instance.api_version) >= vk::API_VERSION_1_4;
+    let maintenance5_khr = !maintenance5_core && has(ash::khr::maintenance5::NAME);
+    let mut maintenance5 = vk::PhysicalDeviceMaintenance5FeaturesKHR::default();
     let mut interlock = vk::PhysicalDeviceFragmentShaderInterlockFeaturesEXT::default();
     let mut maintenance = vk::PhysicalDeviceSwapchainMaintenance1FeaturesKHR::default();
     let interlock_ext = has(ash::ext::fragment_shader_interlock::NAME);
@@ -408,8 +435,10 @@ unsafe fn inspect_adapter(
     let maintenance_supported = maintenance_khr || maintenance_ext;
     let mut features2 = vk::PhysicalDeviceFeatures2::default()
         .push(&mut v12)
-        .push(&mut v13)
-        .push(&mut v14);
+        .push(&mut v13);
+    if maintenance5_core || maintenance5_khr {
+        features2 = features2.push(&mut maintenance5);
+    }
     if interlock_ext {
         features2 = features2.push(&mut interlock);
     }
@@ -420,20 +449,13 @@ unsafe fn inspect_adapter(
         .raw
         .get_physical_device_features2(physical, &mut features2);
     let base = features2.features;
-    if surface.is_some() && maintenance.swapchain_maintenance1 == vk::FALSE {
-        return Err(
-            "window presentation requires KHR or EXT swapchain maintenance1 for safe image retirement"
-                .into(),
-        );
-    }
     if v12.timeline_semaphore == vk::FALSE
         || v13.synchronization2 == vk::FALSE
         || v13.dynamic_rendering == vk::FALSE
-        || v14.maintenance5 == vk::FALSE
-        || v14.maintenance6 == vk::FALSE
+        || v13.maintenance4 == vk::FALSE
     {
         return Err(
-            "timelineSemaphore, synchronization2, dynamicRendering, maintenance5 and maintenance6 must be supported".into(),
+            "timelineSemaphore, synchronization2, dynamicRendering and maintenance4 must be supported".into(),
         );
     }
     if base.fragment_stores_and_atomics == vk::FALSE {
@@ -559,6 +581,8 @@ unsafe fn inspect_adapter(
         swapchain_enabled,
         swapchain_maintenance1: maintenance.swapchain_maintenance1 != 0,
         swapchain_maintenance1_khr: maintenance_khr,
+        maintenance5: maintenance5.maintenance5 != 0,
+        maintenance5_khr,
         limits,
         driver_name: CStr::from_ptr(driver.driver_name.as_ptr())
             .to_string_lossy()
@@ -677,6 +701,9 @@ unsafe fn open_device(
             ash::ext::swapchain_maintenance1::NAME.as_ptr()
         });
     }
+    if adapter.maintenance5 && adapter.maintenance5_khr {
+        extensions.push(ash::khr::maintenance5::NAME.as_ptr());
+    }
     if adapter.ordered_fragment_interlock {
         extensions.push(ash::ext::fragment_shader_interlock::NAME.as_ptr());
     }
@@ -705,10 +732,9 @@ unsafe fn open_device(
         .draw_indirect_count(adapter.has_feature(At1HalFeatureName_MultiDrawIndirectCount));
     let mut v13 = vk::PhysicalDeviceVulkan13Features::default()
         .synchronization2(true)
-        .dynamic_rendering(true);
-    let mut v14 = vk::PhysicalDeviceVulkan14Features::default()
-        .maintenance5(true)
-        .maintenance6(true);
+        .dynamic_rendering(true)
+        .maintenance4(true);
+    let mut maintenance5 = vk::PhysicalDeviceMaintenance5FeaturesKHR::default().maintenance5(true);
     let mut interlock = vk::PhysicalDeviceFragmentShaderInterlockFeaturesEXT::default()
         .fragment_shader_pixel_interlock(true);
     let mut maintenance =
@@ -718,8 +744,10 @@ unsafe fn open_device(
         .enabled_extension_names(&extensions)
         .enabled_features(&vk_features)
         .push(&mut v12)
-        .push(&mut v13)
-        .push(&mut v14);
+        .push(&mut v13);
+    if adapter.maintenance5 {
+        info = info.push(&mut maintenance5);
+    }
     if adapter.ordered_fragment_interlock {
         info = info.push(&mut interlock);
     }
@@ -808,6 +836,7 @@ unsafe fn open_device(
         swapchain_enabled: adapter.swapchain_enabled,
         swapchain_maintenance1: adapter.swapchain_maintenance1,
         swapchain_maintenance1_khr: adapter.swapchain_maintenance1_khr,
+        maintenance5: adapter.maintenance5,
         pipeline_cache: Mutex::new(None),
         counters: Default::default(),
         debug,
@@ -879,8 +908,16 @@ pub unsafe extern "C" fn at1HalAdapterGetInfo(
                 .into_owned(),
         ),
         description: output_string(format!(
-            "{} {} (native Vulkan 1.4)",
-            a.driver_name, a.driver_info
+            "{} {} (native Vulkan {}.{}; device API {}.{}.{}; maintenance5={}; swapchainMaintenance1={})",
+            a.driver_name,
+            a.driver_info,
+            vk::api_version_major(a.properties.api_version.min(a.instance.api_version)),
+            vk::api_version_minor(a.properties.api_version.min(a.instance.api_version)),
+            vk::api_version_major(a.properties.api_version),
+            vk::api_version_minor(a.properties.api_version),
+            vk::api_version_patch(a.properties.api_version),
+            a.maintenance5,
+            a.swapchain_maintenance1
         )),
         backendType: At1HalBackendType_Vulkan,
         adapterType: match a.properties.device_type {
@@ -1165,15 +1202,17 @@ pub extern "C" fn at1HalSetLogLevel(level: u32) {
 }
 
 #[cfg(test)]
-mod version_tests {
+mod tests {
     use super::*;
 
     #[test]
-    fn require_vulkan_14_without_a_13_fallback() {
+    fn require_vulkan_13_and_accept_newer_core_versions() {
         for owner in ["loader", "device"] {
             assert!(require_api_version(vk::make_api_version(1, 1, 4, 0), owner).is_err());
-            assert!(require_api_version(vk::API_VERSION_1_3, owner).is_err());
-            assert!(require_api_version(vk::make_api_version(0, 1, 3, 4095), owner).is_err());
+            assert!(require_api_version(vk::API_VERSION_1_2, owner).is_err());
+            assert!(require_api_version(vk::make_api_version(0, 1, 2, 4095), owner).is_err());
+            assert!(require_api_version(vk::API_VERSION_1_3, owner).is_ok());
+            assert!(require_api_version(vk::make_api_version(0, 1, 3, 1), owner).is_ok());
             assert!(require_api_version(vk::API_VERSION_1_4, owner).is_ok());
             assert!(require_api_version(vk::make_api_version(0, 1, 4, 352), owner).is_ok());
             assert!(require_api_version(vk::make_api_version(0, 1, 5, 0), owner).is_ok());
