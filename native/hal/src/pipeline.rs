@@ -1310,15 +1310,13 @@ pub unsafe extern "C" fn at1HalDeviceCreateComputePipeline(
                 .stage(stage)
                 .layout(layout.raw);
             let cache = device.pipeline_cache.lock();
-            let raw = pipeline_result(
-                &device,
-                device.raw.create_compute_pipelines(
-                    cache.as_ref().map_or(vk::PipelineCache::null(), |c| c.raw),
-                    &[info],
-                    None,
-                ),
-            )?;
+            let result = device.raw.create_compute_pipelines(
+                cache.as_ref().map_or(vk::PipelineCache::null(), |c| c.raw),
+                &[info],
+                None,
+            );
             drop(cache);
+            let raw = pipeline_result(&device, result)?;
             if let Some(label) = label_view(desc.label) {
                 device.debug_name(raw, &label);
             }
@@ -1606,15 +1604,13 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                 info = info.color_blend_state(&blend);
             }
             let cache = device.pipeline_cache.lock();
-            let raw = pipeline_result(
-                &device,
-                device.raw.create_graphics_pipelines(
-                    cache.as_ref().map_or(vk::PipelineCache::null(), |c| c.raw),
-                    &[info],
-                    None,
-                ),
-            )?;
+            let result = device.raw.create_graphics_pipelines(
+                cache.as_ref().map_or(vk::PipelineCache::null(), |c| c.raw),
+                &[info],
+                None,
+            );
             drop(cache);
+            let raw = pipeline_result(&device, result)?;
             if let Some(label) = label_view(desc.label) {
                 device.debug_name(raw, &label);
             }

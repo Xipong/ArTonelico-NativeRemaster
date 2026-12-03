@@ -77,6 +77,7 @@ pub unsafe extern "C" fn at1HalDeviceEnablePipelineCache(
             1
         }
         Err(error) => {
+            drop(cache);
             eprintln!("[at1-vulkan-cache] creation failed: {error}");
             if error == vk::Result::ERROR_DEVICE_LOST {
                 device.device_lost("pipeline cache device lost");
