@@ -1,75 +1,9 @@
 //! Vulkan lowering for a single trusted ordered fragment entry point.
-use crate::*;
-use ash::{ext::fragment_shader_interlock, vk};
 use naga::back::{spv, PipelineConstants};
 use spirv::{Capability, Decoration, ExecutionMode, MemoryModel, Op};
 
 const BEGIN: &str = "ordered_fragment_begin";
 const END: &str = "ordered_fragment_end";
-const FORMATS: [wgt::TextureFormat; 2] =
-    [wgt::TextureFormat::Rgba8Unorm, wgt::TextureFormat::R32Uint];
-
-pub unsafe fn open_device(
-    adapter: &Adapter,
-    required: wgt::Features,
-    limits: &wgt::Limits,
-    hints: &wgt::MemoryHints,
-) -> Result<(hal::DynOpenDevice, bool), hal::DeviceError> {
-    if let Some(vulkan) = adapter.raw.as_any().downcast_ref::<hal::vulkan::Adapter>() {
-        if supports_ordered_images(adapter, vulkan) {
-            let mut feature = vk::PhysicalDeviceFragmentShaderInterlockFeaturesEXT::default()
-                .fragment_shader_pixel_interlock(true);
-            let feature = &mut feature;
-            let opened = vulkan.open_with_callback(
-                required,
-                limits,
-                hints,
-                Some(Box::new(move |args| {
-                    args.extensions.push(fragment_shader_interlock::NAME);
-                    *args.create_info = args.create_info.push_next(feature);
-                })),
-            )?;
-            return Ok((opened.into(), true));
-        }
-    }
-    adapter
-        .raw
-        .open(required, limits, hints)
-        .map(|d| (d, false))
-}
-
-unsafe fn supports_ordered_images(adapter: &Adapter, vulkan: &hal::vulkan::Adapter) -> bool {
-    if vulkan.shared_instance().instance_api_version() < vk::API_VERSION_1_1
-        || !vulkan
-            .physical_device_capabilities()
-            .supports_extension(fragment_shader_interlock::NAME)
-        || !adapter
-            .capabilities
-            .downlevel
-            .flags
-            .contains(wgt::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE)
-        || adapter
-            .capabilities
-            .limits
-            .max_storage_textures_per_shader_stage
-            < 2
-        || !FORMATS.iter().all(|format| {
-            adapter
-                .raw
-                .texture_format_capabilities(*format)
-                .contains(hal::TextureFormatCapabilities::STORAGE_READ_WRITE)
-        })
-    {
-        return false;
-    }
-    let mut feature = vk::PhysicalDeviceFragmentShaderInterlockFeaturesEXT::default();
-    let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut feature);
-    vulkan
-        .shared_instance()
-        .raw_instance()
-        .get_physical_device_features2(vulkan.raw_physical_device(), &mut features);
-    feature.fragment_shader_pixel_interlock == vk::TRUE
-}
 
 pub struct Shader {
     pub module: naga::Module,
