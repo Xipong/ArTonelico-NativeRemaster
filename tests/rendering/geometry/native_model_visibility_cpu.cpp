@@ -23,7 +23,15 @@ void slow_st8(unsigned, std::uint8_t) { throw std::runtime_error("slow write8");
 void slow_st16(unsigned, std::uint16_t) { throw std::runtime_error("slow write16"); }
 void slow_st32(unsigned, std::uint32_t) { throw std::runtime_error("slow write32"); }
 void slow_st64(unsigned, std::uint64_t) { throw std::runtime_error("slow write64"); }
-void slow_st128(unsigned, const Reg128&) { throw std::runtime_error("slow write128"); }
+void slow_st128(unsigned at, const Reg128 &value) {
+    // The retail order pass writes its staging allocation through the
+    // uncached EE alias. Other slow accesses remain fixture errors.
+    if(at>=0x20000000u && at<=0x20000000u+kRamSize-16) {
+        std::memcpy(g_ram+(at-0x20000000u),&value,16);
+        return;
+    }
+    throw std::runtime_error("slow write128");
+}
 bool (*projection_boundary)(Cpu&){};
 bool preempt(Cpu& c) {
     if(projection_boundary)return projection_boundary(c);
@@ -86,6 +94,7 @@ void rebuild_call(Cpu &c,unsigned address) {
     case 0x33b7d0: return original_part::run(c);
     case 0x33b800: return original_section::run(c);
     case 0x33b888: return original_descriptor::run(c);
+    case 0x12ec28: return original_sort::run(c);
     case 0x33b928: case 0x33b938: case 0x33b958: case 0x33b978: {
         const auto plane=(address-0x33b918)/32;
         set32(c.r[2],c.r[4].w[0]+16+16*(c.r[5].w[0]+plane*ld32(c.r[4].w[0]+12)));
@@ -276,23 +285,26 @@ void clip_guardband(float x,float w,bool rejected,float near=.125f) {
 #include "native_model_shape_packets.hpp"
 
 namespace {
-void check_inventory_model(const char *path) {
-    std::ifstream input(path,std::ios::binary);
-    const std::vector<std::uint8_t> asset((std::istreambuf_iterator<char>(input)),{});
-    check(asset.size()==17456,"retail Grathnode source size");
+void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
     (void)model_source(3,{});
-    const auto rebuild=[&](auto routine) {
+    const auto load=[&] {
         std::memset(g_ram+object,0,608);
         std::memcpy(g_ram+rebuild_source_file,asset.data(),asset.size());
+        st32(rebuild_source_file+0x3c,rebuild_shape_frame);
         st32(rebuild_shape_link,rebuild_source_file+0x240);
         st32(object+76,rebuild_source_file);
+        for(unsigned i=0;i<9;++i) {
+            const scene_source::Vector point{i&1u ? 200.f : -200.f,i&2u ? 200.f : -200.f,
+                i&4u ? 200.f : -200.f,1.f};
+            std::memcpy(g_ram+object+144+16*i,point.data(),16);
+        }
         rebuild_heap_cursor=rebuild_heap;
+    };
+    const auto invoke=[&](auto routine,const scene_source::Vector &depth={}) {
         Cpu cpu{};cpu.budget=1000000;cpu.r[4].w[0]=object;cpu.r[29].w[0]=sp;cpu.r[31].w[0]=0x14f470;
+        for(unsigned i=0;i<4;++i)cpu.vu0.vf[16+i].w[3]=bits(depth[i]);
         routine(cpu);
-        check(cpu.pc==0x14f470&&cpu.r[29].w[0]==sp,"Inventory model constructor return");
-        const auto shape=ld32(rebuild_shape_link)+16;
-        check(shape==rebuild_heap+16&&ld32(shape+12)==1,"Inventory model source link");
-        return shape;
+        check(cpu.pc==0x14f470&&cpu.r[29].w[0]==sp,"ordered model operation return");
     };
     const auto publish=[&](unsigned shape) {
         st32(shape_state,shape);
@@ -302,36 +314,112 @@ void check_inventory_model(const char *path) {
         return hip_scene::prepare_part(shape_state,0);
     };
 
-    const auto original=rebuild(original_rebuild::run);
     constexpr unsigned part_offset=16,descriptor_offset=0x90;
-    const auto bytes=ld32(original-4);
-    check(bytes==0x3b20&&ld32(original+descriptor_offset+4)==0xea4,"original total-record length");
-    bool rejected=false;
-    try { (void)publish(original); }
-    catch(const std::runtime_error &error) {
-        const std::string_view message=error.what();
-        rejected=message.find("HiP planar geometry extent disagrees")!=message.npos &&
-            message.find("[00000000 00000ea4 8000180b 000000ea]")!=message.npos;
+    constexpr std::array<scene_source::Vector,5> cameras{{{1,0,0,3},{-1,0,0,4},{0,1,1,3},
+        {0.337f,-0.619f,1.281f,0.317f},{0,0,0,8}}};
+    std::vector<std::shared_ptr<const hip_scene::Part>> expected;
+    for(unsigned phase=0;phase<=cameras.size();++phase) {
+        load();
+        invoke(original_rebuild::run);
+        const auto shape=ld32(rebuild_shape_link)+16;
+        check(shape==rebuild_heap+16 && ld32(shape+12)==1,"original rebuilt Shape link");
+        if(phase)invoke(original_triangle_order::run,cameras[phase-1]);
+        // The SDK walker's extent excludes each record header. Only the
+        // fixture decodes the retail writer's inclusive length in the oracle.
+        for(const auto offset:{part_offset,descriptor_offset}) {
+            const auto length=shape+offset+4;
+            st32(length,ld32(length)-4);
+        }
+        expected.push_back(publish(shape));
+        at1_geometry::world_resources.clear();
     }
-    check(rejected,"Inventory must reproduce the decoder failure before normalization");
-    std::vector<std::uint8_t> expected(g_ram+original,g_ram+original+bytes);
-    store(expected.data()+part_offset+4,0xec0u);
-    store(expected.data()+descriptor_offset+4,0xea0u);
 
-    const auto native=rebuild(native_rebuild::run);
-    check(std::equal(expected.begin(),expected.end(),g_ram+native),"normalization changed emitted model data");
-    check(hip_scene::next_record(native+part_offset)==native+bytes,"model part crosses its allocation");
-    const auto prepared=publish(native);
-    auto &materials=hip_scene::part_materials(*prepared,shape_state);
-    check(prepared->sections.size()==1 && !materials.get(0,prepared->sections.front().address),
+    load();
+    const auto unchanged_source=std::vector(g_ram+rebuild_source_file,g_ram+rebuild_source_file+asset.size());
+    invoke(hip_scene::admit_model_order);
+    const auto shape=rebuild_source_file+0x250;
+    check(rebuild_heap_cursor==rebuild_heap && ld32(rebuild_shape_link)+16==shape,
+          "native model admission changed the original Shape link or allocated guest memory");
+    const auto initial=publish(shape);
+    auto &materials=hip_scene::part_materials(*initial,shape_state);
+    check(initial->sections.size()==1 && !materials.get(0,initial->sections.front().address),
           "retail Inventory Shape must inherit the active material with no section texture selector");
-    unsigned vertices=0;
-    for(const auto &mesh:prepared->meshes) {
-        check(mesh.geometry&&mesh.geometry->topology==scene_source::WorldTopology::triangles,
-              "native Inventory model lost triangle geometry");
-        vertices+=mesh.geometry->count;
+    const auto compare=[&](const hip_scene::Part &old,const hip_scene::Part &next,unsigned phase) {
+        check(old.meshes.size()==next.meshes.size(),"ordered Shape changed the source batch count");
+        unsigned vertices=0;
+        for(unsigned i=0;i<old.meshes.size();++i) {
+            const auto &a=old.meshes[i],&b=next.meshes[i];
+            const auto &before=*a.source_geometry,&after=*b.source_geometry;
+            check(before.count==after.count && before.topology==after.topology &&
+                  before.guard_previous==after.guard_previous && before.guard_count==after.guard_count,
+                  "ordered Shape changed logical neighbours or topology");
+            for(unsigned slot=0;slot<before.count;++slot) {
+                const auto &original=before.vertices[slot],&native=after.vertices[slot];
+                if(std::memcmp(&original,&native,sizeof original)) {
+                    std::cerr<<"phase "<<phase<<", mesh "<<i<<", slot "<<slot
+                             <<", position "<<original.local[0]<<' '<<original.local[1]<<' '<<original.local[2]
+                             <<" -> "<<native.local[0]<<' '<<native.local[1]<<' '<<native.local[2]<<'\n';
+                    throw std::runtime_error("ordered Shape changed geometry, appearance or normal dependencies");
+                }
+            }
+            check(a.input && b.input ? *a.input==*b.input : a.input==b.input,
+                  "ordered Shape changed the Bank8 source inputs");
+            vertices+=after.count;
+        }
+        check(vertices==(retail ? 234u : 12u),"ordered model lost authored vertices");
+    };
+    compare(*expected.front(),*initial,0);
+    bool order_changed=false;
+    for(unsigned phase=0;phase<cameras.size();++phase) {
+        invoke(hip_scene::update_model_order,cameras[phase]);
+        const auto ordered=hip_scene::prepare_part(shape_state,0);
+        order_changed|=ordered!=initial;
+        compare(*expected[phase+1],*ordered,phase+1);
+        invoke(hip_scene::update_model_order,cameras[phase]);
+        check(hip_scene::prepare_part(shape_state,0)==ordered,"unchanged logical order prepared a new mesh");
     }
-    check(vertices==234,"native Inventory model lost source vertices");
+    check(order_changed,"camera witness left the authored triangle order unchanged");
+    state::Writer checkpoint;
+    hip_scene::source_state(checkpoint);
+    hip_scene::reset_source(false);
+    state::Reader restored(checkpoint.out.data(),checkpoint.out.size());
+    hip_scene::source_state(restored);
+    compare(*expected.back(),*hip_scene::prepare_part(shape_state,0),unsigned(cameras.size()));
+    invoke(hip_scene::retire_model_order);
+    check(!ld32(object+96),"released model kept its gameplay activation");
+    invoke(hip_scene::admit_model_order);
+    compare(*expected.front(),*publish(shape),0);
+    invoke(hip_scene::retire_model_order);
+    check(std::equal(unchanged_source.begin(),unchanged_source.end(),g_ram+rebuild_source_file),
+          "native order wrote into the source model allocation");
+}
+
+void check_inventory_model(const char *path,bool mixed) {
+    std::ifstream input(path,std::ios::binary);
+    std::vector<std::uint8_t> asset((std::istreambuf_iterator<char>(input)),{});
+    check(asset.size()==17456,"retail Grathnode source size");
+    check_ordered_model(asset,true);
+    if(!mixed)return;
+    // Replace the source geometry in the same model envelope. Both appearance
+    // policies must survive an out-of-order strip and a separate triangle.
+    unsigned descriptor=0x2e0;
+    for(const auto [topology,count]:{std::pair{4u,5u},std::pair{3u,3u}}) {
+        const std::array header{0u,16u*count,0x80001808u|topology,count};
+        std::memcpy(asset.data()+descriptor,header.data(),16);
+        descriptor+=16;
+        for(unsigned plane=0;plane<4;++plane) {
+            for(unsigned i=0;i<count;++i) {
+                const scene_source::Vector sample{float(i%2 ? int(i) : -int(i)),float(plane+i),float(plane+i*2),0.125f};
+                std::memcpy(asset.data()+descriptor,sample.data(),16);
+                descriptor+=16;
+            }
+        }
+    }
+    store(asset.data()+0x264,(descriptor-0x270)/4u);
+    store(asset.data()+0x274,2u);
+    check_ordered_model(asset,false);
+    store(asset.data()+0x27c,1u);
+    check_ordered_model(asset,false);
 }
 
 std::vector<std::pair<std::size_t,std::shared_ptr<scene_source::WorldUvValue>>> uv_preparations;
@@ -571,7 +659,7 @@ int main(int argc,char**argv) { try {
     std::ifstream input(argv[1],std::ios::binary);const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
     check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
     if(argc==6) {
-        for(int i=2;i<argc;++i)check_inventory_model(argv[i]);
+        for(int i=2;i<argc;++i)check_inventory_model(argv[i],i==2);
         std::cout<<checks<<" retail Inventory constructor and native publication checks PASS (ASan/UBSan)\n";
         return 0;
     }

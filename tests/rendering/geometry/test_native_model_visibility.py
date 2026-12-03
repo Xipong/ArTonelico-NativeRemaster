@@ -84,9 +84,12 @@ def original_model_fixture(tmp_path_factory):
         assert set(re.findall(r'goto (L_[0-9A-F]+)', body)) <= labels
         output += 'namespace ' + name + ' { using namespace ps2; void run(Cpu &c) {\n' + body + '} }\n'
     from instrument_authored_effect_units import HIP_REBUILT_SHAPE_UNIT, graph_unit
-    rebuilt = graph_unit(HIP_REBUILT_SHAPE_UNIT, raw['0014'])
-    for name, text in (('original_rebuild', raw['0014']), ('native_rebuild', rebuilt)):
-        body = text[text.index('L_00150A24:\n'):text.index('L_00151134:\n')]
+    generated_order = graph_unit(HIP_REBUILT_SHAPE_UNIT, raw['0014'])
+    assert all(f'ps2::hip_scene::{method}(c); return;' in generated_order for method in
+               ('admit_model_order', 'update_model_order', 'retire_model_order'))
+    for name, start, end in (('original_rebuild', 0x150a24, 0x151134),
+                             ('original_triangle_order', 0x1511f0, 0x15181c)):
+        body = span('0014', start, end)
         body = re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
                       r'rebuild_call(c, \1);', body)
         assert not re.search(r'\bdepth\b', body)

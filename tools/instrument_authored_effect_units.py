@@ -39,8 +39,14 @@ RETIRED_VU1_WRITERS = {
 }
 HIP_PREPARE_UNIT = 'unit_008D.cpp'
 HIP_REBUILT_SHAPE_UNIT = 'unit_0014.cpp'
-HIP_REBUILT_SHAPE = (0x150a24, 0x151134,
-    'e1460329b65f6b42b1cb6cded0a5db1c7aba52b131781c946d74f7a1c31f4a3d')
+HIP_ORDERED_SHAPE = (
+    (0x150a24, 0x151134, 'e1460329b65f6b42b1cb6cded0a5db1c7aba52b131781c946d74f7a1c31f4a3d',
+     'admit_model_order'),
+    (0x151134, 0x1511f0, '7a0b19439de4d8b3a44b7214670424c37bb266666d5414b4b9ef318a528a6635',
+     'retire_model_order'),
+    (0x1511f0, 0x15181c, '26fbf072cba5245e45e67844ba0886aba6360dccbb8d64cfa3c25d4cafc22649',
+     'update_model_order'),
+)
 HIP_PREPARE_RANGE = (
     (0x337d08,0x337da0,'84a8e0da91cdfea07c43bd42f9a94679926b9bb231d9252b1c8c58e2e277b297',
      ((0x337d08,'begin'),(0x337d30,'allocated'),(0x337d40,'allocation_error'),
@@ -483,25 +489,16 @@ def surface_source_unit(text):
     return '#include "at1_effect_surface_source.hpp"\n'+text
 
 
-def normalize_rebuilt_shape(text):
-    lo, hi, pin = HIP_REBUILT_SHAPE
-    original = body(text, lo, hi)
-    if digest(original.encode('ascii')) != pin:
-        raise ValueError(f'HiP rebuilt Shape author AOT body drift at {lo:#x}')
-    # 0x150A24 expands source strips into triangle lists. Its two length
-    # stores include the 16-byte record headers, while the Shape/section SDK
-    # walkers and native source owner interpret word 1 as payload dwords.
-    rebuilt=original
-    for target in ('c.r[30].w[0]', 'c.r[12].w[0]'):
-        store=f'    st32(({target} + 4u), c.r[15].w[0]'
-        dwords='    set32(c.r[15], c.r[15].w[0] >> 2);\n'
-        rebuilt=exact(rebuilt,dwords+store+');',dwords+store+' - 4u);')
-    return text.replace(original,rebuilt,1)
+def ordered_shape_owner(text):
+    for lo,hi,pin,method in HIP_ORDERED_SHAPE:
+        text=replace_hip_source_scope(text,lo,hi,pin,
+            f'\nL_{lo:08X}:\n    ps2::hip_scene::{method}(c); return;\n',owner='HiP ordered Shape')
+    return '#include "at1_hip_scene.hpp"\n'+text
 
 
 def graph_unit(name, text, profile=PRODUCTION):
     if name == HIP_REBUILT_SHAPE_UNIT:
-        return normalize_rebuilt_shape(text)
+        return ordered_shape_owner(text)
     if name in RETIRED_VU1_WRITERS:
         for lo,hi,pin in RETIRED_VU1_WRITERS[name]:
             text=replace_hip_source_scope(text,lo,hi,pin,'',owner='VU1 packet')

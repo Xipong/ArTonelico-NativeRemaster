@@ -8,12 +8,14 @@
 #include "at1_hip_textures.hpp"
 #include "at1_graphics_boot_source.hpp"
 #include "ps2/generated.hpp"
+#include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include <bitset>
 #include <cstdio>
 #include <future>
 #include <limits>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <system_error>
@@ -390,6 +392,251 @@ struct Part {
     std::vector<std::pair<unsigned,std::shared_ptr<const scene_source::WorldGeometry>>> authored;
     std::uint64_t lifetime{};
 };
+
+// Model types 1 and 2 have ordered triangles within each authored section.
+// The original renderer copied those triangles into a second Shape allocation.
+// Keep the decoded streams once and express the two independent source orders
+// directly. Some materials keep UV and color in their authored slot order.
+using VertexIndex = std::uint32_t;
+using Triangle = std::array<VertexIndex,3>;
+using DepthRow = std::array<std::uint32_t,4>;
+struct OrderProjection {
+    DepthRow row{};
+    std::uint32_t lower{},upper{};
+    bool operator==(const OrderProjection &) const = default;
+};
+inline std::uint32_t projected_depth(const DepthRow &row,const scene_source::Vector &vertex) {
+    const auto words=std::bit_cast<DepthRow>(vertex);
+    auto depth=fp::mul(row[0],words[0]);
+    for(unsigned i=1;i<row.size();++i)depth=fp::add(depth,fp::mul(row[i],words[i]));
+    return depth;
+}
+struct OrderedSection {
+    unsigned address{},descriptor{},flags{};
+    bool ordered_appearance{};
+    std::vector<scene_source::WorldVertex> vertices;
+    std::vector<VertexIndex> authored_order,order;
+    std::vector<Triangle> triangles;
+    std::vector<std::uint32_t> depths;
+    std::vector<std::pair<int,VertexIndex>> keys;
+    std::vector<VertexIndex> next_order;
+
+    scene_source::WorldVertex vertex(unsigned slot) const {
+        const auto geometry=order[slot];
+        auto value=vertices[geometry];
+        if(!ordered_appearance) {
+            const auto &appearance=vertices[authored_order[slot]];
+            value.uv=appearance.uv;
+            value.q=appearance.q;
+            value.uv_w=appearance.uv_w;
+            value.extra=appearance.extra;
+        }
+        return value;
+    }
+
+    bool project(const OrderProjection &projection,std::uint32_t scale) {
+        for(unsigned i=0;i<vertices.size();++i)depths[i]=projected_depth(projection.row,vertices[i].local);
+        std::uint32_t status=0;
+        for(unsigned i=0;i<triangles.size();++i) {
+            const auto &triangle=triangles[i];
+            const auto minimum=std::min({depths[triangle[0]],depths[triangle[1]],depths[triangle[2]]},
+                [](auto a,auto b){return fp::key(a)<fp::key(b);});
+            const auto delta=fp::ee::sub(status,minimum,projection.upper);
+            const auto scalar=fp::ee::mul(status,delta,scale);
+            const auto key=std::clamp(std::bit_cast<std::int32_t>(fp::cvt_w_s(scalar)),0,4095);
+            // The authored bucket prepends equal-depth faces.
+            keys[i]={key,VertexIndex(triangles.size()-1-i)};
+        }
+        std::sort(keys.begin(),keys.end());
+        auto target=next_order.begin();
+        for(const auto &[key,reversed]:keys) {
+            (void)key;
+            target=std::ranges::copy(triangles[triangles.size()-1-reversed],target).out;
+        }
+        if(next_order==order)return false;
+        order.swap(next_order);
+        return true;
+    }
+};
+struct OrderedPart {
+    struct Prepared {
+        std::uint64_t revision{};
+        std::shared_ptr<const Part> part;
+    };
+    std::uint64_t revision{1};
+    std::vector<OrderedSection> sections;
+    std::map<std::uint64_t,Prepared> prepared;
+};
+struct OrderedShape {
+    unsigned object{};
+    std::uint64_t lifetime{};
+    std::optional<OrderProjection> projection;
+    std::vector<OrderedPart> parts;
+
+    void update(const OrderProjection &next) {
+        if(projection==next)return;
+        std::uint32_t status=0;
+        const auto scale=fp::key(next.lower)==fp::key(next.upper) ? 0u :
+            fp::ee::div(status,std::bit_cast<std::uint32_t>(4095.f),fp::ee::sub(status,next.lower,next.upper));
+        for(auto &part:parts) {
+            bool changed=false;
+            for(auto &section:part.sections)changed=section.project(next,scale)||changed;
+            part.revision+=unsigned(changed);
+        }
+        projection=next;
+    }
+};
+inline std::map<unsigned,OrderedShape> ordered_shapes;
+inline std::map<unsigned,unsigned> ordered_models;
+
+// Look up the already relocated Shape resource in the loaded model file.
+// The subtype bytes identify the format; byte 3 of the resource kind
+// carries the independent indirect-payload bit.
+inline unsigned ordered_shape_address(unsigned file) {
+    const auto count=read<std::uint32_t>(file+12);
+    constexpr char shape_tag[]="Shape";
+    for(unsigned i=0;i+1<count;++i) {
+        const auto entry=advance(file,16ull*(i+1));
+        if(std::memcmp(source(entry,sizeof shape_tag).data(),shape_tag,sizeof shape_tag)!=0)continue;
+        const auto group=pointer(entry+12);
+        const auto kind=read<std::uint64_t>(group);
+        constexpr std::uint64_t identity=0x00ffffff00ffff00ull;
+        const auto tables=read<std::uint8_t>(group+16);
+        const auto chunks=read<std::uint8_t>(group+17);
+        for(unsigned j=0;j<chunks;++j) {
+            const auto member=advance(group,16ull*(2+tables+j));
+            if((read<std::uint64_t>(member)&identity)!=(kind&identity))continue;
+            const auto chunk=pointer(member+8);
+            if((read<std::uint64_t>(chunk)&identity)!=(kind&identity))
+                throw std::runtime_error("HiP ordered Shape resource kind disagrees");
+            return (kind&(8ull<<24)) ? pointer(chunk+16) : advance(chunk,16);
+        }
+        break;
+    }
+    throw std::runtime_error("HiP ordered model has no Shape source");
+}
+
+inline OrderedShape &admit_ordered_shape(unsigned object) {
+    const auto shape=ordered_shape_address(pointer(object+76));
+    if(ordered_shapes.contains(shape) || ordered_models.contains(object))
+        throw std::runtime_error("HiP ordered Shape already has a model owner");
+    OrderedShape decoded;
+    decoded.object=object;
+    decoded.lifetime=at1_geometry::world_resources.next_revision();
+    const auto count=read<std::uint32_t>(shape+12);
+    auto part=advance(shape,16);
+    for(unsigned p=0;p<count;++p) {
+        auto &ordered=decoded.parts.emplace_back();
+        const auto end=next_record(part);
+        auto section=advance(part,16);
+        for(unsigned s=0,n=read<std::uint32_t>(part+12);s<n;++s) {
+            auto &out=ordered.sections.emplace_back();
+            out.address=section;
+            out.descriptor=first_mesh(section);
+            out.ordered_appearance=read<std::uint32_t>(section+12)!=0;
+            const auto meshes=read<std::uint32_t>(section+4);
+            auto descriptor=out.descriptor;
+            for(unsigned m=0;m<meshes;++m) {
+                if(descriptor>=end || end-descriptor<16)
+                    throw std::runtime_error("HiP ordered descriptor escapes its part");
+                const auto next=next_record(descriptor);
+                if(next>end)throw std::runtime_error("HiP ordered vertices escape their part");
+                const auto authored=geometry(descriptor,shape,part,section);
+                const auto flags=read<std::uint32_t>(descriptor+8);
+                if(m==0)out.flags=(flags&~7u)|unsigned(scene_source::WorldTopology::triangles);
+                const auto first=VertexIndex(out.vertices.size());
+                out.vertices.insert(out.vertices.end(),authored->vertices.begin(),authored->vertices.end());
+                if(authored->topology==scene_source::WorldTopology::triangles) {
+                    for(unsigned i=0;i<authored->count;++i)out.authored_order.push_back(first+i);
+                    for(unsigned i=2;i<authored->count;i+=3)out.triangles.push_back({first+i-2,first+i-1,first+i});
+                } else {
+                    for(unsigned i=2;i<authored->count;++i) {
+                        Triangle triangle{first+i-2,first+i-1,first+i};
+                        out.authored_order.insert(out.authored_order.end(),triangle.begin(),triangle.end());
+                        if(i&1u)std::swap(triangle[0],triangle[1]);
+                        out.triangles.push_back(triangle);
+                    }
+                }
+                descriptor=next;
+            }
+            out.order=out.next_order=out.authored_order;
+            out.depths.resize(out.vertices.size());
+            out.keys.resize(out.triangles.size());
+            section=descriptor;
+        }
+        part=end;
+    }
+    const auto model=ordered_models.emplace(object,shape).first;
+    try {
+        return ordered_shapes.emplace(shape,std::move(decoded)).first->second;
+    } catch(...) {
+        ordered_models.erase(model);
+        throw;
+    }
+}
+
+inline void admit_model_order(Cpu &c) {
+    const auto object=physical(c.r[4].w[0]);
+    if(!read<std::uint32_t>(object+96)) {
+        (void)admit_ordered_shape(object);
+        st32(object+96,1);
+    }
+    c.budget-=26;
+    c.pc=c.r[31].w[0];
+}
+inline void retire_model_order(Cpu &c) {
+    const auto object=physical(c.r[4].w[0]);
+    if(const auto found=ordered_models.find(object);found!=ordered_models.end()) {
+        ordered_shapes.erase(found->second);
+        ordered_models.erase(found);
+        st32(object+96,0);
+    }
+    c.budget-=15;
+    c.pc=c.r[31].w[0];
+}
+inline void update_model_order(Cpu &c) {
+    const auto object=physical(c.r[4].w[0]);
+    auto &shape=ordered_shapes.at(ordered_models.at(object));
+    OrderProjection projection;
+    for(unsigned i=0;i<projection.row.size();++i)projection.row[i]=c.vu0.vf[16+i].w[3];
+    projection.lower=projection.upper=projected_depth(projection.row,read<scene_source::Vector>(object+144));
+    for(unsigned i=1;i<9;++i) {
+        const auto depth=projected_depth(projection.row,read<scene_source::Vector>(object+144+16*i));
+        projection.lower=fp::vu_min(projection.lower,depth);
+        projection.upper=fp::vu_max(projection.upper,depth);
+    }
+    shape.update(projection);
+    // Account for projection at the remaining EE call boundary.
+    c.budget-=274;
+    c.pc=c.r[31].w[0];
+}
+
+inline void ordered_shape_state(state::Stream &stream) {
+    stream.tag("hiporder");
+    struct Record {
+        unsigned object;
+        bool projected;
+        OrderProjection projection;
+    };
+    std::vector<Record> records;
+    if(stream.saving())
+        for(const auto &[address,shape]:ordered_shapes) {
+            (void)address;
+            records.push_back({shape.object,shape.projection.has_value(),shape.projection.value_or(OrderProjection{})});
+        }
+    stream.vec(records,[&](Record &record) {
+        stream.pod(record.object);stream.pod(record.projected);stream.pod(record.projection);
+    });
+    if(stream.loading()) {
+        ordered_shapes.clear();ordered_models.clear();
+        for(const auto &record:records) {
+            if(!read<std::uint32_t>(record.object+96))
+                throw std::runtime_error("HiP checkpoint ordered model is inactive");
+            auto &shape=admit_ordered_shape(record.object);
+            if(record.projected)shape.update(record.projection);
+        }
+    }
+}
 // A Shape has no guest callback between its meshes. At each part boundary
 // every word is observable by the next Shape or by a save. Within that
 // boundary only the animated program reads history. Walk the authored
@@ -488,17 +735,21 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index,
     const auto context=std::uint64_t(capacity)|(std::uint64_t(attributes)<<32);
     const auto table=pointer(state+56),slot=advance(table,4ull*index);
     const auto part=pointer(slot);
-    if(const auto known=at1_geometry::world_resources.find_object<Part>(part,context))return known;
-    if(part!=block(pointer(state),index))
+    const auto shape_address=pointer(state);
+    auto shape=ordered_shapes.find(shape_address);
+    auto *ordered=shape!=ordered_shapes.end() ? &shape->second.parts.at(index) : nullptr;
+    auto *prepared=ordered ? &ordered->prepared[context] : nullptr;
+    if(prepared) {
+        if(prepared->part && prepared->revision==ordered->revision)return prepared->part;
+    } else if(const auto known=at1_geometry::world_resources.find_object<Part>(part,context))return known;
+    if(part!=block(shape_address,index))
         throw std::runtime_error("HiP part has no native source ownership");
     const auto bytes=next_record(part)-part;
     at1_geometry::WorldMeshBatch part_meshes;
     auto &mesh_batch=model_meshes ? *model_meshes : part_meshes;
-    const auto result=at1_geometry::world_resources.get_object<Part>(part,bytes,
-        [=]{return source(part,bytes);},
-        [=,&mesh_batch](Part &out,std::span<const std::uint8_t> input,const std::shared_ptr<const Part> &previous,
+    const auto build=[=,&mesh_batch](Part &out,std::span<const std::uint8_t> input,const std::shared_ptr<const Part> &previous,
             const auto &unchanged) {
-            out.lifetime=at1_geometry::world_resources.lifetime(part);
+            out.lifetime=ordered ? shape->second.lifetime : at1_geometry::world_resources.lifetime(part);
             const auto owns=[&](unsigned at,std::uint64_t size) {
                 if(at<part || at-part>input.size() || size>input.size()-(at-part))
                     throw std::runtime_error("HiP geometry escapes its part source");
@@ -506,22 +757,28 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index,
             std::array<float,5> prefix{1,0,0,0,0};
             std::array<scene_source::Vector,2> guard_previous{};
             unsigned guard_count=0;
-            std::vector<std::pair<std::uint32_t,unsigned>> ranges{{part,16}};
+            std::vector<std::pair<std::uint32_t,unsigned>> ranges;
+            if(!ordered)ranges.emplace_back(part,16);
             unsigned buffer=0,ordinal=0,output_offset=0;
             auto input_words=std::make_shared<UvWords>();
             auto section=advance(part,16);
-            for(unsigned group=0,groups=read<std::uint32_t>(part+12);group<groups;++group) {
+            const auto group_count=ordered ? ordered->sections.size() : read<std::uint32_t>(part+12);
+            for(unsigned group=0;group<group_count;++group) {
+                const auto *ordered_section=ordered ? &ordered->sections[group] : nullptr;
+                if(ordered_section)section=ordered_section->address;
                 owns(section,48);
-                const auto section_geometry=first_mesh(section);
+                const auto section_geometry=ordered_section ? ordered_section->descriptor : first_mesh(section);
                 owns(section,section_geometry-section);
                 const auto coefficient_count=read<std::uint32_t>(section+28);
                 // Coefficient values and texture selectors are instance
                 // material data. Their animation must not prepare unchanged
                 // local geometry again. Only layout/vertex source writes
                 // invalidate the prepared part.
-                ranges.emplace_back(section+4,4);
-                ranges.emplace_back(section+28,4);
-                ranges.emplace_back(section+32,2);
+                if(!ordered_section) {
+                    ranges.emplace_back(section+4,4);
+                    ranges.emplace_back(section+28,4);
+                    ranges.emplace_back(section+32,2);
+                }
                 const auto coefficients=coefficient_count ?
                     advance(section,16ull*(3ull+(read<std::uint32_t>(section+32)&0x7fffu))) : 0u;
                 if(coefficient_count>4)throw std::runtime_error("HiP section coefficients exceed source Common slots");
@@ -529,24 +786,29 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index,
                 const auto first_section_mesh=out.meshes.size();
                 unsigned input=capacity,output=250;
                 auto descriptor=section_geometry;
-                for(unsigned m=0,meshes=read<std::uint32_t>(section+4);m<meshes;++m) {
-                    owns(descriptor,16);
-                    owns(descriptor,16ull+64ull*read<std::uint32_t>(descriptor+12));
+                const auto meshes=ordered_section ? unsigned(!ordered_section->order.empty()) : read<std::uint32_t>(section+4);
+                for(unsigned m=0;m<meshes;++m) {
                     std::shared_ptr<const scene_source::WorldGeometry> authored;
-                    if(previous) {
-                        const auto found=std::lower_bound(previous->authored.begin(),previous->authored.end(),descriptor,
-                            [](const auto &entry,unsigned address){return entry.first<address;});
-                        if(found!=previous->authored.end() && found->first==descriptor &&
-                           unchanged(descriptor-part,16+64*found->second->count))authored=found->second;
+                    if(!ordered_section) {
+                        owns(descriptor,16);
+                        owns(descriptor,16ull+64ull*read<std::uint32_t>(descriptor+12));
+                        if(previous) {
+                            const auto found=std::lower_bound(previous->authored.begin(),previous->authored.end(),descriptor,
+                                [](const auto &entry,unsigned address){return entry.first<address;});
+                            if(found!=previous->authored.end() && found->first==descriptor &&
+                               unchanged(descriptor-part,16+64*found->second->count))authored=found->second;
+                        }
+                        if(!authored)authored=geometry(descriptor,shape_address,part,section);
+                        out.authored.emplace_back(descriptor,authored);
+                        ranges.emplace_back(descriptor,16+64*authored->count);
                     }
-                    if(!authored)authored=geometry(descriptor,pointer(state),part,section);
-                    out.authored.emplace_back(descriptor,authored);
-                    ranges.emplace_back(descriptor,16+64*authored->count);
-                    const auto flags=read<std::uint32_t>(descriptor+8),kind=flags&7u;
+                    const auto logical_count=ordered_section ? unsigned(ordered_section->order.size()) : authored->count;
+                    const auto flags=ordered_section ? ordered_section->flags : read<std::uint32_t>(descriptor+8);
+                    const auto kind=flags&7u;
                     constexpr unsigned grouping[]={4,4,3,3,4,4,1};
                     constexpr unsigned overlap[]={0,0,1,0,2,1,0};
                     if(kind>6)throw std::runtime_error("HiP authored primitive is invalid");
-                    unsigned cursor=0,remaining=authored->count,batch=0;
+                    unsigned cursor=0,remaining=logical_count,batch=0;
                     while(remaining) {
                         if(input<2 || output<3)throw std::runtime_error("HiP source group exceeds its authored capacity");
                         const auto available=std::min((input-2)/4,(output-3)/4);
@@ -556,12 +818,13 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index,
                         const bool flushed=available-count<5 || m+1==meshes;
                         auto local=std::make_shared<scene_source::WorldGeometry>();
                         local->variant=context;
-                        local->topology=authored->topology;local->count=count;local->vertices.resize(count);
+                        local->topology=scene_source::WorldTopology(kind);local->count=count;local->vertices.resize(count);
                         local->guard_previous=guard_previous;local->guard_count=guard_count;
                         for(unsigned i=0;i<count;++i) {
                             const auto from=carry_center && i==0 ? 0u : cursor+i-unsigned(carry_center);
-                            if(from>=authored->count)throw std::runtime_error("HiP carried vertex exceeds its resource");
-                            auto &vertex=local->vertices[i];vertex=authored->vertices[from];
+                            if(from>=logical_count)throw std::runtime_error("HiP carried vertex exceeds its resource");
+                            auto &vertex=local->vertices[i];
+                            vertex=ordered_section ? ordered_section->vertex(from) : authored->vertices[from];
                             guard_previous[1]=guard_previous[0];guard_previous[0]=vertex.local;
                             guard_count=std::min(2u,guard_count+1);
                             vertex.normal_residual=prefix[0];
@@ -652,7 +915,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index,
                         remaining-=consumed;cursor+=consumed;
                         if(flushed){input=capacity;output=250;++buffer;output_offset=0;input_words=std::make_shared<UvWords>();}
                     }
-                    descriptor=next_record(descriptor);
+                    if(!ordered_section)descriptor=next_record(descriptor);
                 }
                 if(out.meshes.size()==first_section_mesh) {
                     Mesh item;item.address=section;
@@ -663,10 +926,24 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index,
                 section=descriptor;
             }
             out.capacity=capacity;
-            compile_uv_plan(out);
-            at1_geometry::world_resources.geometry_ranges<Part>(part,std::move(ranges),context);
+            if(ordered && previous) {
+                // Changing the index order keeps the section and stream layout.
+                // Only the values consumed through the existing plan change.
+                out.uv=previous->uv;
+                out.materials=previous->materials;
+            } else compile_uv_plan(out);
+            if(!ordered)at1_geometry::world_resources.geometry_ranges<Part>(part,std::move(ranges),context);
             return true;
-        },context);
+        };
+    std::shared_ptr<const Part> result;
+    if(prepared) {
+        auto next=std::make_shared<Part>();
+        build(*next,source(part,bytes),prepared->part,[](auto,auto){return false;});
+        *prepared={ordered->revision,next};
+        result=std::move(next);
+    } else {
+        result=at1_geometry::world_resources.get_object<Part>(part,bytes,[=]{return source(part,bytes);},build,context);
+    }
     if(!result)throw std::runtime_error("HiP source part failed preparation");
     if(!model_meshes)publish_meshes(part_meshes);
     (void)part_materials(*result,state);
@@ -978,6 +1255,7 @@ struct Binding {
 inline Binding binding;
 inline void reset_source(bool known_zero) {
     binding={};binding.epoch=scene_source::world_epoch.load(std::memory_order_acquire);
+    ordered_shapes.clear();ordered_models.clear();
     binding.blend_known=binding.lights_known=known_zero;
     binding.uv.reset(known_zero);
 }
@@ -987,6 +1265,7 @@ inline void source_state(state::Stream &stream) {
     stream.pod(binding.coefficients);stream.pod(binding.blend_values);
     stream.pod(binding.transformed_lights);stream.pod(binding.blend_known);stream.pod(binding.lights_known);
     stream.pod(binding.input_side);stream.pod(binding.headers);binding.uv.state(stream);
+    ordered_shape_state(stream);
     if(stream.loading()) {
         binding.epoch=scene_source::world_epoch.load(std::memory_order_acquire);
         if(binding.program)(void)program_index(binding.program);
