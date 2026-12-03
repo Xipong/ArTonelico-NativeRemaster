@@ -1,6 +1,6 @@
 # Сборка единственного native PC player
 
-Поддерживается один полный профиль `at1-native-pc-v1`: **SDL2 + нативный Vulkan 1.4 + встроенный `ArTonelico.exe`**. Исходники runtime находятся в `upstream/runtime`; общий список обязательных преобразований — `NATIVE_TRANSFORMS` в `tools/build_windows.py`.
+Поддерживается один полный профиль `at1-native-pc-v1`: **SDL2 + нативный Vulkan 1.3+ + встроенный `ArTonelico.exe`**. Исходники runtime находятся в `upstream/runtime`; общий список обязательных преобразований — `NATIVE_TRANSFORMS` в `tools/build_windows.py`.
 
 `eerecomp` и `vurecomp` работают на этапе сборки. Готовый runtime не компилирует EE/VU-код во время игры: для EE используются AOT-модули, VU0 сохраняет AOT и интерпретатор для игровой логики. Графический VU1 заменён нативной HiP-сценой и GPU-шейдерами. `game-data/disc.at1layout` и файлы компонентов нужны для запуска; импорт ISO/AT1PAK выполняется отдельно. [Какие части оригинального runtime ещё используются](docs/build/native-only-pipeline.md).
 
@@ -76,11 +76,14 @@ python3 tools/build_windows.py \
 [`native/hal/Cargo.lock`](native/hal/Cargo.lock). Игровой C++ обращается к
 нативным командам Vulkan через внутренний C ABI версии 3 в
 [`native/hal/include/at1/hal.h`](native/hal/include/at1/hal.h).
-Loader и устройство должны поддерживать Vulkan 1.4 или новее. Используются
-synchronization2, timeline semaphores, dynamic rendering и core maintenance5/6;
-оконный вывод также требует согласованной пары surface/swapchain maintenance1
-с именами KHR либо EXT. Vulkan 1.3 не принимается. Patch-номер драйвера
-не приравнивается к версии заголовков: достаточен API 1.4 с нужными features.
+Loader и устройство должны поддерживать Vulkan 1.3 или новее. Используются
+synchronization2, timeline semaphores, dynamic rendering и maintenance4.
+При доступности выбирается Vulkan 1.4; maintenance5 ускоряет создание pipeline
+через inline SPIR-V, а без него используются кешируемые `VkShaderModule`.
+Оконный вывод использует present fences и release images при наличии
+согласованной пары KHR либо EXT surface/swapchain maintenance1. Без неё работает
+обычный `VK_KHR_swapchain` с семафорами на изображение и отложенным удалением
+старых поколений. Patch-номер драйвера не приравнивается к версии заголовков.
 Точный набор обязательных возможностей проверяет
 [`device.rs`](native/hal/src/device.rs), доступность форматов и режимов поверхности —
 [`wsi.rs`](native/hal/src/wsi.rs). Отсутствие нужных возможностей даёт явный отказ

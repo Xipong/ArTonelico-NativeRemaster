@@ -2,14 +2,15 @@
 
 [Инициализация в `gpu.cpp`](../../../upstream/runtime/runtime/src/render/gpu/gpu.cpp)
 выбирает Vulkan-устройство и совместимую поверхность, затем создаёт pipeline.
-PLAYER использует только нативный Vulkan 1.4. Переключателя графического API нет.
+PLAYER использует нативный Vulkan 1.3 или новее. Переключателя графического API нет.
 
 - [`device.rs`](../../../native/hal/src/device.rs) проверяет API, очереди,
   обязательные features, форматы и лимиты до создания устройства. Базовый путь
-  требует Vulkan 1.4, synchronization2, timeline semaphores, dynamic rendering
-  и maintenance5/6; оконный путь дополнительно требует согласованных KHR либо
-  EXT surface/swapchain maintenance1 для точного владения
-  presentation resources. Неподдерживаемая конфигурация завершается диагностикой.
+  требует Vulkan 1.3, synchronization2, timeline semaphores, dynamic rendering
+  и maintenance4. Vulkan 1.4, maintenance5 и согласованные KHR либо EXT
+  surface/swapchain maintenance1 выбираются по фактической поддержке.
+  Обычный swapchain работает и без maintenance1. Недостающая обязательная
+  возможность завершается диагностикой с причиной отказа.
 - `AT1_TEST_SOFTWARE_ADAPTER` по наличию разрешает CPU-адаптер только без оконной
   поверхности, для тестов рендерера. `PS2_GPU_LOW_POWER` по наличию запрашивает
   энергоэффективный адаптер. Возможности материалов, BC-текстур и ordered fragment
@@ -18,8 +19,9 @@ PLAYER использует только нативный Vulkan 1.4. Перек
 - Naga разбирает WGSL, проверяет и специализирует выбранный entry point, затем
   выпускает SPIR-V. Каждый WGSL-модуль удерживает готовые слова для своих entry
   points и точных override values; варианты blend, depth и форматов используют
-  их повторно после проверки layout. Core maintenance5 передаёт SPIR-V прямо
-  в создание pipeline без временного `VkShaderModule`. Rust-реализация на `ash`
+  их повторно после проверки layout. При наличии core либо KHR maintenance5
+  SPIR-V передаётся прямо в создание pipeline. Без этой возможности shader
+  owner удерживает и переиспользует обычные `VkShaderModule`. Rust-реализация на `ash`
   создаёт собственные Vulkan descriptor sets и graphics/compute pipelines.
   C ABI описывает команды игрового рендерера;
   зависимости от `wgpu-hal` и `wgpu-types` отсутствуют. [Закреплённые версии](../../../native/hal/Cargo.lock),

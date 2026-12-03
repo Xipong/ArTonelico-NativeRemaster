@@ -66,11 +66,16 @@ Compute-проходы ставят барьеры между зависимым
 [`wsi.rs`](../../../native/hal/src/wsi.rs) отдельно владеет acquire semaphore
 каждого frame slot и present semaphore каждого swapchain image. Повторное
 использование acquire разрешено после timeline отправки, которая его ожидала.
-Presentation resources освобождаются по present fences
-`VK_EXT_swapchain_maintenance1`; одно завершение scene timeline не доказывает
-завершение presentation. Максимальная задержка ограничивает число занятых
-frame slots. Отказ от полученного drawable использует release swapchain image,
-а не обязательное пересоздание поверхности.
+При наличии `VK_KHR_swapchain_maintenance1` либо `VK_EXT_swapchain_maintenance1`
+presentation resources освобождаются по present fences. Без расширения
+поколение удерживается до завершения ожидания acquire ранее показанного
+изображения следующего поколения; повторный resize переносит это условие
+на следующий живой swapchain. Одно завершение scene timeline без такого
+ожидания не доказывает завершение presentation. Максимальная задержка
+ограничивает число занятых frame slots. Отказ от полученного drawable
+использует release swapchain image при наличии maintenance1, иначе завершает
+необходимый layout transition и возвращает изображение через обычный present.
+Обычный кадр не получает ожидания всей очереди.
 
 `Outdated` и `SurfaceLost` возвращают отрицательный ACK исходному токену и
 передают восстановление оконному владельцу. Resize и восстановление завершают
@@ -80,8 +85,11 @@ frame slots. Отказ от полученного drawable используе�
 
 Finish, queue submit и SurfacePresent измеряются отдельно. Timeline completion
 означает завершение GPU-команд, а maintenance1 present fence разрешает безопасно
-освободить presentation resources. Ни один из них не является подтверждением
-физического показа на мониторе; для этого нужна атрибуция display-событий.
+освободить presentation resources. Без maintenance1 при окончательном teardown,
+когда больше не будет acquire следующего поколения, используется обычное
+ожидание очереди; базовый WSI не предоставляет отдельного present fence для
+этого случая. Ни один из этих сигналов не является подтверждением физического
+показа на мониторе; для этого нужна атрибуция display-событий.
 
 <a id="avoid-duplicate-scanout-on-a-sealed-native-scene"></a>
 ## Повтор и смена владельца
