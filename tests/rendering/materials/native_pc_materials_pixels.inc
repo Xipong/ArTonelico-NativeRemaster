@@ -814,6 +814,7 @@ void map_ordered_feedback() {
     const bool requested=ps2::os::env("AT1_VULKAN_MAP_INTERLOCK_QA")=="1";
     const auto interlock=g_gpu.map_ordered_pipeline;
     need(bool(interlock)==requested,"isolated fixture must engage requested interlock");
+    for (const bool paletted:{false,true})
     for (const unsigned format:{PSMCT24,PSMCT32}) for (const unsigned zfmt:{PSMZ16,PSMZ16S}) {
         const auto render_map=[&](bool ordered) {
             initialize(format,width,height,zfmt);
@@ -821,6 +822,28 @@ void map_ordered_feedback() {
             Layer material;material.blend=Blend::over;
             material.alpha_test=true;material.alpha_fail=1;material.reference=64;
             auto item=recipe(material,format,0x514d,zfmt);
+            if (paletted) {
+                constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x50434d4157ull;
+                constexpr auto palette=image+1;
+                // The ordinary PSMT4 texture path must shade the same alpha
+                // values. Index 7 modulates each model channel by 128/128.
+                constexpr std::array<std::uint8_t,4> indices{0x77,0x77,0x77,0x77};
+                constexpr auto entries=[] {
+                    std::array<unsigned,16> values{};
+                    values[7]=0x80808080u;
+                    return values;
+                }();
+                gpu::publish_image({{image,0,0},4,2,PSMT4,indices});
+                gpu::publish_image({{palette,0,0},16,1,PSMCT32,
+                    {reinterpret_cast<const std::uint8_t *>(entries.data()),sizeof entries}});
+                item.source.prim|=16u;
+                item.source.image_source={image,0,0};
+                item.source.palette_source={{palette,0,0},0,16,0,0,scene_source::PaletteSource::Order::linear};
+                item.state.prim=item.source.prim;
+                auto &ctx=item.state.ctx[0];
+                ctx.tex0=(1ull<<14)|(std::uint64_t(PSMT4)<<20)|(2ull<<26)|(1ull<<30)|(1ull<<34);
+                ctx.clamp=1u|(1u<<2);
+            }
             auto geometry=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
             const auto corner=geometry->vertices;
             geometry->count=3*std::size(layers);
@@ -884,7 +907,7 @@ void map_ordered_feedback() {
             }),"map interlock preserves every D32 bit");
         }
         std::cout<<"PASS modeled map signed overlap/FB_ONLY RGBA8 D32 R32, format="<<format
-            <<" z="<<zfmt<<" interlock="<<requested<<" copies="<<(requested ? "5+5 to 0" : "5+5")<<'\n';
+            <<" z="<<zfmt<<" psmt4="<<paletted<<" interlock="<<requested<<" copies="<<(requested ? "5+5 to 0" : "5+5")<<'\n';
     }
     g_gpu.map_ordered_pipeline=interlock;
 }
