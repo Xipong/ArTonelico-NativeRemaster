@@ -141,8 +141,8 @@ pub(crate) struct SurfaceFrame {
 impl SurfaceFrame {
     /// The generation keeps this native view alive across image acquisitions;
     /// each HAL view still leases its own acquisition and its generation.
-    pub fn default_view(&self) -> vk::ImageView {
-        self.generation.views[self.image as usize]
+    pub fn default_view(&self) -> Option<vk::ImageView> {
+        self.generation.views.get(self.image as usize).copied()
     }
 
     pub fn acquire_wait(&self) -> Option<vk::Semaphore> {
@@ -381,26 +381,34 @@ impl SwapchainGeneration {
         if generation.images.is_empty() {
             return Err("Vulkan returned a swapchain without images".into());
         }
-        for &image in &generation.images {
-            generation.views.push(
-                generation
-                    .device
-                    .raw
-                    .create_image_view(
-                        &vk::ImageViewCreateInfo::default()
-                            .image(image)
-                            .view_type(vk::ImageViewType::TYPE_2D)
-                            .format(format)
-                            .subresource_range(
-                                vk::ImageSubresourceRange::default()
-                                    .aspect_mask(vk::ImageAspectFlags::COLOR)
-                                    .level_count(1)
-                                    .layer_count(1),
-                            ),
-                        None,
-                    )
-                    .map_err(|error| error.to_string())?,
-            );
+        // A transfer-only swapchain has no legal image views. It remains
+        // usable for copies without paying for unused default views.
+        if usage.intersects(
+            vk::ImageUsageFlags::SAMPLED
+                | vk::ImageUsageFlags::STORAGE
+                | vk::ImageUsageFlags::COLOR_ATTACHMENT,
+        ) {
+            for &image in &generation.images {
+                generation.views.push(
+                    generation
+                        .device
+                        .raw
+                        .create_image_view(
+                            &vk::ImageViewCreateInfo::default()
+                                .image(image)
+                                .view_type(vk::ImageViewType::TYPE_2D)
+                                .format(format)
+                                .subresource_range(
+                                    vk::ImageSubresourceRange::default()
+                                        .aspect_mask(vk::ImageAspectFlags::COLOR)
+                                        .level_count(1)
+                                        .layer_count(1),
+                                ),
+                            None,
+                        )
+                        .map_err(|error| error.to_string())?,
+                );
+            }
         }
         for _ in &generation.images {
             generation.present.push(
@@ -1480,6 +1488,7 @@ mod tests {
             .into_iter()
             .find(|candidate| formats.contains(candidate))
             .expect("8-bit color surface format");
+            let surface_usages = capabilities.usages;
             at1HalSurfaceCapabilitiesFreeMembers(capabilities);
             let mut config = At1HalSurfaceConfiguration {
                 device,
@@ -1524,6 +1533,16 @@ mod tests {
                 at1HalDevicePoll(device, 0, ptr::null());
             }
             at1HalTextureViewRelease(retained_default);
+
+            if surface_usages & At1HalTextureUsage_CopyDst != 0 {
+                // Copy-only configurations do not support native image views.
+                config.usage = At1HalTextureUsage_CopyDst;
+                at1HalSurfaceConfigure(surface, &config);
+                let transfer_only = acquire(surface);
+                at1HalTextureRelease(transfer_only);
+                config.usage = At1HalTextureUsage_RenderAttachment;
+                at1HalSurfaceConfigure(surface, &config);
+            }
 
             // Both cancellation cases consume the appropriate binary signal
             // and release the image; neither may exhaust subsequent acquires.

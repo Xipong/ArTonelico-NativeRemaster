@@ -808,7 +808,7 @@ unsafe fn create_view(
             && d.baseArrayLayer == 0
             && layers == 1
             && (d.usage == 0 || d.usage == texture.usage)
-    });
+    }).and_then(|frame| frame.default_view());
     let mut info = vk::ImageViewCreateInfo::default()
         .image(texture.raw)
         .view_type(view_type)
@@ -826,8 +826,8 @@ unsafe fn create_view(
         usage_info = usage_info.usage(usage);
         info = info.push_next(&mut usage_info);
     }
-    let raw = if let Some(frame) = shared {
-        frame.default_view()
+    let raw = if let Some(raw) = shared {
+        raw
     } else {
         let raw = texture
             .device
