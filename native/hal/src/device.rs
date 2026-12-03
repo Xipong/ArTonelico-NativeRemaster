@@ -1218,4 +1218,424 @@ mod tests {
             assert!(require_api_version(vk::make_api_version(0, 1, 5, 0), owner).is_ok());
         }
     }
+
+    extern "C" {
+        fn at1HalBeginEncoding(
+            device: At1HalDevice,
+            desc: *const At1HalCommandEncoderDescriptor,
+        ) -> At1HalEncoder;
+        fn at1HalEncoderBeginComputePass(
+            encoder: At1HalEncoder,
+            desc: *const At1HalComputePassDescriptor,
+        ) -> At1HalComputePass;
+        fn at1HalComputePassSetPipeline(pass: At1HalComputePass, pipeline: At1HalComputePipeline);
+        fn at1HalComputePassSetBindGroup(
+            pass: At1HalComputePass,
+            index: u32,
+            group: At1HalBindGroup,
+            count: usize,
+            offsets: *const u32,
+        );
+        fn at1HalComputePassDispatchWorkgroups(pass: At1HalComputePass, x: u32, y: u32, z: u32);
+        fn at1HalComputePassEnd(pass: At1HalComputePass);
+        fn at1HalComputePassRelease(pass: At1HalComputePass);
+        fn at1HalEncoderBeginRenderPass(
+            encoder: At1HalEncoder,
+            desc: *const At1HalRenderPassDescriptor,
+        ) -> At1HalRenderPass;
+        fn at1HalRenderPassSetPipeline(pass: At1HalRenderPass, pipeline: At1HalRenderPipeline);
+        fn at1HalRenderPassDraw(
+            pass: At1HalRenderPass,
+            vertex_count: u32,
+            instance_count: u32,
+            first_vertex: u32,
+            first_instance: u32,
+        );
+        fn at1HalRenderPassEnd(pass: At1HalRenderPass);
+        fn at1HalRenderPassRelease(pass: At1HalRenderPass);
+        fn at1HalEncoderCopyBufferToBuffer(
+            encoder: At1HalEncoder,
+            source: At1HalBuffer,
+            source_offset: u64,
+            destination: At1HalBuffer,
+            destination_offset: u64,
+            size: u64,
+        );
+        fn at1HalEncoderCopyTextureToBuffer(
+            encoder: At1HalEncoder,
+            source: *const At1HalTexelCopyTextureInfo,
+            destination: *const At1HalTexelCopyBufferInfo,
+            size: *const At1HalExtent3D,
+        );
+        fn at1HalEncoderFinish(
+            encoder: At1HalEncoder,
+            desc: *const At1HalCommandBufferDescriptor,
+        ) -> At1HalCommandBuffer;
+        fn at1HalEncoderRelease(encoder: At1HalEncoder);
+        fn at1HalCommandBufferRelease(command: At1HalCommandBuffer);
+        fn at1HalSubmit(
+            queue: At1HalQueue,
+            count: usize,
+            commands: *const At1HalCommandBuffer,
+        ) -> At1HalSubmissionIndex;
+        fn at1HalBufferMapAsync(
+            buffer: At1HalBuffer,
+            mode: At1HalMapMode,
+            offset: usize,
+            size: usize,
+            callback: At1HalBufferMapCallbackInfo,
+        );
+        fn at1HalBufferGetConstMappedRange(
+            buffer: At1HalBuffer,
+            offset: usize,
+            size: usize,
+        ) -> *const std::ffi::c_void;
+        fn at1HalBufferUnmap(buffer: At1HalBuffer);
+        fn at1HalDevicePoll(
+            device: At1HalDevice,
+            wait: At1HalBool,
+            index: *const At1HalSubmissionIndex,
+        ) -> At1HalBool;
+    }
+
+    unsafe extern "system" fn count_validation_errors(
+        severity: vk::DebugUtilsMessageSeverityFlagsEXT,
+        _: vk::DebugUtilsMessageTypeFlagsEXT,
+        data: *const vk::DebugUtilsMessengerCallbackDataEXT<'_>,
+        userdata: *mut std::ffi::c_void,
+    ) -> vk::Bool32 {
+        if severity.contains(vk::DebugUtilsMessageSeverityFlagsEXT::ERROR) {
+            (&*userdata.cast::<AtomicUsize>()).fetch_add(1, Ordering::Relaxed);
+            if let Some(data) = data.as_ref() {
+                if !data.p_message.is_null() {
+                    eprintln!(
+                        "[baseline-validation] {}",
+                        CStr::from_ptr(data.p_message).to_string_lossy()
+                    );
+                }
+            }
+        }
+        vk::FALSE
+    }
+
+    unsafe extern "C" fn map_complete(
+        status: At1HalMapAsyncStatus,
+        _: At1HalStringView,
+        userdata: *mut std::ffi::c_void,
+    ) {
+        (&*userdata.cast::<AtomicUsize>()).store(
+            if status == At1HalMapAsyncStatus_Success {
+                1
+            } else {
+                2
+            },
+            Ordering::Release,
+        );
+    }
+
+    unsafe fn test_readback(device: At1HalDevice, buffer: At1HalBuffer, bytes: usize) -> Vec<u8> {
+        let mapped = AtomicUsize::new(0);
+        at1HalBufferMapAsync(
+            buffer,
+            At1HalMapMode_Read,
+            0,
+            bytes,
+            At1HalBufferMapCallbackInfo {
+                callback: Some(map_complete),
+                userdata1: (&mapped as *const AtomicUsize).cast_mut().cast(),
+            },
+        );
+        at1HalDevicePoll(device, 1, ptr::null());
+        assert_eq!(mapped.load(Ordering::Acquire), 1, "readback map completed");
+        let data = at1HalBufferGetConstMappedRange(buffer, 0, bytes).cast::<u8>();
+        assert!(!data.is_null());
+        let result = std::slice::from_raw_parts(data, bytes).to_vec();
+        at1HalBufferUnmap(buffer);
+        result
+    }
+
+    unsafe fn submit_test_encoder(device: At1HalDevice, encoder: At1HalEncoder) {
+        let command = at1HalEncoderFinish(encoder, ptr::null());
+        assert!(!command.is_null());
+        let queue = at1HalDeviceGetQueue(device);
+        assert_ne!(at1HalSubmit(queue, 1, &command), 0);
+        at1HalCommandBufferRelease(command);
+        at1HalEncoderRelease(encoder);
+        at1HalQueueRelease(queue);
+    }
+
+    unsafe fn baseline_shader_outputs(device: At1HalDevice) {
+        let shader = at1HalCompileShader(
+            device,
+            &At1HalShaderModuleDescriptor {
+                code: message_view(
+                    r#"
+                @group(0) @binding(0) var<storage, read_write> output: array<u32>;
+                override value: u32 = 0u;
+                @compute @workgroup_size(1) fn cs() { output[0] = value; }
+                @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+                    let p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+                    return vec4f(p[i], 0.0, 1.0);
+                }
+                @fragment fn fs() -> @location(0) vec4f { return vec4f(1.0, 0.0, 0.0, 1.0); }
+            "#,
+                ),
+                ..Default::default()
+            },
+        );
+        assert!(!shader.is_null());
+        let mut compute = Vec::new();
+        // Include repeated specialization and a different value. Actual
+        // results must survive releasing every source/native shader module.
+        for value in [7.0, 31.0, 7.0] {
+            let constant = At1HalConstantEntry {
+                key: message_view("value"),
+                value,
+            };
+            let pipeline = at1HalDeviceCreateComputePipeline(
+                device,
+                &At1HalComputePipelineDescriptor {
+                    compute: At1HalComputeState {
+                        module: shader,
+                        entryPoint: message_view("cs"),
+                        constantCount: 1,
+                        constants: &constant,
+                    },
+                    ..Default::default()
+                },
+            );
+            assert!(!pipeline.is_null());
+            compute.push((pipeline, value as u32));
+        }
+        let color = At1HalColorTargetState {
+            format: At1HalTextureFormat_RGBA8Unorm,
+            writeMask: At1HalColorWriteMask_All,
+            ..Default::default()
+        };
+        let fragment = At1HalFragmentState {
+            module: shader,
+            entryPoint: message_view("fs"),
+            targetCount: 1,
+            targets: &color,
+            ..Default::default()
+        };
+        let graphics = at1HalDeviceCreateRenderPipeline(
+            device,
+            &At1HalRenderPipelineDescriptor {
+                vertex: At1HalVertexState {
+                    module: shader,
+                    entryPoint: message_view("vs"),
+                    ..Default::default()
+                },
+                fragment: &fragment,
+                multisample: At1HalMultisampleState {
+                    count: 1,
+                    mask: u32::MAX,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        assert!(!graphics.is_null());
+        at1HalShaderModuleRelease(shader);
+        for (pipeline, expected) in compute {
+            let output = at1HalDeviceCreateBuffer(
+                device,
+                &At1HalBufferDescriptor {
+                    size: 4,
+                    usage: At1HalBufferUsage_Storage | At1HalBufferUsage_CopySrc,
+                    ..Default::default()
+                },
+            );
+            let readback = at1HalDeviceCreateBuffer(
+                device,
+                &At1HalBufferDescriptor {
+                    size: 4,
+                    usage: At1HalBufferUsage_MapRead | At1HalBufferUsage_CopyDst,
+                    ..Default::default()
+                },
+            );
+            assert!(!output.is_null() && !readback.is_null());
+            let layout = at1HalComputePipelineGetBindGroupLayout(pipeline, 0);
+            let entry = At1HalBindGroupEntry {
+                buffer: output,
+                size: 4,
+                ..Default::default()
+            };
+            let group = at1HalDeviceCreateBindGroup(
+                device,
+                &At1HalBindGroupDescriptor {
+                    layout,
+                    entryCount: 1,
+                    entries: &entry,
+                    ..Default::default()
+                },
+            );
+            assert!(!group.is_null());
+            let encoder = at1HalBeginEncoding(device, ptr::null());
+            let pass = at1HalEncoderBeginComputePass(encoder, ptr::null());
+            assert!(!encoder.is_null() && !pass.is_null());
+            at1HalComputePassSetPipeline(pass, pipeline);
+            at1HalComputePassSetBindGroup(pass, 0, group, 0, ptr::null());
+            at1HalComputePassDispatchWorkgroups(pass, 1, 1, 1);
+            at1HalComputePassEnd(pass);
+            at1HalComputePassRelease(pass);
+            at1HalEncoderCopyBufferToBuffer(encoder, output, 0, readback, 0, 4);
+            submit_test_encoder(device, encoder);
+            assert_eq!(
+                u32::from_ne_bytes(test_readback(device, readback, 4).try_into().unwrap()),
+                expected
+            );
+            at1HalBindGroupRelease(group);
+            at1HalBindGroupLayoutRelease(layout);
+            at1HalComputePipelineRelease(pipeline);
+            at1HalBufferRelease(output);
+            at1HalBufferRelease(readback);
+        }
+        let size = At1HalExtent3D {
+            width: 2,
+            height: 2,
+            depthOrArrayLayers: 1,
+        };
+        let texture = at1HalDeviceCreateTexture(
+            device,
+            &At1HalTextureDescriptor {
+                size,
+                format: At1HalTextureFormat_RGBA8Unorm,
+                mipLevelCount: 1,
+                sampleCount: 1,
+                usage: At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc,
+                ..Default::default()
+            },
+        );
+        assert!(!texture.is_null());
+        let view = at1HalTextureCreateView(texture, ptr::null());
+        assert!(!view.is_null());
+        let readback = at1HalDeviceCreateBuffer(
+            device,
+            &At1HalBufferDescriptor {
+                size: 512,
+                usage: At1HalBufferUsage_MapRead | At1HalBufferUsage_CopyDst,
+                ..Default::default()
+            },
+        );
+        assert!(!readback.is_null());
+        let encoder = at1HalBeginEncoding(device, ptr::null());
+        let attachment = At1HalRenderPassColorAttachment {
+            view,
+            loadOp: At1HalLoadOp_Clear,
+            storeOp: At1HalStoreOp_Store,
+            ..Default::default()
+        };
+        let pass = at1HalEncoderBeginRenderPass(
+            encoder,
+            &At1HalRenderPassDescriptor {
+                colorAttachmentCount: 1,
+                colorAttachments: &attachment,
+                ..Default::default()
+            },
+        );
+        assert!(!encoder.is_null() && !pass.is_null());
+        at1HalRenderPassSetPipeline(pass, graphics);
+        at1HalRenderPassDraw(pass, 3, 1, 0, 0);
+        at1HalRenderPassEnd(pass);
+        at1HalRenderPassRelease(pass);
+        at1HalEncoderCopyTextureToBuffer(
+            encoder,
+            &At1HalTexelCopyTextureInfo {
+                texture,
+                ..Default::default()
+            },
+            &At1HalTexelCopyBufferInfo {
+                buffer: readback,
+                layout: At1HalTexelCopyBufferLayout {
+                    bytesPerRow: 256,
+                    rowsPerImage: 2,
+                    ..Default::default()
+                },
+            },
+            &size,
+        );
+        submit_test_encoder(device, encoder);
+        let pixels = test_readback(device, readback, 512);
+        for row in [0, 256] {
+            assert_eq!(&pixels[row..row + 8], &[255, 0, 0, 255, 255, 0, 0, 255]);
+        }
+        at1HalBufferRelease(readback);
+        at1HalTextureViewRelease(view);
+        at1HalTextureRelease(texture);
+        at1HalRenderPipelineRelease(graphics);
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan 1.3 and Khronos validation"]
+    fn baseline_shader_modules_compute_and_graphics_readback() {
+        unsafe {
+            let errors = AtomicUsize::new(0);
+            let entry = ash::Entry::load().expect("Vulkan loader is required");
+            let extensions = [
+                ash::ext::debug_utils::NAME,
+                ash::ext::validation_features::NAME,
+            ];
+            let names: Vec<_> = extensions.iter().map(|name| name.as_ptr()).collect();
+            let layers = [c"VK_LAYER_KHRONOS_validation".as_ptr()];
+            let features = [vk::ValidationFeatureEnableEXT::SYNCHRONIZATION_VALIDATION];
+            let mut validation =
+                vk::ValidationFeaturesEXT::default().enabled_validation_features(&features);
+            let mut debug = vk::DebugUtilsMessengerCreateInfoEXT::default()
+                .message_severity(vk::DebugUtilsMessageSeverityFlagsEXT::ERROR)
+                .message_type(
+                    vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION
+                        | vk::DebugUtilsMessageTypeFlagsEXT::GENERAL,
+                )
+                .pfn_user_callback(Some(count_validation_errors))
+                .user_data((&errors as *const AtomicUsize).cast_mut().cast());
+            let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
+            let raw = entry
+                .create_instance(
+                    &vk::InstanceCreateInfo::default()
+                        .application_info(&app)
+                        .enabled_extension_names(&names)
+                        .enabled_layer_names(&layers)
+                        .push(&mut validation)
+                        .push(&mut debug),
+                    None,
+                )
+                .expect("Vulkan 1.3 and Khronos validation are required");
+            let debug_loader = ash::ext::debug_utils::Instance::load(&entry, &raw);
+            let messenger = debug_loader
+                .create_debug_utils_messenger(&debug, None)
+                .unwrap();
+            let instance = Instance::test_from_raw_with_api(
+                entry,
+                raw,
+                extensions.to_vec(),
+                vk::API_VERSION_1_3,
+            );
+            let mut adapter = instance
+                .raw
+                .enumerate_physical_devices()
+                .unwrap()
+                .into_iter()
+                .find_map(|physical| inspect_adapter(&instance, physical, None).ok())
+                .expect("a compatible Vulkan 1.3 adapter is required");
+            // Negotiate the production baseline even on a modern CI ICD.
+            // No extension is falsely advertised and no API version is forged.
+            let capabilities = Arc::get_mut(&mut adapter).unwrap();
+            capabilities.maintenance5 = false;
+            capabilities.swapchain_maintenance1 = false;
+            let device = open_device(adapter, &At1HalDeviceDescriptor::default()).unwrap();
+            let handle = arc_handle(device.clone());
+            baseline_shader_outputs(handle);
+            at1HalDeviceRelease(handle);
+            drop(device);
+            debug_loader.destroy_debug_utils_messenger(messenger, None);
+            drop(instance);
+            assert_eq!(
+                errors.load(Ordering::Acquire),
+                0,
+                "baseline Vulkan validation errors"
+            );
+        }
+    }
 }
