@@ -2,7 +2,7 @@
 //! entry point is specialized and emitted as SPIR-V at pipeline construction.
 use crate::ffi::*;
 use crate::*;
-use ash::vk;
+use ash::vk::{self, TaggedStructure};
 use naga::back::{spv, PipelineConstants};
 use std::{collections::BTreeMap, ffi::CString, ptr};
 
@@ -1141,23 +1141,12 @@ unsafe fn constants(
     }
     Ok(result)
 }
-struct NativeShader {
-    device: Arc<Device>,
-    raw: vk::ShaderModule,
-}
-impl Drop for NativeShader {
-    fn drop(&mut self) {
-        unsafe {
-            self.device.raw.destroy_shader_module(self.raw, None);
-        }
-    }
-}
 unsafe fn emit_stage(
     shader: &ShaderModule,
     index: usize,
     constants: &PipelineConstants,
     layout: &PipelineLayout,
-) -> Result<NativeShader, String> {
+) -> Result<Vec<u32>, String> {
     let entry = &shader.entries[index];
     let mut binding_map = spv::BindingMap::new();
     for (group, layout) in layout.groups.iter().enumerate() {
@@ -1238,15 +1227,7 @@ unsafe fn emit_stage(
         )
         .map_err(|e| format!("SPIR-V emission: {e}"))?
     };
-    let raw = shader
-        .device
-        .raw
-        .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None)
-        .map_err(|e| format!("Vulkan shader module: {e}"))?;
-    Ok(NativeShader {
-        device: shader.device.clone(),
-        raw,
-    })
+    Ok(words)
 }
 fn pipeline_result(
     device: &Device,
@@ -1302,10 +1283,13 @@ pub unsafe extern "C" fn at1HalDeviceCreateComputePipeline(
             )?;
             let entry = CString::new(shader.entries[index].name.as_str())
                 .map_err(|_| "shader entry contains NUL")?;
+            // Vulkan 1.4 maintenance5 accepts SPIR-V directly during pipeline
+            // creation; no transient VkShaderModule object or copy is needed.
+            let mut module = vk::ShaderModuleCreateInfo::default().code(&native);
             let stage = vk::PipelineShaderStageCreateInfo::default()
                 .stage(vk::ShaderStageFlags::COMPUTE)
-                .module(native.raw)
-                .name(&entry);
+                .name(&entry)
+                .push(&mut module);
             let info = vk::ComputePipelineCreateInfo::default()
                 .stage(stage)
                 .layout(layout.raw);
@@ -1402,16 +1386,20 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                         .map_err(|_| "fragment entry contains NUL")
                 })
                 .transpose()?;
+            let mut vertex_module = vk::ShaderModuleCreateInfo::default().code(&native_vertex);
+            let mut fragment_module = native_fragment
+                .as_ref()
+                .map(|code| vk::ShaderModuleCreateInfo::default().code(code));
             let mut stages = vec![vk::PipelineShaderStageCreateInfo::default()
                 .stage(vk::ShaderStageFlags::VERTEX)
-                .module(native_vertex.raw)
-                .name(&vertex_name)];
-            if let (Some(native), Some(name)) = (&native_fragment, &fragment_name) {
+                .name(&vertex_name)
+                .push(&mut vertex_module)];
+            if let (Some(module), Some(name)) = (&mut fragment_module, &fragment_name) {
                 stages.push(
                     vk::PipelineShaderStageCreateInfo::default()
                         .stage(vk::ShaderStageFlags::FRAGMENT)
-                        .module(native.raw)
-                        .name(name),
+                        .name(name)
+                        .push(module),
                 );
             }
             let source_buffers = slice(desc.vertex.buffers, desc.vertex.bufferCount);
@@ -1599,7 +1587,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                 .depth_stencil_state(&depth_state)
                 .dynamic_state(&dynamic)
                 .layout(layout.raw)
-                .push_next(&mut rendering);
+                .push(&mut rendering);
             if !color_formats.is_empty() {
                 info = info.color_blend_state(&blend);
             }
