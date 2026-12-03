@@ -12,19 +12,6 @@ void initialize_material_motion(unsigned format) {
     scene_motion_capture(true);
 }
 
-void screen_prefix(unsigned format,unsigned color,unsigned z) {
-    auto screen=gpu::state(0,format,width,height);
-    auto &raster=screen.ctx[0];
-    raster.zbuf=std::uint64_t(PSMZ24&15u)<<24;
-    raster.test=(1u<<16)|(1u<<17); // always pass depth
-    auto vertices=gpu::make_sprite({0,0,width,height},color);
-    for(auto &vertex:vertices) {
-        vertex.a=color>>24;
-        vertex.z=z;
-    }
-    gpu::queue_state(screen,vertices,0);
-}
-
 MaterialEndpoint seal_material_endpoint(std::uint64_t picture) {
     const auto selected=scene_picture({fixture_color,width,height,picture},true);
     need(selected.width==width && selected.height==height,"select the authored material endpoint");
