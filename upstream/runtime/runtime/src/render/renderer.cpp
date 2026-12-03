@@ -240,6 +240,8 @@ bool submit_world_work(authored_scene::transport::WorkStream<Capacity,Work> &str
         // selected source window is over. Keep the actual wait intervals.
         const tail_trace::Scope stall("ee-world-lease-wait", frame_count(),kind,0,
                                       std::chrono::microseconds(50));
+        const hitch_history::Scope wait("world-lease-wait", "ee", frame_count(), kind, 0,
+                                        std::chrono::microseconds(250));
         queue::render().flush();
         stream.wait_for_space(queue::wait);
     }
@@ -538,6 +540,8 @@ void consume_world_geometry(const queue::Header &header,const std::uint8_t *payl
     const auto status=header.arg1==0
         ? g_world_draws.consume(ticket,current,[&](const auto &work) {
             const bool raster=work.stamp.layout==stamp.layout;
+            const hitch_history::Scope item("world-draw-work", "window", tail_trace::source_frame+1,
+                                           work.group.index(),ticket.serial,std::chrono::microseconds(250));
             if(const auto *world=std::get_if<scene_source::WorldDraw>(&work.group))draw_world(*world,raster);
             else if(const auto *draws=std::get_if<std::vector<scene_source::WorldDraw>>(&work.group)) {
                 if (draw_trace::current) [[unlikely]] {
@@ -1546,6 +1550,9 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
             (motion || host_presentation::source_edge.original_clocked())) {
             if (!original_before_work) original_before_work = gpu::prepared_original();
             const auto &original = *original_before_work;
+            if (!original.token && !queue::render().producer_waiting_for_space() &&
+                gpu::protected_source_acquire_until()!=host_presentation::Clock::time_point{})
+                return Rendered::source_turn;
             if (original.token) {
                 using Turn = host_presentation::SourceTurn::WorkTurn;
                 const auto turn = source_turn.before_work(original.token, original.deadline, now,
@@ -1594,7 +1601,8 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
         const bool trace_message = hitch_history_on && (h.type == queue::kWorldScene || h.type == queue::kAuthoredScene ||
             h.type == queue::kNativeUi || h.type == queue::kPresent || h.type == queue::kFlush ||
             h.type == queue::kWorldUvResolve || h.type == queue::kNativeCapture || h.type == queue::kVblank);
-        const hitch_history::Scope message(trace_message ? "render-message" : nullptr, "window", next_seal, h.type, h.arg0,
+        const auto trace_arg=h.type==queue::kWorldScene ? h.arg1 : h.arg0;
+        const hitch_history::Scope message(trace_message ? "render-message" : nullptr, "window", next_seal, h.type, trace_arg,
                                           std::chrono::microseconds(250));
         switch (h.type) {
         case queue::kWorldScene:

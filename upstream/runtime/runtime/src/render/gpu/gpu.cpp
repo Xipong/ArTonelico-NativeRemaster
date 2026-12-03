@@ -4418,6 +4418,7 @@ public:
     bool active() const { return phase.load(std::memory_order_acquire)!=idle; }
     bool ready() const { return phase.load(std::memory_order_acquire)==available; }
     Key key() const { return request; }
+    PresentationClock::time_point started() const { return started_at; }
     bool needs_configuration() const { return abandoned; }
     void configured() { abandoned=false; }
 
@@ -4428,6 +4429,7 @@ public:
         }
         request=key;
         completion=wake;
+        started_at=PresentationClock::now();
         phase.store(acquiring,std::memory_order_release);
         phase.notify_one();
         return true;
@@ -4490,6 +4492,7 @@ private:
     }
 
     Key request;
+    PresentationClock::time_point started_at{};
     Result result;
     void (*completion)(){};
     bool abandoned{};
@@ -5687,6 +5690,25 @@ bool scheduled_picture_available() {
         !post::try_idle()) return false;
     refresh_motion_receipt();
     return scheduled_picture_turn_available();
+}
+
+PresentationClock::time_point protected_source_acquire_until() {
+    static const bool enabled=[] {
+        const auto *value=std::getenv("AT1_VULKAN_SOURCE_HANDOFF_QA");
+        return value && std::strcmp(value,"1")==0;
+    }();
+    if (!enabled || !retained_acquire.active() || !g_scheduled_window_visible ||
+        g_device_lost.load(std::memory_order_acquire)) return {};
+    const auto &picture=scheduled_picture();
+    if (!clocked_original(picture) || !host_presentation::source_edge.eligible(picture.frame) ||
+        retained_acquire.key()!=retained_acquire_key(picture,true)) return {};
+    const auto now=PresentationClock::now();
+    const auto due=original_surface_deadline(picture);
+    // Protect the host handoff of this due picture against a long successor
+    // command. An early acquire still allows rendering up to the source edge.
+    // Limit this priority even if the driver or a submission credit is late.
+    const auto until=std::max(due,retained_acquire.started())+std::chrono::milliseconds(1);
+    return due<=now && now<until ? until : PresentationClock::time_point{};
 }
 
 bool scheduled_picture_needs_present() {
