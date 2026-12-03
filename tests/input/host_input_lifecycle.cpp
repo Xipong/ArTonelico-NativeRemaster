@@ -188,6 +188,27 @@ int main() {
     assert(bridge.take(20,99,command)&&command.action==desktop_input::PointerAction::activate);
     bridge.click(20,32768,32768,false);bridge.clear();
     actions.drain([&](const RoutedAction &action){assert(!bridge.submit(action.pointer,20));});
+    // Exercise the real SDL sink with Escape in all three contexts. A held
+    // press in the field cannot back out of a menu that opens afterwards.
+    streamed.publish_environment(false,true);
+    edge={};edge.type=SDL_KEYDOWN;edge.key.windowID=SDL_GetWindowID(window);edge.key.keysym.scancode=SDL_SCANCODE_ESCAPE;
+    auto deliver_escape=[&](const RoutedAction &action){
+        if(action.target==Target::pointer)assert(bridge.submit(action.pointer,20));
+        else if(action.event.edge==Edge::reset)game.revoke(action.event.source,action.event.port);
+        else game.submit(action.event);
+    };
+    streamed.handle(edge,true,false,20);actions.drain(deliver_escape);assert(!game.latch().buttons(0));
+    desktop_input::keyboard_navigation().publish(20,bridge.environment().viewport_revision);
+    streamed.handle(edge,true,false,20);actions.drain(deliver_escape);assert(!game.latch().buttons(0));
+    edge.type=SDL_KEYUP;streamed.handle(edge,true,false,20);
+    edge.type=SDL_KEYDOWN;streamed.handle(edge,true,false,20);actions.drain(deliver_escape);
+    assert(game.latch().buttons(0)==(1u<<14) && !game.latch().buttons(0));
+    edge.type=SDL_KEYUP;streamed.handle(edge,true,false,20);
+    desktop_input::Surface panel{desktop_input::SurfaceKind::menu,100,20,false,true};
+    panel.can_finish=true;bridge.publish(panel);
+    edge.type=SDL_KEYDOWN;streamed.handle(edge,true,false,20);actions.drain(deliver_escape);
+    assert(bridge.take(20,100,command)&&command.action==desktop_input::PointerAction::finish);
+    assert(!game.latch().buttons(0));
     bridge.set_event_sink({});
     SDL_DestroyWindow(window);SDL_Quit();
     std::cout << "host input lifecycle PASS: Select/reconnect, device prompts, blocked mouse, viewport, focus\n";

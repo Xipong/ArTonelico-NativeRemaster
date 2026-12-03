@@ -149,6 +149,14 @@ int main() {
     queue.set_menu_navigation(keys,false);drain();frame=game.latch();
     assert(frame.down[0]==at1::input::bit(Action::up) && !frame.pressed[0] && !frame.released[0]);
     queue.revoke(Source::desktop,0);drain();game.latch();
+    // A conventional menu-back key never jumps in the field. Closing the
+    // lease between the host edge and next game tick retires the pending tap.
+    queue.cancel_game_menu();drain();assert(!game.latch().buttons(0));
+    queue.set_menu_navigation(keys,true);
+    queue.cancel_game_menu();drain();frame=game.latch();
+    assert(frame.buttons(0)==(1u<<14) && !frame.down[0]);
+    assert(!game.latch().buttons(0));
+    queue.cancel_game_menu();queue.set_menu_navigation(keys,false);drain();assert(!game.latch().buttons(0));
     // One SDL event can update both navigation and desktop ownership. An
     // overflow in the first update must discard the second one's stale keys.
     queue.set_menu_navigation(keys,true);
@@ -185,6 +193,19 @@ int main() {
     assert(bridge.take(13,79,command)&&command.action==desktop_input::PointerAction::position&&command.x==50000);
     bridge.click(13,100,100,false);bridge.cancel_drag();
     queue.drain([&](const RoutedAction &action){assert(!bridge.submit(action.pointer,13));});
+    // Settings Finish uses the existing acknowledged surface. It must not be
+    // confused with controller/right-click Back or reach a replaced panel.
+    assert(!bridge.finish_settings(13));
+    surface.can_finish=true;bridge.publish(surface);
+    assert(bridge.finish_settings(13));
+    queue.drain([&](const RoutedAction &action){assert(bridge.submit(action.pointer,13));});
+    assert(bridge.take(13,79,command)&&command.action==desktop_input::PointerAction::finish);
+    assert(bridge.finish_settings(16));
+    queue.drain([](const RoutedAction &){assert(false);});
+    assert(bridge.finish_settings(13));
+    surface.can_finish=false;bridge.publish(surface);
+    queue.drain([&](const RoutedAction &action){assert(!bridge.submit(action.pointer,13));});
+    assert(!bridge.take(13,79,command));
     // Space is a keyboard-only edge even when another Confirm key is held.
     static constexpr int space=44;
     InputDispatcher movies(space);

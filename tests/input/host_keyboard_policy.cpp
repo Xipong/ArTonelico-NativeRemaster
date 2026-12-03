@@ -14,6 +14,8 @@ int main() {
  assert(pad_key(SDL_SCANCODE_LCTRL)==0x4000 && pad_key(SDL_SCANCODE_RCTRL)==0x4000);
  assert(pad_key(SDL_SCANCODE_ESCAPE)==0 && pad_key(SDL_SCANCODE_BACKSPACE)==0x4000);
  assert(pad_key(SDL_SCANCODE_M)==0x0200 && pad_key(SDL_SCANCODE_R)==0);
+ assert(pad_key(SDL_SCANCODE_TAB)==0x1000);
+ assert(pad_key(SDL_SCANCODE_RETURN)==0x2000 && pad_key(SDL_SCANCODE_SPACE)==0x2000);
  assert(keymap::card_text(c).find("Area map (show / hide):  M")!=std::string::npos);
  assert(keyboard_policy::command(c,SDL_SCANCODE_RETURN)==Command::confirm);
  assert(keyboard_policy::command(c,SDL_SCANCODE_ESCAPE)==Command::cancel);
@@ -29,7 +31,8 @@ int main() {
  assert(keyboard_policy::command(c,SDL_SCANCODE_J)==Command::cancel);
  assert(keyboard_policy::command(c,SDL_SCANCODE_U,true)==Command::up);
  assert(keyboard_policy::label(c,Command::confirm)==keymap::input_name(SDL_SCANCODE_H));
- assert(keyboard_policy::label(c,Command::cancel)==keymap::input_name(SDL_SCANCODE_J));
+ assert(keyboard_policy::label(c,Command::cancel)==keymap::input_name(SDL_SCANCODE_ESCAPE));
+ assert(!keymap::assign_input(c,keymap::Square,SDL_SCANCODE_ESCAPE,changed,message));
  auto text=keymap::default_file_text();
  for(int a=0;a<keymap::ActionCount;++a)text=keymap::with_inputs(text,a,c.inputs[a]);
  auto parsed=keymap::defaults();std::vector<std::string> errors;keymap::parse(text,parsed,errors);
@@ -45,6 +48,7 @@ int main() {
  assert(keyboard_policy::command(c,SDL_SCANCODE_UP)==Command::none);
  keymap::Config empty;
  assert(keyboard_policy::command(empty,SDL_SCANCODE_RETURN)==Command::confirm);
+ assert(keyboard_policy::command(empty,SDL_SCANCODE_SPACE)==Command::confirm);
  assert(keyboard_policy::command(empty,SDL_SCANCODE_ESCAPE)==Command::cancel);
  empty.inputs[keymap::Circle]={keymap::kMouseLeft};
  assert(keyboard_policy::label(empty,Command::confirm)==keymap::input_name(SDL_SCANCODE_RETURN));
