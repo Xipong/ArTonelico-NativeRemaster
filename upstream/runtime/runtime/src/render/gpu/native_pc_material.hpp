@@ -182,6 +182,7 @@ struct Material {
     std::uint8_t reference{},fixed{128};
     bool source_weight{}; // weight comes from shaded alpha, otherwise fixed/128
     Premultiply premultiply{}; // source contribution before attachment normalization
+    bool exact_texel_filter{};
     std::array<CoveragePass,4> passes{};
     unsigned pass_count{};
     constexpr bool operator==(const Material &) const = default;
@@ -242,6 +243,7 @@ struct Proof {
     int coverage_outcome{};
     bool bounded_source_weight{},dual_source{};
     RgbRange source_rgb{};
+    int atlas_coverage{-1};
     constexpr bool operator==(const Proof &) const = default;
 };
 
@@ -349,6 +351,15 @@ constexpr Material compile_proven(const AuthoredRaster &raster,Proof proof) {
             if (proof.source_rgb==RgbRange::unknown && result.intent!=Intent::scaled)
                 return effect(Effect::unbounded_color);
         }
+    }
+    // FB_ONLY has the same RGB operation on both outcomes but writes
+    // depth only on acceptance. An authored atlas chart can establish one
+    // outcome with the original sampling and color arithmetic.
+    if (count==2 && fail==1 && proof.atlas_coverage>=0) {
+        coverage_passes[0]=coverage_passes[proof.atlas_coverage==0 ? 1 : 0];
+        coverage_passes[0].gate=Gate::all;
+        result.exact_texel_filter=true;
+        count=1;
     }
     if (result.intent==Intent::opaque && count==1 && coverage_passes[0].gate==Gate::passed)
         result.intent=Intent::cutout;
