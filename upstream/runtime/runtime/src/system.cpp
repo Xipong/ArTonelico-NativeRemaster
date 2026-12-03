@@ -693,7 +693,7 @@ void retire_native_timeline(bool replacing_elf) {
     at1_game_cadence::reset();
     ::at1::field_grid::collision_owner().reset();
     at1_field_rooms::rooms.clear();
-    ::at1::field::active_room_objects.clear();
+    at1_room_objects_source::retire();
     at1_effect_graph_cut::cancel();
     at1_actor_projection::reset();
     at1_hse_timeline::reset();

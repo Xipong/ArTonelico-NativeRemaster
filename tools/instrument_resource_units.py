@@ -21,6 +21,7 @@ import instrument_display_units as display_source
 import instrument_hip_texture_units as hip_textures
 import instrument_pointer_units as pointer_source
 import instrument_room_objects as room_objects
+import instrument_room_tick as room_tick
 import instrument_field_rooms as field_rooms
 import instrument_field_movement as field_movement
 from instrument_fastboot_units import plain_path, read_inputs, load_binding, sha
@@ -511,6 +512,7 @@ def validate(files, elf):
     for unit in room_objects.SPANS:
         room_objects.instrument_unit(files[unit].decode(), unit, image)
     field_movement.validate(files, image)
+    room_tick.validate(files, image)
     display_source.validate(files, data)
     hip_textures.validate(files, data)
     text = files[OWNER].decode('utf-8')
@@ -724,6 +726,8 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
     movement_rules = field_movement.coverage_rules(collision_image)
     for unit in field_movement.SPANS:
         transformed[unit] = field_movement.instrument_unit(transformed[unit].decode(), unit, movement_rules).encode()
+    for unit in room_tick.SPANS:
+        transformed[unit] = room_tick.instrument_unit(transformed[unit].decode(), unit).encode()
     receipt=dict(format='at1-resource-aot-output-v1',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
@@ -768,6 +772,8 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                '001B2DA8':'select active room object membership without publishing a guest table',
                '001B0B04':'retire active room membership after gameplay teardown',
                '001AEDB8':'clear native active room membership at a field reset',
+               '001B0DCC':'select work-bearing room slots and advance the ambient timer queue',
+               '001BAE6C':'admit attached state, movement and specialized visual stages in authored order',
                **{f'{pc:08X}':'native field collision '+call for pc, _, _, call, _, _ in
                   COLLISION_FUNCTIONS + COLLISION_LIFETIME},
                '003DBF5C':'retire native geometry at actual SDK allocation free before coalescing',

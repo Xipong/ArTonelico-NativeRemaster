@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_room_objects.hpp"
+#include "at1_room_tick_source.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
@@ -57,18 +58,24 @@ inline void publish(Cpu& c) {
         count += slots[i] != 0;
     }
     active_room_objects.replace(slots);
+    at1_room_tick_source::rebuild();
     c.budget -= 7 + 10 * int(slots.size()) + count;
     c.pc = c.r[31].w[0];
 }
 
-inline void clear(Cpu& c) {
+inline void retire() {
     active_room_objects.clear();
+    ::at1::field::room_tick = {};
+}
+
+inline void clear(Cpu& c) {
+    retire();
     c.budget -= 6 + 9 * int(ActiveRoomObjects::slot_count);
     c.pc = c.r[31].w[0];
 }
 
 inline void reset(Cpu& c) {
-    active_room_objects.clear();
+    retire();
     c.budget -= 7 * int(ActiveRoomObjects::slot_count);
 }
 
@@ -90,6 +97,7 @@ inline void state(state::Stream& stream) {
             }
         }
         active_room_objects.replace(slots);
+        at1_room_tick_source::rebuild();
     }
 }
 
