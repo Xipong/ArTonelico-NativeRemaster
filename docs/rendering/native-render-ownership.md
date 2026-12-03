@@ -27,6 +27,30 @@
 | Захват перехода | `at1_native_capture_source.hpp`, `native_surface_capture.inc` | Исходный выбор SurfaceId для каждого тайла, линейный RGB, immutable color lease и независимость от packed VRAM |
 | Смена размера поверхностей | `native_surface_resample.hpp` | Перенос нативного цвета, глубины и состояния отложенного integer-экспорта с сохранением проекции |
 
+## Нативный Vulkan HAL
+
+Rust-слой в [`native/hal`](../../native/hal/) выполняет команды через `ash` и
+Vulkan 1.3. Игровые идентификаторы и материалы остаются у владельцев сцены;
+HAL получает явные ресурсы, зависимости и draw/dispatch. Шейдеры проходят
+Naga → SPIR-V, graphics pipelines используют dynamic rendering. Поддерживаемые
+форматы, usages и пределы проверяются явно; реализация не сохраняет весь
+набор возможностей или правила WebGPU ради совместимости.
+
+Политикой памяти владеют [`device.rs`](../../native/hal/src/device.rs) и
+[`resources.rs`](../../native/hal/src/resources.rs) поверх `gpu-allocator`.
+Linear buffers и optimal images используют раздельные пулы, умеренные размеры
+блоков и native memory requirements. Copy-only upload предпочитает доступную
+CPU системную память; mapped uniform и device-local ресурсы выбираются отдельно.
+Readback использует подходящую host-visible память. Некогерентные диапазоны
+согласуются с `nonCoherentAtomSize` и проходят flush/invalidate.
+Загрузки объединяются в persistent mapped pages, которые возвращаются в пул
+только после завершения submission timeline.
+
+[Контракт команд и WSI](presentation/presentation-timing.md#команды-vulkan-и-владение-swapchain)
+разделяет GPU completion, владение presentation resources и физический показ.
+C ABI версии 3 находится в [`hal.h`](../../native/hal/include/at1/hal.h);
+сборка закреплена в [`Cargo.lock`](../../native/hal/Cargo.lock).
+
 ## Подготовка и передача исходного кадра
 
 `WorldResources` строит адресный индекс при регистрации, изменении размера и освобождении исходного ресурса. Небольшая запись RAM проверяет кандидатов в затронутых 256-байтных ячейках; точное пересечение диапазонов определяет dirty update. Большая запись проходит каждый ресурс страницы один раз. Вложенные модельные части и разные представления одного диапазона сохраняют собственные зависимости.
@@ -292,7 +316,7 @@ GPU получает размер, формат и immutable owner. Старые
 материалы у конкретных авторов. EE CSR/IMR, field и Vblank остаются игровой
 синхронизацией в `graphics_sync`. Эмуляция FINISH/SIGNAL, BUSDIR, графические
 регистровые вершины, VRAM и CLUT-память удалены. Графический payload не проходит VU/VIF/DMA/GIF assembler;
-единственный raster pass выполняет WGPU. `native_canvas.wgsl` обслуживает
+единственный raster pass выполняет Vulkan. `native_canvas.wgsl` обслуживает
 canvas; transfer/CLUT/resolve shader и raw command execution удалены.
 
 Обычные SDK DMA helpers остаются для реальных CPU-операций. В частности,

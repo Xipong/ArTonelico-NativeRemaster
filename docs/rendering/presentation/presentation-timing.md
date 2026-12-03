@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | Игровой тик → исходный кадр | [`host/window.cpp`](../../../upstream/runtime/host/window.cpp): `pace`, `service_gpu_presentation`; [`simulation_clock.hpp`](../../../upstream/runtime/host/simulation_clock.hpp), [`presentation.hpp`](../../../upstream/runtime/host/presentation.hpp): `SourceEdge`, `Boundary` | Токен исходной картинки и отдельное разрешение её показа. `pace` сохраняет фазу при обычном опоздании, исключает ранний unsigned underflow и сбрасывает долг после двух пропущенных периодов. Аудиоуправление, starvation ceiling и `PS2_NO_LIMIT` независимы от FPS вывода. |
 | Команды → GPU | [`gpu.cpp`](../../../upstream/runtime/runtime/src/render/gpu/gpu.cpp): `post`, `LiveSubmissions`, `seal_pc_scene` | CPU handoff освобождает владельца, не GPU-кредит. Префикс освобождается по индексу завершения, который HAL наблюдает при существующих poll/wait; повторного кольца callbacks у рендерера нет. Штатно до двух отправок, при точном захвате — одна. Буферы и attachments удерживаются до последнего читателя. |
-| Исходный кадр → SDL/WGPU | `gpu.cpp`: `present`, `present_scheduled_picture`, `present_retained` | `Boundary` проверяется до acquire. Первый успешный Present подтверждает исходный токен. Вытеснение, отказ и обработанная потеря устройства возвращают отрицательный ACK. Удержанная картинка получает одну попытку с исходным токеном. При интерполяции следующий оригинал получает приоритет на своём дедлайне. При совпадающем с EE лимите и выключенной интерполяции Windows использует исходные токены из ограниченной очереди по порядку. |
+| Исходный кадр → SDL/Vulkan | `gpu.cpp`: `present`, `present_scheduled_picture`, `present_retained` | `Boundary` проверяется до acquire. Первый успешный Present подтверждает исходный токен. Вытеснение, отказ и обработанная потеря устройства возвращают отрицательный ACK. Удержанная картинка получает одну попытку с исходным токеном. При интерполяции следующий оригинал получает приоритет на своём дедлайне. При совпадающем с EE лимите и выключенной интерполяции Windows использует исходные токены из ограниченной очереди по порядку. |
 | Известная пара → новая поза | [`hwdraw.cpp`](../../../upstream/runtime/runtime/src/render/gpu/hwdraw.cpp): `seal_motion`, `OrderedSceneFrame`; [`scene_motion_output.hpp`](../../../upstream/runtime/runtime/src/render/gpu/scene_motion_output.hpp); [`motion_presenter.cpp`](../../../upstream/runtime/engine/motion_presenter.cpp); `gpu.cpp::present_motion` | Неизменяемый цвет исходников, подтверждённое соответствие и два точных исходных токена. До трёх переиспользуемых выходных комплектов цвета и глубины с индексами записи и последнего чтения. Если этот draw — единственная незавершённая отправка, blit может идти за ним в той же очереди без ожидания CPU callback; это не помечает draw завершённым. Успешная необязательная поза не создаёт source или pointer ACK. |
 
 Повтор — blit ранее удержанного изображения с теми же исходными DAR,
@@ -45,31 +45,43 @@ EE публикует [`scene_source::Frame`](../../../upstream/runtime/runtime/
 проверяется снова. При просрочке drawable можно закрыть последним точно
 показанным изображением пары без новой квитанции.
 
-На DX12 оконный поток отдаёт запись номинальной позы worker для Finish.
-При подтверждённой паре с удержанным миром на поддерживаемой сетке подготовка может
-начаться за 12 мс до выбранного слота. Готовый draw ставится в очередь после
-fences обоих исходников при наличии свободного GPU-кредита. Точный дедлайн,
-первое право исходника и окно acquire сохраняются. Оценка подготовки
-устаревает через 250 мс. Порог замедления после просрочек действует отдельно.
-Уменьшение одного показателя стоимости сбрасывает этот порог только если
-второй не вырос. Допуск учитывает измеренную стоимость, давление producer
-и время до следующего обязательного удержанного тика. Параллельный Finish
-по умолчанию сохраняет квалификацию DX12 и submit mode 2; смена частоты
-сама по себе не разрешает новый backend.
-Если готовая запись ждёт владельца обязательной отправки, он пробуждает
-оконный поток после освобождения своей очереди. Поток повторно проверяет
-срок, оба fences и свободный GPU-кредит до отправки.
+Нативный Vulkan выполняет scene submission и presentation отдельными шагами.
+Оконный владелец повторно проверяет срок, fences обоих исходников и свободный
+GPU-кредит перед отправкой подготовленной позы. Запись optional motion остаётся
+подчинённой дедлайну следующего оригинала и измеренной стоимости подготовки.
 
-Прямой HAL адаптер записывает один native command buffer на публичный
-encoder. Внутренние переходы ресурсов находятся в его команде; при submit
-первое использование согласуется с последним реально отправленным состоянием
-ресурса. Это сохраняет порядок и при несовпадении порядка записи и отправки.
-Render-pass собирает зависимости до native Begin, compute-проходы ставят
-барьеры между зависимыми dispatch. Объекты удерживаются до завершения fence.
-Finish завершает native encoder; общий Core device lock в этом пути отсутствует.
-Измеряйте Finish, queue submit и SurfacePresent отдельно: fence wait и нехватка
-GPU-кредита сохраняют собственные причины задержек.
-[Владелец команд и очереди](../../../native/hal/src/commands.rs).
+## Команды Vulkan и владение swapchain
+
+[`commands/recording.rs`](../../../native/hal/src/commands/recording.rs)
+записывает native command buffer на публичный encoder. Первое использование
+ресурса согласуется с последним реально отправленным состоянием в
+[`commands/queue.rs`](../../../native/hal/src/commands/queue.rs), поэтому порядок
+записи не обязан совпадать с порядком отправки. Локальные зависимости используют
+Synchronization2; render-проход начинает dynamic rendering после сбора
+используемых ресурсов и при необходимости продолжает проход после барьера.
+Compute-проходы ставят барьеры между зависимыми dispatch. `vkQueueSubmit2`
+сигнализирует timeline, который удерживает command pools, ресурсы и upload pages
+до завершения соответствующей отправки. В обычном кадре нет `vkQueueWaitIdle`.
+
+[`wsi.rs`](../../../native/hal/src/wsi.rs) отдельно владеет acquire semaphore
+каждого frame slot и present semaphore каждого swapchain image. Повторное
+использование acquire разрешено после timeline отправки, которая его ожидала.
+Presentation resources освобождаются по present fences
+`VK_EXT_swapchain_maintenance1`; одно завершение scene timeline не доказывает
+завершение presentation. Максимальная задержка ограничивает число занятых
+frame slots. Отказ от полученного drawable использует release swapchain image,
+а не обязательное пересоздание поверхности.
+
+`Outdated` и `SurfaceLost` возвращают отрицательный ACK исходному токену и
+передают восстановление оконному владельцу. Resize и восстановление завершают
+необходимые старые операции до смены поколения swapchain. Нулевой drawable
+возвращает `Occluded`. Представление старого поколения может жить дольше
+публичной поверхности: поколение удерживает исходную native surface и ресурсы.
+
+Finish, queue submit и SurfacePresent измеряются отдельно. Timeline completion
+означает завершение GPU-команд, а maintenance1 present fence разрешает безопасно
+освободить presentation resources. Ни один из них не является подтверждением
+физического показа на мониторе; для этого нужна атрибуция display-событий.
 
 <a id="avoid-duplicate-scanout-on-a-sealed-native-scene"></a>
 ## Повтор и смена владельца
@@ -85,8 +97,7 @@ GPU-кредита сохраняют собственные причины за
 дедлайн. Обычный показ после оригинала ждёт полный период лимита.
 Неизменяемые картинки хранятся в ограниченной очереди в порядке токенов.
 Потеря эпохи или исчерпание резерва завершает ожидание с отрицательным ACK.
-Видимый источник без midpoint откладывает idle repeat на 34 мс, отдельно
-от допуска объединённого DX12 submit; новая картинка, retry и redraw
+Видимый источник без midpoint откладывает idle repeat на 34 мс; новая картинка, retry и redraw
 обходят только эту задержку. Повтор уступает занятому worker и оставляет
 резерв GPU-кредита исходнику; после handoff классифицируется повторно.
 
@@ -119,7 +130,7 @@ GPU-кредитов или мест для кадров нет. Готовый 
 <a id="mixed-native-scene-submission-and-terminal-surface-errors"></a>
 ## Как снимать время
 
-1. Зафиксируйте baseline/candidate SHA, фактический backend и present mode, профиль сборки, источник данных, ввод, cap, масштаб и разрешение. Не сравнивайте Vulkan с DX12 как эффект кода. Для QHD/100% и QHD/125% повторяйте один маршрут; 1280×800/100% на десктопе — ориентир, не проверка Steam Deck. Точные pixel captures и прогон скорости — разные запуски.
+1. Зафиксируйте baseline/candidate SHA, фактический backend и present mode, профиль сборки, источник данных, ввод, cap, масштаб и разрешение. Для сравнения ревизий используйте Vulkan в обеих сборках. Для QHD/100% и QHD/125% повторяйте один маршрут; 1280×800/100% на десктопе — ориентир, не проверка Steam Deck. Точные pixel captures и прогон скорости — разные запуски.
 2. [`tools/probe_portable.py`](../../../tools/probe_portable.py) `--frame-timing` измеряет интервалы EE в обычном режиме. [`compare_frame_timing.py`](../../../tools/compare_frame_timing.py) с `--range FIRST:LAST --source-acks --motion-presents` отдельно считает оригиналы, успешные новые позы, интервалы и 1%/0,1% low по новым показам. `AT1_SOURCE_ACK_ROUTE=1` пишет полные журналы исходных ACK и показанных поз при выходе. `AT1_MOTION_PRESENT_TRACE=FIRST:LAST` добавляет диагностику подготовки в выбранном диапазоне. Повторы, готовые слоты и GPU submissions не считаются новыми позами. Для исходных ACK `--source-acks --require-source-budget --range FIRST:LAST` требует полноты, P99 ≤20 мс и медиану ≤25 мс; код 1 означает отказ кандидата.
    Для цели «ни одного пика» используйте `--strict-20ms` с этими же `--source-acks` и `--range`. Даже при хорошем P99 один интервал выше 20 мс делает приёмку красной; отсутствующие исходные ACK по-прежнему не проходят.
    Для строгого порога (например, **<19 мс**) при обычном запуске включите `AT1_SOURCE_ACK_ROUTE=1`, затем сравните:
@@ -145,7 +156,7 @@ GPU-кредитов или мест для кадров нет. Готовый 
 AT1_TAPS=()
 while IFS= read -r tap; do AT1_TAPS+=(--press "$tap"); done < tests/fixtures/opening-wave-inputs.txt
 python -B tools/probe_portable.py --route --root "$PLAYER" --game-data "$GAME_DATA" \
-  --resource-pack "$QA_PACK" --gpu-backend dx12 \
+  --resource-pack "$QA_PACK" \
   --width 2560 --height 1440 --render-percent 125 --widescreen 1 \
   --fps-limit 240 --present-mode fifo --frame-latency 0 --frames 31000 --timeout 1040 \
   --frame-timing --real-audio "${AT1_TAPS[@]}"
@@ -154,15 +165,15 @@ python -B tools/probe_portable.py --route --root "$PLAYER" --game-data "$GAME_DA
 Окно волн — EE `27300:27400`, не всё время кампании. Отдельно сравните исходники, интервалы P50/P95/P99/max и аудио. Для воспроизведения изображения замените `--frame-timing --real-audio` на выбранные `--present-frame`; для реально показанной позы вместо этих флагов используйте `--interpolation-hz 240 --qa-motion-witness FIRST,LAST` и храните изображения приватно. Агрегат `[motion-output] interior` считает успешные Present, `paired` и `draw_submitted` не являются показом.
 
 <a id="same-windows-executable-fxc-versus-app-local-dxc"></a>
-### Backend и компилятор
+### Устройство и очередь
 
-Берите фактический backend и DXC/FXC из PLAYER log; установленный DLL или объявленная опция не устанавливают, что выбран именно этот маршрут. Сравнение swapchain buffering не измеряет лимит `LiveSubmissions`. Для A/B на одном PLAYER установите `AT1_GPU_SUBMISSION_DEPTH_QA=2`, `3` или `4` в дочернем процессе; проверьте значение в `[gpu] live submission limit`. Штатное значение остаётся 2, точный захват — 1. [`test_live_submission_depth_wgpu.py`](../../../tests/test_live_submission_depth_wgpu.py) проверяет одну сборку с разными кредитами; [`test_native_resource_runtime.py`](../../../tests/rendering/resources/test_native_resource_runtime.py) проверяет упорядоченное наследование CLUT при обороте слотов. Offscreen не измеряет задержку ввода или выигрыш в кампании.
+Берите фактические GPU, Vulkan API и версию драйвера из PLAYER log. Сравнение swapchain buffering не измеряет лимит `LiveSubmissions`. Для A/B на одном PLAYER установите `AT1_GPU_SUBMISSION_DEPTH_QA=2`, `3` или `4` в дочернем процессе; проверьте значение в `[gpu] live submission limit`. Штатное значение остаётся 2, точный захват — 1. [`test_live_submission_depth_wgpu.py`](../../../tests/test_live_submission_depth_wgpu.py) проверяет одну сборку с разными кредитами; [`test_native_resource_runtime.py`](../../../tests/rendering/resources/test_native_resource_runtime.py) проверяет упорядоченное наследование CLUT при обороте слотов. Offscreen не измеряет задержку ввода или выигрыш в кампании.
 
 ### Полный конвейер PLAYER
 
 Соберите обе ревизии с поддержкой `AT1_HAL_QUEUE_TIMING` и зафиксируйте их SHA. В обычном прогоне Windows измеряет суммарное CPU-время процесса, а журнал отмечает успешные показы исходников. Отдельный GPU-прогон ставит HAL timestamp до первого и после последнего списка каждой отправки, включая загрузки, барьеры, рисование и переход к показу. Чтение timestamp выполняется при завершении. Сумма интервалов характеризует очередь GPU, физическая развёртка требует отдельного измерения.
 
-Из корня checkout задайте абсолютные `BEFORE`, `AFTER`, `GAME_DATA`, `JAPANESE_PACK`. Создайте каталог `RESULTS` вне Git. Пример сохраняет все четыре архива одного повторения на Vulkan. Повторите для DX12, чередуя порядок baseline/candidate между повторениями.
+Из корня checkout задайте абсолютные `BEFORE`, `AFTER`, `GAME_DATA`, `JAPANESE_PACK`. Создайте каталог `RESULTS` вне Git. Пример сохраняет все четыре архива одного повторения на Vulkan. Чередуйте порядок baseline/candidate между повторениями.
 
 ```bash
 set -e
@@ -175,7 +186,7 @@ for mode in cpu gpu; do
     mkdir "$AT1_WORK" "$AT1_WORK/run" "$AT1_WORK/obj" "$AT1_WORK/out"
     AGENT_RUN_DIR="$AT1_WORK/run" AGENT_OBJ_DIR="$AT1_WORK/obj" AGENT_OUT_DIR="$AT1_WORK/out" \
       python -B tools/probe_portable.py --root "$player" --game-data "$GAME_DATA" \
-        --resource-pack "$JAPANESE_PACK" --gpu-backend "$backend" --pipeline-timing "$mode" \
+        --resource-pack "$JAPANESE_PACK" --pipeline-timing "$mode" \
         --width 2560 --height 1440 --render-percent 125 --widescreen 1 --skip-opening 0 \
         --fps-limit 60 --interpolation-hz 0 --present-mode fifo --frame-latency 0 \
         --frames 7505 --timeout 240 --frame-timing --real-audio \
@@ -197,7 +208,7 @@ python tools/compare_frame_timing.py --source-acks --range 7370:7470 \
 
 - Окна и независимые часы: [`test_host_presentation.py`](../../../tests/test_host_presentation.py), [`test_simulation_clock.py`](../../../tests/rendering/presentation/test_simulation_clock.py).
 - ACK, очередь/fence и точный захват: [`test_gpu_present_ack.py`](../../../tests/rendering/presentation/test_gpu_present_ack.py), [`test_live_submission_depth_wgpu.py`](../../../tests/test_live_submission_depth_wgpu.py), [`test_present_capture.py`](../../../tests/rendering/presentation/test_present_capture.py). [`test_runtime_scene_motion.py`](../../../tests/rendering/presentation/test_runtime_scene_motion.py) проверяет точные fences, три слота, отказ/просрочку acquire, resize/reset и смену lifetime. В `test_gpu_present_ack.py` отдельно проверяются cap предшественника и отрицательный ACK при потере устройства на старейшем fence. CPU fixture не измеряет GPU и не заменяет сборку PLAYER.
-- Геометрия/материал и motion: [`test_engine_scene_motion.py`](../../../tests/rendering/presentation/test_engine_scene_motion.py), [`run_qmap_apron_wgpu.py`](../../../tests/run_qmap_apron_wgpu.py) `--world-motion-only` и `--complete-motion-only` с отдельными рабочими каталогами и `AT1_LINUX_WGPU_ROOT`. Поля/границы смотрите в [контракте боковой геометрии](../widescreen/native-scene-side-clip.md).
+- Геометрия/материал и motion: [`test_engine_scene_motion.py`](../../../tests/rendering/presentation/test_engine_scene_motion.py), [`run_qmap_apron_wgpu.py`](../../../tests/run_qmap_apron_wgpu.py) `--world-motion-only` и `--complete-motion-only` с отдельными рабочими каталогами и `AT1_LINUX_VULKAN_ROOT`. Поля/границы смотрите в [контракте боковой геометрии](../widescreen/native-scene-side-clip.md).
 - [`run_qhd_motion_windows.ps1`](../../../tests/run_qhd_motion_windows.ps1) с закреплённым LLVM-MinGW и текущей прямой HAL-библиотекой измеряет подготовленные позы отдельно от EE и окна; `-GpuTimestamps` добавляет собственные аппаратные метки. На Linux эквивалентный компонентный режим: `AT1_BENCH_QHD_MOTION=gpu python -m pytest -qs tests/rendering/presentation/test_engine_scene_motion.py::test_qhd_motion_benchmark`.
 
 Изолированный сравнительный запуск и фазовые счётчики: [Windows PLAYER baseline](../../testing/native-player-baseline.md). Не подавляйте исходный authored camera shake (например, `Event/1.evd: 0x7ffff0b6(2,-1)` до диалога) интерполяцией всего изображения.
