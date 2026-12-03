@@ -310,22 +310,67 @@ pub(super) unsafe fn submit(
     if device.lost.load(Ordering::Acquire) {
         return 0;
     }
-    let mut lists = Vec::with_capacity(handles.len() + 2);
+    let mut surfaces = Vec::<Arc<Texture>>::new();
     let mut seen = HashSet::new();
-    for &handle in handles {
-        if handle.is_null() || !seen.insert(handle as usize) {
-            fail(device, "Null or duplicate submitted command list");
-            return 0;
+    // Rejected submissions leave command lists and queued writes untouched.
+    // In particular, a list refused while a CPU map owns its buffer must be
+    // retryable after unmap. The queue lock also serializes WSI retirement.
+    let preflight = (|| -> Result<(), &'static str> {
+        let mut resources = |native: &PooledEncoder| -> Result<(), &'static str> {
+            for use_ in native.buffers.values() {
+                if use_.buffer.is_cpu_owned()
+                    && mapping
+                        .as_ref()
+                        .is_none_or(|(_, m)| !Arc::ptr_eq(&m.buffer, &use_.buffer))
+                {
+                    return Err("Submission uses a CPU-mapped buffer");
+                }
+            }
+            for prefix in &native.prefixes {
+                if prefix.destination.is_cpu_owned() {
+                    return Err("Prefix destination is CPU-mapped");
+                }
+            }
+            for use_ in native.textures.values() {
+                if let Some(frame) = use_.texture.surface_frame() {
+                    if frame.retired.load(Ordering::Acquire) || frame.submitted() != 0 {
+                        return Err("Swapchain acquisition already retired or submitted");
+                    }
+                    if !surfaces.iter().any(|old| Arc::ptr_eq(old, &use_.texture)) {
+                        surfaces.push(use_.texture.clone());
+                    }
+                }
+            }
+            Ok(())
+        };
+        for &handle in handles {
+            if handle.is_null() || !seen.insert(handle as usize) {
+                return Err("Null or duplicate submitted command list");
+            }
+            let command = ref_handle::<CommandBuffer, _>(handle);
+            if !same_device(device, &command.device) {
+                return Err("Command list belongs to another device");
+            }
+            let recorded = command.recorded.lock();
+            let record = recorded
+                .as_ref()
+                .ok_or("Command list was already submitted")?;
+            resources(record.native.as_ref().unwrap())?;
         }
-        let command = ref_handle::<CommandBuffer, _>(handle);
-        if !same_device(device, &command.device) || command.recorded.lock().is_none() {
-            fail(
-                device,
-                "Invalid command list device or already submitted list",
-            );
-            return 0;
+        if let Some(pending) = &queue.pending {
+            resources(pending.native.as_ref().unwrap())?;
         }
+        if let Some((record, _)) = &mapping {
+            resources(record.native.as_ref().unwrap())?;
+        }
+        Ok(())
+    })();
+    if let Err(message) = preflight {
+        drop(queue);
+        fail(device, message);
+        return 0;
     }
+    let mut lists = Vec::with_capacity(handles.len() + 2);
     if let Some(pending) = queue.pending.take() {
         match pending.finish() {
             Ok(recorded) => lists.push(recorded),
@@ -351,37 +396,6 @@ pub(super) unsafe fn submit(
         }
         None => None,
     };
-    let mut surfaces = Vec::<Arc<Texture>>::new();
-    for record in &lists {
-        let native = record.native.as_ref().unwrap();
-        for use_ in native.buffers.values() {
-            if use_.buffer.is_cpu_owned()
-                && map
-                    .as_ref()
-                    .is_none_or(|m| !Arc::ptr_eq(&m.buffer, &use_.buffer))
-            {
-                fail(device, "Submission uses a CPU-mapped buffer");
-                return 0;
-            }
-        }
-        for prefix in &native.prefixes {
-            if prefix.destination.is_cpu_owned() {
-                fail(device, "Prefix destination is CPU-mapped");
-                return 0;
-            }
-        }
-        for use_ in native.textures.values() {
-            if let Some(frame) = use_.texture.surface_frame() {
-                if frame.retired.load(Ordering::Acquire) || frame.submitted() != 0 {
-                    fail(device, "Swapchain acquisition already retired or submitted");
-                    return 0;
-                }
-                if !surfaces.iter().any(|old| Arc::ptr_eq(old, &use_.texture)) {
-                    surfaces.push(use_.texture.clone());
-                }
-            }
-        }
-    }
     let index = match queue.last.checked_add(1) {
         Some(index) => index,
         None => {
