@@ -4483,7 +4483,6 @@ bool can_start_retained_acquire(const RetainedAcquire::Key &key) {
         std::strcmp(g_shader_backend,"vulkan")==0 && !g_present_capture.armed() &&
         !g_overlay.on && !ps2::hitch::on() && plain_acquire;
 }
-}
 
 // One admission clock for both the acquire worker and the present owner.
 // Unlike the archived prefetch trial, there is no second acquire lead.
@@ -4504,6 +4503,7 @@ PresentationClock::duration original_surface_lead(const RetainedPicture &picture
     const auto key=retained_acquire_key(picture,true);
     if (key.token!=picture.pointer_source || !can_start_retained_acquire(key)) return {};
     return timing.nominal_period/4;
+}
 }
 
 void configure_surface() {
