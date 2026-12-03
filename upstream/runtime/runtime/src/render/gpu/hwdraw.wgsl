@@ -727,7 +727,7 @@ fn vs_world_raster_depth(v: WorldIndex,@builtin(vertex_index) vertex_index: u32)
 // The input is an ordered candidate roster, not executable draw arguments.
 // One GPU invocation owns one homogeneous state bucket and writes its
 // visible list in authored order. firstInstance selects the roster ID in
-// the instance-rate vertex stream, including with D3D12 ExecuteIndirect.
+// the instance-rate vertex stream.
 const WORLD_INDIRECT_LIMIT: u32 = 128u;
 struct WorldIndirectCandidate {
     low: vec4f,
@@ -773,17 +773,12 @@ fn indirect_load_pose(candidate: WorldIndirectCandidate) {
     world_camera=WorldCamera(indirect_camera_matrix(j),indirect_camera_matrix(j+16u),indirect_camera4(j+32u));
 }
 
-override INDIRECT_LOCAL_VERTEX_INDEX: bool = false;
-
 @vertex
 fn vs_world_indirect(v: WorldIndex,@location(1) candidate_id: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
     let candidate=indirect_input.candidates[candidate_id];
     indirect_load_pose(candidate);
     world_setup_base=candidate.offsets.z;
-    // DX12 uses a draw-local vertex ID for the indirect command signature.
-    // Recover the page index used by the shared primitive metadata lookup.
-    let index=vertex_index+select(0u,candidate.geometry.y,INDIRECT_LOCAL_VERTEX_INDEX);
-    var out=world_vertex_output(v,candidate.geometry.z,index);
+    var out=world_vertex_output(v,candidate.geometry.z,vertex_index);
     out.si|=WORLD_SETUP_WORDS|world_setup_base;
     return out;
 }

@@ -24,7 +24,6 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include <SDL.h>
 #include <SDL_syswm.h>
 #ifdef __APPLE__
-#include <SDL_metal.h>
 #include <mach/mach.h>
 #endif
 #ifndef _WIN32
@@ -92,7 +91,7 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #endif
 #ifdef PS2_GPU
 #include "../runtime/src/render/gpu/gpu.hpp"  // retained presentation/deadline owner
-#include "../runtime/src/render/gpu/overlay.hpp"  // the quick menu's panel in the WebGPU present pass
+#include "../runtime/src/render/gpu/overlay.hpp"  // the quick menu's panel in the Vulkan present pass
 #endif
 
 namespace {
@@ -120,9 +119,6 @@ std::uint16_t g_pad_triggers[2]{};
 at1_host_input::Cursor g_cursor;
 
 SDL_Window *g_window = nullptr;
-#ifdef __APPLE__
-SDL_MetalView g_metal_view = nullptr;
-#endif
 ps2sound::OutputDeviceRecovery g_audio;
 void recover_audio_device();
 void audio_device_event(const SDL_AudioDeviceEvent&);
@@ -215,20 +211,13 @@ void refresh_title() {
     SDL_SetWindowTitle(g_window, title.c_str());
 }
 
-#ifdef __APPLE__
-void destroy_metal_view() {
-    if (!g_metal_view) return;
-    SDL_Metal_DestroyView(g_metal_view);
-    g_metal_view = nullptr;
-}
-#endif
 
 bool attach_gpu() {
 
     SDL_SysWMinfo info;
     SDL_VERSION(&info.version);
     if (!SDL_GetWindowWMInfo(g_window, &info)) {
-        std::fprintf(stderr, "[window] WebGPU attach refused: SDL WMInfo: %s\n", SDL_GetError());
+        std::fprintf(stderr, "[window] Vulkan attach refused: SDL WMInfo: %s\n", SDL_GetError());
         return false;
     }
     ps2::WindowTarget target;
@@ -237,14 +226,6 @@ bool attach_gpu() {
     target.width = static_cast<std::uint32_t>(w);
     target.height = static_cast<std::uint32_t>(h);
     switch (info.subsystem) {
-#if defined(__APPLE__) && defined(SDL_VIDEO_DRIVER_COCOA)
-    case SDL_SYSWM_COCOA:
-        g_metal_view = SDL_Metal_CreateView(g_window);
-        if (!g_metal_view) return false;
-        target.kind = ps2::WindowTarget::Metal;
-        target.surface = SDL_Metal_GetLayer(g_metal_view);
-        break;
-#endif
 #if defined(SDL_VIDEO_DRIVER_X11)
     case SDL_SYSWM_X11:
         target.kind = ps2::WindowTarget::X11;
@@ -267,15 +248,12 @@ bool attach_gpu() {
         break;
 #endif
     default:
-        std::fprintf(stderr, "[window] WebGPU attach refused: unsupported SDL subsystem=%d\n", int(info.subsystem));
+        std::fprintf(stderr, "[window] Vulkan attach refused: unsupported SDL subsystem=%d\n", int(info.subsystem));
         return false;
     }
-    // attach_window initializes GS against this target before device/shaders.
+    // attach_window selects the native Vulkan adapter against this surface.
     const bool attached = ps2::attach_window(target);
-    if (!attached) std::fprintf(stderr, "[window] WebGPU attach refused downstream: kind=%d drawable=%dx%d\n", int(target.kind), w, h);
-#ifdef __APPLE__
-    if (!attached) destroy_metal_view();
-#endif
+    if (!attached) std::fprintf(stderr, "[window] Vulkan attach refused downstream: kind=%d drawable=%dx%d\n", int(target.kind), w, h);
     return attached;
 }
 
@@ -3434,7 +3412,7 @@ int run_window(const std::function<int()> &emulate) {
     ps2::renderer::gpu::set_scheduled_presentation(g_scheduled_gpu,ps2::wake_render_thread);
 #endif
     std::fprintf(stderr, "[present] scheduling=%s; repeats are native presents, not new game pictures\n",
-                 g_scheduled_gpu ? "independent WebGPU deadline" : "source-bound capture");
+                 g_scheduled_gpu ? "independent Vulkan deadline" : "source-bound capture");
     if (!threads) {
         report_presentation_settings(false);
         ps2::g_options.on_vblank = on_vblank;
@@ -3447,9 +3425,6 @@ int run_window(const std::function<int()> &emulate) {
         report_presentation_statistics();
         if(ps2::tail_trace::defer_slow_steps()) ps2::tail_trace::slow_journal().finish(stderr);
         host_presentation::finish_source_ack_route();
-#ifdef __APPLE__
-        destroy_metal_view();
-#endif
         return result;
     }
     // Keep presentation on the simulation edge. On Windows, the renderer
@@ -3697,9 +3672,6 @@ int run_window(const std::function<int()> &emulate) {
     if (result == 0) ps2::renderer::gpu::save_vulkan_pipeline_cache();
 #endif
     report_presentation_statistics();
-#ifdef __APPLE__
-    destroy_metal_view();
-#endif
     g_cursor.release();
     if (g_card.state.load() == 0) SDL_Quit();  // a key card still open is on a thread inside SDL: the program ends without taking SDL down under it
     ps2::tail_trace::finish_events(stderr);

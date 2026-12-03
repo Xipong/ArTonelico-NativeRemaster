@@ -1,5 +1,5 @@
 #pragma once
-// Whether the built-in draw program is created without wgpu's run-time checks (see gpu.cpp, PS2_GPU_TRUSTED).
+// Whether the built-in draw program is created without additional Naga run-time checks (see gpu.cpp, PS2_GPU_TRUSTED).
 // Default: on for Intel graphics (PCI vendor id 0x8086) in a Windows build, off everywhere else. The variable overrides
 // on any platform: "1" on, "0" off, anything else (or not set) keeps the default.
 #include <cstdint>

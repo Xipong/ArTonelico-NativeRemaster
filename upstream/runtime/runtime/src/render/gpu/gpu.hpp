@@ -35,7 +35,7 @@ struct DisplaySource {
 };
 
 struct SurfaceTarget {
-    enum Kind { X11, Wayland, Win32, Metal } kind;
+    enum Kind { X11, Wayland, Win32, Xcb } kind;
     void *display;
     std::uint64_t window;
     void *surface;

@@ -447,7 +447,7 @@ bool MaterialPipeline::init(At1HalDevice device, NearDepth depth, Interpolation 
     const auto layout=make_layout(std::array{materials_});
     const auto coverage_layout=make_layout(std::array{materials_,materials_});
     // The sprite uniform keeps its group 2 shader slot. Ordinary sprite
-    // entry points do not read group 1 and need no DX12 root table there.
+    // entry points do not read group 1 and need no descriptor set there.
     const auto sprite_layout=make_layout(std::array{materials_,empty,sprites_});
     const auto sprite_coverage_layout=make_layout(std::array{materials_,materials_,sprites_});
     at1HalBindGroupLayoutRelease(empty);

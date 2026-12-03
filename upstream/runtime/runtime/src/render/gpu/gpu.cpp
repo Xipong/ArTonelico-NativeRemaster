@@ -838,7 +838,7 @@ void native_scene_extent(std::uint32_t w, std::uint32_t h, std::uint32_t sw, std
 
 using native_storage::Words;
 
-static const char *g_shader_backend = "unselected";
+static constexpr const char *g_shader_backend = "vulkan";
 
 // The submit thread can stage source data, finish the encoder, submit, and
 // present while the render owner begins the next frame. The handoff carries
@@ -2947,74 +2947,6 @@ void attrs(std::uint32_t *rec, int n, const Vertex &v, bool fst, const Vertex *c
 
 Mode g_current_mode = Mode::off;
 
-#ifdef _WIN32
-extern "C" unsigned long __stdcall GetModuleFileNameW(void *module, wchar_t *name, unsigned long size);
-#endif
-
-// The full path of dxcompiler.dll when it and dxil.dll sit next to the program (scripts/fetch_dxc.sh, copied by CMake), else "".
-// PS2_DX12_COMPILER=fxc leaves DXC out, =dxc says so when it cannot be used; unset: DXC when the two files are there.
-static std::string find_dxc() {
-#ifdef _WIN32
-    const std::string want = [] {
-        std::string v = os::env("PS2_DX12_COMPILER");
-        for (char &c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        return v;
-    }();
-    if (!want.empty() && want != "fxc" && want != "dxc") std::fprintf(stderr, "[gpu] PS2_DX12_COMPILER=%s is not fxc or dxc: ignored\n", want.c_str());
-    if (want == "fxc") return {};
-    wchar_t buf[1024] = {};
-    const unsigned long n = GetModuleFileNameW(nullptr, buf, 1024);
-    if (n == 0 || n >= 1024) return {};
-    const std::filesystem::path dir = std::filesystem::path(std::wstring(buf, n)).parent_path();
-    std::error_code ec;
-    if (std::filesystem::exists(dir / "dxcompiler.dll", ec) && std::filesystem::exists(dir / "dxil.dll", ec)) return os::utf8(dir / "dxcompiler.dll");
-    if (want == "dxc") std::fprintf(stderr, "[gpu] PS2_DX12_COMPILER=dxc: dxcompiler.dll and dxil.dll are not next to the program (scripts/fetch_dxc.sh): DXC unavailable\n");
-#endif
-    return {};
-}
-
-// A private build can ship a project-owned, immutable bytecode table. This is
-// still DXC on DX12: a table miss compiles with the original SDK, and a helper
-// which cannot load is tried again with the named vendor DLL before FXC.
-static std::string qualified_dxc(const std::string &vendor) {
-#ifdef _WIN32
-    if (!vendor.empty() && os::env("AT1_DXC_PRECOMPILED_QUALIFY") == "1") {
-        const auto path = os::path(vendor).parent_path() / "at1-dxc-precompiled.dll";
-        std::error_code error;
-        if (std::filesystem::is_regular_file(std::filesystem::symlink_status(path, error)))
-            return os::utf8(path);
-        std::fprintf(stderr, "[at1-dxc-pack] status=helper-unavailable; using vendor DXC\n");
-    }
-#else
-    (void)vendor;
-#endif
-    return {};
-}
-
-static const char *g_dx12_compiler = nullptr;  // "DXC" or "FXC" once Direct3D 12 is open
-
-struct BackendTry {
-    std::uint32_t backends;
-    const char *name;
-};
-
-// Keep the routing rule CPU-testable. Vulkan emits SPIR-V directly, avoiding the
-// HLSL -> FXC/DXC compile at every process start. This is not a disk cache: the
-// HAL adapter currently creates pipelines without an application disk cache.
-// Driver-internal caches, if any, are not an application contract.
-static bool backend_order(std::string requested, bool windows, std::vector<BackendTry> &order) {
-    order.clear();
-    for (char &c : requested) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (requested == "vulkan") order.push_back({At1HalInstanceBackend_Vulkan, "Vulkan"});
-    else if (requested == "dx12" || requested == "d3d12") order.push_back({At1HalInstanceBackend_DX12, "Direct3D 12"});
-    else if (!requested.empty()) return false;
-    else if (windows) {
-        order.push_back({At1HalInstanceBackend_Vulkan, "Vulkan"});
-        order.push_back({At1HalInstanceBackend_DX12, "Direct3D 12"});
-    } else order.push_back({At1HalInstanceBackend_Primary, "the best API"});
-    return true;
-}
-
 static bool prepare_surface(const SurfaceTarget &target);
 static bool window_scene_extents_fit(std::uint32_t width, std::uint32_t height, int percent);
 
@@ -3027,25 +2959,18 @@ static bool surface_capabilities(At1HalAdapter adapter, At1HalSurfaceCapabilitie
     return false;
 }
 
-// A failed graphics API candidate releases all of its startup resources.
-// Headless renderer tests can explicitly request a CPU WGPU device.
-static bool open_backend(std::uint32_t backends, const char *name, const std::string &dxc_dll, const SurfaceTarget *target = nullptr) {
+// Startup either creates the complete native Vulkan device or releases all
+// resources. Headless probes may explicitly request a CPU Vulkan adapter.
+static bool open_vulkan(const SurfaceTarget *target = nullptr) {
+    constexpr const char *name = "Vulkan 1.3";
     const bool software_probe = !target && std::getenv("AT1_TEST_SOFTWARE_ADAPTER") != nullptr;
     auto id = AT1_HAL_CONTEXT_DESCRIPTOR_INIT;
-    id.backends = backends;
-    // Direct3D 12 turns the WGSL into HLSL and compiles that: with Microsoft's DXC (dxcompiler.dll + dxil.dll) or, without it, with the
-    // old FXC that comes with Windows. A non-empty dxc_dll is the full path of dxcompiler.dll (dxil.dll sits beside it).
-    if (!dxc_dll.empty()) {
-        id.dx12ShaderCompiler = At1HalDx12Compiler_Dxc;
-        id.dxcPath = At1HalStringView{dxc_dll.data(), dxc_dll.size()};
-    } else {
-        id.dx12ShaderCompiler = At1HalDx12Compiler_Fxc;
-    }
-    if (os::env("PS2_GPU_WGPU_LOG")=="1") {
+    id.backends = At1HalInstanceBackend_Vulkan;
+    if (os::env("PS2_GPU_VULKAN_LOG")=="1") {
         at1HalSetLogCallback(+[](At1HalLogLevel level,At1HalStringView message,void *) {
             if (!message.data) return;
             const auto length=message.length==AT1_HAL_STRLEN ? std::strlen(message.data) : message.length;
-            std::fprintf(stderr,"[wgpu] level=%u %.*s\n",unsigned(level),
+            std::fprintf(stderr,"[vulkan] level=%u %.*s\n",unsigned(level),
                 int(std::min<std::size_t>(length,4096)),message.data);
         },nullptr);
         at1HalSetLogLevel(At1HalLogLevel_Warn);
@@ -3068,7 +2993,7 @@ static bool open_backend(std::uint32_t backends, const char *name, const std::st
         g_instance = nullptr;
         return false;
     };
-    // A compute-capable adapter may not support this actual HWND/layer. Select
+    // A compute-capable adapter may not support this native window. Select
     // against the instance-owned surface before creating any device or shaders.
     if (target && !prepare_surface(*target)) return give_up();
     At1HalAdapterOptions options = AT1_HAL_ADAPTER_OPTIONS_INIT;
@@ -3080,7 +3005,6 @@ static bool open_backend(std::uint32_t backends, const char *name, const std::st
         std::fprintf(stderr, "[gpu] no adapter for %s\n", name);
         return give_up();
     }
-    bool selected_dx12 = false;
     g_vendor_id = 0;
     At1HalAdapterInfo info = AT1_HAL_ADAPTER_INFO_INIT;
     if (at1HalAdapterGetInfo(adapter, &info) != At1HalStatus_Success) {
@@ -3088,24 +3012,19 @@ static bool open_backend(std::uint32_t backends, const char *name, const std::st
         return give_up();
     }
     {
-        // Instance masks must not be mistaken for the actually selected API.
-        if ((backends == At1HalInstanceBackend_Vulkan && info.backendType != At1HalBackendType_Vulkan) ||
-            (backends == At1HalInstanceBackend_DX12 && info.backendType != At1HalBackendType_D3D12)) {
-            std::fprintf(stderr, "[gpu] %s request selected a different API (%d): refusing backend substitution\n", name, static_cast<int>(info.backendType));
+        if (info.backendType != At1HalBackendType_Vulkan) {
+            std::fprintf(stderr, "[gpu] native Vulkan context returned an incompatible API (%d)\n", static_cast<int>(info.backendType));
             at1HalAdapterInfoFreeMembers(info);
             return give_up();
         }
-        selected_dx12 = info.backendType == At1HalBackendType_D3D12;
         g_vendor_id = info.vendorID;
         g_discrete_adapter = info.adapterType == At1HalAdapterType_DiscreteGPU;
-        const char *api = info.backendType == At1HalBackendType_Vulkan ? "Vulkan" : info.backendType == At1HalBackendType_D3D12 ? "Direct3D 12" : info.backendType == At1HalBackendType_Metal ? "Metal" : "other";
-        g_shader_backend = info.backendType == At1HalBackendType_Vulkan ? "vulkan" : selected_dx12 ? "dx12" : info.backendType == At1HalBackendType_Metal ? "metal" : "other";
         const bool software = info.adapterType == At1HalAdapterType_CPU;
         if (software && !software_probe)
             std::fprintf(stderr, "[gpu] %s CPU adapter refused (%.*s): native graphics requires a hardware adapter\n",
                 name, static_cast<int>(info.device.length), info.device.data);
         else
-            std::fprintf(stderr, "[gpu] %.*s (%.*s) on %s%s\n", static_cast<int>(info.device.length), info.device.data, static_cast<int>(info.description.length), info.description.data, api, software ? " (software adapter)" : "");
+            std::fprintf(stderr, "[gpu] %.*s (%.*s) on %s%s\n", static_cast<int>(info.device.length), info.device.data, static_cast<int>(info.description.length), info.description.data, name, software ? " (software adapter)" : "");
         at1HalAdapterInfoFreeMembers(info);
         if (software && !software_probe) return give_up();
     }
@@ -3144,52 +3063,21 @@ static bool open_backend(std::uint32_t backends, const char *name, const std::st
         return give_up();
     }
 #ifdef _WIN32
-    g_save_vulkan_pipeline_cache = target && info.backendType == At1HalBackendType_Vulkan &&
-        vulkan_pipeline_cache::enable(g_device);
+    g_save_vulkan_pipeline_cache = target && vulkan_pipeline_cache::enable(g_device);
 #endif
     g_adapter = adapter;
-    // The requested backend mask may include DX12 even when wgpu selects Metal or Vulkan.
-    g_dx12_compiler = selected_dx12 ? (dxc_dll.empty() ? "FXC" : "DXC") : nullptr;
     return true;
 }
 
-static bool select_backend([[maybe_unused]] bool windows, const SurfaceTarget *target = nullptr) {
-    std::vector<BackendTry> order;
-    const std::string requested_backend = os::env("PS2_GPU_BACKEND");
-    const bool forced = !requested_backend.empty();
-    if (!backend_order(requested_backend, windows, order)) {
-        std::fprintf(stderr, "[gpu] invalid PS2_GPU_BACKEND=%s: expected vulkan, dx12 or d3d12; refusing implicit backend\n", requested_backend.c_str());
+static bool select_vulkan(const SurfaceTarget *target = nullptr) {
+    auto requested = os::env("PS2_GPU_BACKEND");
+    for (char &c : requested) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (!requested.empty() && requested != "vulkan") {
+        std::fprintf(stderr, "[gpu] PS2_GPU_BACKEND=%s is unsupported: this renderer requires native Vulkan 1.3\n", requested.c_str());
         return false;
     }
-    const BackendTry *chosen = nullptr;
-    for (const BackendTry &candidate : order) {
-        const bool dx12 = (candidate.backends & At1HalInstanceBackend_DX12) != 0;
-        // A compatible Vulkan adapter needs no Windows HLSL compiler.
-        const auto dxc = dx12 ? find_dxc() : std::string{};
-        const auto precompiled = dx12 ? qualified_dxc(dxc) : std::string{};
-        bool opened = !precompiled.empty() && open_backend(candidate.backends,candidate.name,precompiled,target);
-        if (opened) std::fprintf(stderr, "[gpu] DX12 startup uses the private precompiled DXIL helper\n");
-        if (!opened && !dxc.empty())
-            opened = open_backend(candidate.backends,candidate.name,dxc,target);
-        if (!opened) {
-            if (!dxc.empty()) std::fprintf(stderr, "[gpu] Direct3D 12 could not start with DXC: trying FXC\n");
-            opened = open_backend(candidate.backends,candidate.name,{},target);
-        }
-        if (opened) {
-            chosen = &candidate;
-            break;
-        }
-    }
-    if (!chosen) {
-        if (forced) std::fprintf(stderr, "[gpu] requested PS2_GPU_BACKEND=%s is unavailable\n", order[0].name);
-        return false;
-    }
-    if (forced) std::fprintf(stderr, "[gpu] graphics API: %s (asked for by PS2_GPU_BACKEND)\n", chosen->name);
-    else if (chosen == &order[0] && order.size() > 1) std::fprintf(stderr, "[gpu] graphics API: %s (startup-first Windows default; PS2_GPU_BACKEND=dx12 restores the HLSL route)\n", chosen->name);
-    else if (order.size() > 1) std::fprintf(stderr, "[gpu] graphics API: %s (%s could not be used, see above)\n", chosen->name, order[0].name);
-    if (g_dx12_compiler) std::fprintf(stderr, "[gpu] Direct3D 12 shader compiler: %s (PS2_DX12_COMPILER=fxc|dxc picks)\n", g_dx12_compiler);
-    if (std::strcmp(g_shader_backend, "vulkan") == 0)
-        std::fprintf(stderr, "[gpu] shader route: WGSL -> SPIR-V -> Vulkan driver (no FXC/DXC); direct HAL pipeline creation\n");
+    if (!open_vulkan(target)) return false;
+    std::fprintf(stderr, "[gpu] shader route: WGSL -> Naga -> SPIR-V -> native Vulkan 1.3\n");
     return true;
 }
 
@@ -3237,13 +3125,8 @@ bool init(Mode m, const SurfaceTarget *target) {
     };
     const bool early_locale = target && target->width && target->height && !locale_root.empty();
     if (early_locale) configure_hd(at1::hd::Consumer::UserHdLoading::background);
-#ifdef _WIN32
-    const bool windows = true;
-#else
-    const bool windows = false;
-#endif
-    if (!select_backend(windows, target)) {
-        std::fprintf(stderr, "[video] native PC scene could not select a %s WGPU adapter\n",
+    if (!select_vulkan(target)) {
+        std::fprintf(stderr, "[video] native PC scene could not select a %s Vulkan 1.3 adapter\n",
             target ? "surface-compatible hardware" : "headless");
         return false;
     }
@@ -3298,10 +3181,9 @@ bool init(Mode m, const SurfaceTarget *target) {
     At1HalShaderModuleDescriptor md = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
     md.code = view(kNativeCanvasShader);
     const auto compile_start = std::chrono::steady_clock::now();
-    // wgpu normally adds its own run-time checks to the shader: every buffer index clamped where the graphics API does not
-    // bound it already, and a counter in every loop that breaks out after very many rounds. native_canvas.wgsl keeps its indices inside
-    // its buffers itself (the explicit bounds there) and all its loops end, so PS2_GPU_TRUSTED=1 makes
-    // the built-in draw program without them (the HAL adapter's at1HalCompileTrustedShader). On by default only for Intel graphics on Windows (trusted.hpp), where it was measured (a laptop).
+    // Naga adds bounds and bounded-loop checks to ordinary shaders. The
+    // built-in canvas has explicit bounds and finite loops; its measured
+    // trusted mode can omit those additional checks (trusted.hpp).
 #ifdef _WIN32
     const bool is_windows = true;
 #else
@@ -3309,7 +3191,7 @@ bool init(Mode m, const SurfaceTarget *target) {
 #endif
     const char *trusted_why = "";
     const bool trusted = trusted_shader(g_vendor_id, is_windows, os::env("PS2_GPU_TRUSTED"), &trusted_why);
-    if (trusted) std::fprintf(stderr, "[gpu] draw program without wgpu's run-time checks (%s)\n", trusted_why);
+    if (trusted) std::fprintf(stderr, "[gpu] draw program without additional Naga run-time checks (%s)\n", trusted_why);
     // All compiler lanes join before this module can be released.
     const auto module = std::unique_ptr<std::remove_pointer_t<At1HalShaderModule>, decltype([](At1HalShaderModule value) {
         at1HalShaderModuleRelease(value);
@@ -3319,23 +3201,21 @@ bool init(Mode m, const SurfaceTarget *target) {
         std::fprintf(stderr, "[gpu] shader module creation failed on %s; refusing partial renderer\n", g_shader_backend);
         throw std::runtime_error("GPU shader module creation failed");
     }
-    std::fprintf(stderr, "[shader-startup] backend=%s compiler=%s stage=module ms=%.0f\n", g_shader_backend, g_dx12_compiler ? g_dx12_compiler : "native",
+    std::fprintf(stderr, "[shader-startup] backend=%s compiler=%s stage=module ms=%.0f\n", g_shader_backend, "naga",
                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
     // Explicit caption groups also work without an editable text table.
     // Compile the material lane when any such group can publish a canvas.
     battle::active = battle::requested(os::env("PS2_AT1_NATIVE_LABELS"),os::env("PS2_AT1_BATTLE_TEXT"),
         os::env("PS2_AT1_NATIVE_BATTLE_NAMES"),os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS"),
         os::env("PS2_AT1_NATIVE_BATTLE_HEADINGS"),os::env("PS2_AT1_NATIVE_BATTLE_STATS"));
-    const bool vulkan=std::strcmp(g_shader_backend,"vulkan")==0;
     ensure_capacity();
 
     if (window_scene) {
-        hw::Context hc{g_device, g_queue, g_layout, g_scale, kNativeCanvasShader, vulkan, post::drain, g_discrete_adapter,
+        hw::Context hc{g_device, g_queue, g_layout, g_scale, kNativeCanvasShader, true, post::drain, g_discrete_adapter,
             [] { return motion::optional_finish.idle(); }};
         // The canvas uses the checked native canvas shader. A trusted
         // transfer module must never silently relax canvas runtime checks.
         hc.startup_canvas_module=trusted ? nullptr : module.get();
-        hc.indirect_vertex_index_is_local=std::strcmp(g_shader_backend,"dx12")==0;
         g_pc_scene = hw::scene_init(hc);
         if (!g_pc_scene) throw std::runtime_error("native PC scene initialization failed");
         const auto authored_ready=hw::authored_scene_init(g_device,g_queue);
@@ -4566,20 +4446,13 @@ static bool prepare_surface(const SurfaceTarget &target) {
         return same;
     }
     At1HalNativeSurfaceKind kind{};
-#if defined(_WIN32)
-    if (target.kind != SurfaceTarget::Win32) {
-        std::fprintf(stderr, "[gpu] surface attach refused: expected Win32 target, kind=%d\n", int(target.kind));
-        return false;
+    switch (target.kind) {
+    case SurfaceTarget::Win32: kind = At1HalNativeSurfaceKind_Win32; break;
+    case SurfaceTarget::X11: kind = At1HalNativeSurfaceKind_Xlib; break;
+    case SurfaceTarget::Xcb: kind = At1HalNativeSurfaceKind_Xcb; break;
+    case SurfaceTarget::Wayland: kind = At1HalNativeSurfaceKind_Wayland; break;
+    default: return false;
     }
-    kind = At1HalNativeSurfaceKind_Win32;
-#elif defined(__APPLE__)
-    if (target.kind != SurfaceTarget::Metal || !target.surface) return false;
-    kind = At1HalNativeSurfaceKind_Metal;
-#else
-    if (target.kind == SurfaceTarget::X11) kind = At1HalNativeSurfaceKind_Xlib;
-    else if (target.kind == SurfaceTarget::Wayland) kind = At1HalNativeSurfaceKind_Wayland;
-    else return false;
-#endif
     const At1HalSurfaceDescriptor sd{kind, target.display, target.surface, target.window};
     g_surface = at1HalCreateSurface(g_instance, &sd);
     if (!g_surface) {
