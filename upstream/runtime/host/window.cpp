@@ -2580,7 +2580,11 @@ WaitLog g_waits;
 // Columns: frame number, milliseconds since the previous frame, CPU milliseconds all the threads used meanwhile, milliseconds the emulation
 // thread waited for the window thread and for the sound, shapes drawn, sound queued (ms).
 struct FrameLog {
+    // Long QA captures can retain their log in the CRT buffer until the EE stops.
+    // The usual live timing stream still flushes every 60 frames.
+    static constexpr std::size_t deferred_buffer_size = 4 * 1024 * 1024;
     std::FILE *file = nullptr;
+    std::unique_ptr<char[]> deferred_buffer;
     std::uint64_t last_counter = 0, last_prims = 0;
     double last_cpu = 0;
     bool start() {
@@ -2593,6 +2597,15 @@ struct FrameLog {
             std::fprintf(stderr, "[frame-timing] cannot create a new timing log\n");
             return false;
         }
+        if (ps2::os::env("AT1_FRAME_LOG_DEFER_FLUSH_QA") == "1") {
+            deferred_buffer = std::make_unique_for_overwrite<char[]>(deferred_buffer_size);
+            if (std::setvbuf(file, deferred_buffer.get(), _IOFBF, deferred_buffer_size) != 0) {
+                std::fprintf(stderr, "[frame-timing] cannot set the QA timing buffer\n");
+                finish();
+                return false;
+            }
+            std::fputs("[frame-timing] QA deferred disk flush enabled\n", stderr);
+        }
         last_counter = last_prims = 0;
         last_cpu = 0;
         std::fprintf(file, "frame wall_ms cpu_ms wait_window_ms wait_sound_ms shapes audio_ms\n");
@@ -2601,19 +2614,26 @@ struct FrameLog {
     void finish() {
         if (file) std::fclose(file);
         file = nullptr;
+        deferred_buffer.reset();
     }
     void frame(double wait_window_ms, double wait_sound_ms, double queued_ms) {
         const std::uint64_t now = SDL_GetPerformanceCounter();
         const double cpu = process_cpu_seconds();
         const std::uint64_t prims = ps2::primitives_drawn();
-        if (last_counter)
-            std::fprintf(file, "%llu %.2f %.2f %.2f %.2f %llu %.0f\n", static_cast<unsigned long long>(ps2::frames_run()),
+        const auto source = ps2::frames_run();
+        if (last_counter) {
+            const ps2::hitch_history::Scope row("frame-log-row", "ee", source, 0, 0, std::chrono::milliseconds(1));
+            std::fprintf(file, "%llu %.2f %.2f %.2f %.2f %llu %.0f\n", static_cast<unsigned long long>(source),
                          static_cast<double>(now - last_counter) * 1000.0 / static_cast<double>(SDL_GetPerformanceFrequency()), (cpu - last_cpu) * 1000.0,
                          wait_window_ms, wait_sound_ms, static_cast<unsigned long long>(prims - last_prims), queued_ms);
+        }
         last_counter = now;
         last_cpu = cpu;
         last_prims = prims;
-        if (ps2::frames_run() % 60 == 0) std::fflush(file);
+        if (!deferred_buffer && source % 60 == 0) {
+            const ps2::hitch_history::Scope flush("frame-log-flush", "ee", source, 0, 0, std::chrono::milliseconds(1));
+            std::fflush(file);
+        }
     }
 };
 FrameLog g_frame_log;
