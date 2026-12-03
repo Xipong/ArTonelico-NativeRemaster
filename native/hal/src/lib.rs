@@ -81,6 +81,19 @@ pub(crate) fn message_view(value: &str) -> ffi::At1HalStringView {
     }
 }
 
+// Opt-in synchronous host diagnostics: keep the last entered Vulkan call
+// visible even if the ICD raises an access violation and never returns.
+pub(crate) fn trace_vulkan_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("AT1_HAL_TRACE").is_some_and(|v| v == "1"))
+}
+
+pub(crate) fn trace_vulkan(args: std::fmt::Arguments<'_>) {
+    if trace_vulkan_enabled() {
+        eprintln!("[at1-vulkan-trace] {args}");
+    }
+}
+
 /// Identifies the declaration layout used by standalone GPU fixtures.
 #[no_mangle]
 pub extern "C" fn at1HalAbiVersion() -> u32 {
