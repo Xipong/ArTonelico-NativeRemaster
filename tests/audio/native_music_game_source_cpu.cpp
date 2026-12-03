@@ -1,5 +1,6 @@
 #include "at1_native_music.hpp"
 #include "ps2/native_lossless_game.hpp"
+#include "original_music_replacement_fixture.hpp"
 #include "ps2/memory.hpp"
 #include <cassert>
 #include <cstring>
@@ -17,7 +18,7 @@ bool provide(void*ctx,const ReplacementRequest&r){auto &x=*static_cast<Context*>
  if(x.throwing)throw 1;return !x.fail;
 }
 const char *manifest;
-Cpu setup(Context&ctx,unsigned headerBytes=64,unsigned version=4,bool admitted=true,unsigned total=64,unsigned parsedLoop=0,unsigned rawLoop=0){std::memset(g_ram,0,sizeof(g_ram));(void)ctx;assert(ps2::iop::native_music::configure_game_lossless(retail_sha256,manifest));disable_trace();
+Cpu setup(Context&ctx,unsigned headerBytes=64,unsigned version=4,bool admitted=true,unsigned total=64,unsigned parsedLoop=0,unsigned rawLoop=0){std::memset(g_ram,0,sizeof(g_ram));(void)ctx;assert(original_music_fixture::configure(retail_sha256,manifest));disable_trace();
  w(H+4,T);w(T+4,D);w(T+8,0x7000);w(D+8,J);w(D+120,0x3a1728);w(D+124,T);w(D+128,0x398558);w(D+132,D);w(D+136,999);
  g_ram[D+12]=3;g_ram[D+13]=4;g_ram[D+14]=2;g_ram[D+15]=18;
  w(D+16,32);w(D+20,48000);w(D+24,total);w(D+80,2);w(D+84,18);w(D+88,32);
@@ -45,7 +46,7 @@ int main(int argc,char**argv) {
  c=setup(context,40,4,false,64,1);{const std::vector<std::uint8_t> before(g_ram,g_ram+kRamSize);replacement_observe(c,0x399688);assert(!replacement_stats().frames&&!std::memcmp(before.data(),g_ram,kRamSize));}
  c=setup(context,64,4,false,64,0,2);replacement_observe(c,0x399688);assert(!replacement_stats().frames);
  manifest=argv[1];c=setup(context);invalidate_replacement_bindings();replacement_observe(c,0x399688);assert(replacement_stats().frames==0);
- assert(!ps2::iop::native_music::configure_game_lossless("wrong",manifest));
- ps2::iop::native_music::disable_game_lossless();assert(!replacement_stats().enabled);
+ assert(!original_music_fixture::configure("wrong",manifest));
+ original_music_fixture::disable();assert(!replacement_stats().enabled);
  std::cout<<"manifest/WAV through witnessed game PCM completion, original-counter mapping and reset fallback PASS\n";return 0;
 }

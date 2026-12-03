@@ -1,6 +1,5 @@
 #include "ps2/native_lossless_game.hpp"
 #include "native_lossless_music.hpp"
-#include "native_music_replacement.hpp"
 #include "at1_audio_contract.hpp"
 #include "at1_resource_selection.hpp"
 #include <ostream>
@@ -9,9 +8,9 @@
 
 namespace ps2::iop::native_music {
 namespace {
-LosslessMusicCatalog catalog;
-std::optional<GamePcmReplacement> replacement;
+std::shared_ptr<LosslessMusicCatalog> catalog;
 }
+std::shared_ptr<PcmSource> game_lossless_source() { return catalog; }
 int inspect_game_lossless_pack(const std::filesystem::path &manifest,std::ostream &out,bool deep_pcm) {
     LosslessMusicCatalog inspected;std::string error;
     bool valid=false;
@@ -50,17 +49,16 @@ int inspect_game_lossless_pack(const std::filesystem::path &manifest,std::ostrea
     return candidates?0:3;
 }
 void disable_game_lossless() {
-    at1_native_music::configure_replacement({},nullptr);
-    replacement.reset();
-    catalog.clear();
+    catalog.reset();
 }
 bool configure_game_lossless(std::string_view verified_boot_sha256,const std::filesystem::path &manifest) {
     disable_game_lossless();
     const auto selected=at1::resource_selection::select(manifest);
     if(!selected.replaced() || verified_boot_sha256!=at1_native_music::retail_sha256)return false;
     at1::resource_selection::verify(selected,at1::resource_selection::Shape::file);
-    if(!catalog.load_manifest(selected.path))return false;
-    replacement.emplace(catalog);
-    return at1_native_music::configure_replacement(verified_boot_sha256,GamePcmReplacement::callback,&*replacement);
+    auto next = std::make_shared<LosslessMusicCatalog>();
+    if (!next->load_manifest(selected.path)) return false;
+    catalog = std::move(next);
+    return true;
 }
 }

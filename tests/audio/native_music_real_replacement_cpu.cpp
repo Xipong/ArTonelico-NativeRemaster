@@ -13,6 +13,7 @@
 #include "ps2/mmi.hpp"
 #include "at1_native_music.hpp"
 #include "ps2/native_lossless_game.hpp"
+#include "original_music_replacement_fixture.hpp"
 #include <span>
 namespace ps2 {alignas(16) std::uint8_t g_ram[32*1024*1024]{};std::uint8_t g_spr[16384]{};}
 namespace proof {using namespace ps2;
@@ -144,7 +145,7 @@ int main(int argc,char**argv){using namespace proof;using namespace gen;assert(a
  // Explicitly supplied start/header observations, not execution of AFS startup.
  constexpr unsigned H=0x68000,HEAD=0x69000;unsigned member=0;std::memcpy(&member,prefix.data()+16+2304+8192,4);std::memcpy(ram.data()+HEAD,prefix.data()+16+2304+8192+4,40);
  st32(H+4,QT);st32(D+8,J);st8(D+12,3);st8(D+13,4);st8(D+15,18);st32(D+16,32);st32(D+20,48000);st32(D+80,2);st32(D+84,18);st32(D+88,32);st32(D+120,0x3a1728);st32(D+124,QT);st32(D+128,0x398558);st32(D+132,D);
- auto manifest=std::string(argv[3])+(mode=="--wrong-length"?".wrong.manifest":".manifest");assert(ps2::iop::native_music::configure_game_lossless(ps2::at1_native_music::retail_sha256,manifest));
+ auto manifest=std::string(argv[3])+(mode=="--wrong-length"?".wrong.manifest":".manifest");assert(original_music_fixture::configure(ps2::at1_native_music::retail_sha256,manifest));
  auto observe=cpu();set32(observe.r[4],H);set32(observe.r[5],0);set32(observe.r[6],member+(mode=="--wrong-source"?1:0));ps2::at1_native_music::replacement_observe(observe,0x3aa378);set32(observe.r[31],0x3aa408);ps2::at1_native_music::replacement_observe(observe,0x3a7968);
  set32(observe.r[16],H);set32(observe.r[17],0);set32(observe.r[18],member+(mode=="--wrong-source"?1:0));st8(H+1,1);ps2::at1_native_music::replacement_observe(observe,0x3aa4a8);set32(observe.r[16],QT);ps2::at1_native_music::replacement_observe(observe,0x3a13d4);
  st32(observe.r[29].w[0],HEAD);st32(observe.r[29].w[0]+4,40);set32(observe.r[16],compressed);set32(observe.r[19],QT);set32(observe.r[18],D);set32(observe.r[17],40);ps2::at1_native_music::replacement_observe(observe,0x3a1608);assert(ps2::at1_native_music::replacement_stats().headers==(expect_replacement?1u:0u));

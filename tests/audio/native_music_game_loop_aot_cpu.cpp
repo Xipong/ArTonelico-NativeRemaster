@@ -68,7 +68,7 @@ int main(int argc,char**argv){using namespace proof;using proof::ld32;using proo
  std::vector<std::uint8_t> reference(kRamSize);Cpu reference_cpu{};
  for(unsigned pass=0;pass<2;++pass){
   Context context;setup(context,header,version,false,total); // finite header must reject loop pack
-  ps2::iop::native_music::configure_game_lossless(retail_sha256,manifest);
+  original_music_fixture::configure(retail_sha256,manifest);
   st16(D+36,1);w(D+40,start);w(D+44,header+start/32*36);w(D+48,total);w(D+52,header+total/32*36);
   const auto off=version==3?22u:34u;g_ram[HEAD+off+1]=1;
   be(HEAD+off+6,start);be(HEAD+off+10,header+start/32*36);be(HEAD+off+14,total);be(HEAD+off+18,header+total/32*36);

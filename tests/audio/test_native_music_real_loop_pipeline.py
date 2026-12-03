@@ -90,7 +90,7 @@ class RealPipeline(unittest.TestCase):
    fixture='#include <fstream>\n'+fixture
    fixture=fixture.replace('const unsigned total=start+length,header=64;',f'const unsigned total=start+length,header={header_bytes};')
    fixture=fixture.replace('  Context context;setup(context,header,version,false,total);',f'  Context context;setup(context,header,version,false,{frames});')
-   marker='  ps2::iop::native_music::configure_game_lossless(retail_sha256,manifest);'
+   marker='  original_music_fixture::configure(retail_sha256,manifest);'
    fixture=fixture.replace(marker,marker+'\n  {std::ifstream h(std::filesystem::path(manifest).parent_path()/"private-header.bin",std::ios::binary);h.read((char*)g_ram+HEAD,header);assert(unsigned(h.gcount())==header);}')
    fixture=fixture.replace('st16(D+36,1);',f'st16(D+36,1);st16(D+38,{int.from_bytes(raw_header[38:40],"big")});w(D+32,{int.from_bytes(raw_header[32:34],"big",signed=True)});')
    fixture=fixture.replace('.w[0]=17;','.w[0]=85;')
@@ -102,7 +102,7 @@ class RealPipeline(unittest.TestCase):
    fixture=fixture.replace(marker,'   const unsigned tail=segment?total:start;st16(J+40,sample(tail-1,false));st16(J+44,sample(tail-2,false));st16(J+42,sample(tail-1,true));st16(J+46,sample(tail-2,true));\n'+marker+'\n   assert(proof::ld16(J+40)==std::uint16_t(sample(start-1,false))&&proof::ld16(J+44)==std::uint16_t(sample(start-2,false))&&proof::ld16(J+42)==std::uint16_t(sample(start-1,true))&&proof::ld16(J+46)==std::uint16_t(sample(start-2,true)));')
    fixture=fixture.replace('assert(!std::memcmp(g_ram,reference.data(),L));assert(!std::memcmp(g_ram+R+8192,reference.data()+R+8192,kRamSize-R-8192));','assert(!std::memcmp(g_ram,reference.data(),kRamSize));')
    cpp=tmp/'pipeline.cpp';cpp.write_text(fixture);exe=tmp/'pipeline';runtime=ROOT/'upstream/runtime/runtime/src/iop'
-   cmd=[os.environ.get('CXX','g++'),'-std=c++20','-O1','-Wno-unused-label','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(ROOT/'tests'),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime),str(cpp),str(ROOT/'native/at1_native_music.cpp'),str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),'-o',str(exe)]
+   cmd=[os.environ.get('CXX','g++'),'-std=c++20','-O1','-Wno-unused-label','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(ROOT/'tests'),'-I'+str(ROOT/'tests/audio'),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime),str(cpp),str(ROOT/'native/at1_native_music.cpp'),str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),'-o',str(exe)]
    subprocess.run(cmd,check=True,timeout=90)
    (tmp/'private-header.bin').write_bytes(raw_header)
    manifest=tmp/'manifest.txt'

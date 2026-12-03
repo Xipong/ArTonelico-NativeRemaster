@@ -113,6 +113,28 @@ void Decoder::reset() {
     loop_state_ = {}; loop_saved_ = false; rendered_ = loops_ = 0;
     status_ = Status::playing; error_ = "";
 }
+bool Decoder::seek_playback(std::uint64_t frames) {
+    if (!header_.samples || status_ == Status::error) return false;
+    const bool looping = looping_ && header_.has_loop;
+    std::uint64_t source_frame = frames, wraps = 0;
+    if (looping && frames >= header_.loop_end) {
+        const auto length = header_.loop_end - header_.loop_start;
+        wraps = (frames - header_.loop_start) / length;
+        source_frame = header_.loop_start + (frames - header_.loop_start) % length;
+    }
+    if (source_frame > header_.samples) return false;
+    reset();
+    looping_ = false;
+    std::array<std::int16_t, 512> scratch;
+    while (state_.position < source_frame) {
+        const auto count = std::min<std::uint64_t>(scratch.size() / 2, source_frame - state_.position);
+        if (render(std::span(scratch).first(count * 2)) != count) return false;
+    }
+    looping_ = looping;
+    rendered_ = frames;
+    loops_ = wraps;
+    return true;
+}
 void Decoder::pause(bool value) {
     if (value && status_ == Status::playing) status_ = Status::paused;
     else if (!value && status_ == Status::paused) status_ = Status::playing;

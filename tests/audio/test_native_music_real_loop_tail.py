@@ -107,7 +107,7 @@ class RealTailPipeline(unittest.TestCase):
    fixture=checked_replace(fixture,'assert(!std::memcmp(g_ram,reference.data(),L));assert(!std::memcmp(g_ram+R+8192,reference.data()+R+8192,kRamSize-R-8192));','assert(!std::memcmp(g_ram,reference.data(),kRamSize));')
    fixture=checked_replace(fixture,'  replacement_observe(c,0x3a1608);','  const std::vector<std::uint8_t> header_before(g_ram,g_ram+kRamSize);replacement_observe(c,0x3a1608);if(fault==6||fault==7||fault==8)assert(!replacement_stats().frames&&!std::memcmp(header_before.data(),g_ram,kRamSize));')
    cpp=tmp/'pipeline.cpp';cpp.write_text(fixture);exe=tmp/'pipeline';runtime=ROOT/'upstream/runtime/runtime/src/iop'
-   cmd=[os.environ.get('CXX','g++'),'-std=c++20','-O1','-Wno-unused-label','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(ROOT/'tests'),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime),str(cpp),str(ROOT/'native/at1_native_music.cpp'),str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),'-o',str(exe)]
+   cmd=[os.environ.get('CXX','g++'),'-std=c++20','-O1','-Wno-unused-label','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(ROOT/'tests'),'-I'+str(ROOT/'tests/audio'),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime),str(cpp),str(ROOT/'native/at1_native_music.cpp'),str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),'-o',str(exe)]
    subprocess.run(cmd,check=True,timeout=90)
    (tmp/'private-header.bin').write_bytes(raw_header);manifest=tmp/'manifest.txt';manifest.write_text(f'AT1_LOSSLESS_MUSIC_V3\n0 32 "private-reference.wav" {start} {end} - -\n')
    for fault in [0,6,8,9,10]:

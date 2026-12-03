@@ -30,6 +30,7 @@ class Decoder {
 public:
     bool open(Source source);
     void reset();
+    bool seek_playback(std::uint64_t rendered_frames);
     void pause(bool value);
     void stop();
     void set_looping(bool value) { looping_ = value; }

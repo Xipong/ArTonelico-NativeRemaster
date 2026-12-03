@@ -116,7 +116,7 @@ bool *block_end(const Voice &v) {
 }
 std::uint16_t g_spdif_out = 0, g_spdif_mode = 0, g_spdif_media = 0;
 std::function<void(const std::int16_t *, std::size_t)> g_sink;
-NativeMonoInput g_native_mono_input;
+NativeStreamInput g_native_stream_input;
 std::function<void()> g_output_discontinuity_sink;
 std::uint64_t g_next_tick = 0;
 bool g_tick_pending = false;
@@ -515,10 +515,10 @@ void feed_input(int core) {
 }
 
 void render_input(int core, const Routing &route, std::int32_t *dry, std::int32_t *wet,
-                  std::int16_t &raw_l, std::int16_t &raw_r, std::int32_t mono = 0) {
+                  std::int16_t &raw_l, std::int16_t &raw_r, const std::int32_t *stream = nullptr) {
     Core &k = g_cores[core];
-    if (!k.input_count && !mono) return;
-    std::int32_t left = mono, right = mono;
+    if (!k.input_count && !stream) return;
+    std::int32_t left = stream ? stream[0] : 0, right = stream ? stream[1] : 0;
     if (k.input_count) {
         const unsigned slot = k.input_read;
         check_irq(kInputBase[core] + slot, 1);
@@ -529,8 +529,8 @@ void render_input(int core, const Routing &route, std::int32_t *dry, std::int32_
     }
     // The retail CRI bus saturates its 32-bit stream sum symmetrically before
     // it sends PCM16 to BVol. Apply the same bounds when adding native cues.
-    raw_l = static_cast<std::int16_t>(mono ? std::clamp(left, -32767, 32767) : left);
-    raw_r = static_cast<std::int16_t>(mono ? std::clamp(right, -32767, 32767) : right);
+    raw_l = static_cast<std::int16_t>(stream ? std::clamp(left, -32767, 32767) : left);
+    raw_r = static_cast<std::int16_t>(stream ? std::clamp(right, -32767, 32767) : right);
     const std::int32_t l = raw_l * static_cast<std::int16_t>(k.bvol[0]) >> 15;
     const std::int32_t r = raw_r * static_cast<std::int16_t>(k.bvol[1]) >> 15;
     dry[0] += l;
@@ -544,11 +544,11 @@ void render_input(int core, const Routing &route, std::int32_t *dry, std::int32_
 // not a second decoder/sink. SSE2 is baseline on the x64 production target;
 // other targets, short tails and interrupt-bearing spans keep render_input.
 void render_inputs(int core, const Routing &route, std::int32_t (*dry)[2], std::int32_t (*wet)[2],
-                   std::int16_t *raw_l, std::int16_t *raw_r, const std::int32_t *mono = nullptr) {
+                   std::int16_t *raw_l, std::int16_t *raw_r, const std::int32_t (*stream)[2] = nullptr) {
     std::int16_t unused[2];
-    if (mono) {
+    if (stream) {
         for (unsigned n = 0; n < kBatch; ++n)
-            render_input(core, route, dry[n], wet[n], unused[0], unused[1], mono[n]);
+            render_input(core, route, dry[n], wet[n], unused[0], unused[1], stream[n]);
         return;
     }
     unsigned n = 0;
@@ -701,8 +701,8 @@ void tick() {
     std::int16_t out[kBatch * 2];
     std::int32_t sum[2][kBatch][2] = {}, wet[2][kBatch][2] = {}, echo[2][kBatch][2] = {};
     std::int16_t rings[2][8][kBatch] = {};
-    std::int32_t mono[kBatch]{};
-    const bool mono_present = g_native_mono_input && g_native_mono_input(mono, kBatch);
+    std::int32_t stream[kBatch][2]{};
+    const bool stream_present = g_native_stream_input && g_native_stream_input(stream, kBatch);
     static const bool count = std::getenv("PS2_SPU2_COUNT") != nullptr;
     static std::uint64_t ticks = 0, active = 0, phases[5] = {};
     for (int c = 0; c < 2; ++c) {
@@ -725,7 +725,7 @@ void tick() {
             rings[c][5][n] = clamp16(sum[c][n][1]);
         }
         render_inputs(c, route, sum[c], wet[c], c ? nullptr : rings[0][0], c ? nullptr : rings[0][1],
-                      c && mono_present ? mono : nullptr);
+                      c && stream_present ? stream : nullptr);
         if (route.reverb) {
             run_reverb(g_cores[c], g_next_tick / (2 * kCyclesPerSample), wet[c], echo[c], g_reverb_history[c]);
             for (unsigned n = 0; n < kBatch; ++n) {
@@ -1108,7 +1108,7 @@ void dma_stop(int core) {
 }
 
 void set_sink(std::function<void(const std::int16_t *, std::size_t)> sink) { g_sink = std::move(sink); }
-void set_native_mono_input(NativeMonoInput input) { g_native_mono_input = input; }
+void set_native_stream_input(NativeStreamInput input) { g_native_stream_input = input; }
 void set_output_discontinuity_sink(std::function<void()> sink) { g_output_discontinuity_sink = std::move(sink); }
 void output_discontinuity() { if (g_output_discontinuity_sink) g_output_discontinuity_sink(); }
 

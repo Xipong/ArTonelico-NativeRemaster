@@ -23,8 +23,8 @@ void dma_stop(int core);
 void dump_audio(const char *path);
 void dump_voices();
 void set_sink(std::function<void(const std::int16_t *samples, std::size_t frames)> sink);
-using NativeMonoInput = bool (*)(std::int32_t *mono, std::size_t frames);
-void set_native_mono_input(NativeMonoInput);
+using NativeStreamInput = bool (*)(std::int32_t (*stereo)[2], std::size_t frames);
+void set_native_stream_input(NativeStreamInput);
 // Both callbacks belong to the serialized producer/EE owner. A discontinuity
 // revokes queued host output before reset/load starts, including failed loads.
 // The host callback must only request a callback-thread flush; it must not wait

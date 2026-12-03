@@ -127,13 +127,13 @@ void native_mono_consumer() {
     constexpr std::int16_t input[3][2] = {{-31000, 31000}, {-31000, 31000}, {-32768, 32767}};
     spu::Routing route;
     route.input_wet[0] = route.input_wet[1] = true;
-    constexpr std::int32_t mono[] = {-2000, 2000, 0};
+    constexpr std::int32_t stream[2][2] = {{-2000, -2000}, {2000, 2000}};
     constexpr std::int16_t expected[3][2] = {{-32767, 29000}, {-29000, 32767}, {-32768, 32767}};
     for (unsigned index = 0; index < 3; ++index) {
         std::memcpy(core.input[index], input[index], sizeof(input[index]));
         std::int32_t dry[2]{}, wet[2]{};
         std::int16_t raw_l{}, raw_r{};
-        spu::render_input(1, route, dry, wet, raw_l, raw_r, mono[index]);
+        spu::render_input(1, route, dry, wet, raw_l, raw_r, index < 2 ? stream[index] : nullptr);
         check(raw_l == expected[index][0] && raw_r == expected[index][1], "retail CRI accumulator PCM bounds");
         check(dry[0] == (expected[index][0] * 0x6000 >> 15) &&
               dry[1] == (expected[index][1] * 0x4000 >> 15) &&

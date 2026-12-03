@@ -118,7 +118,7 @@ class RealEndPipeline(unittest.TestCase):
    fixture=checked_replace(fixture,'fault!=9&&fault!=10&&','fault!=9&&fault!=10&&fault!=11&&fault!=12&&')
    fixture=checked_replace(fixture,'    original_done::run(c,0x399688);','    for(unsigned i=frames;i<decoded;++i){assert(proof::load<std::int16_t>(L+(position+i)*2)==sample(begin+offset+i,false)&&proof::load<std::int16_t>(R+(position+i)*2)==sample(begin+offset+i,true));}\n    original_done::run(c,0x399688);')
    cpp=tmp/'pipeline.cpp';cpp.write_text(fixture);exe=tmp/'pipeline';runtime=ROOT/'upstream/runtime/runtime/src/iop'
-   cmd=[os.environ.get('CXX','g++'),'-std=c++20','-O1','-Wno-unused-label','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(ROOT/'tests'),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime),str(cpp),str(ROOT/'native/at1_native_music.cpp'),str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),'-o',str(exe)]
+   cmd=[os.environ.get('CXX','g++'),'-std=c++20','-O1','-Wno-unused-label','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(ROOT/'tests'),'-I'+str(ROOT/'tests/audio'),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime),str(cpp),str(ROOT/'native/at1_native_music.cpp'),str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),'-o',str(exe)]
    subprocess.run(cmd,check=True,timeout=90)
    (tmp/'private-header.bin').write_bytes(raw_header);manifest=tmp/'manifest.txt';manifest.write_text(f'AT1_LOSSLESS_MUSIC_V3\n0 17 "private-reference.wav" {start} {end} - -\n')
    for mode in (1,2,3):

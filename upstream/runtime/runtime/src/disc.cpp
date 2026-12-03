@@ -238,6 +238,15 @@ NativeFile open_native_file(const std::string &name) {
     }};
 }
 
+NativeFile open_native_stream_member(std::uint32_t member) {
+    if (!g_native_layout) return {};
+    const auto size = g_native_layout->stream_member_size(member);
+    if (!size) return {};
+    return {g_mount, size, [layout = g_native_layout, member](std::uint64_t offset, void *out, std::size_t bytes) {
+        layout->read_stream_member(member, offset, out, bytes);
+    }};
+}
+
 std::optional<ArchiveMember> archive_member(std::string_view name) {
     if (!g_native_layout) return {};
     const auto member = g_native_layout->archive_member(name);

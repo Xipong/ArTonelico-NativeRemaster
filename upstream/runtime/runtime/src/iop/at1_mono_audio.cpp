@@ -1,8 +1,10 @@
 #include "at1_mono_audio.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/generated.hpp"
+#include "ps2/native_lossless_game.hpp"
 #include "ps2/state.hpp"
 #include "native_adx.hpp"
+#include "native_music_source.hpp"
 #include "spu2.hpp"
 #include <algorithm>
 #include <array>
@@ -26,8 +28,13 @@ constexpr std::array archives{
 constexpr std::array member_counts{190u, 1000u, 1000u, 1000u, 1000u, 1000u, 1000u, 2000u, 1000u, 1000u, 1000u};
 constexpr std::uint32_t member_limit = 1u << 20;
 constexpr std::uint32_t slot_count = 2;
+constexpr std::uint32_t warm_slot = slot_count * 2;
 constexpr std::uint32_t mixer_rate = 48000;
 constexpr std::uint32_t phase_one = 1u << 15;
+constexpr std::size_t stream_window = 64 * 1024;
+constexpr std::size_t stream_frames = 4096;
+constexpr std::array event_music_members{0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u,
+                                         13u, 15u, 45u, 78u, 111u, 113u, 114u, 116u, 117u, 118u, 119u};
 
 struct Member {
     std::uint32_t offset{}, bytes{};
@@ -35,6 +42,25 @@ struct Member {
 struct Bank {
     disc::NativeFile file;
     std::vector<Member> members;
+};
+
+struct WarmMember {
+    std::uint32_t bank{}, member{};
+    disc::NativeFile source;
+    bool primed{};
+    std::once_flag once;
+    std::vector<std::uint8_t> prefix;
+
+    void prepare() {
+        std::call_once(once, [&] {
+            try {
+                prefix.resize(std::min<std::uint64_t>(stream_window, source.size));
+                source.read(0, prefix.data(), prefix.size());
+            } catch (const std::exception &) {
+                prefix.clear();
+            }
+        });
+    }
 };
 
 std::uint32_t le32(const std::uint8_t *p) {
@@ -69,16 +95,19 @@ Bank open_bank(unsigned bank) {
 }
 
 struct Load {
-    disc::NativeFile file;
-    Member range;
+    std::shared_ptr<WarmMember> member;
     std::vector<std::int16_t> pcm;
     std::uint32_t sample_rate{};
     std::atomic<bool> ready{false};
 
     void read() noexcept {
         try {
-            std::vector<std::uint8_t> encoded(range.bytes);
-            file.read(range.offset, encoded.data(), encoded.size());
+            if (member->primed) member->prepare();
+            std::vector<std::uint8_t> encoded(member->source.size);
+            const auto reused = member->prefix.size();
+            std::copy(member->prefix.begin(), member->prefix.end(), encoded.begin());
+            if (reused < encoded.size())
+                member->source.read(reused, encoded.data() + reused, encoded.size() - reused);
             sample_rate = iop::native_adx::decode_mono(encoded, pcm);
         } catch (const std::exception &) {
             pcm.clear();
@@ -99,7 +128,7 @@ public:
         thread_.join();
     }
 
-    void set(unsigned slot, std::shared_ptr<Load> request) {
+    void set(unsigned slot, std::function<void()> request) {
         {
             std::lock_guard lock(mutex_);
             queue_[slot] = {std::move(request), order_++};
@@ -109,30 +138,143 @@ public:
 
 private:
     struct Request {
-        std::shared_ptr<Load> load;
+        std::function<void()> work;
         std::uint64_t order{};
     };
 
     void run() {
         for (;;) {
-            std::shared_ptr<Load> load;
+            std::function<void()> work;
             {
                 std::unique_lock lock(mutex_);
-                wake_.wait(lock, [&] { return stop_ || queue_[0].load || queue_[1].load; });
+                wake_.wait(lock, [&] {
+                    return stop_ || std::any_of(queue_.begin(), queue_.end(), [](const auto &entry) { return bool(entry.work); });
+                });
                 if (stop_) return;
-                const unsigned slot = !queue_[0].load || (queue_[1].load && queue_[1].order < queue_[0].order);
-                load = std::move(queue_[slot].load);
+                auto next = queue_.end();
+                for (auto entry = queue_.begin(); entry != queue_.end(); ++entry)
+                    if (entry->work && (next == queue_.end() || entry->order < next->order)) next = entry;
+                work = std::move(next->work);
             }
-            load->read();
+            work();
         }
     }
 
-    std::array<Request, slot_count> queue_{};
+    std::array<Request, warm_slot + 1> queue_{};
     std::uint64_t order_{};
     std::mutex mutex_;
     std::condition_variable wake_;
     bool stop_{};
     std::thread thread_;
+};
+
+using iop::native_adx::Decoder;
+using iop::native_music::PcmSource;
+
+struct MusicStream {
+    struct Chunk {
+        std::atomic<bool> ready{false};
+        std::array<std::int16_t, stream_frames * 2> pcm;
+        std::size_t frames{};
+        bool last{};
+    };
+
+    std::shared_ptr<WarmMember> member;
+    std::shared_ptr<PcmSource> replacement;
+    std::array<Chunk, 2> chunks;
+    std::atomic<bool> scheduled{false};
+    std::uint64_t produced{};
+
+    void fill() noexcept {
+        for (auto count = 0u; count < chunks.size() && !terminal_; ++count) {
+            auto &chunk = chunks[write_chunk_];
+            if (chunk.ready.load(std::memory_order_acquire)) break;
+            try {
+                if (!opened_) open();
+                chunk.frames = render(chunk.pcm);
+                terminal_ = chunk.frames < stream_frames ||
+                            (!decoder_.header().has_loop && produced + chunk.frames == decoder_.header().samples);
+                produced += chunk.frames;
+            } catch (const std::exception &) {
+                chunk.frames = 0;
+                terminal_ = true;
+            }
+            chunk.last = terminal_;
+            chunk.ready.store(true, std::memory_order_release);
+            write_chunk_ = (write_chunk_ + 1) % chunks.size();
+        }
+        scheduled.store(false, std::memory_order_release);
+        scheduled.notify_all();
+    }
+
+private:
+    void open() {
+        if (member->primed) member->prepare();
+        if (!decoder_.open({member->source.size, [this](std::uint64_t offset, std::span<std::uint8_t> out) {
+                return read(offset, out);
+            }})) throw std::runtime_error("invalid music cue header");
+        const auto &h = decoder_.header();
+        if (!h.has_loop && produced > h.samples) throw std::runtime_error("invalid music cue position");
+        decoder_.set_looping(h.has_loop);
+        if (replacement) {
+            const auto description = replacement->describe({0, member->member});
+            const bool compatible = description && iop::native_music::valid_stereo_source(*description) &&
+                description->frame_count == h.samples &&
+                ((!h.has_loop && !description->loop) ||
+                 (h.has_loop && description->loop && description->loop->begin == h.loop_start &&
+                  description->loop->end == h.loop_end));
+            if (!compatible) replacement.reset();
+        }
+        if (!replacement && produced && !decoder_.seek_playback(produced))
+            throw std::runtime_error("invalid music cue position");
+        opened_ = true;
+    }
+
+    bool read(std::uint64_t offset, std::span<std::uint8_t> out) {
+        if (offset > member->source.size || out.size() > member->source.size - offset) return false;
+        if (offset <= member->prefix.size() && out.size() <= member->prefix.size() - offset) {
+            std::copy_n(member->prefix.data() + offset, out.size(), out.data());
+            return true;
+        }
+        if (offset < page_offset_ || offset - page_offset_ > page_size_ ||
+            out.size() > page_size_ - (offset - page_offset_)) {
+            const auto length = std::min<std::uint64_t>(page_.size(), member->source.size - offset);
+            member->source.read(offset, page_.data(), length);
+            page_offset_ = offset;
+            page_size_ = length;
+        }
+        std::copy_n(page_.data() + (offset - page_offset_), out.size(), out.data());
+        return true;
+    }
+
+    std::size_t render(std::span<std::int16_t> out) {
+        if (replacement) {
+            const auto &h = decoder_.header();
+            const auto count = h.has_loop ? stream_frames : std::min<std::uint64_t>(stream_frames, h.samples - produced);
+            if (!count) return 0;
+            std::array<std::int16_t, stream_frames> left, right;
+            if (replacement->replace({0, member->member}, produced,
+                                     std::span(left).first(count), std::span(right).first(count))) {
+                for (std::size_t i = 0; i < count; ++i) {
+                    out[i * 2] = left[i];
+                    out[i * 2 + 1] = right[i];
+                }
+                return count;
+            }
+            // The installed original remains the content source if the
+            // configured replacement can no longer publish a stereo block.
+            replacement.reset();
+            if (!decoder_.seek_playback(produced)) return 0;
+        }
+        return decoder_.render(out);
+    }
+
+    Decoder decoder_;
+    std::array<std::uint8_t, stream_window> page_;
+    std::uint64_t page_offset_{};
+    std::size_t page_size_{};
+    unsigned write_chunk_{};
+    bool opened_{}, terminal_{};
 };
 
 enum class Phase : std::uint8_t { inactive, queued, playing, ended };
@@ -148,12 +290,49 @@ struct Slot {
     std::vector<std::int16_t> pcm;
 };
 
+struct MusicSlot {
+    std::shared_ptr<MusicStream> stream;
+    std::uint64_t played{};
+    std::uint32_t member{UINT32_MAX};
+    std::size_t chunk_pos{};
+    unsigned read_chunk{};
+    std::int16_t attenuation{};
+    std::int32_t gain{255};
+    bool paused{};
+};
+
 std::unique_ptr<Loader> loader;
 std::array<Bank, archives.size()> banks;
 std::array<Slot, slot_count> slots;
+std::array<MusicSlot, slot_count> music;
+std::shared_ptr<WarmMember> warm;
 std::uint64_t game_tick{};
 std::uint64_t mount{};
 bool initialized{};
+
+std::shared_ptr<WarmMember> open_member(unsigned bank, unsigned member) {
+    if (warm && warm->bank == bank && warm->member == member) return warm;
+    disc::NativeFile source;
+    if (!bank) {
+        source = disc::open_native_stream_member(member);
+    } else if (bank <= banks.size()) {
+        const auto &archive = banks[bank - 1];
+        if (member >= archive.members.size()) return {};
+        const auto range = archive.members[member];
+        source = {archive.file.mount, range.bytes, [file = archive.file, range]
+                 (std::uint64_t offset, void *out, std::size_t count) {
+            if (offset > range.bytes || count > range.bytes - offset)
+                throw std::runtime_error("AFS member read outside its extent");
+            file.read(range.offset + offset, out, count);
+        }};
+    }
+    if (!source.read || source.mount != mount) return {};
+    auto result = std::make_shared<WarmMember>();
+    result->bank = bank;
+    result->member = member;
+    result->source = std::move(source);
+    return result;
+}
 
 void silence(Slot &slot) {
     const unsigned index = static_cast<unsigned>(&slot - slots.data());
@@ -165,21 +344,20 @@ void silence(Slot &slot) {
 
 void fetch(unsigned index, bool immediate = false) {
     auto &slot = slots[index];
-    const auto &bank = banks[slot.bank - 1];
-    if (slot.member >= bank.members.size()) {
+    auto member = open_member(slot.bank, slot.member);
+    if (!member) {
         silence(slot);
         return;
     }
     slot.request = std::make_shared<Load>();
-    slot.request->file = bank.file;
-    slot.request->range = bank.members[slot.member];
+    slot.request->member = std::move(member);
     if (immediate) slot.request->read();
-    else loader->set(index, slot.request);
+    else loader->set(index, [request = slot.request] { request->read(); });
 }
 
 bool ready(Slot &slot) {
     if (!slot.request || !slot.request->ready.load(std::memory_order_acquire)) return false;
-    if (slot.request->file.mount != mount || !slot.request->sample_rate) {
+    if (slot.request->member->source.mount != mount || !slot.request->sample_rate) {
         silence(slot);
         return false;
     }
@@ -199,9 +377,70 @@ bool ready(Slot &slot) {
     return true;
 }
 
-bool mix(std::int32_t *mono, std::size_t frames) {
-    if (!initialized || !disc::native_read_current(mount)) return false;
+void stop_music(unsigned index) {
+    if (music[index].stream && loader) loader->set(slot_count + index, {});
+    music[index].stream.reset();
+}
+
+void fill_music(unsigned index) {
+    if (auto stream = music[index].stream; !stream->scheduled.exchange(true, std::memory_order_acq_rel))
+        loader->set(slot_count + index, [stream] { stream->fill(); });
+}
+
+void fetch_music(unsigned index, bool immediate = false) {
+    auto &slot = music[index];
+    auto member = open_member(0, slot.member);
+    if (!member) return;
+    slot.stream = std::make_shared<MusicStream>();
+    slot.stream->member = std::move(member);
+    slot.stream->replacement = iop::native_music::game_lossless_source();
+    slot.stream->produced = slot.played;
+    slot.read_chunk = 0;
+    slot.chunk_pos = 0;
+    fill_music(index);
+    if (immediate) slot.stream->scheduled.wait(true);
+}
+
+bool mix_music(std::int32_t (*bus)[2], std::size_t frames) {
     bool produced = false;
+    for (unsigned index = 0; index < music.size(); ++index) {
+        auto &slot = music[index];
+        if (!slot.stream || slot.paused) continue;
+        std::size_t pos = 0;
+        while (pos < frames) {
+            auto &chunk = slot.stream->chunks[slot.read_chunk];
+            if (!chunk.ready.load(std::memory_order_acquire)) {
+                fill_music(index);
+                break;
+            }
+            const auto count = std::min(frames - pos, chunk.frames - slot.chunk_pos);
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto at = (slot.chunk_pos + i) * 2;
+                // A hard-panned CRI lane at gain 255 bypasses multiplication.
+                bus[pos + i][0] += slot.gain == 255 ? chunk.pcm[at] : (chunk.pcm[at] * slot.gain) >> 8;
+                bus[pos + i][1] += slot.gain == 255 ? chunk.pcm[at + 1] : (chunk.pcm[at + 1] * slot.gain) >> 8;
+            }
+            slot.played += count;
+            slot.chunk_pos += count;
+            pos += count;
+            if (slot.chunk_pos != chunk.frames) continue;
+            if (chunk.last) {
+                stop_music(index);
+                break;
+            }
+            chunk.ready.store(false, std::memory_order_release);
+            slot.read_chunk = (slot.read_chunk + 1) % slot.stream->chunks.size();
+            slot.chunk_pos = 0;
+            fill_music(index);
+        }
+        produced |= pos != 0;
+    }
+    return produced;
+}
+
+bool mix(std::int32_t (*bus)[2], std::size_t frames) {
+    if (!initialized || !disc::native_read_current(mount)) return false;
+    bool produced = mix_music(bus, frames);
     for (auto &slot : slots) {
         if (slot.phase == Phase::queued) ready(slot);
         if (slot.phase != Phase::playing || slot.paused) continue;
@@ -215,7 +454,9 @@ bool mix(std::int32_t *mono, std::size_t frames) {
             const std::int32_t previous = index ? slot.pcm[index - 1] : 0;
             auto sample = previous;
             if (fraction) sample += ((slot.pcm[index] - previous) * fraction) >> 15;
-            mono[i] += (sample * slot.gain) >> 8;
+            const auto output = (sample * slot.gain) >> 8;
+            bus[i][0] += output;
+            bus[i][1] += output;
         }
         slot.output_frame += count;
         produced |= count != 0;
@@ -224,14 +465,17 @@ bool mix(std::int32_t *mono, std::size_t frames) {
     return produced;
 }
 
-void set_gain(Slot &slot, std::int16_t attenuation) {
-    slot.attenuation = attenuation;
+std::int32_t stream_gain(std::int16_t attenuation) {
     const auto db = std::clamp<std::int32_t>(attenuation, -999, 0);
     // The retail EE lookup at 0x8EF350 truncates its 256-scaled amplitude.
     // CRI_ADXI clamps that value to 255 before rounding the center pan gain.
     const auto volume = static_cast<std::int32_t>(256.0 * std::pow(10.0, db / 200.0));
-    const auto cri_volume = std::min(volume, 255);
-    slot.gain = (cri_volume * 180 + 127) / 255;
+    return std::min(volume, 255);
+}
+
+void set_gain(Slot &slot, std::int16_t attenuation) {
+    slot.attenuation = attenuation;
+    slot.gain = (stream_gain(attenuation) * 180 + 127) / 255;
 }
 
 bool returned(Cpu &cpu) {
@@ -243,11 +487,15 @@ bool returned(Cpu &cpu) {
 
 void reset() {
     for (auto &slot : slots) silence(slot);
+    for (unsigned index = 0; index < music.size(); ++index) stop_music(index);
+    if (loader) loader->set(warm_slot, {});
     slots = {};
+    music = {};
     banks = {};
+    warm.reset();
     game_tick = mount = 0;
     initialized = false;
-    iop::spu2::set_native_mono_input(nullptr);
+    iop::spu2::set_native_stream_input(nullptr);
 }
 
 void initialize() {
@@ -263,15 +511,25 @@ void initialize() {
     }
     if (!loader) loader = std::make_unique<Loader>();
     initialized = true;
-    iop::spu2::set_native_mono_input(mix);
+    iop::spu2::set_native_stream_input(mix);
 }
 
 bool start(Cpu &cpu) {
     const auto bank = cpu.r[4].w[0];
-    if (!bank) return false;
     const auto member = cpu.r[5].w[0];
-    if (!initialized || !disc::native_read_current(mount) ||
-        bank > banks.size() || member >= banks[bank - 1].members.size())
+    if (!initialized || !disc::native_read_current(mount)) return returned(cpu);
+    if (!bank) {
+        if (member >= 121) return returned(cpu);
+        const unsigned index = std::binary_search(event_music_members.begin(), event_music_members.end(), member);
+        auto &slot = music[index];
+        stop_music(index);
+        slot.member = member;
+        slot.played = 0;
+        slot.paused = false;
+        fetch_music(index);
+        return returned(cpu);
+    }
+    if (bank > banks.size() || member >= banks[bank - 1].members.size())
         return returned(cpu);
 
     // The title hard-wires two archive-0 handles and two mono handles. The
@@ -294,9 +552,17 @@ bool start(Cpu &cpu) {
 
 bool control(Cpu &cpu) {
     const auto bank = cpu.r[5].w[0];
-    if (!bank) return false;
     const auto option = cpu.r[4].w[0];
     const auto member = cpu.r[6].w[0];
+    if (!bank) {
+        for (unsigned index = 0; index < music.size(); ++index) {
+            auto &slot = music[index];
+            if (!slot.stream || (member != UINT32_MAX && member != slot.member)) continue;
+            if (option == 0) stop_music(index);
+            if (option == 1 || option == 2) slot.paused = option == 1;
+        }
+        return returned(cpu);
+    }
     for (auto &slot : slots) {
         if (slot.phase == Phase::inactive || slot.bank != bank ||
             (member != UINT32_MAX && member != slot.member))
@@ -308,11 +574,34 @@ bool control(Cpu &cpu) {
 }
 
 bool volume(Cpu &cpu) {
-    if (!cpu.r[4].w[0]) return false;
     const auto filter = cpu.r[5].w[0];
+    const auto attenuation = static_cast<std::int16_t>(cpu.r[6].w[0]);
+    if (!cpu.r[4].w[0]) {
+        const auto gain = stream_gain(attenuation);
+        for (auto &slot : music)
+            if (filter == UINT32_MAX || slot.member == filter) {
+                slot.attenuation = attenuation;
+                slot.gain = gain;
+            }
+        return returned(cpu);
+    }
     for (auto &slot : slots)
         if (filter == UINT32_MAX || (slot.phase != Phase::inactive && slot.member == filter))
-            set_gain(slot, static_cast<std::int16_t>(cpu.r[6].w[0]));
+            set_gain(slot, attenuation);
+    return returned(cpu);
+}
+
+bool prefetch(Cpu &cpu) {
+    if (initialized && disc::native_read_current(mount)) {
+        const auto bank = cpu.r[4].w[0];
+        const auto member = cpu.r[5].w[0];
+        auto request = open_member(bank, member);
+        if (request && request != warm) request->primed = true;
+        warm = std::move(request);
+        if (warm && cpu.r[6].w[0]) warm->prepare();
+        else if (warm) loader->set(warm_slot, [request = warm] { request->prepare(); });
+        else loader->set(warm_slot, {});
+    }
     return returned(cpu);
 }
 
@@ -323,7 +612,7 @@ void heartbeat() {
 }
 
 void source_state(state::Stream &s) {
-    s.tag("mono-adx");
+    s.tag("afs-audio");
     bool active = initialized;
     s.pod(active);
     if (s.loading()) {
@@ -350,6 +639,22 @@ void source_state(state::Stream &s) {
             fetch(index, true);
             if (!ready(slot)) throw std::runtime_error("unable to restore active ADX member");
         }
+    }
+    for (unsigned index = 0; index < music.size(); ++index) {
+        auto &slot = music[index];
+        bool live = bool(slot.stream);
+        s.pod(live);
+        s.pod(slot.member);
+        s.pod(slot.played);
+        s.pod(slot.attenuation);
+        s.pod(slot.paused);
+        if (s.saving()) continue;
+        slot.gain = stream_gain(slot.attenuation);
+        if (!live) continue;
+        if (!active || slot.member >= 121) throw std::runtime_error("invalid music cue state");
+        fetch_music(index, true);
+        if (!slot.stream || !slot.stream->chunks[0].frames)
+            throw std::runtime_error("unable to restore active music cue");
     }
 }
 }

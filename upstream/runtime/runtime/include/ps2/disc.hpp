@@ -41,6 +41,8 @@ struct NativeFile {
     std::function<void(std::uint64_t, void *, std::size_t)> read;
 };
 NativeFile open_native_file(const std::string &name);
+// Archive 0 ADX, relative to one bounded member of the mounted source.
+NativeFile open_native_stream_member(std::uint32_t member);
 // Render/IOP owner prepares an exact worker read against the held mounted
 // layout. The worker only calls read; the owner checks mount before publishing.
 struct NativeRead {
