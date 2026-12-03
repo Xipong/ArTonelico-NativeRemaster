@@ -171,8 +171,6 @@ typedef enum At1HalAddressMode {
 
 typedef enum At1HalBackendType {
     At1HalBackendType_Undefined = 0x00000000,
-    At1HalBackendType_D3D12 = 0x00000004,
-    At1HalBackendType_Metal = 0x00000005,
     At1HalBackendType_Vulkan = 0x00000006,
     At1HalBackendType_Force32 = 0x7FFFFFFF
 } At1HalBackendType;
@@ -372,6 +370,8 @@ typedef enum At1HalSamplerBindingType {
 typedef enum At1HalStatus {
     At1HalStatus_Success = 0x00000001,
     At1HalStatus_Error = 0x00000002,
+    At1HalStatus_Outdated = 0x00000003,
+    At1HalStatus_SurfaceLost = 0x00000004,
     At1HalStatus_Force32 = 0x7FFFFFFF
 } At1HalStatus;
 
@@ -1049,12 +1049,10 @@ typedef struct At1HalDepthStencilState {
 typedef struct At1HalContextDescriptor {
     uint64_t backends;
     uint64_t flags;
-    uint32_t dx12ShaderCompiler;
-    At1HalStringView dxcPath;
 } At1HalContextDescriptor;
 
 #define AT1_HAL_CONTEXT_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalContextDescriptor, { \
-    0 AT1_HAL_COMMA 0 AT1_HAL_COMMA 0 AT1_HAL_COMMA AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
+    0 AT1_HAL_COMMA 0 AT1_HAL_COMMA \
 })
 
 typedef struct At1HalLimits {
@@ -1171,7 +1169,7 @@ typedef enum At1HalNativeSurfaceKind {
     At1HalNativeSurfaceKind_Win32 = 1,
     At1HalNativeSurfaceKind_Xlib = 2,
     At1HalNativeSurfaceKind_Wayland = 3,
-    At1HalNativeSurfaceKind_Metal = 4,
+    At1HalNativeSurfaceKind_Xcb = 5,
 } At1HalNativeSurfaceKind;
 
 typedef struct At1HalSurfaceDescriptor {
@@ -1416,11 +1414,7 @@ typedef At1HalFlags At1HalInstanceBackend;
 
 static const At1HalInstanceBackend At1HalInstanceBackend_Vulkan = 1 << 0;
 
-static const At1HalInstanceBackend At1HalInstanceBackend_Metal = 1 << 2;
-
-static const At1HalInstanceBackend At1HalInstanceBackend_DX12 = 1 << 3;
-
-static const At1HalInstanceBackend At1HalInstanceBackend_Primary = (1 << 0) | (1 << 2) | (1 << 3) | (1 << 5);
+static const At1HalInstanceBackend At1HalInstanceBackend_Primary = 1 << 0;
 
 typedef At1HalFlags At1HalInstanceFlag;
 
@@ -1429,13 +1423,6 @@ static const At1HalInstanceFlag At1HalInstanceFlag_Debug = 1 << 0;
 static const At1HalInstanceFlag At1HalInstanceFlag_Validation = 1 << 1;
 
 static const At1HalInstanceFlag At1HalInstanceFlag_AllowUnderlyingNoncompliantAdapter = 1 << 3;
-
-typedef enum At1HalDx12Compiler
-{
-    At1HalDx12Compiler_Fxc = 0x00000001,
-    At1HalDx12Compiler_Dxc = 0x00000002,
-    At1HalDx12Compiler_Force32 = 0x7FFFFFFF
-} At1HalDx12Compiler;
 
 typedef uint64_t At1HalSubmissionIndex;
 
@@ -1592,9 +1579,10 @@ void at1HalSamplerRelease(At1HalSampler sampler);
 void at1HalShaderModuleRelease(At1HalShaderModule shaderModule);
 void at1HalSurfaceConfigure(At1HalSurface surface, At1HalSurfaceConfiguration const * config);
 At1HalStatus at1HalSurfaceGetCapabilities(At1HalSurface surface, At1HalAdapter adapter, At1HalSurfaceCapabilities * capabilities);
-// With waitForDx12 false, a busy DX12 swapchain returns Timeout without acquiring an image.
-// Other backends use their normal acquisition wait.
-void at1HalSurfaceGetCurrentTexture(At1HalSurface surface, At1HalBool waitForDx12, At1HalSurfaceTexture * surfaceTexture);
+/* wait=false never blocks on frame admission or acquire. Exactly one successful
+ * submission may use an acquired image; all its command buffers belong to that
+ * submission. Vulkan presentation completion is distinct from queue completion. */
+void at1HalSurfaceGetCurrentTexture(At1HalSurface surface, At1HalBool wait, At1HalSurfaceTexture * surfaceTexture);
 At1HalStatus at1HalSurfacePresent(At1HalSurface surface);
 void at1HalSurfaceUnconfigure(At1HalSurface surface);
 void at1HalSurfaceRelease(At1HalSurface surface);
