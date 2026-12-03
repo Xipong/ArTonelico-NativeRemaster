@@ -1291,6 +1291,7 @@ void prepare_selected_catalog() {
         prepare_battle_captions();
         if(!state.faces.empty()) {
             (void)result_images();
+            (void)charge_images();
         }
     }
 }
