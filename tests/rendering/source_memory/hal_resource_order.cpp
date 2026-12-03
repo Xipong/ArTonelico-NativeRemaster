@@ -588,14 +588,19 @@ static void completion(Context &c) {
     At1HalSubmissionIndex submitted = 0;
     for(unsigned i=0;i<2;++i){
         const std::uint32_t value=19+i;at1HalQueueWriteBuffer(c.queue,source,0,&value,sizeof(value));
+        const auto observed_before_submit = at1HalDeviceGetCompletedSubmissionIndex(c.device);
         auto e=c.encoder();at1HalEncoderCopyBufferToBuffer(e,source,0,readback,i*4,4);submitted=c.submit(c.finish(e));
+        require(at1HalDeviceGetCompletedSubmissionIndex(c.device) == observed_before_submit,
+                "completion getter only returns the observed fence without polling or waiting");
         auto callback=AT1_HAL_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;callback.userdata1=&receipts[i];
         callback.callback=[](At1HalQueueWorkDoneStatus status,At1HalStringView,void*p){require(status==At1HalQueueWorkDoneStatus_Success,"queue callback status");++*static_cast<unsigned*>(p);};
         at1HalQueueOnSubmittedWorkDone(c.queue,callback);
     }
     require(submitted > completed_before, "new submission follows the observed completed prefix");
-    require(at1HalDeviceGetCompletedSubmissionIndex(c.device) == completed_before,
-            "completion getter only returns the observed fence without polling or waiting");
+    // Registering a completion callback may poll and publish newly finished
+    // work. Test the passive getter above, before that intentional poll.
+    require(at1HalDeviceGetCompletedSubmissionIndex(c.device) >= completed_before,
+            "callback registration never moves observed completion backwards");
     const auto bytes=c.read(readback,16);std::uint32_t values[2]{};std::memcpy(values,bytes.data(),sizeof(values));
     require(values[0]==19&&values[1]==20,"queue upload prefix values");
     require(receipts[0]==1&&receipts[1]==1,"completion callbacks occur once for their queue prefixes");
