@@ -74,6 +74,7 @@ bool pending_midpoint_turn(){return std::exchange(midpoint_drawable,false);}
 bool canonical_worker_wait=false;
 struct { bool active() const { return canonical_worker_wait; } } retained_acquire;
 bool hold_for_canonical_present(){return canonical_worker_wait;}
+bool prepare_scheduled_source_drawable(){return false;}
 void suspend_presentation(){assert(false);}
 ScheduledMotionPair scheduled_motion_pair(){return {};}
 hp::Clock::time_point scheduled_source_deadline(){
