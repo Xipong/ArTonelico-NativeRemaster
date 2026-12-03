@@ -174,6 +174,58 @@ inline constexpr std::array<WorldWriter,5> world_writers{{
     {0x15d184,0,0x15d594,0x15d5cc,0x15d5f8,0x15d640,0x15d674,0x15d6b8,0x15d6f8,0x15d744,0x15d830,0x15d834},
 }};
 
+inline constexpr unsigned field_light_slots=0xd10de0;
+inline constexpr std::array<int,5> inactive_light_costs{31,47,0,0,0};
+
+inline bool qmap_lights_off() {
+    return !(ld8(field_light_slots+19) | ld8(field_light_slots+51));
+}
+
+inline bool qmap_light_source_matches() {
+    static ram_revision::Proof proof;
+    constexpr unsigned first=0x19de6c,end=0x19e0c8;
+    return proof.check(first,end-first,[] {
+        unsigned hash=2166136261u;
+        for(auto address=first;address<end;++address)
+            hash=(hash^PS2_RAM[address])*16777619u;
+        return hash==0xa0ddf00fu;
+    });
+}
+
+// The inactive-light branch only clears the authored selection bit. Commit
+// a changed bit, then retain the exact scratch register and scheduler effects
+// of the authenticated source. A small budget takes the ordinary EE call so
+// its mid-loop yield can still happen on the original boundary.
+template<unsigned Kind>
+inline bool finish_inactive_light(Cpu &c,unsigned data,unsigned resume,unsigned depth) {
+    static_assert(Kind<2);
+    constexpr int cost=inactive_light_costs[Kind];
+    if(depth>=kMaxDepth || c.budget<cost || !qmap_lights_off() || !qmap_light_source_matches())
+        return false;
+    auto &r=c.r;
+    const auto flags=data+world_records[Kind].flags;
+    const auto value=ld32(flags);
+    set32(r[31],resume);
+    if constexpr(Kind==1) {
+        const auto stack=r[29].w[0],sp=stack-64;
+        set32(r[29],sp);
+        for(unsigned i=0;i<6;++i)st64(sp+8*i,r[16+i].d[0]);
+        st64(sp+48,r[31].d[0]);
+        if(value&1u)st32(flags,value&~1u);
+        set32(r[14],0u-2u);
+        set32(r[29],stack);
+    } else {
+        if(value&1u)st32(flags,value&~1u);
+        set32(r[9],0xd10890);
+        set32(r[10],100);
+        set32(r[11],field_light_slots);
+        set32(r[13],field_light_slots+32);
+        set32(r[14],2);
+    }
+    set32(r[15],Kind==1 ? 64 : 0);c.budget-=cost;c.pc=resume;
+    return true;
+}
+
 // This owner retains the retail material/CLUT and game lighting calls, with
 // their actual continuation PCs. Its guest frame survives yielding callbacks
 // and state saves. No projected scratch or GIF geometry is constructed.
@@ -216,7 +268,8 @@ inline void render_world(Cpu &c,unsigned pc,unsigned depth) {
             // These callbacks own game lighting changes in the source
             // record; neither reads the discarded projected scratch.
             set32(r[4],sp+32);r[5].d[0]=r[16].d[0];
-            if(!invoke(Kind==0 ? 0x19de6c : 0x19df70,flow.light_return))return;
+            if(!finish_inactive_light<Kind>(c,r[16].w[0],flow.light_return,depth) &&
+               !invoke(Kind==0 ? 0x19de6c : 0x19df70,flow.light_return))return;
         }
         goto select_fog;
     }
@@ -594,13 +647,13 @@ struct LocalRejectedPrefix : RosterPages<8> {
     }
 }
 
-// Compact type-50/51 map placements with a resident single-bank image
-// and fully visible fog can use one native roster. A uniform source kind
+// Type-50/51 map placements with a resident single-bank image,
+// inactive lights and fully visible fog can use one native roster. A uniform source kind
 // lets the final member execute the full source epilogue and reproduce
 // the guest scratch state for the section.
 struct LocalStaticQmap {
     using Roster=at1_geometry::WorldPlacementRoster;
-    static constexpr std::array kind_route{0u,0u,0x15f7b8u,0x15f7ccu,0x15f7e0u};
+    static constexpr std::array kind_route{0x15f790u,0x15f7a4u,0x15f7b8u,0x15f7ccu,0x15f7e0u};
     static constexpr unsigned record_bytes=LocalRejectedPrefix::record_bytes;
     static constexpr unsigned kind_table=0x992ea8, type_table=0x992ebc;
     static constexpr unsigned context_mode_table=0x992a80;
@@ -608,7 +661,7 @@ struct LocalStaticQmap {
     static constexpr unsigned tint_address=0xc265d0;
     // 43 for admitted list routing. The item takes 135 or 136,
     // depending on the exact continuation after its native writer.
-    int item_cost() const noexcept {return kind==4 ? 178 : 179;}
+    int item_cost() const noexcept {return (kind==4 ? 178 : 179)+inactive_light_costs[kind];}
 
     unsigned first{},last{},context{},kind{};
     std::uint64_t epoch{},device{},textures{};
@@ -661,7 +714,9 @@ struct LocalStaticQmap {
            ld16(texture+16)>1 || !at1_texture_manager::image_ready(texture) ||
            (ld16(texture+16) && (ld16(texture+304)!=ld16(texture+306) ||
                                 !at1_texture_manager::palette_ready(texture))))return {};
-        const auto color=data+layout.fog+((ld16(data+layout.flags)&1u) ? 4u : 0u);
+        const bool alternate=(ld16(data+layout.flags)&1u)!=0;
+        if(kind<2 && alternate)return {};
+        const auto color=data+layout.fog+(alternate ? 4u : 0u);
         if(ld8(color+3)!=255)return {};
         const auto instance=(0x51ull<<56)|(std::uint64_t(context&0x1ffffffu)<<25)|slot;
         const auto key=(std::uint64_t(kind)<<56)|(instance&0x00ffffffffffffffull);
@@ -670,7 +725,8 @@ struct LocalStaticQmap {
         const auto &draw=attachment->value;
         const auto tex0=ld64(texture+32);
         const auto primitive=unsigned((ld64(layout.tag+16*ctx)>>47)&0x7ff);
-        const auto owner=at1_qmap_atlas::source(slot,data,kind!=3,kind);
+        const bool rectangle=kind==0 || kind==2 || kind==4;
+        const auto owner=at1_qmap_atlas::source(slot,data,rectangle,kind==1 ? 0 : kind);
         const auto cell=owner ? source_cell(*owner) : std::nullopt;
         const auto color_tint=alpha_from_record ? (tint&0x00ffffffu)|(unsigned(ld8(data+25))<<24) : tint;
         if(draw->lifetime!=lifetime || draw->instance!=instance || draw->tint!=color_tint ||
@@ -681,8 +737,14 @@ struct LocalStaticQmap {
            attachment->atlas_input!=cell ||
            std::memcmp(draw->source.anchor.data(),PS2_RAM+slot+16,sizeof draw->source.anchor) ||
            std::memcmp(draw->source.billboard.data(),billboard.data(),sizeof billboard))return {};
-        const auto geometry=kind==2 ? world_geometry<2>(data) :
-            kind==3 ? world_geometry<3>(data) : world_geometry<4>(data);
+        std::shared_ptr<const scene_source::WorldGeometry> geometry;
+        switch(kind) {
+        case 0: geometry=world_geometry<0>(data);break;
+        case 1: geometry=world_geometry<1>(data);break;
+        case 2: geometry=world_geometry<2>(data);break;
+        case 3: geometry=world_geometry<3>(data);break;
+        case 4: geometry=world_geometry<4>(data);break;
+        }
         if(draw->geometry!=geometry || !narrow_aperture(data,x,y))return {};
         return draw;
     }
@@ -715,8 +777,9 @@ struct LocalStaticRoomOwner {
     const auto context=c.r[17].w[0],first=c.r[16].w[0];
     if(!publish || depth>=max_direct_depth || c.budget<4*179 || !field_camera::span(first,40))return false;
     const auto kind=ld8(first+32);
-    if(kind<2 || kind>4 || !field_camera::span(context,664) ||
-       ld32(context+656)!=1 || ld32(context+660)!=1 || ld32(LocalStaticQmap::fog_callback))return false;
+    if(kind>4 || !field_camera::span(context,664) ||
+       ld32(context+656)!=1 || ld32(context+660)!=1 || ld32(LocalStaticQmap::fog_callback) ||
+       (kind<2 && (!qmap_lights_off() || !qmap_light_source_matches())))return false;
     const int x=std::int32_t(c.f[0]),y=std::int32_t(fp::cvt_w_s(c.f[20]));
     const auto epoch=scene_source::world_epoch.load(std::memory_order_acquire);
     const auto device=at1_tim2_transfer::publication_epoch.load(std::memory_order_acquire);

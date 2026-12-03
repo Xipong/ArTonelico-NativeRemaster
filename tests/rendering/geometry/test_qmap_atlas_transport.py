@@ -79,6 +79,9 @@ def test_persistent_qmap_sources(tmp_path):
     c.pc=c.r[15].w[0]; return retail_static_descriptor_tail(c,depth);
 '''
     oracle+=wrap('retail_static_descriptor',setup)
+    light=(raw/'unit_0027.cpp').read_text()
+    oracle+=wrap('retail_inactive_rectangle_light',scene.block(light,0x19de6c,0x19df70))
+    oracle+=wrap('retail_inactive_quad_light',scene.block(light,0x19df70,0x19e0c8))
     (tmp_path/'retail_qmap_world_oracle.inc').write_text(oracle)
     exe=tmp_path/'qmap-world'
     command=shlex.split(os.environ.get('CXX','clang++'))+[
