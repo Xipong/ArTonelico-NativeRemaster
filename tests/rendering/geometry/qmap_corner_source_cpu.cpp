@@ -194,6 +194,8 @@ static void exercise_local_roster() {
 
 static Cpu seed(unsigned kind,bool fog_callback=true) {
     active_kind=kind;
+    st8(0xd10de0+19,1);
+    st8(0xd10de0+51,1);
     capture_mode=false;
     constexpr std::array<unsigned,5> handle{32,64,20,40,20},flags{36,68,30,50,24},fog{37,69,31,51,44};
     constexpr unsigned texture=0xadeae0+320*7;
@@ -267,6 +269,10 @@ static bool static_section_submitted(Cpu &cpu,unsigned display_id,
     return true;
 }
 static void static_units16(Cpu &c,unsigned entry,unsigned depth) {
+    if(entry==183) {
+        at1_qmap_atlas::render_world<0>(c,0x15bcb0,depth);
+        return;
+    }
     check(entry==67,"static Qmap context mode");
     retail_static_mode(c,depth);
 }
@@ -281,17 +287,55 @@ static void static_units17(Cpu &c,unsigned entry,unsigned depth) {
         ++static_callbacks;
         constexpr auto route=at1_qmap_atlas::route_item<static_units16,static_units17,static_units05>;
         if(route(c,0x15f730,depth)) {
-            check(c.pc==0x15f7b8 || c.pc==0x15f7cc || c.pc==0x15f7e0,"static Qmap kind dispatch");
+            constexpr std::array targets{0x15f790u,0x15f7a4u,0x15f7b8u,0x15f7ccu,0x15f7e0u};
+            check(std::ranges::find(targets,c.pc)!=targets.end(),"static Qmap kind dispatch");
             route(c,c.pc,depth);
         }
         return;
     }
     case 146: retail_static_descriptor(c,depth);return;
+    case 15: at1_qmap_atlas::render_world<1>(c,0x15c33c,depth);return;
     case 29: at1_qmap_atlas::render_world<2>(c,0x15cad0,depth);return;
     case 56: at1_qmap_atlas::render_world<3>(c,0x15d848,depth);return;
     case 42: at1_qmap_atlas::render_world<4>(c,0x15d184,depth);return;
     default: throw std::runtime_error("unexpected static Qmap entry");
     }
+}
+
+template<unsigned Kind>
+static void exercise_inactive_light() {
+    constexpr unsigned flags=data+(Kind==0 ? 36 : 68);
+    st8(0xd10de0+19,0);st8(0xd10de0+51,0);
+    Cpu input{};
+    for(unsigned i=0;i<32;++i) {
+        set32(input.r[i],0x1234+i*0x102u);
+        input.r[i].d[1]=0x1234567800000000ull+i;
+    }
+    set32(input.r[29],stack);set32(input.r[5],data);set32(input.r[31],returned);
+    input.budget=1000;
+    for(unsigned bits:{2u,3u}) {
+        auto expected=input,actual=input;
+        st32(flags,bits);
+        if constexpr(Kind==0)retail_inactive_rectangle_light(expected);
+        else retail_inactive_quad_light(expected);
+        std::array<std::uint8_t,64> saved_frame;
+        std::memcpy(saved_frame.data(),PS2_RAM+stack-64,64);
+        st32(flags,bits);
+        const auto revision=ram_revision::stamp(flags,4,true);
+        check(at1_qmap_atlas::finish_inactive_light<Kind>(actual,data,returned,0),
+              "inactive Qmap light uses its native author");
+        check(std::memcmp(&actual,&expected,sizeof actual)==0 && ld32(flags)==2 &&
+              !std::memcmp(saved_frame.data(),PS2_RAM+stack-64,64),
+              "inactive light retains the retail budget, scratch registers, frame and authored flags");
+        check((ram_revision::stamp(flags,4,false)!=revision)==bool(bits&1),
+              "inactive light writes only a changed source flag");
+    }
+    auto low_budget=input;low_budget.budget=0;
+    check(!at1_qmap_atlas::finish_inactive_light<Kind>(low_budget,data,returned,0),
+          "inactive light still honors the original yield boundary");
+    st8(0xd10de0+19,1);
+    check(!at1_qmap_atlas::finish_inactive_light<Kind>(input,data,returned,0),
+          "active light still calls its source owner");
 }
 
 static void exercise_static_qmap_section(unsigned kind) {
@@ -301,20 +345,22 @@ static void exercise_static_qmap_section(unsigned kind) {
     scene_source::world_epoch.fetch_add(1);
     auto initial=seed(kind,false);
     yield_at=0;static_roster_test=true;
-    fill_ram(roster,0,48*(count+1));fill_ram(records,0,64*count);
+    fill_ram(roster,0,48*(count+1));fill_ram(records,0,96*count);
     st32(setup+22784,0);
+    st8(0xd10de0+19,0);st8(0xd10de0+51,0);
     st32(context+656,1);st32(context+660,1);
     st32(setup+22944,std::bit_cast<unsigned>(1.f));
     st32(asset,rows);st16(asset+8,0);st32(asset+12,50);
     st32(asset+16,rows);st16(asset+24,0);st32(asset+28,51);
     st16(rows,handle);st16(rows+14,0);
     for(unsigned i=0;i<count;++i) {
-        const auto placement=roster+48*i, mesh=records+64*i;
+        const auto placement=roster+48*i, mesh=records+96*i;
         st32(placement,asset+16*(i&1));st8(placement+32,std::uint8_t(kind));st32(placement+36,mesh);
         st32(placement+16,std::bit_cast<unsigned>(float(i)));
         st32(placement+28,std::bit_cast<unsigned>(1.f));
-        const auto texture_word=kind==3 ? 40u : 20u;
-        const auto fog_alpha=kind==2 ? 34u : kind==3 ? 54u : 47u;
+        constexpr std::array texture_words{32u,64u,20u,40u,20u};
+        constexpr std::array fog_words{40u,72u,34u,54u,47u};
+        const auto texture_word=texture_words[kind],fog_alpha=fog_words[kind];
         st16(mesh+texture_word,handle);st8(mesh+texture_word+3,1);st8(mesh+fog_alpha,255);
         if(kind==4)st8(mesh+25,std::uint8_t(i+30));
     }
@@ -647,7 +693,8 @@ int main(int argc,char **argv) {try {
     at1_geometry::world_submit.store(submitted);
     at1_geometry::world_placement_submit.store(placed);
     exercise_local_roster();
-    for(unsigned kind:{2u,3u,4u})exercise_static_qmap_section(kind);
+    exercise_inactive_light<0>();exercise_inactive_light<1>();
+    for(unsigned kind:{0u,1u,2u,3u,4u})exercise_static_qmap_section(kind);
     exercise<0>();exercise<1>();exercise<2>();exercise<3>();exercise<4>();
     std::puts("persistent Qmap: five source formats, callbacks, checkpoints, 20 capture policies, 40 display aliases, camera reuse, dirty geometry and allocation lifetimes passed");
     return 0;
