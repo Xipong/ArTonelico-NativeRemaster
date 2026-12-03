@@ -78,6 +78,11 @@ SEQUENCE_SPANS = {
          '60e599693569861afbbd92ea570b8c3a2aaf3f433bef7f5a31dfff89cbf08b5d',
          'f9497dfd0dceb44ffecca7df5ef6154fb0f43bf19a4ae53fa6ad95a284b41685'),
     ),
+    'unit_0013.cpp': (
+        (0x14c970, 0x14c974, 'publish_movie_reverb',
+         'f9f1cf04ab2b3caaa5b517e0eedc548d754a8cb79970e9f6fcd7f4c88585b61a',
+         '8eba815815e79830d46b9428e4adffc52d543e934cafef2663d06db3b8745643'),
+    ),
     'unit_0011.cpp': (
         (0x1448e4, 0x144a0c, 'initialize_bgm',
          '6a2df111b46d0f327d9b67db793ac0283dfe321cb0701d6e52cb9178c5cfba00',
@@ -187,6 +192,8 @@ def instrument_sequences(name, source, elf):
             gate = ('    if (c.r[4].w[0] >= 7u && c.r[4].w[0] <= 11u) { '
                     f'{namespace}{function}(c); return; }}\n')
             new = old.replace(label, label + gate, 1)
+        elif function == 'publish_movie_reverb':
+            new = old.replace(label, label + f'    {namespace}{function}();\n', 1)
         elif function in exits:
             target, args = exits[function]
             new = label + f'    {namespace}{function}{args};\n    goto L_{target:08X};\n'

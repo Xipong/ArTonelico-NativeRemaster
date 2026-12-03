@@ -25,6 +25,7 @@ void attach_bgm_instruments(Cpu &);
 void prepare_bgm(Cpu &);
 void play_bgm(Cpu &);
 void bind_current_bgm(Cpu &);
+void publish_movie_reverb();
 void command(Cpu &);
 }
 }

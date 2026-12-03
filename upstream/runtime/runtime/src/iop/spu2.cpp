@@ -485,6 +485,11 @@ std::int32_t master(std::uint16_t reg) { return reg & 0x8000u ? 0x7FFF : static_
 // The master block from 0x10 on is kept in the unused end of the core's register array (0x3E0 on), so a saved state needs nothing new
 // (a state saved before this existed has no volumes in it: its reverb stays silent until the game sets the reverb again).
 enum { kRevAddress = 0x2E4, kRevVolume = 0x3E4 };
+constexpr std::array<std::uint16_t, 22> studio_taps{
+    0xe3, 0xa9, 0xdfb, 0xb58, 0xd09, 0xa3c, 0xbd9, 0x973, 0xb59, 0x8da, 0x8d9,
+    0x5e9, 0x7ec, 0x4b0, 0x6ef, 0x3d2, 0x5ea, 0x31d, 0x31c, 0x238, 0x154, 0xaa};
+constexpr std::array<std::uint16_t, 10> studio_coefficients{
+    0x6f60, 0x4fa8, 0xbce0, 0x4510, 0xbef0, 0xa680, 0x5680, 0x52c0, 0x8000, 0x8000};
 enum { kApf1Size, kApf2Size, kSameLDst, kSameRDst, kComb1L, kComb1R, kComb2L, kComb2R, kSameLSrc, kSameRSrc, kDiffLDst, kDiffRDst, kComb3L, kComb3R,
        kComb4L, kComb4R, kDiffLSrc, kDiffRSrc, kApf1LDst, kApf1RDst, kApf2LDst, kApf2RDst };
 enum { kVolIir, kVolComb1, kVolComb2, kVolComb3, kVolComb4, kVolWall, kVolApf1, kVolApf2, kVolInL, kVolInR };
@@ -990,27 +995,33 @@ void set_native_sequence_input(NativeSequenceInput input) {
     g_native_sequence_input = input;
     if (input) keep_ticking();
 }
+bool sequence_studio_reverb(unsigned core) {
+    const auto &source = g_cores[core];
+    for (unsigned tap = 0; tap < studio_taps.size(); ++tap) {
+        const auto reg = (kRevAddress + tap * 4) >> 1;
+        if (source.regs[reg] || source.regs[reg + 1] != studio_taps[tap] * 4u) return false;
+    }
+    return std::equal(studio_coefficients.begin(), studio_coefficients.end(), source.regs + (kRevVolume >> 1));
+}
+
 void set_sequence_studio_reverb(unsigned core) {
+    // Re-selecting the active preset leaves its delay line and wet levels intact.
+    if (sequence_studio_reverb(core)) return;
     auto &source = g_cores[core];
-    constexpr std::array<std::uint16_t, 22> taps{
-        0xe3, 0xa9, 0xdfb, 0xb58, 0xd09, 0xa3c, 0xbd9, 0x973, 0xb59, 0x8da, 0x8d9,
-        0x5e9, 0x7ec, 0x4b0, 0x6ef, 0x3d2, 0x5ea, 0x31d, 0x31c, 0x238, 0x154, 0xaa};
-    constexpr std::array<std::uint16_t, 10> coefficients{
-        0x6f60, 0x4fa8, 0xbce0, 0x4510, 0xbef0, 0xa680, 0x5680, 0x52c0, 0x8000, 0x8000};
     const auto set_address = [&](unsigned reg, std::uint32_t value) {
         source.regs[reg >> 1] = static_cast<std::uint16_t>(value >> 16);
         source.regs[(reg + 2) >> 1] = static_cast<std::uint16_t>(value);
     };
-    for (unsigned tap = 0; tap < taps.size(); ++tap)
-        set_address(kRevAddress + tap * 4, taps[tap] * 4u);
-    std::ranges::copy(coefficients, source.regs + (kRevVolume >> 1));
+    for (unsigned tap = 0; tap < studio_taps.size(); ++tap)
+        set_address(kRevAddress + tap * 4, studio_taps[tap] * 4u);
+    std::ranges::copy(studio_coefficients, source.regs + (kRevVolume >> 1));
     const auto end = ((std::uint32_t(source.regs[0x33c >> 1]) << 16) | 0xffffu) & kRamMask;
     constexpr unsigned ring_words = 0x37f0;
     const auto start = end + 1 - ring_words;
     set_address(0x2e0, start);
     std::fill_n(g_ram.begin() + start, ring_words, 0);
     std::ranges::fill(g_reverb_history[core], 0);
-    source.attr |= 0x80u;
+    set_sequence_reverb_depth(core, 0);
 }
 
 void set_sequence_reverb_depth(unsigned core, std::uint16_t amount) {

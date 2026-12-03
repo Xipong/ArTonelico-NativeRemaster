@@ -44,10 +44,7 @@ public:
         if (active()) phase_ = voice_dsp::kRelease;
     }
 
-    void release_quickly() {
-        parameters_.sustain_release = 0xc021;
-        release();
-    }
+    void prepare_fast_release() { parameters_.sustain_release = 0xc021; }
 
     void update(std::uint16_t pitch, std::int16_t left_gain, std::int16_t right_gain) {
         parameters_.pitch = pitch;

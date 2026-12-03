@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -48,6 +49,25 @@ constexpr std::array<SynthWrite, 16> cave_start{{
     {0x2d4, 0}, {0x2d6, 10240}, {0x160, 0}, {0x162, 6867}, {0x164, 1881},
     {0x166, 46335}, {0x168, 24527}, {0x2c8, 1}, {0x2ca, 13288}, {0x18a, 192}, {0x192, 192},
 }};
+constexpr std::array<SynthWrite, 25> qv_start{{
+    {0x170, 2032}, {0x172, 0}, {0x174, 3763}, {0x176, 34815}, {0x178, 24521},
+    {0x2d4, 5}, {0x2d6, 10304}, {0x160, 0}, {0x162, 2032}, {0x164, 3763},
+    {0x166, 34815}, {0x168, 24521}, {0x2c8, 5}, {0x2ca, 14080},
+    {0x150, 1262}, {0x152, 1858}, {0x154, 4741}, {0x156, 34559}, {0x158, 52715},
+    {0x2bc, 2}, {0x2be, 58640}, {0x18a, 224}, {0x192, 224}, {0x18e, 32}, {0x196, 32},
+}};
+// First chord of the original restart after game gain 72 on all MIDI channels.
+constexpr auto qv_restart_with_channel_gain = [] {
+    auto writes = qv_start;
+    for (auto &[address, value] : writes) {
+        switch (address) {
+        case 0x170: case 0x162: value = 1127; break;
+        case 0x150: value = 700; break;
+        case 0x152: value = 1030; break;
+        }
+    }
+    return writes;
+}();
 
 // The same ENV_CAVE01 instruments through modsein's direct note port. The
 // original command requests volume 100 and pan 84 over 42 milliseconds.
@@ -60,8 +80,9 @@ constexpr std::array<std::array<unsigned, 4>, 11> direct_levels{{
 
 constexpr std::size_t audible_batches = 32;
 using Pcm = std::vector<std::int16_t>;
+void compare(const char *name, const Pcm &expected, const Pcm &actual);
 
-Pcm baseline(const seq::BankAsset &asset, const std::array<SynthWrite, 16> &registers) {
+Pcm baseline(const seq::BankAsset &asset, std::span<const SynthWrite> registers, unsigned key_mask = 192) {
     clock_now = next_tick = 0;
     spu2::reset();
     spu2::set_native_sequence_input(nullptr);
@@ -74,7 +95,7 @@ Pcm baseline(const seq::BankAsset &asset, const std::array<SynthWrite, 16> &regi
         spu2::write(0x1f900000 + address, value, 2);
     };
     for (const auto &write : registers) reg(write.address, write.value);
-    reg(0x1a2, 192);
+    reg(0x1a2, key_mask);
     Pcm pcm;
     for (unsigned batch = 0; batch < audible_batches; ++batch) {
         clock_now = next_tick;
@@ -89,7 +110,7 @@ Pcm baseline(const seq::BankAsset &asset, const std::array<SynthWrite, 16> &regi
     return pcm;
 }
 
-Pcm native(unsigned bank, unsigned port, unsigned first_quantum, bool effect) {
+Pcm native(unsigned bank, unsigned port, unsigned first_quantum, bool effect, unsigned gain = 125) {
     seq::Player player;
     player.reset(0);
     player.instrument(port, bank);
@@ -98,8 +119,8 @@ Pcm native(unsigned bank, unsigned port, unsigned first_quantum, bool effect) {
         require(player.play_effect(port, 0, 0, 0) == 0, "first qseS handle");
     } else {
         player.bind_midi(port, bank);
-        player.set_group_gain(port, 125);
-        require(player.play_midi(port, 0), "start authored environment track");
+        player.set_group_gain(port, gain);
+        require(player.play_midi(port, 0), "start authored MIDI track");
     }
     const auto start = (first_quantum * seq::cycles_per_quantum + 767) / 768;
     const auto frames = start + audible_batches * 32;
@@ -120,6 +141,168 @@ Pcm native(unsigned bank, unsigned port, unsigned first_quantum, bool effect) {
         }
     }
     return pcm;
+}
+
+void qv_lifecycle() {
+    constexpr auto quantum_cycles = seq::cycles_per_quantum;
+    constexpr auto sample_cycles = 768;
+    constexpr auto start = 64 * quantum_cycles;
+    constexpr auto command_stop = 220 * quantum_cycles + 13 * sample_cycles;
+    constexpr auto stop = 221 * quantum_cycles;
+    constexpr auto command_restart = 320 * quantum_cycles + 13 * sample_cycles;
+    constexpr auto restarted_note = 384 * quantum_cycles;
+    constexpr auto command_finish = 650 * quantum_cycles + 13 * sample_cycles;
+    constexpr auto finish = 651 * quantum_cycles;
+    seq::Player player, uninterrupted, volume_changed;
+    for (auto *p : {&player, &uninterrupted, &volume_changed}) {
+        p->reset(0);
+        p->instrument(0, 0);
+        p->bind_midi(0, 0);
+        p->set_group_gain(0, 75);
+        require(p->play_midi(0, 0), "start original QV score");
+    }
+
+    Pcm first_chord, restarted_chord, quiet_chord;
+    bool differs_after_stop = false, differs_after_gain = false, differs_after_channel_gain = false;
+    std::uint64_t last = 0;
+    for (std::uint64_t cycle = 0; cycle != sample_cycles * (719 * quantum_cycles / sample_cycles);
+         cycle += sample_cycles) {
+        constexpr auto volume_command = 180 * quantum_cycles + 13 * sample_cycles;
+        constexpr auto volume_restore = 187 * quantum_cycles + 13 * sample_cycles;
+        constexpr auto channel_command = 194 * quantum_cycles + 13 * sample_cycles;
+        if (last < volume_command && cycle >= volume_command)
+            volume_changed.set_group_gain_at(0, 37, cycle);
+        if (last < volume_restore && cycle >= volume_restore)
+            volume_changed.set_group_gain_at(0, 75, cycle);
+        if (last < channel_command && cycle >= channel_command) {
+            for (unsigned channel = 0; channel < 16; ++channel)
+                volume_changed.set_midi_channel_gain_at(0, channel, 72, cycle);
+        }
+        if (last < command_stop && cycle >= command_stop) {
+            player.stop_midi_at(0, cycle);
+            volume_changed.stop_midi_at(0, cycle);
+            require(!player.port(0).midi.active, "stop cancels the authored MIDI timeline");
+            ps2::state::Writer checkpoint;
+            player.state(checkpoint);
+            player.reset(cycle);
+            ps2::state::Reader restore(checkpoint.out.data(), checkpoint.out.size());
+            player.state(restore);
+        }
+        if (last < command_restart && cycle >= command_restart) {
+            require(player.play_midi(0, cycle), "restart QV score from the first authored event");
+            require(volume_changed.play_midi(0, cycle), "restart QV with game channel gain");
+        }
+        if (last < command_finish && cycle >= command_finish) {
+            player.release_port_notes_at(0, cycle);
+            player.stop_midi_at(0, cycle);
+            // Preparing a different BGM no longer owns these releasing voices.
+            player.bind_midi(0, seq::no_bank);
+        }
+        std::int32_t dry[2][1][2]{}, wet[2][1][2]{}, continuous[2][1][2]{};
+        player.render(cycle, {{dry[0], dry[1]}, {wet[0], wet[1]}}, 1);
+        uninterrupted.render(cycle, {{continuous[0], continuous[1]}, {wet[0], wet[1]}}, 1);
+        if (quiet_chord.size() < audible_batches * 64) {
+            std::int32_t volume[2][1][2]{};
+            volume_changed.render(cycle, {{volume[0], volume[1]}, {wet[0], wet[1]}}, 1);
+            const auto differs = volume[0][0][0] != continuous[0][0][0] ||
+                                 volume[0][0][1] != continuous[0][0][1];
+            if (cycle < 181 * quantum_cycles)
+                require(!differs, "QV gain changed before the driver applied it");
+            else if (cycle < 182 * quantum_cycles)
+                differs_after_gain |= differs;
+            if (cycle >= channel_command && cycle < 195 * quantum_cycles)
+                require(!differs, "QV game channel gain changed before the driver applied it");
+            if (cycle >= 195 * quantum_cycles && cycle < 196 * quantum_cycles)
+                differs_after_channel_gain |= differs;
+            if (cycle >= restarted_note) {
+                for (auto sample : volume[0][0]) quiet_chord.push_back(std::clamp(sample, -32768, 32767));
+            }
+        }
+        if (cycle < stop) {
+            require(dry[0][0][0] == continuous[0][0][0] && dry[0][0][1] == continuous[0][0][1] &&
+                    dry[1][0][0] == continuous[1][0][0] && dry[1][0][1] == continuous[1][0][1],
+                    "QV voices changed before the original stop quantum");
+        } else if (cycle < 230 * quantum_cycles) {
+            differs_after_stop |= dry[0][0][0] != continuous[0][0][0] || dry[0][0][1] != continuous[0][0][1];
+        }
+        if (cycle >= 380 * quantum_cycles && cycle < restarted_note) {
+            require(!dry[0][0][0] && !dry[0][0][1] && !dry[1][0][0] && !dry[1][0][1],
+                    "QV restarted before the first authored chord");
+        }
+        if (cycle >= finish + 16 * quantum_cycles) {
+            require(!dry[0][0][0] && !dry[0][0][1] && !dry[1][0][0] && !dry[1][0][1],
+                    "QV voices outlived their authored fast release");
+        }
+        for (auto [onset, pcm] : {std::pair{start, &first_chord}, std::pair{restarted_note, &restarted_chord}}) {
+            if (cycle >= onset && pcm->size() < 1024) {
+                for (auto sample : dry[0][0]) pcm->push_back(std::clamp(sample, -32768, 32767));
+            }
+        }
+        last = cycle;
+    }
+    require(differs_after_stop, "QV key-off had no audible effect in the original quantum");
+    require(differs_after_gain, "QV gain change had no audible effect in the original quantum");
+    require(differs_after_channel_gain, "QV channel gain had no audible effect in the original quantum");
+    require(first_chord == restarted_chord, "QV restart changed the original chord");
+    compare("QV restart with game channel gain",
+            baseline(seq::bank_assets[0], qv_restart_with_channel_gain, 224), quiet_chord);
+}
+
+void qv_reverb() {
+    spu2::reset();
+    spu2::set_sequence_reverb_depth(0, 7680);
+    require(!spu2::sequence_studio_reverb(0), "cold mixer claims Studio Large");
+    spu2::set_sequence_studio_reverb(0);
+    require(spu2::sequence_studio_reverb(0), "QV failed to install Studio Large");
+    require(spu2::read(0x1f900764, 2) == 0, "new preset did not zero original wet depth");
+    const auto ring = (spu2::read(0x1f9002e0, 2) << 16) | spu2::read(0x1f9002e2, 2);
+    spu2::set_sequence_reverb_depth(0, 7680);
+    spu2::ram()[ring] = 257;
+    spu2::set_sequence_studio_reverb(0);
+    require(spu2::ram()[ring] == 257 && spu2::read(0x1f900764, 2) == 7680,
+            "restarting QV erased the wet tail or its depth");
+    spu2::write(0x1f9002e6, 0, 2);
+    require(!spu2::sequence_studio_reverb(0), "competing mixer preset was misidentified");
+    spu2::set_sequence_studio_reverb(0);
+    require(spu2::ram()[ring] == 0 && spu2::read(0x1f900764, 2) == 0,
+            "returning to Studio Large retained another effect's work area");
+}
+
+void release_slot_fifo() {
+    seq::Banks banks;
+    seq::ActiveVoices voices;
+    seq::NoteVoice note;
+    note.bank = 6;
+    note.priority = 511;
+    seq::VoiceParameters audible{1881, 46335, 24527, 14650, 0, 0x13};
+    auto silent = audible;
+    silent.left_gain = 0;
+    require(voices.start(banks, note, audible, 0), "start original audible voice");
+    note.port = note.group = 1;
+    for (unsigned i = 1; i + 1 < seq::ActiveVoices::capacity[0]; ++i)
+        require(voices.start(banks, note, silent, 0), "fill assigned voice slots");
+
+    const auto heard = [&](unsigned frames) {
+        std::int32_t dry[2][128][2]{}, wet[2][128][2]{};
+        voices.render(banks, {{dry[0], dry[1]}, {wet[0], wet[1]}}, frames);
+        return std::ranges::any_of(dry[0], [](const auto &frame) { return frame[0] != 0; });
+    };
+    require(heard(128), "missing initial PCM");
+    voices.prepare_port_release(0);
+    note.port = note.group = 2;
+    note.priority = 1;
+    require(voices.start(banks, note, silent, 0), "use the previously free slot first");
+    require(heard(8), "previously free slot reused the audible tail");
+
+    ps2::state::Writer checkpoint;
+    voices.state(checkpoint, banks);
+    voices.clear();
+    ps2::state::Reader restore(checkpoint.out.data(), checkpoint.out.size());
+    voices.state(restore, banks);
+    voices.release_prepared_port(0);
+    note.port = note.group = 3;
+    require(voices.start(banks, note, silent, 0), "reuse the returned slot regardless of old priority");
+    require(!heard(8), "returned slot kept mixing after a replacement used it");
 }
 
 std::pair<Pcm, Pcm> direct_note() {
@@ -220,8 +403,13 @@ int main(int argc, char **argv) try {
     for (const auto &asset : seq::bank_assets) (void)seq::read_audio_bank(asset);
     compare("SYSTEM", baseline(seq::bank_assets[5], system_start), native(5, 4, 1, true));
     compare("ENV_CAVE01", baseline(seq::bank_assets[6], cave_start), native(6, 2, 36, false));
+    compare("QV_CHIKAKU", baseline(seq::bank_assets[0], qv_start, 224), native(0, 0, 64, false, 75));
+    qv_lifecycle();
+    qv_reverb();
+    release_slot_fifo();
     const auto [direct_expected, direct_actual] = direct_note();
     compare("ENV direct note", direct_expected, direct_actual);
+    return 0;
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
     return 1;

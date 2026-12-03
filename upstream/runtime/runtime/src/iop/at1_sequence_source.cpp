@@ -256,9 +256,10 @@ void play_effect(Cpu &c) {
     const auto port = first_effect_port + effect_bank(event->instrument).slot;
     player.port(port).voice_limit = 16;
     player.port(port).priority = 16;
-    player.set_group_gain(port, (ld32(c.r[28].w[0] - 29360) << 8) / 100);
+    const auto now = iop::cycles();
+    player.set_group_gain_at(port, (ld32(c.r[28].w[0] - 29360) << 8) / 100, now);
     set_effect_controls(port, c.r[5].w[0], c.r[6].w[0], c.r[7].sw[0]);
-    result(c, player.play_effect(port, event->group, id - event->first, iop::cycles()));
+    result(c, player.play_effect(port, event->group, id - event->first, now));
 }
 
 void stop_effect(Cpu &c) {
@@ -328,13 +329,13 @@ void play_bgm(Cpu &c) {
         return;
     }
     if (ld32(playing_bgm)) {
-        player.release_port_notes(0);
+        player.release_port_notes_at(0, iop::cycles());
         st32(c.r[28].w[0] - 30072, 0);
         st32(c.r[28].w[0] - 30068, 0);
         st32(bgm_fade_left, 0);
         st32(bgm_fade_total, 0);
     }
-    player.stop_midi(0, false);
+    player.stop_midi_at(0, iop::cycles());
     prepare_bgm_id(c, id);
     if (id == sequenced_bgm) player.play_midi(0, iop::cycles());
     st32(c.r[28].w[0] - bgm_playing_flag, 1);
@@ -348,6 +349,13 @@ void bind_current_bgm(Cpu &c) {
     st32(c.r[28].w[0] - 30080, 1);
 }
 
+void publish_movie_reverb() {
+    // Movie entry has read both wet levels through sdrdrv. libsd cannot report
+    // the mode that the native sequencer installed directly in the mixer.
+    constexpr unsigned saved_movie_effect_mode = 0xa7ebc4;
+    if (iop::spu2::sequence_studio_reverb(0)) st32(saved_movie_effect_mode, 4);
+}
+
 void command(Cpu &c) {
     const auto opcode = c.r[4].w[0];
     const auto port = opcode & 15u;
@@ -359,7 +367,7 @@ void command(Cpu &c) {
         if (arg || !player.play_midi(port, iop::cycles())) status = -1;
         break;
     case 0x0020:
-        player.stop_midi(port, false);
+        player.stop_midi_at(port, iop::cycles());
         break;
     case 0x0040:
         // The remaining restart caller selects the already prepared BGM.
@@ -371,13 +379,13 @@ void command(Cpu &c) {
         source.priority = (arg >> 8) & 255u;
         break;
     case 0x00b0:
-        player.set_group_gain(port, arg & 0xffff);
+        player.set_group_gain_at(port, arg & 0xffff, iop::cycles());
         break;
     case 0x00d0:
-        player.release_port_notes(port);
+        player.release_port_notes_at(port, iop::cycles());
         break;
     case 0x0130:
-        player.set_midi_channel_gain(port, (arg >> 16) & 255, arg & 255);
+        player.set_midi_channel_gain_at(port, (arg >> 16) & 255, arg & 255, iop::cycles());
         break;
     case 0x0220:
         player.stop_effect(port + first_effect_port, arg, false);

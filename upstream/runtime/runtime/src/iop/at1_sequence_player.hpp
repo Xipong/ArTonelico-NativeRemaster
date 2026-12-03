@@ -96,7 +96,7 @@ public:
     void reset(std::uint64_t now) {
         ports_ = {};
         voices_.clear();
-        direct_notes_.clear();
+        actions_.clear();
         origin_ = now;
         last_quantum_ = last_ramp_quantum_ = 0;
         midi_playing_ = effect_playing_ = 0;
@@ -122,13 +122,16 @@ public:
                    unsigned gain, unsigned pan, unsigned duration, unsigned pan_controller,
                    std::uint64_t now);
     void stop_note(unsigned port, unsigned handle, unsigned program, unsigned note, std::uint64_t now);
+    void stop_midi_at(unsigned port, std::uint64_t now);
+    void release_port_notes_at(unsigned port, std::uint64_t now);
     void stop_midi(unsigned channel, bool immediate);
     void stop_effect(unsigned channel, bool immediate);
     void stop_effect(unsigned channel, unsigned handle, bool immediate);
     void stop_port(unsigned channel, bool immediate);
     void release_port_notes(unsigned channel);
     void set_group_gain(unsigned channel, unsigned gain);
-    void set_midi_channel_gain(unsigned port, unsigned channel, unsigned gain);
+    void set_group_gain_at(unsigned port, unsigned gain, std::uint64_t now);
+    void set_midi_channel_gain_at(unsigned port, unsigned channel, unsigned gain, std::uint64_t now);
     void render(std::uint64_t cycles, spu2::SequenceBus output, std::size_t frames);
 
     template <class Stream>
@@ -141,11 +144,11 @@ public:
             throw std::runtime_error("Invalid restored EzMIDI effect handle");
         for (auto &port : ports_) port.state(stream);
         voices_.state(stream, banks_);
-        const auto count = stream.count(direct_notes_.size());
+        const auto count = stream.count(actions_.size());
         if (count > 2 * port_count * effect_slots)
-            throw std::runtime_error("Invalid restored EzMIDI pending note count");
-        if (stream.loading()) direct_notes_.resize(count);
-        for (auto &note : direct_notes_) note.state(stream);
+            throw std::runtime_error("Invalid restored EzMIDI action count");
+        if (stream.loading()) actions_.resize(count);
+        for (auto &action : actions_) action.state(stream);
         if (stream.loading()) {
             midi_playing_ = effect_playing_ = 0;
             schedule_changed_ = true;
@@ -159,23 +162,29 @@ public:
 private:
     static constexpr auto no_deadline = std::numeric_limits<std::uint64_t>::max();
 
-    struct DirectNote {
+    enum class Action : std::uint8_t { start_note, stop_note, stop_midi, release_port, group_gain, channel_gain };
+
+    struct TimedAction {
         std::uint64_t due{};
-        unsigned port{}, handle{}, program{}, note{}, gain{}, pan{};
-        bool release{};
+        unsigned port{}, handle{}, program_or_channel{}, note{}, gain{}, pan{};
+        Action action{};
 
         template <class Stream>
         void state(Stream &stream) {
             stream.pod(due);
             stream.pod(port);
             stream.pod(handle);
-            stream.pod(program);
+            stream.pod(program_or_channel);
             stream.pod(note);
             stream.pod(gain);
             stream.pod(pan);
-            stream.pod(release);
-            if (port >= port_count || handle >= 256 || program >= 128 || note >= 128 || gain >= 128 || pan >= 128)
-                throw std::runtime_error("Invalid restored EzMIDI pending note");
+            stream.pod(action);
+            const auto maximum_gain = action == Action::group_gain ? 256u :
+                                      action == Action::channel_gain ? 255u : 127u;
+            const auto program_limit = action == Action::channel_gain ? 16u : 128u;
+            if (action > Action::channel_gain || port >= port_count || handle >= 256 ||
+                program_or_channel >= program_limit || note >= 128 || gain > maximum_gain || pan >= 128)
+                throw std::runtime_error("Invalid restored EzMIDI action");
         }
     };
 
@@ -186,6 +195,11 @@ private:
         return std::max(last_quantum_, quantum(now)) + 1;
     }
     void advance(std::uint64_t through);
+    void apply(const TimedAction &action);
+    void cancel_midi(unsigned port);
+    void release_midi_voices(unsigned port, bool immediate);
+    void release_voices(unsigned port);
+    void set_midi_channel_gain(unsigned port, unsigned channel, unsigned gain);
     std::uint64_t next_deadline();
     void midi_event(unsigned port, const MidiEvent &event);
     void effect_note(unsigned port, unsigned handle, const EffectNote &note, unsigned gain, int pan);
@@ -198,7 +212,7 @@ private:
 
     Banks banks_;
     ActiveVoices voices_;
-    std::vector<DirectNote> direct_notes_;
+    std::vector<TimedAction> actions_;
     std::array<Port, port_count> ports_;
     std::uint64_t origin_{}, last_quantum_{}, last_ramp_quantum_{};
     std::uint32_t midi_playing_{}, effect_playing_{};

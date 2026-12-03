@@ -18,6 +18,10 @@ namespace ps2::iop::at1_ezmidi {
 enum class VoiceSource : std::uint8_t { midi, effect, immediate };
 
 struct NoteVoice {
+    static constexpr std::uint8_t group_member = 0;
+    static constexpr std::uint8_t detached_from_group = 1;
+    static constexpr std::uint8_t first_free_slot = 2;
+
     Voice sound;
     std::uint32_t bank{}, wave{};
     std::uint32_t serial{};
@@ -30,7 +34,11 @@ struct NoteVoice {
     Pan pan;
     VoiceSource source{};
     std::uint8_t port{}, channel{}, program{}, note{}, handle{}, group{}, core{};
-    bool held{}, detached{}, absolute_pan{};
+    bool held{};
+    std::uint8_t slot_state = group_member;
+    bool absolute_pan{};
+
+    bool returned_slot() const { return slot_state >= first_free_slot; }
 
     template <class Stream>
     void state(Stream &stream) {
@@ -60,7 +68,7 @@ struct NoteVoice {
         stream.pod(group);
         stream.pod(core);
         stream.pod(held);
-        stream.pod(detached);
+        stream.pod(slot_state);
         stream.pod(absolute_pan);
     }
 };
@@ -73,20 +81,20 @@ public:
     void clear() { entries_.clear(); serial_ = 0; }
 
     bool start(Banks &banks, NoteVoice note, VoiceParameters parameters, unsigned group_limit) {
-        const auto free_on = [&](unsigned core) {
-            return capacity[core] - std::ranges::count(entries_, core, &NoteVoice::core);
-        };
+        note.sound.start(banks.get(note.bank).instruments.blocks(note.wave), parameters);
+        if (!note.sound.active()) return false;
         const unsigned route = parameters.routing & 0x30u;
         const bool fixed_core = route == 0x10u || route == 0x20u;
         unsigned core = fixed_core ? unsigned(route == 0x20u) : unsigned(free_on(1) > free_on(0));
         const auto in_group = [&](const NoteVoice &old) {
-            return old.group == note.group && !old.detached;
+            return old.group == note.group && old.slot_state == NoteVoice::group_member;
         };
         if (group_limit && std::ranges::count_if(entries_, in_group) >= group_limit) {
             auto victim = candidate(in_group, note.priority, true);
             if (victim == entries_.end()) return false;
-            victim->sound.release_quickly();
-            victim->detached = true;
+            victim->sound.prepare_fast_release();
+            release(*victim);
+            victim->slot_state = NoteVoice::detached_from_group;
         }
         if (!free_on(core)) {
             auto victim = candidate([&](const NoteVoice &old) { return !fixed_core || old.core == core; },
@@ -94,11 +102,11 @@ public:
             if (victim == entries_.end()) return false;
             core = victim->core;
             entries_.erase(victim);
+        } else {
+            acquire_slot(core);
         }
         note.core = static_cast<std::uint8_t>(core);
         note.serial = ++serial_;
-        note.sound.start(banks.get(note.bank).instruments.blocks(note.wave), parameters);
-        if (!note.sound.active()) return false;
         entries_.push_back(std::move(note));
         return true;
     }
@@ -110,18 +118,54 @@ public:
         std::erase_if(entries_, [](const NoteVoice &voice) { return !voice.sound.active(); });
     }
 
+    void prepare_port_release(unsigned port) {
+        const auto order = [](const NoteVoice &voice) {
+            const auto list = voice.sound.releasing() ? 0u : voice.held ? 2u : 1u;
+            return std::tuple{voice.channel, list, voice.serial};
+        };
+        for_ordered([=](const NoteVoice &voice) { return voice.port == port; }, order, [&](NoteVoice &voice) {
+            // A returned slot remains in the free FIFO while its old DSP voice
+            // fades. Track its position only while a tail occupies that slot.
+            voice.slot_state = NoteVoice::first_free_slot + free_on(voice.core);
+            voice.sound.prepare_fast_release();
+        });
+    }
+
+    void release_prepared_port(unsigned port) {
+        for (auto &voice : entries_)
+            if (voice.port == port && voice.returned_slot()) voice.sound.release();
+    }
+
+    void hold_or_release(NoteVoice &voice, bool hold) {
+        if (voice.sound.releasing()) return;
+        if (!hold) {
+            release(voice);
+        } else if (!voice.held) {
+            voice.held = true;
+            voice.serial = ++serial_;
+        }
+    }
+
+    template<class Select>
+    void release_pedal(Select matches) {
+        for_ordered(matches, [](const NoteVoice &voice) { return -std::int64_t(voice.serial); },
+                    [&](NoteVoice &voice) { release(voice); });
+    }
+
     template<class Select, class Update>
     void change(Select matches, Update update) {
         for (auto &voice : entries_)
-            if (matches(voice)) update(voice);
+            if (!voice.returned_slot() && matches(voice)) update(voice);
     }
 
     template<class Select>
     void stop(Select matches, bool immediately) {
         if (immediately) {
-            std::erase_if(entries_, matches);
+            std::erase_if(entries_, [&](const NoteVoice &voice) {
+                return !voice.returned_slot() && matches(voice);
+            });
         } else {
-            change(matches, [](NoteVoice &voice) { voice.sound.release(); });
+            change(matches, [&](NoteVoice &voice) { release(voice); });
         }
     }
 
@@ -136,12 +180,58 @@ public:
             if (voice.core > 1 || voice.bank >= bank_assets.size() ||
                 voice.port >= 16 || voice.channel >= 16 || voice.note >= 128 ||
                 voice.source > VoiceSource::immediate ||
+                voice.slot_state >= NoteVoice::first_free_slot + capacity[voice.core] ||
                 !voice.sound.matches(banks.get(voice.bank).instruments.blocks(voice.wave)))
                 throw std::runtime_error("Invalid restored EzMIDI voice");
+        }
+        std::array<std::uint32_t, 2> returned{};
+        const std::array free{free_on(0), free_on(1)};
+        if (free[0] > capacity[0] || free[1] > capacity[1])
+            throw std::runtime_error("Too many restored EzMIDI voices on one mixer bus");
+        for (const auto &voice : entries_) {
+            if (!voice.returned_slot()) continue;
+            const auto position = unsigned(voice.slot_state - NoteVoice::first_free_slot);
+            const auto bit = 1u << position;
+            if (position >= free[voice.core] || (returned[voice.core] & bit))
+                throw std::runtime_error("Invalid restored EzMIDI free slot");
+            returned[voice.core] |= bit;
         }
     }
 
 private:
+    void release(NoteVoice &voice) {
+        if (!voice.sound.releasing()) voice.serial = ++serial_;
+        voice.held = false;
+        voice.sound.release();
+    }
+
+    template<class Select, class Order, class Update>
+    void for_ordered(Select matches, Order order, Update update) {
+        std::array<NoteVoice *, maximum> selected;
+        auto end = selected.begin();
+        for (auto &voice : entries_)
+            if (!voice.returned_slot() && matches(voice)) *end++ = &voice;
+        std::sort(selected.begin(), end, [&](const auto *a, const auto *b) { return order(*a) < order(*b); });
+        for (auto it = selected.begin(); it != end; ++it) update(**it);
+    }
+
+    unsigned free_on(unsigned core) const {
+        const auto assigned = std::ranges::count_if(entries_, [=](const NoteVoice &voice) {
+            return voice.core == core && !voice.returned_slot();
+        });
+        return capacity[core] - assigned;
+    }
+
+    void acquire_slot(unsigned core) {
+        for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+            if (it->core == core && it->slot_state == NoteVoice::first_free_slot) {
+                entries_.erase(it);
+                break;
+            }
+        }
+        for (auto &voice : entries_)
+            if (voice.core == core && voice.slot_state > NoteVoice::first_free_slot) --voice.slot_state;
+    }
     template <class Eligible>
     std::vector<NoteVoice>::iterator candidate(Eligible eligible, unsigned priority, bool same_group) {
         auto lowest = entries_.end();

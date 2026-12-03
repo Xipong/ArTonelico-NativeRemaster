@@ -31,6 +31,7 @@ struct SequenceBus {
 };
 using NativeSequenceInput = void (*)(std::uint64_t iop_cycles, SequenceBus, std::size_t frames);
 void set_native_sequence_input(NativeSequenceInput);
+bool sequence_studio_reverb(unsigned core);
 void set_sequence_studio_reverb(unsigned core);
 void set_sequence_reverb_depth(unsigned core, std::uint16_t amount);
 // Both callbacks belong to the serialized producer/EE owner. A discontinuity

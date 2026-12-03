@@ -42,6 +42,13 @@ def test_native_adx_pair_production_binding_and_cpu(tmp_path):
     import package_port
     assert receipt['hooks'].keys() == package_port.audio_hook_pcs()
     assert receipt['hooks']['003BFEB8']['name'] == 'native_adx_pair'
+    assert receipt['hooks']['0014C970']['name'] == 'publish_movie_reverb'
+    movie = (output / 'unit_0013.cpp').read_text()
+    assert ('L_0014C970:\n'
+            '    ps2::at1_sequence_source::publish_movie_reverb();\n'
+            '    c.r[6].d[0] = c.r[16].d[0] | 2ull;\n'
+            '    c.budget -= 1;\n'
+            'L_0014C974:\n') in movie
     original = (raw / 'unit_00AF.cpp').read_text()
     native = (output / 'unit_00AF.cpp').read_text()
     for ext in ('cpp', 'hpp'):
@@ -137,8 +144,8 @@ def test_native_adx_pair_receipt_consumers(audio_archive):
     record, verify = audio_archive
     assert record['format'] == 'at1-audio-native-block-v8'
     roster = record['hooks']
-    assert len(roster) == 48
-    assert {'00108C30', '001437B8', '00147638', '001477E4', '00148894'} <= roster.keys()
+    assert len(roster) == 49
+    assert {'00108C30', '001437B8', '00147638', '001477E4', '00148894', '0014C970'} <= roster.keys()
     for change in ({'format': 'at1-audio-passive-v1'},
                    {'hooks': dict(list(roster.items())[:-1])},
                    {'hooks': {**roster, 'FFFFFFFF': {}}},
@@ -152,6 +159,6 @@ def test_native_adx_receipt_rejects_same_count_address_substitution(audio_archiv
     roster = record['hooks'].copy()
     assert '003BFEBC' not in roster
     roster['003BFEBC'] = roster.pop('003BFEB8')
-    assert len(roster) == len(record['hooks']) == 48
+    assert len(roster) == len(record['hooks']) == 49
     with pytest.raises(ValueError, match='native slice archive transform receipt mismatch: audio'):
         verify({**record, 'hooks': roster})
