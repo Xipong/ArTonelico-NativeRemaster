@@ -78,6 +78,7 @@ struct ChargePlacement {
     unsigned stack{};
     const ChargeListRow *row{};
     src::Rect source{};
+    std::uint64_t epoch{};
 };
 inline thread_local ChargePlacement charge_placement;
 
@@ -107,7 +108,7 @@ inline std::optional<src::Rect> charge_bounds(int x,int y) noexcept {
 inline void place_charge_stack(Cpu &c,const ChargeListRow &row) noexcept {
     namespace hud = ps2::at1_battle_hud;
     charge_placement={};
-    if (!at1_widescreen::session().native_ui_active()) return;
+    if (!::at1::hud_source::source_frame()) return;
     const auto sp=c.r[29].w[0], battle=c.r[23].w[0];
     if (c.r[29].d[0]!=sp || c.r[23].d[0]!=battle || !hud::detail::stack(sp,104) ||
         !ram(battle,hud::charge_offset+33) || ld64(sp+32)!=0x11907c || ld64(sp+48)!=row.caller ||
@@ -123,13 +124,14 @@ inline void place_charge_stack(Cpu &c,const ChargeListRow &row) noexcept {
     const auto bounds=row.list==charge_list ? charge_bounds(x,y) :
         std::optional(src::Rect{left,top,left+int(row.width)*u,top+half(row.sprite+12)*u});
     if(!bounds || bounds->left>=bounds->right || bounds->top>=bounds->bottom) return;
-    charge_placement={&c,sp,&row,*bounds};
+    charge_placement={&c,sp,&row,*bounds,::at1::hud_source::epoch.load(std::memory_order_acquire)};
 }
 
 inline const ChargePlacement *charge_list_owner(const Cpu &c,unsigned frame) noexcept {
     const auto &placement=charge_placement;
     const auto sp=c.r[29].w[0];
     if (placement.cpu!=&c || c.r[29].d[0]!=sp || sp!=placement.stack-frame ||
+        placement.epoch!=::at1::hud_source::epoch.load(std::memory_order_acquire) ||
         ld64(placement.stack+32)!=0x11907c || ld64(placement.stack+48)!=placement.row->caller)
         return nullptr;
     return &placement;
@@ -301,6 +303,8 @@ inline void commit(const Plan &p) noexcept {
     st32(0xc2654c,1); st32(0xc26550,0);
 }
 } // namespace detail
+
+inline void reset_charge_placement() noexcept { detail::charge_placement={}; }
 
 inline const detail::ChargePlacement *charge_caption_owner(const Cpu &c,unsigned sprite) noexcept {
     constexpr unsigned list_frame=2336;

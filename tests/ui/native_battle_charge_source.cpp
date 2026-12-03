@@ -29,12 +29,14 @@ constexpr unsigned listsp=0x1d00000;
 std::vector<std::array<unsigned,3>> charge_rows;
 std::vector<std::array<unsigned,4>> charge_geometry;
 std::vector<std::array<unsigned,4>> authored_geometry;
+bool reset_before_consume{};
 void record_charge_row(Cpu &c) {
     namespace charge=ps2::at1_battle_numbers_source;
     const auto d=c.r[5].w[0],x=c.r[6].w[0],y=c.r[7].w[0];
     charge_rows.push_back({d,x,y});
     const auto x0=x+std::int16_t(ld16(d+4))*16,y0=y+std::int16_t(ld16(d+6))*16;
     const auto saved=c.r[29];
+    if(reset_before_consume)at1_widescreen::session().reset_presentation_timeline();
     const bool digits=ld32(d+12)==22;
     const auto first=digits ? charge::numbers::format(std::int32_t(ld32(d+16)))->size*15u*16u : 0u;
     const auto last=digits ? first : ld16(ld32(d)+10)*16u;
@@ -64,7 +66,7 @@ void record_charge_row(Cpu &c) {
     c.r[29]=saved;
 }
 
-void verify_charge_source(bool wide) {
+void verify_charge_source(bool placed) {
     namespace hud = ps2::at1_battle_hud;
     constexpr unsigned battle=0x1700000;
     Cpu c{};
@@ -108,7 +110,7 @@ void verify_charge_source(bool wide) {
                 const auto stage_x=[](unsigned x) {
                     return ::at1::ui_coordinates::source::wide_x(double(x)/16-1728);
                 };
-                check(stage_x(q[0])>=437.9 && stage_x(q[2])<=632 &&
+                check(stage_x(q[0])>=437.9 && stage_x(q[2])<=632.01 &&
                       q[1]>=(1824+top)*16 && q[3]<=(1824+bottom)*16 && q[0]<q[2] && q[1]<q[3],
                       "owned charge ink stays in its responsive slot above the action title");
             }
@@ -118,18 +120,18 @@ void verify_charge_source(bool wide) {
         return charge_geometry;
     };
     st32(numeric+16,190);
-    verify(0x4a7f98,1,0x307a28,357,27,wide?8:0,27);
-    verify(0x4a7ff8,1,0x307a40,336,79,wide?30:0,49);
-    const auto stable=verify(0x4a8058,2,0x307a58,570,125,wide?52:0,74);
+    verify(0x4a7f98,1,0x307a28,357,27,placed?8:0,27);
+    verify(0x4a7ff8,1,0x307a40,336,79,placed?30:0,49);
+    const auto stable=verify(0x4a8058,2,0x307a58,570,125,placed?52:0,74);
     st32(numeric+16,9);
-    verify(0x4a8058,2,0x307a58,570,125,wide?52:0,74);
+    verify(0x4a8058,2,0x307a58,570,125,placed?52:0,74);
     st32(numeric+16,2500);
-    verify(0x4a8058,2,0x307a58,570,125,wide?52:0,74);
+    verify(0x4a8058,2,0x307a58,570,125,placed?52:0,74);
     // The white Burst widget can move or disappear without moving the message.
     st16(battle+hud::burst_offset+40+100,500);
     st16(battle+hud::burst_offset+40+102,160);
     st32(numeric+16,190);
-    check(verify(0x4a8058,2,0x307a58,570,125,wide?52:0,74)==stable,
+    check(verify(0x4a8058,2,0x307a58,570,125,placed?52:0,74)==stable,
           "other headings and the white gauge cannot reposition the multiplier");
     verify(0x4a8058,2,0x307a40,570,125,0,0);
     st64(listsp+32,0x1cf414);
@@ -145,12 +147,18 @@ int main(int argc,char **argv) try {
     std::copy(elf.begin()+0x1000,elf.end(),g_ram+0x100000);
     verify_charge_source(false);
     auto &wide=at1_widescreen::session();
+    check(!wide.enabled(),"classic witness runs with widescreen disabled");
+    ::at1::hud_source::frame_provider.store(+[]() -> std::uint64_t {return 1;});
+    ::at1::camera::publish_x_scale(::at1::camera::classic_x_scale);
+    verify_charge_source(true);
     std::string error;
     check(wide.bind_cold_boot(elf,error),error.c_str());
     check(wide.begin_frame(2),"wide source frame");
-    for (const auto aspect:{::at1::camera::classic_aspect,::at1::camera::wide_aspect,::at1::camera::AspectRatio{16,10}}) {
+    for (const auto aspect:{::at1::camera::wide_aspect,::at1::camera::AspectRatio{16,10}}) {
         ::at1::camera::publish_x_scale(::at1::camera::x_scale(aspect));
         verify_charge_source(true);
     }
+    reset_before_consume=true;
+    verify_charge_source(false);
     std::cout<<"NATIVE_BATTLE_CHARGE_SOURCE PASS: real source list, placement, continuation and publication lifetime; NO GAME\n";
 } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}

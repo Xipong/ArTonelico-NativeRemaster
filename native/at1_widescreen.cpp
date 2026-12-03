@@ -391,6 +391,7 @@ bool Patch::native_sprite_visible(const Cpu &c, std::uint32_t continuation) noex
 }
 
 void Patch::reset_presentation_timeline() noexcept {
+    at1_battle_numbers_source::reset_charge_placement();
     movie_observed_=false;
     last_frame_=0;
     portrait_input_={};
