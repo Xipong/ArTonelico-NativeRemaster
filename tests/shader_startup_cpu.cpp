@@ -135,6 +135,12 @@ bool authored_scene_init(At1HalDevice device,At1HalQueue queue) {
     return fake::authored_available=fake::init_failure!="authored-material";
 }
 void authored_scene_device_reset() { ++fake::authored_resets;fake::authored_available=false; }
+// The startup scene boundary owns no retained resources: scene_init releases
+// its test pipeline immediately. Production shutdown must retire its author
+// before asking this boundary to release the scene.
+void scene_shutdown() noexcept {
+    fake::check(!fake::authored_available,"scene shutdown preceded authored owner retirement");
+}
 void scene_extent(std::uint32_t w, std::uint32_t h, std::uint32_t, std::uint32_t, bool) { fake::scene_target = {w, h}; }
 void scene_extent(std::uint32_t w, std::uint32_t h, std::uint32_t lw, std::uint32_t lh, bool wide, float) {
     scene_extent(w,h,lw,lh,wide);
@@ -291,6 +297,11 @@ void at1HalSurfaceConfigure(At1HalSurface s, const At1HalSurfaceConfiguration *c
           (c->presentMode==At1HalPresentMode_Fifo || c->presentMode==At1HalPresentMode_Immediate || c->presentMode==At1HalPresentMode_Mailbox),
           "surface configured with an unsupported format or presentation mode");
 }
+void at1HalSurfaceUnconfigure(At1HalSurface surface) {
+    fake::check(surface==fake::surface && fake::live_surface &&
+                fake::devices_created>fake::devices_released,
+                "surface unconfigured after its device or surface was released");
+}
 At1HalShaderModule at1HalCompileShader(At1HalDevice, const At1HalShaderModuleDescriptor *d) {
     if(fake::init_failure=="module")return nullptr;
     auto result=reinterpret_cast<At1HalShaderModule>(10);
@@ -363,11 +374,17 @@ void at1HalShaderModuleRelease(At1HalShaderModule module) {
     fake::check(refs>0,"unknown or already released shader module");--refs;
 }
 At1HalQueue at1HalDeviceGetQueue(At1HalDevice) { return reinterpret_cast<At1HalQueue>(17); }
+void at1HalQueueRelease(At1HalQueue queue) {
+    fake::check(queue==reinterpret_cast<At1HalQueue>(17) &&
+                fake::devices_created>fake::devices_released,
+                "queue released after its device or with an unknown handle");
+}
 At1HalQuerySet at1HalDeviceCreateQuerySet(At1HalDevice, const At1HalQuerySetDescriptor *) {
     fake::check(false, "ordinary startup allocated a GPU profiling query");
     return nullptr;
 }
 void at1HalQueueWriteBuffer(At1HalQueue, At1HalBuffer, std::uint64_t, const void *, std::size_t) {}
+void at1HalBufferMapAsync(At1HalBuffer, At1HalMapMode, std::size_t, std::size_t, At1HalBufferMapCallbackInfo) { std::abort(); }
 void at1HalBufferUnmap(At1HalBuffer) { std::abort(); }
 const void *at1HalBufferGetConstMappedRange(At1HalBuffer, std::size_t, std::size_t) { std::abort(); }
 At1HalBool at1HalDevicePoll(At1HalDevice, At1HalBool, const At1HalSubmissionIndex *) { return true; }
