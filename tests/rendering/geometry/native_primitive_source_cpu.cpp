@@ -200,9 +200,13 @@ int main(int argc,char **argv){try{
         for(unsigned i=0;i<count;++i)
             projection.add({std::uint16_t(1728*16+128+(i&1)*1200),std::uint16_t(1824*16+256+(i>>1)*1800),
                             0x80123456+i,flips==15 && i>0});
-        at1_actor_projection::pending.push_back({stack,sprite,part,projection});
+        set32(native.r[30],0xd01850);
+        at1_actor_projection::start(native,{},true);
+        auto *invocation=at1_actor_projection::active(native);
+        invocation->component=part;
+        invocation->part=projection;
         if(shape==0)native_hse_rectangle(native);else if(shape==1)native_hse_strip(native);else native_hse_rotated(native);
-        at1_actor_projection::release(native);
+        at1_actor_projection::finish(native);
         compare(expected,true,true);check(native.r[14].w[0]==old.r[14].w[0],"projected sprite part continuation");++cases;
     }
     // Replacing a watched instruction invalidates only its source proof; no

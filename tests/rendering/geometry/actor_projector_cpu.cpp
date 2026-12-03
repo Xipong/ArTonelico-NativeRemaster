@@ -32,6 +32,7 @@ int main() {
         const unsigned count=i&1 ? 2 : 4;
         input.r[4].w[0]=dst; input.r[5].w[0]=src; input.r[6].w[0]=count;
         input.r[19].w[0]=0x1000000; input.r[20].w[0]=0x1000100; input.r[29].w[0]=stack;
+        input.r[30].w[0]=0xd01850;
         input.r[31].w[0]=count==2 ? 0x127e40 : (i&2 ? 0x128144 : 0x1284f8);
         input.vu0.vf[0].w[3]=bits(1);
         for(unsigned lane=0;lane<4;++lane) input.vu0.vf[20+lane].w[lane]=bits(1);
@@ -52,6 +53,9 @@ int main() {
         std::array<std::uint8_t,64> sentinel;
         sentinel.fill(0x6a);
         std::memcpy(g_ram+dst,sentinel.data(),sentinel.size());
+        projection::Matrix matrix;
+        std::memcpy(matrix.data(),input.vu0.vf+20,sizeof matrix);
+        projection::start(native,matrix,true);
         projection::run(native);
         assert(native.pc==source.pc && native.r[2].d[0]==source.r[2].d[0]);
         assert(native.budget==source.budget);
@@ -82,6 +86,8 @@ int main() {
         }
         projection::release(native);
         assert(!projection::current(native));
+        assert(projection::active(native)->clip==matrix);
+        projection::finish(native);
     }
     assert(incomplete && culled && accepted);
     std::printf("actor retail differential: 18000; incomplete=%u culled=%u accepted=%u\n",

@@ -507,7 +507,6 @@ inline void submit(Cpu &c) {
 namespace battle_body {
 enum class Shape : unsigned { strip, rectangle, rotated_strip };
 inline constexpr unsigned stride=35904,first=0xdfee0,slots=23,sprite_at=28080;
-inline constexpr std::uint64_t phase=0x4248424400000000ull;
 inline constexpr std::uint32_t resource_tag=0x42482000u;
 struct PartGeometry {
     std::array<scene_source::Vector,4> local{};
@@ -546,59 +545,6 @@ inline unsigned owner(const Cpu &cpu) {
     const auto offset=actor-root-first;
     return offset%stride || offset/stride>=slots || !ld8(actor+8) || !ld8(actor+35817) ? 0 : actor;
 }
-inline std::uint64_t cookie(const Cpu &cpu,Shape shape) {
-    return phase|(std::uint64_t(shape)<<30)|cpu.r[19].w[0];
-}
-inline bool prepare(Cpu &cpu,Shape shape) {
-    if(!frame_number || !at1_geometry::world_ordered_part_submit.load(std::memory_order_acquire))return false;
-    const auto actor=owner(cpu);
-    if(!actor) return false;
-    const auto sp=cpu.r[29].w[0],sprite=cpu.r[20].w[0],part=cpu.r[19].w[0],context=cpu.r[30].w[0];
-    const auto ordinal=ld32(sp+208),count=ld32(sp+196);
-    if(!range(context,kContextBytes) || !field_camera::span(part,28) ||
-       !field_camera::span(cpu.r[16].w[0],52) || cpu.r[16].w[0]!=ld32(context) ||
-       ordinal>=actor_scene::max_parts || ordinal>=count || ld32(sp+192) ||
-       ld32(sprite+140)!=fp::kOne || ld32(sprite+144)!=fp::kOne)
-        return false;
-    const bool rectangle=shape==Shape::rectangle;
-    const auto *projected=at1_actor_projection::current(cpu);
-    if(!projected || projected->count!=(rectangle ? 2u : 4u)) return false;
-    const auto &corners=projected->corners;
-    if(rectangle) {
-        if(ld64(0xa76e28)!=0x60ab400000008001ull || !ld32(context+1156) ||
-           corners[0].x16>=corners[1].x16 || corners[0].y16>=corners[1].y16)return false;
-    } else if(ld64(0xa76e30)!=0xa0aa400000008001ull || ld64(0xa76e38)!=0xffffff5353535316ull)
-        return false;
-    const auto model_at=actor+30064;
-    scene_source::Matrix model,projection;
-    std::memcpy(model.data(),PS2_RAM+model_at,64);
-    std::memcpy(projection.data(),PS2_RAM+context+144,64);
-    // A camera-facing body has constant W across its local XY plane.
-    // Check the source camera row and actor basis at this draw boundary.
-    if(!scene_source::finite(model) || !scene_source::finite(projection) || model[3][3]!=1.f ||
-       model[0][2]!=0.f || model[1][2]!=0.f || model[0][3]!=0.f || model[1][3]!=0.f ||
-       projection[0][3]!=0.f || projection[1][3]!=0.f ||
-       std::memcmp(&cpu.vu0.vf[20],PS2_RAM+context+208,64))
-        return false;
-    const auto clip_w=std::bit_cast<float>(cpu.vu0.vf[23].w[3]);
-    if(!(clip_w>0.f) || !std::isfinite(clip_w))return false;
-    for(unsigned i=0;i<(rectangle ? 2u : 4u);++i) {
-        scene_source::Vector corner;
-        std::memcpy(corner.data(),PS2_RAM+sp+64+16*i,16);
-        if(!scene_source::finite(corner) || corner[2]!=0.f || corner[3]!=1.f ||
-           corners[i].depth>0xffffffu || corners[i].masked)return false;
-    }
-    // The pose matrix at sp+0 was temporary scale work earlier in the leaf.
-    // Retain the authored view-space model across a yielding resource flush.
-    for(unsigned i=0;i<4;++i) {
-        Reg128 column;
-        std::memcpy(&column,model[i].data(),16);
-        st128(sp+16*i,column);
-    }
-    st64(sp+216,cookie(cpu,shape));
-    return true;
-}
-
 inline auto texture_interval(unsigned start,unsigned extent,bool flipped) noexcept {
     // PACKED UV keeps 14 fixed-point bits, including four fractional bits.
     return flipped ? std::array{(start+extent+255)&1023u,(start+256)&1023u} :
@@ -625,26 +571,48 @@ inline void finish(const Cpu &cpu) {
     if(const auto emit=at1_geometry::finish_world_placements.load(std::memory_order_acquire))emit();
 }
 
-inline bool submit(Cpu &cpu) {
-    const auto sp=cpu.r[29].w[0],part=cpu.r[19].w[0],context=cpu.r[30].w[0];
-    if(!range(sp,352))return false;
-    const auto tag=ld64(sp+216);
-    const auto shape=static_cast<Shape>((tag>>30)&3u);
-    if(shape>Shape::rotated_strip || tag!=cookie(cpu,shape))return false;
-    st64(sp+216,0);
+inline bool draw(Cpu &cpu,Shape shape) {
+    const auto actor=owner(cpu);
+    const auto emit=at1_geometry::world_ordered_part_submit.load(std::memory_order_acquire);
+    if(!actor || !emit || !frame_number)return false;
+    const auto sp=cpu.r[29].w[0],sprite=cpu.r[20].w[0],part=cpu.r[19].w[0],context=cpu.r[30].w[0];
+    const auto ordinal=ld32(sp+208),count=ld32(sp+196);
+    if(!range(context,kContextBytes) || !field_camera::span(part,28) ||
+       !field_camera::span(cpu.r[16].w[0],52) || cpu.r[16].w[0]!=ld32(context) ||
+       ordinal>=actor_scene::max_parts || ordinal>=count || ld32(sp+192) ||
+       ld32(sprite+140)!=fp::kOne || ld32(sprite+144)!=fp::kOne)return false;
     const bool rectangle=shape==Shape::rectangle,rotated=shape==Shape::rotated_strip;
     const unsigned vertices_count=rectangle ? 2u : 4u;
-    const auto actor=owner(cpu),ordinal=ld32(sp+208);
-    const auto emit=at1_geometry::world_ordered_part_submit.load(std::memory_order_acquire);
+    const auto *invocation=at1_actor_projection::active(cpu);
     const auto *projected=at1_actor_projection::current(cpu);
     const auto image=cpu.r[18].w[0];
     const auto descriptor=std::uint64_t(0xadeae0)+std::uint64_t(image)*320;
-    if(!actor || !emit || !frame_number || !projected || projected->count!=vertices_count ||
-       ordinal>=actor_scene::max_parts || descriptor>kRamSize-320u ||
-       !range(context,kContextBytes) || !field_camera::span(part,28))return false;
-    constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
-    scene_source::Matrix projection;
+    if(!invocation || !invocation->authored || !projected || projected->count!=vertices_count ||
+       descriptor>kRamSize-320u)return false;
+    const auto &corners=projected->corners;
+    if(rectangle) {
+        if(ld64(0xa76e28)!=0x60ab400000008001ull || !ld32(context+1156) ||
+           corners[0].x16>=corners[1].x16 || corners[0].y16>=corners[1].y16)return false;
+    } else if(ld64(0xa76e30)!=0xa0aa400000008001ull || ld64(0xa76e38)!=0xffffff5353535316ull)
+        return false;
+    scene_source::Matrix model,projection;
+    std::memcpy(model.data(),PS2_RAM+actor+30064,64);
     std::memcpy(projection.data(),PS2_RAM+context+144,64);
+    // The typed world path requires constant W on a camera-facing body.
+    if(!scene_source::finite(model) || !scene_source::finite(projection) || model[3][3]!=1.f ||
+       model[0][2]!=0.f || model[1][2]!=0.f || model[0][3]!=0.f || model[1][3]!=0.f ||
+       projection[0][3]!=0.f || projection[1][3]!=0.f)return false;
+    const auto clip_w=std::bit_cast<float>(invocation->clip[3][3]);
+    if(!(clip_w>0.f) || !std::isfinite(clip_w))return false;
+    PartGeometry geometry;
+    geometry.count=vertices_count;
+    std::memcpy(geometry.local.data(),PS2_RAM+sp+64,vertices_count*16);
+    for(unsigned i=0;i<vertices_count;++i) {
+        const auto &corner=geometry.local[i];
+        if(!scene_source::finite(corner) || corner[2]!=0.f || corner[3]!=1.f ||
+           corners[i].depth>0xffffffu || corners[i].masked)return false;
+    }
+    constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     const auto *camera=field_camera::hold_matrices_lease(context|0x20000000u,identity,projection);
     if(!camera)return false;
     const auto root=ld32(0x863dd0);
@@ -661,15 +629,10 @@ inline bool submit(Cpu &cpu) {
     }
     auto &record=slot.parts[ordinal];
     const auto flags=ld32(part+20),actor_flags=ld32(cpu.r[20].w[0]+148);
-    PartGeometry geometry;
-    geometry.count=vertices_count;
-    std::memcpy(geometry.local.data(),PS2_RAM+sp+64,vertices_count*16);
     geometry.u=texture_interval(ld16(part),cpu.r[22].w[0],bool(flags&1u)!=(!rotated && bool(actor_flags&2u)));
     geometry.v=texture_interval(ld16(part+2),cpu.r[23].w[0],bool(flags&2u)!=(!rotated && bool(actor_flags&4u)));
-    scene_source::Basis billboard;
-    scene_source::Vector anchor;
-    std::memcpy(billboard.data(),PS2_RAM+sp,sizeof billboard);
-    std::memcpy(anchor.data(),PS2_RAM+sp+sizeof billboard,sizeof anchor);
+    const scene_source::Basis billboard{model[0],model[1],model[2]};
+    const auto &anchor=model[3];
     const auto color=ld32(cpu.r[20].w[0]+116);
     const auto tint=(color&0xffffffu)|((((color>>24)*(128u-((flags&1023u)>>3)))/128u)<<24);
     const auto tex0=ld64(static_cast<unsigned>(descriptor+32));
@@ -680,17 +643,17 @@ inline bool submit(Cpu &cpu) {
     if(!unchanged || std::memcmp(prior->source.billboard.data(),billboard.data(),sizeof billboard) ||
        std::memcmp(prior->source.anchor.data(),anchor.data(),sizeof anchor) || prior->tint!=tint ||
        prior->tex0!=tex0 || prior->image_source!=image_source || prior->palette_source!=palette) {
-        scene_source::WorldDraw draw;
-        draw.resource=draw.instance=(std::uint64_t(resource_tag+ordinal)<<32)|actor;
-        draw.lifetime=slot.lifetime;
-        draw.geometry=unchanged ? prior->geometry : make_mesh(geometry);
-        draw.source.version=scene_source::qmap_version;
-        draw.source.kind=rectangle ? scene_source::qmap_rectangle : scene_source::actor_strip;
-        draw.source.billboard=billboard;draw.source.anchor=anchor;
-        draw.tint=tint;draw.prim=rectangle ? 0x156u : 0x154u;
-        draw.tex0=tex0;draw.image_source=image_source;draw.palette_source=palette;
-        if(!scene_source::valid(draw,camera->get()))return false;
-        record={geometry,std::make_shared<const scene_source::WorldDraw>(std::move(draw))};
+        scene_source::WorldDraw placement;
+        placement.resource=placement.instance=(std::uint64_t(resource_tag+ordinal)<<32)|actor;
+        placement.lifetime=slot.lifetime;
+        placement.geometry=unchanged ? prior->geometry : make_mesh(geometry);
+        placement.source.version=scene_source::qmap_version;
+        placement.source.kind=rectangle ? scene_source::qmap_rectangle : scene_source::actor_strip;
+        placement.source.billboard=billboard;placement.source.anchor=anchor;
+        placement.tint=tint;placement.prim=rectangle ? 0x156u : 0x154u;
+        placement.tex0=tex0;placement.image_source=image_source;placement.palette_source=palette;
+        if(!scene_source::valid(placement,camera->get()))return false;
+        record={geometry,std::make_shared<const scene_source::WorldDraw>(std::move(placement))};
     }
     if(!emit(cpu,actor,record.placement,*camera,frame_number()))return false;
     pending_stack=sp;

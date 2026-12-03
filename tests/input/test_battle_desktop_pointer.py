@@ -225,10 +225,13 @@ void target_part(int offset,bool scratch,unsigned triangles,unsigned actor){
  st16(descriptor+16,4);st16(descriptor+304,2);st16(descriptor+306,2);
  st64(descriptor+32,0x20157c85ddb09d00ull);
  c.r[29].w[0]=s;c.r[20].w[0]=actor+28080;c.r[19].w[0]=part;c.r[21].w[0]=image;
+ c.r[30].w[0]=0xd01850;
  screen_source::submit.store(+[](Cpu&,const screen_source::Draw &){return true;});
- at1_actor_projection::pending.push_back({s,actor+28080,part,projection});
+ at1_actor_projection::start(c,{},true);
+ auto *invocation=at1_actor_projection::active(c);
+ invocation->component=part;invocation->part=projection;
  at1_primitive_source::projected_hse(c,at1_primitive_source::HseShape::strip);
- at1_actor_projection::release(c);
+ at1_actor_projection::finish(c);
 }
 void target_present(int offset=0,bool scratch=false,bool viewport_matches=true,bool source_matches=true,bool success=true,
                     unsigned playout_ticks=0,unsigned triangles=3,bool overlap=false){

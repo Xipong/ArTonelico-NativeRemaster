@@ -200,7 +200,8 @@ int main(int argc,char **argv) { try {
             set32(g_cpu.r[6],2);
             set32(g_cpu.r[19],0x1900000);
             set32(g_cpu.r[20],0x1900040);
-            for(unsigned axis=0;axis<4;++axis)g_cpu.vu0.vf[20+axis].w[axis]=fp::kOne;
+            set32(g_cpu.r[30],0xd01850);
+            at1_actor_projection::start(g_cpu,at1_model_transform::identity,true);
             const std::array<float,8> positions{x,1900.f,32.f,1.f,x+16.f,1916.f,32.f,1.f};
             std::memcpy(g_ram+stack+64,positions.data(),sizeof(positions));
             at1_actor_projection::run(g_cpu);
@@ -210,6 +211,8 @@ int main(int argc,char **argv) { try {
             const auto *part=at1_actor_projection::current(g_cpu);
             check(part && part->count==2 && part->corners.front().x16==first_x*16,
                   "checkpoint restored a different projected actor part");
+            check(at1_actor_projection::active(g_cpu)->clip==at1_model_transform::identity,
+                  "checkpoint restored a different actor transform");
         };
         auto load = [&](const auto &bytes) {
             bool started = false;

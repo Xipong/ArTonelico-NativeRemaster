@@ -288,30 +288,28 @@ BATTLE_BODY_FINISH = "    ps2::at1_scene_capture::battle_body::finish(c);\n"
 ACTOR_PROJECTION_RELEASE = "    ps2::at1_actor_projection::release(c);\n"
 
 
+def battle_body_draw(name,shape):
+    owner='ps2::at1_scene_capture::battle_body'
+    accepted='[[clang::musttail]] return unit_000A(c, 26u, depth);' if name=='unit_0009.cpp' else 'goto L_00128728;'
+    return f'    if ({owner}::draw(c, {owner}::Shape::{shape})) {{ {accepted} }}\n'
+
+
 def instrument_battle_body(name, text):
     # Original image/palette callbacks have finished at both ingresses.
     # Publication goes straight to the same ordered native queue.
     if name == "unit_0009.cpp":
-        arms = ((0x127ee0, 0x127efc, "rectangle"),)
-        accepted = "[[clang::musttail]] return unit_000A(c, 26u, depth);"
+        arms = ((0x127ee0, "rectangle"),)
     elif name == "unit_000A.cpp":
-        arms = ((0x1281e4, 0x128200, "strip"), (0x128598, 0x1285b4, "rotated_strip"))
-        accepted = "goto L_00128728;"
+        arms = ((0x1281e4, "strip"), (0x128598, "rotated_strip"))
         end = "\nL_00128740:\n"
         text = exact(text, end, end + BATTLE_BODY_FINISH)
         finish = "\nL_00128728:\n"
         text = exact(text, finish, finish + ACTOR_PROJECTION_RELEASE)
     else:
         return text
-    owner = "ps2::at1_scene_capture::battle_body"
-    for at, resume, shape in arms:
+    for at,shape in arms:
         label = f"\nL_{at:08X}:\n"
-        text = exact(text, label, label +
-            f"    if ({owner}::prepare(c, {owner}::Shape::{shape})) {{\n"
-            f"        if ({owner}::submit(c)) {{ {accepted} }}\n"
-            "    }\n")
-        label = f"\nL_{resume:08X}:\n"
-        text = exact(text, label, label + f"    if ({owner}::submit(c)) {{ {accepted} }}\n")
+        text = exact(text,label,label+battle_body_draw(name,shape))
     return '#include "at1_scene_capture.hpp"\n'+text
 
 

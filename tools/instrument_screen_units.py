@@ -19,6 +19,7 @@ from instrument_screen_ui_units import instrument_unit as ui
 from instrument_screen_ui_leaf_units import instrument_unit as ui_leaf
 from instrument_screen_font_units import instrument_unit as font
 from instrument_screen_primitive_units import instrument_unit as primitive
+from instrument_hse_transform import instrument_unit as hse_transform
 from instrument_screen_surface_geometry_units import instrument_unit as surface_geometry
 from instrument_screen_backdrop_units import instrument_unit as backdrop
 from instrument_screen_material_units import instrument_unit as material
@@ -60,6 +61,8 @@ MODULES=(
  'upstream/runtime/runtime/include/at1_effect_graph_state.hpp',
  'native/at1_surface_resources.hpp',
  'tools/instrument_screen_primitive_units.py','upstream/runtime/runtime/include/at1_primitive_source.hpp',
+ 'tools/instrument_hse_transform.py','native/at1_actor_projection.hpp',
+ 'upstream/runtime/runtime/include/at1_model_transform.hpp',
  'native/at1_art_trace.hpp','native/at1_battle_pointer.hpp',
  'tools/instrument_screen_ui_units.py','tools/instrument_screen_font_units.py','tools/instrument_screen_material_units.py',
  'upstream/runtime/runtime/include/at1_screen_source.hpp','upstream/runtime/runtime/include/at1_ui_screen.hpp',
@@ -116,6 +119,7 @@ def instrument(folder,output,elf):
         source=residency(name,source,data)
         source=sdk(name,source,data)
         source=vram_retirement(name,source,data)
+        source=hse_transform(name,source)
         results[name]=source.encode('ascii')
     validate_sdk(results)
     validate_vram(results)

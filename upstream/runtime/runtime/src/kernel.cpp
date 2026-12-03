@@ -17,6 +17,7 @@
 #include "ps2/items_confirmation_setter.hpp"
 #include "ps2/battle_pointer_setter.hpp"
 #include "at1_battle_pointer.hpp"
+#include "at1_actor_projection.hpp"
 #include "at1_model_collection.hpp"
 #include "at1_game_cadence.hpp"
 #include "at1_event_vm.hpp"
@@ -368,6 +369,7 @@ int create_thread(Cpu &c) {
 }
 
 void reset_thread(Thread &t, std::uint32_t argument) {
+    at1_actor_projection::discard_thread(t.id);
     at1_game_cadence::discard_thread(t.id);
     renew_thread_incarnation(t.id);
     std::memset(&t.context, 0, sizeof t.context);
@@ -383,6 +385,7 @@ void reset_thread(Thread &t, std::uint32_t argument) {
 
 // A thread that ends, by exit or by termination, goes back to its initial priority.
 void make_dormant(Thread &t) {
+    at1_actor_projection::discard_thread(t.id);
     at1_model_collection::discard_thread(t.id);
     at1_game_cadence::discard_thread(t.id);
     at1_event_vm::discard_thread(t.id);

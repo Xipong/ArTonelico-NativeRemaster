@@ -15,6 +15,8 @@
 #include <vector>
 
 namespace ps2 {
+int kernel_thread=1;
+namespace kernel { int current_thread() { return kernel_thread; } }
 alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 std::uint8_t slow_ld8(unsigned) { throw std::runtime_error("slow read8"); }
 std::uint16_t slow_ld16(unsigned) { throw std::runtime_error("slow read16"); }
@@ -95,6 +97,99 @@ std::uint64_t frame{};
 std::uint64_t motion_frame{};
 std::uint64_t motion_number() { return motion_frame; }
 
+void start_test_projection(const Cpu &c,bool authored=true) {
+    at1_actor_projection::Matrix matrix;
+    std::memcpy(matrix.data(),c.vu0.vf+20,sizeof matrix);
+    at1_actor_projection::start(c,matrix,authored);
+}
+
+void verify_source_transform() {
+    using namespace at1_actor_projection;
+    constexpr auto state_sp=sp-0x1000,state_context=context+0x1000,sprite=actor+0x1000;
+    const Matrix stored{{{bits(1.05f),bits(-0.2f),bits(0.1f),bits(0)},
+                         {bits(0.12f),bits(0.9f),bits(-0.1f),bits(-0.01f)},
+                         {bits(0.03f),bits(0.02f),bits(189),bits(0.03f)},
+                         {bits(1728),bits(1824),bits(100),bits(1)}}};
+    auto active_projection=stored;
+    active_projection[3][0]=bits(1724);
+    st32(0xa76e40,fp::kOne);
+    st8(sprite+130,37);
+    const auto model_at=state_context+336;
+    auto model=at1_model_transform::identity;
+    model[1][0]=bits(0.35f);model[3][1]=bits(-31.25f);model[3][2]=bits(2.5f);
+    std::memcpy(g_ram+state_context+144,stored.data(),sizeof stored);
+    std::memcpy(g_ram+model_at,model.data(),sizeof model);
+    Cpu original_basis{},native_basis{};
+    set32(original_basis.r[4],state_context);set32(original_basis.r[5],model_at-2000);
+    set32(original_basis.r[13],state_context+208);
+    original_hse_basis::publish(original_basis);
+    Matrix original_clip;
+    std::memcpy(original_clip.data(),original_basis.vu0.vf+20,sizeof original_clip);
+    std::memset(g_ram+state_context+208,0xa7,64);
+    publish_shared_basis(native_basis,state_context,state_context+144,model_at);
+    check(!std::memcmp(native_basis.vu0.vf+20,original_clip.data(),64) &&
+          !std::memcmp(g_ram+state_context+208,original_clip.data(),64),"shared HSE author changed its projection");
+    for(unsigned caller:{0x12faacu,0x180878u}) {
+        Cpu native{};
+        set32(native.r[29],state_sp);set32(native.r[20],sprite);set32(native.r[30],state_context);
+        st32(state_sp+296,0x127ab0);st32(state_sp+352,caller);
+        st32(sprite+140,fp::kOne);st32(sprite+144,fp::kOne);
+        std::memset(g_ram+state_context+208,0xa7,64);
+        begin(native);
+        check(active(native)->clip==original_clip && active(native)->authored,"private HSE author read a staged matrix");
+        check(std::all_of(g_ram+state_context+208,g_ram+state_context+272,[](auto x){return x==0xa7;}),
+              "private HSE author published a staged matrix");
+        finish(native);
+    }
+    for(const auto caller:{0x127ab0u,0x127a58u}) {
+        // Effects read the matrix changed by an earlier call. A regular
+        // sprite owns the same scale locally without publishing it.
+        const auto install=[&](Cpu &cpu,const Matrix &base,const Matrix &active) {
+            set32(cpu.r[29],state_sp);set32(cpu.r[30],state_context);set32(cpu.r[5],sprite);set32(cpu.r[20],sprite);
+            st32(state_sp+296,caller);st32(state_sp+352,0x1db93c);
+            std::memcpy(g_ram+state_context+208,base.data(),sizeof base);
+            std::memcpy(cpu.vu0.vf+20,active.data(),sizeof active);
+            cpu.vu0.vf[0].w[3]=bits(1);
+            cpu.budget=1000;
+        };
+        auto base=stored;
+        auto basis=active_projection;
+        for(const auto &[x,y]:{std::pair{1.f,1.f},{1.f,.7f},{-1.25f,1.f},{0.f,-0.f},{1.f,1.f}}) {
+            st32(sprite+140,bits(x));st32(sprite+144,bits(y));
+            Cpu original{},native{};
+            install(original,base,basis);
+            original_hse_transform::run(original);
+            Matrix expected_transform,expected_context;
+            std::memcpy(expected_transform.data(),original.vu0.vf+20,sizeof expected_transform);
+            std::memcpy(expected_context.data(),g_ram+state_context+208,sizeof expected_context);
+            install(native,base,basis);
+            std::memset(g_ram+state_sp,0x85,64);
+            begin(native);
+            const auto *invocation=active(native);
+            check(invocation && invocation->clip==expected_transform,"native HSE scale differs from exact source");
+            check(native.budget==original.budget && native.r[5].w[0]==37,"HSE scale changed display ingress");
+            check(std::all_of(g_ram+state_sp,g_ram+state_sp+64,[](auto x){return x==0x85;}),
+                  "HSE scale wrote temporary matrix");
+            if(caller==0x127a58) {
+                check(!std::memcmp(g_ram+state_context+208,expected_context.data(),64),"effect scale lost persistent context");
+                base=expected_context;basis=expected_transform;
+            } else {
+                check(!std::memcmp(g_ram+state_context+208,base.data(),64),"normal HSE scale rewrote context");
+                check(!std::memcmp(native.vu0.vf+20,basis.data(),64),"normal HSE scale changed the VU0 chart");
+            }
+            finish(native);
+            check(!active(native),"completed HSE invocation kept its transform");
+        }
+    }
+    Cpu first{},second{};
+    set32(first.r[29],state_sp);set32(first.r[20],sprite);set32(first.r[30],state_context);
+    second=first;set32(second.r[29],state_sp-512);
+    start(first,stored,true,13);start(second,active_projection,true,14);
+    discard_thread(13);
+    check(!active(first) && active(second)->clip==active_projection,"terminating one HSE author retired another transform");
+    discard_thread(14);
+}
+
 Cpu projected(unsigned continuation, float x, float y, float width=32, float height=48,
               float w=1, unsigned mirror=0) {
     std::memcpy(g_ram, initial.data(), kRamSize);
@@ -134,6 +229,7 @@ Cpu projected(unsigned continuation, float x, float y, float width=32, float hei
     }
     auto projected_source=c;
     original_projector::run(projected_source); // raw packet oracle
+    start_test_projection(c);
     at1_actor_projection::run(c);
     check(c.pc==continuation && c.r[2].d[0]==projected_source.r[2].d[0],
         "native projector continuation and classic admission");
@@ -763,7 +859,7 @@ int main(int argc,char **argv) { try {
         c.r[19].w[0]+=28;check(!decision(c,pc),"foreign part projection reused");c=valid;
         c.r[30].w[0]+=16;check(!decision(c,pc),"foreign camera accepted");c=valid;
         c.r[31].w[0]+=4;check(!decision(c,pc),"foreign continuation accepted");c=valid;
-        c.vu0.vf[20].w[0]^=1;check(!decision(c,pc),"camera matrix drift accepted");c=valid;
+        c.vu0.vf[20].w[0]^=1;check(decision(c,pc),"global VU0 change replaced the actor transform");c=valid;
         store(g_ram+sp+296,0x1db810u);check(!decision(c,pc),"battle/UI caller accepted");store(g_ram+sp+296,0x1b5294u);
         at1_scene_registry::actors.set(1,0);check(!decision(c,pc),"unowned actor accepted");at1_scene_registry::actors.set(1,actor);
         at1_scene_registry::actors.set(2,actor);check(!decision(c,pc),"duplicate actor accepted");at1_scene_registry::actors.set(2,0);
@@ -799,6 +895,7 @@ int main(int argc,char **argv) { try {
         ++motion_frame;
         auto c=projected(pc,-80,96);
         set32(c.r[20],actor+battle::sprite_at);
+        start_test_projection(c);
         at1_actor_projection::run(c);
         st32(0x863dd0,actor-battle::first);
         st8(actor+8,1);
@@ -837,8 +934,10 @@ int main(int argc,char **argv) { try {
         body_draws.clear();
         const auto finishes=battle_finishes;
         const auto continuation=c;
+        std::memset(g_ram+sp,0x85,64);
         resident_effect::run(c);
         check(material_calls==1 && world_draws.size()==1,"wide battle body part disappeared");
+        check(std::all_of(g_ram+sp,g_ram+sp+64,[](auto x){return x==0x85;}),"battle draw staged its model in EE RAM");
         check(body_draws.size()==1 && body_draws[0].stack==sp && body_draws[0].sprite==actor+battle::sprite_at &&
               body_draws[0].part==component && body_draws[0].vertices==(pc==0x127e40u?2u:4u) &&
               body_draws[0].triangles==3,"accepted wide body did not publish its projected picking shape");
@@ -881,6 +980,7 @@ int main(int argc,char **argv) { try {
     at1_geometry::finish_world_placements.store(nullptr);
     at1_geometry::world_retire.store(nullptr);
     at1_scene_capture::configure(false);
+    verify_source_transform();
     verify_battle_camera_fit();
     verify_effect_sources();
     verify_surface_sources();

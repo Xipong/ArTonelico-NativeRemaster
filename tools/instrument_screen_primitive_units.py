@@ -39,6 +39,7 @@ def interval(text,lo,hi):
 def native_hooks(name):
     """The native source owners already installed by the preceding stages."""
     result={}
+    from instrument_authored_effect_units import battle_body_draw
     if name=='unit_0009.cpp':
         from instrument_scene_units import ACTOR_SCENE_HOOKS
         for pc,hook in ACTOR_SCENE_HOOKS.items():result.setdefault(pc,[]).append(hook)
@@ -48,21 +49,13 @@ def native_hooks(name):
             (0x127ee0,'if (ps2::at1_effect_graph_cut::projected_hse_active(c)) { ps2::at1_effect_graph_cut::projected_hse_complete(c); [[clang::musttail]] return unit_000A(c, 26u, depth); }'),
             (0x127efc,'if (ps2::at1_effect_graph_cut::projected_hse_active(c)) { ps2::at1_effect_graph_cut::projected_hse_complete(c); [[clang::musttail]] return unit_000A(c, 26u, depth); }'),
         ):result.setdefault(pc,[]).append('    '+statement+'\n')
-        arms=((0x127ee0,0x127efc,'rectangle'),)
-        accepted='[[clang::musttail]] return unit_000A(c, 26u, depth);'
+        arms=((0x127ee0,'rectangle'),)
     else:
         from instrument_authored_effect_units import ACTOR_PROJECTION_RELEASE, BATTLE_BODY_FINISH
         result.setdefault(0x128728,[]).append(ACTOR_PROJECTION_RELEASE)
         result.setdefault(0x128740,[]).append(BATTLE_BODY_FINISH)
-        arms=((0x1281e4,0x128200,'strip'),(0x128598,0x1285b4,'rotated_strip'))
-        accepted='goto L_00128728;'
-    owner='ps2::at1_scene_capture::battle_body'
-    for at,resume,shape in arms:
-        result.setdefault(at,[]).append(
-            f'    if ({owner}::prepare(c, {owner}::Shape::{shape})) {{\n'
-            f'        if ({owner}::submit(c)) {{ {accepted} }}\n'
-            '    }\n')
-        result.setdefault(resume,[]).append(f'    if ({owner}::submit(c)) {{ {accepted} }}\n')
+        arms=((0x1281e4,'strip'),(0x128598,'rotated_strip'))
+    for at,shape in arms:result.setdefault(at,[]).append(battle_body_draw(name,shape))
     return result
 
 

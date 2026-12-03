@@ -363,10 +363,11 @@ bool Patch::native_sprite_visible(const Cpu &c, std::uint32_t continuation) noex
     } else if (!at1_scene_capture::battle_body::owner(c)) {
         return source_visible;
     }
-    if (std::memcmp(PS2_RAM + context + 208, &c.vu0.vf[20], 64)) return source_visible;
-    for (unsigned column = 20; column != 24; ++column)
-        for (unsigned lane = 0; lane != 4; ++lane)
-            if ((c.vu0.vf[column].w[lane] & 0x7f800000u) == 0x7f800000u)
+    const auto *invocation=at1_actor_projection::active(c);
+    if(!invocation || !invocation->authored)return source_visible;
+    for (const auto &column : invocation->clip)
+        for (auto lane : column)
+            if ((lane & 0x7f800000u) == 0x7f800000u)
                 return source_visible;
     if (!actor_code_matches()) return source_visible;
     if(!projected->inside_vertical_view()) return source_visible;

@@ -20,6 +20,7 @@ sys.path.insert(0, str(P/'tools'))
 import instrument_battle_pointer_units as ins
 
 TARGET = r'''
+namespace ps2::kernel { int current_thread() { return 1; } }
 constexpr unsigned T=B+bp::target_offset,E1=A+35904,E2=A+71808,CTX=0x600000,PACKET=0x610000;
 void target_build(Cpu&,unsigned,unsigned);void target_setter(Cpu&,unsigned,unsigned);
 void target_input(Cpu&,unsigned,unsigned);void target_accept(Cpu&,unsigned,unsigned);
@@ -58,6 +59,7 @@ void render_target(unsigned actor=E2,bool capture=true,unsigned output=0x620000,
  float_at(actor+12,1);float_at(actor+16,1);float_at(actor+20,1);float_at(actor+24,1);
  st64(actor+28064+184,1ull<<48);st8(actor+28064+135,1);
  st32(d+8,0x500000);st8(d+119,128);st8(d+131,1);st16(d+124,0);st16(d+126,0);
+ float_at(0xa76e40,1);float_at(d+140,1);float_at(d+144,1);
  st16(d+52,8);st32(0xadeae0+320*8,0xffffffffu);st16(0xadeae0+320*8+16,0);st64(0xadeae0+320*8+32,0);
  st32(0x500004,0x500100);st32(0x50000c,0x500200);st32(0x500010,0x500300);
  st16(0x500100,0);st16(0x500106,128);st16(0x500108,128);st8(0x500200,1);st32(0x500300,0x500400);
@@ -222,10 +224,14 @@ void unit_003C(Cpu &c,unsigned e,unsigned d){if(e==501){attack_consumer(c,0,d);r
     # Existing unit0039 sound/counter boundary is sufficient until execution fixtures extend it.
     u38=source['unit_0038.cpp']; u35=source['unit_0035.cpp']; u36=source['unit_0036.cpp']
     import instrument_screen_primitive_units as primitive
+    import instrument_hse_transform as hse_transform
+    u36=hse_transform.instrument_unit('unit_0036.cpp',u36)
     ua=primitive.instrument_unit('unit_000A.cpp',(G/'unit_000A.cpp').read_text(),ELF.read_bytes())
+    ua=hse_transform.instrument_unit('unit_000A.cpp',ua)
     u9=(G/'unit_0009.cpp').read_text()
     assert hashlib.sha256(u9.encode()).hexdigest() == '558487100037d16ad62720edff311d2019a7a3d303c5327199f9893178f27818'
     u9=primitive.instrument_unit('unit_0009.cpp',u9,ELF.read_bytes())
+    u9=hse_transform.instrument_unit('unit_0009.cpp',u9)
     def join_units(body):
         # Exact cross-unit tail entries are replaced by intra-slice gotos. Every
         # unselected tail and missing label traps, including omitted fallthroughs.

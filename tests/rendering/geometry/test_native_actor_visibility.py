@@ -21,6 +21,7 @@ def test_original_actor_visibility_and_packets(tmp_path):
     import instrument_scene_units as scene
     import instrument_texture_residency_units as residency
     import instrument_authored_effect_units as effects
+    import instrument_hse_transform as hse_transform
     data = elf.read_bytes()
     assert len(data) == wide.ELF_SIZE and hashlib.sha256(data).hexdigest() == wide.ELF_SHA256
     raw = {n: (Path(generated) / n).read_text() for n in wide.VISIBILITY_UNITS}
@@ -44,7 +45,26 @@ def test_original_actor_visibility_and_packets(tmp_path):
                         re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);', source)})
     projector = raw['unit_000A.cpp'].split('L_00128F2C:\n', 1)[1].split('L_0012903C:\n', 1)[0]
     output = 'namespace original_projector { using namespace ps2; void run(Cpu &c) {\n' + projector + '} }\n'
+    raw_scale=raw['unit_0009.cpp'].split('L_00127ABC:\n',1)[1]
+    raw_scale=hse_transform.SCALE_START+raw_scale.split(hse_transform.SCALE_START,1)[1].split('L_00127BE8:\n',1)[0]
+    identity=effects.body((Path(generated)/'unit_0090.cpp').read_text(),0x341f68,0x341f90)
+    raw_scale=re.sub(r'if \(depth < kMaxDepth\) unit_0090\(c, 165u, depth \+ 1u\); else \{ c.pc = 0x00341F68u; return; \}',
+                     'identity(c);',raw_scale)
+    output+=('namespace original_hse_transform { using namespace ps2; static void identity(Cpu &c) {\n'+identity+
+             '} void run(Cpu &c) {\n'+raw_scale+'\nL_00127BE8: return; } }\n')
+    battle_unit='unit_0036.cpp'
+    pc,first,last,witness,_=hse_transform.SHARED_PRODUCERS[battle_unit][0]
+    battle_source=(Path(generated)/battle_unit).read_text()
+    start=battle_source.index(first,battle_source.index(f'\nL_{pc:08X}:\n'))
+    battle_basis=battle_source[start:battle_source.index(last,start)]
+    assert hashlib.sha256(battle_basis.encode()).hexdigest()==witness
+    output+=('namespace original_hse_basis { using namespace ps2; void publish(Cpu &c) {\n'+battle_basis+'} }\n')
     authored = {n: effects.graph_unit(n, text) for n, text in motion.items()}
+    authored = {n: hse_transform.instrument_unit(n,text) for n,text in authored.items()}
+    for name in hse_transform.PRODUCERS:
+        producer=(Path(generated)/name).read_text()
+        translated=hse_transform.instrument_unit(name,producer)
+        assert translated.count('c.vu0.vf[20]')==producer.count('c.vu0.vf[20]')-1
     warm = {name: residency.instrument_unit(name, text, data) for name, text in motion.items()}
     for name, texts in (('original_actor', raw), ('native_actor', modified), ('motion_actor', motion),
                         ('resident_effect', authored), ('warm_actor', warm)):
