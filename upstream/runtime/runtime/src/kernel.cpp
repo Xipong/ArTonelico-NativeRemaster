@@ -372,8 +372,12 @@ int create_thread(Cpu &c) {
 }
 
 void reset_thread(Thread &t, std::uint32_t argument) {
+    // StartThread installs a new incarnation even when the previous thread
+    // was not made dormant. Retire every native continuation before reuse.
     at1_actor_projection::discard_thread(t.id);
+    at1_model_collection::discard_thread(t.id);
     at1_game_cadence::discard_thread(t.id);
+    at1_event_vm::discard_thread(t.id);
     renew_thread_incarnation(t.id);
     std::memset(&t.context, 0, sizeof t.context);
     t.context.pc = t.entry;
