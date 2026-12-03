@@ -1313,6 +1313,10 @@ int main(int argc,char **argv) try {
         if (fixture=="native-world-pso-diagnostics") return pso::diagnostics();
     }
     need(init(Mode::primary) && g_pc_scene,"headless renderer initialization");
+    if (argc == 2 && std::string_view(argv[1]) == "native-pc-qmap-quad") {
+        hw::pc_material_test::qmap_quad_coverage_pixels();
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-materials") {
         hw::pc_material_test::pixels();
         hw::pc_material_test::overbright();

@@ -1,6 +1,7 @@
 // Native PC scene rendering, ordered with canonical GPU graphics commands.
 #include "hwdraw.hpp"
 #include "native_pc_material.hpp"
+#include "qmap_quad_coverage.hpp"
 #include "at1/effect_trig.hpp"
 #include "scene_bank_copy.hpp"
 #include "scene_snapshot_batch.hpp"
@@ -1597,9 +1598,11 @@ struct WorldCameraLease {
     WorldCameraUniform state;
     NativeBufferSlice slice;
     std::shared_ptr<std::remove_pointer_t<At1HalBindGroup>> group;
+    std::uint64_t serial{};
 };
 std::array<WorldCameraLease,8> world_camera_leases;
 unsigned next_world_camera{};
+std::uint64_t world_camera_serial{};
 struct WorldModelUniform {
     std::array<std::uint32_t,4> info{};
     scene_source::Matrix camera{},normal{};
@@ -5130,8 +5133,12 @@ live::WorldParameters upload_world_parameters(const live::WorldDrawParameters &s
 const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera &camera,float phase=0.f) {
     using namespace live;
     const WorldCameraUniform state{camera.view,camera.projection,{phase,0,0,0}};
-    for (const auto &lease:world_camera_leases)
-        if(lease.group && lease.state==state)return &lease;
+    std::uint64_t matrix_serial=0;
+    for (const auto &lease:world_camera_leases) if (lease.group) {
+        if (lease.state==state) return &lease;
+        if (!matrix_serial && lease.state.view==state.view && lease.state.projection==state.projection)
+            matrix_serial=lease.serial;
+    }
     using Words=std::array<std::uint32_t,sizeof(state)/sizeof(std::uint32_t)>;
     const auto slice=world_cameras.upload(g_gpu.ctx->device,g_gpu.ctx->queue,std::bit_cast<Words>(state));
     auto page=std::ranges::find_if(world_camera_leases,[&](const auto &lease) {
@@ -5148,7 +5155,7 @@ const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera
         group={binding,memlog::del_group};
     }
     auto &lease=world_camera_leases[next_world_camera];
-    lease={state,slice,std::move(group)};
+    lease={state,slice,std::move(group),matrix_serial ? matrix_serial : ++world_camera_serial};
     next_world_camera=(next_world_camera+1)%world_camera_leases.size();
     return &lease;
 }
@@ -8066,7 +8073,7 @@ public:
             "lifetime=%llu instance=%llu resource=%llu mesh=%llu setup=%016llx image=%016llx decision=%s "
             "depth_owner=%llu depth_mask=%08x depth_domain=%u depth_compare=%u effect=%u "
             "coverage=%u alpha_compare=%u alpha_ref=%u native=%u indirect=%u gpu_cull=%u color_snapshot=%u depth_snapshot=%u "
-            "vertices=%u instances=%u step=%u scissor=%u,%u,%u,%u\n",
+            "vertices=%u instances=%u step=%u paired_coverage=%u scissor=%u,%u,%u,%u\n",
             id.route,draw_trace::number(id.source),draw_trace::number(id.next),
             draw_trace::number(id.serial),draw_trace::number(stream_),ordinal,
             draw_trace::number(object.lifetime),draw_trace::number(object.instance),
@@ -8075,7 +8082,8 @@ public:
             depth_mask,domain,unsigned(material.depth),unsigned(material.effect),gates,unsigned(material.alpha),unsigned(material.reference),
             unsigned(paint && paint->native),unsigned(paint && paint->indirect),unsigned(paint && paint->cull),
             unsigned(paint && paint->copy_color),unsigned(paint && paint->copy_depth),vertices,instances,
-            paint ? paint->count : 0,scissor[0],scissor[1],scissor[2],scissor[3]);
+            paint ? paint->count : 0,unsigned(paint && paint->paired_coverage),
+            scissor[0],scissor[1],scissor[2],scissor[3]);
     }
 };
 
@@ -8599,7 +8607,7 @@ struct WorldPreparedNative {
     At1HalBindGroup source_group{},sample_group{};
     At1HalBuffer sample_pose_page{};
     unsigned vertices{},instances{};
-    bool ready{};
+    bool ready{},source_quad_disjoint{};
 
     WorldPreparedNative()=default;
     WorldPreparedNative(const WorldPreparedNative &)=delete;
@@ -8613,10 +8621,10 @@ struct WorldPreparedNative {
     }
     void prepare(const WorldPaint &source,const pc_material::Material &contract,
                  const SceneBindingKey &binding,const WorldCameraLease &view,
-                 unsigned vertex_count,unsigned instance_count) {
+                 unsigned vertex_count,unsigned instance_count,bool quad_disjoint) {
         reset();
         paint=source;material=contract;key=binding;camera=view;
-        vertices=vertex_count;instances=instance_count;
+        vertices=vertex_count;instances=instance_count;source_quad_disjoint=quad_disjoint;
         source_group=source.material;
         at1HalBindGroupAddRef(source_group);
         for (const auto pipeline:paint.pipelines) if(pipeline) at1HalRenderPipelineAddRef(pipeline);
@@ -8699,6 +8707,60 @@ bool world_uses_pc_material(const pc_material::Material &material,const SceneDep
         (mask<=0xffffffu && depth.supports_native_compare(mask)));
 }
 
+bool qmap_quad_disjoint(const WorldPaint &paint,const pc_material::Material &material,
+                        const WorldInstance &node,const WorldUniform &state,const WorldCameraLease &camera) {
+    if (!paint.paired_coverage || !material.passes[0].depth_write || material.passes[1].depth_write ||
+        material.passes[0].color_mask!=material.passes[1].color_mask) return false;
+
+    constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    const auto &object=node.source.object;
+    constexpr auto kind_one=scene_source::field_qmap_resource|(1ull<<48);
+    if ((object.resource&0xffff000000000000ull)!=kind_one || object.source.version!=scene_source::qmap_version ||
+        object.source.kind!=scene_source::qmap_quad || node.mesh->source->topology!=scene_source::WorldTopology::strip ||
+        node.mesh->source->count!=4 || (state.xy_kind[2]!=0.f && state.xy_kind[2]!=1.f) ||
+        state.floor_info[0] || state.floor_info[1] || state.parameters[2]!=0.f ||
+        state.translation_end[3]!=0.f || state.model!=identity || !camera.serial) return false;
+
+    // Project the common view and projection matrices once per bound camera.
+    // These CPU-only scalars retain no render resource or source lease.
+    struct CameraProjection {std::uint64_t serial{};qmap_quad_coverage::Projection projection;};
+    static std::array<CameraProjection,4> projections;
+    static unsigned next_projection{};
+    auto found=std::ranges::find(projections,camera.serial,&CameraProjection::serial);
+    if (found==projections.end()) {
+        found=projections.begin()+next_projection;
+        *found={camera.serial,{camera.state.view,camera.state.projection}};
+        next_projection=(next_projection+1)%projections.size();
+    }
+    const auto &vertices=node.mesh->source->vertices;
+    const std::array quad{vertices[0].local,vertices[1].local,vertices[2].local,vertices[3].local};
+    const std::array origin{state.xy_kind[0],state.xy_kind[1]};
+    if (state.xy_kind[2]==1.f)
+        return found->projection.disjoint(quad,state.rect,origin,state.parameters[1]);
+
+    // The Qmap author supplies one field basis and a separate anchor per
+    // placement. The shader projects V*anchor independently of the basis.
+    struct BillboardProjection {
+        std::uint64_t camera{};
+        scene_source::Basis basis;
+        qmap_quad_coverage::Projection projection;
+    };
+    static std::array<BillboardProjection,4> billboards;
+    static unsigned next_billboard{};
+    const scene_source::Basis basis{state.billboard[0],state.billboard[1],state.billboard[2]};
+    auto next=std::ranges::find_if(billboards,[&](const auto &entry) {
+        return entry.camera==camera.serial && entry.basis==basis;
+    });
+    if (next==billboards.end()) {
+        next=billboards.begin()+next_billboard;
+        const scene_source::Matrix chart{basis[0],basis[1],basis[2],{}};
+        *next={camera.serial,basis,{chart,camera.state.projection}};
+        next_billboard=(next_billboard+1)%billboards.size();
+    }
+    const auto anchor=found->projection.transform_anchor(state.billboard[3]);
+    return next->projection.disjoint(quad,state.rect,origin,state.parameters[1],anchor);
+}
+
 bool record_prepared_world(At1HalEncoder encoder,SceneRenderPass &world_pass,
         const WorldInstance &node,WorldPreparedNative &prepared,Gen &target,
         At1HalTexture color,At1HalTextureView color_view,At1HalTextureView depth_view,
@@ -8736,6 +8798,11 @@ bool record_prepared_world(At1HalEncoder encoder,SceneRenderPass &world_pass,
     paint.camera=camera->group.get();
     paint.camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
     if(paint.indirect)paint.camera_page=camera->slice.buffer;
+    if (paint.paired_coverage && !linear_pose) {
+        const auto disjoint=phase_camera && camera->serial!=prepared.camera.serial ?
+            qmap_quad_disjoint(paint,prepared.material,node,node.state,*camera) : prepared.source_quad_disjoint;
+        paint.paired_coverage=!disjoint;
+    }
     world_pass.audit_object(node,*target.depth_owner,prepared.material,&paint,prepared.vertices,prepared.instances,"prepared");
     const WorldAttachments attachments{color,nullptr,nullptr,nullptr,color_view,nullptr,depth_view,nullptr,nullptr};
     const auto first=paint.first;
@@ -9053,10 +9120,13 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         const std::unique_ptr<std::remove_pointer_t<At1HalBindGroup>,decltype(&at1HalBindGroupRelease)>
             material_lease(paint.material,at1HalBindGroupRelease);
         const auto instances=1u+unsigned(state.parameters[2]!=0.f);
+        const bool quad_disjoint=path==WorldPath::field && !linear_pose &&
+            qmap_quad_disjoint(paint,pc,node,state,*camera);
         if(!replay && LV.motion_capture && held && !sample.object.program && !clipped) {
             if(!node.prepared_native)node.prepared_native=std::make_shared<WorldPreparedNative>();
-            node.prepared_native->prepare(paint,pc,key,*camera,draw_count,instances);
+            node.prepared_native->prepare(paint,pc,key,*camera,draw_count,instances,quad_disjoint);
         }
+        if (quad_disjoint) paint.paired_coverage=false;
         world_pass.audit_object(node,depth,pc,&paint,draw_count,instances,indirect ? "indirect" : "native_direct");
         for(paint.instance=0;paint.instance<instances;++paint.instance)
             for(paint.first=first_vertex;paint.first-first_vertex<draw_count;paint.first+=paint.count)
