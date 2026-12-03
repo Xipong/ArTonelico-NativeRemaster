@@ -126,7 +126,6 @@ struct RetainedPicture {
 constexpr auto delayed_source_capacity=host_presentation::retained_source_capacity;
 bool g_scheduled_presentation = false;
 bool g_scheduled_window_visible = false;
-bool g_scheduled_surface_visible = false;
 // Only an explicitly selected short source window records these transitions.
 // Both surface executors append to the journal; shutdown owns all output.
 class SourceLedger {
@@ -193,7 +192,6 @@ std::atomic<std::uint64_t> g_pending_present_source{0}, g_inflight_present_sourc
 std::array<std::atomic<std::uint64_t>,delayed_source_capacity> g_delayed_tokens{};
 std::atomic<bool> g_present_inflight{false};
 // Render owner only. The due source keeps its turn across a busy post handoff.
-std::uint64_t g_canonical_worker_source = 0;
 std::uint64_t g_inflight_retained_revision = 0;
 std::uint64_t g_inflight_visible_source = 0;
 unsigned g_inflight_playout_ticks = 0;
@@ -871,9 +869,8 @@ struct Job {
     std::vector<std::array<std::uint32_t, kParamStride / 4>> records;
 };
 struct State {
-    // Single render producer and submit worker. Bit 0 owns the handoff;
-    // bit 1 requests a render wake after that same mandatory job releases it.
-    static constexpr std::uint32_t working=1, notify_render=2;
+    // Single render producer and submit worker own one handoff at a time.
+    static constexpr std::uint32_t working=1;
     std::atomic<std::uint32_t> busy{0};
     Job job;
     std::atomic<std::uint64_t> ns{0}, jobs{0};  // the thread's time in jobs, for PS2_GPU_WGPU_TIME
@@ -888,17 +885,14 @@ bool g_blit_pending = false;
 std::uint32_t g_blit_written[8] = {};
 bool g_blit_valid = false;
 // 0 inline, 1 queue writes and submission on the worker, 2 only finish/submit/present.
-// Let substantial DX12 workloads overlap driver work with the next scene's
-// recording on desktop CPUs. Small CPUs and other Windows backends keep
-// the inline default; the explicit diagnostic override still wins.
+// Linux keeps queue work on its submission owner. Windows records and
+// submits inline by default; diagnostics may choose any of the three modes.
 int mode() {
     static const int m = [] {
         const char *v = std::getenv("PS2_GPU_SUBMIT_THREAD");
         if (std::getenv("PS2_PRESENT_LOG")) return 0;
 #ifdef __linux__
         const int def = 1;
-#elif defined(_WIN32)
-        const int def = std::strcmp(g_shader_backend,"dx12")==0 && std::thread::hardware_concurrency()>=8 ? 2 : 0;
 #else
         const int def = 0;
 #endif
@@ -1529,39 +1523,13 @@ void loop() {
     for (;;) {
         wait_for_owner(0);
         run(g_state->job);
-        const auto notify=g_state->job.render_wake;
-        const auto old=g_state->busy.exchange(0,std::memory_order_acq_rel);
+        g_state->busy.store(0,std::memory_order_release);
         wake_owner();
-        if ((old&State::notify_render) && notify) notify();
     }
 }
 
 bool try_idle() {
     return !g_state || !g_state->busy.load(std::memory_order_acquire);
-}
-
-void request_idle_wake() {
-    if (!g_state || !render_wake) return;
-    auto &busy=g_state->busy;
-    auto observed=busy.load(std::memory_order_acquire);
-    while (observed==State::working) {
-        if (busy.compare_exchange_weak(observed,State::working|State::notify_render,
-                                       std::memory_order_acq_rel,std::memory_order_acquire)) return;
-    }
-    // If the owner released before we armed it, retry on the render owner.
-    if (!observed) render_wake();
-}
-
-void wait_idle_slice() {
-    // The successor marker is already at the head. Avoid spinning the
-    // window owner while keeping event processing and resets responsive.
-#ifdef _WIN32
-    auto &busy = g_state->busy;
-    auto observed = busy.load(std::memory_order_acquire);
-    if (observed) WaitOnAddress(&busy, &observed, sizeof observed, 1);
-#else
-    std::this_thread::yield();
-#endif
 }
 
 void drain() {
@@ -2269,7 +2237,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
     }();
     const bool late_admission = encode_before_fence && !present_view && !can_post() &&
         g_scheduled_presentation && hw::scene_pending() && !motion::enabled() &&
-        !g_present_capture.armed() && std::strcmp(g_shader_backend, "vulkan") == 0;
+        !g_present_capture.armed();
     // Queue writes only stage copies. The HAL keeps staging pages and
     // command buffer resources live until their own fence, and the next
     // submit orders these copies after all older reads.
@@ -4526,10 +4494,7 @@ bool present(const DisplaySource &src, scene_source::Frame publication, int aspe
     // The compositor already has these pixels after the first successful
     // present. Give the next two nominal 60 Hz sources room before spending
     // swapchain credit on an idle duplicate. Long idle periods still repeat.
-    // Window visibility is independent of DX12 source/blit fusion: Vulkan,
-    // Metal and unfused workers need the same retained-picture budget.
-    static const bool delay_repeats = [] { const char *v=std::getenv("AT1_DX12_REPEAT_GRACE"); return !v || std::strcmp(v,"0")!=0; }();
-    g_picture.repeat_after = delay_repeats && g_scheduled_window_visible
+    g_picture.repeat_after = g_scheduled_window_visible
         ? host_presentation::Clock::now() + std::chrono::milliseconds(34) : host_presentation::Clock::time_point{};
     g_window_pictures.seal(frame);
     if (!same_picture) {
@@ -4616,40 +4581,30 @@ bool present(const DisplaySource &src, scene_source::Frame publication, int aspe
             unsigned(bool(g_picture.window.layers[1])),(long long)motion::ns(g_picture.motion_deadline),(long long)publication.time_ns);
     }
         if (log.on) log.lap(log.flush);
-    const bool original=g_scheduled_presentation && !same_picture && clocked_original(g_picture);
     if (g_scheduled_presentation) {
         if (!same_picture) g_pending_present_source.store(source);
-        const bool original_early=original && PresentationClock::now()<original_surface_deadline(g_picture);
-        // An open slot can show the scene in the same ordered GPU submit. Do
-        // not drain that job on the host just to create a blit-only submit.
-        // A captured source still owns its bounded deadline and exact token;
-        // only the independently scheduled midpoint requires a separate slot.
-        if (g_picture.motion_deadline!=PresentationClock::time_point{} || original_early ||
-            g_delayed_count || !g_scheduled_surface_visible || !g_surface_width || !g_surface_height ||
-            !host_presentation::source_edge.eligible(frame) || !can_post()) {
-            if (tail_trace::includes(frame)) {
-                const auto now=tail_trace::Clock::now();
-                const unsigned flags=unsigned(g_scheduled_surface_visible) | unsigned(g_surface_width && g_surface_height)<<1 |
-                    unsigned(host_presentation::source_edge.eligible(frame))<<3;
-                tail_trace::event("source-stage",frame,flags,0,now,now);
-            }
-            submit();
-            if (log.on) log.lap(log.submit);
-            log.picture();
-            return true; // handled, NOT shown; the token stays with these fields
+        // Seal and submit the authored scene now. The presentation owner
+        // acquires a swapchain image only when this source owns a display turn.
+        if (tail_trace::includes(frame)) {
+            const auto now=tail_trace::Clock::now();
+            const unsigned flags=unsigned(g_surface_width && g_surface_height)<<1 |
+                unsigned(host_presentation::source_edge.eligible(frame))<<3;
+            tail_trace::event("source-stage",frame,flags,0,now,now);
         }
-    }
-    // Admission belongs before acquire: vetoing an already acquired DX12 image
-    // strands the swapchain. The previous async owner has drained above, and
-    // capped sources still submit all compute/field work and retire their token.
-    if (!begin_source_surface(g_picture,original)) {
         submit();
-        if (!g_scheduled_presentation && source) native_pointer_presented(source, false);
+        if (log.on) log.lap(log.submit);
+        log.picture();
+        return true; // handled; its exact presentation token remains pending
+    }
+    // Admission reserves submission credit before acquiring a surface image.
+    if (!begin_source_surface(g_picture,false)) {
+        submit();
+        if (source) native_pointer_presented(source, false);
         return true;
     }
-    const auto pending = g_scheduled_presentation ? g_pending_present_source.exchange(0) : source;
+    const auto pending = source;
     const auto token = std::uint64_t(native_pointer_source_frame(pending));
-    start_present(pending, g_scheduled_presentation);
+    start_present(pending);
     // Publish exact ACK ownership before a terminal fence error, but don't
     // hold a swapchain image across the wait.
     g_live_submissions.admit("source-surface", frame);
@@ -4884,7 +4839,6 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
 }
 
 void suspend_presentation() {
-    g_canonical_worker_source = 0;
     retained_acquire.cancel();
     post::drain(); // completion must retire its own immutable token first
     at1::window_ui::reset_presented();
@@ -4922,9 +4876,7 @@ void set_scheduled_presentation(bool enabled,void (*wake_render)()) {
 }
 
 void set_scheduled_surface_visible(bool visible) {
-    static const bool fuse = [] { const char *v=std::getenv("AT1_FUSE_DX12_SOURCE"); return !v || std::strcmp(v,"0")!=0; }();
     g_scheduled_window_visible = visible;
-    g_scheduled_surface_visible = fuse && visible && post::mode()==2 && std::strcmp(g_shader_backend,"dx12")==0;
     const bool capture_motion=motion::enabled();
     hw::scene_motion_capture(capture_motion);
     if (!capture_motion && (motion::recipe || g_picture.motion_deadline!=PresentationClock::time_point{})) motion::clear();
@@ -4937,15 +4889,7 @@ bool hold_for_canonical_present() {
         retained_acquire.wait_slice();
         return true;
     }
-    if (!g_canonical_worker_source ||
-        g_pending_present_source.load(std::memory_order_acquire) != g_canonical_worker_source)
-        return false;
-    if (post::try_idle() && !scheduled_picture_available()) {
-        g_canonical_worker_source = 0;
-        return false;
-    }
-    post::wait_idle_slice();
-    return true;
+    return false;
 }
 
 bool pending_source_precedes(std::uint64_t next_source,bool *exact_original) {
@@ -5028,7 +4972,7 @@ PreparedOriginal prepared_original() {
         return {};
     const auto &picture = scheduled_picture();
     const auto token = pending_original_token();
-    if (!token || token == g_canonical_worker_source || native_pointer_source_frame(token) != picture.frame)
+    if (!token || native_pointer_source_frame(token) != picture.frame)
         return {};
     if (clocked_original(picture)) return {token, original_surface_deadline(picture)};
     namespace hp=host_presentation;
@@ -5066,9 +5010,6 @@ bool scheduled_picture_available() {
     }
     if (!g_scheduled_presentation || !g_picture.available || !g_surface || !g_surface_width || !g_surface_height ||
         g_device_lost.load(std::memory_order_acquire)) return false;
-    if (g_canonical_worker_source &&
-        g_pending_present_source.load(std::memory_order_acquire) == g_canonical_worker_source &&
-        !post::try_idle()) return false;
     refresh_motion_receipt();
     return scheduled_picture_turn_available();
 }
@@ -5097,21 +5038,8 @@ PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw) 
     if (!scheduled_picture_available()) return PictureAdmission::no_work;
     if (g_present_inflight.load(std::memory_order_acquire)) return PictureAdmission::pending;
     if (redraw || scheduled_picture_needs_present()) {
-        if (!redraw && g_scheduled_surface_visible && post::render_wake &&
-            !g_delayed_count && !g_present_capture.armed() && !post::try_idle()) {
-            const auto source = g_pending_present_source.load(std::memory_order_acquire);
-            const auto now = PresentationClock::now();
-            const bool due = clocked_original(g_picture) ? now >= original_surface_deadline(g_picture)
-                                                        : host_presentation::boundary.ready(now);
-            if (source && due && native_pointer_source_frame(source) == g_picture.frame) {
-                g_canonical_worker_source = source;
-                post::request_idle_wake();
-                return PictureAdmission::pending;
-            }
-        }
         post::drain();
-        g_canonical_worker_source = 0;
-        // A worker can finish the source while the window is waiting for
+            // A worker can finish the source while the window is waiting for
         // ownership. Reclassify it before spending a slot on old pixels.
         if (redraw || scheduled_picture_needs_present()) return present_retained(true);
     }
@@ -5169,13 +5097,13 @@ PictureAdmission present_retained(bool handoff_idle, const AcquiredDrawable *acq
         // This is the current mandatory head with no older FIFO entry to
         // retire. The optional caller still owns its claim and drawable.
         if (!g_scheduled_presentation || g_delayed_count || !pending || pending!=g_picture.pointer_source ||
-            pending==g_canonical_worker_source || g_present_capture.armed() ||
+            g_present_capture.armed() ||
             g_live_submissions.size>=g_live_submissions.limit() || !scheduled_picture_turn_available())
             return PictureAdmission::deferred;
     } else if (g_scheduled_presentation && !scheduled_picture_available()) return PictureAdmission::deferred;
     const bool older=g_scheduled_presentation && g_delayed_count;
     auto &picture=older ? g_delayed_sources[g_delayed_head].picture : g_picture;
-    // Admission is before acquire (a capped acquired DX12 image would be stranded).
+    // Reserve submission credit before acquiring a surface image.
     const bool original=g_scheduled_presentation && pending_original_frame()==picture.frame && clocked_original(picture);
     const auto key=retained_acquire_key(picture,original);
     if (waiting_drawable) {
@@ -5212,7 +5140,6 @@ PictureAdmission present_retained(bool handoff_idle, const AcquiredDrawable *acq
                post::render_wake && key.token &&
                native_pointer_source_frame(key.token)==key.frame &&
                g_surface_target.kind==SurfaceTarget::Win32 && g_present_mode==At1HalPresentMode_Fifo &&
-               std::strcmp(g_shader_backend,"vulkan")==0 &&
                !g_present_capture.armed() && !g_overlay.on && !ps2::hitch::on() &&
                plain_acquire &&
                PresentationClock::now()>=source_cap) {
@@ -5412,8 +5339,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
         return PictureAdmission::rejected;
     }
     now=PresentationClock::now();
-    if (now>=pair.after_deadline && g_picture.frame==pair.after &&
-        std::strcmp(g_shader_backend,"vulkan")==0) {
+    if (now>=pair.after_deadline && g_picture.frame==pair.after) {
         // The replay no longer has a surface turn. Its untouched drawable
         // can carry this exact source once the ordinary original gate opens.
         const AcquiredDrawable acquired{drawable,view};
