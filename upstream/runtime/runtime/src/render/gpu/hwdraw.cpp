@@ -11646,6 +11646,10 @@ void scene_submitted() {
     for (const auto &spare:LV.recycled) if (spare) pooled_bytes+=bytes(*spare);
     for (auto &retired:LV.retired) {
         if (!retired || retired->obsolete_extent) continue;
+        // Ordered feedback groups pin both images. Commands retain their own
+        // references after handoff; spare backing must not retain old groups.
+        if (retired->ordered_feedback) memlog::del_group(std::exchange(retired->ordered_feedback,nullptr));
+        retired->ordered_feedback_views={};
         // A color fork shares the working Z plane. Keep only the detached
         // color backing so each retired color does not consume another Z
         // plane's worth of the spare budget.
