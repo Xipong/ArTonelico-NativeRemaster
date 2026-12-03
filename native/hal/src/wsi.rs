@@ -613,9 +613,13 @@ impl SwapchainGeneration {
         if old_handle != vk::SwapchainKHR::null() {
             old.unwrap().native_retired.store(true, Ordering::Release);
         }
-        let raw = loader
-            .create_swapchain(&create, None)
-            .map_err(|error| error.to_string())?;
+        trace_vulkan(format_args!(
+            "begin vkCreateSwapchainKHR extent={}x{} mode={:?} format={:?} images={} usage={:?}",
+            extent.width, extent.height, mode, format, image_count, usage
+        ));
+        let result = loader.create_swapchain(&create, None);
+        trace_vulkan(format_args!("end vkCreateSwapchainKHR result={result:?}"));
+        let raw = result.map_err(|error| error.to_string())?;
         let mut generation = Self {
             raw,
             loader,
@@ -1004,6 +1008,7 @@ pub unsafe extern "C" fn at1HalCreateSurface(
         eprintln!("[at1-vulkan] VK_KHR_surface is not enabled");
         return ptr::null_mut();
     }
+    trace_vulkan(format_args!("begin native surface creation kind={}", desc.kind));
     let result = match desc.kind {
         At1HalNativeSurfaceKind_Win32
             if enabled(&instance, khr::win32_surface::NAME) && !desc.surface.is_null() =>
@@ -1061,6 +1066,7 @@ pub unsafe extern "C" fn at1HalCreateSurface(
             return ptr::null_mut();
         }
     };
+    trace_vulkan(format_args!("end native surface creation result={result:?}"));
     match result {
         Ok(raw) => {
             let native = Arc::new(NativeSurface {
