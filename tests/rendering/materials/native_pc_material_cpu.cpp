@@ -264,7 +264,7 @@ void extended_source_color() {
 
     auto difference=material(0x84,0,1);
     const auto fixed_function_difference=[&](unsigned vertex_limit,unsigned tint,bool bounded_fog) {
-        const auto color=pc::shaded_rgb(difference.data(),vertex_limit,tint,bounded_fog);
+        const auto color=pc::shaded_rgb(pc::decode(difference.data()),vertex_limit,tint,bounded_fog);
         return pc::compile(difference.data(),{{0,128,true},false,color}).hardware();
     };
     require(fixed_function_difference(255,0x80808080u,true),
@@ -322,7 +322,7 @@ void source_alpha_bounds() {
     const auto palette=pc::AlphaRange{0,128,true};
     const auto vertex=pc::AlphaRange::constant(128);
     for (unsigned tint:{0u,64u,128u,192u,255u}) {
-        const auto bound=pc::shaded_alpha(setup.data(),palette,vertex,tint);
+        const auto bound=pc::shaded_alpha(pc::decode(setup.data()),palette,vertex,tint);
         require(bound.known && bound.minimum==0 && bound.maximum>=tint,
                 "palette modulation omitted a reachable opacity");
         if (tint<=128)
@@ -331,17 +331,17 @@ void source_alpha_bounds() {
     }
 
     setup[Raster::test_blend_sample_modes]|=1u<<20; // DECAL alpha comes from the texture.
-    const auto decal=pc::shaded_alpha(setup.data(),palette,{},255);
+    const auto decal=pc::shaded_alpha(pc::decode(setup.data()),palette,{},255);
     require(pc::compile(setup.data(),byte_source(decal)).hardware(),
             "a known DECAL palette became dependent on model opacity");
 
     setup[Raster::test_blend_sample_modes]&=~(3u<<20);
-    const auto unknown=pc::shaded_alpha(setup.data(),palette,{},128);
+    const auto unknown=pc::shaded_alpha(pc::decode(setup.data()),palette,{},128);
     require(!pc::compile(setup.data(),byte_source(unknown)).hardware(),
             "unbounded model alpha was admitted as bounded MODULATE blending");
 
     setup[Raster::draw_flags]&=~texture_alpha;
-    const auto rgb_only=pc::shaded_alpha(setup.data(),palette,vertex,192);
+    const auto rgb_only=pc::shaded_alpha(pc::decode(setup.data()),palette,vertex,192);
     require(!pc::compile(setup.data(),byte_source(rgb_only)).hardware(),
             "RGB-only texture incorrectly bounded the authored fade");
     std::puts("PASS palette, texture function and model opacity admission");
@@ -369,14 +369,14 @@ void exhaustive_alpha_proofs() {
             for(unsigned texel=0;texel<256;texel+=17)
                 for(unsigned tint=0;tint<256;++tint) {
                     const auto alpha=sample_alpha(mode,vertex*tint/128,texel);
-                    const auto bound=pc::shaded_alpha(s.data(),pc::AlphaRange::constant(texel),
+                    const auto bound=pc::shaded_alpha(pc::decode(s.data()),pc::AlphaRange::constant(texel),
                         pc::AlphaRange::constant(vertex),tint);
                     require(bound.known && alpha>=bound.minimum && alpha<=bound.maximum,
                             "flat alpha proof excludes scalar TFX shading");
                 }
         constexpr unsigned texture_lo=11,texture_hi=137,vertex_lo=31,vertex_hi=129,subdivisions=8;
         for(unsigned tint=0;tint<256;++tint) {
-            const auto range=pc::shaded_alpha(s.data(),{texture_lo,texture_hi,true},{vertex_lo,vertex_hi,true},tint);
+            const auto range=pc::shaded_alpha(pc::decode(s.data()),{texture_lo,texture_hi,true},{vertex_lo,vertex_hi,true},tint);
             for(unsigned x=0;x<=subdivisions;++x) for(unsigned y=0;y<=subdivisions;++y) {
                 const auto vertex=std::lerp(double(vertex_lo),double(vertex_hi),double(x)/subdivisions);
                 const auto v=unsigned(vertex*tint/128.);
@@ -478,6 +478,42 @@ void mixed_coverage_changes_only_authored_channels() {
     std::puts("PASS mixed coverage preserves rejected RGB, stored alpha, and strict D32");
 }
 
+void authored_material_pose_requirements() {
+    // The resource can define output channels and depth on its own. Pose
+    // ranges are required only when they can affect the compiled contract.
+    constexpr auto unknown=pc::Inputs{};
+    for (unsigned format:{0u,1u,2u}) for (unsigned equation=0;equation<256;++equation)
+    for (unsigned alpha=0;alpha<8;++alpha) for (unsigned fail=0;fail<4;++fail)
+    for (unsigned mask:{0u,0xffu,0x0fu,0x00ffffffu,0xff000000u,0xffffffffu})
+    for (unsigned fixed:{0u,64u,255u}) {
+        auto setup=material(equation,fail,alpha,format);
+        setup[Raster::color_write_mask]=mask;
+        setup[Raster::blend_fixed_alpha_dither]=fixed;
+        const auto source=pc::decode(setup.data());
+        for (auto inputs:{unknown,byte_source(pc::AlphaRange::constant(0),true),
+                         byte_source(pc::AlphaRange::constant(128),true),
+                         byte_source({129u,255u,true},false)}) {
+            auto gated=inputs;
+            if (!source.needs_opacity()) gated.source_alpha={};
+            if (!source.needs_rgb()) gated.source_rgb=pc::RgbRange::unknown;
+            const auto planned=pc::compile(source,inputs);
+            require(pc::compile(source,gated)==planned,"authored material lost pose-dependent coverage or color");
+            if (!source.pose_dependent())
+                require(pc::compile(source)==planned,"pose-independent material compiles to a different contract");
+        }
+    }
+
+    auto setup=material();
+    setup[Raster::draw_flags]&=~(blend_enabled|source_alpha_test);
+    const auto opaque=pc::compile(pc::decode(setup.data()));
+    constexpr Pixel target{{30,80,160,40},4};
+    expect(draw(opaque,target,{200,40,80,220},8),{200,40,80,40},8,
+           "recipe compiled at admission lost opaque color or depth");
+    expect(draw(opaque,target,{200,40,80,0},2),target.color,target.depth,
+           "recipe compiled at admission ignored depth rejection");
+    std::puts("PASS authored material separates persistent raster state from pose-dependent coverage");
+}
+
 void rejected_depth_does_not_read_color() {
     constexpr Pixel initial{{30,80,160,40},4};
     constexpr Color rejected{200,40,80,192};
@@ -509,6 +545,7 @@ void rejected_depth_does_not_read_color() {
 int main() {
     mixed_coverage_changes_only_authored_channels();
     rejected_depth_does_not_read_color();
+    authored_material_pose_requirements();
     coverage_and_order();all_coverage_comparisons();blend_arithmetic();
     extended_source_color();effects_are_explicit();source_alpha_bounds();exhaustive_alpha_proofs();model_opacity();
 }

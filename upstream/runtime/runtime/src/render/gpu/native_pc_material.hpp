@@ -49,10 +49,73 @@ inline AlphaRange model_alpha(float minimum,float maximum,float multiplier=1.f) 
     return {static_cast<unsigned>(lo),static_cast<unsigned>(hi),true};
 }
 
+enum class Intent : std::uint8_t {
+    opaque, cutout, source_over, reverse_source_over, additive, subtractive,
+    difference, scaled, preserve, zero, destination_effect
+};
+enum class Effect : std::uint8_t {
+    none, extrapolated_blend, destination_alpha, channel_bits, color_wrap,
+    packed_color, per_pixel_blend, destination_test, scanline_mask,
+    nonstandard_blend, invalid_material, extended_difference, unbounded_color
+};
+enum class Factor : std::uint8_t { zero,one,source_alpha,inverse_source_alpha,constant,inverse_constant };
+enum class Operation : std::uint8_t { add,subtract,reverse_subtract };
+enum class Premultiply : std::uint8_t { none,weight,inverse_weight };
+enum class DepthCompare : std::uint8_t { always,greater_equal,greater };
+enum class AlphaCompare : std::uint8_t { never,always,less,less_equal,equal,greater_equal,greater,not_equal };
+enum class Gate : std::uint8_t { all,passed,failed,color_or_depth,all_filtered };
+
+enum class TextureOpacity : std::uint8_t { vertex,modulate,replace,highlight };
+
+// Decode the resolved source material once. Only opacity bounds and the
+// source color range can depend on the sampled pose after admission.
+struct AuthoredRaster {
+    std::uint32_t flags{},color_format{},depth_format{};
+    std::uint8_t color_mask{},partial_mask{},depth_test{},alpha_fail{};
+    std::uint8_t blend_a{},blend_b{},blend_c{},blend_d{},reference{},fixed{};
+    AlphaCompare alpha{AlphaCompare::always};
+    TextureOpacity texture_opacity{};
+    bool scanline_mask{};
+
+    constexpr bool tests_opacity() const { return alpha>AlphaCompare::always; }
+    constexpr bool blends_rgb() const {
+        return (flags&8u) && (color_mask&7u) && blend_a<3u && blend_b<3u && blend_c<3u &&
+            blend_d<3u && blend_a!=blend_b && (blend_c!=2u || fixed);
+    }
+    constexpr bool needs_opacity() const { return tests_opacity() || (blends_rgb() && !blend_c); }
+    constexpr bool needs_rgb() const { return blends_rgb(); }
+    constexpr bool pose_dependent() const { return tests_opacity() || blends_rgb(); }
+};
+
+constexpr AuthoredRaster decode(const std::uint32_t *s) {
+    AuthoredRaster raster;
+    const auto flags=s[0],modes=s[7];
+    raster.flags=flags;
+    raster.color_format=s[3];raster.depth_format=s[6];
+    for (unsigned i=0;i<(raster.color_format==1 ? 3u : 4u);++i) {
+        const auto mask=(s[4]>>(8*i))&255u;
+        if (mask!=255) raster.color_mask|=1u<<i;
+        if (mask!=0 && mask!=255) raster.partial_mask|=1u<<i;
+    }
+    raster.depth_test=(modes>>8)&3u;
+    raster.alpha_fail=(modes>>4)&3u;
+    raster.blend_a=(modes>>12)&3u;raster.blend_b=(modes>>14)&3u;
+    raster.blend_c=(modes>>16)&3u;raster.blend_d=(modes>>18)&3u;
+    raster.reference=std::uint8_t(s[8]);raster.fixed=std::uint8_t(s[9]);
+    raster.alpha=(flags&64u) ? AlphaCompare(modes&7u) : AlphaCompare::always;
+    raster.scanline_mask=((modes>>28)&3u)>=2u;
+    if ((flags&(2u|8192u))==(2u|8192u)) {
+        const auto function=(modes>>20)&3u;
+        raster.texture_opacity=function==0 ? TextureOpacity::modulate :
+            function==2 ? TextureOpacity::highlight : TextureOpacity::replace;
+    }
+    return raster;
+}
+
 // Vertex alpha is bounded once with the mesh. Tint is the instance's authored
 // byte /128 multiplier. Texture bounds cover every accessible mip level and
 // palette revision. Unknown model-generated colors must stay unknown.
-constexpr AlphaRange shaded_alpha(const std::uint32_t *raster,AlphaRange texture,
+constexpr AlphaRange shaded_alpha(const AuthoredRaster &raster,AlphaRange texture,
                                   AlphaRange vertex,unsigned tint) {
     if (tint>255 || (vertex.known && vertex.minimum>vertex.maximum)) return {};
     AlphaRange result;
@@ -70,19 +133,21 @@ constexpr AlphaRange shaded_alpha(const std::uint32_t *raster,AlphaRange texture
         if (hi>std::numeric_limits<std::uint32_t>::max()) return {};
         result={unsigned(lo),unsigned(hi),true};
     }
-    if ((raster[0]&(2u|8192u))!=(2u|8192u)) return result;
-    switch ((raster[7]>>20)&3u) {
-    case 0: // MODULATE: source opacity multiplied by the vertex fade.
+    switch (raster.texture_opacity) {
+    case TextureOpacity::vertex:
+        return result;
+    case TextureOpacity::modulate: // MODULATE: source opacity multiplied by the vertex fade.
         if (!texture.known || !result.known) return {};
         return {unsigned(std::min<std::uint64_t>(255,std::uint64_t(texture.minimum)*result.minimum/128)),
                 unsigned(std::min<std::uint64_t>(255,std::uint64_t(texture.maximum)*result.maximum/128)),true};
-    case 2: // HIGHLIGHT adds opacity before the byte clamp.
+    case TextureOpacity::highlight: // HIGHLIGHT adds opacity before the byte clamp.
         if (!texture.known || !result.known) return {};
         return {unsigned(std::min<std::uint64_t>(255,std::uint64_t(texture.minimum)+result.minimum)),
                 unsigned(std::min<std::uint64_t>(255,std::uint64_t(texture.maximum)+result.maximum)),true};
-    default: // DECAL and HIGHLIGHT2 keep the sampled opacity.
+    case TextureOpacity::replace: // DECAL and HIGHLIGHT2 keep the sampled opacity.
         return texture;
     }
+    return {};
 }
 
 enum class RgbRange : std::uint8_t { unknown,bytes,nonnegative };
@@ -90,29 +155,13 @@ enum class RgbRange : std::uint8_t { unknown,bytes,nonnegative };
 // Texturing clamps/replaces RGB before fog. Untextured instance tint can
 // instead retain a source above 255 until blending. Convex fog preserves the
 // source range; an unproved fog interval may also introduce negative values.
-constexpr RgbRange shaded_rgb(const std::uint32_t *raster,unsigned vertex_max,
+constexpr RgbRange shaded_rgb(const AuthoredRaster &raster,unsigned vertex_max,
                              std::uint32_t tint,bool bounded_fog) {
-    if ((raster[0]&4u) && !bounded_fog) return RgbRange::unknown;
-    if (raster[0]&2u) return RgbRange::bytes;
+    if ((raster.flags&4u) && !bounded_fog) return RgbRange::unknown;
+    if (raster.flags&2u) return RgbRange::bytes;
     const auto gain=std::max({tint&255u,(tint>>8)&255u,(tint>>16)&255u});
     return std::uint64_t(vertex_max)*gain/128<=255 ? RgbRange::bytes : RgbRange::nonnegative;
 }
-
-enum class Intent : std::uint8_t {
-    opaque, cutout, source_over, reverse_source_over, additive, subtractive,
-    difference, scaled, preserve, zero, destination_effect
-};
-enum class Effect : std::uint8_t {
-    none, extrapolated_blend, destination_alpha, channel_bits, color_wrap,
-    packed_color, per_pixel_blend, destination_test, scanline_mask,
-    nonstandard_blend, invalid_material, extended_difference, unbounded_color
-};
-enum class Factor : std::uint8_t { zero,one,source_alpha,inverse_source_alpha,constant,inverse_constant };
-enum class Operation : std::uint8_t { add,subtract,reverse_subtract };
-enum class Premultiply : std::uint8_t { none,weight,inverse_weight };
-enum class DepthCompare : std::uint8_t { always,greater_equal,greater };
-enum class AlphaCompare : std::uint8_t { never,always,less,less_equal,equal,greater_equal,greater,not_equal };
-enum class Gate : std::uint8_t { all,passed,failed,color_or_depth,all_filtered };
 
 struct CoveragePass {
     Gate gate{Gate::all};
@@ -196,10 +245,10 @@ struct Proof {
     constexpr bool operator==(const Proof &) const = default;
 };
 
-constexpr Proof prove(const std::uint32_t *s,Inputs inputs={}) {
-    const auto alpha=(s[0]&64u) ? AlphaCompare(s[7]&7u) : AlphaCompare::always;
-    const auto reference=std::uint8_t(s[8]);
-    const auto fail=(s[7]>>4)&3u;
+constexpr Proof prove(const AuthoredRaster &raster,Inputs inputs={}) {
+    const auto alpha=raster.alpha;
+    const auto reference=raster.reference;
+    const auto fail=raster.alpha_fail;
     // KEEP and ZB_ONLY need the source weight only for accepted RGB.
     // The discrete alpha test runs before that blend and can bound it even
     // when the mesh or texture contains overbright rejected opacity.
@@ -211,32 +260,27 @@ constexpr Proof prove(const std::uint32_t *s,Inputs inputs={}) {
             inputs.dual_source,inputs.source_rgb};
 }
 
-constexpr Material compile_proven(const std::uint32_t *s,Proof proof) {
+constexpr Material compile_proven(const AuthoredRaster &raster,Proof proof) {
     Material result;
-    const auto flags=s[0],modes=s[7];
-    result.alpha=(flags&64u) ? AlphaCompare(modes&7u) : AlphaCompare::always;
-    result.reference=std::uint8_t(s[8]);
-    result.fixed=std::uint8_t(s[9]);
+    const auto flags=raster.flags;
+    result.alpha=raster.alpha;
+    result.reference=raster.reference;
+    result.fixed=raster.fixed;
     const auto effect=[&](Effect why) {
         result.intent=Intent::destination_effect;
         result.effect=why;
         return result;
     };
     const bool depth_enabled=(flags&512u)!=0;
-    const auto depth_test=(modes>>8)&3u;
+    const auto depth_test=raster.depth_test;
     if (depth_enabled && !depth_test) return result;
     if (depth_enabled)
         result.depth=depth_test==2 ? DepthCompare::greater_equal :
             depth_test==3 ? DepthCompare::greater : DepthCompare::always;
     const bool write_depth=depth_enabled && !(flags&32u);
-    unsigned color_mask=0,partial_mask=0;
-    for (unsigned i=0;i<(s[3]==1 ? 3u : 4u);++i) {
-        const auto byte=(s[4]>>(8*i))&255u;
-        if (byte!=255) color_mask|=1u<<i;
-        if (byte!=0 && byte!=255) partial_mask|=1u<<i;
-    }
+    const auto color_mask=raster.color_mask;
     const auto outcome=proof.coverage_outcome;
-    const auto fail=(modes>>4)&3u;
+    const auto fail=raster.alpha_fail;
     std::array<CoveragePass,2> coverage_passes{};
     unsigned count=0;
     const auto add_coverage=[&](Gate gate,unsigned mask,bool depth) {
@@ -252,27 +296,27 @@ constexpr Material compile_proven(const std::uint32_t *s,Proof proof) {
         coverage_passes[0].depth_write==coverage_passes[1].depth_write) {
         coverage_passes[0].gate=Gate::all;count=1;
     }
-    if (s[3]>1) return effect(Effect::packed_color);
-    if (depth_enabled && s[6]!=0x30 && s[6]!=0x31 && s[6]!=0x32 && s[6]!=0x3a)
+    if (raster.color_format>1) return effect(Effect::packed_color);
+    if (depth_enabled && raster.depth_format!=0x30 && raster.depth_format!=0x31 && raster.depth_format!=0x32 && raster.depth_format!=0x3a)
         return effect(Effect::invalid_material);
     // A proven depth-only ZB_ONLY draw has no blend or FRAME mask to
     // evaluate. Destination tests can still gate its depth writes.
     const auto writable=coverage_passes[0].color_mask | (count==2 ? coverage_passes[1].color_mask : 0u);
-    if (partial_mask&writable) return effect(Effect::channel_bits);
+    if (raster.partial_mask&writable) return effect(Effect::channel_bits);
     if (flags&128u) return effect(Effect::destination_test);
-    if (((modes>>28)&3u)>=2u) return effect(Effect::scanline_mask);
+    if (raster.scanline_mask) return effect(Effect::scanline_mask);
     if ((flags&(8u|1024u))==(8u|1024u)) return effect(Effect::per_pixel_blend);
     if (!(flags&2048u) && (writable&7u)) return effect(Effect::color_wrap);
 
     if ((flags&8u) && (writable&7u)) {
-        const auto a=(modes>>12)&3u,b=(modes>>14)&3u,c=(modes>>16)&3u,d=(modes>>18)&3u;
+        const auto a=raster.blend_a,b=raster.blend_b,c=raster.blend_c,d=raster.blend_d;
         if (a==3 || b==3 || c==3 || d==3) return effect(Effect::invalid_material);
         // A cancelled term never needs the destination alpha or its factor.
         if (a==b || (c==2 && !result.fixed)) {
             if (d==1) result.intent=Intent::preserve,result.source=Factor::zero,result.destination=Factor::one;
             else if (d==2) result.intent=Intent::zero,result.source=Factor::zero;
         } else {
-            if (c==1 && s[3]!=1) return effect(Effect::destination_alpha);
+            if (c==1 && raster.color_format!=1) return effect(Effect::destination_alpha);
             result.source_weight=c==0;
             if (c==1) result.fixed=128; // RGB24 has authored opaque destination alpha.
             const bool bounded=result.source_weight ? proof.bounded_source_weight : result.fixed<=128;
@@ -343,8 +387,12 @@ constexpr Material compile_proven(const std::uint32_t *s,Proof proof) {
     return result;
 }
 
+constexpr Material compile(const AuthoredRaster &raster,Inputs inputs={}) {
+    return compile_proven(raster,prove(raster,inputs));
+}
+
 constexpr Material compile(const std::uint32_t *s,Inputs inputs={}) {
-    return compile_proven(s,prove(s,inputs));
+    return compile(decode(s),inputs);
 }
 
 } // namespace ps2::renderer::gpu::hw::pc_material
