@@ -1,6 +1,6 @@
 //! Driver-bound Vulkan pipeline cache. Compilation and export share the device's
 //! mutex because VkPipelineCache is externally synchronized by the application.
-use crate::{ffi::*, ref_handle, slice, Device, Ordering};
+use crate::{ffi::*, ref_handle, slice, trace_vulkan, Device, Ordering};
 use ash::vk;
 use std::{ffi::c_void, time::Instant};
 
@@ -60,13 +60,26 @@ pub unsafe extern "C" fn at1HalDeviceEnablePipelineCache(
         return 1;
     }
     let identity = Identity::for_device(device);
-    let input = identity.initial_data(slice(seed, size));
-    if size != 0 && input.is_none() {
+    let ignore_seed = std::env::var_os("AT1_HAL_IGNORE_PIPELINE_CACHE_SEED")
+        .is_some_and(|v| v == "1");
+    let input = if ignore_seed {
+        eprintln!("[at1-vulkan-cache] ignoring persisted seed for diagnostic run");
+        None
+    } else {
+        identity.initial_data(slice(seed, size))
+    };
+    if !ignore_seed && size != 0 && input.is_none() {
         eprintln!("[at1-vulkan-cache] seed rejected: native cache/device/driver identity");
     }
     let start = Instant::now();
     let info = vk::PipelineCacheCreateInfo::default().initial_data(input.unwrap_or(&[]));
-    match device.raw.create_pipeline_cache(&info, None) {
+    trace_vulkan(format_args!(
+        "begin vkCreatePipelineCache seed_bytes={}",
+        input.map_or(0, <[u8]>::len)
+    ));
+    let result = device.raw.create_pipeline_cache(&info, None);
+    trace_vulkan(format_args!("end vkCreatePipelineCache result={result:?}"));
+    match result {
         Ok(raw) => {
             eprintln!(
                 "[at1-vulkan-cache] initial_blob_bytes={} create_ms={:.3}",
