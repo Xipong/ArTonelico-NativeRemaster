@@ -66,7 +66,23 @@ using WorldPlacementBatchSubmit=bool (*)(Cpu &,unsigned,
     const std::shared_ptr<const WorldPlacementRoster> &,
     const std::shared_ptr<const scene_source::Camera> &,std::uint64_t frame);
 inline std::atomic<WorldPlacementBatchSubmit> world_placement_batch_submit{};
-using WorldRoomSubmit=bool (*)(Cpu &,const std::shared_ptr<const WorldPlacementRoster> &,
+// Type-29 room order never changes while its material bindings can. Each
+// texture owns its draws in one immutable allocation; queued versions share
+// the authored order and untouched groups, not a copied pointer per tile.
+struct WorldRoomRoster {
+    struct Slot { unsigned binding, member; };
+    using Order=std::vector<Slot>;
+    using Group=std::vector<scene_source::WorldDraw>;
+    std::shared_ptr<const Order> order;
+    std::vector<std::shared_ptr<const Group>> bindings;
+
+    [[nodiscard]] std::size_t size() const noexcept {return order->size();}
+    [[nodiscard]] const scene_source::WorldDraw &operator[](std::size_t i) const noexcept {
+        const auto slot=(*order)[i];
+        return (*bindings[slot.binding])[slot.member];
+    }
+};
+using WorldRoomSubmit=bool (*)(Cpu &,const std::shared_ptr<const WorldRoomRoster> &,
     const std::shared_ptr<const scene_source::Camera> &,unsigned,unsigned,const scene_source::WorldRoomView &);
 inline std::atomic<WorldRoomSubmit> world_room_submit{};
 using WorldActorSubmit=bool (*)(Cpu &,unsigned,const std::shared_ptr<const WorldPlacementRoster> &,

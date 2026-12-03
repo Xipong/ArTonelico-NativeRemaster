@@ -367,7 +367,10 @@ void at1HalShaderModuleRelease(At1HalShaderModule module) {
     fake::check(refs>0,"unknown or already released shader module");--refs;
 }
 At1HalQueue at1HalDeviceGetQueue(At1HalDevice) { return reinterpret_cast<At1HalQueue>(17); }
-At1HalQuerySet at1HalDeviceCreateQuerySet(At1HalDevice, const At1HalQuerySetDescriptor *) { return reinterpret_cast<At1HalQuerySet>(18); }
+At1HalQuerySet at1HalDeviceCreateQuerySet(At1HalDevice, const At1HalQuerySetDescriptor *) {
+    fake::check(false, "ordinary startup allocated a GPU profiling query");
+    return nullptr;
+}
 void at1HalQueueWriteBuffer(At1HalQueue, At1HalBuffer, std::uint64_t, const void *, std::size_t) {}
 void at1HalBufferUnmap(At1HalBuffer) { std::abort(); }
 const void *at1HalBufferGetConstMappedRange(At1HalBuffer, std::size_t, std::size_t) { std::abort(); }

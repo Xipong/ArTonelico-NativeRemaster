@@ -273,6 +273,7 @@ else()
         runtime/src/iop/at1_ezmidi_bank.cpp
         runtime/src/iop/at1_sequence_player.cpp
         runtime/src/iop/at1_sequence_source.cpp
+        runtime/src/iop/at1_sound_control.cpp
         runtime/src/iop/sio2.cpp
         runtime/src/iop/card_filesystem.cpp
         runtime/src/iop/io.cpp

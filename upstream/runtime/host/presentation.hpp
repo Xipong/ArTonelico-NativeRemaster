@@ -76,37 +76,29 @@ public:
         if (rate == rate_) return;
         rate_ = rate;
         phase_ = 0;
-        original_epoch_.store(0,std::memory_order_relaxed);
         deadline_write_ = deadline_used_ = 0;
         deadline_resyncs_ = 0;
         next_.store(unarmed,std::memory_order_release);
     }
-    // Equal-nominal originals follow the EE's existing audio-steered stamp.
-    // Bound adjacent admissions by its fastest permitted period so a late
-    // source cannot spend several expired turns in a burst.
-    Clock::time_point original_deadline(Clock::time_point stamp,Clock::duration nominal,std::uint64_t epoch) const {
+    // Equal-nominal originals use the simulation clock's audio-steered edge.
+    // Render or drawable delays can age a picture without moving later edges.
+    Clock::time_point original_deadline(Clock::time_point stamp,Clock::duration nominal,std::uint64_t epoch,
+                                        Clock::duration lead={}) const {
         std::lock_guard lock(mutex_);
-        return original_deadline_locked(stamp,nominal,epoch);
+        return original_deadline_locked(stamp,nominal,epoch,lead);
     }
     bool begin_original(Clock::time_point stamp,Clock::duration nominal,std::uint64_t epoch,
-                        Clock::time_point now=Clock::now()) {
+                        Clock::time_point now=Clock::now(),Clock::duration lead={}) {
         std::lock_guard lock(mutex_);
-        const auto due=original_deadline_locked(stamp,nominal,epoch);
+        const auto due=original_deadline_locked(stamp,nominal,epoch,lead);
         if (now<due) { ++capped_; return false; }
         if (!matches_original_rate(nominal,epoch)) return begin_locked(now);
         record_deadline(due,now);
-        last_original_admission_=now;
-        original_epoch_.store(epoch,std::memory_order_relaxed);
         // An ordinary picture must still respect a full hard-cap period
         // after the most recently admitted original.
         phase_=1%unsigned(rate_);
         next_.store(now+cap_offset(1),std::memory_order_release);
         return true;
-    }
-    void clear_original_admission() {
-        if (!original_epoch_.load(std::memory_order_relaxed)) return;
-        std::lock_guard lock(mutex_);
-        original_epoch_.store(0,std::memory_order_relaxed);
     }
     bool ready(Clock::time_point now = Clock::now()) const {
         return now >= observed_deadline();
@@ -213,8 +205,6 @@ private:
     mutable std::mutex mutex_;
     std::atomic<std::uint64_t> ee_{0};
     int rate_{};
-    std::atomic<std::uint64_t> original_epoch_{0};
-    Clock::time_point last_original_admission_{};
     unsigned phase_{}; // index of next_ on the one-second rational grid
     Clock::duration cap_offset(unsigned slot) const {
         // Quantize down like the observed source clock. Rounding each cap
@@ -230,9 +220,12 @@ private:
         return epoch && rate_ && nominal==cap_offset(1);
     }
     Clock::time_point original_deadline_locked(Clock::time_point stamp,Clock::duration nominal,
-                                                std::uint64_t epoch) const {
-        if (matches_original_rate(nominal,epoch) && original_epoch_.load(std::memory_order_relaxed)==epoch)
-            return std::max(stamp,last_original_admission_+(nominal-nominal/100));
+                                                std::uint64_t epoch,Clock::duration lead) const {
+        if (matches_original_rate(nominal,epoch)) {
+            if (lead>Clock::duration{} && lead<=nominal/4 && lead<stamp.time_since_epoch())
+                return stamp-lead;
+            return stamp;
+        }
         return std::max(stamp,next_.load(std::memory_order_relaxed));
     }
     void record_deadline(Clock::time_point due,Clock::time_point now) {
@@ -250,7 +243,6 @@ private:
             record_deadline(next,now);
             if (resync) ++deadline_resyncs_;
         }
-        original_epoch_.store(0,std::memory_order_relaxed);
         if (resync) phase_=0;
         if (++phase_==unsigned(rate_)) phase_=0;
         next_.store(resync ? now+cap_offset(1) : following,std::memory_order_release);
@@ -330,6 +322,7 @@ public:
         Clock::time_point natural{};
         std::uint64_t epoch{};
         unsigned playout_ticks{};
+        bool clock_only_wait{};
     };
     void defer(std::uint64_t source) noexcept { held_.store(source,std::memory_order_release); }
     bool eligible(std::uint64_t source) const noexcept {
@@ -366,7 +359,7 @@ public:
         return motion_config_.load(std::memory_order_relaxed) ? motion_epoch_ : 0;
     }
     void time_motion_source(std::uint64_t epoch, std::uint64_t source, Clock::time_point natural,
-                            Clock::duration nominal_source_period,Clock::time_point observed={}) {
+                            Clock::duration nominal_source_period,Clock::time_point observed={},bool clock_only_wait=false) {
         if (!epoch || !source || natural <= Clock::time_point{} || nominal_source_period <= Clock::duration{}) return;
         std::lock_guard lock(motion_mutex_);
         const auto config=motion_config_.load(std::memory_order_relaxed);
@@ -374,7 +367,8 @@ public:
         if (!config || epoch!=motion_epoch_ ||
             (delay_ticks && nominal_source_period>(Clock::time_point::max()-natural)/delay_ticks)) return;
         timings_[source % timings_.size()] = {
-            source,{natural+nominal_source_period*delay_ticks,nominal_source_period,natural,epoch,delay_ticks}};
+            source,{natural+nominal_source_period*delay_ticks,nominal_source_period,natural,epoch,delay_ticks,
+                    clock_only_wait && !delay_ticks && (config&original_clock)!=0}};
         // Only observe the producer here. Compare both actual spacing and
         // the stamp, since the EE clock can legitimately reset after a stall.
         if ((config&0xffffu) && observed>Clock::time_point{} && observed>last_post_) {

@@ -4,6 +4,7 @@
 #include "at1_model_transform.hpp"
 #include "at1_scene_camera.hpp"
 #include "ps2/fpu.hpp"
+#include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include <algorithm>
@@ -469,19 +470,44 @@ inline Vector camera_euler(const Vector &translation,const Vector &eye,Vector eu
     return euler;
 }
 
+inline at1_model_collection::Model &camera_model(unsigned object) {
+    auto *model=at1_model_collection::registry.find(object);
+    if(!model || !model->common)throw std::runtime_error("HiP camera has no model owner");
+    return *model;
+}
+
+inline at1_model_collection::ModelCamera scene_camera() {
+    return {read<Matrix>(0xc26930),read<Matrix>(0xc268b0)};
+}
+
+inline bool begin_model_camera(Cpu &c) {
+    using at1_model_collection::CameraFacing;
+    auto &model=camera_model(c.r[17].w[0]);
+    if(model.facing==CameraFacing::scene) {
+        model.camera=scene_camera();
+        c.budget-=32;
+        return false;
+    }
+    if(model.facing==CameraFacing::translation) {
+        const Matrix view{{{1,0,0,0},{0,1,0,0},{0,0,1,0},read<Vector>(0xc268e0)}};
+        model.camera={clip_product(read<Matrix>(0xc26870),view),view};
+        c.budget-=70;
+        return false;
+    }
+    set32(c.r[15],0u-256u);
+    c.budget-=5;
+    return true;
+}
+
 inline void face_joint(Cpu &c) {
-    const auto object=address(c.r[17].w[0]);
-    const auto common=ptr(object+20);
-    // The following Shape callback still accepts the two Common matrices.
-    store(common,read<Matrix>(0xc26930));
-    store(common+64,read<Matrix>(0xc268b0));
+    auto &model=camera_model(c.r[17].w[0]);
+    model.camera=scene_camera();
     const auto &joints=joint_channels(address(c.r[2].w[0]));
-    const auto index=ld32(object+572);
+    const auto index=model.facing_joint;
     auto local=joints.rows.at(index).local;
     local.euler=camera_euler(local.translation,read<Vector>(0xc26a00),local.euler,c.fcr31);
     joints.replace(index,local);
-    c.r[4].d[0]=ld32(object+20);
-    // Charge both remaining Common copies and the retired caller slice.
+    // Keep source-time credits at the next live model draw boundary.
     c.budget-=48;
 }
 
@@ -703,13 +729,20 @@ struct Visibility {
 
     bool update_camera(unsigned view, Word &fcr) const {
         constexpr unsigned params_offset=224;
-        const std::array<std::pair<Word,unsigned>,2> ranges{{{view,64},{view+params_offset,16}}};
-        const auto *model=at1_model_collection::registry.appearance_for(view);
-        const bool rebound=model ? camera.bind<ClipCamera>(view,64) : camera.bind<ClipCamera>(view,240,ranges);
-        if (!rebound && !camera.changed() && (!model || camera_parameters==model->clip)) return false;
-        camera.sample();
-        const auto matrix=read<Matrix>(view);
-        const auto params=model ? model->clip : read<std::array<Word,4>>(view+params_offset);
+        Matrix matrix;
+        std::array<Word,4> params;
+        if(const auto *model=at1_model_collection::registry.model_for_common(view)) {
+            if(camera.revision)camera={};
+            matrix=model->camera.combined;
+            params=model->appearance.clip;
+        } else {
+            const std::array<std::pair<Word,unsigned>,2> ranges{{{view,64},{view+params_offset,16}}};
+            const bool rebound=camera.bind<ClipCamera>(view,240,ranges);
+            if(!rebound && !camera.changed())return false;
+            camera.sample();
+            matrix=read<Matrix>(view);
+            params=read<std::array<Word,4>>(view+params_offset);
+        }
         const bool changed_matrix=std::memcmp(camera_matrix.data(),matrix.data(),sizeof(matrix))!=0;
         const bool changed_params=!have_camera || camera_parameters!=params;
         if (changed_matrix) camera_matrix=matrix;

@@ -378,6 +378,9 @@ def hip_pose_unit(name,text):
         )
     elif name==HIP_JOINT_UNIT:
         changes=(
+            (0x14f7e0,0x14f924,'af096617d818322155b952655d85bbc4c04476e395f6b72e8cc0700ecf172331',
+             '\nL_0014F7E0:\n    if(ps2::hip_pose::begin_model_camera(c))goto L_0014F924;\n'
+             '    goto L_0014FA04;\n'),
             (0x14f99c,0x14fa04,'1614d2ec8b631026f84f91df6c331b0002b2d68c2e788cc4cca7a40bf56e9cd3',
              '\nL_0014F99C:\n    ps2::hip_pose::face_joint(c); goto L_0014FA04;\n'),
             (0x14fc78,0x14fca4,'06570f8c7d57e8d878dc6af0007ebabf5d88d95ad2759675ded23525f18b5da3',
@@ -429,7 +432,7 @@ def hip_pose_unit(name,text):
     for lo,hi,pin,code in changes:
         # Clip and joint lookups return sequentially. The Blend loop also
         # enters sequentially on its first row and through dispatch after a yield.
-        live_fallthrough=lo in (0x14f99c,0x14fc78,0x154468,0x1546b4,0x33cc08)
+        live_fallthrough=lo in (0x14f7e0,0x14f99c,0x14fc78,0x154468,0x1546b4,0x33cc08)
         text=replace_hip_source_scope(text,lo,hi,pin,code,owner="HiP pose",fallthrough=live_fallthrough)
     return '#include "at1_hip_game_pose.hpp"\n'+text
 
@@ -573,11 +576,13 @@ def model_appearance_unit(name,text):
         spans=(
             (0x14f044,0x14f0b4,'d366a159297da0cb495ca288aaf4b639567c4da94a76cbfc705d0af42c221d1a',
                 tuple((f'    st32((c.r[16].w[0] + {offset}u), {word});\n','')
-                      for offset,word in ((544,'0u'),(548,'0u'),(552,'0u'),(556,'0u'),
+                      for offset,word in ((544,'0u'),(548,'0u'),(552,'0u'),(556,'0u'),(568,'0u'),
                                           (576,'c.f[0]'),(580,'c.f[0]'),(584,'c.f[0]'),(588,'c.f[0]')))+(
                     ('    c.r[15].sd[0] = static_cast<std::int32_t>(0x00A70000u);\n'
                      '    set32(c.r[15], c.r[15].w[0] + 31392u);\n'
                      '    c.f[0] = ld32((c.r[15].w[0]));\n',''),
+                    ('    set32(c.r[15], 0u - 1u);\n'
+                     '    st32((c.r[16].w[0] + 572u), c.r[15].w[0]);\n',''),
                 )),
             (0x14f310,0x14f364,'ead797b29455d628cb30361037713685c4ad590f880bb5b9b4842820c29353d7',
                 (('    set32(c.r[15], ld32((c.r[16].w[0] + 20u)));\n'
@@ -592,7 +597,7 @@ def model_appearance_unit(name,text):
                   '    st32((c.r[15].w[0] + 248u), c.f[0]);\n'
                   '    set32(c.r[15], ld32((c.r[16].w[0] + 20u)));\n'
                   '    st32((c.r[15].w[0] + 252u), c.f[0]);\n',
-                  f'    {hip}bind_model_appearance(c.r[16].w[0], ld32(c.r[16].w[0]+20u));\n'),)),
+                  f'    {hip}bind_model_common(c.r[16].w[0], ld32(c.r[16].w[0]+20u));\n'),)),
         )
         text=replace_hip_source_scope(text,0x14fa04,0x14fb78,
             '63986e2b066588d3a433437f131f4954812cb74d2259d50b394c324c16fc2d3e',

@@ -88,6 +88,11 @@ Core g_cores[2];
 bool g_block_end[2][24][2];
 std::int16_t g_history[2][24][3] = {}; // last three samples of the preceding decoded block
 std::int32_t g_reverb_history[2][2] = {}; // previous 24 kHz wet output, interpolated at 48 kHz
+struct CinematicReverb {
+    bool saved{}, studio_large{};
+    std::array<std::uint16_t, 2> depth{};
+};
+CinematicReverb g_cinematic_reverb;
 
 std::int16_t *history(const Voice &v) {
     const int c = &v >= g_cores[1].voices ? 1 : 0;
@@ -494,12 +499,40 @@ enum { kApf1Size, kApf2Size, kSameLDst, kSameRDst, kComb1L, kComb1R, kComb2L, kC
        kComb4L, kComb4R, kDiffLSrc, kDiffRSrc, kApf1LDst, kApf1RDst, kApf2LDst, kApf2RDst };
 enum { kVolIir, kVolComb1, kVolComb2, kVolComb3, kVolComb4, kVolWall, kVolApf1, kVolApf2, kVolInL, kVolInR };
 
+constexpr unsigned studio_words = 0x37f0;
+constexpr std::array<std::uint16_t, 22> off_taps{
+    0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+constexpr std::array<std::uint16_t, 10> off_coefficients{};
+
+std::uint32_t effect_end(const Core &core) {
+    return ((std::uint32_t(core.regs[0x33c >> 1]) << 16) | 0xffffu) & kRamMask;
+}
+
+void set_effect_address(Core &core, unsigned reg, std::uint32_t value) {
+    core.regs[reg >> 1] = static_cast<std::uint16_t>(value >> 16);
+    core.regs[(reg + 2) >> 1] = static_cast<std::uint16_t>(value);
+}
+
+void set_reverb_preset(Core &core, bool studio_large) {
+    const auto &taps = studio_large ? studio_taps : off_taps;
+    const auto &coefficients = studio_large ? studio_coefficients : off_coefficients;
+    for (unsigned tap = 0; tap < taps.size(); ++tap)
+        set_effect_address(core, kRevAddress + tap * 4, taps[tap] * 4u);
+    std::ranges::copy(coefficients, core.regs + (kRevVolume >> 1));
+    const auto size = studio_large ? studio_words : 8u;
+    set_effect_address(core, 0x2e0, effect_end(core) + 1 - size);
+}
+
+void clear_studio_work(const Core &core) {
+    std::fill_n(g_ram.begin() + effect_end(core) + 1 - studio_words, studio_words, 0);
+}
+
 std::int32_t mul15(std::int32_t sample, std::uint16_t volume) { return scale15(sample, static_cast<std::int16_t>(volume)); }
 
 // The 'out' of 32 samples for the 32 samples of the wet side 'in'. step_base counts the reverb steps from the start of the run.
 void run_reverb(Core &k, std::uint64_t step_base, const std::int32_t (*in)[2], std::int32_t (*out)[2], std::int32_t (&last)[2]) {
     const auto reg32 = [&k](std::uint32_t off) { return static_cast<std::uint32_t>(k.regs[off >> 1]) << 16 | k.regs[(off + 2) >> 1]; };
-    const std::uint32_t start = reg32(0x2E0) & kRamMask, end = ((static_cast<std::uint32_t>(k.regs[0x33C >> 1]) << 16) | 0xFFFFu) & kRamMask;
+    const std::uint32_t start = reg32(0x2E0) & kRamMask, end = effect_end(k);
     const std::uint32_t size = end >= start ? end - start + 1u : 0u;
     if (size < 64) {
         for (unsigned n = 0; n < kBatch; ++n) out[n][0] = out[n][1] = 0;
@@ -877,6 +910,7 @@ void reset() {
     std::memset(g_block_end, 0, sizeof g_block_end);
     std::memset(g_history, 0, sizeof g_history);
     std::memset(g_reverb_history, 0, sizeof g_reverb_history);
+    g_cinematic_reverb = {};
     g_spdif_out = g_spdif_mode = g_spdif_media = 0;
     g_next_tick = 0;
     g_tick_pending = false;
@@ -1008,18 +1042,8 @@ void set_sequence_studio_reverb(unsigned core) {
     // Re-selecting the active preset leaves its delay line and wet levels intact.
     if (sequence_studio_reverb(core)) return;
     auto &source = g_cores[core];
-    const auto set_address = [&](unsigned reg, std::uint32_t value) {
-        source.regs[reg >> 1] = static_cast<std::uint16_t>(value >> 16);
-        source.regs[(reg + 2) >> 1] = static_cast<std::uint16_t>(value);
-    };
-    for (unsigned tap = 0; tap < studio_taps.size(); ++tap)
-        set_address(kRevAddress + tap * 4, studio_taps[tap] * 4u);
-    std::ranges::copy(studio_coefficients, source.regs + (kRevVolume >> 1));
-    const auto end = ((std::uint32_t(source.regs[0x33c >> 1]) << 16) | 0xffffu) & kRamMask;
-    constexpr unsigned ring_words = 0x37f0;
-    const auto start = end + 1 - ring_words;
-    set_address(0x2e0, start);
-    std::fill_n(g_ram.begin() + start, ring_words, 0);
+    set_reverb_preset(source, true);
+    clear_studio_work(source);
     std::ranges::fill(g_reverb_history[core], 0);
     set_sequence_reverb_depth(core, 0);
 }
@@ -1027,6 +1051,62 @@ void set_sequence_studio_reverb(unsigned core) {
 void set_sequence_reverb_depth(unsigned core, std::uint16_t amount) {
     g_cores[core].evol[0] = g_cores[core].evol[1] = amount;
 }
+
+bool voice_transfer_active(unsigned core) {
+    return (g_cores[core].attr & 0x30u) || g_cores[core].admas;
+}
+
+void configure_game_mixer(bool clear_work) {
+    for (unsigned index = 0; index < 2; ++index) {
+        auto &core = g_cores[index];
+        core.regs[0x33c >> 1] = index == 0 ? 8 : 0;
+        set_reverb_preset(core, false);
+        // The preset is replaced even if DMA prevents clearing its RAM now.
+        std::ranges::fill(g_reverb_history[index], 0);
+        // The game explicitly clears the Studio Large work area even though
+        // the selected preset is now Off.
+        if (clear_work) {
+            check_irq(effect_end(core) + 1 - studio_words, studio_words);
+            clear_studio_work(core);
+        }
+        write_core(index, 0x19a, core.attr | 0x80u);
+        core.mvol[0] = core.mvol[1] = 0x3fff;
+        set_sequence_reverb_depth(index, 0x3fff);
+    }
+    // The game selects analog output after setting both cores.
+    g_spdif_out = (g_spdif_out & 0xfe57u) | 0x20u;
+    g_spdif_mode = (g_spdif_mode & 0x67fdu) | 0x800u;
+    g_spdif_media = 0x200;
+}
+
+void clear_game_reverb_work() {
+    for (unsigned index = 0; index < 2; ++index) {
+        const auto &core = g_cores[index];
+        check_irq(effect_end(core) + 1 - studio_words, studio_words);
+        clear_studio_work(core);
+        std::ranges::fill(g_reverb_history[index], 0);
+    }
+}
+
+void begin_cinematic_audio() {
+    const auto &core = g_cores[0];
+    g_cinematic_reverb = {true, sequence_studio_reverb(0), {core.evol[0], core.evol[1]}};
+    for (unsigned index = 0; index < 2; ++index) {
+        write_core(index, 0x19a, g_cores[index].attr & ~0x80u);
+        set_sequence_reverb_depth(index, 0);
+    }
+}
+
+void end_cinematic_audio(bool clear_work) {
+    if (!g_cinematic_reverb.saved) throw std::runtime_error("Missing movie reverb settings");
+    configure_game_mixer(clear_work);
+    auto &core = g_cores[0];
+    set_reverb_preset(core, g_cinematic_reverb.studio_large);
+    core.evol[0] = g_cinematic_reverb.depth[0];
+    core.evol[1] = g_cinematic_reverb.depth[1];
+    g_cinematic_reverb = {};
+}
+
 void set_output_discontinuity_sink(std::function<void()> sink) { g_output_discontinuity_sink = std::move(sink); }
 void output_discontinuity() { if (g_output_discontinuity_sink) g_output_discontinuity_sink(); }
 
@@ -1108,6 +1188,9 @@ void state(ps2::state::Stream &s) {
     s.pod(g_spdif_media);
     s.pod(g_next_tick);
     s.pod(g_tick_pending);
+    s.pod(g_cinematic_reverb.saved);
+    s.pod(g_cinematic_reverb.studio_large);
+    s.pod(g_cinematic_reverb.depth);
 }
 
 }

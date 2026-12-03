@@ -61,7 +61,9 @@ bool select_palette(const scene_source::PaletteSource &palette) {
 }
 void retire_images(std::uint64_t){}
 void draw_world_geometry(const State &state,const scene_source::WorldDraw &draw,const scene_source::Camera *camera,
-                         std::optional<std::uint64_t> frame,const scene_source::WorldActorPose *actor) {
+                         std::optional<std::uint64_t> frame,const scene_source::WorldActorPose *actor,
+                         const scene_source::WorldRoomView *room) {
+    if(room) std::abort();
     raster=state;drawn=draw;
     if(camera) {
         drawn.source.camera=*camera;

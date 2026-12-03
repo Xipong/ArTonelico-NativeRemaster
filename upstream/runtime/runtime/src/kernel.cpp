@@ -42,7 +42,7 @@ namespace ps2::kernel {
 namespace {
 
 enum Status { kRun = 1, kReady = 2, kWait = 4, kSuspend = 8, kWaitSuspend = 12, kDormant = 16 };
-enum WaitType { kWaitNone, kWaitSleep, kWaitSema };
+enum WaitType { kWaitNone, kWaitSleep, kWaitSema, kWaitGameAudio };
 
 constexpr std::uint32_t kKernelStackTop = 0x00080000u;
 constexpr std::uint32_t kSyscallTable = 0x00001800u;
@@ -133,6 +133,7 @@ bool g_text_call = false, g_text_attempted = false, g_text_owned = false;
 bool g_recipe_call = false, g_battle_call = false;
 std::vector<std::uint32_t> g_guest_calls;
 bool g_reschedule = false;
+unsigned g_game_audio_waits = 0;
 std::vector<int> g_pending_alarms;
 std::uint32_t g_osd_config = 0;
 // Display-buffer changes are diagnostic only. Native host clocks own the
@@ -1145,6 +1146,7 @@ void reset() {
     g_current = 0;
     g_next_handler = 1;
     g_in_handler = g_reschedule = false;
+    g_game_audio_waits = 0;
     g_pending_alarms.clear();
     g_display_decode_commands = ipu::decode_commands();
     // The console's setup word (the layout of ps2sdk's ConfigParam): screen type in bits 1-2 (2 is 16:9), "the system language is not
@@ -1195,6 +1197,23 @@ bool must_unwind() {
 bool in_handler() { return g_in_handler; }
 bool interruptible() { return interrupts_enabled() && !g_in_handler; }
 int current_thread() { return g_current; }
+void wait_for_game_audio(Cpu &c, GameAudioEvent event) {
+    g_game_audio_waits |= 1u << static_cast<unsigned>(event);
+    block_current(c, kWaitGameAudio, static_cast<int>(event));
+}
+
+void wake_game_audio(GameAudioEvent event) {
+    const auto bit = 1u << static_cast<unsigned>(event);
+    if (!(g_game_audio_waits & bit)) return;
+    g_game_audio_waits &= ~bit;
+    for (auto &[id, t] : g_threads) {
+        if (t.wait != kWaitGameAudio || t.wait_id != static_cast<int>(event)) continue;
+        if (t.status != kWait && t.status != kWaitSuspend) continue;
+        release(t, 0);
+        g_reschedule = true;
+    }
+}
+
 Incarnation current_incarnation() noexcept {
     if (g_in_handler || g_current<=0 || g_current>=static_cast<int>(g_thread_incarnations.size())) return {};
     return {g_machine_incarnation,g_thread_incarnations[g_current]};
@@ -1816,8 +1835,13 @@ void state(ps2::state::Stream &s) {
     s.pod(g_boot_argv);
     if (s.loading()) {
         g_display_decode_commands = ipu::decode_commands();
+        g_game_audio_waits = 0;
         for (auto &[id, t] : g_threads) {
             if (t.status!=kDormant) renew_thread_incarnation(id);
+            if (t.wait != kWaitGameAudio || (t.status != kWait && t.status != kWaitSuspend)) continue;
+            if (t.wait_id < 0 || t.wait_id > static_cast<int>(GameAudioEvent::voice_transfer_complete))
+                throw std::runtime_error("Invalid restored sound wait");
+            g_game_audio_waits |= 1u << t.wait_id;
         }
     }
 }
