@@ -337,6 +337,27 @@ pub unsafe extern "C" fn at1HalSelectAdapter(
         arc_handle(adapter)
     })
 }
+fn device_memory_hints(backend: wgt::Backend) -> wgt::MemoryHints {
+    if cfg!(target_os = "windows") && backend == wgt::Backend::Vulkan {
+        const MIB: u64 = 1024 * 1024;
+        let selected = std::env::var("AT1_VULKAN_MEMORY_HINT_QA");
+        let hint = match selected.as_deref() {
+            Ok("usage") => wgt::MemoryHints::MemoryUsage,
+            Ok("small") => wgt::MemoryHints::Manual {
+                suballocated_device_memory_block_size: 32 * MIB..128 * MIB,
+            },
+            Ok("performance") | Err(_) => return wgt::MemoryHints::Performance,
+            Ok(other) => {
+                eprintln!("[at1-vulkan-memory] unknown QA hint={other:?}; using performance");
+                return wgt::MemoryHints::Performance;
+            }
+        };
+        eprintln!("[at1-vulkan-memory] QA hint={hint:?}");
+        return hint;
+    }
+    wgt::MemoryHints::Performance
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn at1HalOpenDevice(
     adapter: At1HalAdapter,
@@ -374,7 +395,8 @@ pub unsafe extern "C" fn at1HalOpenDevice(
     let result = if let Some(message) = err {
         Err(message)
     } else {
-        interlock::open_device(&adapter, required, &limits)
+        let memory_hints = device_memory_hints(adapter.info.backend);
+        interlock::open_device(&adapter, required, &limits, &memory_hints)
             .map_err(|e| e.to_string())
             .and_then(|(opened, ordered_fragment_interlock)| {
                 let fence = opened.device.create_fence().map_err(|e| e.to_string())?;
