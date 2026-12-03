@@ -74,7 +74,7 @@ int main(int argc, char **argv) {
     page::PageBinding b{};
     b.owner_bytes = 1600; b.wrapper_return_offset = 24; b.wrapper_caller = 0x1230;
     b.global_pointer = 0x30000; b.native_list_caller = 0x4560;
-    b.fade = 0x31000;
+    b.fade = 0x31000; b.selected_offset=20;
     const unsigned h = owner + b.owner_bytes, list = h + page::child_offset;
     page::write(h, page::magic); page::write(h + 4, owner);
     page::write(h + 8, h + page::extra_bytes); page::write(h + 12, 2u);

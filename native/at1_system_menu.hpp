@@ -214,6 +214,7 @@ struct PointerSnapshot {
     unsigned arrow_row = ::at1::pc_settings::row_count;
     unsigned selected{};
     std::uint64_t completed{};
+    std::array<std::uint8_t,61> entry_text{};
 };
 bool pointer_live();
 bool pointer_collect(std::uint64_t frame, std::uint64_t viewport, PointerSnapshot &);

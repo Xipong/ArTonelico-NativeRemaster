@@ -1068,7 +1068,9 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         }
         return 0;
     };
-    if (c.budget < 0 || !b.native_list_caller ||
+    // The retail dispatcher admits its first item even when the caller
+    // exhausted its budget. Its loop preempts only between items.
+    if ((is_root && c.budget<0) || !b.native_list_caller ||
         c.r[28].d[0] != b.global_pointer || c.r[16].d[0] != c.r[16].w[0]) return refuse(0);
     if (c.r[19].d[0] != context || (context & 15u) || !span(context, 104) ||
         read<std::int32_t>(context + 100) < 0) return refuse(1);
@@ -1133,7 +1135,9 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         if (is_root) {
             const auto expected = text_record(h,i,b);
             if (!std::equal(expected.begin(),expected.end(),PS2_RAM+list)) return refuse(5);
-            if (!read_pc_source(string_address(h,i),ascii)) return refuse(6);
+            const auto source=string_address(h,i);
+            if (!read_pc_source(source,ascii)) return refuse(6);
+            std::copy_n(PS2_RAM+source,pointer.entry_text.size(),pointer.entry_text.begin());
         } else if (i==0) ascii="PC SETTINGS";
         else if (i==help_index) ascii=page.note;
         else ascii=page.rows[i-1];
@@ -1203,7 +1207,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         pointer_draw.viewport==pointer.viewport && pointer_draw.wide==pointer.wide && pointer_draw.fullscreen==pointer.fullscreen &&
         pointer_draw.bounds==pointer.bounds && pointer_draw.arrows==pointer.arrows && pointer_draw.arrow_row==pointer.arrow_row &&
         pointer_draw.completed==pointer.completed && pointer_draw.selected==pointer.selected &&
-        pointer_draw.original==pointer.original;
+        pointer_draw.entry_text==pointer.entry_text && pointer_draw.original==pointer.original;
     if (!same) {
         if (pointer_serial==UINT64_MAX) { pointer_reset();return 2; }
         ++pointer_serial;
@@ -1236,6 +1240,8 @@ bool pointer_matches(const PointerSnapshot &p) {
         !span(pointer_binding.fade,1) || read<std::uint8_t>(pointer_binding.fade)!=128) return false;
     if (read<std::uint16_t>(p.owner+pointer_binding.selected_offset)!=p.selected) return false;
     if (!p.root && !panel_marker(p.header+child_offset)) return false;
+    if (p.root && !std::equal(p.entry_text.begin(),p.entry_text.end(),PS2_RAM+string_address(p.header,entry_index)))
+        return false;
     if(p.root)for(unsigned i=0;i<20;++i)if(p.original[i].shown) {
         RootTarget now;if(!root_source(p.header,pointer_binding,i,now) || now.source!=p.original[i].source)return false;
     }
