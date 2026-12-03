@@ -1,4 +1,4 @@
-# Shared by fetch_sdl2.sh and fetch_dxc.sh (sourced; the caller sets $here to the repo root).
+# Used by fetch_sdl2.sh (sourced; the caller sets $here to the repo root).
 # Two things on top of a plain curl call (docs/fetch-retry.md):
 #  1. A download is tried again several times with a pause, because GitHub's release servers time out now and then
 #     (HTTP 504) for some players.
