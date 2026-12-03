@@ -221,6 +221,9 @@ def main():
         configs = [(mode, {}) for mode in submit_modes]
         if fixture == 'native-qmap-raster-depth':
             configs.append(('0', {'AT1_QMAP_RASTER_DEPTH_QA': '1'}))
+        if fixture == 'native-hip-snapshot-bounds':
+            selected = env | {'AT1_NATIVE_SNAPSHOT_COMPARE_QA': '1'}
+            configs.append(('0', {'AT1_HIP_SNAPSHOT_BOUNDS_QA': '1'}))
         if fixture == 'native-world-pso-diagnostics':
             configs.extend(('0', setting) for setting in ({'PS2_HW_PIPELINE_LOG': '1'}, {'PS2_HITCH_LOG': '30'}))
         for submit_mode, diagnostic_env in configs:
