@@ -993,7 +993,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateComputePipeline(
                         constants: &constants,
                         zero_initialize_workgroup_memory: true,
                     },
-                    cache: None,
+                    cache: device.pipeline_cache(),
                 })
                 .map_err(|error| format!("HAL compute pipeline: {error}"))?;
             Ok(Arc::new(ComputePipeline {
@@ -1164,7 +1164,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                     }),
                     color_targets: backend_targets,
                     multiview_mask: None,
-                    cache: None,
+                    cache: device.pipeline_cache(),
                 })
                 .map_err(|error| format!("HAL render pipeline: {error}"))?;
             Ok(Arc::new(RenderPipeline {

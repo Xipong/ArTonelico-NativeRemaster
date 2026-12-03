@@ -37,6 +37,9 @@
 
 #include <at1/hal.h>
 #include "present_capture.hpp"
+#ifdef _WIN32
+#include "vulkan_pipeline_cache.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -337,6 +340,9 @@ void require_presented(At1HalStatus status, const char *route, std::uint64_t fra
 At1HalContext g_instance = nullptr;
 At1HalAdapter g_adapter = nullptr;
 At1HalSurface g_surface = nullptr;
+#ifdef _WIN32
+bool g_save_vulkan_pipeline_cache = false;
+#endif
 present_capture::Capture g_present_capture; // same owner/handoff as the active swap-chain image
 SurfaceTarget g_surface_target{};
 At1HalTextureFormat g_surface_format = At1HalTextureFormat_Undefined;
@@ -3177,6 +3183,10 @@ static bool open_backend(std::uint32_t backends, const char *name, const std::st
         std::fprintf(stderr, "[gpu] cannot query granted device limits\n");
         return give_up();
     }
+#ifdef _WIN32
+    g_save_vulkan_pipeline_cache = target && info.backendType == At1HalBackendType_Vulkan &&
+        vulkan_pipeline_cache::enable(g_device);
+#endif
     g_adapter = adapter;
     // The requested backend mask may include DX12 even when wgpu selects Metal or Vulkan.
     g_dx12_compiler = selected_dx12 ? (dxc_dll.empty() ? "FXC" : "DXC") : nullptr;
@@ -6348,6 +6358,13 @@ PictureAdmission present_scheduled_picture(bool allow_idle_repeat,bool redraw,co
         return present_scheduled_picture(allow_idle_repeat,redraw);
     return present_motion(*slot);
 }
+
+#ifdef _WIN32
+void save_vulkan_pipeline_cache() {
+    if (g_save_vulkan_pipeline_cache && g_device && !g_device_lost.load(std::memory_order_acquire))
+        vulkan_pipeline_cache::save(g_device);
+}
+#endif
 
 void finish_motion_output() {
     motion_witness().finish(g_device);
