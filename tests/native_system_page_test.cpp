@@ -58,7 +58,8 @@ struct VolumeCommit {
 std::vector<VolumeCommit> volume_commits;
 unsigned frame = 0, draws = 0, requests = 0, begins = 0, cancels = 0, applied = 0, keeps = 0;
 unsigned focus_rollbacks = 0;
-unsigned native_panels=0;
+unsigned chrome_lists = 0, chrome_records = 0, chrome_slot = 0;
+std::uint32_t chrome_start = 0;
 std::string diagnostic_note, expected_diagnostic_ink;
 bool expected_note_wrap=false;
 bool saw_pc_entry = false, saw_pc_title = false, expected_page = false;
@@ -68,9 +69,10 @@ unsigned wide_child_canvases = 0;
 unsigned japanese_pages = 0, japanese_canvases = 0, japanese_ink = 0;
 bool mixed_edit = false, saw_mixed_ink = false;
 unsigned interpolation_commands = 0;
-bool japanese=false, japanese_subpage=false, desktop_drawable=false;
+bool japanese = false, japanese_subpage = false, desktop_drawable = false;
 const char *visual_output = nullptr;
-unsigned pc_entry_plates=0;
+unsigned help_frames = 0, help_slices = 0, pc_entry_plates = 0;
+std::uint32_t active_help_frame = 0;
 constexpr unsigned draw_context = 0x00ade9c0;
 bool fixture_raster(char32_t scalar, at1::native_ui::Glyph &glyph) {
     check(!japanese || (mixed_edit && std::u32string_view(U"Я: 0123456789x").find(scalar)!=std::u32string_view::npos),
@@ -94,15 +96,11 @@ void export_ink(const at1::native_ui::Canvas &canvas, const char *name) {
 }
 bool fixture_canvas(at1::native_ui::Canvas canvas) {
     ++native_attempts;
-    const bool child=!canvas.chrome.empty();
+    const auto child=std::any_of(canvas.glyphs.begin(),canvas.glyphs.end(),[](const auto &q){return q.y==0;});
     const bool wide_child=widescreen && child;
-    check(at1::native_ui::valid(canvas) && canvas.y == (child ? 64 : 52) &&
-          canvas.x==(child ? 100 : 179), "PC panel or parent entry lost its anchor");
-    if (child) {
-        const auto &edge=canvas.chrome.front();
-        check(edge.x0==0 && edge.y0==0 && edge.x1==canvas.width && edge.y1==canvas.height &&
-              edge.rgba>>24==128, "panel frame does not cover its own canvas");
-    }
+    check(at1::native_ui::valid(canvas) && canvas.y == (child ? 56 : 52) &&
+          canvas.x==179 && canvas.width==(wide_child?456u:432u),
+          "native canvas lost actual original pixel wrapper geometry");
     ps2::renderer::State state{};
     auto &source=state.ctx[0];
     source.native_color=1;
@@ -137,10 +135,19 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
             for (const auto &q:canvas.glyphs)
                 saw_mixed_ink |= q.glyph.alpha4[0]==std::uint8_t(U'Я') && q.glyph.alpha4[1]==std::uint8_t(U'Я'>>8) && q.glyph.alpha4[2]==0x9b;
         if(child) {
-            check(canvas.glyphs.front().x==24 && canvas.glyphs.front().y==16,
-                  "PC title escaped its panel inset");
-            const auto first=std::find_if(canvas.glyphs.begin(),canvas.glyphs.end(),[](const auto &q){return q.y==51;});
-            check(first!=canvas.glyphs.end() && first->x==30,"first settings row is not aligned with the rest of the panel");
+            const int first_left = wide_child ? 53 : 66;
+            check(canvas.glyphs.front().x==first_left && canvas.glyphs.front().y==0,
+                  "PC caption no longer follows the first plate");
+            constexpr int first_row_y=27+(26-14)/2-4;
+            // The Audio page now starts with a navigation action, not a
+            // volume. Like Choose textures, its caption is centered in X.
+            const bool first_is_action = japanese_subpage && (japanese_pages==3 || japanese_pages==5);
+            const auto first = std::find_if(canvas.glyphs.begin(),canvas.glyphs.end(),[&](const auto &q){
+                return q.y==first_row_y;
+            });
+            check(first!=canvas.glyphs.end() &&
+                  (first_is_action ? first->x>first_left && first->x<first_left+(wide_child?182:151) : first->x==first_left),
+                  "first settings row isn't aligned to its plate");
             const auto bit=1u<<japanese_pages;
             if (!(japanese_ink&bit) && !ps2::ld64(0x01800000 - 6144 + 24)) {
                 if (japanese_pages==0) export_ink(canvas,"settings-jp-basic.pgm");
@@ -153,13 +160,13 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
     if(child && !diagnostic_note.empty() && !ps2::ld64(0x01800000 - 6144 + 24)) {
         std::string ink;
         unsigned next_lines=0;
-        for(const auto &q:canvas.glyphs)if(q.y>=275) {
-            const auto y=q.y;
-            check(y==275 || y==289,"help escaped its two apertures");
-            const int left=24, right=int(canvas.width)-24;
+        for(const auto &q:canvas.glyphs)if(canvas.y+q.y >= 52+244) {
+            const auto y=canvas.y+q.y;
+            check(y==52+244 || y==52+258,"help escaped its two apertures");
+            const int left=wide_child?77:152, right=wide_child?441:394;
             check(at1::native_ui::origin24(q)>=left*24 && at1::native_ui::right24(q)<=right*24,
-                  "typed help escaped the panel inset");
-            next_lines+=y==289;
+                  "typed help escaped the Sound caption inset");
+            next_lines+=y==52+258;
             ink.push_back(char(q.glyph.alpha4[0]));
         }
         check(ink==expected_diagnostic_ink && (next_lines>0)==expected_note_wrap,
@@ -174,7 +181,6 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
         saw_pc_title |= child && title;
     }
     ++native_canvases;
-    if(child)++native_panels;
     if(wide_child)++wide_child_canvases;
     return true;
 }
@@ -288,13 +294,40 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
     } else if (unit == 0x000F && entry == 139) {
     } else if (unit == 0x000F && entry == 158) {
         st8(c.r[4].w[0], 1); // controlled completed decorative fade
+    } else if (active_help_frame && unit == 0x0005 && (entry == 30 || entry == 88)) {
+        // Actual type-11 nine-slice submits centre, four edges and corners to
+        // the original sprite leaves. Prove dimensions and authored UVs at
+        // that call boundary; no fabricated palette/pixels and no GPU here.
+        const auto desc=c.r[5].w[0];
+        constexpr unsigned order[]{4,1,7,3,5,0,2,6,8};
+        check(help_slices<9 && desc==active_help_frame+20*order[help_slices],"Sound frame slice order/identity drift");
+        const auto i=order[help_slices++];
+        constexpr unsigned start_v[]{0,8,118}, end_v[]{7,117,125};
+        const auto u=104+8*(i%3), v=i/3;
+        check(ld16(desc)==108 && ld16(desc+2)==u && ld16(desc+4)==start_v[v] &&
+              ld16(desc+6)==u+7 && ld16(desc+8)==end_v[v],"Sound frame lost original atlas UVs or used speaker art");
+        const unsigned left=widescreen?67:142, width=widescreen?384:262;
+        const unsigned widths[]{8,width-16,8}, heights[]{8,28,8};
+        const unsigned xs[]{left,left+8,left+width-8}, ys[]{236,244,272};
+        check(c.r[7].w[0]==(1728+179+xs[i%3])*16 && c.r[8].w[0]==(1824+52+ys[v])*16,
+              "Sound frame slice destination does not meet its neighbours");
+        if(entry==88) check(c.r[9].w[0]==16*widths[i%3] && c.r[10].w[0]==16*heights[v],
+                            "Sound frame changed cap size or did not resize the middle");
+        else check(ld16(desc+10)==8 && ld16(desc+12)==8,"Sound frame corners were scaled");
+    } else if (active_help_frame && unit == 0x0006 && entry == 73) {
+        c.pc=0x1234;return; // common widget epilogue outside the tested draw family
     } else if (unit == 0x0005 && entry == 148) {
         check(c.r[4].w[0] == draw_context, "source list lost its original context argument");
         const auto widget = c.r[5].w[0];
         // Screen drawing remains a fixture boundary. Observe the actual
         // original list traversal handing retail records to its widget leaf.
         if (widget >= 0x01800000 - 6144 && widget < 0x01800000) {
-            const auto base=at1_system_page_binding.widgets;
+            constexpr unsigned source_indices[]{1,2,4,5,6};
+            const auto base = at1_system_page_binding.widgets;
+            const auto type = ld16(widget+12);
+            const unsigned panel_width=widescreen?384:322;
+            const unsigned help_left=widescreen?67:142;
+            const unsigned help_width=widescreen?384:262;
             const auto &binding=at1_system_page_binding;
             const unsigned header=0x01800000-6144;
             if (widget==header+64+binding.widget_bytes) {
@@ -306,9 +339,41 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
                       "PC entry did not submit the shared plate or its selected form");
                 ++pc_entry_plates;
             }
-            const auto owner=header-binding.owner_bytes;
-            check(ld32(owner)<header || ld32(owner)==header+64,
-                  "a PC child widget reached the original renderer");
+            if (chrome_slot || (type == 11 && ld32(widget+16) == panel_width && ld16(widget+6) == 27)) {
+                const unsigned slot = chrome_slot++;
+                if (!slot) chrome_start = widget;
+                check(slot < 19 && widget == chrome_start+48*slot, "child chrome traversed out of order");
+                const unsigned art = slot < 8 || slot==16 ? 0 : slot == 8 ? 1 : slot < 17 ? 2 : slot-14;
+                const auto original = base + 48*source_indices[art];
+                const unsigned source=ld32(original), desc=ld32(widget);
+                check(type == ld16(original+12) && ld32(widget+24) == ld32(original+24),
+                      "child chrome changed its original draw family");
+                if(slot!=16)check(desc==source,"chrome did not use its unmodified retail descriptor");
+                if (slot<7) check(ld16(widget+8)==0 && ld32(widget+16)==panel_width &&
+                                  (!widescreen || ld16(widget+4)==43+4*slot),
+                                  "child retail plate was not visible at the authored width and stagger");
+                if (slot==7) check(ld16(widget+8)==0 && ld16(widget+4)==help_left && ld16(widget+6)==236 &&
+                                   ld32(widget+16)==help_width && ld32(widget+20)==44 && desc==ld32(base+40*48),
+                                   "help did not adopt the source-bound Sound well plate and anchor");
+                if(slot==16) {
+                    check(ld16(widget+8)==0 && ld16(widget+4)==help_left && ld16(widget+6)==236 &&
+                          ld32(widget+16)==help_width && ld32(widget+20)==44 && desc>widget &&
+                          desc+180<=0x01800000,"missing private Sound frame on the help well");
+                    const auto last_row_bezel=chrome_start+15*48;
+                    check(ld16(widget+6)==ld16(last_row_bezel+6)+ld16(ld32(last_row_bezel)+12)+5,
+                          "Sound frame must clear the full last option bezel, not just its fill");
+                    help_slices=0;active_help_frame=desc;
+                    Cpu frame_draw{};frame_draw.budget=10000;
+                    frame_draw.r[29].sd[0]=0x017e0000;
+                    frame_draw.r[21].sd[0]=widget;frame_draw.r[22].sd[0]=(1728+179)*16;
+                    frame_draw.r[30].sd[0]=(1824+52)*16;frame_draw.r[23].sd[0]=draw_context;
+                    gen::unit_0005(frame_draw,175,0);
+                    check(frame_draw.pc==0x1234 && help_slices==9,"original Sound frame nine-slice branch was not consumed");
+                    active_help_frame=0;++help_frames;
+                }
+                ++chrome_records;
+                if (chrome_slot == 19) { ++chrome_lists; chrome_slot = 0; }
+            }
         }
         const auto source = ld32(widget + 24);
         check(source<0x01800000-6144 || source>=0x01800000,
@@ -597,7 +662,7 @@ int main(int argc, char **argv) {
             "AT1-PC-SETTINGS-LANG 1\ndisplay.resolution = Я: {width} x {height}\n",at1::pc_settings::text_fields);
         check(mixed && !mixed->empty(),"mixed JP catalog");
         ps2::at1_system_menu::host_set_pc_settings_text(*mixed,nullptr);
-        mixed_edit=true; japanese_pages=0; widescreen=false;
+        mixed_edit=true; japanese_pages=0; widescreen=false; japanese_subpage=true;
         frames={{16,6},{8192,0},{0,0},{16384,0},{0,6},{16384,6}};
         wrapper(true);
         check(saw_mixed_ink,"edited Cyrillic setting never reached the Japanese page's submitted canvas");
@@ -619,11 +684,14 @@ int main(int argc, char **argv) {
         check(std::equal(original_font.begin(), original_font.end(), ps2::g_ram + font),
               "original FontList/bitmap bank was modified");
         check(std::equal(original.begin(), original.end(), ps2::g_ram + b.widgets), "original template was modified");
-        check(native_panels>30,"the play/title routes did not publish native panels");
+        check(chrome_lists > 30 && chrome_records == chrome_lists*19 && chrome_slot == 0 && help_frames==chrome_lists,
+              "incomplete retail chrome traversal");
         std::cout << "{\"actual_selector_and_widget_consumers\":true,\"original_stack_restored\":true,"
                      "\"original_template_unchanged\":true,\"game_launched\":false,\"host_requests\":" << requests
                   << ",\"draws\":" << draws
-                  << ",\"native_panels\":" << native_panels
+                  << ",\"retail_chrome_lists\":" << chrome_lists << ",\"retail_chrome_records\":" << chrome_records
+                  << ",\"sound_help_frames\":" << help_frames
+
                   << ",\"original_font_unchanged\":true,\"native_glyph_pixels\":14,\"line_glyph_limit\":30"
                   << ",\"native_canvases\":" << native_canvases << ",\"wide_child_canvases\":" << wide_child_canvases << ",\"native_attempts\":" << native_attempts
                   << ",\"japanese_views\":7,\"japanese_native_canvases\":" << japanese_canvases
