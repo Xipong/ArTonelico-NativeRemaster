@@ -2642,7 +2642,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
     post::drain(); // reuse shared GPU command and surface state only after handoff
     static const bool encode_before_fence = [] {
         const auto *value = std::getenv("AT1_VULKAN_SOURCE_ENCODE_BEFORE_FENCE_QA");
-        return value && std::strcmp(value, "1") == 0;
+        return !value || !*value || std::strcmp(value, "1") == 0;
     }();
     const bool late_admission = encode_before_fence && !present_view && !can_post() &&
         g_scheduled_presentation && hw::scene_pending() && !motion::enabled() &&
