@@ -188,6 +188,13 @@ int main() try {
         require(i<1000,"collection stuck while resuming");
         auto pc=cpu.pc&~kUnwind;
         cpu.budget=997;
+        if(pc==0x150170) {
+            const auto *active=at1_model_collection::find(thread,cpu.r[29].w[0]);
+            require(active!=nullptr,"model admission lost its continuation");
+            // End each remaining active admission at a native boundary. The
+            // two unsorted records then leave one depth-key iteration to run.
+            cpu.budget=active->ordinal<8 ? 1 : 50;
+        }
         if(pc==0x150304 && !checkpointed_order) {
             roundtrip();
             checkpointed_order=true;
