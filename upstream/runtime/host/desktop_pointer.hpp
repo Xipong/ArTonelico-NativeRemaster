@@ -16,15 +16,45 @@
 
 namespace desktop_input {
 // Separate from click-surface generations: selection changes must not turn a
-// held navigation key into synthetic release/press edges. Only the verified EE
-// System owner may admit/renew this lease after its first successful render ACK.
+// held navigation key into synthetic release/press edges.
+struct SettingsKeyboardScope {
+    std::uint32_t header{};
+    std::uint64_t epoch{};
+    bool operator==(const SettingsKeyboardScope &) const = default;
+};
 class KeyboardNavigation {
 public:
-    void publish(std::uint64_t frame,std::uint64_t viewport) {
+    void publish(std::uint64_t frame,std::uint64_t viewport,SettingsKeyboardScope settings={}) {
         std::lock_guard lock(mutex_);
         viewport_=viewport;frame_.store(frame,std::memory_order_relaxed);
+        // Only a presented PC child admits this modal. A new picture or a
+        // pending settings write can retire arrows without closing the modal.
+        if(settings.header && (settings!=settings_ || viewport!=settings_viewport_)) {
+            settings_=settings;settings_viewport_=viewport;finish_pending_=false;
+        }
     }
     void revoke() { std::lock_guard lock(mutex_);frame_.store(invalid_frame,std::memory_order_relaxed); }
+    void revoke_context() {
+        std::lock_guard lock(mutex_);
+        frame_.store(invalid_frame,std::memory_order_relaxed);settings_={};finish_pending_=false;
+    }
+    void close_settings(std::uint32_t header) {
+        std::lock_guard lock(mutex_);
+        if(settings_.header==header){settings_={};finish_pending_=false;}
+    }
+    bool request_settings_finish(const HostEnvironment &env) {
+        std::lock_guard lock(mutex_);
+        if(!settings_.header || !env.published || !env.focused || !env.viewport_revision ||
+           env.viewport_revision!=settings_viewport_)return false;
+        finish_pending_=true;
+        return true;
+    }
+    bool take_settings_finish(SettingsKeyboardScope settings) {
+        std::lock_guard lock(mutex_);
+        if(!finish_pending_ || settings_!=settings)return false;
+        finish_pending_=false;
+        return true;
+    }
     bool fresh(std::uint64_t frame) const {
         const auto granted=frame_.load(std::memory_order_relaxed);
         return granted!=invalid_frame && frame>=granted && frame-granted<=2;
@@ -39,6 +69,9 @@ private:
     std::mutex mutex_;
     std::atomic<std::uint64_t> frame_{invalid_frame};
     std::uint64_t viewport_{};
+    SettingsKeyboardScope settings_{};
+    std::uint64_t settings_viewport_{};
+    bool finish_pending_{};
 };
 inline KeyboardNavigation &keyboard_navigation() { static KeyboardNavigation owner;return owner; }
 
@@ -58,8 +91,7 @@ public:
         const bool stop_field=command.action==PointerAction::cancel && field_cancel_available();
         if(dispatch.epoch!=epoch_ || dispatch.space!=surface_.space || dispatch.viewport_revision!=environment_.viewport_revision ||
            dispatch.widescreen!=environment_.widescreen || (!stop_field && !fresh(frame)) || command.frame>frame || frame-command.frame>2 ||
-           (command.action==PointerAction::cancel && !surface_.can_cancel) ||
-           (command.action==PointerAction::finish && !surface_.can_finish))return false;
+           (command.action==PointerAction::cancel && !surface_.can_cancel))return false;
         if(command.action==PointerAction::position) {
             // A final release may cross a publication boundary, but never a
             // source owner, region, gesture, or host-environment boundary.
@@ -77,7 +109,7 @@ public:
             environment.client_width!=environment_.client_width || environment.client_height!=environment_.client_height ||
             environment.drawable_width!=environment_.drawable_width || environment.drawable_height!=environment_.drawable_height;
         if(!environment.published || !environment.focused || !environment.viewport_revision || changed) {
-            keyboard_navigation().revoke();
+            keyboard_navigation().revoke_context();
             capture_={};size_=0;surface_admitted_=false;++epoch_;
         }
         environment_ = environment;
@@ -198,14 +230,6 @@ public:
         if(!window_point(x,y,scene,revision,nx,ny))return {true,0,0};
         return wheel_locked(frame,nx,ny,direction);
     }
-    // Escape belongs to the displayed PC settings owner. A stale panel
-    // cannot submit Finish or turn the same press into a guest Cancel.
-    bool finish_settings(std::uint64_t frame) {
-        std::lock_guard lock(mutex_);
-        if(!surface_.can_finish)return false;
-        if(fresh(frame))emit({PointerAction::finish,surface_.generation,frame,0,0,surface_.frame});
-        return true;
-    }
     PointerResult drag(std::uint64_t frame,int x,int y,bool release=false) {
         std::lock_guard lock(mutex_);
         return drag_locked(frame,x,y,release);
@@ -296,7 +320,6 @@ public:
             --size_;
             if (!live) continue;
             if (command.action == PointerAction::cancel && !surface_.can_cancel) continue;
-            if (command.action == PointerAction::finish && !surface_.can_finish) continue;
             out = command;
             return true;
         }

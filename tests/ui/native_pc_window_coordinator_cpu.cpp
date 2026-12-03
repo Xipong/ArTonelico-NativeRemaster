@@ -134,18 +134,37 @@ int main() {
         h.activate(p,i,commands[i]);
     }
 
-    // Escape uses the acknowledged PC owner and waits for the save result.
-    {
+    // Escape waits for a preceding mouse edit and then for the save result.
+    // A real focus boundary drops the same pending key instead of replaying it.
+    for(bool focus_lost:{false,true}) {
         CoordinatedPage h;
-        const auto p=h.submit();assert(h.ack(p));h.drain();
-        assert(h.bridge.finish_settings(ps2::pc_frame) && h.dispatched.size()==1);
-        assert(h.bridge.submit(h.dispatched.back(),ps2::pc_frame));
-        h.f.update();page::HostRequest request;
-        assert(page::host_take(request) && request.command==page::Command::finish);
+        auto &keyboard=desktop_input::keyboard_navigation();
+        const auto p=h.submit();
+        assert(!keyboard.request_settings_finish(h.bridge.environment()));
+        assert(h.ack(p));h.drain();
+        const auto click=h.click_row(p,2);
+        assert(h.bridge.submit(click,ps2::pc_frame));
+        h.f.update();page::HostRequest edit,finish;
+        assert(page::host_take(edit) && edit.command==page::Command::fps);
+        assert(!h.bridge.submit(click,ps2::pc_frame));
+        assert(keyboard.request_settings_finish(h.bridge.environment()));
+        h.f.update();assert(!page::host_take(finish));
+        if(focus_lost) {
+            auto environment=h.bridge.environment();environment.focused=false;
+            h.bridge.publish_environment(environment);
+            environment.focused=true;h.bridge.publish_environment(environment);
+        }
+        assert(page::host_complete(edit,h.f.host,true));h.f.update();h.f.update();
         const auto header=h.f.header;
         assert(page::read<std::uint32_t>(header+12)==2);
-        assert(page::host_complete(request,h.f.host,true));h.f.update();
+        if(focus_lost) {
+            assert(!page::host_take(finish));
+            continue;
+        }
+        assert(page::host_take(finish) && finish.command==page::Command::finish);
+        assert(page::host_complete(finish,h.f.host,true));h.f.update();
         assert(page::read<std::uint32_t>(header+12)==1 && !page::pointer_live());
+        assert(!keyboard.request_settings_finish(h.bridge.environment()));
     }
 
     // A successful image with a different viewport cannot admit coordinates

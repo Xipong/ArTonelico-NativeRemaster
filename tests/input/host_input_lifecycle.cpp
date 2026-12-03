@@ -5,7 +5,11 @@
 #include <iostream>
 #include <limits>
 
-namespace ps2 { std::uint64_t frames_run(){return 20;} }
+namespace ps2 {
+std::uint64_t frames_run(){return 20;}
+static bool replaying=false;
+bool native_input_replaying(){return replaying;}
+}
 namespace ps2::at1_input_prompts {
 // Only the thread-safe publication sink is replaced; activity/desktop handling
 // under test are the exact host owners used by window.cpp.
@@ -205,10 +209,31 @@ int main() {
     assert(game.latch().buttons(0)==(1u<<14) && !game.latch().buttons(0));
     edge.type=SDL_KEYUP;streamed.handle(edge,true,false,20);
     desktop_input::Surface panel{desktop_input::SurfaceKind::menu,100,20,false,true};
-    panel.can_finish=true;bridge.publish(panel);
+    bridge.publish(panel);
+    auto &keyboard=desktop_input::keyboard_navigation();
+    const desktop_input::SettingsKeyboardScope settings{0x100000,15};
+    keyboard.publish(20,bridge.environment().viewport_revision,settings);
+    bridge.click(20,32768,32768,false);actions.drain(deliver_escape);
+    assert(bridge.take(20,100,command)&&command.action==desktop_input::PointerAction::activate);
+    bridge.clear(); // System consumed the mouse adjustment. There is no newer picture yet.
     edge.type=SDL_KEYDOWN;streamed.handle(edge,true,false,20);actions.drain(deliver_escape);
-    assert(bridge.take(20,100,command)&&command.action==desktop_input::PointerAction::finish);
-    assert(!game.latch().buttons(0));
+    assert(!game.latch().buttons(0) && "The pending PC edit turned a physical Escape into guest Cancel");
+    keyboard.revoke(); // the pending transaction also retires the rendered arrow lease
+    assert(!keyboard.take_settings_finish({settings.header,settings.epoch+1}));
+    assert(keyboard.take_settings_finish(settings));
+    streamed.handle(edge,true,false,20);actions.drain(deliver_escape);
+    assert(!keyboard.take_settings_finish(settings)); // duplicate DOWN is not another physical press
+    edge.key.repeat=1;streamed.handle(edge,true,false,20);edge.key.repeat=0;
+    assert(!keyboard.take_settings_finish(settings));
+    edge.type=SDL_KEYUP;streamed.handle(edge,true,false,20);
+    ps2::replaying=true;
+    edge.type=SDL_KEYDOWN;streamed.handle(edge,true,false,20);actions.drain(deliver_escape);
+    assert(!keyboard.take_settings_finish(settings) && !game.latch().buttons(0));
+    edge.type=SDL_KEYUP;streamed.handle(edge,true,false,20);
+    ps2::replaying=false;
+    edge.type=SDL_KEYDOWN;streamed.handle(edge,true,false,20);actions.drain(deliver_escape);
+    streamed.set_focus(false);streamed.set_focus(true);actions.drain(deliver_escape);
+    assert(!keyboard.take_settings_finish(settings)); // no pre-focus-loss input after regain
     bridge.set_event_sink({});
     SDL_DestroyWindow(window);SDL_Quit();
     std::cout << "host input lifecycle PASS: Select/reconnect, device prompts, blocked mouse, viewport, focus\n";

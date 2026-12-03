@@ -193,19 +193,6 @@ int main() {
     assert(bridge.take(13,79,command)&&command.action==desktop_input::PointerAction::position&&command.x==50000);
     bridge.click(13,100,100,false);bridge.cancel_drag();
     queue.drain([&](const RoutedAction &action){assert(!bridge.submit(action.pointer,13));});
-    // Settings Finish uses the existing acknowledged surface. It must not be
-    // confused with controller/right-click Back or reach a replaced panel.
-    assert(!bridge.finish_settings(13));
-    surface.can_finish=true;bridge.publish(surface);
-    assert(bridge.finish_settings(13));
-    queue.drain([&](const RoutedAction &action){assert(bridge.submit(action.pointer,13));});
-    assert(bridge.take(13,79,command)&&command.action==desktop_input::PointerAction::finish);
-    assert(bridge.finish_settings(16));
-    queue.drain([](const RoutedAction &){assert(false);});
-    assert(bridge.finish_settings(13));
-    surface.can_finish=false;bridge.publish(surface);
-    queue.drain([&](const RoutedAction &action){assert(!bridge.submit(action.pointer,13));});
-    assert(!bridge.take(13,79,command));
     // Space is a keyboard-only edge even when another Confirm key is held.
     static constexpr int space=44;
     InputDispatcher movies(space);

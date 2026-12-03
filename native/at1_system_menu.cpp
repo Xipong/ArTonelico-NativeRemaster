@@ -364,7 +364,7 @@ void navigation_renew(std::uint32_t,std::uint32_t,const PageBinding &,bool admit
 struct RootDraw {PointerSnapshot snapshot{};std::uint32_t context{},stack{},widget{};int slot=-1;} root_draw;
 struct MouseAdjustment { std::uint32_t owner{},header{},row{},mask{};std::uint64_t epoch{},frame{},viewport{};bool wide{}; int level=-1; RootTarget source{}; } mouse_adjustment,level_adjustment;
 void pointer_reset() { navigation_reset();root_draw={};mouse_adjustment={};level_adjustment={};pointer_draw={}; pointer_shown={}; pointer_surface=0; pointer_pending_draw=false; }
-bool pointer_take(unsigned &, bool &, int * = nullptr,int * = nullptr,bool * = nullptr);
+bool pointer_take(unsigned &, bool &, int * = nullptr,int * = nullptr);
 bool root_source(std::uint32_t,const PageBinding &,unsigned,RootTarget &);
 struct HostState { HostView view; std::uint64_t epoch, completed; bool accepted; };
 HostState view() {
@@ -487,6 +487,7 @@ constexpr std::array<int,4> plate_box(Plate p,int x,int y,bool wide,float x_scal
             presented_x24(24*(x+int(p.x+p.width)),wide,x_scale),pointer_units*(y+int(p.y+p.height))};
 }
 void root(std::uint32_t owner, std::uint32_t h, const PageBinding &b) {
+    desktop_input::keyboard_navigation().close_settings(h);
     pointer_reset();
     put(owner, h + root_offset);
     put(owner + b.selected_offset, std::uint16_t(6));
@@ -526,7 +527,7 @@ bool host_complete(const HostRequest &value, const HostView &snapshot, bool acce
     host_view = snapshot; host_view.note.back() = 0; return true;
 }
 void host_reset() {
-    desktop_input::keyboard_navigation().revoke();
+    desktop_input::keyboard_navigation().revoke_context();
     std::lock_guard lock(host_mutex);
     ++epoch; queued = taken = false; completed = 0; host_view = {};
 }
@@ -583,7 +584,8 @@ void navigation_renew(std::uint32_t owner,std::uint32_t h,const PageBinding &b,b
        read<std::uint64_t>(h+24) || ps2::frame_count()!=ps2::frames_run() || !env.published || !env.focused || env.viewport_revision!=n.viewport || env.widescreen!=n.wide) {
         navigation_reset();return;
     }
-    desktop_input::keyboard_navigation().publish(ps2::frame_count(),n.viewport);
+    const auto settings=admit && n.phase==2 ? desktop_input::SettingsKeyboardScope{h,n.epoch} : desktop_input::SettingsKeyboardScope{};
+    desktop_input::keyboard_navigation().publish(ps2::frame_count(),n.viewport,settings);
 }
 }
 
@@ -688,7 +690,7 @@ bool update_page(Cpu &c, const PageBinding &b) {
         // Parent must restore preview before withdrawing availability/reset.
         root(owner, h, b); return true;
     }
-    bool mouse=false, cancel=false, finish=false;unsigned row=0;int mouse_step=1;
+    bool mouse=false, cancel=false;unsigned row=0;int mouse_step=1;
     const bool pointer_owner=pointer_shown.owner==owner && pointer_shown.header==h;
     // Original selector repeats can move the row without a new button edge.
     // Keep their priority and discard the click instead of replaying it later.
@@ -697,13 +699,20 @@ bool update_page(Cpu &c, const PageBinding &b) {
     if (pointer_owner && original_input) {
         pointer_revoke();desktop_input::pointer_bridge().clear();
     }
-    if (pointer_owner && !original_input && pointer_take(row,cancel,&mouse_step,nullptr,&finish)) {
-        mouse=true;result=cancel||finish?2:1;
-        if (!cancel && !finish) { selected=std::uint16_t(row);put(owner+b.selected_offset,selected); }
+    if (pointer_owner && !original_input && pointer_take(row,cancel,&mouse_step)) {
+        mouse=true;result=cancel?2:1;
+        if (!cancel) { selected=std::uint16_t(row);put(owner+b.selected_offset,selected); }
     }
     if(state.view.controls&&state.view.key_capture)return true;
-    if (finish && !state.view.controls) send(h,Command::finish,1);
-    else if(result==2 || (result==1&&selected==6)) {
+    // Apply a coordinate command already accepted for this picture first.
+    // The modal keeps Escape until the corresponding host edit has settled.
+    if (!mouse && desktop_input::keyboard_navigation().take_settings_finish({h,state.epoch})) {
+        const auto command=state.view.controls ? ::at1::pc_settings::back_action(state.view).command : Command::finish;
+        send(h,command,1);
+        at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
+        return true;
+    }
+    if(result==2 || (result==1&&selected==6)) {
         send(h,::at1::pc_settings::back_action(state.view).command,1);
     } else if(state.view.controls) {
         if(result==1&&selected==5)send(h,Command::key_save,1);
@@ -1221,6 +1230,7 @@ void release_page(Cpu &c, const PageBinding &b) {
     const auto h = c.r[29].w[0];
     if (h < b.owner_bytes || !header(h - b.owner_bytes, b) ||
         c.r[31].d[0] != read<std::uint64_t>(h+40)) return;
+    desktop_input::keyboard_navigation().close_settings(h);
     pointer_reset();
     put(h, std::uint32_t(0));
     c.r[29].sd[0] = static_cast<std::int32_t>(h + extra_bytes);
@@ -1247,7 +1257,7 @@ bool pointer_matches(const PointerSnapshot &p) {
     }
     return true;
 }
-bool pointer_take(unsigned &row,bool &cancel,int *step,int *level,bool *finish) {
+bool pointer_take(unsigned &row,bool &cancel,int *step,int *level) {
     auto &bridge=desktop_input::pointer_bridge();const auto env=bridge.environment();
     const auto frame=ps2::frame_count();const auto p=pointer_shown;
     if (!pointer_surface) return false;
@@ -1267,10 +1277,6 @@ bool pointer_take(unsigned &row,bool &cancel,int *step,int *level,bool *finish) 
             *level=int(std::clamp((x*100+extent/2)/extent,std::int64_t(0),std::int64_t(100)));
             row=cmd.target;cancel=false;if(step)*step=1;
             pointer_revoke();return true;
-        }
-        if (cmd.action==desktop_input::PointerAction::finish) {
-            if (p.root || !finish) continue;
-            *finish=true;pointer_revoke();bridge.clear();return true;
         }
         if(cmd.action==desktop_input::PointerAction::cancel){if(p.root)continue;cancel=true;pointer_revoke();bridge.clear();return true;}
         // Compare fixed-point intervals directly in the normalized viewport.
@@ -1314,6 +1320,6 @@ bool pointer_present(const PointerSnapshot &p,std::uint64_t surface) {
 }
 void pointer_revoke(){pointer_shown={};pointer_surface=0;}
 void navigation_revoke(){navigation_reset();}
-void reset_pointer_timeline(){pointer_reset();}
+void reset_pointer_timeline(){desktop_input::keyboard_navigation().revoke_context();pointer_reset();}
 
 }

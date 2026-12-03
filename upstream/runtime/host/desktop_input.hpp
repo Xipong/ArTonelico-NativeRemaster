@@ -54,14 +54,14 @@ public:
     void set_focus(bool focused) {
         if (focused_ == focused) return;
         focused_ = focused;
-        keyboard_navigation().revoke();
+        keyboard_navigation().revoke_context();
         for(int i=1;i<kInputCount;++i) if(event_sink_) event_sink_(i,false);
         slots_ = {};
         pointer_bridge().clear();
         revoke_presentation();
     }
     void suppress() {
-        keyboard_navigation().revoke();
+        keyboard_navigation().revoke_context();
         for (int i=1;i<kInputCount;++i) { slots_[i].suppress(); if(event_sink_) event_sink_(i,false); }
         pointer_bridge().clear();
         game_allowed_=false;

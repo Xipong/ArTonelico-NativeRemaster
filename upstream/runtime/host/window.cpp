@@ -2181,11 +2181,12 @@ void poll() {
         // DOWN/UP batch against that lease before either edge is translated.
         const auto frame=ps2::frames_run();
         const auto ticks=SDL_GetTicks();
-        auto &bridge=desktop_input::pointer_bridge();
-        const bool navigation=desktop_input::keyboard_navigation().active(frame,bridge.environment());
-        g_input_dispatcher.set_menu_navigation(g_keys,navigation,ticks);
+        const auto environment=desktop_input::pointer_bridge().environment();
+        auto &keyboard=desktop_input::keyboard_navigation();
+        g_input_dispatcher.set_menu_navigation(g_keys,keyboard.active(frame,environment),ticks);
         if(input==SDL_SCANCODE_ESCAPE) {
-            if(down && !bridge.finish_settings(frame))g_input_dispatcher.cancel_game_menu(ticks);
+            if(down && !ps2::native_input_replaying() && !keyboard.request_settings_finish(environment))
+                g_input_dispatcher.cancel_game_menu(ticks);
             return;
         }
         g_input_dispatcher.desktop(g_keys,input,down,ticks);

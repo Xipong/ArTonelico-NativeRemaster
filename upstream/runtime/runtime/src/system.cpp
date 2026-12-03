@@ -249,7 +249,7 @@ unsigned g_pad_dirty = 0;  // ports whose state the host changed since the last 
 void clear_native_input_locked() {
     // The pointer mailbox shares the same timeline lifetime as button events.
     // These owners are independently locked and never call a pad setter.
-    desktop_input::keyboard_navigation().revoke();
+    desktop_input::keyboard_navigation().revoke_context();
     desktop_input::pointer_bridge().clear();
     g_input_events.reset_all();
     g_input_frame = {};
