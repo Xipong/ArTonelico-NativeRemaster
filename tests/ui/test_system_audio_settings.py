@@ -72,8 +72,6 @@ int main(int argc,char**argv){assert(argc==2);g_settings.path=argv[1];g_settings
  values["audio_mode"]="adaptive";at1_player_settings::atomic_ini(g_settings.path,values);
  assert(!run(page::Command::apply)&&!g_settings.preview&&!audio_pipe.adaptive_requested());
  assert(g_settings.note.starts_with("Not saved:"));
- assert(page::row_commands(false)[4]==page::Command::audio);
- assert(page::row_commands(true,true)[1]==page::Command::render_percent);
  at1_player_settings::Video unknown;assert(!at1_player_settings::video_patch(unknown).contains("audio_mode"));
  unknown.audio_mode=2;bool rejected=false;try{(void)at1_player_settings::video_patch(unknown);}catch(...){rejected=true;}assert(rejected);
  // New page fields save/restore through the same real transaction.
@@ -129,7 +127,13 @@ int main(int argc,char**argv){assert(argc==2);g_settings.path=argv[1];g_settings
  assert(run(page::Command::begin));assert(run(page::Command::audio));AudioOutputOps::available=false;
  assert(run(page::Command::audio_output));assert(g_settings.draft.audio_device.empty());assert(g_settings.note=="Names unavailable: default only");
  assert(run(page::Command::cancel));assert(g_settings.current.audio_device=="Speakers");
- assert(page::row_commands(false,true)[3]==page::Command::audio_output);
+ page::HostView view;view.audio=true;view.unchanged=true;
+ const auto compact=at1::pc_settings::layout(view);
+ assert(compact.count==3 && compact.actions[0]==page::Command::audio_output &&
+        compact.actions[1]==page::Command::background_audio && compact.actions[2]==page::Command::basic);
+ view.soundtrack_available=true;
+ const auto with_pack=at1::pc_settings::layout(view);
+ assert(with_pack.count==4 && with_pack.actions[2]==page::Command::soundtrack);
  // Save exact long/Unicode SDL identities, then exercise both draft Cancel
  // and mixed live-preview rollback without replacing them by display labels.
  AudioOutputOps::available=true;AudioOutputOps::names=all_outputs;
@@ -166,8 +170,6 @@ int main(int argc,char**argv){assert(argc==2);g_settings.path=argv[1];g_settings
  // a valid installed pack saves only its cold choice, and custom paths survive.
  using soundtrack=at1_player_settings::Soundtrack;
  assert(run(page::Command::begin)&&run(page::Command::audio));
- assert(page::row_commands(false,true)[4]==page::Command::audio_levels);
- assert(run(page::Command::audio_levels));
  assert(!run(page::Command::soundtrack)&&g_settings.note=="Soundtrack pack unavailable");
  assert(run(page::Command::cancel));
  values=at1_player_settings::read_player(g_settings.path);
@@ -175,10 +177,10 @@ int main(int argc,char**argv){assert(argc==2);g_settings.path=argv[1];g_settings
  at1_player_settings::atomic_ini(g_settings.path,values);
  g_settings.boot.soundtrack=g_settings.current.soundtrack=soundtrack::original;
  assert(run(page::Command::begin)&&!run(page::Command::soundtrack));
- assert(run(page::Command::audio)&&run(page::Command::audio_levels)&&page::row_commands(false,true,false,true,false,false,false,true)[1]==page::Command::soundtrack);
+ assert(run(page::Command::audio));
  assert(run(page::Command::soundtrack)&&g_settings.draft.soundtrack==soundtrack::installed&&g_settings.restart_only());
  assert(run(page::Command::cancel)&&at1_player_settings::read_player(g_settings.path)==values);
- assert(run(page::Command::begin)&&run(page::Command::audio)&&run(page::Command::audio_levels)&&run(page::Command::soundtrack));
+ assert(run(page::Command::begin)&&run(page::Command::audio)&&run(page::Command::soundtrack));
  const auto before_soundtrack=setter_calls;
  assert(run(page::Command::apply)&&setter_calls==before_soundtrack&&!g_settings.preview);
  values=at1_player_settings::read_player(g_settings.path);
@@ -186,7 +188,7 @@ int main(int argc,char**argv){assert(argc==2);g_settings.path=argv[1];g_settings
  assert(g_settings.note=="Saved. Restart to apply."&&g_settings.boot.soundtrack==soundtrack::original);
  g_settings.boot.soundtrack=g_settings.current.soundtrack=at1_player_settings::soundtrack(values.at("soundtrack"));
  assert(run(page::Command::cancel)&&run(page::Command::begin)&&run(page::Command::audio));
- assert(run(page::Command::audio_levels)&&run(page::Command::soundtrack)&&run(page::Command::apply)&&setter_calls==before_soundtrack);
+ assert(run(page::Command::soundtrack)&&run(page::Command::apply)&&setter_calls==before_soundtrack);
  assert(at1_player_settings::read_player(g_settings.path).at("soundtrack")=="original");
 
  // A legacy INI trim and an explicit launch override are not PC menu state.

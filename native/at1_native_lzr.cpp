@@ -178,9 +178,12 @@ bool decode_tokens(Cpu &c) noexcept {
     if (!planned) return false;
 
     auto from = c.r[10].w[0], to = c.r[11].w[0];
+    // The complete contiguous output was validated above and this batch has
+    // no preemption or mapped callbacks. Invalidate its owners once before
+    // writing, rather than revisiting the same proof pages for every token.
+    scene_registry_revision::written(to, output - to);
     for (unsigned i = 0; i < planned; ++i) {
         const auto &token = plan[i];
-        scene_registry_revision::written(to,token.mode?token.count:1);
         if (token.mode) c.r[12].d[0] = c.r[13].d[0] = token.count;
         if (token.count) write_token(token, g_ram + from, g_ram + to);
         from += token.consumed;

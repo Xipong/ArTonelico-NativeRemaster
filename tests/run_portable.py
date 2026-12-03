@@ -295,8 +295,9 @@ def generate_aot(directory: Path, compiler: str, elf: Path, *, build_jobs: int =
             if code is None:
                 step.update(timeout_seconds=300, output_excerpt=excerpt)
                 raise subprocess.TimeoutExpired(command, 300)
-            if code:
+            if code or name == 'generate.log':
                 step['output_excerpt'] = excerpt
+            if code:
                 raise subprocess.CalledProcessError(code, command)
         if digest(elf) != receipt['elf_sha256'] or any(digest(ROOT / p) != value for p, value in receipt['sources'].items()):
             raise RuntimeError('translator sources or ELF changed during generation')

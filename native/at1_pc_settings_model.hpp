@@ -59,153 +59,129 @@ struct Page {
 template<std::size_t N> inline std::string bounded(const std::array<char,N> &text) {
     return {text.begin(),std::find(text.begin(),text.end(),'\0')};
 }
-// Both the footer and every Back input use this decision. Traversing the
-// page tree must not cancel the transaction that owns an unapplied draft.
-struct BackAction {
-    ::ps2::at1_system_menu::Command command;
-    const char *label, *hint;
+// A page is a compact sequence of actions. The selector, translated captions,
+// pointer bounds and keyboard handler all consume this same order. Optional
+// content and inactive Apply do not occupy a row.
+using Command = ::ps2::at1_system_menu::Command;
+struct Layout {
+    std::array<Command,row_count> actions{};
+    unsigned count{};
+    constexpr bool operator==(const Layout &) const = default;
+    constexpr void add(Command c) { actions[count++]=c; }
 };
-inline constexpr BackAction back_action(const View &view) {
-    using ::ps2::at1_system_menu::Command;
-    if(view.recovery)return {Command::cancel,"Back / retry restore","Retry restore; back on success"};
-    if(view.preview)return {Command::cancel,"Cancel / restore","Restore previous settings"};
-    if(view.controls)return {Command::controls_back,"Back to display","Return to display settings"};
-    if(view.packs)return {Command::packs_back,"Back to display","Return to display settings"};
-    if(view.audio_levels)return {Command::audio,"Back to audio","Return to Audio settings"};
-    if(view.advanced&&!view.audio)return {Command::display,"Back to display","Return to display settings"};
-    if(view.advanced||view.audio)return {Command::basic,"Back to basic","Return to basic settings"};
+struct BackAction { Command command; const char *label, *hint; };
+inline constexpr BackAction back_action(const View &v) {
+    if(v.recovery)return {Command::cancel,"Back / retry restore","Retry restore; back on success"};
+    if(v.preview)return {Command::cancel,"Cancel / restore","Restore previous settings"};
+    if(v.controls)return {Command::controls_back,"Back to basic","Return to basic settings"};
+    if(v.packs)return {Command::packs_back,"Back to basic","Return to basic settings"};
+    if(v.advanced||v.audio)return {Command::basic,"Back to basic","Return to basic settings"};
     return {Command::cancel,"Back / cancel","Back; discard unapplied edits"};
 }
-// These are explanations of the requested values, not a claim that a surface
-// supports a mode or that a queued restart-only change is already active.
-inline std::string context_note(const View &view,unsigned selected) {
-    if(selected==6 && !view.key_capture)return back_action(view).hint;
-    if(view.controls)return view.key_capture?"Press a key; Esc cancels":selected==4?"Left/right: next key page":selected==5?"Retry saving bindings":"Select a binding to change";
-    if(view.recovery)return "Restore failed: retry restore";
-    if(view.preview)return "Keep saves; cancel restores";
-    if(view.packs&&selected<5) {
-        if(selected==0)return view.texture_pack_pending?"Texture change: next launch":view.texture_pack_set?"Custom texture folder saved":"Choose a texture pack folder";
-        if(selected==1)return "Use original textures";
-        if(selected==2)return view.music_pack_pending?"Music change: next launch":view.music_pack_set?"Custom music manifest saved":"Choose a V3 music manifest";
-        if(selected==3)return "Use original soundtrack";
-        return view.walls_available?"Wall textures: next launch":"Return to display settings";
-    }
-    if(selected==5)return view.save_for_restart?"Applies on next launch":
-                          view.unchanged?"Edit a setting first":"15 s to keep; else restore";
-    if(view.audio_levels) {
-        if(selected==0)return "Buffer: smaller may underrun";
-        if(selected==1)return view.soundtrack_available?"Soundtrack: next launch":"Return to basic settings";
-        if(selected==2)return view.audio_mode==1?"Direct: no stretch, may gap":"Adaptive: smooth slowdowns";
-        if(selected==3)return view.audio_background==1?"Mute: source keeps running":"Play: sound while unfocused";
-        return "Return to Audio settings";
-    }
-    if(view.advanced&&view.audio) {
-        if(selected==0)return view.next_widescreen?"Match window; restart only":"Original 4:3; restart only";
-        if(selected==1) {
-            if(view.render_percent>100)return "Larger image, scaled down";
-            if(view.render_percent<100)return "Smaller image, scaled up";
-            return "Matches the game view";
-        }
-        if(selected==2)return "Cursor, present mode and queue";
-        if(selected==3)return !view.language_managed?"Language unavailable":
-                              (view.next_russian||view.russian_available)?"Language: next launch":"Russian package unavailable";
-        if(selected==4)return view.packs_available?"Choose external graphics/music":"Return to basic settings";
-    } else if(view.audio) {
-        if(selected==0)return "Return to basic settings";
-        if(selected==1)return view.audio_mode==1?"Direct: no stretch, may gap":"Adaptive: smooth slowdowns";
-        if(selected==2)return view.audio_background==1?"Mute: source keeps running":"Play: sound while unfocused";
-        if(selected==3)return view.audio_output_default?"System default on next launch":bounded(view.audio_output_name);
-        if(selected==4)return "Buffer and soundtrack";
-    } else if(view.advanced) {
-        if(selected==0)return view.cursor?"Size also follows display DPI":"Auto: window size and DPI";
-        if(selected==1)return "Where motion data is available";
-        if(selected==2) {
-            constexpr const char *modes[]{"Auto: choose a supported mode","FIFO: wait for display sync",
-                "Mailbox: keep the latest frame","Immediate: tearing possible","Relaxed: late frames may tear"};
-            return view.present_mode>=0&&view.present_mode<5?modes[view.present_mode]:"Unknown mode; review settings";
-        }
-        if(selected==3)return view.frame_latency?"Lower may reduce input delay":"Auto: backend queue depth";
-        if(selected==4)return "Return to display settings";
+inline constexpr Layout layout(const View &v) {
+    Layout p;
+    if(v.controls) {
+        for(int i=0;i<4;++i)p.add(Command::key_edit);
+        p.add(Command::key_page);p.add(Command::key_save);
     } else {
-        if(selected==0)return view.fullscreen?"Turn off fullscreen to resize":"Sets the window size";
-        if(selected==1)return view.fullscreen?"Borderless desktop fullscreen":"Windowed; size is adjustable";
-        if(selected==2)return view.fps?"Output cap; game speed fixed":"No cap; game speed unchanged";
-        if(selected==3)return "Display and language";
-        if(selected==4)return "Playback and output settings";
+        if(v.packs) {
+            for(auto c:{Command::choose_textures,Command::clear_textures,Command::choose_music,Command::clear_music})p.add(c);
+            if(v.walls_available)p.add(Command::wall_textures);
+        } else if(v.advanced&&v.audio) {
+            for(auto c:{Command::resolution,Command::fullscreen,Command::render_percent,Command::fps,Command::interpolation_hz})p.add(c);
+        } else if(v.audio) {
+            p.add(Command::audio_output);p.add(Command::background_audio);
+            if(v.soundtrack_available)p.add(Command::soundtrack);
+        } else if(v.advanced) {
+            for(auto c:{Command::aspect,Command::language,Command::cursor})p.add(c);
+        } else {
+            for(auto c:{Command::display,Command::audio,Command::controls,Command::advanced})p.add(c);
+            if(v.packs_available)p.add(Command::packs);
+        }
+        if(!v.unchanged||v.preview||v.recovery||v.save_for_restart)p.add(Command::apply);
     }
-    return {};
+    p.add(back_action(v).command);
+    return p;
+}
+inline constexpr const char *heading(const View &v) {
+    return v.controls?"Controls":v.packs?"Content packs":v.advanced&&v.audio?"Screen":
+           v.audio?"Audio settings":v.advanced?"Game":"PC SETTINGS";
+}
+inline std::string context_note(const View &v,unsigned selected) {
+    const auto p=layout(v);
+    if(selected>=p.count)return {};
+    if(selected==p.count-1 && !v.key_capture)return back_action(v).hint;
+    if(v.recovery)return "Restore failed: retry restore";
+    if(v.preview)return "Keep saves; cancel restores";
+    switch(p.actions[selected]) {
+    case Command::display:return "Resolution, scale and motion";
+    case Command::advanced:return "Aspect, language and cursor";
+    case Command::resolution:return v.fullscreen?"Turn off fullscreen to resize":"Sets the window size";
+    case Command::fullscreen:return v.fullscreen?"Borderless desktop fullscreen":"Windowed; size is adjustable";
+    case Command::render_percent:return v.render_percent>100?"Larger image, scaled down":v.render_percent<100?"Smaller image, scaled up":"Matches the game view";
+    case Command::fps:return v.fps?"Output cap; game speed fixed":"No cap; game speed unchanged";
+    case Command::interpolation_hz:return "Where motion data is available";
+    case Command::audio:return "Playback and output settings";
+    case Command::controls: case Command::key_edit:return v.key_capture?"Press a key; Esc cancels":"Select a binding to change";
+    case Command::key_page:return "Left/right: next key page";
+    case Command::key_save:return "Retry saving bindings";
+    case Command::packs:return "Choose external graphics/music";
+    case Command::choose_textures:return v.texture_pack_pending?"Texture change: next launch":v.texture_pack_set?"Custom texture folder saved":"Choose a texture pack folder";
+    case Command::clear_textures:return "Use original textures";
+    case Command::choose_music:return v.music_pack_pending?"Music change: next launch":v.music_pack_set?"Custom music manifest saved":"Choose a V3 music manifest";
+    case Command::clear_music:return "Use original soundtrack";
+    case Command::wall_textures:return "Wall textures: next launch";
+    case Command::aspect:return v.next_widescreen?"Match window; restart only":"Original 4:3; restart only";
+    case Command::language:return !v.language_managed?"Language unavailable":(v.next_russian||v.russian_available)?"Language: next launch":"Russian package unavailable";
+    case Command::cursor:return v.cursor?"Size also follows display DPI":"Auto: window size and DPI";
+    case Command::audio_output:return v.audio_output_default?"System default on next launch":bounded(v.audio_output_name);
+    case Command::background_audio:return v.audio_background==1?"Mute: source keeps running":"Play: sound while unfocused";
+    case Command::soundtrack:return "Soundtrack: next launch";
+    case Command::apply:return v.save_for_restart?"Applies on next launch":"15 s to keep; else restore";
+    default:return {};
+    }
 }
 inline Page build(const View &view,unsigned selected,bool waiting=false) {
     Page page;
-    std::array<std::array<char, 128>, 7> rows{};
-    if (!view.fullscreen)
-        std::snprintf(rows[0].data(), 128, "Resolution: %d x %d", view.width, view.height);
-    else if (view.desktop_width > 0 && view.desktop_height > 0)
-        std::snprintf(rows[0].data(), 128, "Desktop: %d x %d", view.desktop_width, view.desktop_height);
-    else std::snprintf(rows[0].data(), 128, "Desktop: Auto");
-    std::snprintf(rows[1].data(), 128, "Fullscreen: %s", view.fullscreen ? "ON" : "OFF");
-    if(view.fps)std::snprintf(rows[2].data(),128,"Present cap: %d FPS",view.fps);
-    else std::snprintf(rows[2].data(),128,"Present cap: Unlimited");
-    std::snprintf(rows[3].data(), 128, "Game & display settings");
-    std::snprintf(rows[4].data(), 128, "Audio settings");
-    if(view.advanced) {
-        if(view.cursor)std::snprintf(rows[0].data(),128,"Cursor size: %d%%",view.cursor);
-        else std::snprintf(rows[0].data(),128,"Cursor size: Auto");
-        if(view.interpolation_hz)std::snprintf(rows[1].data(),128,"Interpolation: %d Hz",view.interpolation_hz);
-        else std::snprintf(rows[1].data(),128,"Interpolation: OFF");
-        constexpr const char* modes[]{"Auto","FIFO","Mailbox","Immediate","Relaxed"};
-        const auto mode=view.present_mode;
-        std::snprintf(rows[2].data(),128,"Mode: %s",mode>=0&&mode<5?modes[mode]:"INVALID");
-        if(view.frame_latency)std::snprintf(rows[3].data(),128,"Queue: %d frames",view.frame_latency);
-        else std::snprintf(rows[3].data(),128,"Queue: Auto");
-        std::snprintf(rows[4].data(),128,"Controls");
-    }
-    if(view.audio) {
-        std::snprintf(rows[0].data(),128,"Basic settings");
-        std::snprintf(rows[1].data(),128,"Audio: %s",view.audio_mode==0?"Adaptive":view.audio_mode==1?"Direct":"Unknown");
-        std::snprintf(rows[2].data(),128,"Background: %s",view.audio_background==1?"Mute":"Play");
-        std::snprintf(rows[3].data(),128,"Output (restart): %s",view.audio_output_default?"Default":"Named");
-        std::snprintf(rows[4].data(),128,"More audio settings");
-        if(view.audio_levels) {
-            rows[3]=rows[2];rows[2]=rows[1];
-            std::snprintf(rows[0].data(),128,"Buffer (restart): %d",view.audio_buffer);
-            std::snprintf(rows[1].data(),128,"Basic settings");
-            if(view.soundtrack_available)std::snprintf(rows[1].data(),128,"Soundtrack: %s%s",view.next_installed_soundtrack?"Installed":"Original",view.soundtrack_pending?" *":"");
-            std::snprintf(rows[4].data(),128,"Audio settings");
+    const auto p=layout(view);
+    for(unsigned i=0;i<p.count;++i) {
+        std::array<char,128> row{};
+        const auto label=[&](const char *v){std::snprintf(row.data(),row.size(),"%s",v);};
+        const auto fmt=[&](const char *v,auto... args){std::snprintf(row.data(),row.size(),v,args...);};
+        if(i==p.count-1)label(back_action(view).label);
+        else switch(p.actions[i]) {
+        case Command::display:label("Screen");break;
+        case Command::audio:label("Audio settings");break;
+        case Command::advanced:label("Game");break;
+        case Command::controls:label("Controls");break;
+        case Command::packs:label("Content packs");break;
+        case Command::resolution:
+            if(!view.fullscreen)fmt("Resolution: %d x %d",view.width,view.height);
+            else if(view.desktop_width>0&&view.desktop_height>0)fmt("Desktop: %d x %d",view.desktop_width,view.desktop_height);
+            else label("Desktop: Auto");
+            break;
+        case Command::fullscreen:fmt("Fullscreen: %s",view.fullscreen?"ON":"OFF");break;
+        case Command::fps:if(view.fps)fmt("Present cap: %d FPS",view.fps);else label("Present cap: Unlimited");break;
+        case Command::render_percent:fmt("Render: %d%% (%s)",view.render_percent,view.render_percent>100?"SS target":view.render_percent<100?"upscale":"output");break;
+        case Command::interpolation_hz:if(view.interpolation_hz)fmt("Interpolation: %d Hz",view.interpolation_hz);else label("Interpolation: OFF");break;
+        case Command::aspect:fmt("Aspect: %s%s",view.next_widescreen?"Match window":"4:3 (classic)",view.aspect_pending?" *":"");break;
+        case Command::language:fmt("Language: %s%s",!view.language_managed?"unavailable":view.next_russian?"Russian opening":"Japanese",view.language_pending?" *":"");break;
+        case Command::cursor:if(view.cursor)fmt("Cursor size: %d%%",view.cursor);else label("Cursor size: Auto");break;
+        case Command::audio_output:fmt("Output (restart): %s",view.audio_output_default?"Default":"Named");break;
+        case Command::background_audio:fmt("Background: %s",view.audio_background==1?"Mute":"Play");break;
+        case Command::soundtrack:fmt("Soundtrack: %s%s",view.next_installed_soundtrack?"Installed":"Original",view.soundtrack_pending?" *":"");break;
+        case Command::choose_textures:fmt("Choose textures...%s",view.texture_pack_pending?" *":"");break;
+        case Command::clear_textures:label("Use original textures");break;
+        case Command::choose_music:fmt("Choose soundtrack...%s",view.music_pack_pending?" *":"");break;
+        case Command::clear_music:label("Use original soundtrack");break;
+        case Command::wall_textures:fmt("Wall textures: %s%s",view.next_installed_walls?"Installed":"Original",view.walls_pending?" *":"");break;
+        case Command::key_edit:label(bounded(view.key_rows[i]).c_str());break;
+        case Command::key_page:fmt("Keys page: %u / 6",view.controls_page+1);break;
+        case Command::key_save:label("Save bindings");break;
+        case Command::apply:label(view.recovery?"Retry restore":view.preview?"Keep / save changes":view.save_for_restart?"Save for restart":"Preview for 15 s");break;
+        default:break;
         }
-    }
-    if(view.advanced&&view.audio) {
-        std::snprintf(rows[0].data(),128,"Aspect: %s%s",view.next_widescreen?"Match window":"4:3 (classic)",view.aspect_pending?" *":"");
-        std::snprintf(rows[1].data(),128,"Render: %d%% (%s)",view.render_percent,
-            view.render_percent>100?"SS target":view.render_percent<100?"upscale":"output");
-        std::snprintf(rows[2].data(),128,"Advanced display");
-        std::snprintf(rows[3].data(),128,"Language: %s%s",
-            !view.language_managed?"unavailable":view.next_russian?"Russian opening":"Japanese",
-            view.language_pending?" *":"");
-        std::snprintf(rows[4].data(),128,"%s",view.packs_available?"Content packs":"Basic settings");
-    }
-    if(view.packs) {
-        std::snprintf(rows[0].data(),128,"Choose textures...%s",view.texture_pack_pending?" *":"");
-        std::snprintf(rows[1].data(),128,"Use original textures");
-        std::snprintf(rows[2].data(),128,"Choose soundtrack...%s",view.music_pack_pending?" *":"");
-        std::snprintf(rows[3].data(),128,"Use original soundtrack");
-        if(view.walls_available)
-            std::snprintf(rows[4].data(),128,"Wall textures: %s%s",view.next_installed_walls?"Installed":"Original",
-                          view.walls_pending?" *":"");
-        else std::snprintf(rows[4].data(),128,"Game & display settings");
-    }
-    std::snprintf(rows[5].data(),128,"%s",view.recovery?"Retry restore":view.preview?"Keep / save changes":
-        view.save_for_restart?"Save for restart":view.unchanged?"No changes to save":"Preview for 15 s");
-    std::snprintf(rows[6].data(),128,"%s",back_action(view).label);
-    if(view.controls) {
-        for(unsigned i=0;i<4;++i)std::snprintf(rows[i].data(),128,"%s",bounded(view.key_rows[i]).c_str());
-        std::snprintf(rows[4].data(),128,"Keys page: %u / 6",view.controls_page+1);
-        std::snprintf(rows[5].data(),128,"Save bindings");
-    }
-    for(unsigned i=0;i<rows.size();++i) {
-        std::array<char,128> line{};
-        std::snprintf(line.data(),line.size(),"%c %.124s",selected==i?'>':' ',rows[i].data());
-        page.rows[i]=line.data();
+        page.rows[i]=(selected==i?"> ":"  ")+std::string(row.data());
     }
     std::string note=bounded(view.note);
     // Preserve host errors, persistence results and the live auto-revert
@@ -226,6 +202,8 @@ struct Message {
     std::u32string_view default_text, japanese_text;
 };
 inline constexpr Message note_translations[]{
+    {"Resolution, scale and motion","menu.screen_hint",U"Разрешение, масштаб и движение",U"画面の大きさと動きの設定"},
+    {"Aspect, language and cursor","menu.game_hint",U"Формат экрана, язык и курсор",U"画面比率と言語とカーソル"},
     {"Open More audio settings.","audio.levels.open",U"Откройте другие настройки", U"詳細な音声設定を開きます"},
     {"Buffer and soundtrack","audio.levels.hint",U"Буфер и музыка", U"バッファと曲の設定"},
     {"Return to Audio settings","audio.levels.back",U"Назад к настройкам звука", U"音声設定へ戻ります"},
@@ -323,6 +301,8 @@ static_assert([] {
 }(), "Settings help must fit the source line and text canvas");
 
 inline constexpr Message settings_labels[]{
+    {"Screen","menu.screen",U"Экран",U"画面設定"},
+    {"Game","menu.game",U"Игра",U"ゲーム設定"},
     {"Output (restart): Default", "audio.output.default", U"Выход (рестарт): системный", U"出力（要再起動）: 標準"},
     {"Output (restart): Named", "audio.output.named", U"Выход (рестарт): выбранный", U"出力（要再起動）: 指定機器"},
     {"More audio settings","audio.levels",U"Другие настройки звука", U"音声の詳細設定"},
@@ -351,7 +331,7 @@ inline constexpr Message settings_labels[]{
     {"Desktop: Auto", "display.resolution.desktop_auto", U"Экран: авто", U"画面: 自動"},
     {"Fullscreen: ON", "display.fullscreen.on", U"Полный экран: вкл.", U"全画面: ON"},
     {"Fullscreen: OFF", "display.fullscreen.off", U"Полный экран: выкл.", U"全画面: OFF"},
-    {"Present cap: Unlimited", "display.fps.unlimited", U"Лимит вывода: без лимита", U"表示上限: なし"},
+    {"Present cap: Unlimited", "display.fps.unlimited", U"Лимит FPS: выкл.", U"表示上限: なし"},
     {"Retry restore", "action.retry_restore", U"Повторить восстановление", U"復元を再試行"},
     {"Keep / save changes", "action.keep", U"Сохранить изменения", U"変更を保存"},
     {"Keep changes", "action.keep", U"Сохранить изменения", U"変更を保存"},
@@ -417,8 +397,12 @@ inline bool localized_line(unsigned index, std::string_view source, std::u32stri
         out += japanese ? jp : fallback;
         return true;
     };
-    if (index == 0)
-        return source == "PC SETTINGS" && append("settings.title", U"Настройки ПК", U"PC設定");
+    if (index == 0) {
+        if(source=="Controls")return append("controls.title",U"Управление",U"操作設定");
+        for(const auto &label:settings_labels)
+            if(source==label.source)return append(label.key,label.default_text,label.japanese_text);
+        return false;
+    }
     if (index == 8) {
         for (const auto &note : note_translations)
             if (source == note.source) return append(note.key, note.default_text, note.japanese_text);
@@ -448,7 +432,7 @@ inline bool localized_line(unsigned index, std::string_view source, std::u32stri
         if (body == label.source && body != "PC SETTINGS" && body != "PC settings")
             return append(label.key, label.default_text, label.japanese_text);
 
-    if(body=="Back to basic")return append("controls.basic",U"Назад к основным",U"基本設定へ戻る");
+    if(body=="Back to basic")return append("controls.basic",U"Назад",U"基本設定へ戻る");
     if(body=="Controls")return append("controls.title",U"Управление",U"操作設定");
     if(body=="Save bindings")return append("controls.save",U"Сохранить кнопки",U"キー設定を保存");
     if(body=="Back to display")return append("controls.back",U"Назад к экрану",U"画面設定へ戻る");
@@ -488,21 +472,21 @@ inline bool localized_line(unsigned index, std::string_view source, std::u32stri
         if (space == render.npos || !space) return false;
         const auto kind = render.substr(space + 1);
         const auto number = render.substr(0, space);
+        // Preserve the editable keys without putting a second rendering glossary in each value.
         std::string_view key;
-        std::u32string_view label, jp_label;
-        if (kind == "(SS target)") { key = "display.render.supersample"; label = U" (суперсэмпл.)"; jp_label = U"（縮小表示）"; }
-        else if (kind == "(upscale)") { key = "display.render.upscale"; label = U" (апскейл)"; jp_label = U"（拡大表示）"; }
-        else if (kind == "(output)") { key = "display.render.output"; label = U" (вывод)"; jp_label = U"（等倍）"; }
+        if (kind == "(SS target)") key = "display.render.supersample";
+        else if (kind == "(upscale)") key = "display.render.upscale";
+        else if (kind == "(output)") key = "display.render.output";
         else return false;
         const auto original = ascii(number);
         const auto magnitude = ascii(number.substr(0, number.size() - 1));
-        return append(key, U"Рендер: " + original + std::u32string(label) + std::u32string(pending),
-                      U"描画サイズ: " + original + std::u32string(jp_label) + std::u32string(pending),
+        return append(key, U"Масштаб рендера: " + original + std::u32string(pending),
+                      U"描画サイズ: " + original + std::u32string(pending),
                       {magnitude, pending});
     }
     const bool desktop = body.starts_with("Desktop: ");
     const auto resolution_prefix = desktop ? "Desktop: "sv : "Resolution: "sv;
-    if (index == 1 && body.starts_with(resolution_prefix)) {
+    if (body.starts_with(resolution_prefix)) {
         const auto resolution = body.substr(resolution_prefix.size());
         const auto split = resolution.find(" x ");
         const auto fallback = (desktop ? U"Экран: " : U"Разрешение: ") + ascii(resolution);
@@ -511,9 +495,9 @@ inline bool localized_line(unsigned index, std::string_view source, std::u32stri
         return append(desktop ? "display.resolution.desktop" : "display.resolution", fallback, jp_label,
                       {ascii(resolution.substr(0, split)), ascii(resolution.substr(split + 3))});
     }
-    if (index == 3 && body.size() > 17 && body.starts_with("Present cap: ") && body.ends_with(" FPS")) {
+    if (body.size() > 17 && body.starts_with("Present cap: ") && body.ends_with(" FPS")) {
         const auto fps = ascii(body.substr(13, body.size() - 17));
-        return append("display.fps.cap", U"Лимит вывода: " + fps + U" FPS", U"表示上限: " + fps + U" FPS", {fps});
+        return append("display.fps.cap", U"Лимит FPS: " + fps, U"表示上限: " + fps + U" FPS", {fps});
     }
     constexpr auto interpolation_prefix = "Interpolation: "sv, interpolation_units = " Hz"sv;
     if (body.starts_with(interpolation_prefix) && body.ends_with(interpolation_units) &&

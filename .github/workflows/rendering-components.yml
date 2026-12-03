@@ -103,6 +103,7 @@ jobs:
             tests/ui/test_native_dialogue_ink.py
             tests/ui/test_native_text_flow.py
             tests/ui/test_native_utf8.py
+            tests/input/test_native_battle_initiative.py
             tests/rendering/effects/test_effect_hse_geometry.py
             tests/rendering/presentation/test_engine_scene_motion.py
             tests/rendering/geometry/test_native_scene_cull.py
@@ -309,6 +310,7 @@ jobs:
               tests/rendering/effects/test_effect_graph_state.py
               tests/resources/test_resource_archive_hook_count.py
               tests/runtime/test_bulk_write_sources.py
+              tests/runtime/test_recompiler_indexed_jump_table.py
               tests/rendering/textures/test_native_texture_preload.py
               tests/rendering/presentation/test_native_frame_finish.py
               tests/rendering/geometry/test_native_primitive_source.py
@@ -668,6 +670,7 @@ jobs:
             --suite tests/rendering/resources/test_vram_retirement.py \
             --suite tests/rendering/textures/test_native_texture_manager.py \
             --suite tests/runtime/test_bulk_write_sources.py \
+            --suite tests/runtime/test_recompiler_indexed_jump_table.py \
             --suite tests/ui/test_native_system_menu.py \
             --output "$RUNNER_TEMP/at1-native-aot-smoke"
       - name: Preserve smoke results

@@ -44,6 +44,9 @@ unsigned world_compute_dispatches{};
 unsigned world_texture_imports{};
 enum class LimitedWorldCaps { none, storage_buffers, dynamic_storage, indirect_feature, indirect_minimum };
 LimitedWorldCaps limited_world_caps{};
+bool measure_capture_readbacks{};
+std::uint64_t capture_readback_bytes{};
+unsigned capture_staging_allocations{};
 }
 
 extern "C" At1HalStatus __real_at1HalDeviceGetLimits(At1HalDevice,At1HalLimits *);
@@ -66,6 +69,29 @@ extern "C" At1HalBool __wrap_at1HalDeviceHasFeature(At1HalDevice device,At1HalFe
     if(limited_world_caps==LimitedWorldCaps::indirect_feature && feature==At1HalFeatureName_IndirectFirstInstance)
         return false;
     return __real_at1HalDeviceHasFeature(device,feature);
+}
+
+extern "C" At1HalBuffer __real_at1HalDeviceCreateBuffer(At1HalDevice,const At1HalBufferDescriptor *);
+extern "C" At1HalBuffer __wrap_at1HalDeviceCreateBuffer(At1HalDevice device,const At1HalBufferDescriptor *desc) {
+    if(measure_capture_readbacks && desc && (desc->usage&At1HalBufferUsage_MapRead))
+        ++capture_staging_allocations;
+    return __real_at1HalDeviceCreateBuffer(device,desc);
+}
+extern "C" void __real_at1HalEncoderCopyBufferToBuffer(At1HalEncoder,At1HalBuffer,std::uint64_t,
+    At1HalBuffer,std::uint64_t,std::uint64_t);
+extern "C" void __wrap_at1HalEncoderCopyBufferToBuffer(At1HalEncoder encoder,At1HalBuffer source,std::uint64_t from,
+    At1HalBuffer destination,std::uint64_t to,std::uint64_t bytes) {
+    if(measure_capture_readbacks && (at1HalBufferGetUsage(destination)&At1HalBufferUsage_MapRead))
+        capture_readback_bytes+=bytes;
+    __real_at1HalEncoderCopyBufferToBuffer(encoder,source,from,destination,to,bytes);
+}
+extern "C" void __real_at1HalEncoderCopyTextureToBuffer(At1HalEncoder,const At1HalTexelCopyTextureInfo *,
+    const At1HalTexelCopyBufferInfo *,const At1HalExtent3D *);
+extern "C" void __wrap_at1HalEncoderCopyTextureToBuffer(At1HalEncoder encoder,const At1HalTexelCopyTextureInfo *source,
+    const At1HalTexelCopyBufferInfo *destination,const At1HalExtent3D *extent) {
+    if(measure_capture_readbacks && (at1HalBufferGetUsage(destination->buffer)&At1HalBufferUsage_MapRead))
+        capture_readback_bytes+=std::uint64_t(destination->layout.bytesPerRow)*extent->height;
+    __real_at1HalEncoderCopyTextureToBuffer(encoder,source,destination,extent);
 }
 
 extern "C" void __real_at1HalEncoderCopyTextureToTexture(At1HalEncoder,const At1HalTexelCopyTextureInfo *,

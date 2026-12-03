@@ -46,8 +46,8 @@ bool unexpected_window_canvas(window_ui::Canvas) {
 }
 struct Fixture {
     static constexpr unsigned owner=0x10000,sp=0x20000,context=0x21000;
-    static constexpr std::array<unsigned,2> sprites{0x33000,0x33100};
-    static constexpr std::array<unsigned,2> widget_types{11,11};
+    static constexpr std::array<unsigned,5> sprites{0x33000,0x33100,0x33200,0x33300,0x33300};
+    static constexpr std::array<unsigned,5> widget_types{11,11,25,0,3};
     page::PageBinding binding{};
     page::HostView host;
     ps2::Cpu cpu{};
@@ -60,22 +60,23 @@ struct Fixture {
         accept=font_ok=true;calls=0;captured={};
         binding.owner_bytes=1600;binding.wrapper_return_offset=24;binding.wrapper_caller=0x1230;
         binding.global_pointer=0x30000;binding.native_list_caller=0x4560;
-        binding.fade=0x31000;
+        binding.fade=0x31000;binding.pc_origin_x=179;
         binding.selected_offset=1100;binding.input=0x32000;
         binding.update_caller=0xabcd;binding.update_continuation=0xdef0;
-        // Original System parent entry has two authored plate states.
+        // Distinct source-type descriptors for the retail widget routes. The
+        // right arrow shares the texture, but keeps its mirrored widget type.
         for(unsigned i=0;i<sprites.size();++i) {
             auto *const record=binding.pc_chrome.data()+i*48;
             ps2::store(record,sprites[i]);
             ps2::store<std::uint16_t>(record+12,widget_types[i]);
             ps2::store<std::uint32_t>(record+24,0x80808080u+i);
-            for(unsigned slice=0;slice<9;++slice) {
+            for(unsigned slice=0;slice<(i<3?9u:1u);++slice) {
                 const auto descriptor=sprites[i]+slice*20;
                 ps2::st16(descriptor+2,17+i*3+slice); // distinct source UV sentinel
                 ps2::st16(descriptor+10,16);ps2::st16(descriptor+12,20);
             }
         }
-        header=owner+binding.owner_bytes;list=header+page::child_offset;
+        header=owner+binding.owner_bytes;list=header+page::child_text_offset;
         page::write(header,page::magic);page::write(header+4,owner);
         page::write(header+8,header+page::extra_bytes);page::write(header+12,2u);
         page::write(header+16,page::view().epoch);
@@ -85,9 +86,14 @@ struct Fixture {
         page::write<std::uint64_t>(sp+32,binding.native_list_caller);
         page::write(context,ps2::kScratchpadBase);page::write(context+4,ps2::kScratchpadBase+0x2000);
         page::write<std::uint8_t>(binding.fade,128);
-        host.available=true;host.widescreen=wide;
+        host.available=true;host.widescreen=wide;host.advanced=host.audio=true;
         host.width=320;host.height=240; // draft settings must never size the live UI
-        page::host_publish(host);page::create_child(header);
+        page::host_publish(host);page::create_child(header,binding);
+        page::decorate_child_chrome(header,binding,host,0,false);
+        const auto captions=at1::pc_settings::build(host,0);
+        page::string(header,0,at1::pc_settings::heading(host));
+        for(unsigned i=0;i<captions.rows.size();++i) page::string(header,i+1,captions.rows[i]);
+        page::string(header,page::help_index,captions.note);
         cpu.budget=1000;cpu.r[16].d[0]=list;cpu.r[19].d[0]=context;cpu.r[29].d[0]=sp;
         cpu.r[28].d[0]=binding.global_pointer;
         cpu.r[18].sd[0]=(1728+179)*16;cpu.r[17].sd[0]=(1824+52)*16;

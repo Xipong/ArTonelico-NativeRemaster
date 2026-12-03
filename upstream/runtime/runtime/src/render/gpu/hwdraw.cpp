@@ -765,7 +765,7 @@ enum class PipelineUse { Draw, Startup, StartupBatch, Cached };
 // Cold native scene PSOs only, not the canonical startup shaders. Follow the
 // launcher-supported hitch log unless the direct runtime override is set.
 // Inventory runs record every unique creation; hitch diagnostics stay bounded.
-bool trace_pipeline_miss() {
+bool trace_pipeline_miss(bool startup=false) {
     enum class Mode { off,bounded,inventory };
     static const auto mode = [] {
         const auto *value = std::getenv("PS2_HW_PIPELINE_LOG");
@@ -773,11 +773,14 @@ bool trace_pipeline_miss() {
         return (value ? std::strcmp(value,"1")==0 : ps2::hitch::on()) ? Mode::bounded : Mode::off;
     }();
     if (mode!=Mode::bounded) return mode==Mode::inventory;
-    static std::atomic<unsigned> remaining{64};
+    // Cold boot work must not spend the transition's diagnostic budget.
+    static std::atomic<unsigned> startup_remaining{64},draw_remaining{64};
+    auto &remaining=startup ? startup_remaining : draw_remaining;
     auto n = remaining.load(std::memory_order_relaxed);
     while (n && !remaining.compare_exchange_weak(n, n - 1, std::memory_order_relaxed)) {}
     if (!n) return false;
-    if (n == 1) std::fputs("[hw-pipeline] budget exhausted after the next miss record\n", stderr);
+    if (n == 1) std::fprintf(stderr,"[hw-pipeline] %s budget exhausted after the next miss record\n",
+        startup ? "startup" : "draw");
     return true;
 }
 
@@ -925,7 +928,7 @@ At1HalRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_o
         d.depthStencil=gather ? nullptr : &ds;
         return memlog::new_rpipe(c.device,&d);
     }
-    const bool trace = trace_pipeline_miss();
+    const bool trace = trace_pipeline_miss(use!=PipelineUse::Draw && !site);
     const auto frame = site && site->frame ? site->frame : tail_trace::source_frame;
     const bool count_miss = use == PipelineUse::Draw && tail_trace::includes(frame);
     using Clock = std::chrono::steady_clock;
@@ -984,12 +987,21 @@ At1HalBlendFactor pc_factor(pc_material::Factor factor,bool dual) {
 // encoding. References and fixed fade values remain material parameters.
 std::uint64_t pc_pipeline_key(const pc_material::Material &material,
         const pc_material::CoveragePass &pass,WorldPath path,bool replacement,bool raster_depth=false) {
-    return std::uint64_t(material.source) | (std::uint64_t(material.destination)<<3) |
-        (std::uint64_t(material.operation)<<6) | (std::uint64_t(material.depth)<<8) |
+    // The alpha-only pass has no attachment blend and returns raw opacity.
+    // Its RGB factors and premultiplication are not pipeline inputs. Retaining
+    // them here recompiles an identical PSO whenever an actor changes blend
+    // mode (or the next effect first uses that mode).
+    const auto source=pass.alpha_only ? pc_material::Factor::one : material.source;
+    const auto destination=pass.alpha_only ? pc_material::Factor::zero : material.destination;
+    const auto operation=pass.alpha_only ? pc_material::Operation::add : material.operation;
+    const auto premultiply=pass.alpha_only ? pc_material::Premultiply::none : material.premultiply;
+    const bool factor_alpha=material.uses_alpha_factor() && !pass.alpha_only && !pass.dual_source;
+    return std::uint64_t(source) | (std::uint64_t(destination)<<3) |
+        (std::uint64_t(operation)<<6) | (std::uint64_t(material.depth)<<8) |
         (std::uint64_t(pass.gate)<<10) | (std::uint64_t(pass.color_mask)<<13) |
         (std::uint64_t(pass.depth_write)<<17) | (std::uint64_t(pass.alpha_only)<<18) |
-        (std::uint64_t(pass.dual_source)<<19) | (std::uint64_t(material.premultiply)<<20) |
-        (std::uint64_t(material.uses_alpha_factor())<<22) | (std::uint64_t(replacement)<<23) |
+        (std::uint64_t(pass.dual_source)<<19) | (std::uint64_t(premultiply)<<20) |
+        (std::uint64_t(factor_alpha)<<22) | (std::uint64_t(replacement)<<23) |
         (std::uint64_t(path)<<24) | (std::uint64_t(material.exact_texel_filter)<<28) |
         (std::uint64_t(raster_depth)<<29);
 }
@@ -1032,7 +1044,7 @@ At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     if(use==PipelineUse::Cached)return nullptr;
     const auto frame=tail_trace::source_frame;
     const hitch_history::Scope compile("world-pipeline-miss", "window", frame, key, static_cast<unsigned>(path));
-    const bool log=trace_pipeline_miss(),trace=tail_trace::includes(frame);
+    const bool log=trace_pipeline_miss(use!=PipelineUse::Draw),trace=tail_trace::includes(frame);
     const auto begin=log || trace ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     const auto module=pass.dual_source ? pc_dual_module() : g_gpu.render_module;
     if(!module)return nullptr;
@@ -3969,10 +3981,28 @@ static bool warm_pc_pipeline(std::uint64_t key) {
 
 static void prepare_native_scene_pipelines() {
     const auto start=std::chrono::steady_clock::now();
+    // A material program is shared by field geometry, actors and particles.
+    // The recorded inventory used to warm only the vertex paths reached by
+    // its sample scene, leaving the same material cold on the first battle
+    // actor. Prepare each real vertex program before source publication starts.
+    // Direct draws are required even when the device supports indirect: an
+    // ordered multi-pass material cannot be submitted as a single indirect run.
+    std::vector<std::uint64_t> keys;
+    keys.reserve(observed_pc_pipelines.size()*world_path_count*2);
+    for (const auto observed:observed_pc_pipelines) {
+        if (observed&(1ull<<29)) { keys.push_back(observed);continue; } // field-only raster depth
+        for (unsigned path=0;path<world_path_count;++path) {
+            const auto key=(observed&~(7ull<<24))|(std::uint64_t(path)<<24);
+            keys.push_back(key&~(1ull<<27));
+            if (g_gpu.world_indirect && (key&(1ull<<27))) keys.push_back(key);
+        }
+    }
+    std::sort(keys.begin(),keys.end());
+    keys.erase(std::unique(keys.begin(),keys.end()),keys.end());
     std::size_t ready=0;
-    for (const auto key:observed_pc_pipelines) ready+=warm_pc_pipeline(key);
+    for (const auto key:keys) ready+=warm_pc_pipeline(key);
     std::fprintf(stderr,"[hw-native-pipeline-startup] requested=%zu ready=%zu ms=%.2f\n",
-        observed_pc_pipelines.size(),ready,
+        keys.size(),ready,
         std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
 }
 

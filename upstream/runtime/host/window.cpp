@@ -1240,7 +1240,7 @@ ps2::at1_system_menu::HostView system_settings_view() {
     // Before applying a fullscreen draft there is no fullscreen drawable to
     // report. Auto is more honest than the windowed restore size or a guessed
     // conversion from desktop logical units to high-DPI pixels.
-    if (g_system_settings && result.available && result.fullscreen && !result.advanced && !result.audio &&
+    if (g_system_settings && result.available && result.fullscreen && result.advanced && result.audio &&
         (SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN))
         SDL_GetWindowSizeInPixels(g_window, &result.desktop_width, &result.desktop_height);
     result.fps=video.fps; result.cursor=video.cursor;result.audio_mode=video.audio_mode;result.audio_background=video.audio_background;result.audio_buffer=video.audio_buffer;
@@ -1304,7 +1304,7 @@ void service_system_settings() {
             const bool control_command=page::command_route(request.command)==page::CommandRoute::controls;
             if(control_command) {
                 if(g_system_settings&&!g_settings.preview&&!g_settings.recovery) {
-                    if(request.command==page::Command::controls&&!g_system_controls&&g_system_advanced&&!g_system_audio) {
+                    if(request.command==page::Command::controls&&!g_system_controls&&!g_system_advanced&&!g_system_audio) {
                         g_system_controls=true;g_controls_page=0;g_controls_note.clear();accepted=true;
                     } else if(g_system_controls&&g_controls_capture<0) {
                         if(request.command==page::Command::controls_back) {g_system_controls=false;g_controls_note.clear();accepted=true;}
@@ -1331,7 +1331,7 @@ void service_system_settings() {
             const bool pack_command=page::command_route(request.command)==page::CommandRoute::packs;
             if(pack_command) {
                 if(g_system_settings&&content_packs_available()&&!g_settings.preview&&!g_settings.recovery) {
-                    if(g_system_advanced&&g_system_audio&&request.command==page::Command::packs&&!g_system_packs) {
+                    if(!g_system_advanced&&!g_system_audio&&request.command==page::Command::packs&&!g_system_packs) {
                         g_system_packs=true;g_settings.note.clear();accepted=true;
                     } else if(g_system_packs) {
                         if(request.command==page::Command::packs_back) {g_system_packs=false;g_settings.note.clear();accepted=true;}
@@ -1363,7 +1363,7 @@ void service_system_settings() {
                 } else if (soundtrack_field) {
                     using Soundtrack = at1_player_settings::Soundtrack;
                     auto &soundtrack = g_settings.draft.soundtrack;
-                    if (!g_system_audio || g_system_advanced || !g_system_audio_levels) g_settings.note = "Open More audio settings.";
+                    if (!g_system_audio || g_system_advanced) g_settings.note = "Open Audio settings first.";
                     else if (g_settings.path.empty() || soundtrack == Soundtrack::unavailable)
                         g_settings.note = "Soundtrack pack unavailable";
                     else {
@@ -1384,13 +1384,13 @@ void service_system_settings() {
                         g_settings.note.clear();
                     }
                 } else if(language_field) {
-                    if(!(g_system_advanced&&g_system_audio))g_settings.note="Open game and display first.";
+                    if(!g_system_advanced||g_system_audio)g_settings.note="Open game settings first.";
                     else if(g_settings.path.empty() || g_settings.draft.language==at1_player_settings::Language::unspecified)
                         g_settings.note="Language unavailable";
                     else if(!(accepted=host_settings::step_language(g_settings.draft,g_settings.russian_available)))
                         g_settings.note="Russian package unavailable";
                     else g_settings.note.clear();
-                } else if(advanced_field&&(!g_system_advanced||g_system_audio))g_settings.note="Open Advanced display first.";
+                } else if(advanced_field&&(!g_system_advanced || (request.command==page::Command::interpolation_hz ? !g_system_audio : g_system_audio)))g_settings.note="Open Advanced display first.";
                 else if(audio_field&&(!g_system_audio||g_system_advanced))g_settings.note="Open Audio settings first.";
                 else {
                     // Homogeneous draft edits share one member/choice dispatch;
@@ -1419,8 +1419,8 @@ void service_system_settings() {
                     }
                     if(request.command==page::Command::audio_output)accepted=select_audio_output(g_settings.draft,request.step,g_settings.note);
                 }
-            } else if ((request.command==page::Command::aspect||request.command==page::Command::render_percent) &&
-                       !(g_system_advanced&&g_system_audio))g_settings.note="Open Display settings first.";
+            } else if ((request.command==page::Command::aspect && (!g_system_advanced || g_system_audio)) ||
+                       (request.command==page::Command::render_percent && !(g_system_advanced&&g_system_audio)))g_settings.note="Open Display settings first.";
             else if (request.command == page::Command::begin || request.command == page::Command::cancel || g_system_settings) {
                 accepted=edit_player_setting(request.command, request.step);
                 if (request.command==page::Command::begin) {g_system_settings=accepted;g_system_advanced=false;g_system_audio=false;g_system_audio_levels=false;g_system_packs=false;}
@@ -2633,8 +2633,10 @@ void on_vblank() {
     poll();
     present();
     pace();
+    ps2::hitch_history::observe(ps2::hitch_history::Counter::ee, ps2::frames_run());
     if (g_frame_log.file) g_frame_log.frame(0.0, 0.0, queued_ms());
     if (g_menu.is_open()) {  // the quick menu: this thread is the window's too, so it answers the window while the game waits
+        const ps2::session_timing::Pause pause;
         const double since = audio_seconds();
         while (g_menu.is_open()) {
             poll();
@@ -2648,6 +2650,7 @@ void on_vblank() {
 // The quick menu with threads: the emulation thread waits here, at the end of its frame, until the menu closes.
 void hold_for_menu() {
     if (!g_menu_hold.load(std::memory_order_acquire)) return;
+    const ps2::session_timing::Pause pause;
     const ps2::hitch_history::Scope hold("menu-hold", "ee", ps2::frames_run());
     const double since = audio_seconds();
     while (g_menu_hold.load(std::memory_order_acquire)) std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -3389,11 +3392,11 @@ static void report_presentation_statistics() {
         std::fprintf(stderr,"[scene-capture] %s; original raster fallback, interpolation disabled\n",ok?"observation saved":"cannot save new observation file");
     }
     const auto s = host_presentation::boundary.snapshot();
-    std::fprintf(stderr, "[window-stats] ee=%llu presents=%llu failed=%llu capped=%llu intervals=%llu interval_total_ms=%.3f p95_ms=%.3f max_ms=%.3f median_ms=%.3f p99_ms=%.3f recent_intervals=%zu\n",
+    std::fprintf(stderr, "[window-stats] ee=%llu presents=%llu failed=%llu capped=%llu intervals=%llu interval_total_ms=%.3f p95_ms=%.3f max_ms=%.3f median_ms=%.3f p99_ms=%.3f recent_intervals=%zu session_max_ms=%.3f\n",
                  static_cast<unsigned long long>(s.ee), static_cast<unsigned long long>(s.presents),
                  static_cast<unsigned long long>(s.failed), static_cast<unsigned long long>(s.capped),
                  static_cast<unsigned long long>(s.intervals), s.interval_ms, s.p95_ms, s.max_ms,
-                 s.median_ms, s.p99_ms, s.recent_intervals);
+                 s.median_ms, s.p99_ms, s.recent_intervals, s.session_max_ms);
     if (s.deadline_samples)
         std::fprintf(stderr, "[present-deadline] recent_slots=%zu late_p95_ms=%.3f late_p99_ms=%.3f resyncs=%llu\n",
                      s.deadline_samples, s.deadline_p95_ms, s.deadline_p99_ms,
@@ -3455,6 +3458,7 @@ int run_window(const std::function<int()> &emulate) {
         ps2::renderer::gpu::shutdown();
 #endif
         if(ps2::tail_trace::defer_slow_steps()) ps2::tail_trace::slow_journal().finish(stderr);
+        ps2::hitch_history::write(stderr);
         host_presentation::finish_source_ack_route();
         return result;
     }
@@ -3498,9 +3502,8 @@ int run_window(const std::function<int()> &emulate) {
             // End at gate release, not the window's later wake or native ACK.
             if (trace_edge) ps2::tail_trace::event("ee-source-edge",source,0,0,t1,released_at);
         }
+        ps2::hitch_history::observe(ps2::hitch_history::Counter::ee, ps2::frames_run());
         hold_for_menu();
-        if (ps2::hitch_history::enabled())
-            ps2::hitch_history::observe(ps2::hitch_history::Counter::ee, ps2::frames_run());
         if (ps2::hitch::on()) {  // PS2_HITCH_LOG=<ms>: a frame of the emulation thread that took long, and what it waited for (docs/hitches.md)
             static auto last = WaitLog::Clock::now();
             static double last_cpu = ps2::hitch::thread_cpu_ms();

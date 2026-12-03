@@ -525,6 +525,10 @@ bool no_limit(){return unlimited;}
 bool audio_paced(){return device_clock;}
 namespace ps2 {
     namespace os { std::string env(const char *){return {};} }
+    namespace hitch_history {
+        enum class Counter { ee };
+        void observe(Counter counter, unsigned frame){assert(counter==Counter::ee && frame==40);}
+    }
     void post_present(){steps+='p';elapsed+=2;}
     unsigned frames_run(){return 40;}
     void wake_render_thread(){steps+='w';elapsed+=3;}

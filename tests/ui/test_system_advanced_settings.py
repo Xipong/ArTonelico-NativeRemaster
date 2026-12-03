@@ -52,26 +52,35 @@ int main(int argc,char**argv){
  assert(!run(page::Command::basic)&&g_system_advanced);
  assert(run(page::Command::cancel)&&!g_system_settings&&!g_system_advanced&&g_settings.current.present_mode==1);
  assert(at1_player_settings::read_player(g_settings.path)==saved&&calls==3&&live.present_mode==1&&live.frame_latency==1);
- assert(page::row_commands(false)[3]==page::Command::display);
- assert(page::row_commands(true,true)[2]==page::Command::advanced);
- assert(page::row_commands(true)[2]==page::Command::present_mode&&page::row_commands(true)[3]==page::Command::frame_latency);
+ // The player-facing pages must not expose the two driver tuning knobs.
+ using C=page::Command;
+ page::HostView view;
+ view.unchanged=true;
+ const auto root=at1::pc_settings::layout(view);
+ assert((root.count==5 && root.actions[0]==C::display && root.actions[1]==C::audio && root.actions[2]==C::controls));
+ view.advanced=true;
+ const auto game=at1::pc_settings::layout(view);
+ assert(game.count==4 && game.actions[0]==C::aspect && game.actions[1]==C::language && game.actions[2]==C::cursor);
+ view.audio=true;
+ const auto screen=at1::pc_settings::layout(view);
+ const std::array expected_screen{C::resolution,C::fullscreen,C::render_percent,C::fps,C::interpolation_hz,C::basic};
+ assert(screen.count==expected_screen.size() && std::equal(expected_screen.begin(),expected_screen.end(),screen.actions.begin()));
  using player=at1_player_settings::Language;
  g_settings.boot.language=player::japanese;g_settings.current.language=player::japanese;
  assert(run(page::Command::begin)&&!run(page::Command::language));
- assert(run(page::Command::display));
- assert(page::row_commands(true,true)[3]==page::Command::language);
+ assert(run(page::Command::advanced));
  assert(!run(page::Command::language)&&g_settings.note=="Russian package unavailable");
  g_settings.russian_available=true;
  assert(run(page::Command::language)&&g_settings.draft.language==player::russian_opening&&g_settings.restart_only());
  assert(run(page::Command::cancel)&&g_settings.current.language==player::japanese);
  assert(at1_player_settings::read_player(g_settings.path)==saved);
- assert(run(page::Command::begin)&&run(page::Command::display)&&run(page::Command::language)&&run(page::Command::apply));
+ assert(run(page::Command::begin)&&run(page::Command::advanced)&&run(page::Command::language)&&run(page::Command::apply));
  saved=at1_player_settings::read_player(g_settings.path);
  assert(saved.at("language")=="ru-opening"&&g_settings.boot.language==player::japanese);
  assert(g_settings.note=="Saved. Restart to apply."&&calls==3);
  // Reconstruct the next boot snapshot from the persisted language key.
  g_settings.boot.language=g_settings.current.language=at1_player_settings::language(saved.at("language"));
- assert(run(page::Command::cancel)&&run(page::Command::begin)&&run(page::Command::display));
+ assert(run(page::Command::cancel)&&run(page::Command::begin)&&run(page::Command::advanced));
  assert(run(page::Command::language)&&g_settings.draft.language==player::japanese&&g_settings.restart_only());
  assert(run(page::Command::apply)&&at1_player_settings::read_player(g_settings.path).at("language")=="japanese");
  assert(g_settings.boot.language==player::russian_opening&&calls==3);
@@ -97,7 +106,6 @@ int main(int argc,char**argv){
  assert(run(page::Command::begin)&&!run(page::Command::wall_textures));
  assert(run(page::Command::advanced)&&!run(page::Command::wall_textures));
  assert(run(page::Command::display)); g_system_packs=true;
- assert(page::row_commands(true,true,true,false,false,true,true)[4]==page::Command::wall_textures);
  assert(run(page::Command::wall_textures)&&g_settings.draft.wall_textures==walls::installed&&g_settings.restart_only());
  assert(run(page::Command::cancel)&&at1_player_settings::read_player(g_settings.path)==saved);
  assert(run(page::Command::begin)&&run(page::Command::display)); g_system_packs=true;
@@ -114,8 +122,7 @@ int main(int argc,char**argv){
  using namespace at1_player_settings;
  assert(run(page::Command::cancel)&&run(page::Command::begin));
  assert(!run(page::Command::interpolation_hz));
- assert(run(page::Command::display)&&run(page::Command::advanced));
- assert(page::row_commands(true)[1]==page::Command::interpolation_hz);
+ assert(run(page::Command::display));
  const auto persisted = read_player(g_settings.path);
  const int cap = g_settings.current.fps;
  for (int rate : {120,144,165,200,240,360,0}) {
@@ -124,7 +131,7 @@ int main(int argc,char**argv){
  }
  assert(run(page::Command::interpolation_hz,-1) && g_settings.draft.interpolation_hz==360);
  assert(run(page::Command::cancel) && calls==4 && read_player(g_settings.path)==persisted);
- assert(run(page::Command::begin)&&run(page::Command::display)&&run(page::Command::advanced));
+ assert(run(page::Command::begin)&&run(page::Command::display));
  assert(run(page::Command::interpolation_hz,-1));
  assert(run(page::Command::apply)&&g_settings.preview&&live.interpolation_hz==360&&live.fps==cap);
  assert(read_player(g_settings.path)==persisted&&!run(page::Command::interpolation_hz));

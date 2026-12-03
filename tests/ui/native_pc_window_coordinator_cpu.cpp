@@ -123,8 +123,8 @@ int main() {
     const std::array<coords::DisplayMetrics,5> displays{{{1920,1080,1920,1080,1},
         {1440,1080,1440,1080,2},{2560,1440,2560,1440,3},{1280,720,2560,1440,4},
         {1280,720,1600,900,5}}};
-    constexpr std::array commands{page::Command::resolution,page::Command::fullscreen,page::Command::fps,
-                                  page::Command::display,page::Command::audio};
+    constexpr std::array commands{page::Command::resolution,page::Command::fullscreen,page::Command::render_percent,
+                                  page::Command::fps,page::Command::interpolation_hz};
     for(unsigned i=0;i<displays.size();++i)for(bool wide:{false,true}) {
         CoordinatedPage h(displays[i],wide);
         const auto p=h.submit();assert(!p.root&&p.wide==wide);
@@ -142,7 +142,7 @@ int main() {
         const auto p=h.submit();
         assert(!keyboard.request_settings_finish(h.bridge.environment()));
         assert(h.ack(p));h.drain();
-        const auto click=h.click_row(p,2);
+        const auto click=h.click_row(p,3);
         assert(h.bridge.submit(click,ps2::pc_frame));
         h.f.update();page::HostRequest edit,finish;
         assert(page::host_take(edit) && edit.command==page::Command::fps);
@@ -201,7 +201,7 @@ int main() {
         auto unknown=second;++unknown.frame;assert(!h.ack(unknown));h.blocked();
         assert(h.ack(second));assert(!h.ack(first));h.drain();
         assert(page::pointer_shown.frame==second.frame);
-        h.activate(second,2,page::Command::fps);
+        h.activate(second,3,page::Command::fps);
     }
     {
         CoordinatedPage h;const auto p=h.submit();assert(h.ack(p));
@@ -245,6 +245,7 @@ int main() {
         const auto display_x=[&](int x){return wide ? 80*96+72*x : 96*x;};
         const int left=179+page::read<std::uint16_t>(button+4);
         const int top=52+page::read<std::uint16_t>(button+6);
+        assert(left==179+207 && top==52+326); // centered below the retail Stereo card
         assert(p.bounds[0]==(std::array{display_x(left),top*page::pointer_units,
                                        display_x(left+132),(top+26)*page::pointer_units}));
         for(unsigned i=0;i<2;++i) {

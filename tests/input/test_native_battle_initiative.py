@@ -71,3 +71,143 @@ def test_retail_battle_initiative(tmp_path):
     for args in (cmd, [str(binary), str(ELF)]):
         run = subprocess.run(args, text=True, capture_output=True, timeout=120)
         assert run.returncode == 0, run.stdout + run.stderr
+
+
+def test_skill_and_turn_lifecycle_without_retail(tmp_path):
+    """Native owner regressions: no private ELF, AOT or renderer required."""
+    source = tmp_path / 'battle-lifecycle.cpp'
+    source.write_text(r'''
+#include "at1_battle_admission_source.hpp"
+#include <iostream>
+
+namespace ps2 {
+alignas(16) std::uint8_t g_ram[kRamSize]{};
+alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
+#define LOAD(N, T) T slow_ld##N(std::uint32_t) { throw std::runtime_error("unexpected IO load"); }
+LOAD(8, std::uint8_t) LOAD(16, std::uint16_t) LOAD(32, std::uint32_t) LOAD(64, std::uint64_t)
+#define STORE(N, T) void slow_st##N(std::uint32_t, T) { throw std::runtime_error("unexpected IO store"); }
+STORE(8, std::uint8_t) STORE(16, std::uint16_t) STORE(32, std::uint32_t) STORE(64, std::uint64_t)
+}
+
+using namespace ps2;
+namespace initiative = ps2::at1_battle_initiative;
+namespace targets = ps2::at1_battle_targets;
+constexpr auto B = 0x1000000u, Q = B + initiative::queue_offset;
+constexpr auto T = B + targets::guest_plan_offset;
+constexpr auto C = 0x900000u;
+
+void check(bool value, const char* why) {
+    if (!value) throw std::runtime_error(why);
+}
+
+int main() {
+    try {
+        initiative::Timeline empty;
+        empty.insert(7, 0, 0);
+        empty.choose_ready();
+        check(empty.acting() == 7, "live turn was not selected");
+        empty.remove(7);
+        empty.choose_ready();
+        check(empty.acting() == -1, "empty queue selected its retired last turn");
+
+        targets::begin(B);
+        initiative::encounter.begin(B);
+        st32(targets::battle_pointer, B);
+        const auto author = targets::combatant_address(B, 0);
+        const auto opponent = targets::combatant_address(B, 1);
+        const auto singer = targets::combatant_address(B, 22);
+        st16(B + targets::combatant_count, 2);
+        for (auto address : {author, opponent}) {
+            st8(address + 35817, 1);
+            st8(address + 35792, 1);
+            st8(address + 35793, 1);
+        }
+        st32(author + 36, 7);
+        st32(opponent + 36, 8);
+        st32(opponent + 32, 1);
+
+        auto& order = initiative::timeline(Q);
+        order.insert(7, 1, 0);
+        order.insert(8, 2, 0);
+        st8(opponent + 35817, 0);
+        initiative::choose_ready(Q);
+        check(order.size() == 1 && order.acting() == 7, "retired ready turn blocked a live actor");
+        order.remove(7);
+        initiative::choose_ready(Q);
+        check(order.acting() == -1, "admission selected an empty roster");
+
+        // A missing actor must not borrow a status or priority from RAM zero.
+        st16(642, 1);
+        st32(72, 0x7fffffffu);
+        order.insert(8, 2, 1);
+        initiative::tick(Q);
+        check(order.time(8) == 0, "missing actor borrowed a stop flag");
+        check(initiative::initial_priority(0) == 0, "missing actor borrowed a priority");
+        initiative::choose_ready(Q);
+        check(order.size() == 0 && order.acting() == -1, "expired actor remained ready");
+
+        st8(opponent + 35817, 1);
+        check(targets::build(T, 0, author) == 1, "valid skill target lost");
+        check(targets::build(T, 0, author + 1) == 0, "misaligned skill author was accepted");
+        auto& plan = targets::encounter.require(T);
+        check(plan.ordered(targets::Order::ascending_x).empty() && plan.committed().empty(),
+              "invalid skill author retained a previous target");
+        check(targets::build(T, 0, author) == 1, "valid author failed after rejection");
+        st32(author + 36, 0xffffffffu);
+        check(targets::build(T, 0, author) == 0, "retired skill author was accepted");
+        st32(author + 36, 7);
+        check(targets::automatic_team_mask(0, 0) == 0, "missing author borrowed side");
+
+        // Preserve the retail cursor contract, including holes after KO.
+        plan.append(8);
+        plan.append(7);
+        st8(opponent + 35817, 0);
+        st32(C, 0);
+        check(targets::next(T, C) == 0 && ld32(C) == 1, "removed target changed cursor semantics");
+        check(targets::next(T, C) == author && ld32(C) == 2, "next live target was lost");
+
+        st16(B + targets::combatant_count, 32767);
+        st8(singer + 35815, 1);
+        st8(singer + 35817, 1);
+        st32(singer + 36, 9);
+        check(initiative::interrupt_actor(B) == singer, "bounded roster lost its last live singer");
+        order.force(8);
+        st8(0x8000 + 3047, 1);
+        check(initiative::eligible_interrupt_actor(B) == singer, "removed acting ID borrowed a song flag");
+        for (unsigned i = 0; i < initiative::capacity; ++i)
+            order.insert(1000 + i, 0, 1);
+        initiative::admission(B).start(true);
+        check(!initiative::admit_interrupt(Q), "full timeline admitted another interrupt");
+        initiative::schedule_interrupt(Q, singer, 1);
+        check(order.size() == initiative::capacity, "full timeline was mutated by interrupt");
+        order.remove(1000);
+        st8(singer + 35817, 0);
+        check(initiative::interrupt_actor(B) == 0, "retired singer or out-of-range slot selected");
+        initiative::schedule_interrupt(Q, singer, 1);
+        check(order.size() == initiative::capacity - 1, "retired singer was scheduled");
+
+        targets::encounter.end(B);
+        initiative::encounter.end(B);
+        constexpr auto New = B + 0x200000u, NT = New + targets::guest_plan_offset;
+        targets::begin(New);
+        auto& new_plan = targets::encounter.require(NT);
+        new_plan.append(42);
+        st32(C, 17);
+        check(targets::build(T, 0, author) == 0, "retired encounter accepted a skill");
+        check(targets::next(T, C) == 0 && ld32(C) == 17, "retired encounter advanced effect cursor");
+        check(new_plan.committed().size() == 1 && new_plan.committed_at(0) == 42,
+              "retired effect mutated the replacement encounter");
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}
+''', encoding='utf-8')
+    binary = tmp_path / 'battle-lifecycle'
+    cmd = shlex.split(os.environ.get('CXX') or shutil.which('clang++') or 'clang++')
+    cmd += ['-std=c++20', '-O1', '-Wno-attributes', '-I'+str(ROOT/'native'),
+            '-I'+str(RUNTIME/'include'), str(source), '-o', str(binary)]
+    for args in (cmd, [str(binary)]):
+        run = subprocess.run(args, text=True, capture_output=True, timeout=120)
+        assert run.returncode == 0, run.stdout + run.stderr

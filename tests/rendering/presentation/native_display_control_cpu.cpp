@@ -5,6 +5,7 @@
 #include "at1_tim2_transfer.hpp"
 #include "render/gpu/gpu.hpp"
 #include "ps2/state.hpp"
+#include "ps2/at1_session_timing.hpp"
 
 #include <array>
 #include <cassert>
@@ -102,6 +103,10 @@ void upload_surface_rgb24(std::uint64_t,unsigned,unsigned,std::span<const std::u
 void draw_raster_band(const State &,const Vertex *,const ::at1::display_resources::RasterBand &) {
     std::abort();
 }
+std::optional<scene_source::RoomViewport> room_viewport(const Context &) {
+    // Room visibility certification belongs to the GPU path, not this fixture.
+    std::abort();
+}
 void draw(const State &,const Vertex *,int,std::uint32_t){std::abort();}
 bool dialogue_scope(at1::dialogue_scene::Edge,const at1::dialogue_scene::Ticket &){std::abort();}
 bool draw_native_ui(const State &,const at1::native_ui::Canvas &,const char **){std::abort();}
@@ -179,6 +184,7 @@ void display_control() {
     const auto first=owner.turn(0,{true,0x80112233,0},true);
     g_state.ctx[0].tex0=37;g_state.ctx[1].alpha=43;g_state.fogcol=53;
     publish(first);
+    assert(session_timing::session.snapshot(session_timing::Metric::image_publish_gap).samples==0);
     const auto picture=display_picture();
     assert(picture.native_color==first.present_color().value && kernel::pictures==1);
     assert(picture.width==spec.width && picture.height==spec.height);
@@ -187,10 +193,14 @@ void display_control() {
     assert(g_state.ctx[0].tex0==37 && g_state.ctx[1].alpha==43 && g_state.fogcol==53);
     publish(first);
     assert(display_picture().native_color==picture.native_color && kernel::pictures==1);
+    assert(session_timing::session.snapshot(session_timing::Metric::image_publish_gap).samples==0);
 
     const auto second=owner.turn(1,{false,0,0});
     publish(second);
     assert(kernel::pictures==2 && second.clear.rgba==first.clear.rgba);
+    const auto selected=session_timing::session.snapshot(session_timing::Metric::image_publish_gap);
+    assert(selected.samples==1 && selected.worst[0].image.serial==second.serial &&
+           selected.worst[0].image.lifetime==second.resources->lifetime);
     std::vector<unsigned> pixels;unsigned width{},height{};
     assert(ps2::renderer::display(picture,pixels,width,height));
     assert(gpu::scanned.native_color==first.present_color().value && width==spec.width && height==spec.height);
@@ -211,6 +221,10 @@ void display_control() {
     const auto replacement=owner.turn(1,{true,0x80445566,0},true);
     publish(replacement);
     assert(kernel::pictures==2 && display_picture().native_color==replacement.present_color().value);
+    const auto replaced=session_timing::session.snapshot(session_timing::Metric::image_publish_gap);
+    assert(replaced.samples==2);
+    assert(replaced.worst[0].image.lifetime==replacement.resources->lifetime ||
+           replaced.worst[1].image.lifetime==replacement.resources->lifetime);
     assert(picture.native_color==first.present_color().value);
     const DisplayPicture absent{};
     assert(!ps2::renderer::display(absent,pixels,width,height) && pixels.empty() && !width && !height);
@@ -363,6 +377,7 @@ void saved_state() {
     state::Writer output;ps2::renderer::state(output);
 
     reset_source_surfaces();
+    const auto before_restore=session_timing::session.snapshot(session_timing::Metric::image_publish_gap).samples;
     gpu::registry_state=99;
     gpu::restored_in_order.clear();
     const auto restore_epoch=++scene_source::world_epoch;
@@ -372,6 +387,12 @@ void saved_state() {
     assert(gpu::publications==publications && gpu::restored && gpu::registry_state==saved_registry);
     assert(gpu::restored->resources->epoch==restore_epoch && gpu::restored->present_color()==turn.present_color());
     assert(display_picture().native_color==prior.native_color);
+    const auto restored_image=session_timing::session.snapshot(session_timing::Metric::image_publish_gap);
+    assert(restored_image.samples==before_restore+1);
+    bool found_restored=false;
+    for (const auto &entry:restored_image.worst)
+        found_restored |= entry.image.lifetime==turn.resources->lifetime && entry.image.epoch==restore_epoch;
+    assert(found_restored);
     draw(0);
     assert(gpu::raster.fogcol==0x456789 && gpu::raster.ctx[0].native_color==turn.draw_color().value);
     assert(gpu::drawn.image_source==image_a && gpu::drawn.palette_source==palette_a && gpu::drawn.mip_sources[2]==mip);
