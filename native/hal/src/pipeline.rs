@@ -1247,7 +1247,11 @@ fn emit_stage(
             naga::proc::BoundsCheckPolicy::Unchecked
         };
         let options = spv::Options {
-            lang_version: (1, 5),
+            // Naga 30 shares decorated array/struct types between buffer
+            // storage and Function/Private values. Vulkan permits that only
+            // through SPIR-V 1.4 (VUID-StandaloneSpirv-None-10684). Keep the
+            // physical layouts intact; Vulkan 1.3+ accepts SPIR-V 1.4.
+            lang_version: (1, 4),
             // Naga flips vertex Y here. Vulkan viewport height remains positive;
             // fragment position and native texture coordinates are unchanged.
             flags: spv::WriterFlags::ADJUST_COORDINATE_SPACE
