@@ -61,7 +61,7 @@
 Архитектура принадлежит native Qmap world geometry. Проверяйте исходную видимость,
 границы сетки, apron и её материал у [Qmap owner](../../../upstream/runtime/runtime/include/at1_qmap_atlas.hpp).
 [Qmap source fixture](../../../tests/rendering/geometry/test_qmap_atlas_transport.py)
-проверяет живого автора; WGPU-пробы ниже — геометрию, выборку и края.
+проверяет живого автора; Vulkan-пробы ниже — геометрию, выборку и края.
 
 ## Проверка Qmap без запуска игры
 
@@ -71,7 +71,7 @@ AOT. Нужны `AT1_QMAP_ELF` и `AT1_QMAP_AOT` (либо `AT1_ELF` и `AT1_GEN
 [Нативный offscreen HAL](../../../tests/rendering/geometry/run_native_geometry_wgpu.py)
 проверяет на синтетическом PSMT8-атласе ограничение U, палитры, совпадение
 цвета и глубины нативной сцены с исходным материалом. Из корня проекта
-с переменной `AT1_LINUX_WGPU_ROOT`, указывающей на собранный SDK игры:
+с переменной `AT1_LINUX_VULKAN_ROOT`, указывающей на собранный SDK игры:
 
 ```sh
 python -B tests/rendering/geometry/run_native_geometry_wgpu.py \

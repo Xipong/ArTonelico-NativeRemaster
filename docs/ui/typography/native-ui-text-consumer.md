@@ -136,7 +136,7 @@ The [AOT CPU witness](../../../tests/test_native_ui_text.py) checks source hide/
 A dialogue body uses the same immutable native queue contract as field, System, Items and speaker labels. The source owner captures the target lease before publishing glyph instances; queued ink can retain that attachment after another target becomes current. The consumer uses the attachment's fitted projection with the captured positions, coverage and clipping. The request has no per-draw synchronous receipt or GPU-idle wait. Measure Windows presentation timing separately with readback disabled.
 
 The [native dialogue check](../../../tests/rendering/presentation/run_native_motion_prefix_wgpu.py)
-checks the current and retained WGPU attachments through explicit native
+checks the current and retained Vulkan attachments through explicit native
 surface owners. The `qhd-portrait-dialogue` case verifies both dialogue sides,
 retained pixels and pointer geometry. In Windows, collect
 `--scene-audit FIRST,LAST` and `--present-frame` across the displayed dialogue

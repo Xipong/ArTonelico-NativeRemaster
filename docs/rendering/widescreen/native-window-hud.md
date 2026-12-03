@@ -155,7 +155,7 @@ metadata TIM2 не заменяет материал конкретного draw
 конечный drawable через [точный захват](../presentation/native-present-capture.md).
 [Исходные записи](../../../tests/test_encounter_source.py),
 [типизированный consumer](../../../tests/rendering/geometry/test_screen_source_draw.py)
-и [оконный WGPU readback](../../../tests/run_native_hud_window_wgpu.py)
+и [оконный Vulkan readback](../../../tests/run_native_hud_window_wgpu.py)
 проверяют разные части этого контракта.
 
 Для оценки интерполяции нужны два последовательных токена одного
