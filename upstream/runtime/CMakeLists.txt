@@ -131,6 +131,7 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_hud_source.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_fmv_subtitles.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_scene_capture.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_actor_projection.hpp"
         runtime/src/at1_encounter_gauge.cpp
         "${AT1_NATIVE_SOURCE_DIR}/at1_fastboot.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_fastboot.hpp"
@@ -207,6 +208,8 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_source_media.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_field_pointer.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_field_grid.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_field_collision.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_field_collision_source.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_field_floor_picker.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_items_categories.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_items_target.cpp"
