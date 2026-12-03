@@ -3189,7 +3189,9 @@ void make_depth(Gen &g,bool working_float=true,std::uint64_t trace_source=0) {
     td.size = {static_cast<unsigned>(g.w),static_cast<unsigned>(g.h),1};
     td.mipLevelCount = td.sampleCount = 1;
     td.format = At1HalTextureFormat_Depth32Float;
-    td.usage = At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_TextureBinding | At1HalTextureUsage_CopySrc;
+    // Retained native seeds can restore this canonical D32 plane directly.
+    td.usage = At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_TextureBinding |
+        At1HalTextureUsage_CopySrc | At1HalTextureUsage_CopyDst;
     if (working_float) {
         const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-float-depth" : nullptr,
                                            "window",trace_source,g.w,g.h,std::chrono::microseconds(250));
