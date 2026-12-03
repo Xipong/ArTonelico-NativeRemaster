@@ -4,6 +4,7 @@
 #include "gpu.hpp"
 #include "at1_surface_resources.hpp"
 #include "ps2/at1_tail_trace.hpp"
+#include "ps2/at1_hitch_history.hpp"
 #include "ps2/at1_draw_trace.hpp"
 #include "hwdraw.hpp"
 #include "scene_motion_output.hpp"
@@ -264,6 +265,7 @@ void acknowledge_present(std::uint64_t frame,bool success,WindowReceipts receipt
     if (source) {
         native_pointer_presented(source,success,source_viewport_matches,side,std::move(geometry));
         source_ledger.record(success ? "ack-shown" : "ack-failed",scanout,frame);
+        if (success) hitch_history::observe(hitch_history::Counter::original_ack, scanout);
     }
     if (success && source_viewport_matches && side && tail_trace::includes(scanout)) {
         std::fprintf(stderr,"[dialogue-side-present] timeline=%llu source=%llu paint=%llu generation=%llu slot=%x serial=%llu dx=%d x_scale=%.8f\n",
@@ -1239,6 +1241,7 @@ struct LiveStep {
     unsigned queued;
     Clock::time_point start = threshold_ms() ? Clock::now() : Clock::time_point{};
     tail_trace::Scope tail{names[phase],frame,commands,queued};
+    hitch_history::Scope history{names[phase], route, frame, commands, queued};
     ~LiveStep() {
         if (!threshold_ms()) return;
         const auto end=Clock::now();
@@ -1329,6 +1332,7 @@ struct LiveSubmissions {
         while (size >= budget) {
             const LiveStep step{LiveStep::fence, route, frame, 0, size};
             const auto oldest = fences[(next + max_limit - size) % max_limit];
+            hitch_history::mark("wait-for-submission", route, frame, oldest, epoch);
             at1HalDevicePoll(g_device, true, &oldest);
             require_live_device();
             collect();
@@ -1364,6 +1368,7 @@ struct LiveSubmissions {
         // the batch, so it cannot be retried or acknowledged as a picture.
         const LiveStep step{LiveStep::queue, route, frame, commands, size};
         const auto fence = at1HalSubmit(g_queue,batch.size(),batch.data());
+        hitch_history::mark("submission-index", route, frame, fence, epoch);
         require_live_device(); // a returned submit may have reported terminal loss via its callback
         if (!fence) {
             ::ps2::terminal_log::report("[gpu] direct HAL submission failed: route=%s frame=%llu\n", route,
@@ -1418,8 +1423,7 @@ void write_picture_uniform(const std::uint32_t (&words)[8], bool worker) {
 // present/release. Deliver opportunistic GPU receipts before CPU handoff;
 // for a surface job they are not a dependency of the actual present.
 void run(Job &j) {
-
-
+    const hitch_history::Scope job("submit-owner", j.trace_route, j.trace_frame, j.trace_commands, j.present_frame);
     require_live_device();
     const auto from = wt::g_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 
@@ -2646,7 +2650,8 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
     std::optional<draw_trace::Current> draw_scope;
     if (draw_trace::source_frame && !draw_trace::current) [[unlikely]]
         draw_scope.emplace(draw_trace::source_frame);
-    const auto trace_frame = tail_trace::range().first ? tail_trace::source_frame : LiveStep::threshold_ms() ? frame_count() : 0;
+    const auto trace_frame = tail_trace::range().first || hitch_history::enabled() ? tail_trace::source_frame :
+        LiveStep::threshold_ms() ? frame_count() : 0;
     const tail_trace::Scope source_submit("host-submit",trace_frame,g_commands.size(),present_view != nullptr);
 
     post::drain(); // reuse shared GPU command and surface state only after handoff
@@ -4464,7 +4469,10 @@ private:
             const auto job=request;
             const auto notify=completion;
             const auto begin=tail_trace::Clock::now();
-            at1HalSurfaceGetCurrentTexture(job.surface,true,&result.drawable);
+            {
+                const hitch_history::Scope acquire("acquire", "acquire-worker", job.frame, job.revision, job.clock_epoch);
+                at1HalSurfaceGetCurrentTexture(job.surface,true,&result.drawable);
+            }
             const auto end=tail_trace::Clock::now();
             result.ms=std::chrono::duration<double,std::milli>(end-begin).count();
             if (tail_trace::includes(job.frame))
@@ -4532,6 +4540,8 @@ bool prepare_scheduled_source_drawable() {
 }
 
 void configure_surface() {
+    const hitch_history::Scope configure("surface-configure", "window", tail_trace::source_frame,
+                                        g_surface_width, g_surface_height);
     require_live_device();
     retained_acquire.cancel();
     post::drain();  // no present of the old swap chain may be in flight
