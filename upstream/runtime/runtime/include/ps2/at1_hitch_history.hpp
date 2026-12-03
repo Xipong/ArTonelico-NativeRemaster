@@ -53,6 +53,7 @@ class History {
     struct Capture {
         std::array<Event, capture_capacity> events{};
         Time from{}, through{};
+        Clock::duration severity{};
         std::size_t size{}, omitted{};
         bool history_wrapped{};
 
@@ -79,16 +80,16 @@ class History {
         }
         recent_[recent_next_] = event;
         recent_next_ = (recent_next_ + 1) % recent_.size();
-        for (std::size_t i = capture_count_; i != 0; --i) {
-            auto &capture = captures_[i - 1];
-            if (event.begin > capture.through) break;
-            if (event.end >= capture.from) capture.add(event);
+        for (std::size_t i = 0; i != capture_count_; ++i) {
+            auto &capture = captures_[i];
+            if (event.begin <= capture.through && event.end >= capture.from) capture.add(event);
         }
     }
 
     void capture(const Event &trigger) {
-        if (capture_count_ && trigger.end <= captures_[capture_count_ - 1].through) {
-            auto &capture = captures_[capture_count_ - 1];
+        for (std::size_t i = 0; i != capture_count_; ++i) {
+            auto &capture = captures_[i];
+            if (trigger.end < capture.from || trigger.end > capture.through) continue;
             const auto from = trigger.begin - context;
             if (from < capture.from) {
                 for (std::size_t i = 0; i != recent_size_; ++i) {
@@ -98,14 +99,23 @@ class History {
                 capture.from = from;
                 capture.history_wrapped = overwritten_through_ >= from;
             }
+            capture.severity = std::max(capture.severity, trigger.end - trigger.begin);
             add(trigger);
             return;
         }
+        std::size_t slot = capture_count_;
         if (capture_count_ == captures_.size()) {
             ++capture_omitted_;
-            return;
+            slot = 0;
+            for (std::size_t i = 1; i != capture_count_; ++i)
+                if (captures_[i].severity < captures_[slot].severity) slot = i;
+            if (trigger.end - trigger.begin <= captures_[slot].severity) return;
+        } else {
+            ++capture_count_;
         }
-        auto &capture = captures_[capture_count_++];
+        auto &capture = captures_[slot];
+        capture.size = capture.omitted = 0;
+        capture.severity = trigger.end - trigger.begin;
         capture.from = trigger.begin - context;
         capture.through = trigger.end + context;
         capture.history_wrapped = overwritten_through_ >= capture.from;
