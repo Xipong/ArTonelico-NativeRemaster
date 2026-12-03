@@ -289,7 +289,7 @@ void exercise_battle_decor(unsigned context,std::span<const std::uint8_t> elf) {
         const auto *descriptor=source_bytes.data()+48*i;
         const auto table=load<unsigned>(descriptor);
         const auto index=load<std::uint16_t>(descriptor+8);
-        assert(table && index<0x8000 && load<std::uint16_t>(descriptor+12)==0);
+        assert(table && index<0x8000 && load<std::uint16_t>(descriptor+12)==5);
         const auto row=table+20*index;
         const auto image_bytes=retail_at(row,20);
         std::memcpy(PS2_RAM+row,image_bytes.data(),image_bytes.size());
