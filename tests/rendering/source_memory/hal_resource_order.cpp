@@ -768,6 +768,9 @@ static void encoder_prefix(Context &c) {
 }
 
 int main(int argc,char**argv){
+    // Keep the last completed boundary visible when a driver or native library
+    // aborts while the harness redirects stdout to its diagnostic log.
+    std::setvbuf(stdout, nullptr, _IOLBF, BUFSIZ);
     require(at1HalAbiVersion()==3,"direct HAL ABI");
     Context c(argc>=2?argv[1]:"vulkan");
     buffers(c);
