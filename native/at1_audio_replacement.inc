@@ -2,7 +2,6 @@ namespace {
 ReplacementProvider replacement_provider{};
 void *replacement_context{};
 ReplacementStats replacement_counters{};
-OriginalCueWitnessStats original_cue_witness{};
 enum class BindStage { Empty, Pending, Started, Reset, Bound };
 struct ReplacementBinding {
     BindStage stage{};

@@ -714,7 +714,6 @@ void retire_native_timeline(bool replacing_elf) {
         retire(0,UINT32_MAX);
     at1_native_effect_assets::session().reset();
     iop::spu2::output_discontinuity();
-    at1_native_music::invalidate_replacement_bindings();
     at1_native_music::invalidate_loop_capture_owners();
 }
 

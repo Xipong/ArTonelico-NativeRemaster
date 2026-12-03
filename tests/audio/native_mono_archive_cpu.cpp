@@ -1,4 +1,5 @@
 #include "at1_mono_audio.hpp"
+#include "at1_audio_contract.hpp"
 #include "native_adx.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/generated.hpp"
@@ -26,6 +27,7 @@ using Output = std::array<std::int32_t, batch>;
 std::filesystem::path audio_root;
 std::atomic<unsigned> payload_reads{};
 std::atomic<bool> truncate_payload{};
+std::atomic<std::uint64_t> truncate_mount{};
 std::atomic<bool> hold_payload{};
 std::uint64_t mount{1};
 iop::spu2::NativeStreamInput provider{};
@@ -183,6 +185,8 @@ void check_music(std::span<char *> manifests) {
     const MusicReference field(120), event(45);
     check(field.pcm.size() / 2 == 177882 && event.loop_end % 32 != 0, "retail music fixture drift");
     mono::initialize();
+    auto &witness = at1_native_music::original_cue_witness;
+    witness = {.member = 120, .enabled = true, .require_native_adx = true};
     const auto reads = music_reads.load();
     prefetch(0, 120, false);
     prefetch(0, 120, true);
@@ -196,6 +200,10 @@ void check_music(std::span<char *> manifests) {
     control(2, 0, 120);
     compare_music(next_music(), event, music_tick, &field, music_tick);
     control(0, 0, 120);
+    check(witness.starts == 1 && witness.stops == 1 && witness.headers == 1 && witness.blocks == 1 &&
+          witness.frames == 2 * music_tick && witness.native_adx_blocks == 2 && !witness.rejected,
+          "native QA selected a peer cue or counted queued frames");
+    witness.enabled = false;
 
     std::size_t frame = 2 * music_tick;
     for (; frame < event.loop_end + 2 * music_tick; frame += music_tick)
@@ -225,6 +233,9 @@ void check_music(std::span<char *> manifests) {
         start(0, 45);
         compare_music(next_music(), event, 0);
         control(0, 0, 45);
+        const auto counts = at1_native_music::archive_replacement;
+        check(counts.headers == 1 && counts.blocks == 1 && counts.frames == music_tick && counts.rejected == 1,
+              "lossless witness counted a rejected or queued cue as played");
     }
     iop::native_music::disable_game_lossless();
     mono::reset();
@@ -242,14 +253,16 @@ disc::NativeFile disc::open_native_file(const std::string &name) {
     const auto path = audio_root / relative;
     auto file = std::make_shared<std::ifstream>(path, std::ios::binary);
     if (!*file) return {};
-    return {::mount, std::filesystem::file_size(path), [file](std::uint64_t offset, void *memory, std::size_t bytes) {
+    return {::mount, std::filesystem::file_size(path), [file, opened_mount = ::mount]
+            (std::uint64_t offset, void *memory, std::size_t bytes) {
         file->clear();
         file->seekg(offset);
         file->read(static_cast<char *>(memory), bytes);
         if (offset > 0) {
             ++payload_reads;
             hold_payload.wait(true);
-            if (truncate_payload.exchange(false)) throw std::runtime_error("short installed ADX read");
+            if (opened_mount == truncate_mount.load() && truncate_payload.exchange(false))
+                throw std::runtime_error("short installed ADX read");
         }
         if (!*file) throw std::runtime_error("short fixture component read");
     }};
@@ -397,8 +410,10 @@ int main(int argc, char **argv) {
         check(silent(), "new cue failed to replace the oldest held slot");
         mono::reset();
         check(!provider, "audio reset kept an active mixer callback");
+        ++mount;
         mono::initialize();
         const auto reads_before = payload_reads.load();
+        truncate_mount = mount;
         truncate_payload = true;
         start(1, 0);
         wait_for_reads(reads_before + 1);

@@ -1,4 +1,5 @@
 #include "at1_mono_audio.hpp"
+#include "at1_audio_contract.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/native_lossless_game.hpp"
@@ -179,7 +180,7 @@ struct MusicStream {
         std::array<std::int16_t, stream_frames * 2> pcm;
         std::size_t frames{};
         MusicSource source{MusicSource::selecting};
-        bool last{};
+        bool last{}, replacement_rejected{};
     };
 
     std::shared_ptr<WarmMember> member;
@@ -204,6 +205,7 @@ struct MusicStream {
             }
             chunk.last = terminal_;
             chunk.source = replacement ? MusicSource::lossless : MusicSource::original;
+            chunk.replacement_rejected = std::exchange(replacement_rejected_, false);
             chunk.ready.store(true, std::memory_order_release);
             write_chunk_ = (write_chunk_ + 1) % chunks.size();
         }
@@ -227,7 +229,10 @@ private:
                 ((!h.has_loop && !description->loop) ||
                  (h.has_loop && description->loop && description->loop->begin == h.loop_start &&
                   description->loop->end == h.loop_end));
-            if (!compatible) replacement.reset();
+            if (!compatible) {
+                replacement_rejected_ = description.has_value();
+                replacement.reset();
+            }
         }
         if (!replacement && produced && !decoder_.seek_playback(produced))
             throw std::runtime_error("invalid music cue position");
@@ -273,6 +278,7 @@ private:
             }
             // The installed original remains the content source if the
             // configured replacement can no longer publish a stereo block.
+            replacement_rejected_ = true;
             replacement.reset();
             if (!decoder_.seek_playback(produced)) return 0;
         }
@@ -284,7 +290,7 @@ private:
     std::uint64_t page_offset_{};
     std::size_t page_size_{};
     unsigned write_chunk_{};
-    bool opened_{}, terminal_{};
+    bool opened_{}, terminal_{}, replacement_rejected_{};
 };
 
 enum class Phase : std::uint8_t { inactive, queued, playing, ended };
@@ -310,6 +316,7 @@ struct MusicSlot {
     std::int16_t attenuation{};
     std::int32_t gain{255};
     bool paused{};
+    bool witnessed{};
 };
 
 std::unique_ptr<Loader> loader;
@@ -432,6 +439,29 @@ bool mix_music(std::int32_t (*bus)[2], std::size_t frames) {
                 bus[pos + i][0] += slot.gain == 255 ? chunk.pcm[at] : (chunk.pcm[at] * slot.gain) >> 8;
                 bus[pos + i][1] += slot.gain == 255 ? chunk.pcm[at + 1] : (chunk.pcm[at + 1] * slot.gain) >> 8;
             }
+            if (slot.witnessed) {
+                auto &witness = at1_native_music::original_cue_witness;
+                if (!count) ++witness.rejected;
+                if (count && chunk.source == MusicSource::original) {
+                    witness.headers += slot.played == 0;
+                    witness.blocks += slot.chunk_pos == 0;
+                    witness.frames += count;
+                    witness.native_adx_blocks += (slot.chunk_pos + count + 31) / 32 - (slot.chunk_pos + 31) / 32;
+                    for (std::size_t i = 0; i < count; ++i) {
+                        const auto at = (slot.chunk_pos + i) * 2;
+                        witness.nonzero_frames += chunk.pcm[at] != 0 || chunk.pcm[at + 1] != 0;
+                    }
+                }
+            }
+            auto &replacement = at1_native_music::archive_replacement;
+            if (replacement.enabled) {
+                replacement.rejected += chunk.replacement_rejected && slot.chunk_pos == 0;
+                if (count && chunk.source == MusicSource::lossless) {
+                    replacement.headers += slot.played == 0;
+                    replacement.blocks += slot.chunk_pos == 0;
+                    replacement.frames += count;
+                }
+            }
             slot.played += count;
             if (count) slot.source = chunk.source;
             slot.chunk_pos += count;
@@ -500,7 +530,10 @@ bool returned(Cpu &cpu) {
 
 void reset() {
     for (auto &slot : slots) silence(slot);
-    for (unsigned index = 0; index < music.size(); ++index) stop_music(index);
+    for (unsigned index = 0; index < music.size(); ++index) {
+        if (music[index].stream && music[index].witnessed) ++at1_native_music::original_cue_witness.invalidated;
+        stop_music(index);
+    }
     if (loader) loader->set(warm_slot, {});
     slots = {};
     music = {};
@@ -535,12 +568,19 @@ bool start(Cpu &cpu) {
         if (member >= 121) return returned(cpu);
         const unsigned index = std::binary_search(event_music_members.begin(), event_music_members.end(), member);
         auto &slot = music[index];
+        auto &witness = at1_native_music::original_cue_witness;
+        if (slot.stream && slot.witnessed) ++witness.stops;
         stop_music(index);
         slot.member = member;
         slot.played = 0;
         slot.source = MusicSource::selecting;
         slot.paused = false;
+        slot.witnessed = witness.enabled && witness.member == member;
         fetch_music(index);
+        if (slot.witnessed) {
+            ++witness.starts;
+            if (!slot.stream) ++witness.rejected;
+        }
         return returned(cpu);
     }
     if (bank > banks.size() || member >= banks[bank - 1].members.size())
@@ -572,7 +612,10 @@ bool control(Cpu &cpu) {
         for (unsigned index = 0; index < music.size(); ++index) {
             auto &slot = music[index];
             if (!slot.stream || (member != UINT32_MAX && member != slot.member)) continue;
-            if (option == 0) stop_music(index);
+            if (option == 0) {
+                if (slot.witnessed) ++at1_native_music::original_cue_witness.stops;
+                stop_music(index);
+            }
             if (option == 1 || option == 2) slot.paused = option == 1;
         }
         return returned(cpu);
@@ -668,6 +711,8 @@ void source_state(state::Stream &s) {
         if (!live) continue;
         if (!active || slot.member >= 121 || slot.source > MusicSource::lossless)
             throw std::runtime_error("invalid music cue state");
+        const auto &witness = at1_native_music::original_cue_witness;
+        slot.witnessed = witness.enabled && witness.member == slot.member;
         fetch_music(index, true);
         if (!slot.stream || !slot.stream->chunks[0].frames)
             throw std::runtime_error("unable to restore active music cue");

@@ -849,11 +849,10 @@ static int run_game(int argc, char **argv) {
         const auto resource_path = ps2::os::path(ps2::g_options.disc_path).parent_path() / "fonts.at1res";
         if (!ps2::at1_native_resources::session().configure(resource_path, verified_loaded_elf_sha256, text_error))
             std::fprintf(stderr, "[at1-resource] original fallback: %s\n", text_error.c_str());
-        // Explicit replacement pack, not a second audio player. Original decoder,
-        // queue/gain/pause/clock remain authoritative; unsupported tracks fall back.
+        // The archive owner admits the source per cue and owns its clock and gain.
         struct LosslessExit {
             ~LosslessExit() {
-                const auto stats=ps2::at1_native_music::replacement_stats();
+                const auto stats=ps2::at1_native_music::archive_replacement;
                 if(stats.enabled)std::fprintf(stderr, "[at1-music] replacement accepted headers=%llu blocks=%llu frames=%llu rejected=%llu\n",
                     static_cast<unsigned long long>(stats.headers),static_cast<unsigned long long>(stats.blocks),
                     static_cast<unsigned long long>(stats.frames),static_cast<unsigned long long>(stats.rejected));
@@ -879,7 +878,7 @@ static int run_game(int argc, char **argv) {
                 const auto s=ps2::at1_native_music::original_cue_witness_stats();
                 ps2::at1_native_music::disable_original_cue_witness();
                 if(s.require_native_adx)
-                    std::fprintf(stderr,"[at1-music-cue] native ADX blocks=%llu pairs=%llu; original control/transport retained\n",
+                    std::fprintf(stderr,"[at1-music-cue] native ADX blocks=%llu pairs=%llu; native archive transport\n",
                         static_cast<unsigned long long>(s.native_adx_blocks),
                         static_cast<unsigned long long>(s.native_adx_pairs));
                 std::fprintf(stderr,
@@ -1087,8 +1086,9 @@ static int run_game(int argc, char **argv) {
                     !ps2::at1_widescreen::session().begin_frame(ps2::frame_count() + 1))
                     throw std::runtime_error("native widescreen frame ownership failed");
                 const int status = ps2::run();
-                if(strict_native_adx&&status==0&&!ps2::at1_native_music::original_cue_witness_stats().blocks)
-                    throw std::runtime_error("no completed job from the chosen native ADX cue was observed");
+                if(strict_native_adx&&status==0&&(!ps2::at1_native_music::original_cue_witness.blocks ||
+                                                  ps2::at1_native_music::original_cue_witness.rejected))
+                    throw std::runtime_error("the chosen archive cue did not qualify as native ADX playback");
                 if (ps2::at1_text::requested()) ps2::at1_text::report();
                 if (skip_title_opening) {
                     std::fprintf(stderr, "[at1-fastboot] skip_requests=%u cleanups_seen=%u\n",

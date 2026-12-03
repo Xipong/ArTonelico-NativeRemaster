@@ -50,6 +50,7 @@ int inspect_game_lossless_pack(const std::filesystem::path &manifest,std::ostrea
 }
 void disable_game_lossless() {
     catalog.reset();
+    at1_native_music::archive_replacement = {};
 }
 bool configure_game_lossless(std::string_view verified_boot_sha256,const std::filesystem::path &manifest) {
     disable_game_lossless();
@@ -59,6 +60,7 @@ bool configure_game_lossless(std::string_view verified_boot_sha256,const std::fi
     auto next = std::make_shared<LosslessMusicCatalog>();
     if (!next->load_manifest(selected.path)) return false;
     catalog = std::move(next);
+    at1_native_music::archive_replacement.enabled = true;
     return true;
 }
 }
