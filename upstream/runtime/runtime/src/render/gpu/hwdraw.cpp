@@ -3855,21 +3855,20 @@ static bool warm_pipeline_key(std::uint64_t key, Look &l, bool &depth_only, bool
 // The native material key contains every immutable PSO input. Numeric
 // opacity/alpha-test references remain parameters of the normal draw.
 static bool warm_pc_pipeline(std::uint64_t key) {
-    using namespace pc_material;
-    Material material;
-    material.source=Factor(key&7u);
-    material.destination=Factor((key>>3)&7u);
-    material.operation=Operation((key>>6)&3u);
-    material.depth=DepthCompare((key>>8)&3u);
-    material.premultiply=Premultiply((key>>20)&3u);
-    const CoveragePass pass{Gate((key>>10)&7u),static_cast<std::uint8_t>((key>>13)&15u),
+    pc_material::Material material;
+    material.source=pc_material::Factor(key&7u);
+    material.destination=pc_material::Factor((key>>3)&7u);
+    material.operation=pc_material::Operation((key>>6)&3u);
+    material.depth=pc_material::DepthCompare((key>>8)&3u);
+    material.premultiply=pc_material::Premultiply((key>>20)&3u);
+    const pc_material::CoveragePass pass{pc_material::Gate((key>>10)&7u),static_cast<std::uint8_t>((key>>13)&15u),
         bool(key&(1u<<17)),bool(key&(1u<<18)),bool(key&(1u<<19))};
     const auto path=WorldPath((key>>24)&7u);
     const bool replacement=key&(1u<<23),indirect=key&(1u<<27);
-    if (path>=WorldPath::none || material.source>Factor::inverse_constant ||
-        material.destination>Factor::inverse_constant || material.operation>Operation::reverse_subtract ||
-        material.depth>DepthCompare::greater || material.premultiply>Premultiply::inverse_weight ||
-        pass.gate>Gate::all_filtered || (pass.dual_source && !g_gpu.pc_dual_source) ||
+    if (path>=WorldPath::none || material.source>pc_material::Factor::inverse_constant ||
+        material.destination>pc_material::Factor::inverse_constant || material.operation>pc_material::Operation::reverse_subtract ||
+        material.depth>pc_material::DepthCompare::greater || material.premultiply>pc_material::Premultiply::inverse_weight ||
+        pass.gate>pc_material::Gate::all_filtered || (pass.dual_source && !g_gpu.pc_dual_source) ||
         (indirect && !g_gpu.world_indirect) ||
         (pc_pipeline_key(material,pass,path,replacement)|(std::uint64_t(indirect)<<27))!=key)
         return false;
