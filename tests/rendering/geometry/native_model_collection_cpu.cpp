@@ -35,15 +35,13 @@ void prepare() {
     for(unsigned i=0;i<types.size();++i) {
         at1_model_collection::publish(object(i),types[i],128+i,i==0 || i>=8);
         at1_model_collection::enable(object(i),i!=disabled);
+        const at1_model_collection::BoundPoint point{bits(-500.f),0,0,bits(depths[i])};
+        at1_model_collection::prepare_bounds(object(i),{point,point,point});
         st32(object(i)+44,99);
         st32(object(i)+88,99);
         st32(object(i)+108,99);
         st32(object(i)+124,99);
         st32(object(i)+288,i!=excluded);
-        for(unsigned corner=0;corner<8;++corner) {
-            st32(object(i)+144+16*corner,bits(-500.f));
-            st32(object(i)+156+16*corner,bits(depths[i]));
-        }
         std::memcpy(g_ram+object(i)+320,&at1_model_transform::identity,sizeof(at1_model_transform::identity));
         std::memcpy(g_ram+object(i)+384,&at1_model_transform::identity,sizeof(at1_model_transform::identity));
         st32(object(i)+308,99);
@@ -108,8 +106,10 @@ void dispatch(Cpu &cpu,unsigned,unsigned) {
             }
         }
         if(ordinal==2 && recycle_model) {
+            const auto bounds=at1_model_collection::bounds_at(object(5));
             at1_model_collection::retire(object(5));
             at1_model_collection::publish(object(5),4,133);
+            at1_model_collection::prepare_bounds(object(5),bounds);
         }
         break;
     case 0x12c888:

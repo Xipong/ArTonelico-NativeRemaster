@@ -129,6 +129,7 @@ def original_model_fixture(tmp_path_factory):
         'original_part': span('008E', 0x33b7d0, 0x33b800),
         'original_section': span('008E', 0x33b800, 0x33b888),
         'original_descriptor': span('008E', 0x33b888, 0x33b8d8),
+        'original_position': span('008E', 0x33b928, 0x33b938),
     }
     clip = raw['008E'][raw['008E'].index('L_0033BDF8:\n'):]
     tail = '    [[clang::musttail]] return unit_008F(c, 1u, depth);\n}\n\n}\n'
@@ -154,6 +155,23 @@ def original_model_fixture(tmp_path_factory):
             stop = ''.join(f'L_{pc:08X}:\n    c.pc={pc:#x}; return;\n' for pc in boundaries)
             for variant, unit_text in (('native', composed), ('original', raw[unit])):
                 parts[f'{variant}_{action}'] = unit_text[unit_text.index(start_label):unit_text.index(end_label)]+stop
+    bounds = (
+        ('model_bounds', '0014', 0x150698, 0x150948),
+        ('billboard_bounds', '0014', 0x152480, 0x1525b0),
+        ('field_camera_bounds', '0014', 0x153cd8, 0x153d9c),
+        ('field_fog_bounds', '0015', 0x154180, 0x154250),
+    )
+    for action, unit, start, end in bounds:
+        filename = f'unit_{unit}.cpp'
+        source = transformed[filename].decode() if filename in transformed else raw[unit]
+        composed = graph_unit(filename, source)
+        start_label, end_label = f'L_{start:08X}:\n', f'L_{end:08X}:\n'
+        stop = f'{end_label}    c.pc={end:#x}; return;\n' if 'field_' in action else ''
+        parts[f'original_{action}'] = span(unit, start, end)+stop
+        parts[f'native_{action}'] = composed[composed.index(start_label):composed.index(end_label)]+stop
+    # The source fit routine jumps to its first contributing model outside
+    # the reduction's contiguous range. Both paths end at the same camera math.
+    parts['original_field_camera_bounds'] += span('0014', 0x153e34, 0x153e64)
     joint_scopes = (
         ('face', 0x14f924, 0x14f99c, 0x14fa04),
         ('advance', 0x14fbf8, 0x14fc78, 0x14fca4),
@@ -178,7 +196,8 @@ def original_model_fixture(tmp_path_factory):
     cop = (ROOT / 'upstream/runtime/runtime/src/cop.cpp').read_text()
     output = 'namespace ps2 {\n' + cop[cop.index('std::uint32_t cfc2('):cop.index('bool vu0_busy(')] + '}\n'
     for name, body in parts.items():
-        invoke = 'attachment_call' if name in ('native_attachment', 'native_joint_face', 'native_joint_advance') else 'model_call'
+        invoke = 'attachment_call' if name in (
+            'native_attachment', 'native_joint_face', 'native_joint_advance','native_model_bounds') else 'model_call'
         body = re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
                       rf'{invoke}(c, \1);', body)
         body = body.replace('[[clang::musttail]] return unit_0093(c, 11u, depth);',
@@ -219,6 +238,12 @@ def original_model_fixture(tmp_path_factory):
             body = (f'switch(entry) {{case {start:#x}: goto L_{start:08X}; '
                     f'case {resume:#x}: goto L_{resume:08X}; '
                     'default: throw std::runtime_error("unknown joint author entry"); }\n') + body
+        if name == 'native_model_bounds':
+            signature += ',unsigned entry'
+            entries = (0x150698, 0x1506e8, 0x15071c)
+            enter = ''.join(f'case {pc:#x}: goto L_{pc:08X}; ' for pc in entries)
+            body = ('switch(entry) { '+enter+
+                    'default: throw std::runtime_error("unknown bounds loader entry"); }\n') + body
         output += f'namespace {name} {{ using namespace ps2; void run({signature}) {{\n{body}}} }}\n'
 
     generated_order = graph_unit(HIP_REBUILT_SHAPE_UNIT, raw['0014'])

@@ -22,6 +22,16 @@ enum class DrawClass : unsigned {
 };
 enum class CollectionPhase : unsigned { background, foreground, ordered };
 
+using BoundPoint = std::array<std::uint32_t,4>;
+struct Bounds {
+    BoundPoint lower{}, upper{}, center{};
+
+    BoundPoint corner(unsigned index) const {
+        return {index&1 ? upper[0] : lower[0],index&2 ? upper[1] : lower[1],
+            index&4 ? upper[2] : lower[2],index==7 ? upper[3] : lower[3]};
+    }
+};
+
 struct Model {
     unsigned address{};
     DrawClass type{};
@@ -29,6 +39,7 @@ struct Model {
     bool ready{}, enabled{}, visible{};
     std::uint32_t depth{};
     std::uint64_t lifetime{};
+    Bounds bounds;
 };
 
 struct ModelRange {
@@ -67,7 +78,7 @@ public:
         address=ram_address::offset(address);
         if(address<16 || (address&15) || !ModelRange{address,1}.valid())
             throw std::runtime_error("invalid native model identity");
-        const auto [it,inserted]=models.try_emplace(address,Model{address,type,program,ready,ready});
+        const auto [it,inserted]=models.try_emplace(address,Model{address,type,program,ready,ready,false,0,0,{}});
         if(inserted) {
             try { index(type).insert(address); }
             catch(...) { models.erase(it); throw; }
@@ -81,6 +92,7 @@ public:
             }
             model.type=type;
             model.program=program;
+            if(ready && !model.ready)model.enabled=true;
             model.ready=ready;
         }
     }
@@ -112,6 +124,7 @@ public:
             s.pod(model.address); s.pod(model.type); s.pod(model.program); s.pod(model.ready);
             s.pod(model.enabled); s.pod(model.visible); s.pod(model.depth);
             s.pod(model.lifetime);
+            s.pod(model.bounds);
         };
         if(s.saving()) {
             s.pod(last_lifetime);
@@ -145,6 +158,14 @@ inline void publish(unsigned address,unsigned type,unsigned program,bool ready=t
     registry.publish(address,static_cast<DrawClass>(type),program,ready);
 }
 inline bool retire(unsigned address) { return registry.retire(address); }
+inline void prepare_bounds(unsigned address,const Bounds &bounds) {
+    if(!registry.find(address))publish(address,unsigned(DrawClass::foreground),1,false);
+    registry.find(address)->bounds=bounds;
+}
+inline const Bounds &bounds_at(unsigned address) {
+    if(const auto *model=registry.find(address))return model->bounds;
+    throw std::runtime_error("model bounds have no owner");
+}
 inline void enable(unsigned address,bool enabled) {
     if(auto *model=registry.find(address))model->enabled=enabled;
 }

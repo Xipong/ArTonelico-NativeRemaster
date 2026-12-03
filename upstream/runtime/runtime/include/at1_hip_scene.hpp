@@ -8,6 +8,7 @@
 #include "at1_hip_game_pose.hpp"
 #include "at1_hip_textures.hpp"
 #include "at1_graphics_boot_source.hpp"
+#include "at1_model_collection.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
@@ -529,6 +530,173 @@ inline unsigned shape_source_address(unsigned file) {
     throw std::runtime_error("HiP model has no Shape source");
 }
 
+using at1_model_collection::Bounds;
+using at1_model_collection::BoundPoint;
+
+inline void include_bounds(Bounds &bounds,const BoundPoint &lower,const BoundPoint &upper) {
+    for(unsigned lane=0;lane<lower.size();++lane) {
+        bounds.lower[lane]=fp::vu_min(bounds.lower[lane],lower[lane]);
+        bounds.upper[lane]=fp::vu_max(bounds.upper[lane],upper[lane]);
+    }
+}
+
+inline unsigned authored_count(unsigned address) {
+    return unsigned(std::max(0,read<std::int32_t>(address)));
+}
+
+inline Bounds decode_model_bounds(unsigned shape,int &credit) {
+    Bounds bounds;
+    bool seeded=false;
+    const auto parts=authored_count(shape+12);
+    auto part=advance(shape,16);
+    // Keep virtual scheduling at the actual resource return. The descriptor
+    // lookup debts are computed from the indexes of the original walks.
+    credit+=4+unsigned(parts!=0)+103;
+    for(unsigned p=0;p<parts;++p) {
+        const auto end=next_record(part);
+        const auto sections=authored_count(part+12);
+        auto section=advance(part,16);
+        unsigned preceding_mesh_steps=0;
+        credit+=2+4+7*p+4+unsigned(sections!=0)+9;
+        for(unsigned s=0;s<sections;++s) {
+            if(section>=end || end-section<48)throw std::runtime_error("HiP bounds section escapes its part");
+            const auto meshes=authored_count(section+4);
+            auto mesh=first_mesh(section);
+            credit+=2+5+unsigned(s!=0)+preceding_mesh_steps+4+2*unsigned(meshes!=0)+5;
+            preceding_mesh_steps+=15+2*unsigned(meshes!=0)+8*meshes;
+            for(unsigned m=0;m<meshes;++m) {
+                if(mesh>=end || end-mesh<16)throw std::runtime_error("HiP bounds mesh escapes its part");
+                const auto next=next_record(mesh);
+                if(next>end)throw std::runtime_error("HiP bounds mesh extends past its part");
+                const auto count=authored_count(mesh+12);
+                const auto positions=advance(mesh,16);
+                if(std::uint64_t(count)*16>next-positions)
+                    throw std::runtime_error("HiP bounds vertices extend past their descriptor");
+                credit+=2+11+unsigned(m!=0)+7*m+3+5;
+                if(!seeded) {
+                    bounds.lower=bounds.upper=read<BoundPoint>(positions);
+                    seeded=true;
+                    credit+=14;
+                } else {
+                    const auto step=count<32 ? 1u : count/16;
+                    credit+=7+4*unsigned(count>=32)+2*unsigned(count!=0);
+                    for(unsigned vertex=0;vertex<count;vertex+=step) {
+                        const auto point=read<BoundPoint>(positions+16*vertex);
+                        include_bounds(bounds,point,point);
+                        credit+=19;
+                    }
+                }
+                mesh=next;
+            }
+            section=mesh;
+        }
+        part=end;
+    }
+    bounds.center=bounds.lower;
+    const auto half=ld32(0xa77b00);
+    for(unsigned axis=0;axis<3;++axis)
+        bounds.center[axis]=fp::mul(fp::add(bounds.lower[axis],bounds.upper[axis]),half);
+    return bounds;
+}
+
+inline void finish_model_bounds(Cpu &c) {
+    const auto frame=c.r[29].w[0];
+    const auto model=ld32(frame+36);
+    int credit=0;
+    const auto bounds=decode_model_bounds(physical(c.r[2].w[0]),credit);
+    at1_model_collection::prepare_bounds(model,bounds);
+    st32(model+288,0);
+    c.budget-=credit;
+    c.r[31].d[0]=ld64(frame+136);
+    set32(c.r[29],frame+144);
+    c.pc=c.r[31].w[0];
+}
+
+inline void expand_billboard_bounds(Cpu &c) {
+    const auto address=c.r[4].w[0];
+    auto bounds=at1_model_collection::bounds_at(address);
+    std::uint32_t radius=0;
+    for(unsigned axis=0;axis<3;++axis) {
+        for(const auto side:{bounds.lower[axis],bounds.upper[axis]}) {
+            const auto extent=fp::ee::sub(c.fcr31,side,bounds.center[axis])&fp::kAbs;
+            fpu_compare(c,fp::key(radius)<fp::key(extent));
+            if(c.fcr31&kFpuCondition)radius=extent;
+        }
+    }
+    for(unsigned axis=0;axis<3;++axis) {
+        bounds.lower[axis]=fp::ee::sub(c.fcr31,bounds.center[axis],radius);
+        bounds.upper[axis]=fp::ee::add(c.fcr31,radius,bounds.center[axis]);
+    }
+    bounds.lower[3]=bounds.upper[3]=ld32(0xa77b3c);
+    at1_model_collection::prepare_bounds(address,bounds);
+    st32(address+568,1);
+    st32(address+572,c.r[5].w[0]);
+    c.budget-=160;
+    c.pc=c.r[31].w[0];
+}
+
+inline void store_bounds(unsigned stack,const Bounds &bounds) {
+    st128(stack,std::bit_cast<Reg128>(bounds.lower));
+    st128(stack+16,std::bit_cast<Reg128>(bounds.upper));
+}
+
+inline void field_camera_bounds(Cpu &c) {
+    using namespace at1_model_collection;
+    const auto first=c.r[5].w[0];
+    const auto count=unsigned(std::max<std::int64_t>(0,c.r[6].sd[0]));
+    const auto backdrop=[&](unsigned ordinal) {
+        const auto *model=registry.find(first+model_stride*ordinal);
+        return model && model->type==DrawClass::background;
+    };
+    unsigned ordinal=0;
+    int credit=5+2*unsigned(count!=0);
+    while(ordinal<count && backdrop(ordinal))++ordinal;
+    credit+=9*ordinal;
+    Bounds bounds;
+    if(ordinal<count) {
+        bounds=bounds_at(first+model_stride*ordinal);
+        credit+=25;
+        for(;ordinal<count;++ordinal) {
+            credit+=8;
+            if(backdrop(ordinal))continue;
+            const auto &current=bounds_at(first+model_stride*ordinal);
+            include_bounds(bounds,current.lower,current.upper);
+            credit+=15;
+        }
+        ++credit;
+    } else credit+=3;
+    const auto stack=c.r[29].w[0]-80;
+    set32(c.r[29],stack);
+    st64(stack+64,c.r[16].d[0]);
+    st64(stack+72,c.r[31].d[0]);
+    store_bounds(stack+32,bounds);
+    c.f[5]=bounds.lower[0];
+    c.budget-=credit;
+}
+
+inline void field_fog_bounds(Cpu &c) {
+    const auto state=c.r[4].w[0], first=state+1040;
+    const auto room=ld32(state+62040);
+    const auto count=authored_count(state+62444+4*room);
+    Bounds bounds;
+    if(count) {
+        bounds=at1_model_collection::bounds_at(first);
+        for(unsigned ordinal=0;ordinal<count;++ordinal) {
+            const auto &current=at1_model_collection::bounds_at(first+at1_model_collection::model_stride*ordinal);
+            include_bounds(bounds,current.lower,current.upper);
+        }
+    }
+    const auto stack=c.r[29].w[0]-64;
+    set32(c.r[29],stack);
+    st64(stack+32,c.r[16].d[0]);
+    st64(stack+40,c.r[17].d[0]);
+    st64(stack+48,c.r[18].d[0]);
+    st64(stack+56,c.r[31].d[0]);
+    c.r[18].d[0]=c.r[4].d[0];
+    store_bounds(stack,bounds);
+    c.budget-=23+unsigned(count!=0)*12+17*count;
+}
+
 // The first coefficient in an eligible Shape section is shared game state.
 // AUV authors publish its two rates, while the applied scroll phase lives
 // here from the first animated model draw through the allocation's lifetime.
@@ -725,14 +893,14 @@ inline void retire_model_order(Cpu &c) {
     c.budget-=15;
     c.pc=c.r[31].w[0];
 }
-inline void update_model_order(unsigned object,const DepthRow &row) {
+inline void update_model_order(unsigned object,const Bounds &bounds,const DepthRow &row) {
     object=physical(object);
     auto &shape=ordered_shapes.at(ordered_models.at(object));
     OrderProjection projection;
     projection.row=row;
-    projection.lower=projection.upper=projected_depth(projection.row,read<scene_source::Vector>(object+144));
+    projection.lower=projection.upper=at1_model_transform::dot(row,bounds.lower);
     for(unsigned i=1;i<9;++i) {
-        const auto depth=projected_depth(projection.row,read<scene_source::Vector>(object+144+16*i));
+        const auto depth=at1_model_transform::dot(row,i==8 ? bounds.center : bounds.corner(i));
         projection.lower=fp::vu_min(projection.lower,depth);
         projection.upper=fp::vu_max(projection.upper,depth);
     }

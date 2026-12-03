@@ -220,11 +220,12 @@ inline bool seek_model_phase(Cpu &c,at1_model_collection::Pass &pass,at1_model_c
 }
 
 inline at1_model_transform::Projection model_projection(Cpu &c,unsigned address,
+                                                        const at1_model_collection::Bounds &bounds,
                                                         bool need_depth) {
     const auto scale=::at1::camera::active_x_scale();
     const bool apron=scale!=::at1::camera::classic_x_scale && at1_widescreen::session().native_ui_active();
     int credit=0;
-    auto result=at1_model_transform::admit(address,scale,apron,need_depth,c.fcr31,credit);
+    auto result=at1_model_transform::admit(address,bounds,scale,apron,need_depth,c.fcr31,credit);
     c.budget-=credit;
     return result;
 }
@@ -237,11 +238,11 @@ inline bool draw_unsorted_model(Cpu &c,at1_model_collection::Pass &pass,unsigned
     c.budget-=11;
     if(!object->ready)return true;
     const auto auxiliary=hip_scene::ordered_models.contains(ram_address::offset(address));
-    const auto projection=model_projection(c,address,auxiliary);
+    const auto projection=model_projection(c,address,object->bounds,auxiliary);
     c.budget-=5;
     if(!projection.visible || !object->enabled)return true;
     if(auxiliary) {
-        hip_scene::update_model_order(address,projection.depth_row);
+        hip_scene::update_model_order(address,object->bounds,projection.depth_row);
         c.budget-=276;
     }
     set32(c.r[4],address);
@@ -386,7 +387,7 @@ inline void model_pass(Cpu &c,unsigned pc,unsigned depth) {
         const auto address=pass->models.address(pass->ordinal);
         auto &object=*registry.find(address);
         c.budget-=7;
-        const auto projection=detail::model_projection(c,address,true);
+        const auto projection=detail::model_projection(c,address,object.bounds,true);
         object.visible=projection.visible;
         c.budget-=8;
         if(!projection.visible || !object.enabled) { pc=0x1502a0; continue; }
@@ -404,7 +405,7 @@ inline void model_pass(Cpu &c,unsigned pc,unsigned depth) {
         }
         c.budget-=7;
         if(object.type==DrawClass::scene_ordered || object.type==DrawClass::scene_ordered_with_depth) {
-            hip_scene::update_model_order(address,projection.depth_row);
+            hip_scene::update_model_order(address,object.bounds,projection.depth_row);
             c.budget-=276;
         }
         pc=0x1502a0; continue;

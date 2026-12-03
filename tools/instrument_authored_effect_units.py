@@ -570,6 +570,51 @@ def model_lifetime_unit(name,text):
     return '#include "at1_model_collection.hpp"\n'+text
 
 
+def model_bounds_unit(name,text):
+    if name==HIP_JOINT_UNIT:
+        body_14f018=body(text,0x14f018,0x14f040)
+        flags='    st32((c.r[16].w[0] + 288u), 0u);'
+        changes=(
+            (0x14f018,0x14f040,'06f793c93b5f2f73d78fc4981e4b43b049582b7c701614bcdd7c4a7a938cfb8d',
+             '\nL_0014F018:\n    c.budget-=63;\n'+flags+body_14f018.split(flags,1)[1]),
+        )
+    elif name==HIP_REBUILT_SHAPE_UNIT:
+        start=body(text,0x150698,0x1506e8)
+        for saved in range(16,24):
+            start=exact(start,f'    st64((c.r[29].w[0] + {64+8*(saved-16)}u), c.r[{saved}].d[0]);\n','')
+        start=exact(start,'    st64((c.r[29].w[0] + 128u), c.r[30].d[0]);\n','')
+        start=exact(start,'    set32(c.r[12], c.r[4].w[0] + 144u);\n'
+            '    st32((c.r[29].w[0] + 48u), c.r[12].w[0]);\n'
+            '    st32((c.r[29].w[0] + 52u), 0u);\n','')
+        background=exact(body(text,0x153c30,0x153c98),
+            '    set32(c.r[14], c.r[21].w[0] << 2);\n'
+            '    set32(c.r[14], c.r[14].w[0] + c.r[23].w[0]);\n'
+            '    c.r[15].d[0] = 0ull | 63280ull;\n'
+            '    set32(c.r[14], c.r[14].w[0] + c.r[15].w[0]);\n'
+            '    set32(c.r[13], c.r[13].w[0] + c.r[18].w[0]);\n'
+            '    set32(c.r[15], ld32((c.r[13].w[0] + 12u)));\n'
+            '    c.r[15].d[0] = c.r[15].d[0] ^ 5ull;\n'
+            '    c.r[15].d[0] = c.r[15].d[0] < static_cast<std::uint64_t>(1ll) ? 1ull : 0ull;\n'
+            '    st32((c.r[14].w[0] + 4u), c.r[15].w[0]);\n','')
+        changes=(
+            (0x150698,0x1506e8,'ee5a10946184f32fd63e7fe02f75ae14baf4a22d627859bcf559b64675d4e2e6',start),
+            (0x15071c,0x150948,'3f5d9e66133bdfb04207eac320794c2bd1bebdc6bc1153776b36108711fb5b7b',
+             '\nL_0015071C:\n    ps2::hip_scene::finish_model_bounds(c); return;\n'),
+            (0x152480,0x1525b0,'79732b0669b39b6a2545d257ac51773cf127ea746038bf7eb2274bfce9608aa6',
+             '\nL_00152480:\n    ps2::hip_scene::expand_billboard_bounds(c); return;\n'),
+            (0x153c30,0x153c98,'75d955024ed011e6a76bc9b4558b5ee8dc915a11629fb8533cba4f8147a4e8f8',background),
+            (0x153cd8,0x153d9c,'aa3c6c5b969c89e65c3b429c10d6b139f6fa2a0de3656e7069dff60c8cec8ca4',
+             '\nL_00153CD8:\n    ps2::hip_scene::field_camera_bounds(c); goto L_00153D9C;\n'),
+            (0x153e34,0x153e64,'5316d4b4aad908fe0dd932477b3163a60a09fed7c803787209d90b23a37fcda0',''),
+        )
+    else:
+        changes=((0x154180,0x154250,'4d46dc5e980e7cf49201f4343d52477ec930e89c14ea0d4195d09bbfa1b227e4',
+            '\nL_00154180:\n    ps2::hip_scene::field_fog_bounds(c); goto L_00154250;\n'),)
+    for lo,hi,pin,code in changes:
+        text=replace_hip_source_scope(text,lo,hi,pin,code,owner='model bounds',fallthrough=lo==0x15071c)
+    return '#include "at1_hip_scene.hpp"\n'+text
+
+
 def particle_source_unit(text):
     for lo,hi,pin in (*PARTICLE_ABI,*PARTICLE_LIFECYCLE_ABI):
         if digest(body(text,lo,hi).encode('ascii'))!=pin:
@@ -667,9 +712,9 @@ def ordered_shape_owner(text):
 
 def graph_unit(name, text, profile=PRODUCTION):
     if name == HIP_REBUILT_SHAPE_UNIT:
-        return model_lifetime_unit(name,ordered_shape_owner(text))
+        return model_bounds_unit(name,model_lifetime_unit(name,ordered_shape_owner(text)))
     if name == HIP_JOINT_UNIT:
-        return model_lifetime_unit(name,hip_pose_unit(name,text))
+        return model_bounds_unit(name,model_lifetime_unit(name,hip_pose_unit(name,text)))
     if name == 'unit_008F.cpp':
         return hip_pose_unit(name,text)
     if name in MODEL_EVENT_UNITS:
@@ -678,7 +723,7 @@ def graph_unit(name, text, profile=PRODUCTION):
         for lo,hi,pin in RETIRED_VU1_WRITERS[name]:
             text=replace_hip_source_scope(text,lo,hi,pin,'',owner='VU1 packet')
         if name == HIP_ATTACHMENT_UNIT:
-            text=hip_pose_unit(name,text)
+            text=model_bounds_unit(name,hip_pose_unit(name,text))
         return '#include <stdexcept>\n'+text
     if name == HIP_SHAPE_UNIT:
         return hip_pose_unit(name,hip_source_unit(name,replace_hip_shape_owner(text,HIP_SHAPE_RANGES,'locate','Entry','')))

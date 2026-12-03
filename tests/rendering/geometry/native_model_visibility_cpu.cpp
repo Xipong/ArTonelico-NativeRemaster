@@ -75,7 +75,9 @@ void model_call(Cpu &c, unsigned address) {
     case 0x33b7a8: set32(c.r[2],c.r[4].w[0]==scroll_group_stub ? scroll_shape_stub : ld32(c.r[4].w[0])); break; // controlled Clip resource link
     case 0x33b7d0: return original_part::run(c);
     case 0x33b800: return original_section::run(c);
+    case 0x33b888: return original_descriptor::run(c);
     case 0x33b8f8: return original_first_coefficient::run(c);
+    case 0x33b928: return original_position::run(c);
     case 0x32bd50: st32(c.r[6].w[0],scroll_group_stub); c.r[2].d[0]=0; break;
     case 0x343360: c.r[2].d[0]=0; break; // controlled FlushCache system call
     case 0x33b9b0: set32(c.r[2],ld32(c.r[4].w[0]+4)); break; // controlled joint resource link
@@ -122,7 +124,7 @@ void model_call(Cpu &c, unsigned address) {
 }
 void dispatch(Cpu &c,unsigned,unsigned) { model_call(c,c.pc); }
 void attachment_call(Cpu &c,unsigned address) {
-    if(yield_attachment_lookups && (address==0x33b7a8 || address==0x33b9b0)) {
+    if(yield_attachment_lookups && (address==0x32bd50 || address==0x33b7a8 || address==0x33b9b0)) {
         c.pc=address|kUnwind;
         return;
     }
@@ -177,6 +179,13 @@ unsigned checks{};std::uint64_t frame{};std::vector<std::uint8_t> initial;
 void check(bool ok,const char*why) { ++checks; if(!ok) throw std::runtime_error(why); }
 unsigned bits(float v) { return std::bit_cast<unsigned>(v); }
 
+at1_model_collection::Bounds fixture_bounds(unsigned model) {
+    using at1_model_transform::read_aligned;
+    using at1_model_collection::BoundPoint;
+    return {read_aligned<BoundPoint>(model+144),read_aligned<BoundPoint>(model+256),
+            read_aligned<BoundPoint>(model+272)};
+}
+
 void setup(float x,float y,float width=32,float height=48,float w=1,unsigned type=0) {
     std::memcpy(g_ram,initial.data(),kRamSize);std::memset(g_spr,0x65,kScratchpadSize);
     at1_model_collection::reset();
@@ -197,6 +206,7 @@ void setup(float x,float y,float width=32,float height=48,float w=1,unsigned typ
         store(g_ram+p,bits(x+(i&1?width:0)));store(g_ram+p+4,bits(y+(i&2?height:0)));
         store(g_ram+p+8,bits(i&4?1.f:0.f));store(g_ram+p+12,bits(1));
     }
+    at1_model_collection::prepare_bounds(object,fixture_bounds(object));
     draws=auxiliary=materials=0;
     hip_scene::ordered_models.clear();hip_scene::ordered_shapes.clear();
     if(type==1 || type==2) {
@@ -234,6 +244,7 @@ void paired_sorted(float x,unsigned type,bool admitted) {
             store(g_ram + interior + 144 + 16*i, bits(i&1 ? 112.f : 80.f));
             store(g_ram + interior + 148 + 16*i, bits(i&2 ? 144.f : 96.f));
         }
+        at1_model_collection::prepare_bounds(interior,fixture_bounds(interior));
         store(g_ram + list + 4, interior);
     };
     pair();
@@ -375,6 +386,139 @@ void check_model_lifetime_authors() {
           "reuse of a model allocation starts a new active lifetime");
 }
 
+void check_model_bounds_loader(unsigned shape) {
+    using namespace at1_model_collection;
+    constexpr unsigned model=0x1af5000, end=0x152ca8, first_corner=model+144;
+    const auto actor=caller(end);
+    auto old=actor;
+    old.r[4].w[0]=model;
+    scroll_group_stub=0x1af6000;
+    scroll_shape_stub=shape;
+    original_model_bounds::run(old);
+    check(old.pc==end && old.r[29].w[0]==actor.r[29].w[0],"retail bounds loader returns to its model");
+    const auto oracle=hip_pose::read<std::array<BoundPoint,9>>(first_corner);
+    const Bounds expected{oracle[0],oracle[7],oracle[8]};
+    for(bool suspend:{false,true}) {
+        at1_model_collection::retire(model);
+        std::memset(g_ram+first_corner,0x65,sizeof(oracle));
+        auto current=actor;
+        current.r[4].w[0]=model;
+        yield_attachment_lookups=suspend;
+        native_model_bounds::run(current,0x150698);
+        if(suspend) {
+            for(const auto &[callback,resume]:std::array{
+                    std::pair{0x32bd50u,0x1506e8u},std::pair{0x33b7a8u,0x15071cu}}) {
+                check(current.pc==(callback|kUnwind) && current.r[31].w[0]==resume,
+                      "model bounds loader suspends at its legitimate resource callback");
+                model_call(current,callback);
+                check(current.pc==resume,"bounds resource callback resumes in the authored loader");
+                native_model_bounds::run(current,current.pc);
+            }
+        }
+        yield_attachment_lookups=false;
+        const auto &bounds=bounds_at(model);
+        if(current.budget!=old.budget)
+            std::cerr<<"bounds loader credits "<<current.budget<<" vs "<<old.budget<<'\n';
+        check(current.pc==old.pc && current.r[29].w[0]==old.r[29].w[0] && current.budget==old.budget,
+              "bounds loader keeps the callback return and the source credit");
+        for(unsigned corner=0;corner<8;++corner)
+            check(bounds.corner(corner)==oracle[corner],"Shape bounds preserve the source corner words");
+        check(bounds.center==oracle[8],"Shape bounds retain the source center");
+        check(std::all_of(g_ram+first_corner,g_ram+first_corner+sizeof(oracle),[](auto byte){return byte==0x65;}),
+              "bounds loader leaves the retired guest corners untouched");
+    }
+    at1_model_collection::publish(model,2,6);
+    check(registry.find(model)->ready && registry.find(model)->enabled &&
+          bounds_at(model).lower==expected.lower && bounds_at(model).upper==expected.upper,
+          "model registration activates the already decoded bounds");
+
+    std::memcpy(g_ram+first_corner,oracle.data(),sizeof(oracle));
+    auto billboard=actor;
+    billboard.r[4].w[0]=model; billboard.r[5].w[0]=3;
+    const auto authored_billboard=[&] {
+        auto cpu=billboard;
+        original_billboard_bounds::run(cpu);
+        return cpu;
+    }();
+    const auto cube=hip_pose::read<std::array<BoundPoint,9>>(first_corner);
+    std::memset(g_ram+first_corner,0x65,sizeof(oracle));
+    st32(model+568,0); st32(model+572,~0u);
+    native_billboard_bounds::run(billboard);
+    for(unsigned corner=0;corner<8;++corner)
+        check(bounds_at(model).corner(corner)==cube[corner],"billboard preserves the source enclosing cube");
+    check(bounds_at(model).center==cube[8] && ld32(model+568)==1 && ld32(model+572)==3 &&
+          billboard.pc==authored_billboard.pc && billboard.budget==authored_billboard.budget &&
+          billboard.fcr31==authored_billboard.fcr31,
+          "billboard keeps its center, selected joint, virtual credit and live FP status");
+    check(std::all_of(g_ram+first_corner,g_ram+first_corner+sizeof(oracle),[](auto byte){return byte==0x65;}),
+          "billboard leaves the retired guest corners untouched");
+    at1_model_collection::retire(model);
+    scroll_group_stub=scroll_shape_stub=0;
+}
+
+void check_spatial_bound_authors() {
+    using namespace at1_model_collection;
+    constexpr unsigned shape=0x1af3000;
+    st32(shape+12,2);
+    auto target=shape+16;
+    for(const auto sections:{std::array{5u,40u,33u},std::array{31u,7u,19u}}) {
+        const auto part=target;
+        st32(part+12,2);
+        target+=16;
+        for(unsigned section=0;section<2;++section) {
+            const auto num_meshes=section ? 1u : 2u;
+            st32(target+4,num_meshes);
+            st32(target+28,0);
+            st32(target+32,0);
+            target+=48;
+            for(unsigned mesh=0;mesh<num_meshes;++mesh) {
+                const auto size=sections[section ? 2 : mesh];
+                st32(target+4,4*size); st32(target+12,size);
+                for(unsigned i=0;i<size;++i) {
+                    const float x=i&1 ? -200.f-i : float(i);
+                    const auto position=BoundPoint{bits(x),bits(8.f-i),bits(float(i)),bits(1.f+float(i)/64)};
+                    st128(target+16*(i+1),std::bit_cast<Reg128>(position));
+                }
+                target+=16*(size+1);
+            }
+        }
+        st32(part+4,(target-part-16)/4);
+    }
+    check_model_bounds_loader(shape);
+
+    constexpr unsigned field=0x1ab0000, first=field+1040;
+    st32(field+62040,1); st32(field+62448,3);
+    for(unsigned index=0;index<3;++index) {
+        const auto address=first+model_stride*index;
+        const auto make=[](float x,float y,float z,float w) {return BoundPoint{bits(x),bits(y),bits(z),bits(w)};};
+        const auto distance=index ? float(index) : 180.f;
+        const Bounds bounds{make(-50.f-distance,10.f,-100.f-distance,1.f),
+            make(30.f+distance,60.f,80.f+distance,2.f),make(0,0,0,1)};
+        at1_model_collection::publish(address,index ? 1u : 5u,6);
+        at1_model_collection::prepare_bounds(address,bounds);
+        st32(field+63284+4*index,index==0);
+        st128(address+144,std::bit_cast<Reg128>(bounds.lower));
+        st128(address+256,std::bit_cast<Reg128>(bounds.upper));
+    }
+    auto begin=caller();
+    begin.r[4].w[0]=field; begin.r[5].w[0]=first; begin.r[6].w[0]=3;
+    auto old=begin, native=begin;
+    original_field_camera_bounds::run(old);
+    const auto fitted=hip_pose::read<std::array<BoundPoint,2>>(old.r[29].w[0]+32);
+    for(unsigned index=0;index<3;++index)st32(field+63284+4*index,0);
+    native_field_camera_bounds::run(native);
+    check(native.pc==old.pc && native.budget==old.budget && native.f[5]==old.f[5] &&
+          hip_pose::read<std::array<BoundPoint,2>>(native.r[29].w[0]+32)==fitted,
+          "field camera fits native bounds with the original backdrop exclusions");
+    old=native=begin;
+    original_field_fog_bounds::run(old);
+    const auto fog=hip_pose::read<std::array<BoundPoint,2>>(old.r[29].w[0]);
+    native_field_fog_bounds::run(native);
+    check(native.pc==old.pc && native.budget==old.budget && native.r[18].d[0]==old.r[18].d[0] &&
+          hip_pose::read<std::array<BoundPoint,2>>(native.r[29].w[0])==fog && fog!=fitted,
+          "field fog uses the complete authored volume, including backdrop bounds");
+}
+
 void transforms_and_camera() {
     constexpr unsigned parent=object+0x1000,grandparent=parent+0x1000;
     struct Sample { bool visible; at1_model_transform::Matrix world; std::uint32_t depth; };
@@ -409,7 +553,7 @@ void transforms_and_camera() {
         at1_model_transform::Projection projection;
         if(native) {
             int credit=0;
-            projection=at1_model_transform::admit(object,1,false,true,c.fcr31,credit);
+            projection=at1_model_transform::admit(object,fixture_bounds(object),1,false,true,c.fcr31,credit);
         } else {
             original_cull::run(c);
             const auto corner=at1_model_transform::read_aligned<at1_model_transform::Vector>(object+144);
@@ -442,7 +586,7 @@ void transforms_and_camera() {
         auto c=caller();
         original_cull::run(c);
         unsigned status=0;int credit=0;
-        const auto current=at1_model_transform::admit(object,1,false,true,status,credit);
+        const auto current=at1_model_transform::admit(object,fixture_bounds(object),1,false,true,status,credit);
         check(current.visible==(c.r[2].w[0]==0),"native mixed-W edge decision changed");
         check(current.first_depth==bits(-1),"native mixed-W first-corner depth changed");
     }
@@ -970,6 +1114,7 @@ void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
     const auto unchanged_source=std::vector(g_ram+rebuild_source_file,g_ram+rebuild_source_file+asset.size());
     invoke(hip_scene::admit_model_order);
     const auto shape=rebuild_source_file+0x250;
+    if(retail)check_model_bounds_loader(shape);
     check(rebuild_heap_cursor==rebuild_heap && ld32(rebuild_shape_link)+16==shape,
           "native model admission changed the original Shape link or allocated guest memory");
     const auto initial=publish(shape);
@@ -1002,13 +1147,14 @@ void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
     };
     compare(*expected.front(),*initial,0);
     bool order_changed=false;
+    const auto bounds=fixture_bounds(object);
     for(unsigned phase=0;phase<cameras.size();++phase) {
         const auto depth=std::bit_cast<hip_scene::DepthRow>(cameras[phase]);
-        hip_scene::update_model_order(object,depth);
+        hip_scene::update_model_order(object,bounds,depth);
         const auto ordered=hip_scene::prepare_part(shape_state,0);
         order_changed|=ordered!=initial;
         compare(*expected[phase+1],*ordered,phase+1);
-        hip_scene::update_model_order(object,depth);
+        hip_scene::update_model_order(object,bounds,depth);
         check(hip_scene::prepare_part(shape_state,0)==ordered,"unchanged logical order prepared a new mesh");
     }
     check(order_changed,"camera witness left the authored triangle order unchanged");
@@ -1439,6 +1585,7 @@ int main(int argc,char**argv) { try {
     check_keyed_animation();
     check_scripted_joint_authors();
     check_model_lifetime_authors();
+    check_spatial_bound_authors();
     initial.assign(g_ram,g_ram+kRamSize);source_memory_revision::replace_ram(g_ram);auto &wide=at1_widescreen::session();std::string error;
     paired_first(-80,96,1,false,false);
     paired_first(80,96,1,true,true);
