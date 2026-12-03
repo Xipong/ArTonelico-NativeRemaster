@@ -322,6 +322,7 @@ void on_device_lost(At1HalDevice const *, At1HalDeviceLostReason reason, At1HalS
     fail_lost_presentation(); // no retained source or queued native attempt survives
     // The submit worker may be the owner here. Normal exit runs its own
     // atexit drain(), which would wait forever for this same busy worker.
+    session_timing::write_terminal();
     std::fflush(stderr);
     std::_Exit(EXIT_FAILURE);
 }
@@ -1204,6 +1205,7 @@ void on_error(At1HalDevice const *, At1HalErrorType type, At1HalStringView messa
     // The native callback can run during a queue call while the game/submit
     // threads still own their data. Neither re-enter the renderer nor run
     // process-wide atexit/destructors on those live owners.
+    session_timing::write_terminal();
     std::fflush(stderr);
     std::_Exit(EXIT_FAILURE);
 }

@@ -867,7 +867,13 @@ int main(int argc, char **argv) {
             }
             if (std::string_view(argv[1]) == "fatal-callback") {
                 std::atexit([] { std::fputs("ran live-thread shutdown handlers\n",stderr); std::_Exit(37); });
+                const ps2::session_timing::Time baseline{std::chrono::seconds(10)};
+                ps2::session_timing::session.observe(ps2::session_timing::Metric::ee_gap,501,0,baseline);
+                ps2::session_timing::session.observe(ps2::session_timing::Metric::ee_gap,502,0,baseline+std::chrono::milliseconds(500));
                 ::ps2::terminal_log::preserve = [](const char *line,std::size_t n) {
+                    if (std::string_view(line,n).starts_with("[session-timing-terminal] metric=ee-gap frame=502")) {
+                        std::fputs("host retained session timing\n",stdout); std::fflush(stdout);
+                    }
                     if (std::string_view(line,n).ends_with("bounded callback message\n")) {
                         std::fputs("host retained complete terminal line\n",stdout); std::fflush(stdout);
                     }
