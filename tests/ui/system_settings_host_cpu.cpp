@@ -90,7 +90,7 @@ int main(int argc,char **argv){
     assert(!send(page::Command::fps)); // cannot edit outside transaction
     assert(send(page::Command::begin) && g_system_settings);
     assert(page::snapshot.japanese==expect_japanese);
-    assert(send(page::Command::display) && send(page::Command::advanced) && send(page::Command::controls));
+    assert(send(page::Command::controls));
     assert(std::string(page::snapshot.key_rows[0].data())=="Area map: M");
     assert(std::string(page::snapshot.key_rows[1].data())=="Jump/Back: Left Ctrl");
     assert(send(page::Command::key_edit,1) && g_controls_capture==keymap::R2);
@@ -108,15 +108,12 @@ int main(int argc,char **argv){
     const auto enumerations=AudioOutputOps::calls;
     for(int i=0;i<300;++i)service_system_settings();
     assert(AudioOutputOps::calls==enumerations && g_settings.draft.audio_device=="Наушники 音楽");
-    // Navigate back out of two nested pages just as Esc, controller Back or
+    // Navigate between sibling pages just as Esc, controller Back or
     // the footer would. Only Back at the root may discard the draft.
     const auto back=[] { return send(at1::pc_settings::back_action(page::snapshot).command); };
-    assert(send(page::Command::audio_levels) && page::snapshot.audio_levels);
-    assert(back() && page::snapshot.audio && !page::snapshot.audio_levels);
     assert(back() && g_system_settings && !page::snapshot.audio && !page::snapshot.advanced);
     assert(g_settings.draft.audio_device=="Наушники 音楽" && g_settings.current.audio_device.empty());
-    assert(send(page::Command::display) && send(page::Command::advanced));
-    assert(back() && page::snapshot.advanced && page::snapshot.audio);
+    assert(send(page::Command::display) && page::snapshot.advanced && page::snapshot.audio);
     assert(back() && g_system_settings && !page::snapshot.advanced && !page::snapshot.audio);
     assert(g_settings.draft.audio_device=="Наушники 音楽");
     assert(back() && !g_system_settings && g_settings.draft.audio_device.empty());
@@ -139,7 +136,7 @@ int main(int argc,char **argv){
     assert(send(page::Command::apply));assert(!g_settings.preview && g_settings.current.fps==120);
     assert(at1_player_settings::read_player(g_settings.path).at("fps_limit")=="120");
     assert(send(page::Command::fps));assert(g_settings.draft.fps==144);
-    assert(send(page::Command::audio) && send(page::Command::audio_levels));
+    assert(send(page::Command::audio));
     assert(send(page::Command::apply));assert(g_live_video.fps==144);
     assert(back());assert(!g_system_settings && g_live_video.fps==120);
     assert(send(page::Command::begin));assert(send(page::Command::fps));assert(send(page::Command::apply));
@@ -152,7 +149,7 @@ int main(int argc,char **argv){
     assert(ps2::loads==1 && page::resets==resets+1 && !g_settings.preview && !g_system_settings);
     assert(g_live_video.fps==120);
     assert(send(page::Command::begin));
-    assert(send(page::Command::display));
+    assert(send(page::Command::advanced));
     const auto before_display=at1_player_settings::read_player(g_settings.path);
     auto expected_display=before_display;
     const int live_calls=setter_calls;
@@ -166,7 +163,7 @@ int main(int argc,char **argv){
     assert(saved_display==expected_display && saved_display.at("render_percent")=="100");
     assert(page::snapshot.aspect_pending && !g_live_video.widescreen);
     assert(page::snapshot.unchanged && !page::snapshot.save_for_restart);
-    assert(send(page::Command::render_percent));
+    assert(send(page::Command::display) && send(page::Command::render_percent));
     assert(page::snapshot.render_percent==125 && !page::snapshot.save_for_restart);
     assert(send(page::Command::render_percent,-1));
     assert(page::snapshot.render_percent==100 && page::snapshot.unchanged);
@@ -220,7 +217,8 @@ int main(int argc,char **argv){
     assert(at1_player_settings::read_player(g_settings.path)==kept);
     assert(g_settings.boot.render_percent==75 && g_live_video.render_percent==100 && g_settings.current.render_percent==100);
     assert(std::string(page::snapshot.note.data())=="Settings saved.");
-    assert(at1::pc_settings::build(page::snapshot,5).rows[5]=="> No changes to save");
+    const auto clean=at1::pc_settings::layout(page::snapshot);
+    assert(clean.count==6 && clean.actions[5]==page::Command::basic);
     // Repeated Confirm and Back cannot repeat the write or undo the kept live choice.
     using FileTime=std::filesystem::file_time_type;
     std::filesystem::last_write_time(g_settings.path,FileTime::clock::now()-std::chrono::hours(24));
@@ -291,7 +289,7 @@ int main(int argc,char **argv){
     assert(send(page::Command::cancel));
     // A windowed preset is not a borderless fullscreen output size. While
     // pending, say Auto; once preview/Keep uses fullscreen, show actual pixels.
-    assert(send(page::Command::begin));
+    assert(send(page::Command::begin) && send(page::Command::display));
     const auto windowed=g_settings.current;
     const auto before_full=at1_player_settings::read_player(g_settings.path);
     const auto full_calls=setter_calls;

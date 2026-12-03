@@ -56,19 +56,15 @@ int main(){
    assert(a.stats().played==b.stats().played&&a.stats().silence==b.stats().silence);
  }
  namespace menu=ps2::at1_system_menu;
- menu::HostView view;view.audio=true;
- auto page=at1::pc_settings::build(view,0);
- assert(page.rows[0]=="> Basic settings");
+ menu::HostView view;view.audio=true;view.unchanged=true;
+ namespace ui=at1::pc_settings;
+ auto page=ui::build(view,0);
+ assert(page.rows[0]=="> Output (restart): Default");
  for(const auto &row:page.rows)assert(row.find("volume")==std::string::npos);
- assert(page.rows[4]=="  More audio settings");
- assert(menu::row_commands(false,true)[0]==menu::Command::basic);
- assert(!menu::adjustment_command(menu::row_commands(false,true)[0]));
- assert(menu::row_commands(false,true)[4]==menu::Command::audio_levels);
- assert(menu::navigation_command(menu::Command::audio_levels));
+ assert(ui::layout(view).count==3 && ui::layout(view).actions[2]==menu::Command::basic);
  view.soundtrack_available=true;
- assert(menu::row_commands(false,true,false,true,false,false,false,true)[1]==menu::Command::soundtrack);
- view.audio_levels=true;
- for(const auto &row:at1::pc_settings::build(view,0).rows)assert(row.find("volume")==std::string::npos);
+ assert(ui::layout(view).actions[2]==menu::Command::soundtrack);
+ for(const auto &row:ui::build(view,0).rows)assert(row.find("volume")==std::string::npos);
 }
 '''
   with tempfile.TemporaryDirectory() as d:
