@@ -121,11 +121,17 @@ def original_model_fixture(tmp_path_factory):
     tail = '    [[clang::musttail]] return unit_008F(c, 1u, depth);\n}\n\n}\n'
     assert clip.endswith(tail)
     parts['original_clip'] = clip[:-len(tail)] + span('008F', 0x33c000, 0x33c018)
+    from instrument_authored_effect_units import HIP_REBUILT_SHAPE_UNIT, graph_unit
+    generated_attachment = graph_unit('unit_0015.cpp', raw['0015'])
+    start = generated_attachment.index('L_001543A8:\n')
+    end = generated_attachment.index('L_001546F0:\n', start)
+    parts['native_attachment'] = generated_attachment[start:end]
     cop = (ROOT / 'upstream/runtime/runtime/src/cop.cpp').read_text()
     output = 'namespace ps2 {\n' + cop[cop.index('std::uint32_t cfc2('):cop.index('bool vu0_busy(')] + '}\n'
     for name, body in parts.items():
+        invoke = 'attachment_call' if name == 'native_attachment' else 'model_call'
         body = re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
-                      r'model_call(c, \1);', body)
+                      rf'{invoke}(c, \1);', body)
         body = body.replace('[[clang::musttail]] return unit_0093(c, 11u, depth);',
                             'model_call(c, 0x0034C158u); return;')
         body = body.replace('[[clang::musttail]] return unit_0090(c, 162u, depth);',
@@ -150,11 +156,17 @@ def original_model_fixture(tmp_path_factory):
             enter += ''.join(f'case {pc:#x}: goto L_{pc:08X}; ' for pc in entries)
             enter += 'default: throw std::runtime_error("unknown Anime leaf"); }\n'
             body = enter + body
+        if name == 'native_attachment':
+            signature += ',unsigned entry'
+            entries = (0x1543a8, 0x154468, 0x1546b4)
+            enter = 'switch(entry) { '
+            for pc in entries:
+                assert f'goto L_{pc:08X};' in generated_attachment[:start]
+                enter += f'case {pc:#x}: goto L_{pc:08X}; '
+            body = enter + 'default: throw std::runtime_error("unknown attachment entry"); }\n' + body
         output += f'namespace {name} {{ using namespace ps2; void run({signature}) {{\n{body}}} }}\n'
 
-    from instrument_authored_effect_units import HIP_REBUILT_SHAPE_UNIT, graph_unit
     generated_order = graph_unit(HIP_REBUILT_SHAPE_UNIT, raw['0014'])
-    generated_attachment = graph_unit('unit_0015.cpp', raw['0015'])
     assert 'ps2::hip_pose::query_attachment(c)' in generated_attachment
     assert 'ps2::hip_scene::advance_model_uv(c); return;' in generated_order
     assert 'ps2::hip_scene::seed_shape_coefficients(' in generated_order

@@ -35,6 +35,7 @@ void slow_st128(unsigned at, const Reg128 &value) {
 }
 bool preempt(Cpu&) { throw std::runtime_error("preempt"); }
 void model_call(Cpu&, unsigned);
+void attachment_call(Cpu&, unsigned);
 void rebuild_call(Cpu&, unsigned);
 namespace kernel { int current_thread() { return 1; } }
 unsigned draws{}, auxiliary{}, materials{};
@@ -43,6 +44,7 @@ bool native_projector=false;
 void bad_entry(Cpu&, unsigned) { throw std::runtime_error("bad native model entry"); }
 void dispatch(Cpu& c,unsigned,unsigned);
 unsigned g_vi24{}, scroll_group_stub{}, scroll_shape_stub{};
+bool yield_attachment_lookups=false;
 }
 #include "model_visibility_aot.inc"
 namespace ps2 {
@@ -114,6 +116,13 @@ void model_call(Cpu &c, unsigned address) {
     c.pc=c.r[31].w[0];
 }
 void dispatch(Cpu &c,unsigned,unsigned) { model_call(c,c.pc); }
+void attachment_call(Cpu &c,unsigned address) {
+    if(yield_attachment_lookups && (address==0x33b7a8 || address==0x33b9b0)) {
+        c.pc=address|kUnwind;
+        return;
+    }
+    model_call(c,address);
+}
 constexpr unsigned rebuild_source_file=0x1700000,rebuild_shape_frame=rebuild_source_file+0xe0;
 constexpr unsigned rebuild_shape_link=rebuild_shape_frame+40,rebuild_heap=0x1900000;
 unsigned rebuild_heap_cursor{};
@@ -489,6 +498,31 @@ void check_hierarchy_and_attachment() {
         original_attachment::run(c);
         check(c.pc==0x123450,"source attachment returns to caller");
         const auto original=hip_pose::read<std::array<Vector,3>>(position);
+        for(bool suspend:{false,true}) {
+            at1_geometry::world_resources.release(graph,32);
+            store(position,Vector{}); store(position+16,Vector{0,0,0,43.f}); store(position+32,Vector{});
+            c=invocation();
+            yield_attachment_lookups=suspend;
+            native_attachment::run(c,0x1543a8);
+            if(suspend) {
+                for(const auto &[callee,continuation]:std::array{
+                        std::pair{0x33b7a8u,0x154468u},std::pair{0x33b9b0u,0x1546b4u}}) {
+                    check(c.pc==(callee|kUnwind) && c.r[31].w[0]==continuation,"attachment lookup suspends before its source continuation");
+                    model_call(c,callee);
+                    check(c.pc==continuation,"attachment lookup returns its source continuation");
+                    native_attachment::run(c,c.pc);
+                }
+            }
+            yield_attachment_lookups=false;
+            check(c.pc==0x123450 && c.r[29].w[0]==sp,"cold native attachment returns to caller");
+            const auto result=hip_pose::read<std::array<Vector,3>>(position);
+            check(result[0]==original[0] && result[2]==original[2],"cold native attachment position and scale");
+            check(result[1][3]==43.f,"cold attachment preserves caller W");
+            for(unsigned axis=0;axis<3;++axis) {
+                const auto delta=std::remainder(result[1][axis]-original[1][axis],6.28318530718f);
+                near_pose(delta,0.f,"cold attachment orientation vs original");
+            }
+        }
         c=invocation();
         check(hip_pose::query_attachment(c) && c.pc==0x123450,"warm attachment queries typed binding");
         const auto result=hip_pose::read<std::array<Vector,3>>(position);

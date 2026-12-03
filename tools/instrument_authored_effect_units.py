@@ -393,7 +393,10 @@ def hip_pose_unit(name,text):
              +epilogue),
         )
     for lo,hi,pin,code in changes:
-        text=replace_hip_source_scope(text,lo,hi,pin,code,owner="HiP pose")
+        # A synchronous resource lookup reaches its continuation sequentially.
+        # A resumed lookup enters the same label through the AOT entry table.
+        returned_lookup=lo in (0x154468,0x1546b4)
+        text=replace_hip_source_scope(text,lo,hi,pin,code,owner="HiP pose",fallthrough=returned_lookup)
     return '#include "at1_hip_game_pose.hpp"\n'+text
 
 
