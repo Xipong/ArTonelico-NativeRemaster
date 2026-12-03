@@ -194,6 +194,7 @@ void read_exact_bytes(std::uint64_t offset, void *out, std::size_t size) {
 NativeRead prepare_native_read(std::uint64_t offset, std::size_t size) {
     if (!size || !g_native_layout || offset > g_size || size > g_size - offset) return {};
     return {g_mount, [layout=g_native_layout, offset, size](void *out) {
+        const hitch_history::Scope read("disc-staged", "native-io", 0, offset, size, std::chrono::milliseconds(1));
         if (layout->read(offset, out, size) != size)
             throw std::runtime_error("[disc] short staged byte read");
     }};
@@ -219,6 +220,7 @@ NativeRead prepare_native_ee_read(std::uint32_t sector, std::uint32_t count) {
     if (movie->directory || !movie->component || movie->mount != g_mount) return {};
     return {g_mount, [layout=g_native_layout, component=movie->component-1, offset=begin-start,
                       size=static_cast<std::size_t>(size)](void *out) {
+        const hitch_history::Scope read("movie-staged", "native-io", 0, component, size, std::chrono::milliseconds(1));
         layout->read_component(component, offset, out, size);
     }};
 }

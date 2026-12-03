@@ -4,6 +4,7 @@
 #include "gpu.hpp"
 #include "at1_surface_resources.hpp"
 #include "ps2/at1_tail_trace.hpp"
+#include "ps2/at1_hitch_history.hpp"
 #include "ps2/at1_draw_trace.hpp"
 #include "hwdraw.hpp"
 #include "scene_motion_output.hpp"
@@ -261,6 +262,7 @@ void acknowledge_present(std::uint64_t frame,bool success,WindowReceipts receipt
     if (source) {
         native_pointer_presented(source,success,source_viewport_matches,side,std::move(geometry));
         source_ledger.record(success ? "ack-shown" : "ack-failed",scanout,frame);
+        if (success) hitch_history::observe(hitch_history::Counter::original_ack, scanout);
     }
     if (success && source_viewport_matches && side && tail_trace::includes(scanout)) {
         std::fprintf(stderr,"[dialogue-side-present] timeline=%llu source=%llu paint=%llu generation=%llu slot=%x serial=%llu dx=%d x_scale=%.8f\n",
@@ -1223,6 +1225,7 @@ struct LiveStep {
     unsigned queued;
     Clock::time_point start = threshold_ms() ? Clock::now() : Clock::time_point{};
     tail_trace::Scope tail{names[phase],frame,commands,queued};
+    hitch_history::Scope history{names[phase], route, frame, commands, queued};
     ~LiveStep() {
         if (!threshold_ms()) return;
         const auto end=Clock::now();
@@ -1313,6 +1316,7 @@ struct LiveSubmissions {
         while (size >= budget) {
             const LiveStep step{LiveStep::fence, route, frame, 0, size};
             const auto oldest = fences[(next + max_limit - size) % max_limit];
+            hitch_history::mark("wait-for-submission", route, frame, oldest, epoch);
             at1HalDevicePoll(g_device, true, &oldest);
             require_live_device();
             collect();
@@ -1348,6 +1352,7 @@ struct LiveSubmissions {
         // the batch, so it cannot be retried or acknowledged as a picture.
         const LiveStep step{LiveStep::queue, route, frame, commands, size};
         const auto fence = at1HalSubmit(g_queue,batch.size(),batch.data());
+        hitch_history::mark("submission-index", route, frame, fence, epoch);
         require_live_device(); // a returned submit may have reported terminal loss via its callback
         if (!fence) {
             ::ps2::terminal_log::report("[gpu] direct HAL submission failed: route=%s frame=%llu\n", route,
@@ -1402,8 +1407,7 @@ void write_picture_uniform(const std::uint32_t (&words)[8], bool worker) {
 // present/release. Deliver opportunistic GPU receipts before CPU handoff;
 // for a surface job they are not a dependency of the actual present.
 void run(Job &j) {
-
-
+    const hitch_history::Scope job("submit-owner", j.trace_route, j.trace_frame, j.trace_commands, j.present_frame);
     require_live_device();
     const auto from = wt::g_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 
@@ -2625,7 +2629,8 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
     std::optional<draw_trace::Current> draw_scope;
     if (draw_trace::source_frame && !draw_trace::current) [[unlikely]]
         draw_scope.emplace(draw_trace::source_frame);
-    const auto trace_frame = tail_trace::range().first ? tail_trace::source_frame : LiveStep::threshold_ms() ? frame_count() : 0;
+    const auto trace_frame = tail_trace::range().first || hitch_history::enabled() ? tail_trace::source_frame :
+        LiveStep::threshold_ms() ? frame_count() : 0;
     const tail_trace::Scope source_submit("host-submit",trace_frame,g_commands.size(),present_view != nullptr);
 
     post::drain(); // reuse shared GPU command and surface state only after handoff
@@ -4169,7 +4174,13 @@ void restore_display(const ::at1::display_resources::Turn *turn) {
 static void publish_target(const hw::SceneSurfaceBinding &target,
                            const ::at1::display_resources::Viewport &viewport,
                            const ::at1::display_resources::Clear &value,bool initializing,bool depth_write) {
-    flush_all();
+    const bool trace_bank=target.display_chart && hitch_history::enabled();
+    const auto source=ps2::renderer::input_source_frame();
+    {
+        const hitch_history::Scope flush(trace_bank ? "display-bank-flush-batch" : nullptr,"window",source,
+                                        target.color,g_batch.prims.size()/kPrimWords,std::chrono::microseconds(250));
+        flush_all();
+    }
     hw::scene_surface_binding(target);
     hw::SceneBatch clear{};
     hw::SceneMaterial material{};
@@ -4193,12 +4204,21 @@ static void publish_target(const hw::SceneSurfaceBinding &target,
     clear.color_format=target.color_format;clear.depth_format=target.depth_format;
     clear.zte=clear.zwrite=depth_write;
     clear.minx=int(left);clear.miny=int(top);clear.maxx=int(right);clear.maxy=int(bottom);
-    clear.frame=frame_count();clear.input_source=ps2::renderer::input_source_frame();
+    clear.frame=frame_count();clear.input_source=source;
     clear.color_resource=target.color;clear.depth_resource=target.depth;
     clear.initialize_surfaces=initializing;
+    clear.trace_display_bank=trace_bank;
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-    hw::scene_display_target(clear);
-    if(value.enabled)hw::scene_batch(clear,false);
+    {
+        const hitch_history::Scope bind(trace_bank ? "display-bank-bind-target" : nullptr,"window",source,
+                                       target.color,target.depth,std::chrono::microseconds(250));
+        hw::scene_display_target(clear);
+    }
+    if(value.enabled) {
+        const hitch_history::Scope record(trace_bank ? "display-bank-record-clear" : nullptr,"window",source,
+                                         target.color,target.depth,std::chrono::microseconds(250));
+        hw::scene_batch(clear,false);
+    }
 }
 
 void publish_display(const ::at1::display_resources::Turn &turn) {
@@ -4209,11 +4229,18 @@ void publish_display(const ::at1::display_resources::Turn &turn) {
         throw std::logic_error("invalid authored display resource");
     g_native_display=turn;
     std::array<hw::SceneSurfaceBinding,2> bindings{};
-    for(unsigned bank=0;bank<2;++bank) {
-        bindings[bank]={turn.resources->colors[bank].value,turn.resources->depth.value,
-            PSMCT24,PSMZ16S,turn.resources->spec.width,turn.resources->spec.height};
-        hw::scene_surface_binding(bindings[bank]);
-        hw::scene_surface_owner(bindings[bank].color,turn.resources);
+    const auto source_frame=ps2::renderer::input_source_frame();
+    const auto flags=turn.draw_bank | (unsigned(turn.initializing)<<1) | (unsigned(turn.clear.enabled)<<2);
+    hitch_history::mark("display-bank-selection","window",source_frame,turn.resources->colors[turn.draw_bank].value,flags);
+    {
+        const hitch_history::Scope bind("display-bank-bind-resources","window",source_frame,
+                                       turn.source_counter,turn.draw_bank,std::chrono::microseconds(250));
+        for(unsigned bank=0;bank<2;++bank) {
+            bindings[bank]={turn.resources->colors[bank].value,turn.resources->depth.value,
+                PSMCT24,PSMZ16S,turn.resources->spec.width,turn.resources->spec.height};
+            hw::scene_surface_binding(bindings[bank]);
+            hw::scene_surface_owner(bindings[bank].color,turn.resources);
+        }
     }
     publish_target(bindings[turn.draw_bank],turn.viewport,turn.clear,turn.initializing,true);
 }
@@ -4395,7 +4422,10 @@ private:
             const auto job=request;
             const auto notify=completion;
             const auto begin=tail_trace::Clock::now();
-            at1HalSurfaceGetCurrentTexture(job.surface,true,&result.drawable);
+            {
+                const hitch_history::Scope acquire("acquire", "acquire-worker", job.frame, job.revision, job.clock_epoch);
+                at1HalSurfaceGetCurrentTexture(job.surface,true,&result.drawable);
+            }
             const auto end=tail_trace::Clock::now();
             result.ms=std::chrono::duration<double,std::milli>(end-begin).count();
             if (tail_trace::includes(job.frame))
@@ -4425,6 +4455,8 @@ RetainedAcquire::Key retained_acquire_key(const RetainedPicture &picture,bool or
 }
 
 void configure_surface() {
+    const hitch_history::Scope configure("surface-configure", "window", tail_trace::source_frame,
+                                        g_surface_width, g_surface_height);
     require_live_device();
     retained_acquire.cancel();
     post::drain();  // no present of the old swap chain may be in flight

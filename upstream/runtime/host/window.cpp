@@ -82,6 +82,7 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include "at1_font_profiles.hpp"
 #include "ps2/crash.hpp"
 #include "ps2/hitch.hpp"
+#include "ps2/at1_hitch_history.hpp"
 #include "ps2/os.hpp"
 #include "ps2/video.hpp"
 #include "ps2/native_video.hpp"
@@ -2399,7 +2400,10 @@ struct TimedSourcePost {
             host_presentation::source_edge.time_motion_source(epoch, source, natural, nominal, observed);
         }
         begin = Clock::now();
-        ps2::post_present();
+        {
+            const ps2::hitch_history::Scope post("source-post", "ee", source);
+            ps2::post_present();
+        }
         end = Clock::now();
     }
 };
@@ -2414,6 +2418,7 @@ void pace(const TimedSourcePost *staged = nullptr) {
     const auto wait_clock = [&](std::uint64_t period, std::uint64_t frequency) {
         const auto target = g_simulation_clock.deadline(SDL_GetPerformanceCounter(), period);
         if (staged) staged->post(target, frequency);
+        const ps2::hitch_history::Scope wait("clock-wait", "ee", staged ? staged->source : 0, target, frequency);
         wait_until(target);
     };
     if (pacing==Pacing::steered_clock) {
@@ -2424,8 +2429,12 @@ void pace(const TimedSourcePost *staged = nullptr) {
         wait_clock(period, frequency);
         // a device that takes far less than the game makes (or none at all) must still hold the game: the old wait, as a ceiling
         const double hold = audio_seconds();
-        while (g_audio.id() && g_pipe->queued_ms() > host_simulation::Clock::audio_ceiling_ms &&
-               audio_seconds() - hold < host_simulation::Clock::audio_timeout_seconds) SDL_Delay(1);
+        {
+            const ps2::hitch_history::Scope wait("audio-ceiling", "ee", staged ? staged->source : 0, 0, 0,
+                                                std::chrono::milliseconds(1));
+            while (g_audio.id() && g_pipe->queued_ms() > host_simulation::Clock::audio_ceiling_ms &&
+                   audio_seconds() - hold < host_simulation::Clock::audio_timeout_seconds) SDL_Delay(1);
+        }
         const double waited = audio_seconds() - started;
         g_pipe->note_wait(waited);
         note_audio();
@@ -2440,8 +2449,12 @@ void pace(const TimedSourcePost *staged = nullptr) {
         // the frames (how much it slows down decides how much the sound is stretched) and does not count this wait as slowness.
         g_pipe->frame(audio_seconds());
         const double started = audio_seconds();
-        while (g_audio.id() && g_pipe->full() &&
-               audio_seconds() - started < host_simulation::Clock::audio_timeout_seconds) SDL_Delay(1);  // at most a second: a stopped device must not hold the game
+        {
+            const ps2::hitch_history::Scope wait("audio-device", "ee", staged ? staged->source : 0, 0, 0,
+                                                std::chrono::milliseconds(1));
+            while (g_audio.id() && g_pipe->full() &&
+                   audio_seconds() - started < host_simulation::Clock::audio_timeout_seconds) SDL_Delay(1);  // at most a second: a stopped device must not hold the game
+        }
         const double waited = audio_seconds() - started;
         g_pipe->note_wait(waited);
         note_audio();
@@ -2550,7 +2563,11 @@ WaitLog g_waits;
 // Columns: frame number, milliseconds since the previous frame, CPU milliseconds all the threads used meanwhile, milliseconds the emulation
 // thread waited for the window thread and for the sound, shapes drawn, sound queued (ms).
 struct FrameLog {
+    // Long QA captures can retain their log in the CRT buffer until the EE stops.
+    // The usual live timing stream still flushes every 60 frames.
+    static constexpr std::size_t deferred_buffer_size = 4 * 1024 * 1024;
     std::FILE *file = nullptr;
+    std::unique_ptr<char[]> deferred_buffer;
     std::uint64_t last_counter = 0, last_prims = 0;
     double last_cpu = 0;
     bool start() {
@@ -2563,6 +2580,15 @@ struct FrameLog {
             std::fprintf(stderr, "[frame-timing] cannot create a new timing log\n");
             return false;
         }
+        if (ps2::os::env("AT1_FRAME_LOG_DEFER_FLUSH_QA") == "1") {
+            deferred_buffer = std::make_unique_for_overwrite<char[]>(deferred_buffer_size);
+            if (std::setvbuf(file, deferred_buffer.get(), _IOFBF, deferred_buffer_size) != 0) {
+                std::fprintf(stderr, "[frame-timing] cannot set the QA timing buffer\n");
+                finish();
+                return false;
+            }
+            std::fputs("[frame-timing] QA deferred disk flush enabled\n", stderr);
+        }
         last_counter = last_prims = 0;
         last_cpu = 0;
         std::fprintf(file, "frame wall_ms cpu_ms wait_window_ms wait_sound_ms shapes audio_ms\n");
@@ -2571,19 +2597,26 @@ struct FrameLog {
     void finish() {
         if (file) std::fclose(file);
         file = nullptr;
+        deferred_buffer.reset();
     }
     void frame(double wait_window_ms, double wait_sound_ms, double queued_ms) {
         const std::uint64_t now = SDL_GetPerformanceCounter();
         const double cpu = process_cpu_seconds();
         const std::uint64_t prims = ps2::primitives_drawn();
-        if (last_counter)
-            std::fprintf(file, "%llu %.2f %.2f %.2f %.2f %llu %.0f\n", static_cast<unsigned long long>(ps2::frames_run()),
+        const auto source = ps2::frames_run();
+        if (last_counter) {
+            const ps2::hitch_history::Scope row("frame-log-row", "ee", source, 0, 0, std::chrono::milliseconds(1));
+            std::fprintf(file, "%llu %.2f %.2f %.2f %.2f %llu %.0f\n", static_cast<unsigned long long>(source),
                          static_cast<double>(now - last_counter) * 1000.0 / static_cast<double>(SDL_GetPerformanceFrequency()), (cpu - last_cpu) * 1000.0,
                          wait_window_ms, wait_sound_ms, static_cast<unsigned long long>(prims - last_prims), queued_ms);
+        }
         last_counter = now;
         last_cpu = cpu;
         last_prims = prims;
-        if (ps2::frames_run() % 60 == 0) std::fflush(file);
+        if (!deferred_buffer && source % 60 == 0) {
+            const ps2::hitch_history::Scope flush("frame-log-flush", "ee", source, 0, 0, std::chrono::milliseconds(1));
+            std::fflush(file);
+        }
     }
 };
 FrameLog g_frame_log;
@@ -2609,6 +2642,7 @@ void on_vblank() {
 // The quick menu with threads: the emulation thread waits here, at the end of its frame, until the menu closes.
 void hold_for_menu() {
     if (!g_menu_hold.load(std::memory_order_acquire)) return;
+    const ps2::hitch_history::Scope hold("menu-hold", "ee", ps2::frames_run());
     const double since = audio_seconds();
     while (g_menu_hold.load(std::memory_order_acquire)) std::this_thread::sleep_for(std::chrono::milliseconds(2));
     if (g_pipe) g_pipe->note_wait(audio_seconds() - since);  // the wait is no slowness of the game: no stretched sound after it
@@ -3456,6 +3490,8 @@ int run_window(const std::function<int()> &emulate) {
             if (trace_edge) ps2::tail_trace::event("ee-source-edge",source,0,0,t1,released_at);
         }
         hold_for_menu();
+        if (ps2::hitch_history::enabled())
+            ps2::hitch_history::observe(ps2::hitch_history::Counter::ee, ps2::frames_run());
         if (ps2::hitch::on()) {  // PS2_HITCH_LOG=<ms>: a frame of the emulation thread that took long, and what it waited for (docs/hitches.md)
             static auto last = WaitLog::Clock::now();
             static double last_cpu = ps2::hitch::thread_cpu_ms();
@@ -3478,6 +3514,7 @@ int run_window(const std::function<int()> &emulate) {
     report_presentation_settings(motion_session);
     const bool trace_slow = g_scheduled_gpu && ps2::os::env("AT1_HOST_PRESENT_TAIL") == "1";
     const bool trace_window = g_scheduled_gpu && (trace_slow || ps2::tail_trace::range().first);
+    const bool hitch_history = ps2::hitch_history::enabled();
     std::unique_ptr<ps2::tail_trace::WindowPresentTrace> present_trace;
     if (trace_window) present_trace = std::make_unique<ps2::tail_trace::WindowPresentTrace>();
     ps2::start_render_thread();
@@ -3497,16 +3534,20 @@ int run_window(const std::function<int()> &emulate) {
     for (;;) try {
         const auto observed_wake=ps2::render_wake_ticket();
         if (done.load()) break;
-        const auto prior_marker = trace_window ? ps2::picture_frame() : 0;
+        const auto prior_marker = trace_window || hitch_history ? ps2::picture_frame() : 0;
         const bool trace_prior = trace_window && ps2::tail_trace::includes(prior_marker);
         const auto poll_begin = trace_slow || trace_prior ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
-        if (ps2::hitch::on()) {  // PS2_HITCH_LOG=<ms>: the window's own event handling
-            const auto p0 = WaitLog::Clock::now();
-            poll();
-            const double p_ms = WaitLog::ms(p0);
-            if (p_ms > ps2::hitch::threshold_ms() / 3) std::fprintf(stderr, "[hitch] window event polling took %.1f ms (around frame %llu)\n", p_ms, static_cast<unsigned long long>(ps2::frames_run()));
-        } else {
-            poll();
+        {
+            const ps2::hitch_history::Scope activity("window-poll", "window", prior_marker, observed_wake, 0,
+                                                     std::chrono::milliseconds(1));
+            if (ps2::hitch::on()) {  // PS2_HITCH_LOG=<ms>: the window's own event handling
+                const auto p0 = WaitLog::Clock::now();
+                poll();
+                const double p_ms = WaitLog::ms(p0);
+                if (p_ms > ps2::hitch::threshold_ms() / 3) std::fprintf(stderr, "[hitch] window event polling took %.1f ms (around frame %llu)\n", p_ms, static_cast<unsigned long long>(ps2::frames_run()));
+            } else {
+                poll();
+            }
         }
         window_stage("drawing the pictures of the emulation (render_pending)");
         const auto t0 = WaitLog::Clock::now();
@@ -3563,9 +3604,14 @@ int run_window(const std::function<int()> &emulate) {
 #endif
         const bool capture_held = capture_holds_source();
         const auto render_begin = trace_window ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
-        const auto rendered = capture_held ? ps2::Rendered::idle : ps2::render_pending(true, no_readback, show_speed, budget);
+        const auto rendered = [&] {
+            if (capture_held) return ps2::Rendered::idle;
+            const ps2::hitch_history::Scope work("render-turn", "window", prior_marker, observed_wake, 0,
+                                                std::chrono::milliseconds(1));
+            return ps2::render_pending(true, no_readback, show_speed, budget);
+        }();
         const bool idle = rendered == ps2::Rendered::idle;
-        const auto marker = trace_window ? ps2::picture_frame() : 0;
+        const auto marker = trace_window || hitch_history ? ps2::picture_frame() : 0;
         const bool trace_marker = trace_window && ps2::tail_trace::includes(marker);
         if (trace_slow || trace_marker) {
             const auto now = WaitLog::Clock::now();
@@ -3578,6 +3624,8 @@ int run_window(const std::function<int()> &emulate) {
         const bool held_marker=rendered==ps2::Rendered::source_turn;
         if (idle || held_marker) {
             window_stage("waiting for source work or the native presentation deadline");
+            const ps2::hitch_history::Scope wait("window-wait", "window", marker, observed_wake, held_marker,
+                                                std::chrono::milliseconds(1));
             const auto wait_begin = trace_slow || trace_marker ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
 #ifdef PS2_GPU
             const bool timed=wait_for_original_deadline(held_marker,observed_wake);
@@ -3651,6 +3699,7 @@ int run_window(const std::function<int()> &emulate) {
     ps2::tail_trace::finish_events(stderr);
     if (present_trace) present_trace->finish(stderr);
     if(ps2::tail_trace::defer_slow_steps()) ps2::tail_trace::slow_journal().finish(stderr);
+    ps2::hitch_history::write(stderr);
     host_presentation::finish_source_ack_route();
     if (ps2::g_options.on_exit) ps2::g_options.on_exit();  // the host's log copy hands over the last lines before the process ends
     g_frame_log.finish();  // _Exit bypasses the guard in threaded player builds.
