@@ -145,10 +145,8 @@ SORTED_MODEL_UNIT = 'unit_0014.cpp'
 # be dispatched or compiled as a legacy fallback.
 SCENE_LIST_SPANS = {
     'unit_0013.cpp': ((0x14f4bc,0x14f7c4,'project_model'),
-                      (0x14fe1c,0x150000,'render_models')),
-    'unit_0014.cpp': ((0x150000,0x1500b8,'render_models'),
-                      (0x1500b8,0x1505e8,'sort_models'),
-                      (0x1505e8,0x150680,'collect_models')),
+                      (0x14fe1c,0x150000,'model_pass')),
+    'unit_0014.cpp': ((0x150000,0x150680,'model_pass'),),
     'unit_0015.cpp': ((0x155eb8,0x15611c,'render_field_direct,decor_strip'),
                       (0x15611c,0x156440,'render_field_direct,backdrop_strip'),
                       (0x157394,0x157614,'render_field_direct,decor_fan'),
@@ -197,7 +195,7 @@ ADAPTER_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_widescreen.hpp',
                    'upstream/runtime/runtime/include/at1_encounter_hud_qa.hpp',
                    'upstream/runtime/runtime/include/at1_qmap_atlas.hpp',
                    'upstream/runtime/runtime/include/at1_field_camera.hpp',
-                   'upstream/runtime/runtime/include/at1_model_depth_order.hpp',
+                   'upstream/runtime/runtime/include/at1_model_collection.hpp',
                    'upstream/runtime/runtime/include/at1_scene_source.hpp')
 
 INCLUDE = '#include "at1_widescreen.hpp"\n'

@@ -40,7 +40,7 @@ def original_model_fixture(tmp_path_factory):
     text_units.instrument(generated, text_folder, elf, text_units.snapshot(generated, elf))
     files = {name: (text_folder / name).read_bytes() for name in wide.COMPOSITION_UNITS}
     transformed, hooks = wide.composition_transform(files, apply=True)
-    for unit, owner in (('0013', 'project_model'), ('0014', 'sort_models')):
+    for unit, owner in (('0013', 'project_model'), ('0014', 'model_pass')):
         name = f'unit_{unit}.cpp'
         native = transformed[name].decode()
         assert wide.composition_original(name, native) == raw[unit]
@@ -138,12 +138,12 @@ def test_inventory_grathnode_rebuild(original_model_fixture, tmp_path):
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
 
 
-def test_native_depth_order_across_resumes(tmp_path):
-    binary = tmp_path / 'native-depth-order'
+def test_native_model_collection_across_resumes(tmp_path):
+    binary = tmp_path / 'native-model-collection'
     compiler = os.environ.get('AT1_VISIBILITY_CXX', 'g++')
     subprocess.run([compiler, '-std=c++20', '-mavx2', '-O2', '-Wall', '-Wextra', '-Werror',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
                     '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
                     '-I' + str(ROOT / 'upstream/runtime/engine/include'),
-                    str(ROOT / 'tests/rendering/geometry/native_model_depth_order_cpu.cpp'), '-o', str(binary)], check=True)
+                    str(ROOT / 'tests/rendering/geometry/native_model_collection_cpu.cpp'), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0:halt_on_error=1"))

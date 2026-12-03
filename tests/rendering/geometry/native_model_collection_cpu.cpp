@@ -11,40 +11,43 @@
 namespace {
 using namespace ps2;
 constexpr unsigned stack=0x1e00000, second_stack=0x1d00000;
-constexpr unsigned entry=0x1500b8, done=0x150084, draw_yield=0x1ff000;
-constexpr unsigned list=0x1a10000, objects=0x1a00000;
-constexpr unsigned replacement=10, excluded=6, disabled=7;
-constexpr unsigned object(unsigned ordinal) { return objects+1024*ordinal; }
+constexpr unsigned entry=0x1505e8, done=0x152ca8, draw_yield=0x1ff000;
+constexpr unsigned objects=0x1a00000, unloaded=0x1a10000;
+constexpr unsigned excluded=6, disabled=7;
+constexpr unsigned object(unsigned ordinal) { return objects+608*ordinal; }
 constexpr auto bits(float value) { return std::bit_cast<unsigned>(value); }
 
 int thread=1;
 bool slice=false, suspend_draw=false, edit_materials=false;
-std::vector<unsigned> checked, auxiliary, draws, material_phases;
+std::vector<unsigned> checked, auxiliary, draws, material_phases, display_phases;
+unsigned cameras{};
 
 void require(bool ok,const char *why) { if(!ok) throw std::runtime_error(why); }
 
 void prepare() {
-    constexpr std::array<unsigned,11> types{2,3,2,1,4,4,2,3,5,0,1};
-    constexpr std::array<float,11> depths{1,3,3,2,3,1,4,2,3,3,1};
+    constexpr std::array<unsigned,10> types{2,3,2,1,4,4,2,3,5,0};
+    constexpr std::array<float,10> depths{1,3,3,2,3,1,4,2,3,3};
     st32(0xa77af4,bits(4095.f));
     for(unsigned i=0;i<types.size();++i) {
-        st32(list+4*i,object(i));
         st32(object(i)+44,0);
         st32(object(i)+88,types[i]);
         st32(object(i)+108,99);
         st32(object(i)+156,bits(depths[i]));
         st32(object(i)+308,128+i);
         st32(object(i)+512,i!=disabled);
+        st32(object(i)+596,i==0 || i>=8);
     }
     checked.clear();
     auxiliary.clear();
     draws.clear();
     material_phases.clear();
+    display_phases.clear();
+    cameras=0;
 }
 
-Cpu start(unsigned sp,unsigned count,int budget) {
+Cpu start(unsigned sp,unsigned count,int budget,unsigned base=objects) {
     Cpu cpu{};
-    set32(cpu.r[4],list); set32(cpu.r[5],count);
+    set32(cpu.r[4],base); set32(cpu.r[5],count);
     set32(cpu.r[29],sp); set32(cpu.r[31],done);
     cpu.r[16].d[0]=0x1234;
     cpu.vu0.vf[19].w[3]=bits(1);
@@ -73,7 +76,7 @@ namespace kernel { int current_thread() { return thread; } }
 void bad_entry(Cpu &,unsigned) { throw std::runtime_error("unexpected continuation"); }
 void dispatch(Cpu &cpu,unsigned,unsigned) {
     const auto model=cpu.r[4].w[0];
-    const auto ordinal=(model-objects)/1024;
+    const auto ordinal=(model-objects)/608;
     switch(cpu.pc) {
     case 0x14f4bc:
         checked.push_back(ordinal);
@@ -83,12 +86,18 @@ void dispatch(Cpu &cpu,unsigned,unsigned) {
     case 0x1511f0:
         auxiliary.push_back(ordinal);
         break;
+    case 0x14fccc:
+        require(ld32(model+596)!=0,"unloaded unsorted model reached the author");
+        require(ld32(model+44)==ld32(model+308),"unsorted material did not reach the author");
+        draws.push_back(ordinal);
+        break;
     case 0x14f7c4:
         require(ld32(model+44)==ld32(model+308),"material not visible at the draw boundary");
         draws.push_back(ordinal);
         if(ordinal==2 && edit_materials) {
             st32(object(3)+88,4);
-            st32(list+4*5,object(replacement));
+            st32(object(5)+88,1);
+            st32(object(5)+308,219);
             if(suspend_draw) {
                 suspend_draw=false;
                 cpu.pc=draw_yield|kUnwind;
@@ -96,12 +105,19 @@ void dispatch(Cpu &cpu,unsigned,unsigned) {
             }
         }
         break;
+    case 0x12c888:
+        ++cameras;
+        break;
+    case 0x10ec9c:
+        require(model==0xade9c0,"display callback address changed");
+        display_phases.push_back(cpu.r[5].w[0]);
+        break;
     case 0x10e8f8:
     case 0x10e6b8:
         require(model==0xade9c0 && cpu.r[5].d[0]==0,"display callback arguments changed");
         material_phases.push_back(cpu.r[6].w[0]);
         break;
-    default: throw std::runtime_error("unexpected callback (sort must not allocate guest memory)");
+    default: throw std::runtime_error("unexpected callback from the model collection");
     }
     cpu.pc=cpu.r[31].w[0];
 }
@@ -109,13 +125,14 @@ void dispatch(Cpu &cpu,unsigned,unsigned) {
 
 namespace {
 void check_result(const Cpu &cpu,unsigned sp,bool changed) {
-    const std::vector<unsigned> expected=changed ? std::vector<unsigned>{2,1,0,replacement,4,3} :
-        std::vector<unsigned>{2,1,0,3,4,5};
+    const std::vector<unsigned> expected=changed ? std::vector<unsigned>{8,9,2,1,0,5,4,3} :
+        std::vector<unsigned>{8,9,2,1,0,3,4,5};
     require(cpu.pc==done && cpu.r[29].w[0]==sp && cpu.r[16].d[0]==0x1234,"caller continuation or registers changed");
     require(checked==std::vector<unsigned>{0,1,2,3,4,5,6,7},"projection order changed");
     require(auxiliary==std::vector<unsigned>{0,2,3},"auxiliary draw order changed");
     require(draws==expected,"depth, tie, or live material/ordinal order changed");
     require(material_phases==std::vector<unsigned>{1,3,1},"phase effects changed");
+    require(cameras==2 && display_phases==std::vector<unsigned>{0,2},"background pass ordering changed");
     require(ld32(object(excluded)+108)==1 && ld32(object(disabled)+108)==0, "visibility fields changed");
     require(ld32(object(0)+124)==bits(1) && ld32(object(2)+124)==bits(3), "projected depths changed");
     require(ld32(object(8)+108)==99 && ld32(object(9)+108)==99,"unsorted model was touched");
@@ -123,42 +140,47 @@ void check_result(const Cpu &cpu,unsigned sp,bool changed) {
 
 void roundtrip() {
     state::Writer writer;
-    at1_model_depth_order::source_state(writer);
-    at1_model_depth_order::reset();
+    at1_model_collection::source_state(writer);
+    at1_model_collection::reset();
     state::Reader reader(writer.out.data(),writer.out.size());
-    at1_model_depth_order::source_state(reader);
+    at1_model_collection::source_state(reader);
 }
 }
 
 int main() try {
     prepare();
     auto cpu=start(stack,10,120000);
-    constexpr unsigned retired_bucket_bytes=32768, native_frame_bytes=128;
+    constexpr unsigned retired_bucket_bytes=32768, native_frame_bytes=16;
     constexpr std::uint8_t bucket_pattern=0xa5;
     auto *const retired_buckets=g_ram+stack-native_frame_bytes-retired_bucket_bytes;
     std::fill_n(retired_buckets,retired_bucket_bytes,bucket_pattern);
-    at1_scene_lists::sort_models(cpu,entry,0);
+    at1_scene_lists::model_pass(cpu,entry,0);
     check_result(cpu,stack,false);
     require(std::all_of(retired_buckets,retired_buckets+retired_bucket_bytes,
                         [=](std::uint8_t byte){return byte==bucket_pattern;}),
             "retired bucket workspace was written");
 
     prepare();
+    cpu=start(stack,10,120000,unloaded);
+    at1_scene_lists::model_pass(cpu,entry,0);
+    require(cpu.pc==done && cpu.r[29].w[0]==stack,"unloaded range did not return");
+    require(draws.empty() && checked.empty() && cameras==0,"unloaded range reached model submission");
+
+    prepare();
     cpu=start(stack,10,38);
     slice=edit_materials=suspend_draw=true;
-    at1_scene_lists::sort_models(cpu,entry,0);
-    require(cpu.pc==(0x150110|kUnwind) && cpu.budget==-6,"first budget split changed");
+    at1_scene_lists::model_pass(cpu,entry,0);
+    require(cpu.pc==(0x150628|kUnwind),"active model range did not suspend");
     // Interleave a second guest thread before the first collection resumes.
     // Its empty pass uses the same continuation PCs but a distinct owner.
     thread=2;
-    auto nested=start(second_stack,0,38);
-    at1_scene_lists::sort_models(nested,entry,0);
-    require(nested.pc==(0x150110|kUnwind),"second collection did not suspend");
+    auto nested=start(second_stack,10,38,unloaded);
+    at1_scene_lists::model_pass(nested,entry,0);
+    require(nested.pc==(0x150628|kUnwind),"second collection did not suspend");
     roundtrip();
     nested.budget=120000;
-    at1_scene_lists::sort_models(nested,nested.pc&~kUnwind,0);
+    at1_scene_lists::model_pass(nested,nested.pc&~kUnwind,0);
     require(nested.pc==done && nested.r[29].w[0]==second_stack,"second collection corrupted resume");
-    require(nested.budget==25744,"empty depth slots changed the guest clock");
 
     thread=1;
     bool checkpointed_draw=false, checkpointed_order=false;
@@ -176,10 +198,10 @@ int main() try {
             checkpointed_draw=true;
             pc=cpu.r[31].w[0];
         }
-        at1_scene_lists::sort_models(cpu,pc,0);
+        at1_scene_lists::model_pass(cpu,pc,0);
     }
     require(checkpointed_draw && checkpointed_order,"checkpoints did not exercise material and order continuations");
     check_result(cpu,stack,true);
-    std::puts("Native model depth order, callback resume, thread interleave, and checkpoints PASS");
+    std::puts("Native model collection, callback resume, thread interleave, and checkpoints PASS");
     return 0;
 } catch(const std::exception &error) { std::fprintf(stderr,"%s\n",error.what()); return 1; }

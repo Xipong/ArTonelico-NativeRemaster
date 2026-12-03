@@ -110,7 +110,7 @@ void rebuild_call(Cpu &c,unsigned address) {
 namespace {
 using namespace ps2;
 constexpr unsigned sp=0x1e00000, object=0x1a00000, list=0x1a10000;
-constexpr unsigned interior=object+0x1000;
+constexpr unsigned interior=object+608;
 constexpr unsigned camera=0xc26870, matrix=camera+192;
 unsigned checks{};std::uint64_t frame{};std::vector<std::uint8_t> initial;
 void check(bool ok,const char*why) { ++checks; if(!ok) throw std::runtime_error(why); }
@@ -175,7 +175,8 @@ void paired_sorted(float x,unsigned type,bool admitted) {
 
     pair();
     native_projector=true;
-    at1_scene_lists::sort_models(native,0x1500b8,0);
+    set32(native.r[4],object);
+    at1_scene_lists::model_pass(native,0x1505e8,0);
     native_projector=false;
     check(native.pc==original.pc && native.r[29].w[0]==original.r[29].w[0],"sort caller ABI");
     check(draws==1u+unsigned(admitted),"native sorted draw count");

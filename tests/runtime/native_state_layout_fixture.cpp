@@ -4,8 +4,8 @@
 #include "at1_native_resources.hpp"
 #include "at1_display_source.hpp"
 #include "at1_hip_textures.hpp"
-#include "at1_model_depth_order.hpp"
 #include "at1_actor_projection.hpp"
+#include "at1_model_collection.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include <atomic>

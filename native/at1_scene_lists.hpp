@@ -1,7 +1,7 @@
 #pragma once
 
 #include "at1_scene_visibility.hpp"
-#include "at1_model_depth_order.hpp"
+#include "at1_model_collection.hpp"
 #include "at1_field_camera.hpp"
 #include "at1_geometry.hpp"
 #include "at1_texture_manager.hpp"
@@ -23,11 +23,8 @@ int current_thread();
 }
 
 // Native owners of the retail scene collections. The guest frame is the
-// continuation record: a yielding game callback can unwind the host stack and
-// re-enter the same native owner without losing its ordinal or material cache.
-// Sorted models also checkpoint their compact native order.
-// Object callbacks still have their original arguments, return PCs and order.
-// The generated EE list/projection bodies are not an execution fallback.
+// continuation record for the field paths. A model collection keeps its
+// range, progress and draw order in its own checkpointed state.
 namespace ps2::at1_scene_lists {
 
 namespace detail {
@@ -55,20 +52,20 @@ inline void restore(Cpu &c,unsigned bytes,unsigned at,std::span<const unsigned> 
     set32(c.r[29],sp+bytes);
     c.pc=c.r[31].w[0];
 }
-inline void material(Cpu &c,unsigned object) {
-    const auto value=ld32(object+308);
+inline void model_material(Cpu &c,at1_model_collection::Pass &pass,
+                           at1_model_collection::ModelRecord object) {
+    const auto value=object.material();
     c.budget-=3;
-    if(value!=c.r[20].w[0]) {
-        set32(c.r[20],value);
-        st32(object+44,value);
+    if(value!=pass.material) {
+        pass.material=value;
+        object.select_material(value);
         c.budget-=2;
     }
 }
-inline void camera_args(Cpu &c,bool background) {
+inline void model_camera_args(Cpu &c) {
     c.f[12]=ld32(0xa7ec00);
     c.f[13]=ld32(0xa7ec04);
     c.f[14]=ld32(0xa7ec08);
-    if(background) c.f[14]=fp::ee::mul(c.fcr31,c.f[14],c.f[20]);
     c.f[15]=ld32(0xa77af0);
 }
 inline void transform_preloaded(Cpu &c) {
@@ -346,371 +343,323 @@ inline void project_model(Cpu &c,unsigned pc,unsigned depth) {
     finish(!visible);
 }
 
-// The unsorted passes own selection before projection, camera setup, shared
-// material caching and the transition into the depth-sorted passes.
-inline void render_models(Cpu &c,unsigned pc,unsigned depth) {
+namespace detail {
+// The game still uses virtual credits to schedule callbacks. Consume the
+// eliminated array and depth traversals in batches up to the next event.
+inline unsigned clock_steps(const Cpu &c,unsigned remaining,unsigned cost) {
+    const auto through_budget=c.budget<0 ? 1u : unsigned(c.budget)/cost+1;
+    return std::min(remaining,through_budget);
+}
+
+inline bool consume_model_clock(Cpu &c,unsigned &remaining,unsigned cost,unsigned continuation) {
+    while(remaining) {
+        const auto steps=clock_steps(c,remaining,cost);
+        remaining-=steps;
+        c.budget-=int(cost*steps);
+        if(remaining && pause(c,continuation))return false;
+    }
+    return true;
+}
+
+inline bool advance_depth_clock(Cpu &c,at1_model_collection::Pass &pass,unsigned continuation) {
+    const auto limit=pass.cursor<pass.entries.size() ? pass.entries[pass.cursor].depth+1 :
+        at1_model_collection::depth_count;
+    while(pass.next_depth<limit) {
+        const auto steps=clock_steps(c,limit-pass.next_depth,5);
+        pass.next_depth+=steps;
+        c.budget-=int(5*steps);
+        if(pass.more() && pause(c,continuation))return false;
+    }
+    return true;
+}
+
+inline bool draw_model(Cpu &c,at1_model_collection::Pass &pass,unsigned author,
+                       unsigned continuation,unsigned depth) {
+    const auto object=pass.models.at(pass.ordinal);
+    model_material(c,pass,object);
+    set32(c.r[4],object.address);
+    return invoke(c,author,continuation,depth);
+}
+} // namespace detail
+
+// The caller passes a range of existing game records. A single native owner
+// drives its background, unsorted foreground and ordered phases across game
+// callbacks, with no guest pointer array or inter-phase EE calling convention.
+inline void model_pass(Cpu &c,unsigned pc,unsigned depth) {
+    using namespace at1_model_collection;
+    const auto thread=kernel::current_thread();
+    Pass *pass;
+    if(pc==0x1505e8) {
+        const auto count=std::max(0,std::bit_cast<std::int32_t>(c.r[5].w[0]));
+        ModelRange models{c.r[4].w[0],unsigned(count)};
+        if(!models.valid())throw std::runtime_error("invalid native model range");
+        if(models.count && !models.at(0).loaded())models.count=0;
+        // Reserve stack identity for nested guest calls. All continuation
+        // values, including the caller's return address, live in the pass.
+        const auto frame=c.r[29].w[0]-frame_bytes;
+        pass=&begin(thread,frame,c.r[31].w[0],models,unsigned(count));
+        set32(c.r[29],frame);
+        c.budget-=16;
+        pc=0x150628;
+    } else {
+        pass=find(thread,c.r[29].w[0]);
+        if(!pass)return bad_entry(c,pc);
+    }
+
     for(;;) switch(pc) {
-    case 0x14fe1c:
-        detail::save(c,96,0,detail::saved_model_regs);
-        st32(c.r[29].w[0]+80,c.f[20]);
-        c.r[17].d[0]=c.r[4].d[0]; c.r[18].d[0]=c.r[5].d[0];
-        c.r[30].d[0]=0; set32(c.r[22],detail::display); set32(c.r[20],~0u);
-        c.budget-=20;
-        c.r[19].d[0]=0; c.budget-=2;
-        // Native materials and draws already share the ordered queue.
-        // The removed command cursor and DMA poll have no source owner.
-        pc=0x14fe84;continue;
-    case 0x14fe84:
-        c.r[16].d[0]=0; c.budget-=2;
-        if(c.r[18].sd[0]<=0) { pc=0x14ff28; continue; }
-        set32(c.r[21],5); set32(c.r[23],0xa7ec00); c.f[20]=ld32(0xa77aec);
-        c.budget-=7; pc=0x14fea8; continue;
-    case 0x14fea8: {
-        const auto object=ld32(c.r[17].w[0]+4*c.r[16].w[0]);
+    case 0x150628:
+        if(!detail::consume_model_clock(c,pass->clock_remaining,pass->models.count ? 12 : 6,pc))return;
+        c.budget-=26;
+        if(!pass->models.count) { pc=0x14ff28; continue; }
+        pass->background_factor=ld32(0xa77aec);
+        c.budget-=7;
+        pc=0x14fea8; continue;
+    case 0x14fea8:
         c.budget-=5;
-        if(ld32(object+88)!=5) { pc=0x14ff18; continue; }
+        if(pass->models.at(pass->ordinal).type()!=5) { pc=0x14ff18; continue; }
         c.budget-=2;
-        if(c.r[19].d[0]) { pc=0x14feec; continue; }
-        detail::camera_args(c,true); c.budget-=9;
-        if(!detail::invoke(c,0x12c888,0x14fee8,depth)) return;
+        if(pass->drew) { pc=0x14feec; continue; }
+        detail::model_camera_args(c);
+        c.f[14]=fp::ee::mul(c.fcr31,c.f[14],pass->background_factor);
+        c.budget-=9;
+        if(!detail::invoke(c,0x12c888,0x14fee8,depth))return;
         pc=0x14fee8; continue;
-    }
-    case 0x14fee8: c.budget-=1; [[fallthrough]];
-    case 0x14feec: {
-        const auto object=ld32(c.r[17].w[0]+4*c.r[16].w[0]);
-        detail::material(c,object); set32(c.r[19],1); c.budget-=6;
-        set32(c.r[4],object);
-        if(!detail::invoke(c,0x14fccc,0x14ff18,depth)) return;
+    case 0x14fee8:
+        --c.budget;
+        [[fallthrough]];
+    case 0x14feec:
+        pass->drew=true;
+        c.budget-=6;
+        if(!detail::draw_model(c,*pass,0x14fccc,0x14ff18,depth))return;
         pc=0x14ff18; continue;
-    }
     case 0x14ff18:
-        set32(c.r[16],c.r[16].w[0]+1); c.budget-=4;
-        if(c.r[16].sd[0]<c.r[18].sd[0]) {
-            if(detail::pause(c,0x14fea8)) return;
+        ++pass->ordinal;
+        c.budget-=4;
+        if(pass->ordinal<pass->models.count) {
+            if(detail::pause(c,0x14fea8))return;
             pc=0x14fea8; continue;
         }
         [[fallthrough]];
     case 0x14ff28:
         c.budget-=2;
-        if(!c.r[19].d[0]) { pc=0x14ffd4; continue; }
-        set32(c.r[4],detail::display); c.r[5].d[0]=0; c.budget-=2;
-        if(!detail::invoke(c,0x10ec9c,0x14ff38,depth)) return;
+        if(!pass->drew) { pc=0x14ffd4; continue; }
+        set32(c.r[4],detail::display); set32(c.r[5],0); c.budget-=2;
+        if(!detail::invoke(c,0x10ec9c,0x14ff38,depth))return;
         pc=0x14ff38; continue;
     case 0x14ff38:
-        c.budget-=10;pc=0x14ff60;continue;
+        c.budget-=10;
+        [[fallthrough]];
     case 0x14ff60:
         c.budget-=5;
         if(std::bit_cast<std::int32_t>(ld32(0xadea24))>=-1) {
             c.budget-=2;
             hip_textures::flush(c);
         }
-        pc=0x14ff7c; continue;
-    case 0x14ff7c:
         set32(c.r[4],detail::display); set32(c.r[5],2); c.budget-=3;
-        if(!detail::invoke(c,0x10ec9c,0x14ff88,depth)) return;
+        if(!detail::invoke(c,0x10ec9c,0x14ff88,depth))return;
         pc=0x14ff88; continue;
     case 0x14ff88:
-        c.budget-=10;pc=0x14ffb0;continue;
+        c.budget-=10;
+        [[fallthrough]];
     case 0x14ffb0:
-        detail::camera_args(c,false); c.budget-=9;
-        if(!detail::invoke(c,0x12c888,0x14ffd4,depth)) return;
+        detail::model_camera_args(c); c.budget-=9;
+        if(!detail::invoke(c,0x12c888,0x14ffd4,depth))return;
         pc=0x14ffd4; continue;
     case 0x14ffd4:
-        c.r[16].d[0]=0; c.budget-=2;
-        pc=c.r[18].sd[0]<=0 ? 0x150030 : 0x14ffe0; continue;
-    case 0x14ffe0: {
-        const auto object=ld32(c.r[17].w[0]+4*c.r[16].w[0]);
+        pass->ordinal=0;
+        c.budget-=2;
+        pc=pass->models.count ? 0x14ffe0 : 0x150030;
+        continue;
+    case 0x14ffe0:
         c.budget-=5;
-        if(ld32(object+88)) { set32(c.r[30],1); pc=0x150018; continue; }
-        detail::material(c,object); set32(c.r[4],object); c.budget-=5;
-        if(!detail::invoke(c,0x14fccc,0x150018,depth)) return;
+        if(pass->models.at(pass->ordinal).type()!=0) {
+            pass->has_sorted=true;
+            pc=0x150018; continue;
+        }
+        c.budget-=5;
+        if(!detail::draw_model(c,*pass,0x14fccc,0x150018,depth))return;
         pc=0x150018; continue;
-    }
     case 0x150018:
-        set32(c.r[16],c.r[16].w[0]+1); c.budget-=5;
-        if(c.r[16].sd[0]<c.r[18].sd[0]) {
-            if(detail::pause(c,0x14ffe0)) return;
+        ++pass->ordinal;
+        c.budget-=5;
+        if(pass->ordinal<pass->models.count) {
+            if(detail::pause(c,0x14ffe0))return;
             pc=0x14ffe0; continue;
         }
         [[fallthrough]];
     case 0x150030:
-        c.budget-=8;pc=0x150050;continue;
+        c.budget-=8;
+        [[fallthrough]];
     case 0x150050:
         c.budget-=5;
         if(std::bit_cast<std::int32_t>(ld32(0xadea24))>=-1) {
             c.budget-=2;
             hip_textures::flush(c);
         }
-        pc=0x15006c; continue;
-    case 0x15006c:
         c.budget-=2;
-        c.r[16].d[0]=ld64(c.r[29].w[0]);
-        if(c.r[30].d[0]) {
-            c.r[4].d[0]=c.r[17].d[0]; c.r[5].d[0]=c.r[18].d[0]; c.r[6].d[0]=c.r[20].d[0];
-            c.budget-=4;
-            if(!detail::invoke(c,0x1500b8,0x150084,depth)) return;
+        pc=0x150084;
+        if(pass->has_sorted) {
+            pass->clock_remaining=depth_count-1;
+            c.budget-=32;
+            pc=0x150110;
         }
-        pc=0x150084; continue;
-    case 0x150084:
-        c.f[20]=ld32(c.r[29].w[0]+80); c.budget-=13;
-        detail::restore(c,96,0,detail::saved_model_regs); return;
-    default: bad_entry(c,pc); return;
-    }
-}
-
-namespace detail {
-// Charge the removed bucket work at its original budget boundaries. Empty
-// buckets change neither draw order nor game data, but time can cross an EE
-// event before the next occupied bucket.
-inline unsigned clock_steps(const Cpu &c,unsigned remaining,unsigned cost) {
-    const auto through_budget=c.budget<0 ? 1u : unsigned(c.budget)/cost+1;
-    return std::min(remaining,through_budget);
-}
-
-inline bool initialize_depth_clock(Cpu &c) {
-    constexpr auto linked=at1_model_depth_order::depth_count-1;
-    while(c.r[13].w[0]<linked) {
-        const auto steps=clock_steps(c,linked-c.r[13].w[0],8);
-        set32(c.r[13],c.r[13].w[0]+steps);
-        c.budget-=int(8*steps);
-        if(c.r[13].w[0]<linked && pause(c,0x150110)) return false;
-    }
-    c.budget-=5;
-    return true;
-}
-
-inline bool advance_depth_clock(Cpu &c,at1_model_depth_order::Pass &order,unsigned loop) {
-    const auto limit=order.cursor<order.entries.size() ? order.entries[order.cursor].depth+1 :
-        at1_model_depth_order::depth_count;
-    while(order.next_depth<limit) {
-        const auto steps=clock_steps(c,limit-order.next_depth,5);
-        order.next_depth+=steps;
-        c.budget-=int(5*steps);
-        if(order.more() && pause(c,loop)) return false;
-    }
-    return true;
-}
-} // namespace detail
-
-// The compact plan stores ordinal and depth only. The three source material
-// phases still read live object/type data after the preceding callback.
-inline void sort_models(Cpu &c,unsigned pc,unsigned depth) {
-    constexpr auto frame_size=128u;
-    constexpr auto saved_at=48u;
-    const auto thread=kernel::current_thread();
-    at1_model_depth_order::Pass *order;
-    if(pc==0x1500b8) {
-        detail::save(c,frame_size,saved_at,detail::saved_model_regs);
-        order=&at1_model_depth_order::begin(thread,c.r[29].w[0]);
-        c.r[18].d[0]=c.r[4].d[0]; c.r[19].d[0]=c.r[5].d[0]; c.r[20].d[0]=c.r[6].d[0];
-        c.r[13].d[0]=0;
-        c.budget-=28;
-        pc=0x150110;
-    } else {
-        order=at1_model_depth_order::find(thread,c.r[29].w[0]);
-        if(!order) return bad_entry(c,pc);
-    }
-    for(;;) switch(pc) {
+        continue;
     case 0x150110:
-        if(!detail::initialize_depth_clock(c)) return;
-        pc=0x150118; continue;
-    case 0x150118:
-        c.r[17].d[0]=c.r[21].d[0]=0;
-        set32(c.r[22],5); set32(c.r[30],c.r[29].w[0]+16);
-        c.budget-=22;
-        pc=c.r[19].sd[0]>0 ? 0x150170 : 0x1502b0; continue;
+        if(!detail::consume_model_clock(c,pass->clock_remaining,8,pc))return;
+        c.budget-=27;
+        pass->rewind();
+        pass->ordinal=0;
+        pc=0x150170; continue;
     case 0x150170: {
-        set32(c.r[16],c.r[18].w[0]+4*c.r[17].w[0]);
-        set32(c.r[4],ld32(c.r[16].w[0]));
-        const auto type=ld32(c.r[4].w[0]+88); c.budget-=7;
+        const auto object=pass->models.at(pass->ordinal);
+        const auto type=object.type();
+        c.budget-=7;
         if(type==0 || type==5) { pc=0x1502a0; continue; }
+        set32(c.r[4],object.address);
         c.budget-=2;
-        if(!detail::invoke(c,0x14f4bc,0x150194,depth)) return;
+        if(!detail::invoke(c,0x14f4bc,0x150194,depth))return;
         pc=0x150194; continue;
     }
     case 0x150194: {
-        const auto object=ld32(c.r[16].w[0]);
-        st32(object+108,c.r[2].d[0]!=0); c.budget-=6;
-        if(c.r[2].d[0] || !ld32(object+512)) { pc=0x1502a0; continue; }
-        detail::transform(c,object+144);
-        st128((object+112)&~15u,c.vu0.vf[5]); c.budget-=17;
-        const auto sp=c.r[29].w[0];
-        if(!c.r[21].d[0]) {
-            st128(sp,c.vu0.vf[5]); st128(sp+16,c.vu0.vf[5]);
-            set32(c.r[21],1); c.budget-=16;
+        const auto object=pass->models.at(pass->ordinal);
+        object.set_visible(c.r[2].d[0]==0); c.budget-=6;
+        if(c.r[2].d[0] || !object.enabled()) { pc=0x1502a0; continue; }
+        detail::transform(c,object.address+144);
+        const auto &position=c.vu0.vf[5];
+        st128((object.address+112)&~15u,position); c.budget-=17;
+        const auto depth_word=position.w[3];
+        if(pass->have_depth) {
+            pass->near_depth=fp::vu_min(pass->near_depth,depth_word);
+            pass->far_depth=fp::vu_max(pass->far_depth,depth_word);
+            c.budget-=19;
         } else {
-            ld128(sp,c.vu0.vf[4]);
-            vu::mini4(c.vu0,15,4,4,5); st128(sp,c.vu0.vf[4]);
-            ld128(sp+16,c.vu0.vf[4]);
-            vu::max4(c.vu0,15,4,4,5); st128(sp+16,c.vu0.vf[4]); c.budget-=19;
+            pass->near_depth=pass->far_depth=depth_word;
+            pass->have_depth=true;
+            c.budget-=16;
         }
-        set32(c.r[4],object);
-        const auto type=ld32(object+88); c.budget-=7;
+        const auto type=object.type();
+        c.budget-=7;
         if(type==1 || type==2) {
+            set32(c.r[4],object.address);
             c.budget-=2;
-            if(!detail::invoke(c,0x1511f0,0x1502a0,depth)) return;
+            if(!detail::invoke(c,0x1511f0,0x1502a0,depth))return;
         }
         pc=0x1502a0; continue;
     }
     case 0x1502a0:
-        set32(c.r[17],c.r[17].w[0]+1); c.budget-=4;
-        if(c.r[17].sd[0]<c.r[19].sd[0]) {
-            if(detail::pause(c,0x150170)) return;
+        ++pass->ordinal;
+        c.budget-=4;
+        if(pass->ordinal<pass->models.count) {
+            if(detail::pause(c,0x150170))return;
             pc=0x150170; continue;
         }
         [[fallthrough]];
-    case 0x1502b0:
-        c.f[2]=ld32(c.r[29].w[0]+28); c.f[1]=ld32(c.r[29].w[0]+12);
-        fpu_compare(c,fp::key(c.f[1])==fp::key(c.f[2])); c.budget-=7;
-        if(c.fcr31&kFpuCondition) { c.f[1]=0; c.budget-=1; }
+    case 0x1502b0: {
+        fpu_compare(c,fp::key(pass->far_depth)==fp::key(pass->near_depth)); c.budget-=7;
+        if(c.fcr31&kFpuCondition) { pass->depth_scale=0; --c.budget; }
         else {
-            c.f[1]=fp::ee::sub(c.fcr31,c.f[1],c.f[2]);
-            c.f[0]=ld32(0xa77af4); c.f[1]=fp::ee::div(c.fcr31,c.f[0],c.f[1]); c.budget-=9;
+            const auto span=fp::ee::sub(c.fcr31,pass->far_depth,pass->near_depth);
+            pass->depth_scale=fp::ee::div(c.fcr31,ld32(0xa77af4),span);
+            c.budget-=9;
         }
-        c.r[17].d[0]=0; c.budget-=4; pc=0x150304; continue;
+        pass->ordinal=0;
+        c.budget-=4;
+        [[fallthrough]];
+    }
     case 0x150304:
-        while(c.r[17].sd[0]<c.r[19].sd[0]) {
-            const auto index=c.r[17].w[0],object=ld32(c.r[18].w[0]+4*index),type=ld32(object+88);
+        while(pass->ordinal<pass->models.count) {
+            const auto object=pass->models.at(pass->ordinal);
+            const auto type=object.type();
             c.budget-=13;
-            if(type && type!=5 && !ld32(object+108) && ld32(object+512)) {
-                c.f[0]=fp::ee::sub(c.fcr31,ld32(object+124),c.f[2]);
-                c.f[0]=fp::ee::mul(c.fcr31,c.f[0],c.f[1]); c.f[3]=fp::cvt_w_s(c.f[0]);
-                const auto depth_key=std::clamp(std::bit_cast<std::int32_t>(c.f[3]),0,
-                    int(at1_model_depth_order::depth_count-1));
-                order->entries.push_back({index,unsigned(depth_key)});
+            if(type && type!=5 && object.visible() && object.enabled()) {
+                const auto offset=fp::ee::sub(c.fcr31,object.projected_depth(),pass->near_depth);
+                const auto scaled=fp::ee::mul(c.fcr31,offset,pass->depth_scale);
+                const auto key=std::clamp(std::bit_cast<std::int32_t>(fp::cvt_w_s(scaled)),0,int(depth_count-1));
+                pass->entries.push_back({pass->ordinal,unsigned(key)});
                 c.budget-=23;
             }
-            set32(c.r[17],index+1); c.budget-=4;
-            if(c.r[17].sd[0]<c.r[19].sd[0] && detail::pause(c,0x150304)) return;
+            ++pass->ordinal; c.budget-=4;
+            if(pass->ordinal<pass->models.count && detail::pause(c,pc))return;
         }
-        std::sort(order->entries.begin(),order->entries.end());
-        c.r[16].d[0]=c.r[21].d[0]=0; c.budget-=3;
+        std::sort(pass->entries.begin(),pass->entries.end());
+        pass->drew=false;
+        c.budget-=3;
         pc=0x1503b8; continue;
     case 0x1503b8: case 0x150438: case 0x1504f4: {
         const auto loop=pc;
-        const auto start=loop==0x1503b8 ? 0x150404u : loop==0x150438 ? 0x15047cu : 0x150538u;
         const auto done=loop==0x1503b8 ? 0x150410u : loop==0x150438 ? 0x150488u : 0x150544u;
         pc=done;
-        while(order->more()) {
-            if(!detail::advance_depth_clock(c,*order,loop)) return;
-            if(order->cursor==order->entries.size()) break;
-            const auto ordinal=order->entries[order->cursor].ordinal;
-            set32(c.r[17],ld32(c.r[18].w[0]+4*ordinal));
-            const auto type=ld32(c.r[17].w[0]+88);
+        while(pass->more()) {
+            if(!detail::advance_depth_clock(c,*pass,loop))return;
+            if(pass->cursor==pass->entries.size())break;
+            const auto ordinal=pass->entries[pass->cursor].ordinal;
+            const auto object=pass->models.at(ordinal);
+            const auto type=object.type();
             c.budget-=loop==0x1503b8 ? 10 : 8;
-            const bool selected=loop==0x1503b8 ? type==2 || type==3 : type==(loop==0x150438 ? 1u : 4u);
-            if(selected) {
-                detail::material(c,c.r[17].w[0]); c.budget-=2;
-                if(!c.r[21].d[0]) {
-                    set32(c.r[21],1); c.budget-=2;
-                }
-                pc=start;
-                break;
+            const bool draw=loop==0x1503b8 ? type==2 || type==3 : type==(loop==0x150438 ? 1u : 4u);
+            if(draw) {
+                detail::model_material(c,*pass,object); c.budget-=2;
+                if(!pass->drew) { pass->drew=true; c.budget-=2; }
+                const auto completed=loop==0x1503b8 ? 0x15040cu : loop==0x150438 ? 0x150484u : 0x150540u;
+                set32(c.r[4],object.address); c.budget-=2;
+                if(!detail::invoke(c,0x14f7c4,completed,depth))return;
+                pc=completed; break;
             }
-            ++order->cursor; c.budget-=3;
-            if(order->more() && detail::pause(c,loop)) return;
+            ++pass->cursor; c.budget-=3;
+            if(pass->more() && detail::pause(c,loop))return;
         }
         continue;
     }
-    case 0x150404: case 0x15047c: case 0x150538: {
-        const auto continuation=pc==0x150404 ? 0x15040cu : pc==0x15047c ? 0x150484u : 0x150540u;
-        c.r[4].d[0]=c.r[17].d[0]; c.budget-=2;
-        if(!detail::invoke(c,0x14f7c4,continuation,depth)) return;
-        pc=continuation; continue;
-    }
     case 0x15040c: case 0x150484: case 0x150540: {
         const auto loop=pc==0x15040c ? 0x1503b8u : pc==0x150484 ? 0x150438u : 0x1504f4u;
-        ++order->cursor; c.budget-=3;
-        if(order->more() && detail::pause(c,loop)) return;
+        ++pass->cursor; c.budget-=3;
+        if(pass->more() && detail::pause(c,loop))return;
         pc=loop; continue;
     }
     case 0x150410:
         c.budget-=2;
-        if(c.r[21].d[0]) {
-            c.budget-=2;
-            hip_textures::flush(c);
-        }
-        pc=0x150428; continue;
-    case 0x150428:
-        order->rewind(); c.r[21].d[0]=0; set32(c.r[19],1); c.budget-=4;
+        if(pass->drew) { c.budget-=2; hip_textures::flush(c); }
+        pass->rewind(); pass->drew=false; c.budget-=4;
         pc=0x150438; continue;
     case 0x150488:
         c.budget-=2;
-        if(!c.r[21].d[0]) { pc=0x1504e4; continue; }
-        set32(c.r[4],detail::display); c.r[5].d[0]=0; set32(c.r[6],1); c.budget-=5;
-        if(!detail::invoke(c,0x10e8f8,0x1504ac,depth)) return;
+        if(!pass->drew) { pc=0x1504e4; continue; }
+        set32(c.r[4],detail::display); set32(c.r[5],0); set32(c.r[6],1); c.budget-=5;
+        if(!detail::invoke(c,0x10e8f8,0x1504ac,depth))return;
         pc=0x1504ac; continue;
     case 0x1504ac:
-        c.budget-=12;pc=0x1504dc;continue;
-    case 0x1504dc:
-        c.budget-=2;
-        hip_textures::flush(c);
-        pc=0x1504e4; continue;
+        c.budget-=14; hip_textures::flush(c);
+        [[fallthrough]];
     case 0x1504e4:
-        order->rewind(); c.r[21].d[0]=0; set32(c.r[19],4); c.budget-=4;
+        pass->rewind(); pass->drew=false; c.budget-=4;
         pc=0x1504f4; continue;
     case 0x150544:
-        c.budget-=2; set32(c.r[16],0xae0000);
-        if(!c.r[21].d[0]) { pc=0x1505a8; continue; }
-        set32(c.r[4],detail::display); c.r[5].d[0]=0; set32(c.r[6],3); set32(c.r[7],128); c.budget-=5;
-        if(!detail::invoke(c,0x10e6b8,0x150568,depth)) return;
+        c.budget-=2;
+        if(!pass->drew) { pc=0x1505a8; continue; }
+        set32(c.r[4],detail::display); set32(c.r[5],0); set32(c.r[6],3); set32(c.r[7],128); c.budget-=5;
+        if(!detail::invoke(c,0x10e6b8,0x150568,depth))return;
         pc=0x150568; continue;
     case 0x150568:
-        set32(c.r[4],detail::display); c.r[5].d[0]=0; set32(c.r[6],1); c.budget-=4;
-        if(!detail::invoke(c,0x10e8f8,0x150578,depth)) return;
+        set32(c.r[4],detail::display); set32(c.r[5],0); set32(c.r[6],1); c.budget-=4;
+        if(!detail::invoke(c,0x10e8f8,0x150578,depth))return;
         pc=0x150578; continue;
     case 0x150578:
-        c.budget-=10;pc=0x1505a0;continue;
-    case 0x1505a0:
-        c.budget-=2;
-        hip_textures::flush(c);
-        pc=0x1505a8; continue;
+        c.budget-=12; hip_textures::flush(c);
+        [[fallthrough]];
     case 0x1505a8:
-        order->release();
-        c.budget-=16; detail::restore(c,frame_size,saved_at,detail::saved_model_regs); return;
-    default: bad_entry(c,pc); return;
+        c.budget-=16;
+        [[fallthrough]];
+    case 0x150084:
+        c.budget-=23;
+        set32(c.r[29],pass->frame+frame_bytes);
+        set32(c.r[31],pass->return_pc);
+        c.pc=pass->return_pc;
+        pass->release();
+        return;
+    default:
+        bad_entry(c,pc); return;
     }
 }
-
-inline void collect_models(Cpu &c,unsigned pc,unsigned depth) {
-    constexpr std::array<unsigned,4> saved{16,17,18,31};
-    if(pc==0x1505e8) {
-        detail::save(c,32,0,saved);
-        c.r[18].d[0]=c.r[4].d[0]; c.r[16].d[0]=c.r[5].d[0];
-        set32(c.r[5],c.r[5].w[0]*4); set32(c.r[4],16); c.budget-=10;
-        if(!detail::invoke(c,0x100388,0x150610,depth)) return;
-        pc=0x150610;
-    }
-    if(pc==0x150610) {
-        c.r[17].d[0]=c.r[2].d[0]; c.r[13].d[0]=c.r[5].d[0]=0; c.budget-=6;
-        pc=0x150628;
-    }
-    if(pc==0x150628) {
-        while(c.r[13].sd[0]<c.r[16].sd[0]) {
-            // The retail array gate belongs to its owner header. It is not a
-            // per-element visibility test and must not be moved to projection.
-            c.budget-=2;
-            if(ld32(c.r[18].w[0]+596)) {
-                st32(c.r[17].w[0]+4*c.r[13].w[0],c.r[18].w[0]+608*c.r[13].w[0]);
-                set32(c.r[5],c.r[5].w[0]+1); c.budget-=6;
-            }
-            set32(c.r[13],c.r[13].w[0]+1); c.budget-=4;
-            if(c.r[13].sd[0]<c.r[16].sd[0] && detail::pause(c,0x150628)) return;
-        }
-        c.r[4].d[0]=c.r[17].d[0]; c.budget-=2;
-        if(!detail::invoke(c,0x14fe1c,0x150660,depth)) return;
-        pc=0x150660;
-    }
-    if(pc==0x150660) {
-        c.r[4].d[0]=c.r[17].d[0]; c.budget-=2;
-        if(!detail::invoke(c,0x1003c0,0x150668,depth)) return;
-        pc=0x150668;
-    }
-    if(pc==0x150668) { c.budget-=6; detail::restore(c,32,0,saved); return; }
-    bad_entry(c,pc);
-}
-
-
 
 namespace detail {
 inline std::uint32_t signed_half(unsigned address) {

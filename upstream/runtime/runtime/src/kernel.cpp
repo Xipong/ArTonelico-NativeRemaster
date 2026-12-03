@@ -17,7 +17,7 @@
 #include "ps2/items_confirmation_setter.hpp"
 #include "ps2/battle_pointer_setter.hpp"
 #include "at1_battle_pointer.hpp"
-#include "at1_model_depth_order.hpp"
+#include "at1_model_collection.hpp"
 #include <chrono>
 #include <thread>
 
@@ -377,7 +377,7 @@ void reset_thread(Thread &t, std::uint32_t argument) {
 
 // A thread that ends, by exit or by termination, goes back to its initial priority.
 void make_dormant(Thread &t) {
-    at1_model_depth_order::discard_thread(t.id);
+    at1_model_collection::discard_thread(t.id);
     if (t.id>0 && t.id<static_cast<int>(g_thread_incarnations.size())) g_thread_incarnations[t.id]=0;
     t.status = kDormant;
     t.wait = kWaitNone;
