@@ -176,7 +176,7 @@ void fetch(unsigned index, bool immediate = false) {
 bool ready(Slot &slot) {
     if (!slot.request || !slot.request->ready.load(std::memory_order_acquire)) return false;
     if (slot.request->file.mount != mount || slot.request->pcm.empty() ||
-        slot.output_frame >= slot.request->pcm.size() * 2) {
+        slot.output_frame >= slot.request->pcm.size() * 2 + 1) {
         silence(slot);
         return false;
     }
@@ -192,15 +192,18 @@ bool mix(std::int32_t *mono, std::size_t frames) {
     for (auto &slot : slots) {
         if (slot.phase == Phase::queued) ready(slot);
         if (slot.phase != Phase::playing || slot.paused) continue;
-        const auto limit = slot.pcm.size() * 2;
+        // CRI_ADXI +0x9650 initializes the doubled-rate path with one
+        // pending zero sample. +0xa3bc then emits the midpoint from the
+        // previous sample to the current sample, followed by the current one.
+        const auto limit = slot.pcm.size() * 2 + 1;
         const auto count = std::min(frames, limit - slot.output_frame);
-        for (std::size_t i = 0; i < count; ++i) {
-            const auto idx = slot.output_frame >> 1;
-            const std::int32_t first = slot.pcm[idx];
-            const std::int32_t second = slot.pcm[std::min<std::size_t>(idx + 1, slot.pcm.size() - 1)];
-            const auto sample = (slot.output_frame & 1u) ? (first + second) >> 1 : first;
+        for (std::size_t i = 0; i < count; ++i, ++slot.output_frame) {
+            if (!slot.output_frame) continue;
+            const auto idx = (slot.output_frame - 1) >> 1;
+            const std::int32_t current = slot.pcm[idx];
+            const std::int32_t previous = idx ? slot.pcm[idx - 1] : 0;
+            const auto sample = (slot.output_frame & 1u) ? (previous + current) >> 1 : current;
             mono[i] += (sample * slot.gain) >> 8;
-            ++slot.output_frame;
         }
         produced |= count != 0;
         if (slot.output_frame == limit) silence(slot);

@@ -24,6 +24,7 @@ using Output = std::array<std::int32_t, batch>;
 std::filesystem::path audio_root;
 std::atomic<unsigned> payload_reads{};
 std::atomic<bool> truncate_payload{};
+std::atomic<bool> hold_payload{};
 std::uint64_t mount{1};
 iop::spu2::NativeMonoInput provider{};
 
@@ -48,6 +49,12 @@ void start(unsigned bank, unsigned member) {
 void control(unsigned mode, unsigned bank, unsigned member) {
     auto cpu = request(mode, bank, member);
     check(mono::control(cpu) && cpu.pc == done, "mono control escaped to the guest transport");
+}
+
+void volume(unsigned group, unsigned member, int attenuation, bool handled = true) {
+    auto cpu = request(group, member, static_cast<unsigned>(attenuation));
+    check(mono::volume(cpu) == handled && (cpu.pc == done) == handled,
+          "volume escaped its archive group");
 }
 
 Output next() {
@@ -111,6 +118,7 @@ disc::NativeFile disc::open_native_file(const std::string &name) {
         file->read(static_cast<char *>(memory), bytes);
         if (offset > 0) {
             ++payload_reads;
+            hold_payload.wait(true);
             if (truncate_payload.exchange(false)) throw std::runtime_error("short installed ADX read");
         }
         if (!*file) throw std::runtime_error("short fixture component read");
@@ -140,7 +148,29 @@ int main(int argc, char **argv) {
         auto music = request(0, 0);
         check(!mono::start(music) && music.pc != done, "archive 0 belongs to music");
         start(3, 0);
-        wait_for_audio();
+        auto output = wait_for_audio();
+        const auto first_audible = std::find_if(pcm.begin(), pcm.end(), [](auto value) {
+            return value < -512 || value > 512;
+        });
+        check(first_audible != pcm.end(), "retail voice fixture is silent");
+        const auto audible_frame = static_cast<std::size_t>(first_audible - pcm.begin()) * 2 + 1;
+        const auto batches = audible_frame / batch + 6;
+        check(batches * batch < pcm.size() * 2, "retail voice fixture has no audio after its lead-in");
+        std::size_t samples_checked = 0;
+        bool audible = false;
+        for (std::size_t j = 0; j < batches; ++j) {
+            for (const auto actual : output) {
+                const auto n = samples_checked++;
+                const auto i = n ? (n - 1) >> 1 : 0;
+                const auto previous = i ? pcm[i - 1] : 0;
+                const auto current = pcm[i];
+                const auto expected = !n ? 0 : (n & 1u) ? (previous + current) >> 1 : current;
+                check(actual == ((expected * 180) >> 8), "CRI mono phase or centered gain changed");
+                audible |= actual != 0;
+            }
+            if (j + 1 < batches) output = next();
+        }
+        check(audible, "mono PCM fixture never exercised resampling audible data");
         control(1, 3, 0);
         check(silent(), "pause continued consuming voiced frames");
         start(1, 0);
@@ -167,6 +197,31 @@ int main(int argc, char **argv) {
         for (std::size_t n = 0; n < sum.size(); ++n) sum[n] += effects[n];
         check(next() == sum, "retail voice and SSE overlap used the wrong channels");
 
+        ps2::state::Reader restore_gain(snapshot.out.data(), snapshot.out.size());
+        mono::source_state(restore_gain);
+        volume(0, 0, -999, false);
+        volume(1, 1, -999);
+        check(next() == both, "volume changed a different member");
+        volume(1, 0, -999);
+        check(next() == Output{}, "mono group mute did not cover both matching streams");
+        volume(1, UINT32_MAX, 0);
+        const auto unmuted = next();
+        ps2::state::Reader restore_unmuted(snapshot.out.data(), snapshot.out.size());
+        mono::source_state(restore_unmuted);
+        next();
+        next();
+        check(next() == unmuted, "volume change rewound a live clip");
+
+        mono::reset();
+        mono::initialize();
+        start(3, 0);
+        wait_for_audio();
+        mono::heartbeat();
+        start(1, 0);
+        control(1, 1, 0);
+        start(3, 1);
+        control(0, 3, 1);
+        check(silent(), "new cue failed to replace the oldest held slot");
         mono::reset();
         check(!provider, "audio reset kept an active mixer callback");
         mono::initialize();
@@ -186,11 +241,34 @@ int main(int argc, char **argv) {
             samples.fill(0);
             ++full_batches;
         }
-        check(full_batches == (34888 * 2 + batch - 1) / batch, "completion was not on the 48 kHz game clock");
+        check(full_batches == (34888 * 2 + 1 + batch - 1) / batch,
+              "completion was not on the 48 kHz game clock");
         mono::heartbeat();
         check(silent(), "completed clip retained audible payload");
         ++mount;
         check(silent(), "closed mount still contributed PCM");
+        mono::reset();
+
+        mono::initialize();
+        const auto initial_reads = payload_reads.load();
+        struct ReleaseRead {
+            ~ReleaseRead() { release(); }
+            void release() {
+                hold_payload = false;
+                hold_payload.notify_one();
+            }
+        } release;
+        hold_payload = true;
+        start(3, 0);
+        wait_for_reads(initial_reads + 1);
+        start(3, 1);
+        mono::reset();
+        ++mount;
+        mono::initialize();
+        start(1, 0);
+        release.release();
+        wait_for_audio();
+        check(payload_reads.load() == initial_reads + 2, "reset published or reopened a canceled cue");
         mono::reset();
         std::cout << "native mono AFS overlap, pause, clock completion, checkpoint, short read, and reset PASS\n";
         return 0;
