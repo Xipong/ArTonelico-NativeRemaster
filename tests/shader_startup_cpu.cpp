@@ -138,7 +138,7 @@ void authored_scene_device_reset() { ++fake::authored_resets;fake::authored_avai
 // The startup scene boundary owns no retained resources: scene_init releases
 // its test pipeline immediately. Production shutdown must retire its author
 // before asking this boundary to release the scene.
-void scene_shutdown() noexcept {
+void scene_shutdown(bool) noexcept {
     fake::check(!fake::authored_available,"scene shutdown preceded authored owner retirement");
 }
 void scene_extent(std::uint32_t w, std::uint32_t h, std::uint32_t, std::uint32_t, bool) { fake::scene_target = {w, h}; }
