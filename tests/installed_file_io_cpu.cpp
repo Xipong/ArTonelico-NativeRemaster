@@ -67,14 +67,20 @@ int main(int argc, char **argv) {
     assert(ps2::host::prepare_direct_disc((root / "boot.elf").string(), selected, program, why));
     assert(program == "cdrom0:\\SLPS_256.04;1" && why.empty());
     const auto rpk_path = root / "assets/RPK.BIN";
+    constexpr off_t rpk_table_offset = 0x2e7d88, rpk_names_offset = 0x7fd408;
+    constexpr std::size_t rpk_table_bytes = 33660, rpk_names_bytes = 67894;
     constexpr off_t encounter_atlas_offset = 0x4d50a800;
     constexpr std::size_t encounter_atlas_bytes = 7501;
-    assert(reads.size() == (retail ? 3u : 2u));
+    assert(reads.size() == (retail ? 5u : 2u));
     const auto index_bytes = fs::file_size(layout), cnf_bytes = fs::file_size(cnf);
     const auto layout_read = reads.front(); reads.erase(reads.begin());
     assert(layout_read.file == identity(layout) && layout_read.at == 0 && layout_read.size == index_bytes);
     // Only the pinned installed layout admits this bounded encounter HUD read.
     if (retail) {
+        const auto elf_id = identity(root / "boot.elf");
+        assert(reads[0].file == elf_id && reads[0].at == rpk_table_offset && reads[0].size == rpk_table_bytes);
+        assert(reads[1].file == elf_id && reads[1].at == rpk_names_offset && reads[1].size == rpk_names_bytes);
+        reads.erase(reads.begin(), reads.begin() + 2);
         const auto atlas = reads.front();
         assert(atlas.file == identity(rpk_path) && atlas.at == encounter_atlas_offset &&
                atlas.size == encounter_atlas_bytes);
@@ -174,7 +180,8 @@ int main(int argc, char **argv) {
     disc::close();
     rejects([&] { disc::read_native_file(rpk, 0, nullptr, 0); });
     std::cout << "named mount: " << index_bytes << " index + " << cnf_bytes << " CNF bytes";
-    if (retail) std::cout << " + " << encounter_atlas_bytes << " encounter atlas bytes";
+    if (retail) std::cout << " + " << (rpk_table_bytes + rpk_names_bytes) << " RPK directory bytes + "
+                          << encounter_atlas_bytes << " encounter atlas bytes";
     std::cout << "; reboot: " << fs::file_size(image)
               << " bytes; streamed three held components (64-byte seek read and 7-byte EOF/restore)\n";
 }
