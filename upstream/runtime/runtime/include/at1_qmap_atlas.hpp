@@ -5,6 +5,7 @@
 #include "at1_capture_source.hpp"
 #include <stdexcept>
 #include "at1_field_camera.hpp"
+#include "at1_field_rooms.hpp"
 #include "at1_scene_epoch.hpp"
 #include "at1_scene_visibility.hpp"
 #include "ps2/at1_motion_ingress.hpp"
@@ -725,132 +726,52 @@ inline FieldRegistryProjection field_registry_projection;
 // The main field roster checks registry state before it projects an anchor.
 enum class RegistryMember { end, skip, candidate };
 
-// Room membership changes with field registration and scripts. The index
-// keeps those changes independent of camera-driven residency and animation.
-class FieldRoomMembership {
-public:
-    static constexpr unsigned table=0xd11e98, max_rooms=2048;
-    struct Room {
-        unsigned address{},flags{};
-        unsigned next_candidate{};
-
-        [[nodiscard]] bool active() const noexcept {return (flags&0x300u)==0x100u;}
-    };
-
-    void refresh() {
-        const auto epoch=scene_source::world_epoch.load(std::memory_order_acquire);
-        if(epoch==epoch_ && input_ && !input_->pending)return;
-        epoch_=epoch;
-        input_=std::make_shared<at1_geometry::WorldResources::InputChange>();
-        auto &resources=at1_geometry::world_resources;
-        const auto dependency=resources.watch_input<FieldRoomMembership>(table,4*max_rooms,
-            {{table,4*max_rooms}},input_);
-        size_=0;
-        if(!dependency)return;
-        while(size_<max_rooms) {
-            const auto address=ld32(table+4*size_);
-            if(address && (!field_camera::span(address,44) ||
-               !resources.watch_input<Room>(address+40,4,{{address+40,4}},input_)))break;
-            rooms_[size_++]={address,address ? ld32(address+40) : 0u,0};
-            if(!address)break;
-        }
-
-        auto next=size_;
-        for(auto index=size_;index>0;) {
-            auto &room=rooms_[--index];
-            if(!room.address || room.active())next=index;
-            room.next_candidate=next;
-        }
-        for(unsigned index=0;index<size_;++index) {
-            const auto &room=rooms_[index];
-            // Charging a completed inactive entry includes the generated
-            // loop's branch to the next membership test.
-            const auto cost=(room.flags&0x100u) ? 16u : 13u;
-            charges_[index+1]=charges_[index]+cost;
-        }
-    }
-
-    [[nodiscard]] const Room *at(unsigned index) const noexcept {
-        return index<size_ ? &rooms_[index] : nullptr;
-    }
-
-    template<bool Begin>
-    [[nodiscard]] unsigned advance_inactive(Cpu &c,unsigned index) const noexcept {
-        const auto *room=at(index);
-        if(!room || !room->address || room->active() || c.budget<0)return index;
-        const auto limit=std::min(room->next_candidate,max_rooms-1);
-        if(index>=limit)return index;
-        const auto first=charges_.begin()+index;
-        const auto last=charges_.begin()+limit+1;
-        const auto budget=std::uint64_t(*first)+unsigned(c.budget)+unsigned(!Begin);
-        const auto end=std::upper_bound(first+1,last,budget)-1;
-        if(end==first)return index;
-        c.budget-=int(*end-*first)-int(!Begin);
-        index=unsigned(end-charges_.begin());
-        set32(c.r[17],index);
-        return index;
-    }
-
-private:
-    unsigned size_{};
-    std::uint64_t epoch_{};
-    std::shared_ptr<at1_geometry::WorldResources::InputChange> input_;
-    std::array<Room,max_rooms> rooms_{};
-    std::array<unsigned,max_rooms+1> charges_{};
-};
-
-inline FieldRoomMembership field_room_membership;
-
 template<bool Begin>
 inline RegistryMember select_field_registry_member(Cpu &c) { // 0x1B0090 / 0x1B0094
     auto &r=c.r;
-    auto index=r[17].w[0];
-    const FieldRoomMembership::Room *room=nullptr;
-    const auto canonical=(Begin || r[14].w[0]==0xd10000u) && r[15].w[0]==index*4 &&
-        index<FieldRoomMembership::max_rooms;
-    const auto current=index;
-    if(canonical) {
-        field_room_membership.refresh();
-        index=field_room_membership.advance_inactive<Begin>(c,index);
-        room=field_room_membership.at(index);
+    constexpr auto lane=at1_field_rooms::Rooms::Lane::field;
+    const auto first=r[17].w[0];
+    const auto index=at1_field_rooms::rooms.advance(c,first,lane,unsigned(!Begin));
+    set32(r[17],index);
+    c.budget-=5+unsigned(Begin || index!=first);
+    const auto *room=at1_field_rooms::rooms.at(index);
+    if(!room) {
+        r[16].d[0]=r[22].d[0];
+        return RegistryMember::end;
     }
-    if(Begin || index!=current){r[14].sd[0]=0xD10000;--c.budget;}
-    if(index!=current)set32(r[15],index*4);
-    set32(r[14],r[14].w[0]+7712);
-    set32(r[15],r[15].w[0]+r[14].w[0]);
-    set32(r[16],room ? room->address : ld32(r[15].w[0]+120));c.budget-=5;
-    if(!r[16].d[0]){r[16].d[0]=r[22].d[0];return RegistryMember::end;}
-    set32(r[14],room ? room->flags : ld32(r[16].w[0]+40));r[15].d[0]=r[14].d[0]&256u;c.budget-=4;
-    if(r[15].d[0]){
-        r[15].d[0]=r[14].d[0]&512u;c.budget-=3;
-        if(!r[15].d[0])return RegistryMember::candidate;
-    }
-    set32(r[17],r[17].w[0]+1);return RegistryMember::skip;
+    set32(r[16],room->address);
+    set32(r[14],room->flags);
+    c.budget-=4+3*unsigned(room->active());
+    if(room->draws(lane))return RegistryMember::candidate;
+    set32(r[17],index+1u);
+    return RegistryMember::skip;
 }
 
-// The home-room residency gate consumes the projected anchor plus its
-// original per-layer offsets and signed extents. Its authored margin is
-// not a drawable aperture. A reject still calls the original room release.
+// The home-room visibility gate combines the projected anchor with authored
+// layer offsets and extents. Its margin is wider than the drawable aperture.
 inline bool select_field_registry_bounds(Cpu &c) { // 0x1B0138
     auto &r=c.r;
+    const auto *room=at1_field_rooms::rooms.at(r[17].w[0]);
+    if(!room || room->address!=r[16].w[0])
+        throw std::runtime_error("invalid field room visibility owner");
     st32(r[29].w[0]+4,r[13].w[0]);
-    const auto compare=[&](unsigned offset,unsigned axis,bool upper) {
-        r[15].sd[0]=std::int16_t(ld16(r[16].w[0]+offset));
+    const auto compare=[&](unsigned extent,unsigned axis,bool upper) {
+        r[15].sd[0]=room->extent[extent];
         set32(r[15],r[15].w[0]+r[axis].w[0]);
         r[15].d[0]=upper ? r[12].sd[0]<r[15].sd[0] : r[15].sd[0]<-350;
         return r[15].d[0]!=0;
     };
-    const bool left=compare(34,14,false);c.budget-=6;
+    const bool left=compare(1,14,false);c.budget-=6;
     set32(r[12],990);
     if(left){
         set32(r[5],r[16].w[0]+8);--c.budget;
     } else {
-        const bool right=compare(32,14,true);c.budget-=5;
+        const bool right=compare(0,14,true);c.budget-=5;
         set32(r[5],r[16].w[0]+8);
         if(!right){
-            const bool top=compare(38,13,false);c.budget-=5;
+            const bool top=compare(3,13,false);c.budget-=5;
             if(top){r[4].sd[0]=0xD00000;return false;}
-            const bool bottom=compare(36,13,true);c.budget-=5;
+            const bool bottom=compare(2,13,true);c.budget-=5;
             if(!bottom){set32(r[16],r[16].w[0]+8);return true;}
             set32(r[5],r[16].w[0]+8);--c.budget;
         }

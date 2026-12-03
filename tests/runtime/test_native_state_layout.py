@@ -49,6 +49,7 @@ def built_state_machine(tmp_path_factory):
               R / 'include/ps2/memory.hpp', R / 'include/at1_display_source.hpp',
               R / 'include/at1_hip_textures.hpp', R / 'include/at1_model_collection.hpp', R / 'include/at1_tim2_transfer.hpp',
               R / 'include/at1_game_cadence.hpp', R / 'include/at1_frame_finish_source.hpp',
+              R / 'include/at1_field_rooms.hpp',
               R / 'include/source_memory_revision.hpp', *(P / 'native' / name for name in (
                   'at1_native_resources.hpp', 'at1_resource_file.hpp', 'at1_native_lzr.hpp',
                   'at1_native_strings.hpp', 'at1_display_resources.hpp', 'at1_actor_projection.hpp',

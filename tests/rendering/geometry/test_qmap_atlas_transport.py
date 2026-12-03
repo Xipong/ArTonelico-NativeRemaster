@@ -104,6 +104,7 @@ def test_qmap_field_registry_projection_matches_retail(tmp_path):
     sys.path.insert(0,str(ROOT/'tools'))
     import resource_profile as profile
     import instrument_scene_units as scene
+    import instrument_field_rooms as field_rooms
 
     image=profile.validate_elf(elf.read_bytes(),profile.load_profile())
     projector=(raw/'unit_002B.cpp').read_text()
@@ -130,6 +131,15 @@ def test_qmap_field_registry_projection_matches_retail(tmp_path):
         body=scene.block(source,first,last)
         fixture+=f'void {name}(Cpu &c,unsigned depth) {{\n'+body+'}\n'
     fixture+='void native_begin(Cpu &c) {\n'+scene.block(owned,0x1b0088,0x1b0090)+'}\n'
+    for owner in field_rooms.SPANS:
+        field_rooms.verify((raw/owner).read_text(),owner,image)
+    owner='unit_0018.cpp'
+    rejected=(raw/owner).read_text()
+    native_rejected=field_rooms.instrument(rejected,owner,image)
+    for prefix,source in (('retail',rejected),('native',native_rejected)):
+        for lane,lo,hi in (('depth',0x160e18,0x160e74),('field',0x160e74,0x160f0c)):
+            body=scene.block(source,lo,hi)
+            fixture+=f'void {prefix}_rejected_{lane}(Cpu &c,unsigned depth=0) {{\n'+body+'}\n'
     (tmp_path/'retail_field_registry_projection.inc').write_text(fixture)
 
     exe=tmp_path/'field-registry-projector'

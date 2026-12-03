@@ -1,0 +1,326 @@
+#pragma once
+
+#include "ps2/fpu.hpp"
+#include "ps2/generated.hpp"
+#include "ps2/memory.hpp"
+#include "ps2/state.hpp"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <stdexcept>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace ps2::at1_field_rooms {
+
+// Type 29 is a placed room in the field loader. Other object types embed the
+// same guest renderer header but have their own construction and lifetime.
+class Rooms {
+public:
+    static constexpr unsigned max_rooms=2048;
+    enum class Lane { field, depth };
+
+    struct Room {
+        unsigned address{};
+        unsigned flags{};
+        unsigned roster{}, roster_end{}, reject_first{};
+        std::int16_t group{}, subgroup{};
+        std::array<std::int16_t,4> extent{};
+
+        [[nodiscard]] bool active() const { return (flags&0x100u)!=0; }
+        [[nodiscard]] bool ordered() const { return (flags&0x200u)!=0; }
+        [[nodiscard]] bool draws(Lane lane) const {
+            return address && active() && ordered()==(lane==Lane::depth);
+        }
+    };
+
+    [[nodiscard]] unsigned size() const { return unsigned(rooms_.size()); }
+    [[nodiscard]] const Room *at(unsigned index) const {
+        return index<size() && rooms_[index].address ? &rooms_[index] : nullptr;
+    }
+    [[nodiscard]] unsigned address(unsigned index) const {
+        const auto *room=at(index);
+        return room ? room->address : 0;
+    }
+    [[nodiscard]] const Room *find(unsigned address) const {
+        const auto it=addresses_.find(address);
+        return it==addresses_.end() ? nullptr : at(it->second);
+    }
+
+    void clear() {
+        rooms_.clear();
+        groups_.clear();
+        addresses_.clear();
+        rejected_steps_.clear();
+        proximity_.clear();
+        indexed_=false;
+    }
+
+    // Called after the constructor has finished binding the authored room.
+    // The remaining EE draw and release callers use the handle at this seam.
+    void publish(unsigned address) {
+        if(!span(address,44) || size()==max_rooms || find(address))
+            throw std::runtime_error("invalid field room registration");
+        append(address,read32(address+40));
+    }
+
+    void retire(unsigned index) {
+        if(const auto *room=at(index)) {
+            addresses_.erase(room->address);
+            for(unsigned placement=room->roster;placement<room->roster_end;placement+=48u)
+                rejected_steps_.erase(placement);
+            rooms_[index].address=0;
+            indexed_=false;
+        }
+    }
+
+    void set_active(std::int64_t group,std::optional<std::int64_t> subgroup,bool enabled) {
+        if(group!=std::int16_t(group))return;
+        const auto it=groups_.find(std::int16_t(group));
+        if(it==groups_.end())return;
+        for(unsigned index:it->second) {
+            auto &room=rooms_[index];
+            if(!room.address || (subgroup && room.subgroup!=*subgroup) || room.active()==enabled)continue;
+            room.flags=(room.flags&~0x100u)|(enabled ? 0x100u : 0u);
+            indexed_=false;
+        }
+    }
+
+    // Until the field task and the original scheduler are moved together,
+    // charge the time of empty entries in bulk and keep their yield boundary.
+    [[nodiscard]] unsigned advance(Cpu &c,unsigned index,Lane lane,unsigned entry_charge=0) {
+        if(!at(index) || c.budget<0)return index;
+        if(!indexed_)index_rooms();
+        const auto &sequence=lanes_[unsigned(lane)];
+        const auto candidate=std::min(sequence.next[index],max_rooms-1);
+        if(index>=candidate)return index;
+        const auto first=sequence.charge.begin()+index;
+        const auto budget=std::uint64_t(*first)+unsigned(c.budget)+entry_charge;
+        const auto end=std::upper_bound(first+1,sequence.charge.begin()+candidate+1,budget)-1;
+        if(end!=first)c.budget-=int(*end-*first)-int(entry_charge);
+        return unsigned(end-sequence.charge.begin());
+    }
+
+    // Room visibility may advance a descriptor's mutable appearance or
+    // establish inherited draw state. Precompute only the affected rows.
+    // Registered rooms and embedded objects have distinct lifetime owners.
+    [[nodiscard]] unsigned first_rejected(unsigned nested,bool depth_lane,unsigned context) const {
+        const auto *room=find(nested-8u);
+        if(!room)return ld32(nested+12);
+        if(depth_lane && (ld32(context+656)||ld32(context+660)))return room->roster;
+        return room->reject_first;
+    }
+
+    [[nodiscard]] unsigned next_rejected(unsigned placement) const {
+        const auto it=rejected_steps_.find(placement);
+        return it==rejected_steps_.end() ? placement+48u : it->second;
+    }
+
+    // A source effect grows or fades room appearance around a world point.
+    // Disabled rooms still receive the effect. Each slot owns its mesh byte.
+    void approach(Cpu &c) const {
+        const auto position=c.r[4].w[0]&~15u;
+        if(!span(position,16))throw std::runtime_error("invalid field effect position");
+        const std::array origin{ld32(position),ld32(position+4),ld32(position+8)};
+        const auto radius=c.f[12];
+        const auto source_x=double(std::bit_cast<float>(origin[0]));
+        const auto source_radius=double(std::bit_cast<float>(radius));
+        const auto apply=[&](const Proximity &item) {
+            const auto *room=at(item.owner);
+            if(!room)return;
+            const auto square=[&](unsigned axis) {
+                const auto delta=fp::sub(origin[axis],item.position[axis]);
+                return fp::mul(delta,delta);
+            };
+            const auto distance=fp::sqrt(fp::add(fp::add(square(0),square(1)),square(2)));
+            if(fp::key(distance)>fp::key(radius))return;
+            const auto current=ld8(item.appearance);
+            const auto delta=fp::cvt_s_w(c.r[5].w[0]-current);
+            const auto weight=fp::ee::div(c.fcr31,fp::ee::sub(c.fcr31,radius,distance),radius);
+            const auto value=fp::ee::add(c.fcr31,fp::cvt_s_w(current),fp::ee::mul(c.fcr31,delta,weight));
+            const auto opacity=std::uint8_t(fp::cvt_w_s(value));
+            if(current!=opacity)st8(item.appearance,opacity);
+        };
+        // The guard covers the VU's last-bit rounding at the range boundary.
+        // The original three-dimensional radius is evaluated for all survivors.
+        if(std::isfinite(source_x) && std::isfinite(source_radius) && source_radius>=0) {
+            const auto margin=std::max({std::abs(source_x),source_radius,1.0})*0x1p-19;
+            const auto reach=source_radius+margin;
+            const auto end=proximity_.upper_bound(source_x+reach);
+            for(auto it=proximity_.lower_bound(source_x-reach);it!=end;++it)apply(it->second);
+        } else {
+            for(const auto &[unused,item]:proximity_)apply(item);
+        }
+        c.budget-=2;
+        c.pc=c.r[31].w[0];
+    }
+
+    void state(state::Stream &s) {
+        s.tag("fieldrooms");
+        const auto count=s.count(size());
+        if(count>max_rooms)throw std::runtime_error("invalid field room count");
+        if(s.saving()) {
+            for(auto &room:rooms_) {
+                s.pod(room.address);
+                s.pod(room.flags);
+            }
+            return;
+        }
+        Rooms restored;
+        for(unsigned i=0;i<count;++i) {
+            unsigned address{},flags{};
+            s.pod(address);
+            s.pod(flags);
+            if(address && restored.find(address))throw std::runtime_error("duplicate field room");
+            restored.append(address,flags);
+        }
+        *this=std::move(restored);
+    }
+
+private:
+    struct LaneIndex {
+        std::vector<unsigned> next,charge;
+    };
+    struct Proximity {
+        unsigned owner,appearance;
+        std::array<unsigned,3> position;
+    };
+
+    static bool span(unsigned address,unsigned size) {
+        return address && size<=kRamSize && address<=kRamSize-size;
+    }
+    static unsigned read32(unsigned address) {
+        if(!span(address,4))throw std::runtime_error("invalid field room address");
+        return ld32(address);
+    }
+
+    void append(unsigned address,unsigned flags) {
+        const auto index=size();
+        if(!address) {
+            rooms_.push_back({});
+            indexed_=false;
+            return;
+        }
+        if(!span(address,44) || read32(address+4)!=29u)
+            throw std::runtime_error("invalid field room header");
+        Room room;
+        room.address=address;
+        room.flags=flags;
+        room.roster=read32(address+20);
+        room.group=std::int16_t(ld16(address+30));
+        room.subgroup=std::int16_t(ld16(address+28));
+        for(unsigned axis=0;axis<room.extent.size();++axis)
+            room.extent[axis]=std::int16_t(ld16(address+32+axis*2u));
+        const auto count=std::int16_t(ld16(address+16));
+        if(count<0 || !span(room.roster,(unsigned(count)+1u)*48u))
+            throw std::runtime_error("invalid field room placements");
+        const auto end=room.roster+unsigned(count)*48u;
+        room.roster_end=end;
+        std::vector<std::pair<double,Proximity>> nearby;
+        for(unsigned placement=room.roster;placement<end;placement+=48) {
+            const auto descriptor=read32(placement);
+            if(!descriptor) {
+                room.roster_end=placement;
+                break;
+            }
+            const auto kind=std::int8_t(ld8(placement+32));
+            constexpr std::array<unsigned,4> opacity_offsets{40,72,34,54};
+            const auto mesh=read32(placement+36);
+            if(unsigned(kind)<opacity_offsets.size() && span(mesh,opacity_offsets[kind]+1u)) {
+                const std::array origin{ld32(placement+16),ld32(placement+20),ld32(placement+24)};
+                const auto x=double(std::bit_cast<float>(origin[0]));
+                if(std::isfinite(x))nearby.emplace_back(x,Proximity{index,mesh+opacity_offsets[kind],origin});
+            }
+        }
+        std::vector<std::pair<unsigned,unsigned>> effects;
+        auto next=room.roster_end;
+        for(unsigned placement=room.roster_end;placement>room.roster;) {
+            placement-=48;
+            // All rows that can interact with renderer or simulation retain
+            // the draw context and the exact callback order of the author.
+            const auto descriptor=read32(placement);
+            if(!span(descriptor,14))throw std::runtime_error("invalid room placement descriptor");
+            const auto type=std::int16_t(ld16(descriptor+12));
+            const auto row=read32(descriptor)+20u*std::int16_t(ld16(descriptor+8));
+            if(!span(row,16))throw std::runtime_error("invalid field material row");
+            const auto mode=std::int16_t(ld16(row+14));
+            const bool dynamic=type<0 || type>53 || type==30 || type==31 ||
+                type==32 || type==33 || type==43 || type==45 || type==52 || type==53;
+            const bool consumed=dynamic || (mode>=256 && (mode&0x100));
+            if(consumed || placement==room.roster)effects.emplace_back(placement,next);
+            if(consumed)next=placement;
+        }
+        room.reject_first=next;
+        proximity_.insert(nearby.begin(),nearby.end());
+        rejected_steps_.insert(effects.begin(),effects.end());
+        groups_[room.group].push_back(index);
+        addresses_.emplace(address,index);
+        rooms_.push_back(room);
+        indexed_=false;
+    }
+
+    void index_rooms() {
+        for(unsigned kind=0;kind<lanes_.size();++kind) {
+            const auto lane=Lane(kind);
+            auto &index=lanes_[kind];
+            index.next.resize(size());
+            index.charge.resize(size()+1u);
+            index.charge[0]=0;
+            auto next=size();
+            for(unsigned i=size();i>0;) {
+                const auto &room=rooms_[--i];
+                if(!room.address || room.draws(lane))next=i;
+                index.next[i]=next;
+            }
+            for(unsigned i=0;i<size();++i) {
+                const auto &room=rooms_[i];
+                const auto cost=lane==Lane::field ? (room.active() ? 16u : 13u) :
+                    (room.ordered() ? 24u : 11u);
+                index.charge[i+1u]=index.charge[i]+cost;
+            }
+        }
+        indexed_=true;
+    }
+
+    std::vector<Room> rooms_;
+    std::unordered_map<unsigned,unsigned> addresses_;
+    std::map<std::int16_t,std::vector<unsigned>> groups_;
+    std::array<LaneIndex,2> lanes_;
+    std::unordered_map<unsigned,unsigned> rejected_steps_;
+    std::multimap<double,Proximity> proximity_;
+    bool indexed_{};
+};
+
+inline Rooms rooms;
+inline void source_state(state::Stream &stream) { rooms.state(stream); }
+
+inline bool visible_to_source(unsigned address) {
+    const auto *room=rooms.find(address);
+    return room ? room->active() : (ld32(address+40)&0x100u)!=0;
+}
+
+enum class OrderedRoom { end, skip, candidate };
+inline OrderedRoom select_ordered_room(Cpu &c) {
+    const auto next=rooms.advance(c,c.r[16].w[0],Rooms::Lane::depth);
+    const auto *room=rooms.at(next);
+    if(!room) {
+        c.budget-=4;
+        return OrderedRoom::end;
+    }
+    set32(c.r[16],next+1u);
+    c.budget-=8;
+    if(!room->draws(Rooms::Lane::depth)) {
+        if(room->ordered())c.budget-=13;
+        return OrderedRoom::skip;
+    }
+    set32(c.r[4],room->address);
+    return OrderedRoom::candidate;
+}
+
+} // namespace ps2::at1_field_rooms

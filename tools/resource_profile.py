@@ -24,7 +24,7 @@ BUILD_INPUTS = (
     'native/at1_resource_identity.hpp', 'native/at1_resource_provider.hpp', 'native/at1_resource_package.hpp', 'native/at1_resource_package.cpp', 'native/at1_resource_file.hpp', 'native/at1_resource_file.cpp',
     'tools/artonelico_resources.py', 'tools/at1_lzr.py', 'tools/asset_registry.py', 'tools/at1_tim2.py',
     'tools/resource_profile.py', 'tools/game_source_bindings.py',
-    'tools/instrument_scene_units.py', 'tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py',
+    'tools/instrument_scene_units.py', 'tools/instrument_field_rooms.py', 'tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py',
     'tools/instrument_battle_pointer_units.py', 'tools/instrument_fastboot_units.py', 'tools/input_source_profiles.py',
     'config/native-resource-profile.json',
 )
@@ -37,6 +37,7 @@ DISC_INPUTS = ('tools/at1_pak.py', 'tools/at1_iso_root.py')
 
 EDIT_INPUTS = ('tools/edit_native_resources.py', 'tools/asset_filesystem.py')
 RESOURCE_RUNTIME_ADAPTERS = ('upstream/runtime/runtime/include/at1_scene_source.hpp',
+                             'upstream/runtime/runtime/include/at1_field_rooms.hpp',
                              'upstream/runtime/runtime/include/at1_display_source.hpp',
                              'upstream/runtime/runtime/include/at1_native_capture_source.hpp',
                              'upstream/runtime/runtime/include/at1_ui_texture_source.hpp',

@@ -8,6 +8,7 @@
 #include "at1_game_cadence.hpp"
 #include "at1_hse_timeline.hpp"
 #include "at1_field_collision.hpp"
+#include "at1_field_rooms.hpp"
 #include "at1_room_objects_source.hpp"
 #include "at1_model_collection.hpp"
 #include "at1_archive_io.hpp"
@@ -689,6 +690,7 @@ void retire_native_timeline(bool replacing_elf) {
     at1_archive_io::reset();
     at1_game_cadence::reset();
     ::at1::field_grid::collision_owner().reset();
+    at1_field_rooms::rooms.clear();
     ::at1::field::active_room_objects.clear();
     at1_effect_graph_cut::cancel();
     at1_actor_projection::reset();
@@ -772,6 +774,7 @@ void machine_state(state::Stream &s) {
     if(s.loading())at1_effect_graph_cut::restore(effect,g_cpu);
     at1_room_objects_source::state(s);
     at1_scene_registry::actors.state(s);
+    at1_field_rooms::source_state(s);
     s.tag("end");
 }
 
