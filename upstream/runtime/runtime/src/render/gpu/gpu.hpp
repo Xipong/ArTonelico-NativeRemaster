@@ -136,6 +136,9 @@ PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw);
 PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw,
                                             const ScheduledMotionSlot *motion);
 void finish_motion_output();
+#ifdef _WIN32
+void save_vulkan_pipeline_cache();
+#endif
 // Render owner: an explicitly requested source is held for its next normal
 // capped present (at most two seconds). Pump host events/presentation before
 // consuming more native messages; normal gameplay never takes this barrier.
@@ -143,7 +146,6 @@ bool capture_source_pending();
 void suspend_presentation(); // drain completion, retire an unseen token; keep pixels for restore
 void reset_presentation();   // drain completion, invalidate source/field history
 bool present_again();
-double busy_ms();
 void stats();
 
 }

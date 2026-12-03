@@ -23,7 +23,6 @@ ps2sound::SoundPipe *g_pipe=nullptr;
 namespace ps2 {
 Options g_options;
 std::uint32_t picture_frame(){return 0;}
-double gpu_busy_ms(){return 0;}
 namespace renderer::gpu {
 bool scheduled_picture_available(){return available;}
 bool scheduled_picture_needs_present(){return needs_present;}
@@ -137,7 +136,7 @@ void presentation_cases() {
     SDL_Delay(1010);show_speed();
     const std::string title=SDL_GetWindowTitle(h.window);
     check(title.find("EE/vblank ")!=std::string::npos && title.find(" Hz | present 0.0 FPS")!=std::string::npos &&
-          title.find("GPU-time est ")!=std::string::npos,"actual_window_title_separates_ee_present_gpu_time");
+          title.find(" CPU ")!=std::string::npos,"window_title_reports_simulation_presents_and_cpu");
     g_window=nullptr;
 }
 int presentation_worker(const wchar_t *report) {
