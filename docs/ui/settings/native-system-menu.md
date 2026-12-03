@@ -17,7 +17,7 @@ The implementation is [at1_system_menu.cpp](../../../native/at1_system_menu.cpp)
 
 ## Host transaction and persistence
 
-[The pure view model](../../../native/at1_pc_settings_model.hpp) builds seven rows and a note from `HostView`. The native panel reads them directly from the model. `HostView.widescreen` is the live geometry, separate from the next-launch choice. The ASCII protocol has a 96-byte status field including NUL and a 30-glyph display limit. One native canvas carries the panel frame, focus, arrows and text.
+[The pure view model](../../../native/at1_pc_settings_model.hpp) builds up to seven visible actions and a note from `HostView`. The native panel reads them directly from the model. `HostView.widescreen` is the live geometry, separate from the next-launch choice. The ASCII protocol has a 96-byte status field including NUL and a 30-glyph display limit. Retail System widgets own the plates, violet focus, arrows and Sound frame; native glyphs use their coordinates.
 
 On the UI thread [service_system_settings](../../../upstream/runtime/host/window.cpp) publishes availability, takes at most one request at a time, edits the shared host `Session` and completes it with the new view. The EE side never handles SDL or writes settings. Stale, duplicate and foreign replies are refused. Cancel only returns after rollback succeeds; focus loss/timeout use the same setter. Before quickload/reset, restore any preview, invalidate the mailbox generation and republish. Restored guest pages must not replay stale work. A new page retires the rendered arrow lease and presented pointer surface. Escape belongs to the acknowledged PC modal for its full lifetime. It waits for the current host edit before submitting Finish, and focus loss, modal exit or an input reset removes the pending key.
 
@@ -25,7 +25,7 @@ On the UI thread [service_system_settings](../../../upstream/runtime/host/window
 
 ## Native PC-page rendering in current source
 
-The System entry keeps its original plate and selected highlight. The authenticated list supplies the panel's order and lifetime. The native panel uses a centered rectangle in the 640×448 logical scene. It reserves a shared value column, separates actions from options and fits the help in two lines. All visible rows have full-width mouse targets in both aspects. Row focus, arrows and hit bounds come from the same layout and take effect on the acknowledged image. The panel stays anchored when the retail wrapper moves.
+The System entry keeps its original plate and selected highlight. The authenticated list supplies the panel's order and lifetime. The entry is centered ten logical pixels below the original Stereo card. The child uses the original staggered System plates with 38-pixel row spacing, two aligned value columns and a two-line help well. There is no full-page overlay. All visible rows have full-width mouse targets in both aspects. Row focus, arrows and hit bounds come from the same layout and take effect on the acknowledged image. Chrome, glyphs and hit regions move together with the original System owner.
 
 On **Japanese cold start**, `rasterize_japanese_pc_glyph` reads the authenticated retail **24×24 bank-0** ink. Kana and kanji retain the original cell coverage; digits and Latin labels use the same bank with only horizontal whitespace trimmed for the value columns. All 14-pixel logical cells share their row baseline, independent of density and aspect. Restart selects the active locale; an explicit `pc-settings.lang` override and the Russian-opening face keep their own routes. An unavailable compositor does not request a second guest text draw for the PC child. See [font and GPU ownership](../typography/native-ui-render-slice.md).
 
@@ -39,7 +39,7 @@ Source-bound T4, T4HL and T4HH atlases retain their immutable image and palette 
 
 Repeat the field menu, Help, return and PC Settings in both locales, both aspects and original art. Record actual native label receipts and accepted source/drawable together with `route=native`.
 
-For a visual check with a fresh Japanese profile, open **オプション → PC設定 → ゲームと画面の設定** at the title. Repeat via **システム → PC設定** during play, then **音声設定 → 音声の詳細設定** and Back. Check both aspects, row/arrow alignment, help text and returned focus. `AT1_SYSTEM_PAGE_VISUAL_OUT` pointed at an owned directory makes the [page fixture](../../../tests/test_native_system_page.py) capture the actual shaped text, **not** a presented gameplay screenshot. Validate the linked PLAYER separately with isolated settings/card through edit, preview, Keep, focus-loss rollback, cancel, reopen and quickload.
+For a visual check with a fresh Japanese profile, open **オプション → PC設定 → 画面設定** at the title. Repeat via **システム → PC設定** during play, then **音声設定** and Back. Check both aspects, row/arrow alignment, help text and returned focus. `AT1_SYSTEM_PAGE_VISUAL_OUT` pointed at an owned directory makes the [page fixture](../../../tests/test_native_system_page.py) capture the actual shaped text, **not** a presented gameplay screenshot. Validate the linked PLAYER separately with isolated settings/card through edit, preview, Keep, focus-loss rollback, cancel, reopen and quickload.
 
 ## Controls and developer tools
 
