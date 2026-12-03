@@ -155,10 +155,12 @@ inline void numbers(Cpu &c) {
     const auto image_index=ld16(first_record);
     const auto image=texture(image_index);
     const auto charge=at1_texture_labels::charge_glyph;
+    // Type 22 tail-enters 118240, which calls 11B958 with right alignment.
+    // 11A870 saves the original descriptor before replacing r21 with digits.
     const bool charge_run=image_index==815 && span(sp,6688) &&
-        ld64(sp+4216)==0x119a88 && ld64(sp+4224)==0x11a848 &&
-        ld64(sp+4296)==0x11ba30 && ld32(sp+4280)==0x4a8088 &&
-        ld64(sp+4336)==0x117c90 && ld64(sp+6568)==0x1163f4 &&
+        ld64(sp+4216)==0x119a88 && ld64(sp+4224)==0x11a8f4 &&
+        ld64(sp+4296)==0x11ba08 && ld32(sp+4280)==0x4a8088 &&
+        ld64(sp+4336)==0x118248 && ld64(sp+6568)==0x1163f4 &&
         ld64(sp+6608)==0x11907c && ld64(sp+6624)==0x307a58 &&
         ld64(sp+6648)==0x2f41c4 && ld64(sp+6672)==0x1cf4b4;
     const auto rgba=ld32(0xa7a764)|(ld32(0xa7a768)<<8)|(ld32(0xa7a774)<<16)|

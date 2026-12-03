@@ -487,7 +487,7 @@ int main(int argc,char **argv)try {
     }
     check(charge_uploads==3);
     // The effect's sign reaches the type-7 writer; the live decimal run
-    // reaches the centered type-22 number writer at the same ordered slot.
+    // reaches the right-aligned type-22 number writer at the same ordered slot.
     auto percent=prepare_charge(0x4a8058,0x307a58,16);
     caption_aot::native_stretched(percent);
     check(draws.size()==1 && draws[0].paint && charge_atlas_uploads==1);
@@ -504,8 +504,8 @@ int main(int argc,char **argv)try {
             st16(sp+16*i+8,416+30*i);st16(sp+16*i+10,125);
             st8(sp+16*i+12,96);
         }
-        st64(sp+4216,0x119a88);st64(sp+4224,0x11a848);st32(sp+4280,0x4a8088);
-        st64(sp+4296,0x11ba30);st64(sp+4336,0x117c90);st64(sp+6568,0x1163f4);
+        st64(sp+4216,0x119a88);st64(sp+4224,0x11a8f4);st32(sp+4280,0x4a8088);
+        st64(sp+4296,0x11ba08);st64(sp+4336,0x118248);st64(sp+6568,0x1163f4);
         st64(sp+6608,0x11907c);st64(sp+6624,caller);st64(sp+6648,0x2f41c4);
         st64(sp+6672,0x1cf4b4);st32(0xa76d54,0x3f800000);st32(0xa76d58,0x3f800000);
         st32(0xa7a764,128);st32(0xa7a768,128);st32(0xa7a774,128);

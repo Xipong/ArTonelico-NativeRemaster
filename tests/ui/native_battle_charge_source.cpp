@@ -38,17 +38,20 @@ void record_charge_row(Cpu &c) {
     const auto saved=c.r[29];
     if(reset_before_consume)at1_widescreen::session().reset_presentation_timeline();
     const bool digits=ld32(d+12)==22;
-    const auto first=digits ? charge::numbers::format(std::int32_t(ld32(d+16)))->size*15u*16u : 0u;
-    const auto last=digits ? first : ld16(ld32(d)+10)*16u;
-    const auto height=ld16(ld32(d)+12)*16u;
+    const auto width=ld16(ld32(d)+10), height=ld16(ld32(d)+12);
+    const auto advance=digits ? charge::numbers::format(std::int32_t(ld32(d+16)))->size*30u*16u : 0u;
+    const auto width16=digits ? width*16u : width*16u*ld32(d+16)/100u;
+    const auto height16=digits ? height*16u : height*16u*ld32(d+20)/100u;
+    const auto left=digits ? x0-advance : x0+(width/2u)*16u-width16/2u;
+    const auto top=digits ? y0 : y0+(height/2u)*16u-height16/2u;
     const auto sp=saved.w[0]-(digits ? 6576u : 2336u);
     set32(c.r[29],sp);
     const auto sample=[&](unsigned left,unsigned right) {
         screen_source::Draw draw;
         draw.count=2;
-        draw.vertices[0]={left,y0,14,0x80607080};
-        draw.vertices[1]={right,y0+height,14,0x80607080};
-        authored_geometry.push_back({left,y0,right,y0+height});
+        draw.vertices[0]={left,top,14,0x80607080};
+        draw.vertices[1]={right,top+height16,14,0x80607080};
+        authored_geometry.push_back({left,top,right,top+height16});
         if(digits)charge::place_charge_digit(c,draw);
         else {
             st64(sp+40,d);
@@ -61,8 +64,8 @@ void record_charge_row(Cpu &c) {
               "charge placement preserves tint and Z");
         charge_geometry.push_back({a.x,a.y,b.x,b.y});
     };
-    if(digits)for(auto left=x0-first;left<x0+last;left+=30u*16u)sample(left,left+30u*16u);
-    else sample(x0,x0+last);
+    if(digits)for(auto start=left;start<x0;start+=width16)sample(start,start+width16);
+    else sample(left,left+width16);
     c.r[29]=saved;
 }
 
@@ -119,13 +122,25 @@ void verify_charge_source(bool placed) {
                       "owned charge ink stays in its responsive slot above the action title");
             }
         } else check(charge_geometry==authored_geometry,"unowned charge leaves authored placement intact");
-        for(std::size_t i=2;i<charge_geometry.size();++i)
-            check(charge_geometry[i-1][2]==charge_geometry[i][0],"percent digits share one fixed-point transform");
+        if(charge_geometry.size()>1) {
+            const auto &sign=charge_geometry.front(), &last=charge_geometry.back();
+            check(last[2]<sign[0] && sign[0]-last[2]<=2u*16u,
+                  "digits end at the authored gap before the percent sign");
+            for(std::size_t i=1;i<charge_geometry.size();++i) {
+                const auto &digit=charge_geometry[i];
+                check(digit[1]==sign[1] && digit[3]==sign[3],"digits share the percent sign baseline and height");
+                if(i>1)check(charge_geometry[i-1][2]==digit[0],"percent digits share one fixed-point transform");
+            }
+        }
         return charge_geometry;
     };
     st32(numeric+16,190);
     verify(0x4a7f98,1,0x307a28,357,27,placed?8:0,27);
+    // Effect 7's setup gives the boost rectangle a live 120% horizontal scale.
+    check(ld32(0x8ae7c4)==0x4a7ff8 && ld32(0x8ae7cc)==120,"retail boost scale");
+    st32(0x4a7ff8+16,ld32(0x8ae7cc));
     verify(0x4a7ff8,1,0x307a40,336,79,placed?30:0,49);
+    st32(0x4a7ff8+16,100);
     const auto stable=verify(0x4a8058,2,0x307a58,570,125,placed?52:0,74);
     st32(numeric+16,9);
     verify(0x4a8058,2,0x307a58,570,125,placed?52:0,74);

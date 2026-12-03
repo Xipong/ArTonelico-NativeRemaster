@@ -88,7 +88,7 @@ inline std::optional<src::Rect> charge_bounds(int x,int y) noexcept {
     if (!n || ld32(d)!=sign || ld32(d+12)!=7 || ld32(d+8) || ld32(d+16)!=100 || ld32(d+20)!=100 ||
         ld32(d+48)!=digits || ld32(d+48+12)!=22 || ld32(d+48+8) || ld32(d+48+20)!=0x640064 ||
         ld32(d+48+24)!=0x94b6e8 || ld8(0x94b6e8) || ld32(d+96) ||
-        ld32(0x96812c)!=0x116ae8 || ld32(0x968168)!=0x117a78 || ld32(0x970354)!=0x11ba10 ||
+        ld32(0x96812c)!=0x116ae8 || ld32(0x968168)!=0x117a78 || ld32(0x970350)!=0x11b9e8 ||
         ld32(0x56e288)!=0x3f800000 || ld32(0x56e28c)!=0x3f800000 || ld32(0x968100)!=0x42c80000 ||
         ld16(sign)!=815 || ld16(sign+10)!=41 || ld16(sign+12)!=36 || ld32(sign+16)) return {};
     for (unsigned i=0; i<10; ++i) {
@@ -99,9 +99,11 @@ inline std::optional<src::Rect> charge_bounds(int x,int y) noexcept {
     constexpr int units=src::gs_units;
     const int sx=x+half(d+4)*units, sy=y+half(d+6)*units;
     const int dx=x+half(d+48+4)*units, dy=y+half(d+48+6)*units;
-    const int half_width=int(n->size)*15*units;
-    const src::Rect bounds{std::min(sx,dx-half_width),std::min(sy,dy),
-                          std::max(sx+41*units,dx+half_width),std::max(sy,dy)+36*units};
+    // Type 22 uses the right-aligned 11A870 number formatter. Its measured
+    // run width is subtracted from the descriptor anchor before writing XYZ.
+    const int width=int(n->size)*30*units;
+    const src::Rect bounds{std::min(sx,dx-width),std::min(sy,dy),
+                          std::max(sx+41*units,dx),std::max(sy,dy)+36*units};
     return bounds.top>=0 && bounds.bottom<=src::height*units ? std::optional(bounds) : std::nullopt;
 }
 
@@ -114,17 +116,18 @@ inline void place_charge_stack(Cpu &c,const ChargeListRow &row) noexcept {
         !ram(battle,hud::charge_offset+33) || ld64(sp+32)!=0x11907c || ld64(sp+48)!=row.caller ||
         ld64(sp+72)!=0x2f41c4 || ld64(sp+96)!=0x1cf4b4 || ld64(sp+64)!=battle+hud::charge_offset ||
         ld32(row.list)!=row.sprite || ld32(row.list+8) || ld32(row.list+12)!=7 ||
-        ld32(row.list+16)!=100 || ld16(row.sprite+10)!=row.width) return;
-    constexpr int u=src::gs_units;
-    const auto gx=c.r[18].sd[0], gy=c.r[17].sd[0];
-    if (gx<src::gs_origin_x*u || gx>(src::gs_origin_x+src::width)*u ||
-        gy<src::gs_origin_y*u || gy>(src::gs_origin_y+src::height)*u || gx%u || gy%u) return;
-    const int x=int(gx)-src::gs_origin_x*u, y=int(gy)-src::gs_origin_y*u;
-    const int left=x+half(row.list+4)*u, top=y+half(row.list+6)*u;
-    const auto bounds=row.list==charge_list ? charge_bounds(x,y) :
-        std::optional(src::Rect{left,top,left+int(row.width)*u,top+half(row.sprite+12)*u});
-    if(!bounds || bounds->left>=bounds->right || bounds->top>=bounds->bottom) return;
-    charge_placement={&c,sp,&row,*bounds,::at1::hud_source::epoch.load(std::memory_order_acquire)};
+        ld16(row.sprite+10)!=row.width) return;
+    src::Rect source{};
+    if(row.list==charge_list) {
+        constexpr int u=src::gs_units;
+        const auto gx=c.r[18].sd[0], gy=c.r[17].sd[0];
+        if (gx<src::gs_origin_x*u || gx>(src::gs_origin_x+src::width)*u ||
+            gy<src::gs_origin_y*u || gy>(src::gs_origin_y+src::height)*u || gx%u || gy%u) return;
+        const auto bounds=charge_bounds(int(gx)-src::gs_origin_x*u,int(gy)-src::gs_origin_y*u);
+        if(!bounds) return;
+        source=*bounds;
+    }
+    charge_placement={&c,sp,&row,source,::at1::hud_source::epoch.load(std::memory_order_acquire)};
 }
 
 inline const ChargePlacement *charge_list_owner(const Cpu &c,unsigned frame) noexcept {
@@ -140,7 +143,16 @@ inline const ChargePlacement *charge_list_owner(const Cpu &c,unsigned frame) noe
 inline void paint_charge_placement(const ChargePlacement &placement,screen_source::Draw &draw) noexcept {
     constexpr int u=src::gs_units;
     const auto &row=*placement.row;
-    const auto &source=placement.source;
+    auto source=placement.source;
+    if(row.list!=charge_list) {
+        // The effect applies a live type-7 scale and shifts the rectangle
+        // around its authored center. Boost starts at 120% horizontal scale.
+        // Match the completed rectangle so that those operands cannot detach it.
+        const auto &a=draw.vertices[0], &b=draw.vertices[1];
+        source={int(a.x)-src::gs_origin_x*u,int(a.y)-src::gs_origin_y*u,
+                int(b.x)-src::gs_origin_x*u,int(b.y)-src::gs_origin_y*u};
+        if(source.left>=source.right || source.top>=source.bottom)return;
+    }
     // Reserve fixed slots above the action-title strip. The right edge comes
     // from the active aperture, while the timeline retains the left side.
     const auto right=src::original_x(632.0);
