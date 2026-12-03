@@ -476,10 +476,12 @@ fn world_vertex_alpha(index: u32) -> f32 {
 
 fn world_depth(clip: vec4f) -> u32 {
     let z=clip.z*model_reciprocal(clip.w);
-    if(world_has_model() || world_is_particle()) {
-        // HiP writes PACKED XYZF2: FTOI4 is followed by the source
-        // register's four-bit shift and unsigned 24-bit depth mask.
-        return (model_fixed(z,4u)>>4u)&16777215u;
+    let modeled=world_has_model();
+    if(modeled || world_is_particle()) {
+        // The HiP background guard can extend past the depth projection.
+        // Keep that geometry at the far end of the native depth range.
+        let depth=select(z,max(z,0.0),modeled);
+        return (model_fixed(depth,4u)>>4u)&16777215u;
     }
     return u32(clamp(z,0.0,16777215.0));
 }
