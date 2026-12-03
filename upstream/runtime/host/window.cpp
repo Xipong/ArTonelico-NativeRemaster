@@ -1598,6 +1598,10 @@ void service_gpu_presentation([[maybe_unused]] bool allow_repeat = true, [[maybe
             }
             return admission;
         };
+        if (!g_menu_redraw && ps2::renderer::gpu::prepare_scheduled_source_drawable()) {
+            observe(WindowDecision::pending);
+            return;
+        }
         const bool available = ps2::renderer::gpu::scheduled_picture_available();
         if (available && (g_menu_redraw || ps2::renderer::gpu::scheduled_picture_needs_present())) {
             // A prepared original owns first refusal on its source clock.
@@ -2368,8 +2372,12 @@ bool wait_for_original_deadline(bool held_marker, std::uint32_t observed_wake) {
     namespace gpu = ps2::renderer::gpu;
     // The protected turn also accounts for the presentation cap, which can
     // still be closed after the original's motion stamp has passed.
-    const auto deadline=held_motion ? gpu::prepared_original().deadline : gpu::scheduled_source_deadline();
+    auto deadline=held_motion ? gpu::prepared_original().deadline : gpu::scheduled_source_deadline();
     const auto now=hp::Clock::now();
+    if (clocked) {
+        const auto acquire=gpu::scheduled_source_acquire_wake();
+        if (acquire>now && acquire<deadline) deadline=acquire;
+    }
     const auto remaining=deadline-now;
     // Switch before the short millisecond ring wait can overshoot an exact
     // original. A queued marker needs short slices even when further away.
@@ -3537,10 +3545,11 @@ int run_window(const std::function<int()> &emulate) {
         // Once this source's simulation edge is open, try the already
         // prepared picture before starting a potentially long native render job.
         // A requested motion rate does not make an intermediate pose ready.
-        if (g_scheduled_gpu && !drain_diagnostic_sources && !g_menu_redraw &&
-            ps2::renderer::gpu::scheduled_picture_available() &&
-            ps2::renderer::gpu::scheduled_picture_needs_present())
-            service_gpu_presentation(false,trace_slow || trace_prior ? present_trace.get() : nullptr,true);
+        if (g_scheduled_gpu && !drain_diagnostic_sources && !g_menu_redraw) {
+            ps2::renderer::gpu::prepare_scheduled_source_drawable();
+            if (ps2::renderer::gpu::scheduled_picture_available() && ps2::renderer::gpu::scheduled_picture_needs_present())
+                service_gpu_presentation(false,trace_slow || trace_prior ? present_trace.get() : nullptr,true);
+        }
         if (g_scheduled_gpu && (g_menu_redraw || (ps2::renderer::gpu::scheduled_picture_available() &&
                                                   ps2::renderer::gpu::scheduled_picture_needs_present()))) {
             const auto original_due=host_presentation::source_edge.original_clocked()
@@ -3561,6 +3570,13 @@ int run_window(const std::function<int()> &emulate) {
             // keep their budget when no optional slot is available.
             if (work.slot.ordinal) {
                 budget = std::clamp(std::chrono::duration<double,std::milli>(work.wake-now).count(),0.25,budget);
+            }
+        }
+        if (g_scheduled_gpu && !g_menu_redraw && !drain_diagnostic_sources) {
+            const auto acquire=ps2::renderer::gpu::scheduled_source_acquire_wake();
+            if (acquire!=host_presentation::Clock::time_point{}) {
+                const auto now=host_presentation::Clock::now();
+                if (acquire>now) budget=std::clamp(std::chrono::duration<double,std::milli>(acquire-now).count(),0.25,budget);
             }
         }
 #endif

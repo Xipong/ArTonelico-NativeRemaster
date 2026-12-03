@@ -191,7 +191,7 @@ struct {
 } source_edge;
 }
 namespace hp = host_presentation;
-hp::Clock::time_point deadline{}, original_due{};
+hp::Clock::time_point deadline{}, original_due{}, acquire_wake{};
 namespace ps2 {
 std::uint32_t render_wake_ticket(){return ticket;}
 bool wait_render_deadline(hp::Clock::time_point at,std::uint32_t observed,bool held_marker,bool passive) {
@@ -204,6 +204,7 @@ hp::Clock::time_point scheduled_source_deadline() {
     if (wake_during_lookup) ++ticket;
     return deadline;
 }
+hp::Clock::time_point scheduled_source_acquire_wake() { return acquire_wake; }
 struct PreparedOriginal { hp::Clock::time_point deadline; };
 PreparedOriginal prepared_original() {
     if (wake_during_lookup) ++ticket;
@@ -214,7 +215,11 @@ PreparedOriginal prepared_original() {
 ''' + helper + r'''
 int main(){
     deadline=hp::Clock::now()+3500us;
+    acquire_wake=hp::Clock::now()+1500us;
+    assert(wait_for_original_deadline(false,9) && target==101500us && !waited_for_marker && passive_wait);
+    acquire_wake=hp::Clock::now()-500us;
     assert(wait_for_original_deadline(false,9) && target==103500us && !waited_for_marker && passive_wait);
+    acquire_wake={};
     deadline=hp::Clock::now()+5500us;
     assert(wait_for_original_deadline(false,9) && target==104ms && !waited_for_marker && passive_wait);
     assert(wait_for_original_deadline(true,9) && target==102ms && waited_for_marker && passive_wait);

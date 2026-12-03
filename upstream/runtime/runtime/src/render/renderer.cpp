@@ -1549,7 +1549,12 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
                 if (turn == Turn::present) return Rendered::busy;
             }
         }
-        if (h.type == queue::kPresent && gpu::hold_for_canonical_present()) return Rendered::busy;
+        if (h.type == queue::kPresent && gpu::hold_for_canonical_present()) {
+            if (host_presentation::source_edge.original_clocked() &&
+                gpu::scheduled_source_deadline()>std::chrono::steady_clock::now())
+                return Rendered::source_turn;
+            return Rendered::busy;
+        }
         // Keep the future marker at the head, before the next scene seal can replace the
         // eligible predecessor. Return to the normal host pump, not an EE
         // fence, capture hold, sleep or new presentation slot.
