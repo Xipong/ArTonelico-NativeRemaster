@@ -137,8 +137,15 @@ ICD/layers и выбирает библиотеки из проверяемог�
 настоящий `vulkaninfo --summary` должен показать API не ниже Vulkan 1.4
 одновременно у loader и программного устройства. Версия в JSON manifest
 сама по себе недостаточна; `MESA_VK_VERSION_OVERRIDE` запрещён. Отсутствующий
-runtime или API 1.3 дают ошибку job. Поведение подготовки проверяет
+runtime или API 1.3 дают ошибку job: этот CI runtime нужен для проверки обоих
+путей и не задаёт минимальные требования PLAYER. Поведение подготовки проверяет
 [test_ci_vulkan_runtime.py](../../tests/build_tools/test_ci_vulkan_runtime.py).
+
+Собранный из тех же исходников Rust test executable передаётся вместе с SDK
+и проверяется по отдельному SHA-256. GPU smoke запускает все его тесты,
+включая `--include-ignored`: выбор API 1.3, настоящие graphics/compute pipelines
+без maintenance5 и acquire/present/discard/resize без maintenance1.
+Отсутствующий runtime или validation layer не превращает эти проверки в PASS.
 
 GPU smoke запускает resource/X11 fixture в 20 независимых процессах через
 `run_wgpu_compute_order.py --surface-x11 --resource-rounds 20`. Это проверяет

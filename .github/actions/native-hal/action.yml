@@ -55,7 +55,7 @@ runs:
         rustup toolchain install 1.93.0 --profile minimal
         rustup default 1.93.0
         python -B tools/build_vulkan_hal.py --sdk "$RUNNER_TEMP/at1-vulkan" --target-dir "$RUNNER_TEMP/at1-hal-target"
-        python -B .github/scripts/ci_hal_sdk.py "$RUNNER_TEMP/at1-vulkan" --seal
+        python -B .github/scripts/ci_hal_sdk.py "$RUNNER_TEMP/at1-vulkan" --seal --test-target-dir "$RUNNER_TEMP/at1-hal-target"
     - name: Validate cached or freshly built HAL
       shell: bash
       run: python -B .github/scripts/ci_hal_sdk.py "$RUNNER_TEMP/at1-vulkan"

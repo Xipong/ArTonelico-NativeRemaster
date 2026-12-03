@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Includes the real Vulkan 1.3 shader-module and plain-swapchain regressions;
+# ignored here means runtime-dependent, not optional in the GPU gate.
+"$AT1_LINUX_VULKAN_ROOT/bin/at1-hal-tests" --include-ignored --test-threads=1
+
 if xvfb-run -a python tests/rendering/source_memory/run_wgpu_compute_order.py --surface-x11 --resource-rounds 20 --backend vulkan-cpu --work-dir "$RUNNER_TEMP/hal-compute"; then
     :
 else
