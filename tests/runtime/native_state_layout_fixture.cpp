@@ -8,7 +8,10 @@
 #include "at1_actor_projection.hpp"
 #include "at1_field_collision.hpp"
 #include "at1_game_cadence.hpp"
+#include "at1_hse_timeline.hpp"
 #include "at1_model_collection.hpp"
+#include "at1_room_objects_source.hpp"
+#include "at1_scene_registry.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include <atomic>
@@ -51,6 +54,10 @@ namespace at1_scene_capture { void retire_for_guest_reset(bool) {} }
 namespace at1_event_vm {
 void reset() {}
 void state(ps2::state::Stream &s) { s.tag("event-vm"); s.count(0); }
+}
+namespace at1_archive_io {
+void reset() {}
+void source_state(ps2::state::Stream &s) { s.tag("rpk-read"); bool active=false; s.pod(active); }
 }
 unsigned window_invalidations = 0;
 void invalidate_window_instances() { ++window_invalidations; }

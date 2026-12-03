@@ -13,7 +13,7 @@ from pathlib import Path
 import struct
 from typing import BinaryIO, NamedTuple
 
-CURRENT_STATE_VERSION = 27
+CURRENT_STATE_VERSION = 28
 RAM_SIZE = 32 * 1024 * 1024
 SCRATCHPAD_SIZE = 16384
 CPU_SIZE = 1456
