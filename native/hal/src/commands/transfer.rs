@@ -401,9 +401,19 @@ pub unsafe extern "C" fn at1HalEncoderCopyTextureToTexture(
     let result = (|| {
         let source = image_region(src, size)?;
         let dest = image_region(dst, size)?;
+        // Different mip levels or array layers of one image have independent
+        // tracked layouts. Copies within one subresource would instead need
+        // GENERAL for both sides and explicit rectangle-overlap validation.
+        let same_subresource = Arc::ptr_eq(&source.texture, &dest.texture)
+            && source.range.base_mip_level == dest.range.base_mip_level
+            && source.range.base_array_layer < dest.range.base_array_layer + dest.range.layer_count
+            && dest.range.base_array_layer
+                < source.range.base_array_layer + source.range.layer_count;
+        if same_subresource {
+            return Err("Image copy source and destination subresources overlap");
+        }
         if !same_device(&encoder.device, &source.texture.device)
             || !same_device(&encoder.device, &dest.texture.device)
-            || Arc::ptr_eq(&source.texture, &dest.texture)
             || source.texture.format != dest.texture.format
             || source.range.aspect_mask != dest.range.aspect_mask
             || source.texture.usage & At1HalTextureUsage_CopySrc == 0
