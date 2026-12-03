@@ -8,6 +8,11 @@ from instrument_scene_units import block, sha
 
 API = 'ps2::at1_event_vm::'
 SPANS = {
+    'unit_002D.cpp': (
+        (0x1b447c, 0x1b44d8,
+         '2f7ab30b786970df11ee0945d14ae14525028a02947801a4335d129666888aeb',
+         '4eb7c496eb7fed2f069f4d5f1ed425fa20cc806734c73a2ac3ffad8a9afd9bb6'),
+    ),
     'unit_0022.cpp': (
         (0x18B828, 0x18BDD0,
          '24e63bb2825228b10e41812e8cdd58cc099a95aa0727b103e81a1ecaa15c61f6',
@@ -244,7 +249,12 @@ def event_flow(source, unit):
 
 
 def instrument_unit(source, unit):
-    if unit == 'unit_0022.cpp':
+    if unit == 'unit_002D.cpp':
+        source = retire(source, 0x1B447C, 0x1B44D8,
+                        'L_001B447C:\n'
+                        f'    {API}actor_motion_pending(c);\n'
+                        '    c.pc = c.r[31].w[0]; return;\n')
+    elif unit == 'unit_0022.cpp':
         source = advance_overlays(source)
     elif unit == 'unit_0023.cpp':
         source = retire(source, 0x18C110, 0x18C428, '')
