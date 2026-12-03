@@ -409,7 +409,12 @@ int main(int argc,char **argv) { try {
             g_cpu.r[29].w[0]=0x1800000-i*0x10000; g_cpu.r[31].w[0]=0xface000;
             check(at1_native_resources::session().prepare(g_cpu)>0,"prepare pending");
         }
-        st32(0x863dd0,0x900000); st32(0x900000+0xcd224,17);
+        st32(0x863dd0,0x900000);
+        at1_battle_initiative::encounter.clear();
+        at1_battle_initiative::encounter.begin(0x900000);
+        auto &initiative = at1_battle_initiative::encounter.require(0x900000+at1_battle_initiative::queue_offset);
+        initiative.insert(17, 0, 15);
+        initiative.force(17);
         const auto actor=0x900000+0xdfee0;
         g_ram[actor+35817]=1; st32(actor+36,77); st32(actor+44,1234);
         const std::uint64_t decoy=7; std::memcpy(g_spr+kScratchpadSize-1596,&decoy,8);

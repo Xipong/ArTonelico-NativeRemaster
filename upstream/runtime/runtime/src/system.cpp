@@ -11,6 +11,7 @@
 #include "at1_field_collision.hpp"
 #include "at1_field_rooms.hpp"
 #include "at1_battle_targets_source.hpp"
+#include "at1_battle_initiative.hpp"
 #include "at1_room_objects_source.hpp"
 #include "at1_model_collection.hpp"
 #include "at1_archive_io.hpp"
@@ -621,7 +622,7 @@ std::uint32_t video_options() { return g_video_options.load(std::memory_order_re
 namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t kStateVersion = 32;
+constexpr std::uint32_t kStateVersion = 33;
 
 enum class TimelineOperation { state, elf, boot };
 
@@ -695,6 +696,7 @@ void retire_native_timeline(bool replacing_elf) {
     at1_field_rooms::rooms.clear();
     at1_room_objects_source::retire();
     at1_battle_targets::encounter.clear();
+    at1_battle_initiative::encounter.clear();
     at1_effect_graph_cut::cancel();
     at1_actor_projection::reset();
     at1_hse_timeline::reset();
@@ -780,6 +782,7 @@ void machine_state(state::Stream &s) {
     at1_field_rooms::source_state(s);
     at1_scene_lists::stage_environment::source_state(s);
     at1_battle_targets::encounter.state(s, ld32(at1_battle_targets::battle_pointer));
+    at1_battle_initiative::encounter.state(s, ld32(at1_battle_initiative::battle_pointer));
     s.tag("end");
 }
 

@@ -53,7 +53,8 @@ def built_state_machine(tmp_path_factory):
               R / 'include/source_memory_revision.hpp', *(P / 'native' / name for name in (
                   'at1_native_resources.hpp', 'at1_resource_file.hpp', 'at1_native_lzr.hpp',
                   'at1_native_strings.hpp', 'at1_display_resources.hpp', 'at1_actor_projection.hpp',
-                  'at1_battle_targets.hpp', 'at1_battle_targets_source.hpp', 'at1_room_tick.hpp',
+                  'at1_battle_targets.hpp', 'at1_battle_targets_source.hpp', 'at1_battle_initiative.hpp',
+                  'at1_room_tick.hpp',
                   'at1_room_tick_source.hpp',
                   'at1_field_collision.hpp', 'at1_field_grid.hpp', 'at1_geometry.hpp',
                   'at1_hse_timeline.hpp', 'at1_room_objects.hpp', 'at1_room_objects_source.hpp',
@@ -129,6 +130,7 @@ def test_actual_writer_offsets_and_both_diagnostic_consumers(production, tmp_pat
     observed = battle.inspect_state(source)
     assert observed['frame'] == expected['frame'] and observed['cpu_pc'] == hex(expected['pc'])
     assert observed['ram_offset'] == expected['ram_offset'] and observed['turn_id'] == 17
+    assert observed['initiative'] == [{'actor': 17, 'remaining': 15, 'actions': 0}]
     assert observed['actors'][0]['id'] == 77 and observed['actors'][0]['hp_base_44'] == 1234
     card = tmp_path / 'qa.ps2'; card.write_bytes(b'explicit QA fixture, not user card')
     run_dir = tmp_path / 'owned'; run_dir.mkdir()

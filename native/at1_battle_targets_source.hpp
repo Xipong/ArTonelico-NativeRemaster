@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_battle_targets.hpp"
+#include "at1_battle_initiative.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
 
@@ -10,7 +11,6 @@ inline constexpr std::uint32_t battle_pointer = 0x863dd0;
 inline constexpr std::uint32_t combatants_offset = 0xdfee0;
 inline constexpr std::uint32_t combatant_stride = 35904;
 inline constexpr std::uint32_t combatant_count = 0x1a98a0;
-inline constexpr std::uint32_t acting_id = 0xcd224;
 inline constexpr std::uint32_t battle_size = 0x1b3c40;
 
 inline bool valid_owner(std::uint32_t address) {
@@ -70,7 +70,7 @@ inline unsigned build(std::uint32_t guest_plan, int mode, std::uint32_t actor_ad
 
 inline unsigned build_current(std::uint32_t guest_plan, int mode) {
     const auto owner = guest_plan - guest_plan_offset;
-    const auto actor = valid_owner(owner) ? resolve(owner, std::int32_t(ld32(owner + acting_id))) : 0;
+    const auto actor = valid_owner(owner) ? resolve(owner, at1_battle_initiative::encounter.acting(owner)) : 0;
     return build(guest_plan, mode, actor);
 }
 

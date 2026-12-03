@@ -1,5 +1,6 @@
 #include "at1_battle_pointer.hpp"
 #include "at1_battle_targets.hpp"
+#include "at1_battle_initiative.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -30,7 +31,7 @@ bool state(Ram r, Binding b, Snapshot &s) {
         u32(r,0x863dd0)!=b.owner || !range(r,b.actor,35904) || b.actor<b.owner+0xdfee0 ||
         (b.actor-b.owner-0xdfee0)%35904 || (b.actor-b.owner-0xdfee0)/35904>=23 ||
         !r[b.actor+35817] || s32(r,b.actor+32)!=0 ||
-        u32(r,b.actor+36)!=u32(r,b.owner+0xcd224)) return false;
+        s32(r,b.actor+36)!=at1_battle_initiative::encounter.acting(b.owner)) return false;
     s.binding=b; s.turn_id=s32(r,b.actor+36);
     if (b.stage==Stage::target) {
         const auto *plan=at1_battle_targets::encounter.find(b.owner+target_offset);

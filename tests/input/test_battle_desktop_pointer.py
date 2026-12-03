@@ -275,7 +275,7 @@ void target_kernel_proof(const std::vector<char>&elf){
    case 20:g_cpu.r[31].w[0]+=4;break;case 21:g_cpu.r[28].w[0]=0;break;
    case 22:st32(SP-48+40,0);break;case 23:st32(SP-48+88,0);break;
    case 24:g_cpu.r[29].w[0]+=4;break;case 25:kernel::current()->stack_size=16;break;
-   case 26:st32(0x863dd0,B+16);break;case 27:st32(B+0xcd224,78);break;
+   case 26:st32(0x863dd0,B+16);break;case 27:at1_battle_initiative::encounter.require(B+at1_battle_initiative::queue_offset).force(78);break;
    case 28:st16(A+598,3);break;case 29:st16(B+0x1a8000+6340,1);break;
    case 30:st16(B+0x1a8000+6342,1);break;case 31:target_plan().append(201);break;
    case 32:target_list(9,false);break;case 33:st8(ENEMY2+35817,0);break;

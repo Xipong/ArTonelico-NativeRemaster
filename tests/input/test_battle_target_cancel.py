@@ -14,7 +14,7 @@ void fault_after_observe(Cpu &,bp::Seam seam){
  case 1:transport.publish_environment({true,false,false,7});break;
  case 2:transport.publish_environment({true,true,false,8});break;
  case 3:tick+=3;break;
- case 4:st32(B+0xcd224,78);break;
+ case 4:at1_battle_initiative::encounter.require(B+at1_battle_initiative::queue_offset).force(78);break;
  case 5:target_plan().focus(202);break;
  case 6:target_list(2,false);break;
  case 7:st32(ENEMY1+36,999);break;

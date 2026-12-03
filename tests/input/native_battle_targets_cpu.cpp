@@ -83,7 +83,10 @@ void fixture(unsigned kind, int side) {
     targets::encounter.clear();
     targets::begin(B);
     st32(targets::battle_pointer, B);
-    st32(B + targets::acting_id, 77);
+    st32(B + 0xcd224, 77); // Retail turn reader in the oracle.
+    at1_battle_initiative::encounter.clear();
+    at1_battle_initiative::encounter.begin(B);
+    at1_battle_initiative::encounter.require(B + at1_battle_initiative::queue_offset).force(77);
     st16(B + targets::combatant_count, 7);
     for (unsigned slot = 0; slot < 7; ++slot) {
         const auto address = targets::combatant_address(B, slot);

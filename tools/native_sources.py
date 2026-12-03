@@ -165,6 +165,7 @@ SLICE_NATIVE_SOURCES = {
     'at1_hse_owner_epoch.hpp', 'at1_hse_timeline.hpp', 'at1_actor_projection.hpp', 'at1_model_sha256.hpp',
     'at1_field_interaction.hpp',
     'at1_battle_targets.hpp', 'at1_battle_targets_source.hpp',
+    'at1_battle_initiative.hpp', 'at1_battle_initiative_source.hpp',
 )}
 
 AUDIO_RUNTIME_ADAPTERS = ('runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_lossless_game.hpp',

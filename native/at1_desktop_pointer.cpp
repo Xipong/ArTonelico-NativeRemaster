@@ -1,4 +1,5 @@
 #include "at1_art_trace.hpp"
+#include "at1_battle_initiative.hpp"
 #include "at1_desktop_pointer.hpp"
 #include "at1_camera_projection.hpp"
 #include "at1_source_ui.hpp"
@@ -1136,7 +1137,7 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
     if (b.owner && (!in_battle || battle_owner!=b.owner ||
         (b.active && (!range(ram,b.actor,35904) || !ram[b.actor+35817] ||
          u32(ram,b.actor+32)!=0 || u32(ram,b.actor+36)!=battle_turn_ ||
-         u32(ram,b.owner+0xcd224)!=battle_turn_)))) {
+         std::uint32_t(at1_battle_initiative::encounter.acting(b.owner))!=battle_turn_)))) {
         revoke(); serial(epoch_); battle_identity_={}; battle_setup_sp_=battle_setup_owner_=0;
     }
     KeyboardMenuBinding title{},extra{},music{},movie{},save{},equipment{};
@@ -1823,7 +1824,7 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
             u32(ram,sp+88)==0x1cf830 && u32(ram,sp+136)==0x1e1214 &&
             a>=b+0xdfee0 && (a-b-0xdfee0)%35904==0 && (a-b-0xdfee0)/35904<23 &&
             range(ram,a,35904) && ram[a+35817] && u32(ram,a+32)==0 &&
-            u32(ram,a+36)==u32(ram,b+0xcd224);
+            u32(ram,a+36)==std::uint32_t(at1_battle_initiative::encounter.acting(b));
         battle_setup_sp_=battle_setup_owner_=0;
         revoke(); owner_=Owner::none; serial(epoch_);
         battle_identity_={};
@@ -1855,7 +1856,8 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
             u32(ram,sp+40)==0x1cf830 && u32(ram,sp+88)==0x1d12d8;
         if (ready) for (unsigned slot=0;slot<23;++slot) {
             const auto a=b+0xdfee0+slot*35904;
-            if (ram[a+35817] && u32(ram,a+32)==0 && u32(ram,a+36)==u32(ram,b+0xcd224)) {
+            if (ram[a+35817] && u32(ram,a+32)==0 &&
+                u32(ram,a+36)==std::uint32_t(at1_battle_initiative::encounter.acting(b))) {
                 if (actor) { actor=0; break; } actor=a;
             }
         }

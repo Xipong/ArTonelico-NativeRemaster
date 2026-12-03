@@ -124,6 +124,7 @@ SLICE_TOOLS = ('tools/instrument_display_units.py', 'tools/instrument_hip_textur
                'config/native-resource-profile.json', 'tools/at1_tim2.py', 'tools/at1_lzr.py',
                'tools/instrument_scene_units.py', 'tools/instrument_field_rooms.py',
                'tools/instrument_battle_pointer_units.py', 'tools/instrument_battle_targets.py',
+               'tools/instrument_battle_initiative.py',
                'tools/input_source_profiles.py', 'tools/at1_pak.py', 'tools/at1_iso_root.py')
 def edited_resource_tools(receipt):
     return ('tools/edit_native_resources.py', 'tools/asset_filesystem.py') if isinstance(receipt, dict) and receipt.get('format') == 'at1-native-resources-edited-v1' else ()
@@ -144,7 +145,7 @@ RESOURCE_CURRENT_HOOK_PCS = frozenset({
     '00160E74', '001AEDB8', '001AFBA8', '001AFC28', '001B03AC', '001B04CC',
     '001B0590', '001B0B04', '001B0DCC', '001B2DA8', '001BAE6C',
     '001CE43C', '001DC27C', '001DCC88',
-    '001A3B4C', '001E1B5C',
+    '001A3B4C', '001E1B5C', '001E7710',
     '0018B828', '0018C110', '001988BC',
     '003D5B7C', '003D5BB8', '003D5BDC', '003D5C18',
     '003D7064', '003D70DC', '003D7158', '003D7178', '003DBF5C',

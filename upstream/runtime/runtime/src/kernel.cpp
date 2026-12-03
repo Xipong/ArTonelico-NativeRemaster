@@ -17,6 +17,7 @@
 #include "ps2/items_confirmation_setter.hpp"
 #include "ps2/battle_pointer_setter.hpp"
 #include "at1_battle_pointer.hpp"
+#include "at1_battle_initiative.hpp"
 #include "at1_actor_projection.hpp"
 #include "at1_battle_targets_source.hpp"
 #include "at1_model_collection.hpp"
@@ -996,7 +997,7 @@ bool set_battle_pointer_focus(Cpu &c, std::uint32_t continuation,
         ld16(ring+8)!=100 || ld16(ring+10)!=100 || ld8(ring+12)!=128 || ld8(ring+13)!=1 ||
         ld32(ring+1464)!=ld32(ring+1468) || ld32(ring+1516)!=128 ||
         ld8(ring+40+ordinal)!=3 || ld8(ring+1144+32*ordinal)!=3 || at1_battle_pointer::pad_activity(ld32(0xadea30),ld32(0xadea28))) return false;
-    const auto turn=ld32(owner+0xcd224);
+    const auto turn=std::uint32_t(at1_battle_initiative::encounter.acting(owner));
     std::uint32_t actor=0;
     for (unsigned slot=0;slot<23;++slot) {
         const auto a=owner+0xdfee0+35904*slot;
@@ -1009,11 +1010,12 @@ bool set_battle_pointer_focus(Cpu &c, std::uint32_t continuation,
     if (!actor || id>9) return false;
     const auto source=0x4a3468u+96u*id;
     auto same_command=[&] {
-        return ld32(owner+0xcd224)==turn && ld8(actor+35817) && ld32(actor+36)==turn &&
-            ld32(actor+32)==0 && ld8(actor+588+id) && ld8(actor+578+id) &&
-            ld16(ring+1444+2*ordinal)==id && ld32(ring+1136+32*ordinal)==source &&
-            ld32(0x8909b0+4*id)==source && ld32(0x88e590+4*id)==id &&
-            ld8(ring+40+ordinal)==3 && ld8(ring+1144+32*ordinal)==3;
+        return std::uint32_t(at1_battle_initiative::encounter.acting(owner))==turn &&
+               ld8(actor+35817) && ld32(actor+36)==turn &&
+               ld32(actor+32)==0 && ld8(actor+588+id) && ld8(actor+578+id) &&
+               ld16(ring+1444+2*ordinal)==id && ld32(ring+1136+32*ordinal)==source &&
+               ld32(0x8909b0+4*id)==source && ld32(0x88e590+4*id)==id &&
+               ld8(ring+40+ordinal)==3 && ld8(ring+1144+32*ordinal)==3;
     };
     if (!same_command()) return false;
     auto fingerprint=[](unsigned a,unsigned n) {
@@ -1108,7 +1110,7 @@ bool set_battle_target_pointer_focus(Cpu &c, std::uint32_t continuation,
         }
         return result;
     };
-    const auto turn=ld32(owner+acting_id), actor=actor_for(turn);
+    const auto turn=std::uint32_t(at1_battle_initiative::encounter.acting(owner)), actor=actor_for(turn);
     if (!actor || turn!=unsigned(plan->actor()) || ld32(actor+32)!=0 || ld16(actor+598) || ld16(actor+606))
         return false;
     int ordinal=-1, horizontal_ordinal=-1;
