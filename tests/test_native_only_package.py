@@ -31,7 +31,7 @@ def arguments(case, player=True):
     if player:
         for key, value in {'runtime_build': case.nb,
                            'mingw_root': case.mingw, 'sdl_root': case.sdl,
-                           'wgpu_notices': case.notices}.items():
+                           'vulkan_notices': case.notices}.items():
             setattr(a, key, value)
     return a
 
@@ -131,7 +131,7 @@ def test_native_cli_requires_no_gs_flags(fixture, capsys):
     a = arguments(fixture)
     argv = ['--player', '--check', '--destination', str(a.destination)]
     for name in ('project', 'runtime_source', 'runtime_binding', 'runtime_build',
-                 'mingw_root', 'sdl_root', 'wgpu_notices'):
+                 'mingw_root', 'sdl_root', 'vulkan_notices'):
         argv += ['--' + name.replace('_', '-'), str(getattr(a, name))]
     assert port.main(argv) == 0
     assert json.loads(capsys.readouterr().out)['status'] == 'checked-only'

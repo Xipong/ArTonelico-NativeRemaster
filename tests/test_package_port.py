@@ -117,7 +117,7 @@ class ExportTests(unittest.TestCase):
         self.nb = self.root / 'native build'
         self.mingw = self.root / 'mingw'
         self.sdl = self.root / 'sdl'
-        self.notices = self.root / 'wgpu notices'
+        self.notices = self.root / 'vulkan notices'
         self.destination = self.root / 'new player.zip'
         self.ru_inputs = [self.root / 'private RU inputs' / Path(name).name
                           for _, name, _, _ in port.RU_PACKAGES]
@@ -215,7 +215,7 @@ class ExportTests(unittest.TestCase):
         json_put(self.nb, 'build-receipt.json', self.native_receipt)
 
     def hd_stamp(self):
-        return {'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-wgpu',
+        return {'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-vulkan',
                 'source_files': {name: port.digest(self.project / name)
                                  for name in HD_SOURCES}}
 
@@ -230,7 +230,7 @@ class ExportTests(unittest.TestCase):
                    '--destination', str(self.destination)]
         if not source:
             for flag, value in [('runtime-build', self.nb),
-                                ('mingw-root', self.mingw), ('sdl-root', self.sdl), ('wgpu-notices', self.notices)]:
+                                ('mingw-root', self.mingw), ('sdl-root', self.sdl), ('vulkan-notices', self.notices)]:
                 command += ['--' + flag, str(value)]
         process = subprocess.run(command + list(extra), capture_output=True, text=True)
         self.assertEqual(process.returncode, 0 if success else 2, (process.stdout, process.stderr))
@@ -457,7 +457,7 @@ class ExportTests(unittest.TestCase):
         put(self.project, 'config/launcher-defaults.ini', '[launcher]\ntext_source=C:\\private\\source\ntextures=\nprofile=desktop-fhd\nuser_data=user-data\n')
         self.refused('nonportable launcher default: text_source')
 
-    def test_missing_wgpu_notices_is_explicit_blocker(self):
+    def test_missing_vulkan_notices_is_explicit_blocker(self):
         (self.notices / 'NOTICE').unlink()
         self.refused('NOTICE')
 
@@ -1622,7 +1622,7 @@ module.main()
         args = self.direct_source_args()
         args.player, args.source_only = True, False
         for key, value in (('runtime_build', self.nb),
-                           ('mingw_root', self.mingw), ('sdl_root', self.sdl), ('wgpu_notices', self.notices)):
+                           ('mingw_root', self.mingw), ('sdl_root', self.sdl), ('vulkan_notices', self.notices)):
             setattr(args, key, value)
         for (key, *_), path in zip(port.RU_PACKAGES, self.ru_inputs):
             setattr(args, key, path)

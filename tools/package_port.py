@@ -967,9 +967,9 @@ def add_notices(payload: Payload, args):
         payload.file(args.sdl_root, 'include/SDL2/SDL.h', 'licenses/SDL2/SDL.h')
         # The HAL static archive and its dependencies ship with a notice inventory.
         for name in ('LICENSE.MIT', 'LICENSE.APACHE', 'NOTICE'):
-            if contained(args.wgpu_notices, name).stat().st_size == 0:
-                fail('empty wgpu notice: ' + name)
-        payload.tree(args.wgpu_notices, 'licenses/wgpu')
+            if contained(args.vulkan_notices, name).stat().st_size == 0:
+                fail('empty Vulkan notice: ' + name)
+        payload.tree(args.vulkan_notices, 'licenses/vulkan')
     elif (args.project / HAL_HEADER).is_file():
         for name in HAL_DECLARATION_LICENSES:
             payload.file(args.project, name)
@@ -992,7 +992,7 @@ def inventory_dependencies(payload: Payload) -> dict:
                     fail('unbundled runtime dependency: ' + name + ' -> ' + dep)
                 resolutions[kind + ':' + dep] = resolution
         result[name] = {**info, 'resolutions': resolutions}
-    result['dynamic_loads'] = {'wgpu-hal': 'project-owned static adapter; no wgpu-core or wgpu-native runtime',
+    result['dynamic_loads'] = {'vulkan': 'Vulkan 1.3 loader; ash/Naga/gpu-allocator linked in the native renderer',
                                'live_compilers': 'EE/VU live compilation disabled at game startup',
                                'limits': 'PE closure is not a GPU/audio/gameplay/Proton acceptance test'}
     return result
@@ -1413,7 +1413,7 @@ def prepare(args):
                 fail('native slices canonical producer mismatch')
             provenance['native_slices'] = slices
         if HD_SAMPLING_SOURCE in canonical_sources:
-            expected_hd = {'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-wgpu',
+            expected_hd = {'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-vulkan',
                            'source_files': {name: canonical_sources[name]
                                             for name in HD_NATIVE_SOURCES}}
             if native.get('native_hd') != expected_hd:
@@ -1564,7 +1564,7 @@ def prepare(args):
         add_project_sources(payload, args.project, exclude={'config/gs-portable-source-binding.json', 'config/gs-external-source-binding.json'})
         add_source_tree(payload, args.runtime_source, runtime, 'upstream/runtime')
         dependencies = {'compile_time_only': ['Clang/llvm-mingw', 'CMake', 'Ninja',
-                                               'Python 3.10+', 'SDL2 2.32.10 devel', 'Rust 1.93+, libclang, direct wgpu-hal (Cargo.lock)'],
+                                               'Python 3.10+', 'SDL2 2.32.10 devel', 'Rust 1.93+, libclang, native Vulkan ash/Naga (Cargo.lock)'],
                         'original_game': 'matching boot.elf for code regeneration; import component data offline for runtime use',
                         'reproducibility': 'source/input provenance; not a bit-for-bit reproducible binary claim'}
     payload.add('NOTICES.md', (
@@ -1588,7 +1588,7 @@ def prepare(args):
            if 'native_labels_package' in provenance else '')
         + ('Caption rasterizer: stb_truetype, dual-license text at licenses/stb_truetype-LICENSE.txt.\n'
            if 'caption_rasterizer_notice' in provenance else '')
-        + 'PLAYER additionally includes SDL2, LLVM/MinGW notices and wgpu licenses/dependency notices under licenses/.\n'
+        + 'PLAYER additionally includes SDL2, LLVM/MinGW notices and Vulkan dependency notices under licenses/.\n'
         'Windows system libraries and GPU drivers are OS prerequisites, not compiler/WSL dependencies.\n'
         'Distribute PLAYER together with its matching SOURCE archive; licenses do not grant rights to original game data.\n'
     ).encode())
@@ -2169,7 +2169,7 @@ def verify_archive(path: Path) -> dict:
             if manifest['kind'] == 'source':
                 required.update(('assets/cursors/at1-crystal.svg', 'tools/build_input_cursor.py'))
         if manifest['kind'] == 'player':
-            required |= {*RUNTIME_FILES, 'licenses/wgpu/LICENSE.MIT', 'licenses/wgpu/LICENSE.APACHE', 'licenses/wgpu/NOTICE'}
+            required |= {*RUNTIME_FILES, 'licenses/vulkan/LICENSE.MIT', 'licenses/vulkan/LICENSE.APACHE', 'licenses/vulkan/NOTICE'}
             ru_names = {name for _, name, *_ in RU_PACKAGES}
             ru_record = manifest['provenance'].get('ru_player_packages')
             if ru_record is not None and (not isinstance(ru_record, dict) or set(ru_record) != ru_names):
@@ -2429,7 +2429,7 @@ def verify_archive(path: Path) -> dict:
             hd_public = set(HD_NATIVE_SOURCES)
             if any(not isinstance(canonical.get(n), str) or not SHA.fullmatch(canonical[n]) for n in hd_public):
                 fail('archive native HD canonical source inventory missing')
-            expected_hd = {'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-wgpu',
+            expected_hd = {'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-vulkan',
                            'source_files': {n: canonical[n] for n in hd_public}}
             if manifest['kind'] == 'player' and provenance.get('native_hd') != expected_hd:
                 fail('archive native HD producer/source mismatch')
@@ -2543,7 +2543,7 @@ def export(args) -> dict:
                  getattr(args, 'game_data', None),
                  getattr(args, 'native_resources', None), getattr(args, 'texture_localization', None),
                  getattr(args, 'loose_resources', None),
-                 args.wgpu_notices, args.sdl_root, args.mingw_root):
+                 args.vulkan_notices, args.sdl_root, args.mingw_root):
         if root is not None and destination.resolve().is_relative_to(root.resolve()):
             fail('destination must be outside input trees')
     payload, manifest = prepare(args)
@@ -2632,7 +2632,7 @@ def parser():
     p.add_argument('--runtime-build', type=Path)
     p.add_argument('--mingw-root', type=Path, help='existing llvm-mingw distribution root, for license texts only')
     p.add_argument('--sdl-root', type=Path, help='existing SDL2 devel root, for SDL.h license only')
-    p.add_argument('--wgpu-notices', type=Path, help='reviewed LICENSE.MIT, LICENSE.APACHE, NOTICE plus third-party notices')
+    p.add_argument('--vulkan-notices', type=Path, help='reviewed LICENSE.MIT, LICENSE.APACHE, NOTICE plus third-party notices')
     p.add_argument('--game-data', type=Path,
                    help='native PLAYER only: bundle a validated disc.at1layout tree; retail RPK and music ship as named files')
     p.add_argument('--loose-resources', type=Path, help='PLAYER: directory produced by export_loose_resources.py from the retail title/battle roots')
@@ -2663,7 +2663,7 @@ def main(argv=None) -> int:
         else:
             required = ['runtime_source', 'destination']
             if args.player:
-                required += ['runtime_build', 'mingw_root', 'sdl_root', 'wgpu_notices']
+                required += ['runtime_build', 'mingw_root', 'sdl_root', 'vulkan_notices']
             for key in required:
                 if getattr(args, key) is None:
                     fail('required --' + key.replace('_', '-'))

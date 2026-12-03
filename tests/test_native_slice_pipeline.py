@@ -23,7 +23,7 @@ def export_args(test,player):
     a=ep.port.parser().parse_args(['--player' if player else '--source-only'])
     for key,value in dict(project=test.project,runtime_source=test.runtime,
         runtime_build=test.nb,mingw_root=test.mingw,
-        sdl_root=test.sdl,wgpu_notices=test.notices,destination=test.destination,
+        sdl_root=test.sdl,vulkan_notices=test.notices,destination=test.destination,
         runtime_binding=test.project/'config/runtime-text-binding.json').items():setattr(a,key,value)
     return a
 
