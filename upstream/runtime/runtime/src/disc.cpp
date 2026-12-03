@@ -258,10 +258,12 @@ std::optional<ArchiveMember> archive_member(std::string_view name) {
     return ArchiveMember{member->ordinal, member->bytes};
 }
 
-NativeRead prepare_archive_read(ArchiveMember member) {
+ArchiveRead prepare_archive_read(ArchiveMember member) {
     if (!g_native_layout || !member.bytes) return {};
-    return {g_mount, [layout = g_native_layout, member](void *out) {
-        layout->read_archive_member({member.ordinal, member.bytes}, out);
+    return {g_mount, [layout = g_native_layout, member] {
+        const hitch_history::Scope read("archive-resource", "native-io", 0, member.ordinal, member.bytes,
+                                      std::chrono::milliseconds(1));
+        return layout->archive_resource({member.ordinal, member.bytes});
     }};
 }
 

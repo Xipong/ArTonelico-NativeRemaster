@@ -22,6 +22,7 @@ constexpr std::uint32_t archive_rows = 0x3e6d88, archive_count = 2805;
 constexpr std::uint32_t cache_rows = 0xacd688, cache_count = 2900, cache_base = 0xacd664;
 constexpr std::uint32_t ready_bit = 0x10000;
 using Bytes = std::vector<std::uint8_t>;
+using Lease = std::shared_ptr<const Bytes>;
 
 bool guest_span(std::uint32_t address, std::uint32_t bytes) {
     return address >= 0x100000 && address < kRamSize && bytes <= kRamSize - address;
@@ -60,20 +61,21 @@ std::optional<Borrow> live_borrow(CacheTarget target) {
     return Borrow{row, address};
 }
 
-Bytes read(const disc::NativeRead &source, std::uint32_t size) {
+Lease read(const disc::ArchiveRead &source, std::uint32_t size) {
     if (!source.read) throw std::runtime_error("named archive source unavailable");
-    Bytes bytes(size);
-    source.read(bytes.data());
+    auto bytes = source.read();
+    if (!bytes || bytes->size() != size)
+        throw std::runtime_error("named archive source extent changed");
     return bytes;
 }
 
-// The worker owns only the mounted-file lease and transient bytes. A canceled
-// job cannot publish, and a taken result is released immediately after copy.
+// The worker owns a mounted-resource lease. A canceled job cannot publish;
+// the mount can retain the immutable payload after the guest releases it.
 class Worker {
     struct Job {
-        disc::NativeRead source;
+        disc::ArchiveRead source;
         std::uint32_t bytes;
-        std::promise<Bytes> result;
+        std::promise<Lease> result;
     };
 public:
     ~Worker() {
@@ -86,7 +88,7 @@ public:
         thread_.join();
     }
 
-    std::future<Bytes> submit(disc::NativeRead source, std::uint32_t bytes) {
+    std::future<Lease> submit(disc::ArchiveRead source, std::uint32_t bytes) {
         const std::lock_guard lock(mutex_);
         Job job{std::move(source), bytes, {}};
         auto result = job.result.get_future();
@@ -127,12 +129,12 @@ private:
 struct Pending {
     CacheTarget target;
     std::uint64_t mount;
-    std::future<Bytes> result;
+    std::future<Lease> result;
 };
 Worker worker;
 std::optional<Pending> pending;
 
-void start(CacheTarget target, disc::NativeRead source) {
+void start(CacheTarget target, disc::ArchiveRead source) {
     if (!source.read || pending)
         throw std::runtime_error("cannot admit named archive prefetch");
     const auto mount = source.mount;
@@ -160,7 +162,7 @@ bool finish(bool block) {
 
     auto result = std::move(pending->result);
     pending.reset();
-    publish(*destination, result.get());
+    publish(*destination, *result.get());
     return false;
 }
 }
@@ -194,7 +196,7 @@ void transfer(Cpu &cpu) {
     if (cpu.r[21].d[0] && destination) {
         start({*member, slot}, std::move(source));
     } else {
-        publish(destination.value_or(Borrow{0, end}), read(source, size));
+        publish(destination.value_or(Borrow{0, end}), *read(source, size));
     }
     cpu.r[14].d[0] = end;
 }

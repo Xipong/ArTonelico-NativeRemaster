@@ -41,13 +41,13 @@ std::optional<disc::ArchiveMember> disc::archive_member(std::string_view request
     return ArchiveMember{ordinal, static_cast<std::uint32_t>(payload.size())};
 }
 bool disc::native_read_current(std::uint64_t generation) { return generation == mount; }
-disc::NativeRead disc::prepare_archive_read(ArchiveMember member) {
+disc::ArchiveRead disc::prepare_archive_read(ArchiveMember member) {
     check(member.ordinal == ordinal && member.bytes == payload.size(), "incorrect named resource selection");
-    return {mount, [gate = storage_gate, fail = read_error](void *out) {
+    return {mount, [gate = storage_gate, fail = read_error] {
         ++reads;
         if (gate.valid()) gate.wait();
         if (fail) throw std::runtime_error("simulated named archive read failure");
-        std::memcpy(out, payload.data(), payload.size());
+        return std::make_shared<const std::vector<std::uint8_t>>(payload.begin(), payload.end());
     }};
 }
 }
