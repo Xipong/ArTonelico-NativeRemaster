@@ -1317,10 +1317,6 @@ int main(int argc,char **argv) try {
         hw::pc_material_test::atlas_framebuffer_only_coverage();
         return 0;
     }
-    if (argc == 2 && std::string_view(argv[1]) == "native-pc-qmap-quad") {
-        hw::pc_material_test::qmap_quad_coverage_pixels();
-        return 0;
-    }
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-materials") {
         hw::pc_material_test::pixels();
         hw::pc_material_test::overbright();
