@@ -43,7 +43,7 @@ pub unsafe extern "C" fn at1HalEncoderBeginComputePass(
         state: UnsafeCell::new(ComputeState {
             timestamps,
             pipeline: None,
-            groups: vec![None; 8],
+            groups: vec![None; MAX_BIND_GROUPS as usize],
             dirty: 0,
             pipeline_dirty: false,
             dependencies_dirty: true,

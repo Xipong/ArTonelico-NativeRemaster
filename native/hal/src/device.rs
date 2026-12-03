@@ -13,6 +13,10 @@ use std::{
     sync::atomic::AtomicUsize,
 };
 
+// Match the bounded state tables used by the game's command recorder.
+pub(crate) const MAX_BIND_GROUPS: u32 = 8;
+pub(crate) const MAX_VERTEX_BUFFERS: u32 = 16;
+
 pub(crate) struct Instance {
     pub entry: ash::Entry,
     pub raw: ash::Instance,
@@ -62,6 +66,7 @@ pub(crate) struct Adapter {
     pub instance: Arc<Instance>,
     pub raw: vk::PhysicalDevice,
     pub properties: vk::PhysicalDeviceProperties,
+    pub driver_id: vk::DriverId,
     pub memory_properties: vk::PhysicalDeviceMemoryProperties,
     pub queue_family: u32,
     pub timestamp_valid_bits: u32,
@@ -520,6 +525,7 @@ unsafe fn inspect_adapter(
         instance: instance.clone(),
         raw: physical,
         properties,
+        driver_id: driver.driver_id,
         memory_properties: instance.raw.get_physical_device_memory_properties(physical),
         queue_family,
         timestamp_valid_bits,
@@ -978,10 +984,11 @@ fn physical_limits(l: &vk::PhysicalDeviceLimits, max_buffer_size: u64) -> At1Hal
         maxTextureDimension2D: l.max_image_dimension2_d,
         maxTextureDimension3D: l.max_image_dimension3_d,
         maxTextureArrayLayers: l.max_image_array_layers,
-        maxBindGroups: l.max_bound_descriptor_sets,
+        maxBindGroups: l.max_bound_descriptor_sets.min(MAX_BIND_GROUPS),
         maxBindGroupsPlusVertexBuffers: l
             .max_bound_descriptor_sets
-            .saturating_add(l.max_vertex_input_bindings),
+            .min(MAX_BIND_GROUPS)
+            .saturating_add(l.max_vertex_input_bindings.min(MAX_VERTEX_BUFFERS)),
         maxBindingsPerBindGroup: l.max_per_stage_resources,
         maxDynamicUniformBuffersPerPipelineLayout: l.max_descriptor_set_uniform_buffers_dynamic,
         maxDynamicStorageBuffersPerPipelineLayout: l.max_descriptor_set_storage_buffers_dynamic,
@@ -994,7 +1001,7 @@ fn physical_limits(l: &vk::PhysicalDeviceLimits, max_buffer_size: u64) -> At1Hal
         maxStorageBufferBindingSize: u64::from(l.max_storage_buffer_range),
         minUniformBufferOffsetAlignment: l.min_uniform_buffer_offset_alignment as u32,
         minStorageBufferOffsetAlignment: l.min_storage_buffer_offset_alignment as u32,
-        maxVertexBuffers: l.max_vertex_input_bindings,
+        maxVertexBuffers: l.max_vertex_input_bindings.min(MAX_VERTEX_BUFFERS),
         maxBufferSize: max_buffer_size,
         maxVertexAttributes: l.max_vertex_input_attributes,
         maxVertexBufferArrayStride: l.max_vertex_input_binding_stride,
