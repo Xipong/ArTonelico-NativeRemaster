@@ -219,6 +219,8 @@ def main():
             selected = env | {'AT1_AUTHORED_DEPTH_SNAPSHOT_QA': '1'}
         submit_modes = ('0', '1') if fixture == 'resident-materials' else ('0',)
         configs = [(mode, {}) for mode in submit_modes]
+        if fixture == 'native-map-interlock':
+            configs.append(('0', {'AT1_VULKAN_MAP_INTERLOCK_QA': '1'}))
         if fixture == 'native-qmap-raster-depth':
             configs.append(('0', {'AT1_QMAP_RASTER_DEPTH_QA': '1'}))
         if fixture == 'native-world-pso-diagnostics':
