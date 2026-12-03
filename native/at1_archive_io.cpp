@@ -3,6 +3,7 @@
 #include "ps2/disc.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
+#include "ps2/at1_hitch_history.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -142,6 +143,8 @@ void start(CacheTarget target, disc::ArchiveRead source) {
 }
 
 void publish(Borrow target, const Bytes &bytes) {
+    const hitch_history::Scope publication("archive-publish", "ee", 0, target.address, bytes.size(),
+                                            std::chrono::milliseconds(1));
     copy_to_ram(target.address, bytes.data(), bytes.size());
     if (target.row) st32(target.row + 12, ld32(target.row + 12) | ready_bit);
 }
@@ -160,9 +163,16 @@ bool finish(bool block) {
     if (!block && pending->result.wait_for(std::chrono::seconds::zero()) != std::future_status::ready)
         return true;
 
+    const auto member = pending->target.member;
     auto result = std::move(pending->result);
     pending.reset();
-    publish(*destination, *result.get());
+    Lease bytes;
+    {
+        const hitch_history::Scope await("archive-await", "ee", 0, member.ordinal, member.bytes,
+                                         std::chrono::milliseconds(1));
+        bytes = result.get();
+    }
+    publish(*destination, *bytes);
     return false;
 }
 }
