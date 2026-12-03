@@ -12,7 +12,8 @@ import pytest
 
 import test_build_windows as bw
 from test_build_windows import game_cache, fixture_repo
-from test_instrumentation_composition import composed, PRIVATE, ROOT
+from test_instrumentation_composition import composed, ROOT
+from retail_test_inputs import private_path
 import test_package_port as ep
 
 R = ROOT/'upstream/runtime'
@@ -157,9 +158,11 @@ def test_real_historical_retained_cache(composed, tmp_path):
     # This assertion genuinely needs the frozen Windows archive and toolchain.
     # Fresh generated sources must not impersonate that historical oracle.
     _, _, stages, report = composed
-    prior = PRIVATE/'native-windows/retail-2f0a3fe2-native-remaster-v16i'
-    runtime = PRIVATE/'runtime-desktop-v2'
-    elf = PRIVATE/'retail-files/SLPS_256.04'
+    prior = private_path('native-windows/retail-2f0a3fe2-native-remaster-v16i')
+    runtime = private_path('runtime-desktop-v2')
+    elf = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
+    if prior is None or runtime is None or elf is None:
+        pytest.skip('explicit AT1_PRIVATE_ROOT required for historical retained-cache inputs')
     required = (prior/'build-receipt.json', prior/'build-cache/libps2game.a',
                 runtime/'runtime/include/ps2/generated.hpp', elf)
     missing = [str(path) for path in required if not path.is_file()]
