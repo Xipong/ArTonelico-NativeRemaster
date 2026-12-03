@@ -6,7 +6,7 @@
 #include "at1_geometry.hpp"
 #include "at1_hip_textures.hpp"
 #include "at1_actor_projection.hpp"
-#include "at1_battle_targets.hpp"
+#include "at1_battle_targets_source.hpp"
 #include "at1_field_collision.hpp"
 #include "at1_field_rooms.hpp"
 #include "at1_game_cadence.hpp"

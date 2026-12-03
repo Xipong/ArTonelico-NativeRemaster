@@ -53,6 +53,8 @@ def built_state_machine(tmp_path_factory):
               R / 'include/source_memory_revision.hpp', *(P / 'native' / name for name in (
                   'at1_native_resources.hpp', 'at1_resource_file.hpp', 'at1_native_lzr.hpp',
                   'at1_native_strings.hpp', 'at1_display_resources.hpp', 'at1_actor_projection.hpp',
+                  'at1_battle_targets.hpp', 'at1_battle_targets_source.hpp', 'at1_room_tick.hpp',
+                  'at1_room_tick_source.hpp',
                   'at1_field_collision.hpp', 'at1_field_grid.hpp', 'at1_geometry.hpp',
                   'at1_hse_timeline.hpp', 'at1_room_objects.hpp', 'at1_room_objects_source.hpp',
                   'at1_scene_registry.hpp')), *sources]
