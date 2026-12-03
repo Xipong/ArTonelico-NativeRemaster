@@ -306,7 +306,7 @@ std::uint64_t g_dispatches[kPipelines] = {}, g_submits = 0;
 std::uint64_t g_mip_setups = 0, g_mip_shapes = 0, g_filter_setups = 0, g_filter_shapes = 0;  // the mipmaps line of stats(): setups and shapes that read levels above 0 / only pick the filter per pixel
 
 // A spontaneous callback can run on a driver/library thread. Publish only a
-// terminal flag and bounded diagnostics: no exception, WGPU call or teardown.
+// terminal flag and bounded diagnostics: no exception, Vulkan call or teardown.
 std::atomic<bool> g_device_lost{false};
 void on_device_lost(At1HalDevice const *, At1HalDeviceLostReason reason, At1HalStringView message, void *) {
     if (reason == At1HalDeviceLostReason_CallbackCancelled || reason == At1HalDeviceLostReason_FailedCreation) return;
@@ -327,11 +327,37 @@ void require_live_device() {
     exit_failed_presentation();
 }
 
-void require_presented(At1HalStatus status, const char *route, std::uint64_t frame) {
+enum class SurfaceRecovery : unsigned { none, swapchain, surface };
+std::atomic<SurfaceRecovery> g_surface_recovery{SurfaceRecovery::none};
+
+bool surface_recovery_pending() {
+    return g_surface_recovery.load(std::memory_order_acquire)!=SurfaceRecovery::none;
+}
+void request_surface_recovery(SurfaceRecovery request) {
+    auto observed=g_surface_recovery.load(std::memory_order_relaxed);
+    while (observed<request && !g_surface_recovery.compare_exchange_weak(
+        observed,request,std::memory_order_release,std::memory_order_relaxed)) {}
+}
+void note_surface_acquire(unsigned status) {
+    if (status==At1HalSurfaceGetCurrentTextureStatus_Lost)
+        request_surface_recovery(SurfaceRecovery::surface);
+    else if (status==At1HalSurfaceGetCurrentTextureStatus_Outdated ||
+             status==At1HalSurfaceGetCurrentTextureStatus_Error ||
+             status==At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal)
+        request_surface_recovery(SurfaceRecovery::swapchain);
+}
+bool require_presented(At1HalStatus status, const char *route, std::uint64_t frame) {
     require_live_device();
-    if (status == At1HalStatus_Success) return;
-    // A failed present cannot acknowledge this picture. The HAL adapter has
-    // consumed its acquisition; keep this distinct from a retryable acquire.
+    if (status == At1HalStatus_Success) return true;
+    if (status==At1HalStatus_Outdated || status==At1HalStatus_SurfaceLost) {
+        // Present consumed this image. Retire this attempt negatively and let
+        // the render owner recover after the submit worker releases its job.
+        request_surface_recovery(status==At1HalStatus_SurfaceLost ?
+            SurfaceRecovery::surface : SurfaceRecovery::swapchain);
+        std::fprintf(stderr,"[gpu] surface recovery requested: route=%s frame=%llu status=%u\n",
+            route,static_cast<unsigned long long>(frame),static_cast<unsigned>(status));
+        return false;
+    }
     ::ps2::terminal_log::report("[gpu] terminal surface present failure: route=%s frame=%llu status=%u; refusing further native GPU work\n",
         route, static_cast<unsigned long long>(frame), static_cast<unsigned>(status));
     exit_failed_presentation();
@@ -1446,9 +1472,9 @@ void run(Job &j) {
             const LiveStep step{LiveStep::present, j.trace_route, j.trace_frame, 0, g_live_submissions.size};
             status = at1HalSurfacePresent(g_surface);
         }
-        require_presented(status, j.trace_route, j.present_frame);
-        acknowledge_present(j.present_frame,true,j.window_receipts,j.source_viewport_matches,j.side_balloon,j.pointer_geometry);
-        if (g_present_capture.pending()) g_present_capture.complete(g_device, true);
+        const bool shown=require_presented(status, j.trace_route, j.present_frame);
+        acknowledge_present(j.present_frame,shown,j.window_receipts,j.source_viewport_matches,j.side_balloon,j.pointer_geometry);
+        if (g_present_capture.pending()) g_present_capture.complete(g_device, shown);
         at1HalTextureViewRelease(j.view);
         at1HalTextureRelease(j.texture);
 
@@ -1523,8 +1549,10 @@ void loop() {
     for (;;) {
         wait_for_owner(0);
         run(g_state->job);
+        const auto notify=g_state->job.render_wake;
         g_state->busy.store(0,std::memory_order_release);
         wake_owner();
+        if (surface_recovery_pending() && notify) notify();
     }
 }
 
@@ -2539,6 +2567,9 @@ void attrs(std::uint32_t *rec, int n, const Vertex &v, bool fst, const Vertex *c
 Mode g_current_mode = Mode::off;
 
 static bool prepare_surface(const SurfaceTarget &target);
+static bool build_surface_pipelines();
+static bool rebuild_overlay_pipeline();
+static At1HalPresentMode choose_surface_mode(const At1HalSurfaceCapabilities &, int request, bool allow_auto);
 static bool window_scene_extents_fit(std::uint32_t width, std::uint32_t height, int percent);
 
 static bool surface_capabilities(At1HalAdapter adapter, At1HalSurfaceCapabilities &caps) {
@@ -3828,9 +3859,8 @@ void stats() {
 }
 
 namespace {
-// Windows Vulkan can wait for an older submission, an available FIFO image
-// and its native acquire fence in one call. Keep the wait off the render and
-// submit owners. Only the render owner touches live credits or presents.
+// Waiting for an available FIFO image stays off the render and submit
+// owners. Only the render owner touches live credits or presents.
 class RetainedAcquire {
     enum Phase : std::uint32_t { idle, acquiring, available, stopping };
 public:
@@ -3857,8 +3887,7 @@ public:
     bool ready() const { return phase.load(std::memory_order_acquire)==available; }
     Key key() const { return request; }
     PresentationClock::time_point source_cap() const { return original_due; }
-    bool needs_configuration() const { return abandoned; }
-    void configured() { abandoned=false; }
+    bool needs_configuration() const { return surface_recovery_pending(); }
 
     bool start(Key key,void (*wake)(),PresentationClock::time_point source_due) {
         if (!worker.joinable()) {
@@ -3883,12 +3912,11 @@ public:
         if (!active()) return;
         phase.wait(acquiring,std::memory_order_acquire);
         if (!ready()) return;
-        if (const auto texture=take().drawable.texture) {
-            at1HalTextureRelease(texture);
-            // Vulkan cannot return an abandoned image to its swapchain.
-            // Reconfigure before any new attempt on this drawable.
-            abandoned=true;
-        }
+        const auto cancelled=take();
+        note_surface_acquire(cancelled.drawable.status);
+        // Native swapchain maintenance releases an unused acquisition on
+        // its exact completion fence; the swapchain remains usable.
+        if (cancelled.drawable.texture) at1HalTextureRelease(cancelled.drawable.texture);
     }
 
     void wait_slice() {
@@ -3933,7 +3961,6 @@ private:
     PresentationClock::time_point original_due{};
     Result result;
     void (*completion)(){};
-    bool abandoned{};
     std::atomic<std::uint32_t> phase{idle};
     std::thread worker;
 } retained_acquire;
@@ -3950,6 +3977,43 @@ void configure_surface() {
     require_live_device();
     retained_acquire.cancel();
     post::drain();  // no present of the old swap chain may be in flight
+    bool format_changed=false;
+    const auto recovery=g_surface_recovery.exchange(SurfaceRecovery::none,std::memory_order_acq_rel);
+    if (recovery==SurfaceRecovery::surface) {
+        auto target=g_surface_target;
+        target.width=g_surface_width;
+        target.height=g_surface_height;
+        at1HalSurfaceRelease(std::exchange(g_surface,nullptr));
+        if (!prepare_surface(target)) {
+            ::ps2::terminal_log::report("%s","[gpu] native Vulkan surface recreation failed\n");
+            exit_failed_presentation();
+        }
+        At1HalSurfaceCapabilities caps=AT1_HAL_SURFACE_CAPABILITIES_INIT;
+        if (!surface_capabilities(g_adapter,caps)) {
+            at1HalSurfaceCapabilitiesFreeMembers(caps);
+            ::ps2::terminal_log::report("%s","[gpu] recreated surface is incompatible with the active Vulkan adapter\n");
+            exit_failed_presentation();
+        }
+        const auto formats=std::span(caps.formats,caps.formatCount);
+        if (std::find(formats.begin(),formats.end(),g_surface_format)==formats.end()) {
+            g_surface_format=caps.formats[0];
+            for (const auto format:formats)
+                if (format==At1HalTextureFormat_BGRA8Unorm || format==At1HalTextureFormat_RGBA8Unorm) {
+                    g_surface_format=format;
+                    break;
+                }
+            format_changed=true;
+        }
+        const auto modes=std::span(caps.presentModes,caps.presentModeCount);
+        if (std::find(modes.begin(),modes.end(),g_present_mode)==modes.end())
+            g_present_mode=choose_surface_mode(caps,0,true);
+        g_present_capture.configure(caps.usages,g_surface_format);
+        at1HalSurfaceCapabilitiesFreeMembers(caps);
+        if (g_present_mode==At1HalPresentMode_Undefined) {
+            ::ps2::terminal_log::report("%s","[gpu] recreated Vulkan surface has no compatible presentation mode\n");
+            exit_failed_presentation();
+        }
+    }
     motion::clear();
     g_retained_presented.store(false, std::memory_order_relaxed);
     if (g_surface_width > g_video_limits.maxTextureDimension2D || g_surface_height > g_video_limits.maxTextureDimension2D) {
@@ -3973,7 +4037,10 @@ void configure_surface() {
     if (g_frame_latency) config.maximumFrameLatency = g_frame_latency;
     require_live_device();
     at1HalSurfaceConfigure(g_surface, &config);
-    retained_acquire.configured();
+    if (format_changed && !build_surface_pipelines()) {
+        ::ps2::terminal_log::report("%s","[gpu] cannot rebuild presentation pipelines for the recreated surface\n");
+        exit_failed_presentation();
+    }
 }
 
 const char *present_mode_name(At1HalPresentMode mode) {
@@ -4110,6 +4177,10 @@ bool attach_surface(const SurfaceTarget &target) {
     g_surface_height = target.height;
     configure_surface();
 
+    return build_surface_pipelines();
+}
+
+static bool build_surface_pipelines() {
     At1HalShaderModuleDescriptor md = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
     md.code = view(kBlitShader);
     At1HalShaderModule module = at1HalCompileShader(g_device, &md);
@@ -4137,10 +4208,11 @@ bool attach_surface(const SurfaceTarget &target) {
     rd.vertex.module = module;
     rd.vertex.entryPoint = view("vs");
     rd.fragment = &fragment;
+    if (g_blit) at1HalRenderPipelineRelease(g_blit);
     g_blit = at1HalDeviceCreateRenderPipeline(g_device, &rd);
     at1HalShaderModuleRelease(module);
     at1HalPipelineLayoutRelease(pipeline_layout);
-    g_blit_params = make_buffer(32, At1HalBufferUsage_Uniform | At1HalBufferUsage_CopyDst);
+    if (!g_blit_params) g_blit_params = make_buffer(32, At1HalBufferUsage_Uniform | At1HalBufferUsage_CopyDst);
     post::g_blit_valid = false;
     if (g_blit_layout) at1HalBindGroupLayoutRelease(g_blit_layout);
     g_blit_layout = layout;
@@ -4151,13 +4223,9 @@ bool attach_surface(const SurfaceTarget &target) {
     // The first authored HUD must not compile shaders inside a queue message.
     // Resolve the attachment format and prepare both window compositors here.
     if (g_window_format != g_surface_format) {
-        encounter::retirements={};
-        g_pending_encounter_base={};
-        g_window_pictures.reset();
-        g_picture.window={};
-        for (auto &source:g_delayed_sources) source.picture.window={};
-        motion::clear();
-        g_window_payload_pool.clear();
+        // Only the attachment format changes. Identical descriptor layouts
+        // keep the retained HUD buffers, their source snapshots and receipts
+        // valid across native surface recreation.
         if (g_window_pipeline) at1HalRenderPipelineRelease(g_window_pipeline);
         if (g_window_layout) at1HalBindGroupLayoutRelease(g_window_layout);
         g_window_pipeline = nullptr;
@@ -4168,11 +4236,11 @@ bool attach_surface(const SurfaceTarget &target) {
     const bool window_ready = make_window_ui_pipeline();
     const auto ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
     std::fprintf(stderr,"[gpu] window UI pipeline prepared in %.2f ms (%s)\n",ms,window_ready ? "ready" : "unavailable");
-    return true;
+    return window_ready && rebuild_overlay_pipeline();
 }
 
 void resize_surface(std::uint32_t width, std::uint32_t height) {
-    if (!g_surface || (width == g_surface_width && height == g_surface_height)) return;
+    if (!g_surface || (width == g_surface_width && height == g_surface_height && !surface_recovery_pending())) return;
     if (!width || !height || width > g_video_limits.maxTextureDimension2D || height > g_video_limits.maxTextureDimension2D) {
         std::fprintf(stderr,"[video] declined unsupported resized drawable %ux%u\n",width,height);
         return;
@@ -4192,6 +4260,7 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
     if (!native_video::render_percent(std::to_string(render_percent).c_str(),checked) || frame_latency<0 || frame_latency>8)
         return "Invalid live presentation setting";
     if (!window_scene_extents_fit(width, height, checked)) return "Render scale exceeds GPU limits";
+    if (surface_recovery_pending()) configure_surface();
     At1HalSurfaceCapabilities caps=AT1_HAL_SURFACE_CAPABILITIES_INIT;
     const auto mode=surface_capabilities(g_adapter,caps) ? choose_surface_mode(caps,present_mode,present_mode==g_boot_present_request)
                                                         : At1HalPresentMode_Undefined;
@@ -4248,12 +4317,11 @@ struct PresentLog {
     }
 };
 
-// Getting the next picture of the swap chain can block: on NVIDIA with Wayland the driver waits for the compositor to give a buffer back.
-// The HAL adapter requests at most 1 s from acquire; Outdated and Lost mean the swap chain has
-// to be made again; Error means it is not configured; Occluded (Metal only) means the window is covered and nothing was acquired.
-// A picture that did not come is dropped (the game goes on, the screen keeps the old picture); the swap chain is made again only for
-// Outdated, Lost and Error, or after kTimeoutsBeforeReconfigure Timeouts in a row. Every problem (and every wait over kSlowMs) leaves a
-// line in the log: the first 20, then every 100th.
+// Vulkan acquisition can wait for the presentation engine to return an image.
+// The HAL requests at most one second. Outdated rebuilds the swapchain; Lost
+// recreates the native surface. An unavailable image retires this attempt
+// negatively while the last displayed picture remains visible. Consecutive
+// timeouts also request reconfiguration, with bounded diagnostic logging.
 constexpr double kSlowMs = 500.0;
 constexpr unsigned kTimeoutsBeforeReconfigure = 3;
 
@@ -4291,6 +4359,8 @@ bool note_acquire(unsigned status, double ms) {
                          success ? "" : ": this picture is dropped", reconfigure ? ", the swap chain is made again" : "");
         ++problems;
     }
+    note_surface_acquire(status);
+    if (reconfigure) request_surface_recovery(SurfaceRecovery::swapchain);
     return reconfigure;
 }
 
@@ -4426,8 +4496,8 @@ bool present(const DisplaySource &src, scene_source::Frame publication, int aspe
     // The ordered render queue holds the next seal during a surface acquire.
     // A direct owner crossing the same boundary must retire the drawable too.
     retained_acquire.cancel();
-    if (retained_acquire.needs_configuration() && !g_scheduled_presentation) configure_surface();
     post::drain(); // complete the old blit and surface attempt before reusing its fields
+    if (surface_recovery_pending()) configure_surface();
     refresh_motion_receipt();
     hw::scene_motion_audit(motion::trace(frame) ? frame : 0);
     const bool same_picture = g_scheduled_presentation && g_picture.available && source && g_picture.pointer_source == source;
@@ -4629,8 +4699,8 @@ bool present(const DisplaySource &src, scene_source::Frame publication, int aspe
     if ((st.status != At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal && st.status != At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal) || !st.texture) {
         if (st.texture) at1HalTextureRelease(st.texture);
         submit();  // the chip still gets the work; only the screen misses this picture
-        if (reconfigure) configure_surface();
         acknowledge_present(token, false);
+        if (reconfigure) configure_surface();
         return true;
     }
     At1HalTextureView target = at1HalTextureCreateView(st.texture, nullptr);
@@ -4656,10 +4726,9 @@ bool present(const DisplaySource &src, scene_source::Frame publication, int aspe
             const LiveStep step{LiveStep::present, "source-surface", frame, 0, g_live_submissions.size};
             status = at1HalSurfacePresent(g_surface);
         }
-        require_presented(status, "source-surface", frame);
-        // Browser implicit presentation is not an established native ack point.
-        acknowledge_present(token,true,g_encoded_window_receipts,g_picture.source_viewport_matches,g_picture.side_balloon,g_picture.pointer_geometry);
-        if (g_present_capture.pending()) g_present_capture.complete(g_device, true);
+        const bool shown=require_presented(status, "source-surface", frame);
+        acknowledge_present(token,shown,g_encoded_window_receipts,g_picture.source_viewport_matches,g_picture.side_balloon,g_picture.pointer_geometry);
+        if (g_present_capture.pending()) g_present_capture.complete(g_device, shown);
         ps2::hitch::enter_present_stage(nullptr);
         if (log.on) log.lap(log.present);
         if (const double ms = std::chrono::duration<double, std::milli>(PresentLog::Clock::now() - submit_from).count(); ms > kSlowMs) {
@@ -4742,7 +4811,7 @@ At1HalBuffer make_optional_overlay_buffer(std::uint64_t size,At1HalBufferUsage u
     return at1HalDeviceCreateBuffer(g_device,&desc);
 }
 
-bool make_overlay_pipeline(OverlayAllocation &pending) {
+bool make_overlay_pipeline(OverlayAllocation &pending,bool allocate_rect=true) {
     At1HalShaderModuleDescriptor md = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
     md.code = view(kOverlayShader);
     pending.module = at1HalCompileShader(g_device, &md);
@@ -4786,11 +4855,24 @@ bool make_overlay_pipeline(OverlayAllocation &pending) {
     rd.fragment = &fragment;
     pending.pipeline = at1HalDeviceCreateRenderPipeline(g_device, &rd);
     if (!pending.pipeline) return false;
-    pending.rect = make_optional_overlay_buffer(16,At1HalBufferUsage_Uniform|At1HalBufferUsage_CopyDst);
-    return pending.rect != nullptr;
+    if (allocate_rect)
+        pending.rect = make_optional_overlay_buffer(16,At1HalBufferUsage_Uniform|At1HalBufferUsage_CopyDst);
+    return !allocate_rect || pending.rect != nullptr;
 }
 
 }  // namespace
+
+static bool rebuild_overlay_pipeline() {
+    if (!g_overlay.pipeline || g_overlay.format==g_surface_format) return true;
+    OverlayAllocation pending;
+    if (!make_overlay_pipeline(pending,false)) return false;
+    // The overlay's pixel/rectangle buffers and compatible descriptor set
+    // still describe the exact visible menu. Replace only its target pipeline.
+    std::swap(g_overlay.pipeline,pending.pipeline);
+    std::swap(g_overlay.layout,pending.layout);
+    g_overlay.format=g_surface_format;
+    return true;
+}
 
 void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height, std::uint32_t x, std::uint32_t y) {
     // Do not rewrite buffers or commit a new generation while the worker
@@ -4806,8 +4888,7 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
     const std::uint64_t bytes=texels*4;
     const bool new_pipeline=!g_overlay.pipeline || g_overlay.format!=g_surface_format;
     if (new_pipeline || bytes>g_overlay.capacity || !g_overlay.group) {
-        // WGPU can return non-null error objects. No partial transaction is
-        // published until validation/OOM scopes and every handle are checked.
+        // Commit the replacement only when every native resource exists.
         OverlayAllocation pending;
         if (new_pipeline && !make_overlay_pipeline(pending)) { hide(); return; }
         const auto capacity=std::min(limit,std::max<std::uint64_t>(bytes,1u<<20));
@@ -5010,6 +5091,7 @@ bool scheduled_picture_available() {
     }
     if (!g_scheduled_presentation || !g_picture.available || !g_surface || !g_surface_width || !g_surface_height ||
         g_device_lost.load(std::memory_order_acquire)) return false;
+    if (surface_recovery_pending()) return post::try_idle();
     refresh_motion_receipt();
     return scheduled_picture_turn_available();
 }
@@ -5035,6 +5117,7 @@ struct AcquiredDrawable {
 PictureAdmission present_retained(bool handoff_idle = false, const AcquiredDrawable *acquired = nullptr);
 }
 PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw) {
+    if (surface_recovery_pending()) configure_surface();
     if (!scheduled_picture_available()) return PictureAdmission::no_work;
     if (g_present_inflight.load(std::memory_order_acquire)) return PictureAdmission::pending;
     if (redraw || scheduled_picture_needs_present()) {
@@ -5088,7 +5171,9 @@ PictureAdmission present_retained(bool handoff_idle, const AcquiredDrawable *acq
     require_live_device();
     if (!g_surface || !g_picture.available || !g_surface_width || !g_surface_height) return PictureAdmission::no_work;
     if (g_scheduled_presentation && g_present_inflight.load(std::memory_order_acquire)) return PictureAdmission::pending;
-    if (retained_acquire.needs_configuration()) configure_surface();
+    // A handoff already owns a drawable, including a suboptimal one. Present
+    // that acquisition before applying any deferred swapchain recovery.
+    if (!acquired && retained_acquire.needs_configuration()) configure_surface();
     const bool waiting_drawable=retained_acquire.active();
     if (waiting_drawable && (acquired || !retained_acquire.ready())) return PictureAdmission::pending;
     if (!handoff_idle) post::drain();
@@ -5203,8 +5288,8 @@ PictureAdmission present_retained(bool handoff_idle, const AcquiredDrawable *acq
     if ((st.status != At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal && st.status != At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal) || !st.texture) {
         if (st.texture) at1HalTextureRelease(st.texture);
         source_ledger.record("acquire-failed",frame,0,picture.motion_deadline,st.status);
-        if (reconfigure) configure_surface();
         acknowledge_present(frame, false);
+        if (reconfigure) configure_surface();
         return PictureAdmission::rejected;
     }
     At1HalTextureView target = acquired ? acquired->view : at1HalTextureCreateView(st.texture, nullptr);
@@ -5230,13 +5315,13 @@ PictureAdmission present_retained(bool handoff_idle, const AcquiredDrawable *acq
         wt::Scope s(wt::kPresent);
         status = at1HalSurfacePresent(g_surface);
     }
-    require_presented(status, "retained", picture.frame);
-    acknowledge_present(frame,true,g_encoded_window_receipts,picture.source_viewport_matches,picture.side_balloon,picture.pointer_geometry);
-    if (g_present_capture.pending()) g_present_capture.complete(g_device, true);
+    const bool shown=require_presented(status, "retained", picture.frame);
+    acknowledge_present(frame,shown,g_encoded_window_receipts,picture.source_viewport_matches,picture.side_balloon,picture.pointer_geometry);
+    if (g_present_capture.pending()) g_present_capture.complete(g_device, shown);
     at1HalTextureViewRelease(target);
     at1HalTextureRelease(st.texture);
     poll_finished_present<true>();
-    return PictureAdmission::completed;
+    return shown ? PictureAdmission::completed : PictureAdmission::rejected;
 }
 
 SceneMotionWitness &motion_witness() {
@@ -5325,6 +5410,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
         tail_trace::event("motion-surface-acquire",pair.after,requested.ordinal,drawable.status,
                           acquire_begin,PresentationClock::now());
     require_live_device();
+    note_surface_acquire(drawable.status);
     if (!drawable.texture || (drawable.status!=At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal &&
                               drawable.status!=At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal)) {
         if (drawable.texture) at1HalTextureRelease(drawable.texture);
@@ -5399,7 +5485,15 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
     if (trace_surface)
         tail_trace::event("motion-surface-present",pair.after,requested.ordinal,result,
                           present_begin,PresentationClock::now());
-    require_presented(result,"motion-blit",pair.after);
+    if (!require_presented(result,"motion-blit",pair.after)) {
+        host_presentation::completed(false,0);
+        at1::window_ui::commit_presented(receipts,false);
+        if (sampled) motion_witness().presented(result);
+        at1HalTextureViewRelease(view);
+        at1HalTextureRelease(drawable.texture);
+        poll_finished_present<true>();
+        return PictureAdmission::rejected;
+    }
     // A mixed replay can name its endpoint sources. Field input qualifies
     // both original cameras before using a click made on the replay.
     auto visible_ui=left.pointer_geometry;
