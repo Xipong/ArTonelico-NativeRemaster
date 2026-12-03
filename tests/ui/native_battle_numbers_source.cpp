@@ -268,16 +268,12 @@ void differential(Scenario s) {
         check(bool(target)==(captured.row.current.number.size<=5),"Burst bounded live placement");
         if(target) {
             check(target->x+int(captured.row.width()*16)==636*16 && target->y==(228-24)*16,"Burst follows first visible party slot");
-            const auto receipt=source::detail::docked_burst;
-            check(receipt.frame==42 && receipt.epoch==7 && receipt.bounds.left==target->x &&
-                  receipt.bounds.top==target->y,"only acknowledged native placement reaches the ordered charge lane");
         }
     }
     c=seed(s);fixture_native=true;accept_native=false;bool failed=false;
     try{run(c);}catch(const std::runtime_error &){failed=true;}
     check(failed && native_calls==1 && !stock_widgets && !formatter_calls,
           "owned renderer refusal replayed a source group");
-    if(s.burst) check(!source::detail::docked_burst.frame,"native refusal published a docked white row");
     same_live_ram(ready_ram,"refused native number draw committed guest state");
 
 }

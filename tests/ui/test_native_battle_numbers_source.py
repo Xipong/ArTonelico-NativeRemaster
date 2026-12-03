@@ -130,5 +130,6 @@ def test_native_battle_number_source(raw_aot, tmp_path):
                     '-I' + str(ROOT / 'tests'),
                     '-I' + str(ROOT / 'upstream/runtime/runtime/src'),
                     '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+                    '-I' + str(ROOT / 'upstream/runtime/engine/include'),
                     str(cpp), str(ROOT / 'native/at1_widescreen.cpp'), '-o', str(binary)], check=True)
     subprocess.run([str(binary), os.environ['AT1_ELF']], check=True)

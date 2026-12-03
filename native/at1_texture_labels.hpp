@@ -11,7 +11,7 @@ namespace ps2::at1_texture_labels {
 enum class CaptionStyle : std::uint8_t {
     menu, status_gradient, status_neutral, system_option, save_empty, formation, shop_category,
     command, heading, stat, map_place, map_selected, map_town, result_name, result_recovery, enemy_name,
-    charge_harmony, charge_boost, charge_level, turn_marker,
+    charge_harmony, charge_boost, charge_level, charge_multiplier, turn_marker,
 };
 struct Source {
     std::uint32_t sprite;
@@ -48,6 +48,9 @@ bool draw_stretched_source(Cpu &,const Binding &,screen_source::Draw &);
 // The slot carousel publishes via the native projected strip writer.
 using ProjectedSaveCaption = void (*)(Cpu &,const Binding &,screen_source::Draw &);
 inline constinit ProjectedSaveCaption projected_save_caption = nullptr;
+// The centered type-22 charge run uses the same resident ink as its percent sign.
+using ChargeGlyph = void (*)(Cpu &, unsigned glyph, screen_source::Draw &);
+inline constinit ChargeGlyph charge_glyph = nullptr;
 struct Counters { std::uint64_t loaded{}, matched{}, submitted{}, refused{}, layout_refused{}, font_glyphs{}, prepared{}; };
 Counters counters();
 }

@@ -6,6 +6,7 @@
 #include "at1_primitive_source.hpp"
 #include "at1_ui_screen.hpp"
 #include "at1_texture_labels.hpp"
+#include "at1_font_source.hpp"
 #include "at1_map_captions.hpp"
 #include "at1_result_captions.hpp"
 #include "at1_tim2_transfer.hpp"
@@ -42,7 +43,7 @@ void check(bool value,std::source_location at=std::source_location::current()) {
 std::uint64_t frame(){return 42;}
 std::vector<screen_source::Draw> draws;
 bool capture(Cpu &,const screen_source::Draw &draw){draws.push_back(draw);return true;}
-unsigned result_uploads{}, charge_uploads{}, title_uploads{}, save_empty_uploads{}, map_uploads{}, panel_uploads{};
+unsigned result_uploads{}, charge_uploads{}, charge_atlas_uploads{}, title_uploads{}, save_empty_uploads{}, map_uploads{}, panel_uploads{};
 unsigned category_uploads{};
 bool capture_caption_image(Cpu &,unsigned context,const at1_tim2_transfer::Upload &image) {
     namespace result=at1::result_captions;
@@ -105,6 +106,23 @@ bool capture_caption_image(Cpu &,unsigned context,const at1_tim2_transfer::Uploa
     }
     if ((image.source.object>>48)==0xca12) {
         const auto row=image.source.object&0xffff;
+        if(row==4) {
+            check(image.width==512 && image.height==512);
+            const auto ink=[&](unsigned x,unsigned y,unsigned w) {
+                unsigned solid=0, antialiased=0;
+                for(unsigned j=0;j<36*4;++j)for(unsigned i=0;i<w*4;++i) {
+                    const auto *color=image.pixels.data()+4*((y+j)*image.width+x+i);
+                    check(color[3]<=128);
+                    solid+=color[3]==128;
+                    antialiased+=color[3]>0 && color[3]<128;
+                }
+                check(solid>1000 && antialiased>100);
+            };
+            for(unsigned i=0;i<10;++i)ink((1+i%4*31)*4,(1+i/4*38)*4,30);
+            ink(64*4,77*4,41);
+            ++charge_atlas_uploads;
+            return true;
+        }
         check(row>=1 && row<=3);
         const std::array<std::array<unsigned,3>,3> edges{{{220,0,133},{106,0,148},{123,10,5}}};
         unsigned matched=0;
@@ -468,6 +486,45 @@ int main(int argc,char **argv)try {
         ++cases;
     }
     check(charge_uploads==3);
+    // The effect's sign reaches the type-7 writer; the live decimal run
+    // reaches the centered type-22 number writer at the same ordered slot.
+    auto percent=prepare_charge(0x4a8058,0x307a58,16);
+    caption_aot::native_stretched(percent);
+    check(draws.size()==1 && draws[0].paint && charge_atlas_uploads==1);
+    const auto charge_atlas=draws.front().paint->texture;
+    check(draws.front().paint->uv[0]/64==64 && draws.front().paint->uv[1]/64==77);
+    const auto run=[&](unsigned caller) {
+        draws.clear();
+        constexpr auto sp=outer-8192;
+        constexpr std::array<unsigned,3> digits{1,9,0};
+        Cpu c{};
+        set32(c.r[29],sp);set32(c.r[21],digits.size());
+        for(unsigned i=0;i<digits.size();++i) {
+            st32(sp+16*i,0x4a1940+20*digits[i]);
+            st16(sp+16*i+8,416+30*i);st16(sp+16*i+10,125);
+            st8(sp+16*i+12,96);
+        }
+        st64(sp+4216,0x119a88);st64(sp+4224,0x11a848);st32(sp+4280,0x4a8088);
+        st64(sp+4296,0x11ba30);st64(sp+4336,0x117c90);st64(sp+6568,0x1163f4);
+        st64(sp+6608,0x11907c);st64(sp+6624,caller);st64(sp+6648,0x2f41c4);
+        st64(sp+6672,0x1cf4b4);st32(0xa76d54,0x3f800000);st32(0xa76d58,0x3f800000);
+        st32(0xa7a764,128);st32(0xa7a768,128);st32(0xa7a774,128);
+        at1_font_source::numbers(c);
+        check(draws.size()==digits.size() && c.r[23].w[0]==digits.size());
+        for(unsigned i=0;i<digits.size();++i) {
+            const auto &draw=draws[i];
+            check(draw.vertices[0].x==(1728+416+30*i)*16 && draw.vertices[0].y==(1824+125)*16);
+            check(draw.vertices[1].x==draw.vertices[0].x+30*16 && draw.vertices[1].y==draw.vertices[0].y+36*16);
+            check((draw.vertices[0].rgba>>24)==96);
+            if(caller!=0x307a58) {check(!draw.paint);continue;}
+            check(draw.paint && draw.paint->texture==charge_atlas);
+            check(draw.paint->uv[0]/64==1+digits[i]%4*31 && draw.paint->uv[1]/64==1+digits[i]/4*38);
+            check(draw.paint->uv[2]-draw.paint->uv[0]==30*64 && draw.paint->uv[3]-draw.paint->uv[1]==36*64);
+        }
+        check(charge_atlas_uploads==1);
+    };
+    run(0x307a58);
+    run(0x307b28);
     auto wrong_charge=prepare_charge(0x4a80e8,0x307a28,16);caption_aot::native_stretched(wrong_charge);
     check(draws.size()==1 && !draws[0].paint);
     for(unsigned bad:{1u,2u,3u}) {
