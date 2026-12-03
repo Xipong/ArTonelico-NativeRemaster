@@ -22,6 +22,7 @@ import instrument_hip_texture_units as hip_textures
 import instrument_pointer_units as pointer_source
 import instrument_room_objects as room_objects
 import instrument_field_rooms as field_rooms
+import instrument_field_movement as field_movement
 from instrument_fastboot_units import plain_path, read_inputs, load_binding, sha
 
 PROFILE = profiles.load_profile()
@@ -508,6 +509,7 @@ def validate(files, elf):
     instrument_field_support(files[FIELD_SUPPORT_OWNER].decode(), image)
     for unit in room_objects.SPANS:
         room_objects.instrument_unit(files[unit].decode(), unit, image)
+    field_movement.validate(files, image)
     display_source.validate(files, data)
     hip_textures.validate(files, data)
     text = files[OWNER].decode('utf-8')
@@ -712,6 +714,9 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
     # distinct NPC author is replaced. Keep both substitutions on that unit.
     for owner in (SCENE_OWNER, ACTOR_DEBUG_OWNER):
         transformed[owner]=instrument_scene_registry(transformed[owner].decode(), owner).encode()
+    movement_rules = field_movement.coverage_rules(collision_image)
+    for unit in field_movement.SPANS:
+        transformed[unit] = field_movement.instrument_unit(transformed[unit].decode(), unit, movement_rules).encode()
     receipt=dict(format='at1-resource-aot-output-v1',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
@@ -747,6 +752,7 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                '00160E74':'compiled offscreen field appearance and material state effects',
                '0019F730':'publish native collision field after authored base cells and room overlays are complete',
                '001A6668':'native support under the actor footprint using the resolved collision field',
+               '001A3B4C':'native field movement through ordered terrain, actor and room-object contacts',
                '001A6F50':'retire layer covering loop used only by the replaced support query',
                '001B2DA8':'select active room object membership without publishing a guest table',
                '001B0B04':'retire active room membership after gameplay teardown',
