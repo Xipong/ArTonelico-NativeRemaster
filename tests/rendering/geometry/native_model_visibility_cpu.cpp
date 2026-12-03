@@ -509,6 +509,12 @@ void check_hierarchy_and_attachment() {
     state::Writer checkpoint;
     hip_pose::clip_state(checkpoint);
     at1_geometry::world_resources.clear();
+    state::Reader truncated(checkpoint.out.data(),checkpoint.out.size()-1);
+    bool refused=false;
+    try { hip_pose::clip_state(truncated); }
+    catch(const std::runtime_error &) { refused=true; }
+    check(refused && hip_pose::clip_transforms(pose_clips)->rows[0].world==source_before,
+          "truncated Clip state leaves the source pose intact");
     state::Reader restored(checkpoint.out.data(),checkpoint.out.size());
     hip_pose::clip_state(restored);
     const auto live_pose=hip_pose::clip_transforms(pose_clips);
