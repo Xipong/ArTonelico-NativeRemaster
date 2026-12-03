@@ -110,7 +110,11 @@ void verify_charge_source(bool placed) {
                 const auto stage_x=[](unsigned x) {
                     return ::at1::ui_coordinates::source::wide_x(double(x)/16-1728);
                 };
-                check(stage_x(q[0])>=437.9 && stage_x(q[2])<=632.01 &&
+                // The rail begins at source x=438 in classic mode. Its
+                // projected left edge responds to wider stage apertures.
+                const auto rail_left=std::max(::at1::ui_coordinates::source::wide_x(438),
+                    632.0-255.0*::at1::camera::active_x_scale());
+                check(stage_x(q[0])>=rail_left-.1 && stage_x(q[2])<=632.01 &&
                       q[1]>=(1824+top)*16 && q[3]<=(1824+bottom)*16 && q[0]<q[2] && q[1]<q[3],
                       "owned charge ink stays in its responsive slot above the action title");
             }
