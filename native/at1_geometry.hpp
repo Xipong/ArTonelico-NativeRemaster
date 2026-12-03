@@ -96,6 +96,7 @@ public:
     // The writer and all users of the revision belong to the EE owner.
     // Zero invalidates a lease when its allocation or RAM epoch ends.
     struct InputRevision { std::uint64_t value{1}; };
+    struct InputChange { bool pending{}; };
 private:
     // A source allocation can have distinct decoded types and input contexts.
     template<class T> inline static const unsigned char type_id_{};
@@ -121,6 +122,10 @@ private:
         void mark_dirty(unsigned first,unsigned last) noexcept {
             if(input_revision) {
                 if(input_revision->value)++input_revision->value;
+                std::erase_if(changes,[](const auto &subscriber) {
+                    if(auto input=subscriber.lock()) {input->pending=true;return false;}
+                    return true;
+                });
                 return;
             }
             if(dirty())first=std::min(first,dirty_first);
@@ -139,8 +144,11 @@ private:
         std::shared_ptr<const void> object;
         std::vector<std::pair<std::uint32_t,unsigned>> geometry_ranges;
         std::shared_ptr<InputRevision> input_revision;
+        std::vector<std::weak_ptr<InputChange>> changes;
         ~View() {
             if(input_revision)input_revision->value=0;
+            for(const auto &subscriber:changes)
+                if(auto input=subscriber.lock())input->pending=true;
         }
         using MaterialParent=std::weak_ptr<const scene_source::WorldMaterial>;
         std::vector<std::pair<MaterialParent,std::shared_ptr<const scene_source::WorldMaterial>>>
@@ -341,12 +349,14 @@ public:
     // write once, without the RAM writer visiting every dependent placement.
     template<class T>
     std::shared_ptr<const InputRevision> watch_input(std::uint32_t source,unsigned bytes,
-            std::initializer_list<std::pair<std::uint32_t,unsigned>> ranges={}) {
-        return watch_input<T>(source,bytes,std::span(ranges.begin(),ranges.end()));
+            std::initializer_list<std::pair<std::uint32_t,unsigned>> ranges={},
+            const std::shared_ptr<InputChange> &change={}) {
+        return watch_input<T>(source,bytes,std::span(ranges.begin(),ranges.end()),change);
     }
     template<class T>
     std::shared_ptr<const InputRevision> watch_input(std::uint32_t source,unsigned bytes,
-            std::span<const std::pair<std::uint32_t,unsigned>> ranges) {
+            std::span<const std::pair<std::uint32_t,unsigned>> ranges,
+            const std::shared_ptr<InputChange> &change={}) {
         const auto address=ram_address::offset(source);
         for(const auto &[first,count]:ranges)
             if(first<address || !count || std::uint64_t(first)+count>std::uint64_t(address)+bytes)return {};
@@ -358,7 +368,12 @@ public:
             view->mark_clean();
         } else if(!std::equal(ranges.begin(),ranges.end(),view->geometry_ranges.begin(),view->geometry_ranges.end())) {
             view->geometry_ranges.assign(ranges.begin(),ranges.end());
-            ++view->input_revision->value;
+            view->mark_dirty(0,bytes);
+        }
+        if(change) {
+            std::erase_if(view->changes,[](const auto &other){return other.expired();});
+            if(std::ranges::none_of(view->changes,[&](const auto &other){return other.lock()==change;}))
+                view->changes.push_back(change);
         }
         return view->input_revision;
     }

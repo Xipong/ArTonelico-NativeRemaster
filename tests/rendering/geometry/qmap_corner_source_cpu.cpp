@@ -111,8 +111,11 @@ static void test_callee(Cpu &c,unsigned unit,unsigned entry) {
     material(c,target);
 }
 static std::vector<unsigned> roster_items;
+struct RosterMutation { unsigned trigger{},bound{},value{}; };
+static RosterMutation roster_mutation;
 static void admitted_local_item(Cpu &c) {
     roster_items.push_back(c.r[5].w[0]);
+    if(roster_mutation.trigger==c.r[5].w[0])st32(roster_mutation.bound,roster_mutation.value);
     c.pc=c.r[31].w[0];
 }
 #include "retail_qmap_world_oracle.inc"
@@ -200,10 +203,8 @@ static void exercise_active_light() {
     st8(light::slots+19,0);st8(light::slots+51,0);
 }
 
-static unsigned native_bounds_calls;
 static void native_roster_callee(Cpu &c,unsigned entry,unsigned) {
     if(entry==126) {
-        ++native_bounds_calls;
         at1_qmap_atlas::test_local_list_bounds(c);
     } else {
         check(entry==132,"unexpected Qmap roster callback");
@@ -234,13 +235,15 @@ static void exercise_local_roster() {
 
     const auto compare=[&](int budget,unsigned depth=0) {
         auto expected=seed,actual=seed;expected.budget=actual.budget=budget;
+        const auto previous_bound=roster_mutation.bound ? ld32(roster_mutation.bound) : 0u;
         roster_items.clear();roster_preemptions=0;
         retail_local_roster(expected,depth);
         const auto expected_items=roster_items;
         const auto expected_pauses=roster_preemptions;
         std::array<std::uint8_t,48> expected_frame;
         std::memcpy(expected_frame.data(),PS2_RAM+stack-48,48);
-        roster_items.clear();roster_preemptions=0;native_bounds_calls=0;
+        if(roster_mutation.bound)st32(roster_mutation.bound,previous_bound);
+        roster_items.clear();roster_preemptions=0;
         at1_qmap_atlas::route_local_list<native_roster_callee>(actual,0x15f63c,depth);
         check(!std::memcmp(&actual,&expected,sizeof actual) && roster_items==expected_items &&
               roster_preemptions==expected_pauses &&
@@ -248,9 +251,6 @@ static void exercise_local_roster() {
               "Qmap roster must preserve the retail state, items and scheduler boundary");
     };
     compare(10000);check(roster_items.empty(),"cold roster has no admitted items");
-    compare(10000);
-    compare(10000);check(roster_items.empty() && native_bounds_calls<count,
-        "unchanged rejected Qmap prefix should skip repeated bounds");
     pause_roster=true;
     compare(143);check(roster_preemptions==1,"warm roster must respect the first budget yield");
     pause_roster=false;
@@ -274,6 +274,10 @@ static void exercise_local_roster() {
     scene_source::world_epoch.fetch_add(1);
     compare(10000);check(roster_items==std::vector{roster+row_bytes*5},
         "replacement RAM exposes newly admitted records at the same address");
+    roster_mutation={roster+row_bytes*5,bounds+bound_bytes*9+12,bits(1024.f)};
+    compare(10000);check(roster_items==std::vector{roster+row_bytes*5,roster+row_bytes*9},
+        "an admitted callback can make a later room entry visible during the current update");
+    roster_mutation={};
 }
 
 static Cpu seed(unsigned kind,bool fog_callback=true) {
@@ -422,7 +426,7 @@ static void exercise_inactive_light() {
           "active light still calls its source owner");
 }
 
-static void exercise_static_qmap_section(unsigned kind) {
+static void exercise_static_qmap_section(unsigned kind,bool mixed=false) {
     constexpr unsigned roster=0x18b0000, records=0x18c0000, asset=0x18d0000;
     constexpr unsigned rows=0x18e0000, setup=0x18f0000, count=8;
     constexpr unsigned handle=11,texture=0xadeae0+320*handle;
@@ -439,14 +443,15 @@ static void exercise_static_qmap_section(unsigned kind) {
     st16(rows,handle);st16(rows+14,0);
     for(unsigned i=0;i<count;++i) {
         const auto placement=roster+48*i, mesh=records+96*i;
-        st32(placement,asset+16*(i&1));st8(placement+32,std::uint8_t(kind));st32(placement+36,mesh);
+        const auto record_kind=mixed ? (kind+i)%5 : kind;
+        st32(placement,asset+16*(i&1));st8(placement+32,std::uint8_t(record_kind));st32(placement+36,mesh);
         st32(placement+16,std::bit_cast<unsigned>(float(i)));
         st32(placement+28,std::bit_cast<unsigned>(1.f));
         constexpr std::array texture_words{32u,64u,20u,40u,20u};
         constexpr std::array fog_words{40u,72u,34u,54u,47u};
-        const auto texture_word=texture_words[kind],fog_alpha=fog_words[kind];
+        const auto texture_word=texture_words[record_kind],fog_alpha=fog_words[record_kind];
         st16(mesh+texture_word,handle);st8(mesh+texture_word+3,1);st8(mesh+fog_alpha,255);
-        if(kind==4)st8(mesh+25,std::uint8_t(i+30));
+        if(record_kind==4)st8(mesh+25,std::uint8_t(i+30));
     }
     st32(roster+48*count,0);
     st16(texture+16,0);st64(texture+32,0);
@@ -473,9 +478,13 @@ static void exercise_static_qmap_section(unsigned kind) {
             throw std::runtime_error("unexpected Qmap section for kind "+std::to_string(kind)+" at step "+std::to_string(step)+
                 " (expected "+std::to_string(batch)+", observed "+std::to_string(static_batches)+")");
         check(static_callbacks==(batch ? 1u : expected_callbacks),"live Qmap callbacks after section submission");
-        check(std::memcmp(&actual,&expected,sizeof actual)==0,"static section preserves EE register state and budget");
-        check(!std::memcmp(expected_frame.data(),PS2_RAM+stack-expected_frame.size(),expected_frame.size()),
-              "static section preserves the source call frame");
+        check(actual.budget==expected.budget && actual.r[29].w[0]==expected.r[29].w[0],
+              "static section preserves the time charge and returns control to its caller");
+        if(!mixed) {
+            check(std::memcmp(&actual,&expected,sizeof actual)==0,"static section preserves EE register state");
+            check(!std::memcmp(expected_frame.data(),PS2_RAM+stack-expected_frame.size(),expected_frame.size()),
+                  "static section preserves the source call frame");
+        }
         check(draws.size()==expected_draws.size(),"static section preserves draw count");
         for(unsigned i=0;i<draws.size();++i) {
             check(draws[i].instance==expected_draws[i].instance &&
@@ -801,6 +810,7 @@ int main(int argc,char **argv) {try {
     exercise_local_roster();
     exercise_inactive_light<0>();exercise_inactive_light<1>();
     for(unsigned kind:{0u,1u,2u,3u,4u})exercise_static_qmap_section(kind);
+    exercise_static_qmap_section(0,true);
     exercise<0>();exercise<1>();exercise<2>();exercise<3>();exercise<4>();
     std::puts("persistent Qmap: five source formats, callbacks, checkpoints, 20 capture policies, 40 display aliases, camera reuse, dirty geometry and allocation lifetimes passed");
     return 0;

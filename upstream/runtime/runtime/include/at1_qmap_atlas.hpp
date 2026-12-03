@@ -724,15 +724,103 @@ inline FieldRegistryProjection field_registry_projection;
 
 // The main field roster checks registry state before it projects an anchor.
 enum class RegistryMember { end, skip, candidate };
+
+// Room membership changes with field registration and scripts. The index
+// keeps those changes independent of camera-driven residency and animation.
+class FieldRoomMembership {
+public:
+    static constexpr unsigned table=0xd11e98, max_rooms=2048;
+    struct Room {
+        unsigned address{},flags{};
+        unsigned next_candidate{};
+
+        [[nodiscard]] bool active() const noexcept {return (flags&0x300u)==0x100u;}
+    };
+
+    void refresh() {
+        const auto epoch=scene_source::world_epoch.load(std::memory_order_acquire);
+        if(epoch==epoch_ && input_ && !input_->pending)return;
+        epoch_=epoch;
+        input_=std::make_shared<at1_geometry::WorldResources::InputChange>();
+        auto &resources=at1_geometry::world_resources;
+        const auto dependency=resources.watch_input<FieldRoomMembership>(table,4*max_rooms,
+            {{table,4*max_rooms}},input_);
+        size_=0;
+        if(!dependency)return;
+        while(size_<max_rooms) {
+            const auto address=ld32(table+4*size_);
+            if(address && (!field_camera::span(address,44) ||
+               !resources.watch_input<Room>(address+40,4,{{address+40,4}},input_)))break;
+            rooms_[size_++]={address,address ? ld32(address+40) : 0u,0};
+            if(!address)break;
+        }
+
+        auto next=size_;
+        for(auto index=size_;index>0;) {
+            auto &room=rooms_[--index];
+            if(!room.address || room.active())next=index;
+            room.next_candidate=next;
+        }
+        for(unsigned index=0;index<size_;++index) {
+            const auto &room=rooms_[index];
+            // Charging a completed inactive entry includes the generated
+            // loop's branch to the next membership test.
+            const auto cost=(room.flags&0x100u) ? 16u : 13u;
+            charges_[index+1]=charges_[index]+cost;
+        }
+    }
+
+    [[nodiscard]] const Room *at(unsigned index) const noexcept {
+        return index<size_ ? &rooms_[index] : nullptr;
+    }
+
+    template<bool Begin>
+    [[nodiscard]] unsigned advance_inactive(Cpu &c,unsigned index) const noexcept {
+        const auto *room=at(index);
+        if(!room || !room->address || room->active() || c.budget<0)return index;
+        const auto limit=std::min(room->next_candidate,max_rooms-1);
+        if(index>=limit)return index;
+        const auto first=charges_.begin()+index;
+        const auto last=charges_.begin()+limit+1;
+        const auto budget=std::uint64_t(*first)+unsigned(c.budget)+unsigned(!Begin);
+        const auto end=std::upper_bound(first+1,last,budget)-1;
+        if(end==first)return index;
+        c.budget-=int(*end-*first)-int(!Begin);
+        index=unsigned(end-charges_.begin());
+        set32(c.r[17],index);
+        return index;
+    }
+
+private:
+    unsigned size_{};
+    std::uint64_t epoch_{};
+    std::shared_ptr<at1_geometry::WorldResources::InputChange> input_;
+    std::array<Room,max_rooms> rooms_{};
+    std::array<unsigned,max_rooms+1> charges_{};
+};
+
+inline FieldRoomMembership field_room_membership;
+
 template<bool Begin>
 inline RegistryMember select_field_registry_member(Cpu &c) { // 0x1B0090 / 0x1B0094
     auto &r=c.r;
-    if constexpr(Begin){r[14].sd[0]=0xD10000;--c.budget;}
+    auto index=r[17].w[0];
+    const FieldRoomMembership::Room *room=nullptr;
+    const auto canonical=(Begin || r[14].w[0]==0xd10000u) && r[15].w[0]==index*4 &&
+        index<FieldRoomMembership::max_rooms;
+    const auto current=index;
+    if(canonical) {
+        field_room_membership.refresh();
+        index=field_room_membership.advance_inactive<Begin>(c,index);
+        room=field_room_membership.at(index);
+    }
+    if(Begin || index!=current){r[14].sd[0]=0xD10000;--c.budget;}
+    if(index!=current)set32(r[15],index*4);
     set32(r[14],r[14].w[0]+7712);
     set32(r[15],r[15].w[0]+r[14].w[0]);
-    set32(r[16],ld32(r[15].w[0]+120));c.budget-=5;
+    set32(r[16],room ? room->address : ld32(r[15].w[0]+120));c.budget-=5;
     if(!r[16].d[0]){r[16].d[0]=r[22].d[0];return RegistryMember::end;}
-    set32(r[14],ld32(r[16].w[0]+40));r[15].d[0]=r[14].d[0]&256u;c.budget-=4;
+    set32(r[14],room ? room->flags : ld32(r[16].w[0]+40));r[15].d[0]=r[14].d[0]&256u;c.budget-=4;
     if(r[15].d[0]){
         r[15].d[0]=r[14].d[0]&512u;c.budget-=3;
         if(!r[15].d[0])return RegistryMember::candidate;
@@ -778,40 +866,64 @@ inline void prepare_field_scene_basis(Cpu &c) { // 0x1B0218
     r[4].d[0]=r[22].d[0];c.budget-=48;
 }
 
-// Local residency gates also drive room-resource side effects, so their
-// game-space admission remains separate from GPU primitive clipping.
-inline void test_local_list_bounds(Cpu &c) { // 0x15F5C4
-    auto &r=c.r;
-    auto &f=c.f;
-    const auto ret=[&] {c.budget-=2;c.pc=r[31].w[0];};
-    const auto compare=[&](unsigned offset,bool lower) {
-        f[1]=fp::cvt_s_w(r[15].w[0]);
-        f[0]=ld32(r[14].w[0]+offset);
-        fpu_compare(c,lower ? fp::key(f[1])<=fp::key(f[0]) : fp::key(f[0])<=fp::key(f[1]));
-        return (c.fcr31 & kFpuCondition)!=0;
+// Source visibility bounds control the local list's authored callbacks. The
+// renderer independently clips the resulting visible geometry.
+struct LocalQmapAdmission {
+    template<class T> using Axes=std::array<T,4>;
+    using Extents=Axes<std::int32_t>;
+    struct Aperture {
+        Axes<unsigned> integer,floating;
+        Extents ordered;
+
+        static Aperture centered(unsigned x,unsigned y) noexcept {
+            Aperture result;
+            result.integer={x-320u,x+320u,y-224u,y+224u};
+            for(unsigned axis=0;axis<result.integer.size();++axis) {
+                result.floating[axis]=fp::cvt_s_w(result.integer[axis]);
+                result.ordered[axis]=fp::key(result.floating[axis]);
+            }
+            return result;
+        }
     };
-    set32(r[15],r[4].w[0]-320u);
-    f[1]=fp::cvt_s_w(r[15].w[0]);
-    set32(r[14],ld32(r[6].w[0]+36));
-    f[0]=ld32(r[14].w[0]+12);
-    fpu_compare(c,fp::key(f[1])<=fp::key(f[0]));
-    c.budget-=8;
-    r[2].d[0]=0;
-    if(!(c.fcr31 & kFpuCondition)){ret();return;}
 
-    set32(r[15],r[4].w[0]+320u);
-    const bool right=compare(0,false);c.budget-=7;
-    set32(r[15],r[5].w[0]-224u); // delay slot is not annulled
-    if(!right){ret();return;}
+    unsigned data{};
+    Axes<unsigned> source{};
+    Extents ordered{};
 
-    const bool top=compare(16,true);c.budget-=6;
-    set32(r[15],r[5].w[0]+224u);
-    if(!top){ret();return;}
+    static LocalQmapAdmission read(unsigned data) {
+        LocalQmapAdmission result{data,{ld32(data+12),ld32(data),ld32(data+16),ld32(data+4)},{}};
+        std::ranges::transform(result.source,result.ordered.begin(),fp::key);
+        return result;
+    }
 
-    const bool bottom=compare(4,false);c.budget-=6;
-    set32(r[2],1);
-    if(!bottom){r[2].d[0]=0;--c.budget;}
-    ret();
+    [[nodiscard]] unsigned comparison(const Extents &query) const noexcept {
+        for(unsigned axis=0;axis<ordered.size();++axis) {
+            if(axis&1u ? query[axis]<ordered[axis] : query[axis]>ordered[axis])return axis;
+        }
+        return unsigned(ordered.size());
+    }
+
+    void return_to_ee(Cpu &c,const Aperture &query) const noexcept {
+        // The source continuation still observes the last comparison and its
+        // instruction charge. Earlier skipped cells have the same continuation.
+        constexpr std::array costs{10,17,23,30,29};
+        constexpr std::array result_axes{0u,2u,3u,3u,3u};
+        const auto stage=comparison(query.ordered);
+        const auto axis=std::min(stage,3u);
+        set32(c.r[14],data);
+        set32(c.r[15],query.integer[result_axes[stage]]);
+        c.f[1]=query.floating[axis];
+        c.f[0]=source[axis];
+        fpu_compare(c,stage==4);
+        c.r[2].d[0]=unsigned(stage==4);
+        c.budget-=costs[stage];
+        c.pc=c.r[31].w[0];
+    }
+};
+
+inline void test_local_list_bounds(Cpu &c) { // 0x15F5C4
+    LocalQmapAdmission::read(ld32(c.r[6].w[0]+36)).return_to_ee(c,
+        LocalQmapAdmission::Aperture::centered(c.r[4].w[0],c.r[5].w[0]));
 }
 
 template<unsigned Capacity>
@@ -842,87 +954,144 @@ struct RosterPages {
     }
 };
 
-// A stable off-screen prefix can be admitted once. Its last rejection runs
-// live to reproduce guest scratch registers. The recorded instruction cost
-// accounts for each earlier test and its roster step.
-struct LocalRejectedPrefix : RosterPages<8> {
+// The local roster uses 48-byte ordered slots terminated by a null descriptor.
+// Its admission bounds and the camera query have independent lifetimes. An
+// ordered bounds tree retains that partition even when the camera moves.
+class LocalQmapBounds {
+public:
     static constexpr unsigned record_bytes=48;
-    unsigned first{},last{},center_x{},center_y{};
-    int elapsed{};
-    std::uint64_t epoch{};
+    using Extents=LocalQmapAdmission::Extents;
+
+    void refresh(unsigned first) {
+        if(first_==first && input_ && !input_->pending)return;
+
+        first_=first;
+        input_=std::make_shared<at1_geometry::WorldResources::InputChange>();
+        auto &resources=at1_geometry::world_resources;
+        members_.clear();
+        for(auto slot=first;field_camera::span(slot,4);slot+=record_bytes) {
+            if(!resources.watch_input<SlotDescriptor>(slot,4,{{slot,4}},input_) || !ld32(slot))break;
+            if(!field_camera::span(slot,40) ||
+               !resources.watch_input<SlotRecord>(slot+36,4,{{slot+36,4}},input_))break;
+            const auto data=ld32(slot+36);
+            // Fog, material selection and lighting live beside the bounds in
+            // the source allocation. Their writes must leave this tree intact.
+            if(!field_camera::span(data,20) || !resources.watch_input<LocalQmapAdmission>(
+                data,20,{{data,8},{data+12,8}},input_))break;
+            members_.push_back(LocalQmapAdmission::read(data));
+        }
+        tree_.clear();
+        tree_.reserve(members_.size()*2);
+        if(!members_.empty())build(0,unsigned(members_.size()));
+    }
+
+    // Both draw callbacks and a budget suspension may alter the next slot.
+    // Skip only complete rejection intervals before either boundary. The last
+    // slot is delegated to the remaining guest ABI for its scratch outputs.
+    const LocalQmapAdmission *select(Cpu &c,const Extents &query) const noexcept {
+        const auto slot=c.r[16].w[0];
+        if(slot<first_)return nullptr;
+        const auto offset=slot-first_;
+        if(offset%record_bytes)return nullptr;
+        auto cursor=offset/record_bytes;
+        if(cursor>=members_.size())return nullptr;
+        const auto &member=members_[cursor];
+        if(c.budget<20 || member.comparison(query)==4)return &member;
+
+        const auto begin=cursor;
+        auto remaining=c.budget;
+        int last_cost=0;
+        consume(0,cursor,query,remaining,last_cost);
+        if(cursor<=begin+1)return &member;
+        c.budget=remaining+last_cost;
+        set32(c.r[16],first_+(cursor-1)*record_bytes);
+        return &members_[cursor-1];
+    }
+
+private:
+    struct SlotDescriptor {};
+    struct SlotRecord {};
+    struct Node {
+        unsigned begin,end,right;
+        Extents lower,upper;
+
+        [[nodiscard]] int rejected_cost(const Extents &query) const noexcept {
+            // These are boundary charges for the still-active EE scheduler.
+            // To charge an entire interval, its members must all reject at the
+            // same comparison, including the list's advance and branch costs.
+            constexpr std::array costs{20,27,33,40};
+            for(unsigned axis=0;axis<query.size();++axis) {
+                const bool lesser=(axis&1u)!=0;
+                const auto agree=lesser ? lower[axis] : upper[axis];
+                const auto disagree=lesser ? upper[axis] : lower[axis];
+                if(lesser ? query[axis]<agree : query[axis]>agree)return costs[axis];
+                if(lesser ? query[axis]<disagree : query[axis]>disagree)return 0;
+            }
+            return 0;
+        }
+    };
+
+    void build(unsigned begin,unsigned end) {
+        const auto index=tree_.size();
+        const auto &bounds=members_[begin].ordered;
+        tree_.push_back({begin,end,0,bounds,bounds});
+        if(end-begin==1)return;
+        const auto middle=begin+(end-begin)/2;
+        build(begin,middle);
+        tree_[index].right=unsigned(tree_.size());
+        build(middle,end);
+        auto &node=tree_[index];
+        const auto &left=tree_[index+1];
+        const auto &right=tree_[node.right];
+        for(unsigned axis=0;axis<node.lower.size();++axis) {
+            node.lower[axis]=std::min(left.lower[axis],right.lower[axis]);
+            node.upper[axis]=std::max(left.upper[axis],right.upper[axis]);
+        }
+    }
+
+    bool consume(unsigned index,unsigned &cursor,const Extents &query,int &remaining,int &last_cost) const {
+        const auto &node=tree_[index];
+        if(cursor>=node.end)return true;
+        if(const auto cost=node.rejected_cost(query)) {
+            const auto skip=std::min(node.end-cursor,unsigned(remaining/cost));
+            cursor+=skip;
+            remaining-=int(skip)*cost;
+            if(skip)last_cost=cost;
+            return cursor==node.end;
+        }
+        return node.right && consume(index+1,cursor,query,remaining,last_cost) &&
+            consume(node.right,cursor,query,remaining,last_cost);
+    }
+
+    unsigned first_{};
+    std::shared_ptr<at1_geometry::WorldResources::InputChange> input_;
+    std::vector<LocalQmapAdmission> members_;
+    std::vector<Node> tree_;
 };
 
-[[gnu::noinline]] inline void learn_local_rejected_prefix(LocalRejectedPrefix &prefix,int budget) {
-    // All reads are physical RAM. No author runs past the first admission,
-    // a sentinel or the point where the original scheduler can take over.
-    Cpu probe{};
-    set32(probe.r[4],prefix.center_x);
-    set32(probe.r[5],fp::cvt_w_s(prefix.center_y));
-    int elapsed=0;
-    prefix.elapsed=0;prefix.last=prefix.first;
-    for(auto record=prefix.first; prefix.watch(record,40) && ld32(record);
-        record+=LocalRejectedPrefix::record_bytes) {
-        if(!prefix.watch(ld32(record+36),20))break;
-        set32(probe.r[6],record);probe.budget=0;
-        test_local_list_bounds(probe);
-        if(probe.r[2].d[0])break;
-        prefix.last=record;prefix.elapsed=elapsed;
-        elapsed+=10-probe.budget; // list test setup, reject and next-slot check
-        if(elapsed>budget)break;
-    }
-    constexpr unsigned minimum_skip=4*LocalRejectedPrefix::record_bytes;
-    if(prefix.last<prefix.first+minimum_skip)prefix.elapsed=0;
-    if(!prefix.current())prefix.page_count=0;
-}
-
-[[gnu::noinline]] inline void skip_local_rejected_prefix(Cpu &c) {
-    static std::array<LocalRejectedPrefix,32> recent;
-    const auto first=c.r[16].w[0],x=c.f[0],y=c.f[20];
-    const auto epoch=scene_source::world_epoch.load(std::memory_order_acquire);
-    auto &prefix=recent[((first>>4)^(first>>12))%recent.size()];
-    if(prefix.first!=first || prefix.center_x!=x || prefix.center_y!=y || prefix.epoch!=epoch) {
-        // Learn on the next visit to the same point. Camera movement needs
-        // only this observation and the ordinary live walk.
-        prefix.first=first;prefix.center_x=x;prefix.center_y=y;
-        prefix.epoch=epoch;prefix.page_count=0;
-        return;
-    }
-    if(!prefix.page_count) {
-        learn_local_rejected_prefix(prefix,c.budget);
-        if(!prefix.page_count)return;
-    } else if(!prefix.current()) {
-        prefix.page_count=0;
-        return;
-    }
-    if(prefix.elapsed && c.budget>=prefix.elapsed) {
-        c.budget-=prefix.elapsed;
-        set32(c.r[16],prefix.last);
-    }
-}
-
-// Type-50/51 map placements with a resident single-bank image,
-// inactive lights and fully visible fog can use one native roster. A uniform source kind
-// lets the final member execute the full source epilogue and reproduce
-// the guest scratch state for the section.
-struct LocalStaticQmap {
+// A consecutive region of Type-50/51 placements can be retained as a single
+// draw run. Its cells may use any of the five layouts. Lighting, palettes and
+// surface sampling that perform ordered work delimit these runs.
+struct LocalQmapDrawRun {
     using Roster=at1_geometry::WorldPlacementRoster;
     static constexpr std::array kind_route{0x15f790u,0x15f7a4u,0x15f7b8u,0x15f7ccu,0x15f7e0u};
-    static constexpr unsigned record_bytes=LocalRejectedPrefix::record_bytes;
+    static constexpr unsigned record_bytes=LocalQmapBounds::record_bytes;
     static constexpr unsigned kind_table=0x992ea8, type_table=0x992ebc;
     static constexpr unsigned context_mode_table=0x992a80;
     static constexpr unsigned fog_callback=0x58eba8;
     static constexpr unsigned tint_address=0xc265d0;
-    // 43 for admitted list routing. The item takes 135 or 136,
-    // depending on the exact continuation after its native writer.
-    int item_cost() const noexcept {return (kind==4 ? 178 : 179)+field_light::inactive_light_costs[kind];}
+    static int guest_cost(unsigned kind) noexcept {
+        return (kind==4 ? 178 : 179)+field_light::inactive_light_costs[kind];
+    }
 
-    unsigned first{},last{},context{},kind{};
+    unsigned first{},last{},context{};
     std::uint64_t epoch{},device{},textures{};
-    bool examined{}, alpha_from_record{};
+    bool examined{}, alpha_from_record{}, inactive_lights{};
     RosterPages<32> source;
     scene_source::Basis billboard;
     unsigned tint{};
     int examined_x{},examined_y{};
+    int total_cost{};
     std::array<int,4> aperture{-1000000,-1000000,1000000,1000000};
     std::shared_ptr<const Roster> roster;
 
@@ -947,8 +1116,10 @@ struct LocalStaticQmap {
         return true;
     }
 
-    std::shared_ptr<const scene_source::WorldDraw> existing_member(unsigned slot,int x,int y) {
-        if(!source.watch(slot,40) || ld8(slot+32)!=kind)return {};
+    std::shared_ptr<const scene_source::WorldDraw> existing_member(unsigned slot,unsigned kind,int x,int y) {
+        if(kind>=world_records.size() || (kind<2 && !inactive_lights) ||
+           !source.watch(slot,40) || !source.watch(world_records[kind].tag,32) ||
+           ld32(kind_table+kind*4)!=kind_route[kind])return {};
         const auto descriptor=ld32(slot),data=ld32(slot+36);
         const auto layout=world_records[kind];
         if(!source.watch(descriptor,16) || !source.watch(data,layout.bytes))return {};
@@ -981,7 +1152,8 @@ struct LocalStaticQmap {
         const bool rectangle=kind==0 || kind==2 || kind==4;
         const auto owner=at1_qmap_atlas::source(slot,data,rectangle,kind==1 ? 0 : kind);
         const auto cell=owner ? source_cell(*owner) : std::nullopt;
-        const auto color_tint=alpha_from_record ? (tint&0x00ffffffu)|(unsigned(ld8(data+25))<<24) : tint;
+        const auto color_tint=alpha_from_record && kind==4
+            ? (tint&0x00ffffffu)|(unsigned(ld8(data+25))<<24) : tint;
         if(draw->lifetime!=lifetime || draw->instance!=instance || draw->tint!=color_tint ||
            draw->fog!=255.f || draw->prim!=primitive || draw->tex0!=tex0 || draw->material ||
            (draw->palette_source && draw->palette_source.order==scene_source::PaletteSource::Order::linear) ||
@@ -1004,55 +1176,59 @@ struct LocalStaticQmap {
 
     [[gnu::noinline]] void examine(int x,int y) {
         examined=true;examined_x=x;examined_y=y;
-        if(!source.watch(world_records[kind].tag,32) || !source.watch(kind_table,4*(kind+1)) ||
-           !source.watch(type_table+50*4,8) || !source.watch(context_mode_table+4*(50-43),8) ||
-           ld32(kind_table+kind*4)!=kind_route[kind])return;
+        if(!source.watch(kind_table,4*kind_route.size()) || !source.watch(type_table+50*4,8) ||
+           !source.watch(context_mode_table+4*(50-43),8))return;
         Roster entries;
+        int cost=0,last_cost=0;
         for(auto slot=first;field_camera::span(slot,40) && ld32(slot);
             slot+=record_bytes) {
-            auto member=existing_member(slot,x,y);
+            const auto kind=ld8(slot+32);
+            auto member=existing_member(slot,kind,x,y);
             if(!member)break;
+            last_cost=guest_cost(kind);
+            cost+=last_cost;
             entries.push_back(std::move(member));last=slot;
         }
         if(entries.size()<5 || !source.current())return;
+        // The last member crosses back to the EE boundary. It restores the
+        // scratch state expected by callers still using the source ABI.
         entries.pop_back();
+        total_cost=cost-last_cost;
         roster=std::make_shared<const Roster>(std::move(entries));
     }
 };
 
-struct LocalStaticRoomOwner {
-    mutable LocalStaticQmap section;
+struct LocalQmapRoom {
+    mutable LocalQmapDrawRun draw_run;
+    mutable LocalQmapBounds bounds;
 };
 
-[[gnu::noinline]] inline bool publish_local_static_qmap(Cpu &c,unsigned depth) {
+[[gnu::noinline]] inline bool publish_local_qmap_run(Cpu &c,unsigned depth,const LocalQmapRoom &owner) {
     constexpr auto max_direct_depth=kMaxDepth-2;
     const auto publish=at1_geometry::world_placement_batch_submit.load(std::memory_order_acquire);
     const auto context=c.r[17].w[0],first=c.r[16].w[0];
     if(!publish || depth>=max_direct_depth || c.budget<4*179 || !field_camera::span(first,40))return false;
-    const auto kind=ld8(first+32);
-    if(kind>4 || !field_camera::span(context,664) ||
-       ld32(context+656)!=1 || ld32(context+660)!=1 || ld32(LocalStaticQmap::fog_callback) ||
-       (kind<2 && (!field_light::inactive() || !field_light::verified_source(false))))return false;
+    if(!field_camera::span(context,664) || ld32(context+656)!=1 || ld32(context+660)!=1 ||
+       ld32(LocalQmapDrawRun::fog_callback))return false;
     const int x=std::int32_t(c.f[0]),y=std::int32_t(fp::cvt_w_s(c.f[20]));
     const auto epoch=scene_source::world_epoch.load(std::memory_order_acquire);
     const auto device=at1_tim2_transfer::publication_epoch.load(std::memory_order_acquire);
     const auto textures=at1_tim2_transfer::descriptor_revision;
     unsigned tint=0;
-    for(unsigned i=0;i<4;++i)tint|=(ld32(LocalStaticQmap::tint_address+4*i)&255u)<<(8*i);
-    const bool alpha_from_record=kind==4 && ld32(LocalStaticQmap::tint_address+12)==128;
-    const auto owner=at1_geometry::world_resources.get_object<LocalStaticRoomOwner>(first,4,
-        [=]{return std::span<const std::uint8_t>(PS2_RAM+first,4);},
-        [](LocalStaticRoomOwner &,std::span<const std::uint8_t>){return true;},context);
-    auto &section=owner->section;
-    if(section.first!=first || section.context!=context || section.kind!=kind || section.epoch!=epoch ||
+    for(unsigned i=0;i<4;++i)tint|=(ld32(LocalQmapDrawRun::tint_address+4*i)&255u)<<(8*i);
+    const bool alpha_from_record=ld32(LocalQmapDrawRun::tint_address+12)==128;
+    const bool inactive_lights=field_light::inactive() && field_light::verified_source(false);
+    auto &section=owner.draw_run;
+    if(section.first!=first || section.context!=context || section.epoch!=epoch ||
        section.device!=device || section.textures!=textures || section.tint!=tint ||
-       section.alpha_from_record!=alpha_from_record ||
+       section.alpha_from_record!=alpha_from_record || section.inactive_lights!=inactive_lights ||
        std::memcmp(section.billboard.data(),PS2_RAM+context+336,sizeof section.billboard) ||
        (section.examined && !section.source.current()) ||
        (section.roster ? !section.admits(x,y) : section.examined_x!=x || section.examined_y!=y)) {
         section={};
-        section.first=first;section.context=context;section.kind=kind;section.epoch=epoch;section.device=device;
+        section.first=first;section.context=context;section.epoch=epoch;section.device=device;
         section.textures=textures;section.tint=tint;section.alpha_from_record=alpha_from_record;
+        section.inactive_lights=inactive_lights;
         section.examined_x=x;section.examined_y=y;
         std::memcpy(section.billboard.data(),PS2_RAM+context+336,sizeof section.billboard);
         // Existing placement versions are prepared by the ordinary resource
@@ -1060,13 +1236,12 @@ struct LocalStaticRoomOwner {
         return false;
     }
     if(!section.examined)section.examine(x,y);
-    if(!section.roster || !device ||
-       section.roster->size()>unsigned(c.budget)/section.item_cost())return false;
+    if(!section.roster || !device || section.total_cost>c.budget)return false;
     const auto *camera=field_camera::resolve_lease(context);
     if(!camera)throw std::runtime_error("Qmap static section camera is not published");
     if(!publish(c,ld32(context),section.roster,*camera,(*camera)->sample))
         throw std::runtime_error("Qmap static section publication failed");
-    c.budget-=int(section.roster->size()*section.item_cost());
+    c.budget-=section.total_cost;
     set32(c.r[16],section.last);
     return true;
 }
@@ -1077,6 +1252,8 @@ template<UnitFn Unit>
 inline void route_local_list(Cpu &c,unsigned pc,unsigned depth) {
     const LocalPlacementRun placements;
     auto &r=c.r;auto &f=c.f;auto &v=c.vu0;
+    unsigned first=0;
+    std::shared_ptr<const LocalQmapRoom> room;
     const auto call=[&](unsigned entry,unsigned target,unsigned resume) {
         r[31].sd[0]=static_cast<std::int32_t>(resume);
         if(depth>=kMaxDepth){c.pc=target;return false;}
@@ -1111,14 +1288,30 @@ inline void route_local_list(Cpu &c,unsigned pc,unsigned depth) {
         c.budget-=39;f[20]=f[0]^fp::kSign;
         if(!r[15].d[0])goto done;
         f[0]=fp::cvt_w_s(f[21]);--c.budget;
-        if(depth<kMaxDepth && c.budget>0 && !publish_local_static_qmap(c,depth))
-            skip_local_rejected_prefix(c);
+        first=r[16].w[0];
+        if(depth<kMaxDepth && c.budget>0 && field_camera::span(first,40)) {
+            room=at1_geometry::world_resources.get_object<LocalQmapRoom>(first,4,
+                [=]{return std::span<const std::uint8_t>(PS2_RAM+first,4);},
+                [](LocalQmapRoom &,std::span<const std::uint8_t>){return true;},r[17].w[0]);
+            if(room)publish_local_qmap_run(c,depth,*room);
+        }
         goto test;
     }
-    case 0x15F6DC:test:
-        set32(r[4],f[0]);f[0]=fp::cvt_w_s(f[20]);set32(r[5],f[0]);
+    case 0x15F6DC:test: {
+        const auto y=fp::cvt_w_s(f[20]);
+        const auto aperture=LocalQmapAdmission::Aperture::centered(f[0],y);
+        const LocalQmapAdmission *admission=nullptr;
+        if(room) {
+            room->bounds.refresh(first);
+            admission=room->bounds.select(c,aperture.ordered);
+        }
+        set32(r[4],f[0]);f[0]=y;set32(r[5],y);
         c.budget-=5;r[6].d[0]=r[16].d[0];
-        if(!call(126,0x15F5C4,0x15F6F0))return;
+        set32(r[31],0x15F6F0);
+        if(depth>=kMaxDepth){c.pc=0x15F5C4;return;}
+        if(admission)admission->return_to_ee(c,aperture);
+        else LocalQmapAdmission::read(ld32(r[6].w[0]+36)).return_to_ee(c,aperture);
+    }
         [[fallthrough]];
     case 0x15F6F0:
         c.budget-=2;
