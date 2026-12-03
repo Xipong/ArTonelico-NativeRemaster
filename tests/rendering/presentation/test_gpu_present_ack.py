@@ -221,6 +221,11 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('independent queue, exact ACK and drawable retirement PASS', proc.stdout)
 
+    def test_vulkan_fifo_acquire_preserves_native_motion_turns(self):
+        proc = self.run_case(self.binary, 0, 'runtime-motion', 'hz240-vulkan-fifo')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('native runtime motion hz240-vulkan-fifo: PASS', proc.stdout)
+
     def test_device_loss_during_worker_acquire_fails_its_exact_source(self):
         proc = self.run_case(self.binary, 0, 'vulkan-fifo-acquire-device-lost')
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
