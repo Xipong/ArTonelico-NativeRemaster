@@ -3,7 +3,7 @@
 ## Текущий контракт
 
 `at1-native-pc-v1` — один `ArTonelico.exe` со встроенным лаунчером, SDL2 и
-WGPU. Язык, управление, музыка и ресурсы задаются настройками или данными,
+Vulkan. Язык, управление, музыка и ресурсы задаются настройками или данными,
 а не отдельными профилями сборки. В поставке нет GS command processor,
 software presenter, отдельного frontend или browser runtime.
 
@@ -16,7 +16,7 @@ software presenter, отдельного frontend или browser runtime.
    CI и проверка SOURCE. Каждый этап аутентифицирует исходники и публикует
    собственную квитанцию; generated units не редактируются вручную.
 3. `upstream/runtime/CMakeLists.txt` собирает `ps2game`, `ps2runtime` и host
-   со штатным native engine и WGPU. Канонические исходники определяет
+   со штатным native engine и Vulkan. Канонические исходники определяет
    общий `tools/native_sources.py`; подробные входы и варианты сборки находятся
    только в [SOURCE-BUILD.md](../../SOURCE-BUILD.md).
 4. `tools/package_port.py` проверяет связанный снимок исходников, runtime и
@@ -39,7 +39,7 @@ software presenter, отдельного frontend или browser runtime.
 ### Что исполняется во время игры
 
 Embedded launcher → SDL2 host и simulation clock → EE AOT / нативные игровые
-операции → source adapters → WGPU renderer → presentation. Ресурсы, UI,
+операции → source adapters → Vulkan renderer → presentation. Ресурсы, UI,
 ввод и звук публикуются через их собственные границы. Конкретные владельцы
 и целевые suites перечислены в [общей карте](../PROJECT_MAP.md).
 
@@ -59,7 +59,7 @@ VIF1 сохраняет EE controls, MMIO и interrupt stalls. Материал�
 которую render owner читает в порядке записи. Команды Present, reset и state
 публикуют себя вместе с предшествующей работой.
 
-Все draw используют нативный WGPU renderer с явными владельцами color/depth
+Все draw используют нативный Vulkan renderer с явными владельцами color/depth
 attachments. Неизменяемые images и palettes имеют собственные lifetime и
 версии; capture читает native surface. Результат переносится вместе с реальными
 потребителями и побочными эффектами. Правила color, depth и смешивания описаны
@@ -111,5 +111,5 @@ PLAYER принимает только текущий формат контро�
 ## Открытая граница
 
 EE/VU0/IOP, оставшиеся source writers и SPU2 удаляются только после переноса
-конкретной живой операции с порядком и lifetime. Наличие SDL2, WGPU, PCM или
+конкретной живой операции с порядком и lifetime. Наличие SDL2, Vulkan, PCM или
 отдельных ресурсных файлов не доказывает завершения такой миграции.

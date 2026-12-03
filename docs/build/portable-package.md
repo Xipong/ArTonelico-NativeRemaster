@@ -1,6 +1,6 @@
 # Упаковка native SOURCE и PLAYER
 
-`tools/package_port.py` экспортирует один поддержанный профиль: **встроенный `ArTonelico.exe`, SDL2 и WGPU**. Все обязательные native stages входят в один профиль.
+`tools/package_port.py` экспортирует один поддержанный профиль: **встроенный `ArTonelico.exe`, SDL2 и Vulkan**. Все обязательные native stages входят в один профиль.
 
 ## Входы
 
