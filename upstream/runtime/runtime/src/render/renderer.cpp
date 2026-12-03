@@ -289,9 +289,14 @@ bool submit_world_retained(Cpu &,unsigned,const std::shared_ptr<const at1_geomet
 void draw_placement_run(const FieldPlacementRun &run,bool raster,const scene_source::WorldActorPose *actor=nullptr) {
     const auto &camera=*run.camera;
     const auto frame=run.frame.value_or(camera.sample);
-    if (run.frame && draw_trace::current) [[unlikely]] {
-        ++draw_trace::current->placement_rosters;
-        draw_trace::current->placement_roster_draws+=run.count;
+    if (auto *trace=draw_trace::current) [[unlikely]] {
+        if (run.frame) {
+            ++trace->placement_rosters;
+            trace->placement_roster_draws+=run.count;
+        } else {
+            ++trace->field_placement_runs;
+            trace->field_placement_run_draws+=run.count;
+        }
     }
     if (!run.schedule) {
         draw_field_placement(*run.first,camera,frame,raster,actor);
