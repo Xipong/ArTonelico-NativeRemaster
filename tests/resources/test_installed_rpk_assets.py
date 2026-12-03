@@ -14,6 +14,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 rpk = import_module('install_rpk_assets')
@@ -128,6 +130,30 @@ class ProjectionTest(unittest.TestCase):
             path.symlink_to(tmp / 'elsewhere')
             with self.assertRaisesRegex(ValueError, 'not a regular file'):
                 rpk.validate(dest)
+
+
+@pytest.fixture(scope='module')
+def native_named_reader(tmp_path_factory):
+    native = ROOT / 'native'
+    binary = tmp_path_factory.mktemp('installed-named-rpk') / 'named-rpk'
+    subprocess.run([
+        *shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
+        '-I' + str(native), ROOT / 'tests/resources/installed_rpk_named_cpu.cpp',
+        native / 'at1_game_data_layout.cpp', '-o', binary,
+    ], check=True, timeout=60)
+    return binary
+
+
+def test_native_named_raw_ranges(native_named_reader):
+    subprocess.run([native_named_reader], check=True, timeout=30)
+
+
+def test_native_named_events_on_installed_layout(native_named_reader):
+    data = os.environ.get('AT1_INSTALLED_TEST_DATA')
+    events = os.environ.get('AT1_EVENT_RETAIL_DIR')
+    if not data or not events:
+        pytest.skip('set AT1_INSTALLED_TEST_DATA and AT1_EVENT_RETAIL_DIR for the pinned layout and independent event witnesses')
+    subprocess.run([native_named_reader, Path(data) / 'disc.at1layout', events], check=True, timeout=60)
 
 
 @unittest.skipUnless(sys.platform == 'linux' and os.environ.get('AT1_RPK_SOURCE') and os.environ.get('AT1_RPK_ELF'),

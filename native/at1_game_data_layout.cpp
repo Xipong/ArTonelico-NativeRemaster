@@ -7,6 +7,7 @@
 #include <array>
 #include <charconv>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -15,7 +16,6 @@
 #ifdef _WIN32
 #include <atomic>
 #include <future>
-#include <optional>
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -350,6 +350,8 @@ struct Layout::State {
     };
     std::vector<Extent> extents;
     installed_rpk::Bank<Handle> *named_bank = nullptr; // owned by an extent
+    std::optional<installed_rpk::RawIndex> raw_rpk_index;
+    std::size_t raw_rpk_extent{};
 #endif
 };
 
@@ -518,6 +520,22 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
 #endif
             append(open_row(i++));
         }
+        if (candidate->retail_index && !candidate->named_bank) {
+            const auto &extents = candidate->extents;
+            const auto elf = std::find_if(extents.begin(), extents.end(), [](const auto &extent) {
+                return extent.name == "boot.elf";
+            });
+            const auto raw = std::find_if(extents.begin(), extents.end(), [](const auto &extent) {
+                return extent.name == installed_rpk::component_path;
+            });
+            if (elf == extents.end() || raw == extents.end()) fail("retail named RPK inputs missing");
+            candidate->raw_rpk_extent = static_cast<std::size_t>(raw - extents.begin());
+            if (!is_rpk(candidate->raw_rpk_extent)) fail("wrong retail named RPK extent");
+            candidate->raw_rpk_index.emplace(installed_rpk::RawIndex::from_retail_elf(
+                [&](std::uint64_t offset, char *out, std::size_t length) {
+                    read_file(elf->file, offset, out, length);
+                }));
+        }
         state_ = std::move(candidate);
         return true;
     } catch (const std::exception &error) {
@@ -561,6 +579,12 @@ std::uint32_t Layout::named_resource(std::string_view name, std::size_t limit, s
     const std::shared_lock lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)
     if (state_ && state_->named_bank) return state_->named_bank->named(name, limit, output);
+    if (state_ && state_->raw_rpk_index) {
+        const auto &archive = state_->extents[state_->raw_rpk_extent];
+        return state_->raw_rpk_index->named(name, limit, output, [&](std::uint64_t offset, char *out, std::size_t size) {
+            read_file(archive.file, offset, out, size);
+        });
+    }
 #endif
     return 0;
 }
