@@ -9,6 +9,7 @@
 #include "at1_hud_source.hpp"
 #include "at1_field_camera.hpp"
 #include "desktop_pointer.hpp"
+#include "input_response_qpc.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/system.hpp"
 #include "ps2/memory.hpp"
@@ -19,6 +20,7 @@
 #include "ps2/battle_pointer_setter.hpp"
 #include "at1_input_prompts.hpp"
 #include <algorithm>
+#include <bit>
 #include <limits>
 #include <charconv>
 #include <cstdio>
@@ -1643,8 +1645,29 @@ void Coordinator::field_observe(Cpu &c,std::uint32_t pc,std::span<std::uint8_t> 
     const Site *site=nullptr;
     for(const auto &s:sites)if(s.pc==pc){site=&s;break;}
     if(!site||!range(ram,pc,4)||u32(ram,pc)!=site->word){field_enabled_=false;if(owner_==Owner::field)handoff(Owner::none);return;}
+#ifdef _WIN32
+    // Scoped to the EE route; record just the collision result for the input's
+    // first actual movement candidate. Position remains authored and read-only.
+    struct InputAttempt {
+        std::uint64_t frame{};
+        Position before{};
+    };
+    static InputAttempt input_attempt;
+#endif
     if(pc==sweep_pc) {
-        if(owner_==Owner::field)field_.after_sweep(c,ram,collection_token_);
+        if(owner_==Owner::field) {
+#ifdef _WIN32
+            if (input_attempt.frame && input_attempt.frame==collection_token_ &&
+                motion_owner(c,ram,field_.stack(),sweep_pc)) {
+                const auto after=position(ram,actor+96);
+                at1_input_response::add(at1_input_response::sweep,{collection_token_,at1_input_response::qpc(),
+                    std::bit_cast<std::uint32_t>(input_attempt.before[0]),std::bit_cast<std::uint32_t>(input_attempt.before[2]),
+                    std::bit_cast<std::uint32_t>(after[0]),std::bit_cast<std::uint32_t>(after[2])});
+            }
+            input_attempt={};
+#endif
+            field_.after_sweep(c,ram,collection_token_);
+        }
         return;
     }
     if(pc==begin_pc || pc==drive_pc)frame_boundary(ram);
@@ -1679,12 +1702,30 @@ void Coordinator::field_observe(Cpu &c,std::uint32_t pc,std::span<std::uint8_t> 
             latest=command;have_click=true;
         }
     }
+#ifdef _WIN32
+    const bool observe=have_click && latest.action==desktop_input::PointerAction::activate &&
+        at1_input_response::includes(latest.frame);
+    bool observed_goal=false;
+#endif
     if(have_click){
         if(latest.action==desktop_input::PointerAction::cancel)field_.stop();
-        else field_.click(ram,latest.presented_frame,environment_.revision(),environment_.wide_layout(),
-                          latest.x,latest.y,latest.world_left_frame);
+        else {
+            [[maybe_unused]] const bool accepted=field_.click(ram,latest.presented_frame,environment_.revision(),
+                environment_.wide_layout(),latest.x,latest.y,latest.world_left_frame);
+#ifdef _WIN32
+            if (observe) {
+                at1_input_response::add(at1_input_response::goal,{latest.frame,latest.presented_frame,latest.generation,
+                    std::uint32_t(latest.x),std::uint32_t(latest.y),collection_token_,at1_input_response::qpc(),
+                    unsigned(accepted)});
+                observed_goal=accepted;
+            }
+#endif
+        }
     }
-    field_.drive(c,ram,collection_token_);
+    [[maybe_unused]] const bool drove=field_.drive(c,ram,collection_token_);
+#ifdef _WIN32
+    if (observed_goal && drove) input_attempt={collection_token_,position(ram,actor+96)};
+#endif
 }
 
 void Coordinator::menu_lifetime(Cpu &c, std::uint32_t pc, std::span<const std::uint8_t> ram) {

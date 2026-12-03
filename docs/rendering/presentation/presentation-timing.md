@@ -192,6 +192,42 @@ python tools/compare_frame_timing.py --source-acks --range 7370:7470 \
 
 Для pixel A/B повторите тот же ввод и профиль с `--present-frame 7407 --present-frame 7410` вместо `--pipeline-timing`, `--frame-timing` и `--real-audio`. Сопоставьте полное декодированное изображение каждого исходника. Храните исходные кадры и журналы приватно.
 
+## Задержка клика в поле Windows
+
+Замер начинается на выходе `SDL_PollEvent` для принятого своим окном нажатия ЛКМ. Диагностика сопоставляет событие с очередью `PointerBridge`, принятой целью, результатом коллизии и исходником, в котором цветовая отрисовка героя использовала новую позицию. Текущий `at1-tail` связывает оригинальный исходник с `Present_Start` по однозначному ETW-событию внутри вызова, подтверждённого `source-clock` и ACK. Конец интервала для показанного исходника вычисляется как `Present_Start + MsUntilDisplayed` в общей шкале QPC. Семантика клавиатуры, контроллера и мыши сохраняется.
+
+Подготовьте копию сохранения с устойчивой камерой и свободной поверхностью в Виоле. Возьмите один видимый PLAYER, один swap chain, одинаковые настройки и отдельный каталог для каждого запуска. По предварительному проходу выберите диапазон длиной до 256 исходников. Оставьте внутри него запас до и после опыта, включая минимум два показанных неподвижных исходника перед кликом. В измерении с физической мышью нажмите ЛКМ один раз в фокусированном окне. Укажите `--origin physical-mouse`. Внешний стенд, который отправляет событие через Windows или через SDL, использует `injected-os` или `injected-sdl` соответственно. Это происхождение фиксирует оператор. Поле `SDL_Event` само его не удостоверяет. `--press`, `--axis`, replay и `PS2_PAD_SCRIPT` оставьте выключенными во время опыта. Их можно использовать до измеряемого окна для выхода на маршрут с полностью отпущенным вводом.
+
+Следующий пример запускается из PowerShell после подготовки `$player`, `$data`, `$out` и пути `$presentMon` к PresentMon 2.6.0. `$out` и `$data` указывают на существующие выделенные каталоги. Подставьте диапазон предварительного прохода. Обычный встроенный лог PLAYER остаётся в каталоге данных. Команды для `cl` выполняются в Developer PowerShell Visual Studio.
+
+```powershell
+$loss = Join-Path $out 'etw_session_loss.exe'
+cl /nologo /EHsc /O2 tools/etw_session_loss.cpp /Fe:$loss /Fo:"$out\etw_session_loss.obj" advapi32.lib
+$env:AT1_INPUT_RESPONSE_TRACE = '1400:1536'
+$env:AT1_RENDER_TAIL_TRACE = $env:AT1_INPUT_RESPONSE_TRACE
+$env:AT1_SOURCE_ACK_WINDOW = $env:AT1_RENDER_TAIL_TRACE
+$game = Start-Process $player -WorkingDirectory (Split-Path $player) -WindowStyle Normal -PassThru `
+  -ArgumentList '--user-data',('"' + $data + '"'),'--profile','desktop-qhd','--interpolation-hz','0','--render-percent','100','--frames','1580'
+$presentSession = 'AT1Input_' + $game.Id
+$present = Start-Process $presentMon -WindowStyle Hidden -PassThru `
+  -ArgumentList '--process_id',$game.Id,'--session_name',$presentSession,'--timed','60','--terminate_after_timed',`
+    '--terminate_on_proc_exit','--no_console_stats','--v1_metrics','--qpc_time','--output_file',('"' + (Join-Path $out 'display.csv') + '"')
+$samples = Start-Process $loss -WindowStyle Hidden -PassThru -ArgumentList $presentSession,'60' `
+  -RedirectStandardOutput (Join-Path $out 'etw-session.csv')
+```
+
+Выполните опыт с кликом внутри выбранных исходников и дайте PLAYER штатно завершиться после диапазона. Дождитесь завершения обоих сборщиков. Для примера используют внутренний срез `1420 1533`, PID из запуска и адрес единственного swap chain из CSV. Обновите `$nativeLog` на путь лога этого запуска.
+
+```powershell
+python tools/measure_field_input_response.py --native-log $nativeLog --presents "$out/display.csv" `
+  --expect-pid $game.Id --swapchain $chain --origin physical-mouse --tail-range 1420 1533 `
+  --etw-session "$out/etw-session.csv" | Set-Content -Encoding utf8 "$out/response.json"
+```
+
+При уже проверенном внешнем сопоставлении используйте `--bindings` с текстовыми `[native-source-capture]` и `[native-source-present]` из [формата анализа показа](../../../tools/compare_source_scanout.py). Файл должен относиться к тому же PID, swap chain и интервалу и покрывать каждое событие в срезе. Оба способа анализа требуют определённых исходов показа, отбрасывают PresentMon drop и проверяют порядок оригинальных исходников.
+
+`displayed_pose_without_visibility_witness` фиксирует время до системно учтённого показа исходника с движущейся позой. Для вывода о первом **видимом перемещении** героя отдельно проверьте пиксели именно этого прогона и передайте `--visibility` с JSON-объектом вида `{"1200005":"moved"}`. Ключ соответствует `Present_Start` QPC в сохранённом CSV. Маркируйте просмотренные более ранние изображения со стоящим или закрытым героем как `stationary_or_hidden`. Независимая запись с неполным покрытием даст диапазон при более раннем неопределённом исходнике. Анимация ожидания, поворот без перемещения и движение интерфейса не считаются перемещением героя по направлению клика. `--present-frame` меняет график подачи в окно, поэтому не включайте его в измеряемом запуске. Отдельная проверка изображения с ним помогает подтвердить маршрут. Приёмка времени до физического свечения панели и задержки устройства перед SDL требует независимого аппаратного измерения.
+
 ## Проверки по владельцам
 
 - Окна и независимые часы: [`test_host_presentation.py`](../../../tests/test_host_presentation.py), [`test_simulation_clock.py`](../../../tests/rendering/presentation/test_simulation_clock.py).
