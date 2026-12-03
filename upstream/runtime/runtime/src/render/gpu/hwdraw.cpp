@@ -765,7 +765,7 @@ enum class PipelineUse { Draw, Startup, StartupBatch, Cached };
 // Cold native scene PSOs only, not the canonical startup shaders. Follow the
 // launcher-supported hitch log unless the direct runtime override is set.
 // Inventory runs record every unique creation; hitch diagnostics stay bounded.
-bool trace_pipeline_miss() {
+bool trace_pipeline_miss(bool startup=false) {
     enum class Mode { off,bounded,inventory };
     static const auto mode = [] {
         const auto *value = std::getenv("PS2_HW_PIPELINE_LOG");
@@ -773,11 +773,14 @@ bool trace_pipeline_miss() {
         return (value ? std::strcmp(value,"1")==0 : ps2::hitch::on()) ? Mode::bounded : Mode::off;
     }();
     if (mode!=Mode::bounded) return mode==Mode::inventory;
-    static std::atomic<unsigned> remaining{64};
+    // Cold boot work must not spend the transition's diagnostic budget.
+    static std::atomic<unsigned> startup_remaining{64},draw_remaining{64};
+    auto &remaining=startup ? startup_remaining : draw_remaining;
     auto n = remaining.load(std::memory_order_relaxed);
     while (n && !remaining.compare_exchange_weak(n, n - 1, std::memory_order_relaxed)) {}
     if (!n) return false;
-    if (n == 1) std::fputs("[hw-pipeline] budget exhausted after the next miss record\n", stderr);
+    if (n == 1) std::fprintf(stderr,"[hw-pipeline] %s budget exhausted after the next miss record\n",
+        startup ? "startup" : "draw");
     return true;
 }
 
@@ -925,7 +928,7 @@ At1HalRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_o
         d.depthStencil=gather ? nullptr : &ds;
         return memlog::new_rpipe(c.device,&d);
     }
-    const bool trace = trace_pipeline_miss();
+    const bool trace = trace_pipeline_miss(use!=PipelineUse::Draw && !site);
     const auto frame = site && site->frame ? site->frame : tail_trace::source_frame;
     const bool count_miss = use == PipelineUse::Draw && tail_trace::includes(frame);
     using Clock = std::chrono::steady_clock;
@@ -1041,7 +1044,7 @@ At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     if(use==PipelineUse::Cached)return nullptr;
     const auto frame=tail_trace::source_frame;
     const hitch_history::Scope compile("world-pipeline-miss", "window", frame, key, static_cast<unsigned>(path));
-    const bool log=trace_pipeline_miss(),trace=tail_trace::includes(frame);
+    const bool log=trace_pipeline_miss(use!=PipelineUse::Draw),trace=tail_trace::includes(frame);
     const auto begin=log || trace ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     const auto module=pass.dual_source ? pc_dual_module() : g_gpu.render_module;
     if(!module)return nullptr;

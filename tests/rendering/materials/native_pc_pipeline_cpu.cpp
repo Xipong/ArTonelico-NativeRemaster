@@ -25,7 +25,7 @@ bool includes(std::uint64_t) {return false;}
 template<class... T> void event(T...) {}
 }
 namespace hitch_history {struct Scope {template<class... T> Scope(T...) {}};}
-bool trace_pipeline_miss() {return false;}
+bool trace_pipeline_miss(bool=false) {return false;}
 struct Context {At1HalDevice device{};bool indirect_vertex_index_is_local{};};
 struct Gpu {
     Context *ctx{};
