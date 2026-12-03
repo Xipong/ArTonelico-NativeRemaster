@@ -199,6 +199,30 @@ fn resident_ink_at(p: vec2<u32>) -> u32 {
     return mix.x|(mix.y<<8u)|(mix.z<<16u)|(alpha<<24u);
 }
 
+// The font atlas and a few rectangles are one native canvas. Sample the
+// chrome from its logical bands and preserve subpixel filtering for the ink.
+fn canvas_panel(ink: vec4<u32>, center: vec2<f32>) -> vec4<u32> {
+    let chrome=prm(28u);
+    if (chrome==0u) { return ink; }
+    let base=prm(6u);
+    let at=vec2<u32>(center);
+    let bin=base+chrome+at.y/16u*2u;
+    var background=0u;
+    for (var index=data[bin];index<data[bin+1u];index+=3u) {
+        let a=data[base+index];
+        let b=data[base+index+1u];
+        if (any(at<vec2<u32>(a&65535u,a>>16u)) || any(at>=vec2<u32>(b&65535u,b>>16u))) { continue; }
+        background=data[base+index+2u];
+        break;
+    }
+    let under=(background>>24u)*(128u-ink.a);
+    let coverage=ink.a*128u+under;
+    if (coverage==0u) { return vec4<u32>(0u); }
+    let rgb=vec3<u32>(background&255u,(background>>8u)&255u,(background>>16u)&255u);
+    return vec4<u32>((ink.rgb*(ink.a*128u)+rgb*under+coverage/2u)/coverage,
+                     (coverage*prm(29u)+8192u)/16384u);
+}
+
 fn pc_scene_canvas_source(sample: vec2<u32>) -> vec4<u32> {
     let mode = prm(13u);
     let projection = prm(23u);
@@ -221,9 +245,10 @@ fn pc_scene_canvas_source(sample: vec2<u32>) -> vec4<u32> {
     let hi = clamp(vec2<f32>(sample + 1u) * inverse_scale + source_left - origin, vec2<f32>(0.0), extent);
     if (any(hi <= lo)) { return vec4<u32>(0u); }
     let pixel_area = inverse_scale.x * inverse_scale.y;
+    let center=(lo+hi)*0.5;
     if (mode == 6u) {
         let a = u32(clamp(floor(pc_scene_high_coverage(lo, hi) / pixel_area + 0.5), 0.0, 128.0));
-        return vec4<u32>(255u, 255u, 255u, a);
+        return canvas_panel(vec4<u32>(255u,255u,255u,a),center);
     }
 
     let density = prm(12u);
@@ -254,8 +279,9 @@ fn pc_scene_canvas_source(sample: vec2<u32>) -> vec4<u32> {
         }
     }
     let a = u32(clamp(floor(alpha / (pixel_area * f32(density * density)) + 0.5), 0.0, 128.0));
-    if (a == 0u) { return vec4<u32>(0u); }
-    return vec4<u32>(vec3<u32>(clamp(floor(rgb / alpha + 0.5), vec3<f32>(0.0), vec3<f32>(255.0))), a);
+    if (a == 0u) { return canvas_panel(vec4<u32>(0u),center); }
+    let ink=vec3<u32>(clamp(floor(rgb / alpha + 0.5),vec3<f32>(0.0),vec3<f32>(255.0)));
+    return canvas_panel(vec4<u32>(ink,a),center);
 }
 
 fn pc_scene_canvas_over(dst: vec4<u32>, src: vec4<u32>, psm: u32) -> vec4<f32> {

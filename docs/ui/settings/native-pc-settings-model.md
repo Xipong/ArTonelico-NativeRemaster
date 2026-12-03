@@ -1,6 +1,6 @@
 # PC settings
 
-Open **Options → PC Settings** at the title, or **System → PC Settings** during play. Both open the same page inside the game's original System frame. Up/down selects a row; left/right adjusts a value. Confirm or click to open a page, Cancel or right-click to go back. Back returns one level and keeps your unapplied edits when you visit another page. Back from Basic discards the draft; during a live preview, Back always restores the previous settings. The wheel adjusts values, not page links. The help below the seven rows is not a button.
+Open **Options → PC Settings** at the title, or **System → PC Settings** during play. Both open the same centered native panel. Up/down selects a row; left/right adjusts a value. Confirm or click to open a page, Cancel or right-click to go back. Back returns one level and keeps your unapplied edits when you visit another page. Back from Basic discards the draft; during a live preview, Back always restores the previous settings. The wheel adjusts values, not page links. The area below the seven rows shows help and transaction status.
 
 ## Context and actions
 
@@ -39,4 +39,4 @@ Copy [the sample](../../../localization/pc-settings.lang) to `user-data/pc-setti
 
 Keep the version header and save as UTF-8. Value rows use a colon followed by a space to align their columns. Keep each named field (for example `{width}`, `{seconds}`, `{hz}` or `{pending}`) exactly once in its own format; fields can move within the line. Write literal percent signs as `%` and braces as `{{` or `}}`. Edited text supports printable ASCII and Russian letters including Ё and ё; this file does not add glyphs to the font.
 
-Missing, invalid, duplicate or overlong entries use the built-in line **in the current locale**; unknown keys are ignored. On a Japanese launch, editing one caption does not translate other rows. Japanese uses the retail glyph bank; a Cyrillic edit uses the PC family's matching 24px tile. The file changes captions, not saved values or control IDs. If the native PC text layer cannot be submitted, the game still draws its original chrome, not a second copy of the PC text.
+Missing, invalid, duplicate or overlong entries use the built-in line **in the current locale**; unknown keys are ignored. On a Japanese launch, editing one caption does not translate other rows. Japanese uses the retail glyph bank; a Cyrillic edit uses the PC family's matching 24px tile. The file changes captions, not saved values or control IDs.

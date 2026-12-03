@@ -210,7 +210,7 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
     std::string note=bounded(view.note);
     // Preserve host errors, persistence results and the live auto-revert
     // countdown. Selection help must never turn a failed operation into success.
-    // The guest widget truncates at 30 glyphs before native localization. Match
+    // The panel truncates at 30 glyphs before localization. Match
     // complete host outcomes here; never shorten an unknown restoration error.
     if(note=="Focus lost; previous settings restored.")note="Focus lost: changes reverted";
     else if(note=="Preview timed out; previous settings restored.")note="Time expired: changes reverted";

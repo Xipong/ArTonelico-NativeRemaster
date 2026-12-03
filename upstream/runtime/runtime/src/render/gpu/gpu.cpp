@@ -3443,6 +3443,7 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     at1::native_ui::InkStream ink_stream;
     ResidentBuffer ink_atlas;
     bool direct_high=false;
+    unsigned chrome_offset=0;
     if(canvas.ink) {
         if(!canvas.ink_opacity)return true;
     } else if(!canvas.ink_layers.empty()) {
@@ -3452,10 +3453,12 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
             if(!ink_atlas)return refuse("layered-ink-atlas-capacity");
         } catch(const std::bad_alloc &) {return refuse("native-ui-allocation");}
     } else if (canvas.glyph_mode) {
-        if (!canvas.glyph_opacity || canvas.glyphs.empty()) return true;
+        if (!canvas.glyph_opacity || (canvas.glyphs.empty() && canvas.chrome.empty())) return true;
         try {
             if (!at1::native_ui::make_glyph_stream(canvas, glyph_words)) return refuse("glyph-stream-invalid");
             direct_high=at1::native_ui::direct_high_coverage(canvas);
+            chrome_offset=at1::native_ui::append_chrome(canvas.chrome,canvas.height,glyph_words);
+            if(chrome_offset)glyph_words[3]=128; // Fade the complete panel once after compositing.
         }
         catch (const std::bad_alloc &) { return refuse("native-ui-allocation"); }
     } else {
@@ -3483,7 +3486,7 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
         width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.psm,
         canvas.raster_scale, canvas.ink ? 9u : !canvas.ink_layers.empty() ? 8u : direct_high ? 6u : at1::native_ui::high_glyphs(canvas) ? 4u : canvas.glyph_mode ? 2u : 0u, count, canvas.width, std::uint32_t(canvas.x),
         scene.logical_w, scene.logical_h, scene.x, scene.y, scene.width, scene.height, hw::scene_x_projection(scene.x_scale),
-        0,scene.source_x,scene.source_y,std::uint32_t(scene.logical_w!=0)});
+        0,scene.source_x,scene.source_y,std::uint32_t(scene.logical_w!=0),chrome_offset,canvas.glyph_opacity});
     dispatch_linear(kNativeUi, count * g_scale * g_scale);
     return true;
 }

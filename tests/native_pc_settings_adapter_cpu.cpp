@@ -21,21 +21,13 @@ int main() {
     constexpr unsigned owner=0x1800000,bytes=1600,h=owner+bytes;
     menu::PageBinding binding{};binding.owner_bytes=bytes;binding.wrapper_return_offset=1584;
     binding.wrapper_caller=0x1234;binding.prepare_continuation=0x5678;binding.global_pointer=0xa7ea70;binding.selected_offset=20;
-    binding.pc_origin_x=179;
-    // Fixture supplies the same dimensions/alias relationship as retail.
-    constexpr unsigned arts[]{0x1000,0x1100,0x1200,0x1300,0x1300};
-    for(unsigned i=0;i<5;++i)ps2::store(binding.pc_chrome.data()+48*i,arts[i]);
-    for(unsigned i=0;i<4;++i)for(unsigned n=0;n<(i<3?9u:1u);++n) {
-        const auto a=arts[i]+20*n;
-        st16(a+2,111); st16(a+6,222); // independent source U coordinates
-        st16(a+10,std::array{4,20,8,16}[i]); st16(a+12,20);
-    }
-    const auto originals=std::vector(g_ram+arts[0],g_ram+arts[3]+20);
+    constexpr unsigned arts[]{0x1000,0x1100};
+    for(unsigned i=0;i<2;++i)ps2::store(binding.pc_chrome.data()+48*i,arts[i]);
     auto put32=[](unsigned p,unsigned v){std::memcpy(g_ram+p,&v,4);};
     auto put64=[](unsigned p,std::uint64_t v){std::memcpy(g_ram+p,&v,8);};
     put32(h,menu::magic);put32(h+4,owner);put32(h+8,h+menu::extra_bytes);put32(h+12,2);
     put32(owner,h+menu::child_offset);
-    menu::create_child(h,binding);
+    menu::create_child(h);
     put64(h+40,binding.wrapper_caller);put64(owner+binding.wrapper_return_offset,binding.wrapper_caller);
     Cpu c{};c.r[17].d[0]=owner;c.r[29].d[0]=owner-32;c.r[31].d[0]=binding.prepare_continuation;c.r[28].d[0]=binding.global_pointer;
     menu::HostView host;host.available=true;host.width=1280;host.height=720;host.fullscreen=true;host.fps=120;
@@ -45,90 +37,12 @@ int main() {
         assert(menu::read_pc_source(address,result));
         return result;
     };
-    std::vector<menu::HostView> views{host};
-    host.fps=0;host.desktop_width=2560;host.desktop_height=1440;views.push_back(host);
-    auto windowed=host;windowed.fullscreen=false;views.push_back(windowed);
-    auto more=host;more.advanced=true;more.cursor=0;views.push_back(more);
-    more.cursor=200;more.present_mode=3;more.frame_latency=8;more.interpolation_hz=240;views.push_back(more);
-    auto walls=more;walls.audio=walls.packs=walls.packs_available=walls.walls_available=true;views.push_back(walls);
-    walls.next_installed_walls=walls.walls_pending=true;views.push_back(walls);
-    auto audio=host;audio.audio=true;audio.audio_mode=1;audio.audio_background=1;views.push_back(audio);
-    audio.audio_levels=true;views.push_back(audio);
-    audio.soundtrack_available=true;views.push_back(audio);
-    audio.next_installed_soundtrack=audio.soundtrack_pending=true;views.push_back(audio);
-    auto display=host;display.advanced=display.audio=true;display.next_widescreen=true;
-    display.aspect_pending=true;display.render_percent=150;views.push_back(display);
-    display.save_for_restart=true;views.push_back(display);
-    g_ram[owner+20]=5;menu::host_publish(display);menu::decorate_page(c,binding);
-    assert(line(6)=="> Save for restart" && line(8)=="Applies on next launch");
-    display.save_for_restart=false;display.unchanged=true;views.push_back(display);
-    menu::host_publish(display);menu::decorate_page(c,binding);
-    assert(line(6)=="> No changes to save"); // The * stays as next-boot information, not a dirty bit.
-    auto preview=host;preview.preview=true;views.push_back(preview);
-    preview.recovery=true;views.push_back(preview);
-    std::snprintf(preview.note.data(),preview.note.size(),"REVERT FAILED: source fixture refused");views.push_back(preview);
-    for(const auto &candidate:views)for(unsigned selected=0;selected<7;++selected) {
-        g_ram[owner+20]=selected;menu::host_publish(candidate);
-        const Cpu cpu=c;const auto before=std::vector<std::uint8_t>(g_ram+owner,g_ram+h+menu::extra_bytes);
-        menu::decorate_page(c,binding);assert(!std::memcmp(&c,&cpu,sizeof c));
-        const auto expected=at1::pc_settings::build(candidate,selected);
-        for(unsigned i=0;i<7;++i)assert(line(i+1)==expected.rows[i].substr(0,30));
-        const auto note=line(8);
-        assert(note==expected.note.substr(0,30));
-        const auto chrome=h+menu::child_offset;
-        const auto accent=chrome+8*48, left=chrome+17*48, right=chrome+18*48;
-        const auto half=[](unsigned p){return ps2::ld16(p);};
-        assert(half(accent+4)==56+selected*6 && half(accent+6)==27+selected*29 && half(accent+8)==0);
-        const bool adjust=!candidate.preview && !candidate.recovery &&
-            (candidate.packs?selected==4 && candidate.walls_available:
-             candidate.advanced&&candidate.audio?(selected<2||selected==3):
-             candidate.advanced?selected<4:
-             candidate.audio_levels?(selected<4&&(selected!=1||candidate.soundtrack_available)):
-             candidate.audio?(selected>0&&selected<4):(selected<3 && (selected!=0 || !candidate.fullscreen)));
-        assert(half(left+8)==(adjust?0:0xffff) && half(right+8)==half(left+8));
-        assert(half(left+4)+21==half(accent+4) && half(right+4)==half(accent+4)+326);
-        // The private source and the native Cyrillic compositor must agree.
-        for(unsigned i=1;i<=8;++i) {
-            std::u32string ru;assert(at1::pc_settings::russian_line(i,i==8?note:line(i),ru));
-            assert(ru.size()<=menu::line_glyphs);
-        }
-        for(unsigned i=0;i<before.size();++i) {
-            const auto p=owner+i;
-            const auto in_string=p>=h+menu::strings_offset+menu::string_bytes && p<h+menu::strings_offset+9*menu::string_bytes;
-            const auto moving=[&](unsigned a){return a+4<=p && p<a+10;};
-            if(!in_string && !moving(accent) && !moving(left) && !moving(right))
-                assert(g_ram[p]==before[i]);
-        }
-    }
-    g_ram[owner+20]=2;menu::host_publish(host);menu::decorate_page(c,binding);
-    assert(line(3)=="> Present cap: Unlimited");
-    std::u32string translated;assert(at1::pc_settings::russian_line(3,line(3),translated) && translated==U"> Лимит вывода: без лимита");
-    put64(h+24,4);menu::decorate_page(c,binding);assert(line(8)=="Waiting for host...");
-    assert(ld16(h+menu::child_offset+17*48+8)==0xffff);
-    put64(h+24,0);std::snprintf(host.note.data(),host.note.size(),"REVERT FAILED: error");
-    menu::host_publish(host);menu::decorate_page(c,binding);assert(line(8)=="REVERT FAILED: error");
-    const auto chrome=h+menu::child_offset;
-    host.widescreen=true;menu::host_publish(host);menu::decorate_page(c,binding);
-    // Wide fits long values with more space and a shallower staircase.
-    // The chrome and its bezel still share the same source position and width.
-    for(unsigned i=0;i<7;++i) {
-        assert(ld16(chrome+i*48+4)==43+4*i && ld32(chrome+i*48+16)==384);
-        assert(ld16(chrome+(9+i)*48+4)==43+4*i && ld32(chrome+(9+i)*48+16)==384);
-    }
-    assert(ld16(chrome+7*48+4)==67 && ld16(chrome+7*48+6)==236 && ld32(chrome+7*48+16)==384);
-    assert(ld16(chrome+16*48+8)==0xffff); // no source frame bytes in this fixture
-    assert(ld16(chrome+8*48+4)==51 && ld32(chrome+8*48+16)==384);
-    assert(ld16(chrome+17*48+4)==31 && ld16(chrome+18*48+4)==439);
-    const auto title=h+menu::child_text_offset;
-    assert(ld16(title+4)==53 && ld16(title+6)==4 && ld32(title+20)==14);
-    assert(ld16(title+48+4)==53 && ld16(title+48+6)==33 && ld32(title+48+20)==14);
-    assert(ld16(title+2*48+4)==57 && ld16(title+3*48+4)==61);
-    for(const auto &[slot,art]:std::array<std::pair<unsigned,unsigned>,5>{{{0,0},{8,1},{9,2},{17,3},{18,4}}})
-        assert(ld32(chrome+slot*48)==arts[art]);
-    assert(std::equal(originals.begin(),originals.end(),g_ram+arts[0]));
-    host.widescreen=false;menu::host_publish(host);menu::decorate_page(c,binding);
-    assert(ld16(chrome+4)==56 && ld32(chrome+16)==322);
-    assert(ld32(chrome)==arts[0] && ld32(chrome+17*48)==arts[3] && ld16(title+4)==ld16(title+48+4));
+    const auto before_child=std::vector(g_ram+h,g_ram+h+menu::extra_bytes);
+    menu::host_publish(host);
+    const auto cpu=c;
+    menu::decorate_page(c,binding);
+    assert(!std::memcmp(&c,&cpu,sizeof c));
+    assert(std::equal(before_child.begin(),before_child.end(),g_ram+h));
     binding.widget_bytes=47*48;
     menu::string(h,9,"  PC settings");
     g_ram[owner+20]=6;put32(h+12,1);menu::decorate_page(c,binding);
@@ -199,8 +113,7 @@ int main() {
         candidate.epoch=menu::view().epoch;candidate.owner=owner;candidate.header=h;
         candidate.audio=host.audio;candidate.audio_levels=host.audio_levels;
         candidate.bounds[input==6?6:5]={0,0,640*menu::pointer_units,448*menu::pointer_units}; // Apply hit, independent of selected FPS
-        for(unsigned i=0;i<7;++i)
-            std::copy_n(g_ram+h+menu::strings_offset+(i+1)*menu::string_bytes,61,candidate.text[i].begin());
+        candidate.selected=2;
         menu::pointer_draw=candidate;menu::pointer_binding=binding;menu::pointer_pending_draw=true;
         menu::PointerSnapshot presented{};
         assert(menu::pointer_collect(10,1,presented) && menu::pointer_present(presented,100));
@@ -226,5 +139,5 @@ int main() {
             assert(!menu::host_take(request)); // discarded click cannot replay after key release
         }
     }
-    std::cout<<"PASS actual PC settings decorator: source admission, rows, note, root entry, untouched CPU/ownership\n";
+    std::cout<<"PASS actual PC settings decorator: source admission, panel ownership, root entry and acknowledged pointer input\n";
 }
