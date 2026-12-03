@@ -4,6 +4,7 @@
 #include "at1_effect_graph_state.hpp"
 #include "at1_hip_scene.hpp"
 #include "at1_actor_projection.hpp"
+#include "at1_game_cadence.hpp"
 #include "at1_field_collision.hpp"
 #include "at1_room_objects_source.hpp"
 #include "at1_model_collection.hpp"
@@ -500,6 +501,7 @@ void vblank() {
     iop::vblank(true);
     schedule(hw::kEventVblankEnd + 100, now() + hblank_cycles() * 22u, [] { iop::vblank(false); });
     kernel::on_vblank_start();
+    at1_game_cadence::publish(hw::graphics_status());
     if (g_options.max_frames && g_frames >= g_options.max_frames) halt("frame limit reached");
     if (g_options.save_state_frame && g_frames == g_options.save_state_frame) g_state_request = g_file_state_request = true;
     if (quick::vblank_tick()) g_state_request = true;  // F5, F8 or F9 was pressed: served at the same safe point
@@ -575,6 +577,18 @@ bool preempt(Cpu &c) {
     const bool machine_boundary = g_halted || g_state_request || g_state_operation.load(std::memory_order_relaxed);
     const bool unwind = machine_boundary || kernel::must_unwind();
     return unwind;
+}
+
+bool advance_cadence_wait(Cpu &c) {
+    if(!at1_game_cadence::parked(c,kernel::current_thread()))return false;
+    // The waiting EE thread still owns its runnable slot. Advance only to
+    // the same device/slice horizon that its former active loop observed.
+    const auto at=now();
+    const auto slice=c.budget>0 ? std::min<std::int64_t>(c.budget,kMaxSlice) : kMaxSlice;
+    g_base=std::max(at,std::min(next_event_time(),at+std::uint64_t(slice)));
+    g_given=0;
+    c.budget=0;
+    return true;
 }
 
 void halt(const std::string &reason) {
@@ -670,6 +684,7 @@ void preflight_state_load(const std::uint8_t *data, std::size_t size) {
 // its rollback each retire a host generation; guest time never identifies it.
 void retire_native_timeline(bool replacing_elf) {
     at1_archive_io::reset();
+    at1_game_cadence::reset();
     ::at1::field_grid::collision_owner().reset();
     ::at1::field::active_room_objects.clear();
     at1_effect_graph_cut::cancel();
@@ -733,6 +748,7 @@ void machine_state(state::Stream &s) {
     vu::state(s);
     hip_scene::source_state(s);
     at1_model_collection::source_state(s);
+    at1_game_cadence::source_state(s);
     at1_actor_projection::source_state(s);
     at1_display_source::state(s);
     hip_textures::source_state(s);
@@ -1080,6 +1096,8 @@ int run() {
         run_due_events();
         kernel::service(c);
         if (g_halted) break;
+        if (c.pc==at1_game_cadence::wait_resume &&
+            (g_state_request || g_state_operation.load(std::memory_order_relaxed) || advance_cadence_wait(c)))continue;
         if (c.pc == kIdle) {
             idle(c);
             continue;

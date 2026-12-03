@@ -7,6 +7,7 @@
 #include "at1_hip_textures.hpp"
 #include "at1_actor_projection.hpp"
 #include "at1_field_collision.hpp"
+#include "at1_game_cadence.hpp"
 #include "at1_model_collection.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"

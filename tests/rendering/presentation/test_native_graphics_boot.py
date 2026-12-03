@@ -21,9 +21,11 @@ def load(name):
 def extract(raw, elf, out):
     boot = load('instrument_graphics_boot_units')
     display = load('instrument_display_units')
+    cadence = load('instrument_frame_finish_units')
     data = elf.read_bytes()
     sources = {name: (raw/name).read_text() for name in set(boot.SPANS)|{display.OWNER,'unit_0002.cpp'}}
     transformed = {name: boot.instrument_unit(name, source, data) for name, source in sources.items()}
+    transformed[boot.OWNER] = cadence.instrument_unit(boot.OWNER, transformed[boot.OWNER], data)
     sdk = sources[display.OWNER]
     material = sources['unit_008D.cpp']
     parts = {

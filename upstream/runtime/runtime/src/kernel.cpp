@@ -18,6 +18,7 @@
 #include "ps2/battle_pointer_setter.hpp"
 #include "at1_battle_pointer.hpp"
 #include "at1_model_collection.hpp"
+#include "at1_game_cadence.hpp"
 #include <chrono>
 #include <thread>
 
@@ -129,7 +130,6 @@ bool g_recipe_call = false, g_battle_call = false;
 std::vector<std::uint32_t> g_guest_calls;
 bool g_reschedule = false;
 std::vector<int> g_pending_alarms;
-std::uint32_t g_vsync_flag = 0, g_vsync_data = 0;
 std::uint32_t g_osd_config = 0;
 // Display-buffer changes are diagnostic only. Native host clocks own the
 // simulation rate; this counter never changes scheduling or thread state.
@@ -259,6 +259,10 @@ std::uint32_t run_guest(Cpu &c, std::uint32_t address, std::uint32_t a0, std::ui
     while (!halted()) {
         c.pc &= ~kUnwind;
         if (c.pc == kHandlerReturn) break;
+        if (advance_cadence_wait(c)) {
+            preempt(c);
+            continue;
+        }
         if (c.budget <= 0) set_budget(c, 20000);
         dispatch(c, 0, 0);
     }
@@ -363,6 +367,7 @@ int create_thread(Cpu &c) {
 }
 
 void reset_thread(Thread &t, std::uint32_t argument) {
+    at1_game_cadence::discard_thread(t.id);
     renew_thread_incarnation(t.id);
     std::memset(&t.context, 0, sizeof t.context);
     t.context.pc = t.entry;
@@ -378,6 +383,7 @@ void reset_thread(Thread &t, std::uint32_t argument) {
 // A thread that ends, by exit or by termination, goes back to its initial priority.
 void make_dormant(Thread &t) {
     at1_model_collection::discard_thread(t.id);
+    at1_game_cadence::discard_thread(t.id);
     if (t.id>0 && t.id<static_cast<int>(g_thread_incarnations.size())) g_thread_incarnations[t.id]=0;
     t.status = kDormant;
     t.wait = kWaitNone;
@@ -1300,10 +1306,6 @@ void on_vblank_start() {
                          static_cast<unsigned long long>(decoded - g_display_decode_commands));
         g_display_decode_commands = decoded;
     }
-    if (!g_vsync_flag) return;
-    st32(g_vsync_flag, 1);
-    if (g_vsync_data) st64(g_vsync_data, hw::graphics_status());
-    g_vsync_flag = g_vsync_data = 0;
 }
 
 void wake_idle() { g_reschedule = true; }
@@ -1628,7 +1630,6 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
     case 0x5B: case 0x6B: ret(c, 0); break;
     case 0x70: ret(c, static_cast<std::int64_t>(hw::graphics_interrupt_mask())); break;
     case 0x71: { const std::uint64_t old = hw::graphics_interrupt_mask(); hw::set_graphics_interrupt_mask(arg(c, 0)); ret(c, static_cast<std::int64_t>(old)); break; }
-    case 0x73: g_vsync_flag = arg(c, 0); g_vsync_data = arg(c, 1); ret(c, 0); break;
     case 0x74:
         if (arg(c, 0) < 0x100u) st32(kSyscallTable + arg(c, 0) * 4u, arg(c, 1));
         else std::fprintf(stderr, "[sys] SetSyscall(0x%X) not supported\n", arg(c, 0));
@@ -1742,7 +1743,6 @@ const char *syscall_name(std::uint32_t n) {
     case 0x68: return "iFlushCache";
     case 0x70: return "GsGetIMR";
     case 0x71: return "GsPutIMR";
-    case 0x73: return "SetVSyncFlag";
     case 0x74: return "SetSyscall";
     case 0x76: return "SifDmaStat";
     case 0x77: return "SifSetDma";
@@ -1853,8 +1853,6 @@ void state(ps2::state::Stream &s) {
     s.pod(g_order);
     s.pod(g_reschedule);
     s.vec(g_pending_alarms);
-    s.pod(g_vsync_flag);
-    s.pod(g_vsync_data);
     s.pod(g_osd_config);
     s.pod(g_boot_argc);
     s.pod(g_boot_argv);

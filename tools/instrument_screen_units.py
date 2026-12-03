@@ -38,6 +38,7 @@ MODULES=(
  'tools/instrument_texture_residency_units.py','upstream/runtime/runtime/include/at1_texture_manager.hpp',
  'upstream/runtime/runtime/include/at1_tim2_transfer.hpp',
  'tools/instrument_frame_finish_units.py','upstream/runtime/runtime/include/at1_frame_finish_source.hpp',
+ 'upstream/runtime/runtime/include/at1_game_cadence.hpp',
  'tools/instrument_animated_strip_units.py','upstream/runtime/runtime/include/at1_animated_strip_source.hpp',
  'tools/instrument_geometry_record_units.py','upstream/runtime/runtime/include/at1_geometry_record_source.hpp',
  'tools/instrument_screen_callback_units.py','upstream/runtime/runtime/include/at1_callback_screen_source.hpp',
