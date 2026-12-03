@@ -176,6 +176,8 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_native_controller.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_card_service.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_card_service.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_movie_file.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_movie_file.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_audio_trace.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_hse_owner_epoch.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_hse_timeline.hpp"

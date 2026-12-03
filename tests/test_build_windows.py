@@ -493,7 +493,7 @@ def test_actual_cmake_compile_commands_bind_per_unit_flags_and_target(game_cache
     assert actual == cache['compile']
 
 
-API_MODES = {'fastboot', 'controller', 'card', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'menu_keyboard', 'battle_pointer', 'save_backgrounds', 'screen'}
+API_MODES = {'fastboot', 'controller', 'card', 'movie_file', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'menu_keyboard', 'battle_pointer', 'save_backgrounds', 'screen'}
 
 
 def expected_transform_events():
@@ -719,7 +719,16 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
                     module.digest(runtime / 'runtime/src/iop' / name)
                     for name in adapters
                 })
-            if mode in ('controller', 'card', 'battle_pointer', 'menu_keyboard', 'save_backgrounds', 'screen'):
+            if mode == 'movie_file':
+                runtime = options['runtime']
+                assert runtime == cache['runtime']
+                result['module_sources'] = {name: module.digest(ROOT / name) for name in
+                                            ('native/at1_movie_file.cpp', 'native/at1_movie_file.hpp')}
+                result['module_sources'].update({
+                    'upstream/runtime/' + name: module.digest(runtime / name)
+                    for name in ('runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp')
+                })
+            if mode in ('controller', 'card', 'movie_file', 'battle_pointer', 'menu_keyboard', 'save_backgrounds', 'screen'):
                 (target / dict(module.NATIVE_TRANSFORMS)[mode]).write_text(json.dumps(result))
             return result
         monkeypatch.setattr(module, 'apply_api_transform', api)

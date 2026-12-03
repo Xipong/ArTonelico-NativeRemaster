@@ -73,6 +73,10 @@ namespace at1_archive_io {
 void reset() {}
 void source_state(ps2::state::Stream &s) { s.tag("rpk-read"); bool active=false; s.pod(active); }
 }
+namespace at1_movie_file {
+void reset() {}
+void source_state(ps2::state::Stream &s) { s.tag("movie-io"); }
+}
 namespace iop::sio2 {
 [[noreturn]] void unexpected_card_io() { throw std::runtime_error("unexpected mounted card access"); }
 card::Result card_capacity() { unexpected_card_io(); }

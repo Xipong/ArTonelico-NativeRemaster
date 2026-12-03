@@ -19,6 +19,7 @@
 #include "at1_mono_audio.hpp"
 #include "at1_sequence_source.hpp"
 #include "at1_card_service.hpp"
+#include "at1_movie_file.hpp"
 #include "dmac.hpp"
 #include "graphics_sync.hpp"
 #include "vif.hpp"
@@ -624,7 +625,7 @@ std::uint32_t video_options() { return g_video_options.load(std::memory_order_re
 namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t kStateVersion = 42;
+constexpr std::uint32_t kStateVersion = 43;
 
 enum class TimelineOperation { state, elf, boot };
 
@@ -693,6 +694,7 @@ void preflight_state_load(const std::uint8_t *data, std::size_t size) {
 // its rollback each retire a host generation; guest time never identifies it.
 void retire_native_timeline(bool replacing_elf) {
     at1_archive_io::reset();
+    at1_movie_file::reset();
     at1_game_cadence::reset();
     ::at1::field_grid::collision_owner().reset();
     at1_field_rooms::rooms.clear();
@@ -779,6 +781,7 @@ void machine_state(state::Stream &s) {
     sif::state(s);
     at1_archive_io::source_state(s);
     at1_card_service::state(s);
+    at1_movie_file::source_state(s);
     auto effect=s.saving() ? at1_effect_graph_cut::snapshot(g_cpu) : at1_effect_graph_cut::Snapshot{};
     s.tag("effect-continuation");
     s.pod(effect.active);s.pod(effect.root_sp);s.pod(effect.owner);s.pod(effect.caller);s.pod(effect.guest);
