@@ -1473,15 +1473,15 @@ def main() -> int:
                'optimization': optimization.receipt(),
                'commands': [], 'status': 'started'}
     project = Path(__file__).resolve().parents[1]
-    hal_script = Path(__file__).with_name('build_wgpu_hal.py')
+    hal_script = Path(__file__).with_name('build_vulkan_hal.py')
     hal_spec = importlib.util.spec_from_file_location('_at1_hal_build', hal_script)
     hal = importlib.util.module_from_spec(hal_spec)
     hal_spec.loader.exec_module(hal)
     hal_cache = hal.shared_cache_dir(sdk / 'at1-hal-target')
-    wgpu_library = hal.build(project=project, target=hal.WINDOWS_TARGET,
+    vulkan_library = hal.build(project=project, target=hal.WINDOWS_TARGET,
                              target_dir=hal_cache, linker=compiler, jobs=args.jobs)
-    receipt['graphics'] = {'implementation': 'at1-wgpu-hal',
-                           'library': {'path': str(wgpu_library), **file_binding(wgpu_library)},
+    receipt['graphics'] = {'implementation': 'at1-vulkan-hal',
+                           'library': {'path': str(vulkan_library), **file_binding(vulkan_library)},
                            'cargo_lock_sha256': digest(project / 'native/hal/Cargo.lock'),
                            'sources': hal.source_binding(project)}
     entrypoint_files = (
@@ -1502,7 +1502,7 @@ def main() -> int:
                                     for name in CURSOR_FILES}
     if HD_SAMPLING_SOURCE in canonical_sources:
         receipt['native_hd'] = {
-            'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-wgpu',
+            'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-vulkan',
             'source_files': {name: canonical_sources[name]
                              for name in HD_NATIVE_SOURCES}}
     translator = args.translator.resolve(strict=True)
@@ -1705,7 +1705,7 @@ def main() -> int:
                      '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON', '-DPS2_GAME_LIB=', '-DPS2_RUNTIME_LIB=',
                      '-DCMAKE_CXX_COMPILER=' + winpath(compiler), '-DCMAKE_MAKE_PROGRAM=' + winpath(ninja),
                      '-DCMAKE_CXX_FLAGS=-ffp-contract=off', '-DPS2_GENERATED=' + winpath(compile_generated),
-                     '-DAT1_HAL_LIBRARY=' + winpath(wgpu_library),
+                     '-DAT1_HAL_LIBRARY=' + winpath(vulkan_library),
                      '-DSDL2_DIR=' + winpath(deps / 'sdl2/lib/cmake/SDL2')]
         configure.append('-DAT1_NATIVE_SOURCE_DIR=' + winpath(compile_project / 'native'))
         configure.append('-DPS2_EMBEDDED_PLAYER_SOURCE=' + winpath(compile_project / entrypoint_files[0]))

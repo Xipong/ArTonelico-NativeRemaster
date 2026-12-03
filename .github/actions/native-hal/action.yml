@@ -13,16 +13,16 @@ runs:
     - name: Resolve image-specific dependency identities
       id: keys
       env:
-        HAL_SOURCE: ${{ hashFiles('native/hal/**', 'tools/build_wgpu_hal.py', 'tools/build_workspace.py', '.github/scripts/ci_hal_sdk.py') }}
+        HAL_SOURCE: ${{ hashFiles('native/hal/**', 'tools/build_vulkan_hal.py', 'tools/build_workspace.py', '.github/scripts/ci_hal_sdk.py') }}
       shell: bash
       run: |
-        echo "sdk=at1-hal-sdk-v2-${ImageOS:-ubuntu24}-${ImageVersion:-unknown}-${RUNNER_ARCH}-rust1.93.0-$HAL_SOURCE" >> "$GITHUB_OUTPUT"
+        echo "sdk=at1-vulkan-hal-sdk-v3-${ImageOS:-ubuntu24}-${ImageVersion:-unknown}-${RUNNER_ARCH}-rust1.93.0-$HAL_SOURCE" >> "$GITHUB_OUTPUT"
         echo "apt=at1-vulkan-root-v3-${ImageOS:-ubuntu24}-${ImageVersion:-unknown}-${RUNNER_ARCH}" >> "$GITHUB_OUTPUT"
     - name: Restore pinned HAL outputs
       id: sdk-cache
       uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
       with:
-        path: ${{ runner.temp }}/at1-wgpu
+        path: ${{ runner.temp }}/at1-vulkan
         key: ${{ steps.keys.outputs.sdk }}
     - name: Restore unpacked Vulkan dependencies
       id: apt-cache
@@ -56,8 +56,8 @@ runs:
         export LIBCLANG_PATH="$libclang"
         rustup toolchain install 1.93.0 --profile minimal
         rustup default 1.93.0
-        python -B tools/build_wgpu_hal.py --sdk "$RUNNER_TEMP/at1-wgpu" --target-dir "$RUNNER_TEMP/at1-hal-target"
-        python -B .github/scripts/ci_hal_sdk.py "$RUNNER_TEMP/at1-wgpu" --seal
+        python -B tools/build_vulkan_hal.py --sdk "$RUNNER_TEMP/at1-vulkan" --target-dir "$RUNNER_TEMP/at1-hal-target"
+        python -B .github/scripts/ci_hal_sdk.py "$RUNNER_TEMP/at1-vulkan" --seal
     - name: Validate cached or freshly built HAL
       shell: bash
-      run: python -B .github/scripts/ci_hal_sdk.py "$RUNNER_TEMP/at1-wgpu"
+      run: python -B .github/scripts/ci_hal_sdk.py "$RUNNER_TEMP/at1-vulkan"

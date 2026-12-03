@@ -245,7 +245,7 @@ def test_raw_translation_failure_cannot_publish_partial_cache(tmp_path):
 
 
 def test_hal_shared_crate_preserves_dependency_identity_and_updates_changed_bytes(tmp_path, monkeypatch):
-    spec = importlib.util.spec_from_file_location('build_hal_fixture', ROOT / 'tools/build_wgpu_hal.py')
+    spec = importlib.util.spec_from_file_location('build_hal_fixture', ROOT / 'tools/build_vulkan_hal.py')
     hal = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(hal)
     first, second = tmp_path / 'checkout1', tmp_path / 'checkout2'
@@ -263,7 +263,7 @@ def test_hal_shared_crate_preserves_dependency_identity_and_updates_changed_byte
         manifest = Path(command[command.index('--manifest-path') + 1])
         source = manifest.parent / 'include/at1/hal.h'
         observed.append((manifest, source.stat().st_mtime_ns, source.read_text()))
-        archive = target / 'release/libat1_wgpu_hal.a'
+        archive = target / 'release/libat1_vulkan_hal.a'
         archive.parent.mkdir(parents=True, exist_ok=True)
         archive.write_text(source.read_text())
 

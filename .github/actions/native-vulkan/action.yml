@@ -6,8 +6,8 @@ runs:
     - name: Locate and configure Lavapipe
       shell: bash
       run: |
-        export AT1_LINUX_WGPU_ROOT="$RUNNER_TEMP/at1-wgpu"
-        export XDG_RUNTIME_DIR="$RUNNER_TEMP/at1-vulkan"
+        export AT1_LINUX_VULKAN_ROOT="$RUNNER_TEMP/at1-vulkan"
+        export XDG_RUNTIME_DIR="$RUNNER_TEMP/at1-vulkan-runtime"
         export VULKAN_ROOT="$RUNNER_TEMP/at1-vulkan-root"
         mkdir -m 700 -p "$XDG_RUNTIME_DIR"
         multiarch=$(gcc -print-multiarch)
@@ -38,7 +38,7 @@ runs:
         def lvp(directory):
             return sorted(p for p in directory.glob('lvp_icd*.json') if 'i686' not in p.name)
         drivers = lvp(root / icds)
-        exported = ['AT1_LINUX_WGPU_ROOT', 'XDG_RUNTIME_DIR']
+        exported = ['AT1_LINUX_VULKAN_ROOT', 'XDG_RUNTIME_DIR']
         if drivers:
             assert len(drivers) == 1, drivers
             icd = json.loads(drivers[0].read_text())

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the game's direct HAL adapter from the checked-in Cargo.lock.
+"""Build the game's native Vulkan 1.3 HAL from the checked-in Cargo.lock.
 
 The optional SDK layout is for standalone GPU fixtures. It contains the same
 library and declarations as PLAYER; it never downloads a graphics implementation.
@@ -142,8 +142,8 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
     if source_binding(project) != inputs or source_binding(staged) != inputs:
         raise RuntimeError('HAL sources changed during compilation; rebuild the current source')
     directory = target_dir / target / 'release' if target else target_dir / 'release'
-    library = directory / ('at1_wgpu_hal.lib' if target and 'msvc' in target
-                           else 'libat1_wgpu_hal.a')
+    library = directory / ('at1_vulkan_hal.lib' if target and 'msvc' in target
+                           else 'libat1_vulkan_hal.a')
     if not library.is_file():
         raise RuntimeError('Cargo did not produce the direct HAL static library: ' + str(library))
     with library.open('rb') as stream:
@@ -169,12 +169,12 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
         shutil.copytree(staged / 'native/hal/include', sdk / 'include',
                         dirs_exist_ok=True)
         (sdk / 'lib').mkdir(exist_ok=True)
-        for name in (library.name, 'at1_wgpu_hal.dll', 'libat1_wgpu_hal.dll.a',
-                     'libat1_wgpu_hal.so', 'libat1_wgpu_hal.dylib'):
+        for name in (library.name, 'at1_vulkan_hal.dll', 'libat1_vulkan_hal.dll.a',
+                     'libat1_vulkan_hal.so', 'libat1_vulkan_hal.dylib'):
             source = directory / name
             if source.is_file():
                 shutil.copy2(source, sdk / 'lib' / name)
-        record = {'implementation': 'at1-wgpu-hal', 'target': target,
+        record = {'implementation': 'at1-vulkan-hal', 'target': target,
                   'cargo_lock_sha256': hashlib.sha256(lock.read_bytes()).hexdigest(),
                   'library_sha256': library_sha,
                   'sources': inputs}
