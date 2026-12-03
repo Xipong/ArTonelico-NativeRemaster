@@ -86,7 +86,7 @@ struct Event { int id; std::uint64_t at; std::function<void()> action; };
 std::vector<Event> g_events;
 Event *g_next_event{};
 std::function<void()> event_action(int,std::uint64_t) { throw std::runtime_error("unexpected event"); }
-struct { bool rate_forced=false, pal=false; } g_options;
+Options g_options;
 std::uint64_t g_base=0x1122334455667788ull, g_frames=0x100000002ull, g_iop_synced=0xabcdef01;
 std::int64_t g_given=-12345;
 bool g_resumed{};
