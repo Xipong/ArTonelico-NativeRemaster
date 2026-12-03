@@ -55,26 +55,23 @@ inline std::optional<hse::Pose> pose(std::uint32_t actor) {
     const auto commands=read<std::uint32_t>(descriptor+4);
     if (commands<12) return {};
     const auto start=commands-12;
-    const auto header=bytes(start,12);
-    if (header.empty() || header[3]!=cels) return {};
-    const unsigned commands_count=header[8]|(unsigned(header[9])<<8), groups=header[4];
-    if (!groups || groups>127 || commands_count>128 || cels>commands_count) return {};
-    const auto aligned=[](unsigned n) { return (n+3)&~3u; };
-    const unsigned counts_at=12+aligned(commands_count*10), parts_at=counts_at+aligned(groups);
-    const auto counts=bytes(start+counts_at,groups);
+    const auto layout=hse::layout(bytes(start,12));
+    if (!layout || layout->cels!=cels) return {};
+    const auto counts=bytes(start+layout->counts_at,layout->groups);
     // The retail loader can copy the count table into its runtime descriptor
     // arena while leaving command and part payloads at the original source.
-    const auto live_counts=bytes(read<std::uint32_t>(descriptor+12),groups);
-    const auto group=read<std::uint16_t>(commands+10u*cel);
-    if (counts.empty() || group>=groups || !std::ranges::equal(counts,live_counts)) return {};
+    const auto live_counts=bytes(read<std::uint32_t>(descriptor+12),layout->groups);
+    const auto size=layout->size(counts);
+    if (!size || !std::ranges::equal(counts,live_counts)) return {};
+    const auto animation_source=hse::Animation::decode(bytes(start,*size));
+    if (!animation_source) return {};
+    auto selection=animation_source->select(cel,read<std::array<std::int16_t,32>>(actor+52));
+    if (!selection) return {};
     const auto parts=read<std::uint32_t>(descriptor+16);
-    if (!parts || bytes(parts,4u*groups).empty()) return {};
-    unsigned total=0;
-    for (unsigned i=0;i<groups;++i) {
-        if (i==group && read<std::uint32_t>(parts+4u*i)!=start+parts_at+28u*total) return {};
-        total+=counts[i];
-    }
-    return hse::pose(bytes(start,parts_at+28u*total),cel,read<std::array<std::int16_t,32>>(actor+52));
+    if (!parts || bytes(parts,4u*layout->groups).empty()) return {};
+    const auto group=selection->group;
+    if (read<std::uint32_t>(parts+4u*group)!=start+animation_source->groups()[group].offset) return {};
+    return selection;
 }
 
 struct Capture {

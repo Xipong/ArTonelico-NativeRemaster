@@ -102,6 +102,41 @@ static void axis_and_rejection() {
     assert(untouched[0].part_offset == 123 && untouched[1].image == 456);
 }
 
+static void imported_animation_survives_source_retirement() {
+    // Two cels share the first group. The third uses a different texture slot.
+    constexpr unsigned counts = 44, first = 48, second = 76;
+    std::array<std::uint8_t, 104> source{'H','S','E',3,2,0,0,0,3};
+    source[14]=2;
+    source[18]=249;
+    source[19]=255;
+    source[24]=5;
+    source[32]=1;
+    source[counts]=source[counts+1]=1;
+    source[first+11]=0x20;
+    source[first+21]=0x40;
+    source[second+12]=12;
+    source[second+14]=10;
+    source[second+21]=0x80;
+    auto animation=hse::Animation::decode(source);
+    assert(animation && animation->cel_count()==3 && animation->groups().size()==2);
+    source.fill(0);
+
+    std::array<std::int16_t,3> slots{-1,60,61};
+    auto a=animation->select(0,slots);
+    assert(a && a->group==0 && a->duration==2 && a->x==-7 && a->parts.size()==1);
+    assert(a->parts.front().offset==first && a->parts.front().image==60);
+    assert(a->parts.front().width==16 && a->parts.front().height==16);
+    slots[1]=87;
+    auto b=animation->select(1,slots);
+    assert(b && b->group==0 && b->duration==5 && b->parts.front().offset==first);
+    assert(b->parts.front().image==87 && a->parts.front().image==60);
+    auto c=animation->select(2,slots);
+    assert(c && c->group==1 && c->duration==0 && c->parts.front().offset==second);
+    assert(c->parts.front().image==61 && c->parts.front().width==12 && c->parts.front().height==10);
+    slots[2]=-1;
+    assert(!animation->select(2,slots) && !animation->select(3,slots));
+}
+
 #ifdef AT1_HSE_GEOMETRY_AOT
 namespace {
 using namespace ps2;
@@ -198,6 +233,7 @@ int main(int argc, char **argv) {
     axis_and_rejection();
     repeated_angles_refuse_atomically();
     independent_part_equivalence();
+    imported_animation_survives_source_retirement();
 #ifdef AT1_HSE_GEOMETRY_AOT
     assert(argc == 5);
     const auto elf = read(argv[1]);

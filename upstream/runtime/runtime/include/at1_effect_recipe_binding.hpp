@@ -218,18 +218,16 @@ struct Resources {
         std::array<std::uint8_t,127> counts{};
     };
     struct HseAsset {
-        std::vector<std::uint8_t> source;
-        unsigned counts_at{},parts_at{},cels{},groups{};
-        // This is part of the existing immutable source lease. Image slots
-        // select material variants; a cel is decoded once on first use.
+        ::at1::hse_source::Animation animation;
+        // Image slots select a material variant of the imported geometry.
         mutable std::map<Slots,std::vector<std::shared_ptr<const Pose>>> poses;
         mutable std::weak_ptr<const Relocation> validated_row;
         std::shared_ptr<const Pose> select(unsigned cel,const Slots &slots) const {
-            if(cel>=cels)return {};
+            if(cel>=animation.cel_count())return {};
             auto &variants=poses[slots];
-            if(variants.empty())variants.resize(cels);
+            if(variants.empty())variants.resize(animation.cel_count());
             if(!variants[cel]) {
-                auto selected=::at1::hse_source::pose(source,cel,slots);
+                auto selected=animation.select(cel,slots);
                 if(!selected)return {};
                 variants[cel]=std::make_shared<const Pose>(std::move(*selected));
             }
@@ -247,8 +245,7 @@ struct Resources {
                              std::shared_ptr<const HseAsset> &hse,Refusal &refusal) {
         // The loader's descriptor, relocation row and immutable HSE allocation
         // use the same selective write/free owner as Qmap and HiP. Warm draws
-        // only acquire their existing leases and select a cel; source scans,
-        // byte copies and part decoding occur after actual resource changes.
+        // only acquire their existing leases and select an imported cel.
         auto &resources=at1_geometry::world_resources;
         const auto n=read<std::uint16_t>(owner+16);
         const auto arena=read<std::uint32_t>(owner+8), allocations=read<std::uint32_t>(owner+12);
@@ -266,26 +263,21 @@ struct Resources {
         refusal=Refusal::hse_payload;
         hse=resources.find_object<HseAsset>(start);
         if(!hse) {
-            const auto head=ram(start,12);
-            if (head.empty() || head[0]!='H' || head[1]!='S' || head[2]!='E') return false;
-            const auto cels=head[3],groups=head[4];
-            const auto commands=recipe::detail::le<std::uint16_t>(head,8);
-            if(!cels || !groups || groups>127 || commands>128 || cels>commands)return false;
-            const auto aligned=[](unsigned v){return (v+3)&~3u;};
-            const unsigned counts_at=12+aligned(commands*10),parts_at=counts_at+aligned(groups);
-            const auto counts=ram(std::uint64_t(start)+counts_at,groups);
-            if(counts.empty())return false;
-            unsigned total{};
-            for(const auto count:counts) {if(count>127)return false;total+=count;}
-            const unsigned bytes=parts_at+28u*total;
-            hse=resources.get_object<HseAsset>(start,bytes,[&]{return ram(start,bytes);},
-                [&](HseAsset &out,std::span<const std::uint8_t> src) {
-                    out.source.assign(src.begin(),src.end());out.counts_at=counts_at;out.parts_at=parts_at;
-                    out.cels=cels;out.groups=groups;return true;
+            const auto layout=::at1::hse_source::layout(ram(start,12));
+            if (!layout) return false;
+            const auto bytes=layout->size(ram(std::uint64_t(start)+layout->counts_at,layout->groups));
+            if (!bytes) return false;
+            hse=resources.get_object<HseAsset>(start,*bytes,[&]{return ram(start,*bytes);},
+                [](HseAsset &out,std::span<const std::uint8_t> src) {
+                    auto animation=::at1::hse_source::Animation::decode(src);
+                    if (!animation) return false;
+                    out.animation=std::move(*animation);
+                    return true;
                 });
             if(!hse)return false;
         }
-        if(desc->cels!=hse->cels || desc->groups!=hse->groups)return false;
+        const auto &groups=hse->animation.groups();
+        if(desc->cels!=hse->animation.cel_count() || desc->groups!=groups.size())return false;
         const auto relocated=resources.get_object<Relocation>(row,648,[&]{return ram(row,648);},
             [](Relocation &out,std::span<const std::uint8_t> src) {
                 for(unsigned i=0;i<127;++i) {
@@ -295,11 +287,9 @@ struct Resources {
             });
         if(!relocated)return false;
         if(hse->validated_row.lock()!=relocated) {
-            unsigned total{};
-            for(unsigned i=0;i<hse->groups;++i) {
-                const auto count=hse->source[hse->counts_at+i];
-                if(relocated->counts[i]!=count || relocated->parts[i]!=std::uint64_t(start)+hse->parts_at+28u*total)return false;
-                total+=count;
+            for(unsigned i=0;i<groups.size();++i) {
+                if(relocated->counts[i]!=groups[i].parts.size()
+                    || relocated->parts[i]!=std::uint64_t(start)+groups[i].offset) return false;
             }
             hse->validated_row=relocated;
         }
