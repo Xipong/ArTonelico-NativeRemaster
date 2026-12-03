@@ -652,7 +652,6 @@ void verify_early_clocked_originals(const ps2::renderer::gpu::DisplaySource &src
         check(wakes.load()==count,"early source acquire did not wake its owner");
     };
     fake::slow_fixture=true;
-    g_shader_backend="vulkan";
     g_present_mode=At1HalPresentMode_Fifo;
     g_surface_target.kind=SurfaceTarget::Win32;
     hp::set_interpolation_hz(0);
