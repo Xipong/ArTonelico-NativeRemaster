@@ -12094,6 +12094,73 @@ void scene_submitted() {
     LV.retired.clear();
 }
 
+void scene_shutdown() noexcept {
+    using namespace live;
+    // Function-local descriptor caches are constructed after Vulkan startup;
+    // their exit destructors run first. Do not enter those caches here. Only
+    // namespace-owned scenes and allocations need this earlier retirement.
+    const auto release=[](auto &handle,auto destroy) {
+        if (handle) destroy(std::exchange(handle,nullptr));
+    };
+    for (auto &op:LV.ops) if (op.kind==LOp::SceneCanvas) {
+        release(op.canvas_group,memlog::del_group);
+        release(op.canvas_scratch,at1HalTextureRelease);
+    }
+    LV.ops.clear(); LV.authored.clear(); LV.sealed_colors.clear();
+    LV.sealed_motion.reset(); LV.previous_native_motion.reset(); LV.previous_motion_color.reset();
+    LV.world_states.clear(); LV.world_resources.clear(); LV.world_images.clear();
+    LV.world_sample_pose_pages={}; LV.world_indirect_input_pages={};
+    LV.motion_seeds={}; LV.motion_canvases={}; LV.replay_scratch={};
+    LV.retired.clear(); LV.recycled={}; LV.material_sources.clear();
+    LV.shadows.clear();
+    for (auto &slot:LV.free_sources) slot.storage.reset();
+    LV.last_shadow=nullptr;
+    source_color_reads.clear(); native_targets.clear(); resizing_surfaces.clear();
+    source_surfaces.clear(); surface_owners.clear();
+    SC.gen.reset(); SC.selection=nullptr; SC.on=SC.valid=false;
+    release(SC.canvas_view,at1HalTextureViewRelease);
+    release(SC.canvas_scratch,memlog::del_texture);
+    for (auto *buffer:{&LV.vbuf,&LV.sbuf,&LV.dummy_buf}) release(*buffer,memlog::del_buffer);
+    for (auto *view:{&LV.dummy_view,&LV.dummy_depth_view}) release(*view,at1HalTextureViewRelease);
+    for (auto *texture:{&LV.dummy_tex,&LV.dummy_depth}) release(*texture,memlog::del_texture);
+    native_texture_decoder.reset(); native_depth_sync.reset(); surface_resampler.reset();
+    world_geometry_pages.reset(); world_material_buffers.clear(); world_materials.reset();
+    world_parameters.reset(); world_models.reset(); field_model_parameters={};
+    world_camera_leases={}; world_cameras.reset();
+    world_floor_polygons.reset(); world_floor_indices.reset();
+    for (auto &arena:world_uv_values) arena.reset();
+    world_uv_operations.reset(); world_uv_literals.clear(); field_params.reset();
+
+    const auto pipelines=[&](auto &cache) {
+        for (auto &[key,pipeline]:cache) release(pipeline,memlog::del_rpipe);
+        cache.clear();
+    };
+    pipelines(g_gpu.pipelines); pipelines(g_gpu.pc_pipelines);
+    for (auto &cache:g_gpu.world_pipelines) pipelines(cache);
+    for (auto &pipeline:g_gpu.field_pipelines) release(pipeline,memlog::del_rpipe);
+    for (auto &pipeline:g_gpu.field_write) release(pipeline,memlog::del_rpipe);
+    release(g_gpu.map_ordered_pipeline,memlog::del_rpipe);
+    for (auto *pipeline:{&g_gpu.world_indirect_compute,&g_gpu.world_uv_pipeline,
+                        &g_gpu.scene_canvas,&g_gpu.canvas_capture,&g_gpu.canvas_replay,&g_gpu.field_resolve})
+        release(*pipeline,at1HalComputePipelineRelease);
+    for (auto *group:{&g_gpu.world_indirect_output_group,&g_gpu.field_write_group})
+        release(*group,memlog::del_group);
+    for (auto *buffer:{&g_gpu.world_indirect_commands,&g_gpu.field_samples,&g_gpu.field_results})
+        release(*buffer,memlog::del_buffer);
+    for (auto *layout:{&g_gpu.render_pl,&g_gpu.fork_alpha_pl,&g_gpu.world_pl,&g_gpu.world_indirect_pl,
+                      &g_gpu.world_indirect_compute_pl,&g_gpu.world_uv_pl,&g_gpu.field_pl,&g_gpu.field_write_pl})
+        release(*layout,at1HalPipelineLayoutRelease);
+    for (auto *layout:{&g_gpu.render_layout,&g_gpu.fork_alpha_layout,&g_gpu.world_layout,&g_gpu.world_camera_layout,
+                      &g_gpu.map_ordered_target_layout,&g_gpu.world_indirect_input,&g_gpu.world_indirect_output,
+                      &g_gpu.world_uv_inputs,&g_gpu.world_uv_outputs,&g_gpu.scene_canvas_layout,
+                      &g_gpu.canvas_capture_layout,&g_gpu.canvas_replay_layout,&g_gpu.field_layout,&g_gpu.field_read_layout})
+        release(*layout,at1HalBindGroupLayoutRelease);
+    release(g_gpu.render_module,at1HalShaderModuleRelease);
+    release(g_gpu.pc_dual_module,at1HalShaderModuleRelease);
+    g_gpu.ctx=nullptr;
+    LV.ctx={};
+}
+
 void memlog_report(void *device, void *queue, std::uint64_t frame) {
     using namespace live;
     if (queue) {  // one callback per submit: submits minus callbacks is how far the card is behind

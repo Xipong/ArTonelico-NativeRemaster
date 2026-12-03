@@ -45,6 +45,8 @@ struct SurfaceTarget {
 extern Mode g_current_mode;  // set by init(); read through mode() on every shape, so it is not a call
 inline Mode mode() { return g_current_mode; }
 bool init(Mode m, const SurfaceTarget *target = nullptr);
+// Render owner after producers stop; also registered after Vulkan startup.
+void shutdown() noexcept;
 void draw(const State &s, const Vertex *v, int count, std::uint32_t sample_u=0);
 void draw_raster_band(const State &,const Vertex *,const ::at1::display_resources::RasterBand &);
 std::optional<scene_source::RoomViewport> room_viewport(const Context &);

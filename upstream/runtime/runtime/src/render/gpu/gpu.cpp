@@ -2768,6 +2768,12 @@ bool init(Mode m, const SurfaceTarget *target) {
             target ? "surface-compatible hardware" : "headless");
         return false;
     }
+    // Namespace-owned scenes predate the dynamically loaded Vulkan layers.
+    // Retire their resources before those layers' process-exit destructors.
+    static const bool shutdown_registered=[] {
+        return std::atexit(shutdown)==0;
+    }();
+    if (!shutdown_registered) throw std::runtime_error("Cannot register native GPU shutdown");
     if (target && (!target->width || !target->height)) {
         std::fprintf(stderr, "[video] windowed renderer requires a nonempty initial drawable\n");
         return false;
@@ -3901,12 +3907,15 @@ public:
         double ms{};
     };
 
-    ~RetainedAcquire() {
+    ~RetainedAcquire() { stop(); }
+
+    void stop() {
         cancel();
         if (worker.joinable()) {
             phase.store(stopping,std::memory_order_release);
             phase.notify_one();
             worker.join();
+            phase.store(idle,std::memory_order_release);
         }
     }
 
@@ -5759,6 +5768,58 @@ bool display(const DisplaySource &src,std::vector<std::uint32_t> &rgba,std::uint
         if(read_native_surface_pixels(picture.color,width,height,At1HalTextureAspect_All,rgba))return true;
     }
     rgba.clear();width=height=0;return false;
+}
+
+void shutdown() noexcept {
+    if (!g_device) return;
+    post::drain();
+    retained_acquire.stop();
+    post::render_wake=nullptr;
+    at1HalDevicePoll(g_device,true,nullptr);
+
+    motion::clear();
+    motion::output.reset();
+    retire_delayed_sources("shutdown");
+    retire_pending_picture();
+    retire_scene_texture();
+    g_picture={};
+    g_pending_encounter_base={};
+    g_window_pictures.reset();
+    g_window_payload_pool.clear();
+    g_native_display.reset();
+    g_surface_readbacks={};
+    g_layered_ink={};
+    reset_batch();
+    if (g_present_capture.pending()) g_present_capture.complete(g_device,false);
+    g_present_capture.discard_all("renderer stopped");
+    hw::authored_scene_device_reset();
+    hw::scene_shutdown();
+    reset_native_images();
+
+    const auto release=[](auto &handle,auto destroy) {
+        if (handle) destroy(std::exchange(handle,nullptr));
+    };
+    release(g_overlay.group,at1HalBindGroupRelease);
+    release(g_overlay.pipeline,at1HalRenderPipelineRelease);
+    release(g_overlay.layout,at1HalBindGroupLayoutRelease);
+    release(g_overlay.pixels,at1HalBufferRelease);
+    release(g_overlay.rect,at1HalBufferRelease);
+    release(g_window_pipeline,at1HalRenderPipelineRelease);
+    release(g_window_layout,at1HalBindGroupLayoutRelease);
+    release(g_blit,at1HalRenderPipelineRelease);
+    release(g_blit_layout,at1HalBindGroupLayoutRelease);
+    release(g_blit_params,at1HalBufferRelease);
+    release(g_group,at1HalBindGroupRelease);
+    release(g_layout,at1HalBindGroupLayoutRelease);
+    for (auto *buffer:{&g_params,&g_data,&g_cache}) release(*buffer,at1HalBufferRelease);
+    if (g_surface) at1HalSurfaceUnconfigure(g_surface);
+    release(g_surface,at1HalSurfaceRelease);
+    release(g_queue,at1HalQueueRelease);
+    release(g_device,at1HalDeviceRelease);
+    release(g_adapter,at1HalAdapterRelease);
+    release(g_instance,at1HalContextRelease);
+    g_pc_scene=false;
+    g_mode=g_current_mode=Mode::off;
 }
 
 
