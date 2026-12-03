@@ -26,6 +26,26 @@ impl Instance {
     pub fn has_extension(&self, name: &CStr) -> bool {
         self.enabled_extensions.contains(&name)
     }
+
+    /// Unit tests can supply a headless native surface without exposing a
+    /// synthetic window kind or test switches in the production C interface.
+    #[cfg(test)]
+    pub(crate) unsafe fn test_from_raw(
+        entry: ash::Entry,
+        raw: ash::Instance,
+        enabled_extensions: Vec<&'static CStr>,
+    ) -> Arc<Self> {
+        let surface_loader = ash::khr::surface::Instance::new(&entry, &raw);
+        Arc::new(Self {
+            entry,
+            raw,
+            surface_loader,
+            enabled_extensions,
+            debug: None,
+            messenger: vk::DebugUtilsMessengerEXT::null(),
+            gpu_profile: false,
+        })
+    }
 }
 impl Drop for Instance {
     fn drop(&mut self) {

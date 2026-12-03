@@ -1185,3 +1185,303 @@ pub unsafe extern "C" fn at1HalSurfacePresent(surface: At1HalSurface) -> At1HalS
 pub unsafe extern "C" fn at1HalSurfaceRelease(surface: At1HalSurface) {
     release::<Surface, _>(surface)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Exercise the exported production command path, including its private
+    // recording modules, without changing their Rust visibility for tests.
+    extern "C" {
+        fn at1HalBeginEncoding(
+            device: At1HalDevice,
+            desc: *const At1HalCommandEncoderDescriptor,
+        ) -> At1HalEncoder;
+        fn at1HalEncoderBeginRenderPass(
+            encoder: At1HalEncoder,
+            desc: *const At1HalRenderPassDescriptor,
+        ) -> At1HalRenderPass;
+        fn at1HalRenderPassEnd(pass: At1HalRenderPass);
+        fn at1HalRenderPassRelease(pass: At1HalRenderPass);
+        fn at1HalEncoderFinish(
+            encoder: At1HalEncoder,
+            desc: *const At1HalCommandBufferDescriptor,
+        ) -> At1HalCommandBuffer;
+        fn at1HalEncoderRelease(encoder: At1HalEncoder);
+        fn at1HalCommandBufferRelease(command: At1HalCommandBuffer);
+        fn at1HalSubmit(
+            queue: At1HalQueue,
+            count: usize,
+            commands: *const At1HalCommandBuffer,
+        ) -> At1HalSubmissionIndex;
+        fn at1HalDevicePoll(
+            device: At1HalDevice,
+            wait: At1HalBool,
+            index: *const At1HalSubmissionIndex,
+        ) -> At1HalBool;
+    }
+
+    unsafe extern "system" fn validation(
+        severity: vk::DebugUtilsMessageSeverityFlagsEXT,
+        _: vk::DebugUtilsMessageTypeFlagsEXT,
+        data: *const vk::DebugUtilsMessengerCallbackDataEXT<'_>,
+        userdata: *mut std::ffi::c_void,
+    ) -> vk::Bool32 {
+        if severity.contains(vk::DebugUtilsMessageSeverityFlagsEXT::ERROR) {
+            (&*userdata.cast::<AtomicUsize>()).fetch_add(1, Ordering::Relaxed);
+            if let Some(data) = data.as_ref() {
+                if !data.p_message.is_null() {
+                    eprintln!(
+                        "[wsi-test-validation] {}",
+                        CStr::from_ptr(data.p_message).to_string_lossy()
+                    );
+                }
+            }
+        }
+        vk::FALSE
+    }
+
+    struct ValidationOwner {
+        raw: vk::DebugUtilsMessengerEXT,
+        loader: ext::debug_utils::Instance,
+        _instance: Arc<Instance>,
+        _errors: Arc<AtomicUsize>,
+    }
+    impl Drop for ValidationOwner {
+        fn drop(&mut self) {
+            unsafe { self.loader.destroy_debug_utils_messenger(self.raw, None) }
+        }
+    }
+
+    unsafe fn test_surface(
+        errors: Arc<AtomicUsize>,
+    ) -> (Arc<Instance>, At1HalSurface, ValidationOwner) {
+        let entry =
+            ash::Entry::load().expect("Vulkan loader is required for the WSI integration test");
+        let extensions = vec![
+            khr::surface::NAME,
+            khr::get_surface_capabilities2::NAME,
+            ext::surface_maintenance1::NAME,
+            ext::headless_surface::NAME,
+            ext::debug_utils::NAME,
+            ext::validation_features::NAME,
+        ];
+        let names: Vec<_> = extensions.iter().map(|name| name.as_ptr()).collect();
+        let layers = [c"VK_LAYER_KHRONOS_validation".as_ptr()];
+        let features = [vk::ValidationFeatureEnableEXT::SYNCHRONIZATION_VALIDATION];
+        let mut validation_features =
+            vk::ValidationFeaturesEXT::default().enabled_validation_features(&features);
+        let mut debug_info = vk::DebugUtilsMessengerCreateInfoEXT::default()
+            .message_severity(vk::DebugUtilsMessageSeverityFlagsEXT::ERROR)
+            .message_type(
+                vk::DebugUtilsMessageTypeFlagsEXT::GENERAL
+                    | vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION
+                    | vk::DebugUtilsMessageTypeFlagsEXT::PERFORMANCE,
+            )
+            .pfn_user_callback(Some(validation))
+            .user_data(Arc::as_ptr(&errors).cast_mut().cast());
+        let app = vk::ApplicationInfo::default()
+            .application_name(c"at1-native-wsi-test")
+            .api_version(vk::API_VERSION_1_3);
+        let raw = entry
+            .create_instance(
+                &vk::InstanceCreateInfo::default()
+                    .application_info(&app)
+                    .enabled_extension_names(&names)
+                    .enabled_layer_names(&layers)
+                    .push_next(&mut validation_features)
+                    .push_next(&mut debug_info),
+                None,
+            )
+            .expect("EXT_headless_surface, maintenance1 and Khronos validation are required");
+        let loader = ext::debug_utils::Instance::new(&entry, &raw);
+        let messenger = loader
+            .create_debug_utils_messenger(&debug_info, None)
+            .unwrap();
+        let instance = Instance::test_from_raw(entry, raw, extensions);
+        let raw_surface = ext::headless_surface::Instance::new(&instance.entry, &instance.raw)
+            .create_headless_surface(&vk::HeadlessSurfaceCreateInfoEXT::default(), None)
+            .unwrap();
+        let surface = arc_handle(Arc::new(Surface {
+            raw: raw_surface,
+            instance: instance.clone(),
+            native: Arc::new(NativeSurface {
+                raw: raw_surface,
+                instance: instance.clone(),
+            }),
+            state: Mutex::default(),
+        }));
+        let validation = ValidationOwner {
+            raw: messenger,
+            loader,
+            _instance: instance.clone(),
+            _errors: errors,
+        };
+        (instance, surface, validation)
+    }
+
+    unsafe fn acquire(surface: At1HalSurface) -> At1HalTexture {
+        let mut acquired = At1HalSurfaceTexture::default();
+        at1HalSurfaceGetCurrentTexture(surface, 1, &mut acquired);
+        assert!(
+            matches!(
+                acquired.status,
+                At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal
+                    | At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal
+            ),
+            "acquire status {}",
+            acquired.status
+        );
+        assert!(!acquired.texture.is_null());
+        acquired.texture
+    }
+
+    unsafe fn clear_submit(device: At1HalDevice, queue: At1HalQueue, texture: At1HalTexture) {
+        let view = at1HalTextureCreateView(texture, ptr::null());
+        assert!(!view.is_null());
+        let encoder = at1HalBeginEncoding(device, ptr::null());
+        assert!(!encoder.is_null());
+        let attachment = At1HalRenderPassColorAttachment {
+            view,
+            resolveTarget: ptr::null_mut(),
+            loadOp: At1HalLoadOp_Clear,
+            storeOp: At1HalStoreOp_Store,
+            clearValue: At1HalColor {
+                r: 0.125,
+                g: 0.25,
+                b: 0.5,
+                a: 1.0,
+            },
+        };
+        let pass = at1HalEncoderBeginRenderPass(
+            encoder,
+            &At1HalRenderPassDescriptor {
+                colorAttachmentCount: 1,
+                colorAttachments: &attachment,
+                ..Default::default()
+            },
+        );
+        assert!(!pass.is_null());
+        at1HalRenderPassEnd(pass);
+        at1HalRenderPassRelease(pass);
+        let command = at1HalEncoderFinish(encoder, ptr::null());
+        assert!(!command.is_null());
+        let submitted = at1HalSubmit(queue, 1, &command);
+        assert_ne!(submitted, 0);
+        at1HalCommandBufferRelease(command);
+        at1HalEncoderRelease(encoder);
+        at1HalTextureViewRelease(view);
+    }
+
+    /// Runs on a real software or hardware ICD; no mocked semaphore outcomes.
+    /// Native window creation and physical-display latency need platform tests.
+    #[test]
+    #[ignore = "requires EXT_headless_surface, swapchain maintenance1 and Khronos validation"]
+    fn native_wsi_acquire_present_discard_and_resize() {
+        unsafe {
+            let errors = Arc::new(AtomicUsize::new(0));
+            let (instance, surface, validation) = test_surface(errors.clone());
+            let context = arc_handle(instance.clone());
+            let adapter = at1HalSelectAdapter(
+                context,
+                &At1HalAdapterOptions {
+                    compatibleSurface: surface,
+                    ..Default::default()
+                },
+            );
+            assert!(!adapter.is_null());
+            let device = at1HalOpenDevice(adapter, ptr::null());
+            assert!(!device.is_null());
+            let queue = at1HalDeviceGetQueue(device);
+            let mut capabilities = At1HalSurfaceCapabilities::default();
+            assert_eq!(
+                at1HalSurfaceGetCapabilities(surface, adapter, &mut capabilities),
+                At1HalStatus_Success
+            );
+            let formats = slice(capabilities.formats, capabilities.formatCount);
+            let format = [
+                At1HalTextureFormat_RGBA8Unorm,
+                At1HalTextureFormat_BGRA8Unorm,
+            ]
+            .into_iter()
+            .find(|candidate| formats.contains(candidate))
+            .expect("8-bit color surface format");
+            at1HalSurfaceCapabilitiesFreeMembers(capabilities);
+            let mut config = At1HalSurfaceConfiguration {
+                device,
+                maximumFrameLatency: 2,
+                width: 32,
+                height: 24,
+                format,
+                usage: At1HalTextureUsage_RenderAttachment,
+                presentMode: At1HalPresentMode_Fifo,
+                alphaMode: At1HalCompositeAlphaMode_Auto,
+                ..Default::default()
+            };
+            at1HalSurfaceConfigure(surface, &config);
+            for _ in 0..12 {
+                let texture = acquire(surface);
+                clear_submit(device, queue, texture);
+                assert_eq!(at1HalSurfacePresent(surface), At1HalStatus_Success);
+                at1HalTextureRelease(texture);
+                at1HalDevicePoll(device, 0, ptr::null());
+            }
+
+            // Both cancellation cases consume the appropriate binary signal
+            // and release the image; neither may exhaust subsequent acquires.
+            let unused = acquire(surface);
+            at1HalTextureRelease(unused);
+            let unpresented = acquire(surface);
+            clear_submit(device, queue, unpresented);
+            at1HalTextureRelease(unpresented);
+
+            let old = acquire(surface);
+            let old_view = at1HalTextureCreateView(old, ptr::null());
+            config.width = 48;
+            config.height = 36;
+            at1HalSurfaceConfigure(surface, &config);
+            // Old image views remain legal objects until their last lease;
+            // their native swapchain must survive the replacement operation.
+            at1HalTextureRelease(old);
+            at1HalTextureViewRelease(old_view);
+
+            config.width = 0;
+            at1HalSurfaceConfigure(surface, &config);
+            let mut minimized = At1HalSurfaceTexture::default();
+            at1HalSurfaceGetCurrentTexture(surface, 0, &mut minimized);
+            assert_eq!(
+                minimized.status,
+                At1HalSurfaceGetCurrentTextureStatus_Occluded
+            );
+            assert!(minimized.texture.is_null());
+            config.width = 48;
+            config.maximumFrameLatency = 1;
+            at1HalSurfaceConfigure(surface, &config);
+            for _ in 0..4 {
+                let texture = acquire(surface);
+                clear_submit(device, queue, texture);
+                assert_eq!(at1HalSurfacePresent(surface), At1HalStatus_Success);
+                at1HalTextureRelease(texture);
+            }
+
+            let retained = acquire(surface);
+            let retained_view = at1HalTextureCreateView(retained, ptr::null());
+            at1HalSurfaceUnconfigure(surface);
+            at1HalSurfaceRelease(surface);
+            at1HalTextureRelease(retained);
+            at1HalTextureViewRelease(retained_view);
+            assert_ne!(at1HalDevicePoll(device, 1, ptr::null()), 0);
+            at1HalQueueRelease(queue);
+            at1HalDeviceRelease(device);
+            at1HalAdapterRelease(adapter);
+            at1HalContextRelease(context);
+            drop(validation);
+            drop(instance);
+            assert_eq!(
+                errors.load(Ordering::Acquire),
+                0,
+                "Vulkan validation reported WSI errors"
+            );
+        }
+    }
+}
