@@ -42,7 +42,7 @@ std::array<unsigned, 8> draw_order{};
 bool native_projector=false;
 void bad_entry(Cpu&, unsigned) { throw std::runtime_error("bad native model entry"); }
 void dispatch(Cpu& c,unsigned,unsigned);
-unsigned g_vi24{};
+unsigned g_vi24{}, scroll_group_stub{}, scroll_shape_stub{};
 }
 #include "model_visibility_aot.inc"
 namespace ps2 {
@@ -65,7 +65,12 @@ void model_call(Cpu &c, unsigned address) {
     case 0x33bbb0: return original_animation_track::run(c);
     case 0x339810: case 0x339880: case 0x3398d8: case 0x339a50:
     case 0x339bc8: case 0x339be8: case 0x339db0: return original_animation::run(c,address);
-    case 0x33b7a8: set32(c.r[2],ld32(c.r[4].w[0])); break; // controlled Clip resource link
+    case 0x33b7a8: set32(c.r[2],c.r[4].w[0]==scroll_group_stub ? scroll_shape_stub : ld32(c.r[4].w[0])); break; // controlled Clip resource link
+    case 0x33b7d0: return original_part::run(c);
+    case 0x33b800: return original_section::run(c);
+    case 0x33b8f8: return original_first_coefficient::run(c);
+    case 0x32bd50: st32(c.r[6].w[0],scroll_group_stub); c.r[2].d[0]=0; break;
+    case 0x343360: c.r[2].d[0]=0; break; // controlled FlushCache system call
     case 0x33b9b0: set32(c.r[2],ld32(c.r[4].w[0]+4)); break; // controlled joint resource link
     case 0x12dfec: return original_attachment_rotation::run(c);
     case 0x12eb00: return original_attachment_forward::run(c);
@@ -705,6 +710,97 @@ void check_retail_pose(const std::vector<std::uint8_t> &asset) {
     }
 }
 
+struct ScrollFixture {
+    unsigned model{},group{},shape{},common{};
+    std::array<unsigned,3> rows{};
+};
+ScrollFixture uv_model(unsigned base,std::span<const std::uint8_t> asset,
+                       std::span<const std::uint8_t> auv,bool enable) {
+    constexpr unsigned shape_offset=0x20ae0;
+    constexpr std::array<unsigned,4> section_offsets{0x20b00,0x20d40,0x20f80,0x212c0};
+    const auto file=base+1024, group=file+128, chunk=file+256, common=base+8192;
+    const auto shape=chunk+16, part=shape+16;
+    st32(base+20,common); st32(base+76,file);
+    st32(file+12,2u);
+    std::memcpy(g_ram+file+16,"Shape",6); st32(file+28,group);
+    st32(group,0x00030101u); st32(group+4,0x01000001u); st32(group+16,0x100u);
+    st32(group+32,0x00030101u); st32(group+36,0x01000001u); st32(group+40,chunk);
+    st32(chunk,0x00030101u); st32(chunk+4,0x01000001u);
+    std::memcpy(g_ram+shape,asset.data()+shape_offset,32);
+    ScrollFixture fixture{base,group,shape,common};
+    unsigned at=part+16;
+    for(unsigned i=0;i<fixture.rows.size();++i) {
+        const auto first=section_offsets[i], bytes=section_offsets[i+1]-first;
+        check(load<unsigned>(asset.data()+first+28)==0,"retail uvtest starts with no mutable coefficients");
+        std::memcpy(g_ram+at,asset.data()+first,48);
+        auto tail=at+48;
+        if(enable) {
+            st32(at+28,1);
+            fixture.rows[i]=tail;
+            st32(tail,bits(i==0 ? .9f : .03f)); st32(tail+4,bits(i==1 ? .97f : .08f));
+            st64(tail+8,load<std::uint64_t>(auv.data()+32+8*i));
+            if(i==2)st32(tail+12,bits(-.35f)); // distinguish the lower wrap
+            tail+=16;
+        }
+        std::memcpy(g_ram+tail,asset.data()+first+48,bytes-48);
+        at=tail+bytes-48;
+    }
+    st32(part+4,(at-part-16)/4);
+    st32(shape+12,1u);
+    std::memset(g_ram+common,0x1e,832);
+    return fixture;
+}
+
+void check_original_auv(const char *model_file,const char *auv_file) {
+    using hip_scene::advance_model_uv;
+    std::ifstream model_input(model_file,std::ios::binary), auv_input(auv_file,std::ios::binary);
+    const std::vector<std::uint8_t> asset((std::istreambuf_iterator<char>(model_input)),{});
+    const std::vector<std::uint8_t> auv((std::istreambuf_iterator<char>(auv_input)),{});
+    check(asset.size()==137040 && auv.size()==56 && load<unsigned>(auv.data()+16)==3,
+          "retail UV validation assets");
+    constexpr unsigned reference=0x1c00000,native=0x1c10000;
+    for(bool enabled:{false,true}) {
+        hip_scene::reset_source(true);
+        at1_geometry::world_resources.clear();
+        const auto old=uv_model(reference,asset,auv,enabled);
+        const auto now=uv_model(native,asset,auv,enabled);
+        scroll_group_stub=old.group;
+        scroll_shape_stub=old.shape;
+        std::array<hip_scene::UvWord,3> original_data{};
+        if(enabled)for(unsigned i=0;i<original_data.size();++i)
+            original_data[i]=hip_scene::read<hip_scene::UvWord>(now.rows[i]);
+        for(unsigned tick=0;tick<130;++tick) {
+            auto a=call_pose(old.model), b=call_pose(now.model);
+            original_scroll::run(a);
+            advance_model_uv(b);
+            check(a.pc==b.pc && b.pc==0x123450,"UV animation returns to the model draw site");
+            check(std::memcmp(g_ram+old.common,g_ram+now.common,832)==0,"retail Common phase writes vs original");
+            if(enabled)for(unsigned i=0;i<original_data.size();++i) {
+                const auto actual=hip_scene::coefficient_value(now.rows[i]);
+                const auto expected=hip_scene::read<scene_source::Vector>(old.rows[i]);
+                check(actual==expected,"native UV phase, rates and inherited coefficients");
+                check(hip_scene::read<hip_scene::UvWord>(now.rows[i])==original_data[i],
+                      "advanced UV did not mutate the authored Shape phase");
+            }
+        }
+        if(!enabled)continue;
+        state::Writer checkpoint;
+        hip_scene::scroll_state(checkpoint);
+        const auto before=hip_scene::coefficient_value(now.rows[0]);
+        Reg128 seed{};
+        seed.w[0]=bits(.7f); seed.w[1]=bits(.3f);
+        seed.w[2]=bits(.45f); seed.w[3]=bits(-.43f);
+        hip_scene::seed_shape_coefficients(now.rows[0],seed);
+        check(hip_scene::coefficient_value(now.rows[0])[0]==.7f && ld32(now.rows[0]+8)==seed.w[2],
+              "seed updates native phase and the live rate author");
+        state::Reader restored(checkpoint.out.data(),checkpoint.out.size());
+        hip_scene::scroll_state(restored);
+        check(hip_scene::coefficient_value(now.rows[0])[0]==before[0],"restored UV accumulator");
+        at1_geometry::world_resources.release(now.shape,4096);
+        check(hip_scene::coefficient_value(now.rows[0])[0]==.9f,"retired UV allocation releases its accumulator");
+    }
+}
+
 void check_inventory_model(const char *path,bool mixed) {
     std::ifstream input(path,std::ios::binary);
     std::vector<std::uint8_t> asset((std::istreambuf_iterator<char>(input)),{});
@@ -967,9 +1063,14 @@ void long_mixed_model_sections() {
 }
 
 int main(int argc,char**argv) { try {
-    using namespace ps2;check(argc==2||argc==6,"ELF and optional Inventory models required");
+    using namespace ps2;check(argc==2||argc==4||argc==6,"ELF and optional Inventory models required");
     std::ifstream input(argv[1],std::ios::binary);const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
     check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
+    if(argc==4) {
+        check_original_auv(argv[2],argv[3]);
+        std::cout<<checks<<" retail HiP UV author and phase checks PASS (ASan/UBSan)\n";
+        return 0;
+    }
     if(argc==6) {
         for(int i=2;i<argc;++i)check_inventory_model(argv[i],i==2);
         std::cout<<checks<<" retail Inventory constructor and native publication checks PASS (ASan/UBSan)\n";

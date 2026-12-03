@@ -71,6 +71,8 @@ def original_model_fixture(tmp_path_factory):
 
     parts = {
         'original_matrix': span('0014', 0x151898, 0x151a3c),
+        'original_scroll': span('0014', 0x152250, 0x152480),
+        'original_first_coefficient': span('008E', 0x33b8f8, 0x33b928),
         'original_angles': span('000B', 0x12e070, 0x12e1f8),
         'original_translate': span('0090', 0x341ec0, 0x341ef0),
         'original_sin_cos': span('0090', 0x341f90, 0x342008),
@@ -154,6 +156,8 @@ def original_model_fixture(tmp_path_factory):
     generated_order = graph_unit(HIP_REBUILT_SHAPE_UNIT, raw['0014'])
     generated_attachment = graph_unit('unit_0015.cpp', raw['0015'])
     assert 'ps2::hip_pose::query_attachment(c)' in generated_attachment
+    assert 'ps2::hip_scene::advance_model_uv(c); return;' in generated_order
+    assert 'ps2::hip_scene::seed_shape_coefficients(' in generated_order
     generated_pose = graph_unit('unit_008E.cpp', raw['008E'])
     assert all(f'ps2::hip_pose::{method}(' in generated_pose for method in
                ('update_hierarchy_node', 'update_animation_node'))
@@ -216,6 +220,29 @@ def test_inventory_grathnode_rebuild(original_model_fixture, tmp_path):
     subprocess.run([str(binary), str(elf), *map(str, paths)], check=True,
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
 
+
+
+def test_original_auv_material(original_model_fixture, tmp_path):
+    rpk = os.environ.get('AT1_RPK')
+    if not rpk:
+        pytest.skip('set AT1_RPK for the original AUV and HiP model')
+    from artonelico_resources import decompress_lzr
+    binary, elf = original_model_fixture
+    assets = (
+        ('uvtest.bin', 0x4d5ef000, 50220, 'ac416ac983c78fc89207fa14a26490bd8e9bc6bc0d61a78c485337400b8e3e5e'),
+        ('uvtest.auv', 0x4d5ee800, 35, '75078e38496467cb9683bf3c86813a87cb4d265d445d56c76db98814118d42bc'),
+    )
+    paths = []
+    with Path(rpk).open('rb') as archive:
+        for name, offset, size, digest in assets:
+            archive.seek(offset)
+            data = archive.read(size)
+            assert hashlib.sha256(data).hexdigest() == digest
+            path = tmp_path / name
+            path.write_bytes(decompress_lzr(data))
+            paths.append(path)
+    subprocess.run([str(binary), str(elf), *map(str, paths)], check=True,
+                   env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
 
 def test_native_model_collection_across_resumes(tmp_path):
     binary = tmp_path / 'native-model-collection'

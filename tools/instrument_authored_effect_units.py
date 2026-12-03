@@ -546,6 +546,17 @@ def ordered_shape_owner(text):
     for lo,hi,pin,method in HIP_ORDERED_SHAPE:
         replacement=f'\nL_{lo:08X}:\n    ps2::hip_scene::{method}(c); return;\n' if method else ''
         text=replace_hip_source_scope(text,lo,hi,pin,replacement,owner='HiP ordered Shape')
+    text=replace_hip_source_scope(text,0x151c78,0x151c88,
+        'ac569a47ed68f9b1fa9b2275fe84f0e4f91e57679d9abcf5935bb652b373011e',
+        '\nL_00151C78:\n    ld128(c.r[29].w[0]&~15u,c.r[8]);\n'
+        '    ps2::hip_scene::seed_shape_coefficients(c.r[16].w[0]&~15u,c.r[8]);\n'
+        '    c.budget-=2;\n'
+        '    { c.r[31].sd[0]=0x00151C88u; c.r[4].d[0]=0u;\n'
+        '      if(depth<kMaxDepth) unit_0090(c,314u,depth+1u); else { c.pc=0x00343360u; return; }\n'
+        '      if(c.pc!=0x00151C88u) return; }\n',owner='HiP coefficient seed')
+    text=replace_hip_source_scope(text,0x152250,0x152480,
+        'e11cc5c182be84f58c24eb5ad86923bd2f450c53f18444c3c201c70c6964056f',
+        '\nL_00152250:\n    ps2::hip_scene::advance_model_uv(c); return;\n',owner='HiP material animation')
     return '#include "at1_hip_scene.hpp"\n'+text
 
 
