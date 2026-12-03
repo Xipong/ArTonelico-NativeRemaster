@@ -764,7 +764,7 @@ void verify_source_history(const ps2::renderer::gpu::DisplaySource &src) {
     std::puts("source retention: duplicate, skipped, rewind, progressive and reset PASS");
 }
 
-void verify_clocked_originals(const ps2::renderer::gpu::DisplaySource &src) {
+void verify_clocked_originals(const ps2::renderer::gpu::DisplaySource &src,bool win32_fifo=false) {
     using namespace std::chrono;
     using namespace ps2::renderer::gpu;
     using fake::check;
@@ -783,7 +783,13 @@ void verify_clocked_originals(const ps2::renderer::gpu::DisplaySource &src) {
     hp::boundary.configure(60);
     hp::source_edge.configure_motion(0,1,true);
     at1::window_ui::publish_display({1280,720,1280,720,5});
-    set_scheduled_presentation(true);
+    static std::atomic<unsigned> acquire_wakes{};
+    if (win32_fifo) {
+        check(!post::enabled(),"fixture requires native Vulkan queue ownership");
+        g_present_mode=At1HalPresentMode_Fifo;
+        g_surface_target.kind=SurfaceTarget::Win32;
+    }
+    set_scheduled_presentation(true,win32_fifo ? +[] { ++acquire_wakes; } : nullptr);
     set_scheduled_surface_visible(true);
     g_live_submissions.bind_queue();
     const auto source=[](std::uint64_t frame) { return ps2::native_pointer_source(7,frame); };
@@ -794,6 +800,20 @@ void verify_clocked_originals(const ps2::renderer::gpu::DisplaySource &src) {
         post::drain();
         check(hp::source_edge.release(frame),"native render consumed the source clock gate");
     };
+    const auto show_original=[&] {
+        const auto due=scheduled_source_deadline();
+        const auto n_wakes=acquire_wakes.load();
+        const auto n_acks=fake::events().size();
+        service_gpu_presentation(false); post::drain();
+        if (!win32_fifo) return;
+        check(fake::events().size()==n_acks && hold_for_canonical_present(),
+              "paced original did not hand the wait to the acquire worker");
+        const auto until=system_clock::now()+3s;
+        while (acquire_wakes==n_wakes && system_clock::now()<until) std::this_thread::yield();
+        check(acquire_wakes==n_wakes+1,"Win32 FIFO acquire did not wake the window owner");
+        check(scheduled_source_deadline()==due,"ready drawable lost the clock turn it already owned");
+        service_gpu_presentation(false); post::drain();
+    };
     advance(first);
     stamp(a,first);
     check(scheduled_source_deadline()==first+period,"original did not retain its exact deadline");
@@ -802,23 +822,34 @@ void verify_clocked_originals(const ps2::renderer::gpu::DisplaySource &src) {
     check(pending_original_frame()==a && fake::events().empty() && !pending_source_precedes(b),
           "eligible B displaced the immutable A before its cap turn");
     check(present_scheduled_picture(false,false)==PictureAdmission::no_work,"A presented early");
-    advance(first+period+100us);
-    service_gpu_presentation(false); post::drain();
+    const auto due=first+period+100us;
+    advance(due);
+    if (win32_fifo) fake::after_acquire=[&] { advance(due+2ms); };
+    show_original();
     fake::expect_ack(1,source(a),true);
     check(scheduled_source_deadline()==first+period*2 && pending_original_frame()==b &&
-          hp::boundary.deadline()>scheduled_source_deadline(),"B lost its exact turn to the ordinary cap");
+          hp::boundary.deadline()>scheduled_source_deadline(),"B lost its exact turn to the previous acquire delay");
     advance(first+period*2-300us);
     stamp(c,first+period*2);
     advance(first+period*2);
-    service_gpu_presentation(false); post::drain();
+    show_original();
     fake::expect_ack(2,source(b),true);
     check(scheduled_source_deadline()==first+period*3 && pending_original_frame()==c,
           "third source lost the stamped deadline");
-    hp::source_edge.configure_motion(0);
-    suspend_presentation();
-    fake::expect_ack(3,source(c),false);
+    if (win32_fifo) {
+        advance(first+period*3);
+        show_original();
+        fake::expect_ack(3,source(c),true);
+        check(fake::acquisitions==3 && fake::presents==3 && fake::texture_releases==3,
+              "Win32 FIFO originals did not each spend one surface turn");
+        std::puts("clocked Win32 Vulkan FIFO: acquire delay preserves all three source turns PASS");
+    } else {
+        hp::source_edge.configure_motion(0);
+        suspend_presentation();
+        fake::expect_ack(3,source(c),false);
+        std::puts("clocked originals: immutable FIFO, exact deadlines and retirement PASS");
+    }
     set_scheduled_presentation(false);
-    std::puts("clocked originals: immutable FIFO, exact deadlines and retirement PASS");
 }
 
 enum class HeldPreparation {

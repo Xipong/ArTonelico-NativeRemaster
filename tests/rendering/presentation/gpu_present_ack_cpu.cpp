@@ -613,6 +613,9 @@ int main(int argc, char **argv) {
             }
             if (std::string_view(argv[1]) == "source-history") { verify_source_history(src); return 0; }
             if (std::string_view(argv[1]) == "clocked-originals") { verify_clocked_originals(src); return 0; }
+            if (std::string_view(argv[1]) == "clocked-originals-win32-vulkan") {
+                verify_clocked_originals(src,true); return 0;
+            }
             if (const std::string_view scenario=argv[1]; scenario.starts_with("vulkan-fifo-acquire")) {
                 using namespace std::chrono_literals;
                 constexpr std::uint64_t frame=140;
