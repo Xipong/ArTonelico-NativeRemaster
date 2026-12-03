@@ -184,6 +184,10 @@ AUDIO_RUNTIME_ADAPTERS = ('runtime/include/ps2/disc.hpp', 'runtime/include/ps2/n
                           'runtime/src/iop/at1_sequence_ramp.hpp', 'runtime/src/iop/at1_sequence_source.cpp',
                           'runtime/src/iop/at1_sequence_time.hpp', 'runtime/src/iop/at1_sequence_voice.hpp',
                           'runtime/src/iop/at1_sequence_voices.hpp',
+                          'runtime/include/at1_sound_control.hpp', 'runtime/src/iop/at1_sound_control.cpp',
+                          'runtime/src/kernel.cpp', 'runtime/src/kernel.hpp',
+                          'runtime/src/iop/kernel.cpp', 'runtime/src/iop/kernel.hpp',
+                          'runtime/src/iop/sif.cpp', 'runtime/src/iop/sif.hpp',
                           'runtime/src/iop/spu2.cpp', 'runtime/src/iop/spu2.hpp', 'runtime/src/disc.cpp')
 ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp',
                *AUDIO_RUNTIME_ADAPTERS,

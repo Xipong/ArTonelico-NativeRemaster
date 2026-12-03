@@ -19,13 +19,11 @@ void set_effect_parameters(Cpu &);
 void preload_effect(Cpu &);
 void preload_environment(Cpu &);
 void attach_environment_music(Cpu &);
-void omit_sequence_module(Cpu &);
 void load_bgm_instruments(Cpu &);
 void attach_bgm_instruments(Cpu &);
 void prepare_bgm(Cpu &);
 void play_bgm(Cpu &);
 void bind_current_bgm(Cpu &);
-void publish_movie_reverb();
 void command(Cpu &);
 }
 }
