@@ -44,6 +44,20 @@ int main() try {
     cache.acquire(3, 32, validate, [](auto *out) { std::fill_n(out, 32, 0x7f); });
     check(cache.resident_bytes() == 16, "oversize transient escaped residency budget");
 
+    Cache changing(1, 8);
+    bool unchanged = true;
+    const auto validate_source = [&] { if (!unchanged) throw std::runtime_error("changed during read"); };
+    rejects([&] {
+        changing.acquire(0, 8, validate_source, [&](auto *out) {
+            std::fill_n(out, 8, 0x11);
+            unchanged = false;
+        });
+    });
+    check(changing.resident_bytes() == 0, "first read published bytes before final source validation");
+    unchanged = true;
+    const auto admitted = changing.acquire(0, 8, validate_source, [](auto *out) { std::fill_n(out, 8, 0x22); });
+    check((*admitted)[0] == 0x22, "failed first-read validation poisoned a later admission");
+
     Cache concurrent(2, 16);
     std::promise<void> entered, release, joined;
     auto gate = release.get_future().share();
