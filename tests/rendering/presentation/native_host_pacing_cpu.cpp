@@ -30,12 +30,12 @@ void SDL_Delay(unsigned ms) {
     counter += frequency / 1000 * ms;
     if (drains_audio) pipe.queued = std::max(0.0, pipe.queued - ms * 2);
 }
-struct Post { std::uint64_t at, target, frequency; };
+struct Post { std::uint64_t at, target, frequency; bool clock_only_wait; };
 std::vector<Post> posts;
 struct TimedSourcePost {
     std::uint64_t source=1;
-    void post(std::uint64_t target = 0, std::uint64_t hz = 0) const {
-        posts.push_back({counter, target, hz});
+    void post(std::uint64_t target = 0, std::uint64_t hz = 0, bool clock_only_wait = false) const {
+        posts.push_back({counter, target, hz, clock_only_wait});
     }
 };
 void wait_until(std::uint64_t target) { counter = std::max(counter, target); }
@@ -57,7 +57,7 @@ int main() {
             pace(&post);
             assert(counter == start + i * period);
             assert(posts.back().target == counter && posts.back().frequency == frequency);
-            assert(posts.back().at <= posts.back().target);
+            assert(posts.back().at <= posts.back().target && posts.back().clock_only_wait);
         }
         assert(posts.size() == 121); // one posted source per actual game action
         counter += 3 * frequency;
@@ -85,7 +85,7 @@ int main() {
     posts.clear();
     pace(&post);
     assert(counter > before && counter - before < frequency);
-    assert(!pipe.full() && posts.size() == 1 && posts[0].frequency == 0);
+    assert(!pipe.full() && posts.size() == 1 && posts[0].frequency == 0 && !posts[0].clock_only_wait);
 
     // Stalled audio cannot hold game progress indefinitely. Subsequent work
     // advances on the game clock until the device becomes usable again.
@@ -97,6 +97,13 @@ int main() {
     before = counter;
     pace(&post);
     assert(counter - before < frequency / 10);
-    assert(posts.back().frequency == frequency);
+    assert(posts.back().frequency == frequency && !posts.back().clock_only_wait);
+
+    g_simulation_clock = {};
+    use_audio_clock = false;
+    drains_audio = true;
+    pipe.queued = host_simulation::Clock::audio_ceiling_ms + 2;
+    pace(&post);
+    assert(posts.back().frequency == frequency && !posts.back().clock_only_wait);
     std::puts("host pacing: source cadence, post ordering and stalled-device progress PASS");
 }
