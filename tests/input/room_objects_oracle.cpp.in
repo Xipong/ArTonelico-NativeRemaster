@@ -1,5 +1,6 @@
 #include "at1_room_objects_source.hpp"
 
+#include <fstream>
 #include <initializer_list>
 #include <stdexcept>
 #include <utility>
@@ -9,13 +10,31 @@ namespace {
 
 constexpr std::uint32_t OldTable = 0x00D13E98, Room = 0x1200000, Stack = 0x1700000;
 constexpr std::uint32_t Return = 0x100100, A = 0x1400000, B = A + 0x400, C = B + 0x400;
+constexpr std::uint32_t Actor = 0x1600000, TriggerObject = C + 0x400, Floor = Actor + 0x1000;
 std::vector<std::uint32_t> visits;
+std::vector<std::pair<std::uint32_t, std::uint32_t>> callbacks;
 bool yield_once;
 bool move_on_refill;
 bool installed_contact;
+bool trace_receivers;
+std::uint32_t evaluating_room;
 
 void check(bool valid, const char* message) {
     if (!valid) throw std::runtime_error(message);
+}
+
+void set_extent(std::uint32_t room, float left, float near, float bottom, float right, float far, float top,
+                bool raw = true) {
+    using namespace ps2;
+    const at1_room_geometry::Extent extent{{
+        std::bit_cast<std::uint32_t>(left), std::bit_cast<std::uint32_t>(near),
+        std::bit_cast<std::uint32_t>(bottom), std::bit_cast<std::uint32_t>(right),
+        std::bit_cast<std::uint32_t>(far), std::bit_cast<std::uint32_t>(top)}};
+    if (raw) {
+        for (unsigned i = 0; i < extent.planes.size(); ++i) st32(room + 4 + 4 * i, extent.planes[i]);
+    }
+    at1_room_geometry::geometry.put(room, extent);
+    at1_room_volume_index::index.changed(room);
 }
 
 }
@@ -46,19 +65,72 @@ bool preempt(Cpu& c) {
 LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
 #define STORE(N,T) void slow_st##N(std::uint32_t,T) { throw std::runtime_error("unexpected I/O write"); }
 STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
+void slow_ld128(unsigned, Reg128&) { throw std::runtime_error("unexpected vector read"); }
+void slow_st128(unsigned, const Reg128&) { throw std::runtime_error("unexpected vector write"); }
 
-void unit_002F(Cpu& c, unsigned entry, unsigned) {
+void unit_0027(Cpu&, unsigned, unsigned);
+void unit_0029(Cpu&, unsigned, unsigned);
+
+void unit_002F(Cpu& c, unsigned entry, unsigned depth) {
+    if (entry == 17) {
+        if (installed_contact) goto native_001BCA88;
+        goto L_001BCA88;
+    }
+    if (entry == 28) {
+        if (installed_contact) goto native_001BD1F8;
+        goto L_001BD1F8;
+    }
     if (entry == 29) {
         visits.push_back(c.r[4].w[0]);
         if (installed_contact) goto native_001BD2EC;
         goto L_001BD2EC;
     }
-    if (entry != 20) throw std::runtime_error("unexpected room object receiver");
     visits.push_back(c.r[4].w[0]);
+    if (trace_receivers) {
+        evaluating_room = c.r[4].w[0];
+        switch (entry) {
+        case 20: if (installed_contact) goto native_001BCC60; goto L_001BCC60;
+        case 30: if (installed_contact) goto native_001BD3A4; goto L_001BD3A4;
+        case 32: if (installed_contact) goto native_001BD4D4; goto L_001BD4D4;
+        default: break;
+        }
+    }
+    if (entry != 20) throw std::runtime_error("unexpected room object receiver");
     c.pc = c.r[31].w[0];
     return;
 @CELL_CONTACT@
 @NATIVE_CELL_CONTACT@
+}
+
+void unit_0029(Cpu& c, unsigned entry, unsigned) {
+    check(entry == 90 || entry == 93, "unexpected projected support service");
+    if (trace_receivers) {
+        check(entry == 90, "support fixture was expected to return a projection on the first attempt");
+        callbacks.emplace_back(evaluating_room, ld32(c.r[5].w[0]));
+        if (callbacks.size() == 1) set_extent(C, 2.01f, 0.f, 0.f, 2.4f, 1.f, 6.f, !installed_contact);
+        set32(c.r[2], 1);
+    } else {
+        const auto shape = c.r[5].w[0], position = c.r[4].w[0];
+        const auto real = [](auto address) { return std::bit_cast<float>(ld32(address)); };
+        const auto x = real(position), z = real(position + 8);
+        set32(c.r[2], x >= real(shape) && x <= real(shape + 32) &&
+                     z >= real(shape + 8) && z <= real(shape + 24));
+    }
+    c.pc = c.r[31].w[0];
+}
+
+void unit_0027(Cpu& c, unsigned entry, unsigned) {
+    check(entry == 372, "unexpected room translation receiver");
+    callbacks.emplace_back(c.r[4].w[0], c.r[5].w[0]);
+    if (callbacks.size() == 1) set_extent(TriggerObject, 30.f, 0.1f, 2.f, 30.5f, 0.9f, 4.f, !installed_contact);
+    c.pc = c.r[31].w[0];
+}
+
+void unit_002C(Cpu& c, unsigned entry, unsigned) {
+    check(entry == 277 && c.r[4].w[0] == 36u, "unexpected room-event queue command");
+    callbacks.emplace_back(c.r[5].w[0], ld32(c.r[6].w[0] + 4));
+    if (callbacks.size() == 1) set_extent(C, 3.25f, 0.25f, 0.f, 4.25f, 1.25f, 4.f, !installed_contact);
+    c.pc = c.r[31].w[0];
 }
 
 void unit_0026(Cpu& c, unsigned entry, unsigned) {
@@ -71,6 +143,8 @@ void unit_0026(Cpu& c, unsigned entry, unsigned) {
     switch (entry) { \
     case 0x1B0B04: goto L_001B0B04; \
     case 0x1B16A8: goto L_001B16A8; case 0x1B16E0: goto L_001B16E0; \
+    case 0x1B1730: goto L_001B1730; case 0x1B1794: goto L_001B1794; \
+    case 0x1B1844: goto L_001B1844; case 0x1B1884: goto L_001B1884; \
     case 0x1B1D94: goto L_001B1D94; case 0x1B1E0C: goto L_001B1E0C; \
     case 0x1B1EA0: goto L_001B1EA0; case 0x1B1F34: goto L_001B1F34; \
     case 0x1B23E4: goto L_001B23E4; case 0x1B2DA8: goto L_001B2DA8; \
@@ -113,7 +187,8 @@ void assign(std::initializer_list<std::pair<unsigned, std::uint32_t>> records) {
 }
 
 std::vector<std::uint32_t> support(bool host, bool suspend = false) {
-    auto c = cpu();
+    auto c = cpu(Actor);
+    st32(Actor + 24, std::bit_cast<std::uint32_t>(80000.f));
     visits.clear();
     auto caller = host ? native : original;
     if (suspend) {
@@ -163,9 +238,117 @@ std::pair<unsigned, unsigned> interaction_cell(bool host, unsigned address, bool
     return {ld32(result), unsigned(visits.size())};
 }
 
+struct Work {
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> callbacks;
+    std::array<std::uint32_t, 8> floor{};
+    unsigned visited{};
+};
+
+void check_other_owned_predicates() {
+    using namespace at1::field_grid;
+    set_extent(B, 1.f, 1.f, 2.f, 2.f, 2.f, 4.f);
+    st32(B + 176, 0x700);
+    st16(B + 172, 2);
+    st32(0x7ed570 + 40 * 2 + 36, 1u << 21);
+    st32(Actor + 96, std::bit_cast<std::uint32_t>(1.5f * kCellSize));
+    st32(Actor + 100, std::bit_cast<std::uint32_t>(-8 * kHeightUnit));
+    st32(Actor + 104, std::bit_cast<std::uint32_t>(1.5f * kCellSize));
+    const auto query = [](bool host) {
+        installed_contact = host;
+        auto stand = cpu(B);
+        set32(stand.r[5], Actor);
+        unit_002F(stand, 17, 0);
+        auto wall = cpu(B);
+        set32(wall.r[5], 1);
+        set32(wall.r[6], 1);
+        set32(wall.r[7], 2);
+        set32(wall.r[8], 5);
+        unit_002F(wall, 28, 0);
+        return std::pair{stand.r[2].w[0], wall.r[2].w[0]};
+    };
+    const auto retail = query(false);
+    check(retail == std::pair{0u, 1u}, "fixture missed the two remaining owned geometry predicates");
+    // Switched readers must see the real extent after the unused RAM fields change.
+    for (unsigned offset : {4, 8, 16, 20}) st32(B + offset, std::bit_cast<std::uint32_t>(50.f));
+    check(query(true) == retail, "a room obstacle predicate still consumes the guest extent");
 }
 
-int main() {
+Work scripted_volume_query(unsigned entry, bool host) {
+    using namespace at1::field_grid;
+    auto c = cpu();
+    trace_receivers = true;
+    installed_contact = host;
+    const auto set_kind = [](unsigned flags, unsigned properties) {
+        for (auto object : {A, B, C}) {
+            st16(object + 172, 2);
+            st32(object + 176, flags);
+            st32(object + 164, object + 0x200);
+            st16(object + 0x200, static_cast<std::uint16_t>((object - A) >> 10));
+            st16(object + 0x202, 60); // Authored link type admitting any source volume.
+        }
+        st32(0x7ed570 + 40 * 2 + 36, properties);
+    };
+    set_extent(A, -25.f, 0.f, 0.f, -24.f, 1.f, 4.f);
+    switch (entry) {
+    case 0x1B16A8: {
+        set_kind(0x100, 1u << 30);
+        set_extent(B, 1.f, 0.f, 0.f, 1.85f, 1.f, 4.f);
+        set_extent(C, 20.f, 0.f, 0.f, 21.f, 1.f, 6.f);
+        st32(Actor + 24, std::bit_cast<std::uint32_t>(16.f));
+        st32(Actor + 96, std::bit_cast<std::uint32_t>(2 * kCellSize - 20));
+        st32(Actor + 100, std::bit_cast<std::uint32_t>(-8 * kHeightUnit));
+        st32(Actor + 104, std::bit_cast<std::uint32_t>(kCellSize / 2));
+        set32(c.r[4], Actor);
+        set32(c.r[5], Floor);
+        set32(c.r[6], Floor + 16);
+        for (unsigned i = 0; i < 8; ++i) st32(Floor + 4 * i, 0);
+        break;
+    }
+    case 0x1B1730:
+        set_kind(0x100, 1u << 23);
+        set_extent(B, 3.1f, 0.2f, 0.f, 4.2f, 1.3f, 4.f);
+        set_extent(C, 20.f, 0.f, 0.f, 21.f, 1.f, 4.f);
+        c.f[12] = std::bit_cast<std::uint32_t>(3.1f);
+        c.f[13] = std::bit_cast<std::uint32_t>(0.25f);
+        c.f[14] = std::bit_cast<std::uint32_t>(-2.f);
+        break;
+    case 0x1B1844:
+        set_kind(0x100, 4u << 16);
+        set_extent(TriggerObject, 1.f, 0.1f, 2.f, 1.5f, 0.9f, 4.f);
+        set_extent(B, 1.1f, 0.f, 1.f, 1.4f, 1.f, 5.f);
+        set_extent(C, 50.1f, 0.f, 1.f, 50.4f, 1.f, 5.f);
+        set32(c.r[4], TriggerObject);
+        c.f[12] = std::bit_cast<std::uint32_t>(20.f);
+        break;
+    default: throw std::runtime_error("unexpected script query entry");
+    }
+    assign({{12, A}, {61, B}, {69, C}});
+    if (host) {
+        for (auto object : {A, B, C, TriggerObject}) {
+            for (unsigned offset = 4; offset <= 24; offset += 4)
+                st32(object + offset, std::bit_cast<std::uint32_t>(-100.f));
+        }
+    }
+    visits.clear();
+    callbacks.clear();
+    (host ? native : original)(c, entry, 0);
+    check(c.pc == Return && c.r[29].w[0] == Stack, "room volume query did not return");
+    Work work{callbacks, {}, unsigned(visits.size())};
+    if (entry == 0x1B16A8) {
+        for (unsigned i = 0; i < work.floor.size(); ++i) work.floor[i] = ld32(Floor + 4 * i);
+    }
+    trace_receivers = false;
+    return work;
+}
+
+}
+
+int main(int argc, char** argv) {
+    check(argc == 2, "retail ELF required");
+    std::ifstream input(argv[1], std::ios::binary);
+    const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)), {});
+    check(elf.size() == 9974324, "invalid retail ELF");
+    std::copy_n(elf.begin() + 0x1000, 9938616, g_ram + 0x100000);
     const auto set_extent = [](auto room, float left) {
         st32(room + 4, std::bit_cast<std::uint32_t>(left));
         st32(room + 8, std::bit_cast<std::uint32_t>(0.f));
@@ -254,4 +437,18 @@ int main() {
     assign({{12, A}});
     check(spatial.cell({3, 0}).next(0) == 256 && spatial.cell({40, 0}).next(0) == 12,
           "an allocation address retained the previous object's extent");
+
+    for (unsigned entry : {0x1B16A8, 0x1B1730, 0x1B1844}) {
+        const auto stock = scripted_volume_query(entry, false);
+        const auto indexed = scripted_volume_query(entry, true);
+        if (stock.callbacks.size() != 2) {
+            throw std::runtime_error("room query " + std::to_string(entry) + " made " +
+                                     std::to_string(stock.callbacks.size()) + " source callbacks");
+        }
+        check(indexed.callbacks == stock.callbacks && indexed.floor == stock.floor,
+              "room query changed authored callback order or support writes");
+        check(stock.visited == 3 && indexed.visited == 2,
+              "a disjoint room volume still entered the authored receiver");
+    }
+    check_other_owned_predicates();
 }

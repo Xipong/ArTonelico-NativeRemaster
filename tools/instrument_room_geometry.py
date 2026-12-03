@@ -23,7 +23,9 @@ READS = {
         (0x1BAFEC, 0x1BB0FC, (16,)),
     ),
     'unit_002F.cpp': (
+        (0x1BCA88, 0x1BCC60, (4,)),
         (0x1BCC60, 0x1BCF9C, (4,)),
+        (0x1BD1F8, 0x1BD2EC, (4,)),
         (0x1BD2EC, 0x1BD4D4, (4,)),
         (0x1BD4D4, 0x1BD6AC, (4, 5)),
         (0x1BD6AC, 0x1BD84C, (4,)),
@@ -54,7 +56,8 @@ READS = {
 # and to the direct users outside the already bound room tick.
 SPANS = {
     'unit_002E.cpp': ((0x1B8EA0, 0x1BB2F4),),
-    'unit_002F.cpp': ((0x1BCC60, 0x1BCF9C), (0x1BD2EC, 0x1BED44)),
+    'unit_002F.cpp': ((0x1BCA88, 0x1BCC60), (0x1BCC60, 0x1BCF9C),
+                     (0x1BD1F8, 0x1BD2EC), (0x1BD2EC, 0x1BED44)),
     'unit_0030.cpp': ((0x1C0848, 0x1C09AC), (0x1C36CC, 0x1C3FA0)),
     'unit_0031.cpp': ((0x1C4000, 0x1C4B9C),),
     'unit_0032.cpp': ((0x1C8E94, 0x1C9140), (0x1C956C, 0x1C9624)),
@@ -63,8 +66,12 @@ SPANS = {
 DIGESTS = {
     0x1B8EA0: ('17397fea234f974e3f3202dff8fed9f1c72fbfe75adc135b5bea991a4c7a65be',
                '6ae3f9b37941b4e9b0f34e38415debdd9bc22df6b88b6416fa10debf8d6e5bc8'),
+    0x1BCA88: ('d762f0619d1ae980428b434c2745e7e17ebfd6af37e04940cf58d749c3d73912',
+               '5b24d65b4e1b5fe8586c6e05eb8f8a5a43552ea49963c28379640e0785639ce4'),
     0x1BCC60: ('01bce097e21a5a33fd721f9a7c8223b3bd5d8ebd343501e421b05454aebc70c7',
                '34d8678fe24cd24c81e17d5d3d52dbc0d44982680582bb5c4e3ae9bf20209d0d'),
+    0x1BD1F8: ('0816704d12f54ad2b1dabdddd4622abaaf4ae8e1279f89e6c102b49cda1a2e0e',
+               '19e3abde5695b357284b3f4397ec0fbf5e6940ede561c7cd312ce94e1453b7c0'),
     0x1BD2EC: ('cbb64f3f79e5b44115b97bf40865a04d37f6108a052b40f9a5773c895fe62b0b',
                '8b944666cb7e53d0c79fab6728aa97859cf23556c75d10b62695432a5527aad4'),
     0x1C0848: ('3e0cf7a98ec8dcb522c1f37d5563f97830a2b68aa32eb879cdf5417bc71656b9',

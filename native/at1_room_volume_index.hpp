@@ -138,6 +138,15 @@ public:
         return candidates(axis(cell.x), axis(cell.z));
     }
 
+    [[nodiscard]] RoomSlotMask authored_bounds(motion::Bounds bounds) const {
+        const auto axis = [](float a, float b) {
+            if (!std::isfinite(a) || !std::isfinite(b)) return BucketRange{.unbounded = true};
+            return bucket_range(double(std::min(a, b)) * motion::kCellSize,
+                                double(std::max(a, b)) * motion::kCellSize);
+        };
+        return candidates(axis(bounds.left, bounds.right), axis(bounds.near, bounds.far));
+    }
+
     [[nodiscard]] RoomSlotMask disk(motion::Point center, float radius) const {
         if (!std::isfinite(center.x) || !std::isfinite(center.z) || !std::isfinite(radius)) {
             return active_room_objects.occupied();

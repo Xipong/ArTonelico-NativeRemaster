@@ -53,13 +53,17 @@ LOOPS = {
         (0x1B0D34, 17, 8), (0x1B0FE0, 16, 7),
         (0x1B1038, 16, 7), (0x1B10A8, 16, 7), (0x1B1140, 16, 7), (0x1B11D8, 16, 7),
         (0x1B1288, 16, 7), (0x1B1364, 16, 7), (0x1B13EC, 16, 7), (0x1B1474, 16, 7),
-        (0x1B151C, 16, 7), (0x1B15CC, 16, 7), (0x1B1658, 16, 7), (0x1B16E0, 16, 7),
-        (0x1B1794, 17, 8), (0x1B1884, 16, 7), (0x1B19B4, 16, 7), (0x1B1A30, 16, 9),
+        (0x1B151C, 16, 7), (0x1B15CC, 16, 7), (0x1B1658, 16, 7), (0x1B19B4, 16, 7), (0x1B1A30, 16, 9),
         (0x1B1AB4, 16, 7), (0x1B1B30, 16, 9), (0x1B1FE8, 12, 7), (0x1B2120, 17, 8),
         (0x1B21C0, 13, 7), (0x1B2234, 16, 7), (0x1B28B8, 18, 7),
     ),
 }
 INTERACTION_CELLS = ((0x1B1D94, 28), (0x1B1E0C, 0), (0x1B1EA0, 8), (0x1B1F34, 16))
+SCRIPT_VOLUME_QUERIES = (
+    (0x1B16E0, 'skip_outside_actor_support', 16, 0x1B1704),
+    (0x1B1794, 'skip_outside_event_cell', 17, 0x1B1808),
+    (0x1B1884, 'skip_outside_translated_room', 16, 0x1B18AC),
+)
 
 # Some original branches put the effective address in a saved register before
 # a second lookup. Limit the conversion to those specific loads.
@@ -138,6 +142,11 @@ def instrument_unit(source, unit, image):
             label = f'L_{pc:08X}:\n'
             source = substitute(source, label, label +
                                 f'    if ({API}skip_outside_cell(c, {offset}u, 0x{pc:08X}u)) return;\n')
+        for pc, query, cursor, exit_pc in SCRIPT_VOLUME_QUERIES:
+            label = f'L_{pc:08X}:\n'
+            source = substitute(source, label, label +
+                                f'    if ({API}{query}(c)) return;\n'
+                                f'    if (c.r[{cursor}].w[0] == 256u) {{ c.budget += 3; goto L_{exit_pc:08X}; }}\n')
 
     for pc, cursor, cost in LOOPS.get(unit, ()):
         label = f'L_{pc:08X}:\n'

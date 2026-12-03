@@ -803,8 +803,12 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                '001BAED8':'publish spatial coverage after movement commits both horizontal axes',
                '001BAC20':'publish both scripted door extents before the visual callbacks',
                '001BD878':'publish spatial coverage after a scripted room object translation',
+               '001BCA88':'query actor clearance against native room geometry',
+               '001BD1F8':'query obstruction against native room geometry',
                **{f'{pc:08X}':'query room-volume candidates in the authored interaction cell'
                   for pc, _ in room_objects.INTERACTION_CELLS},
+               **{f'{pc:08X}':'query spatial candidates before the authored room callback'
+                  for pc, *_ in room_objects.SCRIPT_VOLUME_QUERIES},
                **{f'{pc:08X}':'native field collision '+call for pc, _, _, call, _, _ in
                   COLLISION_FUNCTIONS + COLLISION_LIFETIME},
                '003DBF5C':'retire native room and stage ownership at SDK allocation free before coalescing',
