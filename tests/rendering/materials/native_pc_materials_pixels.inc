@@ -1095,6 +1095,86 @@ void qmap_raster_depth() {
     if (g_gpu.pc_dual_source) qmap_raster_depth_case(PSMCT32,width*5/4,height*5/4);
 }
 
+void hip_snapshot_bounds() {
+    constexpr unsigned depth_format=0x3au;
+    initialize(PSMCT24,width,height,depth_format);
+    Layer leaf;
+    leaf.x=8;leaf.y=7;leaf.w=27;leaf.h=25;leaf.z=200;
+    leaf.alpha_test=true;leaf.alpha_fail=1;leaf.reference=64;
+    leaf.blend=Blend::over;leaf.image=at1_tim2_transfer::kNativeSourceBit|0x484950434full;
+    leaf.texels={0xc0644868,0x20403018,0xc0644868,0x20403018};
+    auto model=recipe(leaf,PSMCT24,100,depth_format);
+    auto geometry=std::make_shared<scene_source::WorldGeometry>(*model.source.geometry);
+    for (auto &vertex:geometry->vertices) vertex.extra={128,128,128,128};
+    model.source.geometry=geometry;
+    auto program=std::make_shared<scene_source::WorldModelState>();
+    program->program=7; // ordinary projection, clip test and no winding rejection
+    program->camera=program->normal=identity;program->clip={0,0,0,1000};
+    model.source.program=program;
+    Layer layer=leaf;
+    layer.image=0;layer.alpha_test=false;layer.blend=Blend::replace;layer.z=100;layer.color=0x80587a90;
+    auto backdrop=recipe(layer,PSMCT24,1,depth_format);
+    auto occluder=layer;
+    occluder.x=16;occluder.w=6;occluder.z=250;occluder.color=0x80104090;
+    auto ahead=recipe(occluder,PSMCT24,2,depth_format);
+    const auto copy_bytes=[] {return std::array{world_color_copy_bytes,world_depth_copy_bytes};};
+    const auto render_model=[&](Recipe input) {
+        const auto initial=copy_bytes();
+        const auto saved=std::exchange(measure_world,true);
+        const auto pixels=render({backdrop,ahead,input});
+        measure_world=saved;
+        const auto tail=copy_bytes();
+        return std::pair{pixels,std::array{tail[0]-initial[0],tail[1]-initial[1]}};
+    };
+    const auto depth_equal=[](const Pixels &a,const Pixels &b) {
+        return a.color==b.color && std::ranges::equal(a.depth,b.depth,[](float x,float y) {
+            return std::bit_cast<unsigned>(x)==std::bit_cast<unsigned>(y);
+        });
+    };
+    const auto [baseline,full]=render_model(model);
+    const auto without_model=render({backdrop,ahead});
+    const auto accepted=12*width+12,rejected=12*width+29,occluded=12*width+18;
+    need(baseline.depth[accepted]==200*depth_unit && baseline.depth[rejected]==100*depth_unit &&
+         baseline.depth[occluded]==250*depth_unit && baseline.color[accepted]!=without_model.color[accepted] &&
+         baseline.color[rejected]!=without_model.color[rejected] && baseline.color[occluded]==without_model.color[occluded],
+         "fixture exercises overbright RGB, conditional depth and a nearer occluder");
+    constexpr auto bytes=2ull*width*height*4;
+    need(full==std::array<std::uint64_t,2>{bytes,bytes},"fixture baseline copies two full-frame RGB and raw Z frontiers");
+    auto hip=model;
+    hip.source.instance=101;hip.source.resource=(1ull<<63)|101;
+    const auto [candidate,bounded]=render_model(hip);
+    need(depth_equal(candidate,baseline),"HiP snapshot ROI retains exact RGBA8 and D32 at overlap and alpha edges");
+    need(bounded[0]>0 && bounded[0]<full[0]/2 && bounded[1]==bounded[0],
+        "verified bounded copies for both planes");
+
+    auto winding=std::make_shared<scene_source::WorldModelState>(*program);
+    winding->program=6;
+    model.source.program=hip.source.program=winding;
+    const auto [winding_baseline,winding_full]=render_model(model);
+    const auto [winding_candidate,winding_copy]=render_model(hip);
+    need(depth_equal(winding_candidate,winding_baseline) && winding_full==full && winding_copy==bounded,
+        "an ordinary HiP winding calculation keeps exact overlap and bounded copies");
+    auto edge=std::make_shared<scene_source::WorldModelState>(*program);
+    edge->clip={1,0,0,2040}; // the left vertices sit on the model clip threshold
+    model.source.program=hip.source.program=edge;
+    const auto [edge_baseline,edge_full]=render_model(model);
+    const auto [edge_candidate,edge_copy]=render_model(hip);
+    need(depth_equal(edge_candidate,edge_baseline) && edge_copy==edge_full && edge_full==full,
+        "an ambiguous model clip threshold retains full snapshots");
+
+    // A projective pole leaves some source corners behind the camera.
+    // The usual full snapshot must remain for every unproved triangle.
+    auto pole=std::make_shared<scene_source::WorldModelState>(*program);
+    pole->camera[0][3]=.1f;
+    pole->camera[3][3]=-1.f;
+    model.source.program=hip.source.program=pole;
+    const auto [pole_baseline,pole_full]=render_model(model);
+    const auto [pole_candidate,pole_copy]=render_model(hip);
+    need(depth_equal(pole_candidate,pole_baseline) && pole_copy==pole_full && pole_full==full,
+        "an unproved clip W retains the full snapshots and exact planes");
+    std::cout<<"PASS HiP primitive snapshots exact RGBA8 and D32; bytes per plane "<<full[0]<<" -> "<<bounded[0]<<'\n';
+}
+
 void textured_alpha_comparisons() {
     using A=AlphaTest;
     constexpr unsigned reference=64,fail_modes=4;
