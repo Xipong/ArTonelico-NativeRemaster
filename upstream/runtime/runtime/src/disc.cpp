@@ -228,6 +228,16 @@ bool native_read_current(std::uint64_t mount) {
     return g_native_layout && mount == g_mount;
 }
 
+NativeFile open_native_file(const std::string &name) {
+    const auto file = find(name);
+    if (!g_native_layout || !file || file->directory || !file->component || file->mount != g_mount)
+        return {};
+    return {g_mount, file->size, [layout = g_native_layout, component = file->component - 1]
+            (std::uint64_t offset, void *out, std::size_t bytes) {
+        layout->read_component(component, offset, out, bytes);
+    }};
+}
+
 std::optional<ArchiveMember> archive_member(std::string_view name) {
     if (!g_native_layout) return {};
     const auto member = g_native_layout->archive_member(name);

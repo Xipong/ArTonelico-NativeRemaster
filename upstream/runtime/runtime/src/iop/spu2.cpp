@@ -116,6 +116,7 @@ bool *block_end(const Voice &v) {
 }
 std::uint16_t g_spdif_out = 0, g_spdif_mode = 0, g_spdif_media = 0;
 std::function<void(const std::int16_t *, std::size_t)> g_sink;
+NativeMonoInput g_native_mono_input;
 std::function<void()> g_output_discontinuity_sink;
 std::uint64_t g_next_tick = 0;
 bool g_tick_pending = false;
@@ -513,20 +514,27 @@ void feed_input(int core) {
     }
 }
 
-void render_input(int core, const Routing &route, std::int32_t *dry, std::int32_t *wet, std::int16_t &raw_l, std::int16_t &raw_r) {
+void render_input(int core, const Routing &route, std::int32_t *dry, std::int32_t *wet,
+                  std::int16_t &raw_l, std::int16_t &raw_r, std::int32_t mono = 0) {
     Core &k = g_cores[core];
-    if (!k.input_count) return;
-    const unsigned slot = k.input_read;
-    check_irq(kInputBase[core] + slot, 1);
-    raw_l = k.input[slot][0];
-    raw_r = k.input[slot][1];
-    const std::int32_t l = k.input[slot][0] * static_cast<std::int16_t>(k.bvol[0]) >> 15, r = k.input[slot][1] * static_cast<std::int16_t>(k.bvol[1]) >> 15;
+    if (!k.input_count && !mono) return;
+    std::int32_t left = mono, right = mono;
+    if (k.input_count) {
+        const unsigned slot = k.input_read;
+        check_irq(kInputBase[core] + slot, 1);
+        left += k.input[slot][0];
+        right += k.input[slot][1];
+        k.input_read = (k.input_read + 1) % kInputFrames;
+        --k.input_count;
+    }
+    raw_l = clamp16(left);
+    raw_r = clamp16(right);
+    const std::int32_t l = raw_l * static_cast<std::int16_t>(k.bvol[0]) >> 15;
+    const std::int32_t r = raw_r * static_cast<std::int16_t>(k.bvol[1]) >> 15;
     dry[0] += l;
     dry[1] += r;
     if (route.input_wet[0]) wet[0] += l;
     if (route.input_wet[1]) wet[1] += r;
-    k.input_read = (k.input_read + 1) % kInputFrames;
-    --k.input_count;
 }
 
 // The PCM produced by the guest driver already arrives in the ADMA ring.
@@ -534,7 +542,13 @@ void render_input(int core, const Routing &route, std::int32_t *dry, std::int32_
 // not a second decoder/sink. SSE2 is baseline on the x64 production target;
 // other targets, short tails and interrupt-bearing spans keep render_input.
 void render_inputs(int core, const Routing &route, std::int32_t (*dry)[2], std::int32_t (*wet)[2],
-                   std::int16_t *raw_l, std::int16_t *raw_r) {
+                   std::int16_t *raw_l, std::int16_t *raw_r, const std::int32_t *mono = nullptr) {
+    std::int16_t unused[2];
+    if (mono) {
+        for (unsigned n = 0; n < kBatch; ++n)
+            render_input(core, route, dry[n], wet[n], unused[0], unused[1], mono[n]);
+        return;
+    }
     unsigned n = 0;
 #if defined(AT1_SPU2_INPUT_SSE2)
     Core &k = g_cores[core];
@@ -577,7 +591,6 @@ void render_inputs(int core, const Routing &route, std::int32_t (*dry)[2], std::
         n += 4;
     }
 #endif
-    std::int16_t unused[2];
     for (; n < kBatch; ++n)
         render_input(core, route, dry[n], wet[n], raw_l ? raw_l[n] : unused[0], raw_r ? raw_r[n] : unused[1]);
 }
@@ -686,6 +699,8 @@ void tick() {
     std::int16_t out[kBatch * 2];
     std::int32_t sum[2][kBatch][2] = {}, wet[2][kBatch][2] = {}, echo[2][kBatch][2] = {};
     std::int16_t rings[2][8][kBatch] = {};
+    std::int32_t mono[kBatch]{};
+    const bool mono_present = g_native_mono_input && g_native_mono_input(mono, kBatch);
     static const bool count = std::getenv("PS2_SPU2_COUNT") != nullptr;
     static std::uint64_t ticks = 0, active = 0, phases[5] = {};
     for (int c = 0; c < 2; ++c) {
@@ -707,7 +722,8 @@ void tick() {
             rings[c][4][n] = clamp16(sum[c][n][0]);
             rings[c][5][n] = clamp16(sum[c][n][1]);
         }
-        render_inputs(c, route, sum[c], wet[c], c ? nullptr : rings[0][0], c ? nullptr : rings[0][1]);
+        render_inputs(c, route, sum[c], wet[c], c ? nullptr : rings[0][0], c ? nullptr : rings[0][1],
+                      c && mono_present ? mono : nullptr);
         if (route.reverb) {
             run_reverb(g_cores[c], g_next_tick / (2 * kCyclesPerSample), wet[c], echo[c], g_reverb_history[c]);
             for (unsigned n = 0; n < kBatch; ++n) {
@@ -1090,6 +1106,7 @@ void dma_stop(int core) {
 }
 
 void set_sink(std::function<void(const std::int16_t *, std::size_t)> sink) { g_sink = std::move(sink); }
+void set_native_mono_input(NativeMonoInput input) { g_native_mono_input = input; }
 void set_output_discontinuity_sink(std::function<void()> sink) { g_output_discontinuity_sink = std::move(sink); }
 void output_discontinuity() { if (g_output_discontinuity_sink) g_output_discontinuity_sink(); }
 

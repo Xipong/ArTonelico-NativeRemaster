@@ -562,8 +562,10 @@ def validate_slice_receipts(generated: Path, runtime: Path, native: dict, projec
                     for ext in ('.hpp', '.cpp')}
         if mode=='audio':
             for name in ('at1_audio_contract.hpp','at1_audio_codec.hpp','at1_audio_trace.hpp','at1_audio_loop_contract.hpp','at1_audio_guest_read.inc','at1_audio_trace.inc',
-                         'at1_audio_replacement.inc','at1_audio_loop.inc','at1_audio_adx.inc'):
+                         'at1_audio_replacement.inc','at1_audio_loop.inc','at1_audio_adx.inc','at1_mono_audio.hpp'):
                 adapters['native/'+name] = canonical.get('native/'+name)
+            for name in _NATIVE_SOURCES.AUDIO_RUNTIME_ADAPTERS:
+                adapters['upstream/runtime/'+name] = digest(_NATIVE_SOURCES._file(runtime, name))
         if mode=='resource':
             adapters = resource_profile(project).adapter_sources(project, runtime)
         if record.get('adapter_sources') != adapters or None in adapters.values():

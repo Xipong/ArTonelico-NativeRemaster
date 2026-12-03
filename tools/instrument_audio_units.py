@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Source-bound ADXT probes and native ADX block/pair consumers. Never patches an input/generated release.
+"""Source-bound ADXT probes, native ADX decoder kernels, and mono archive playback.
 
-snapshot -> review binding -> apply to fresh OWNED output. ADXT probes remain
-passive. Exact decoder blocks/pairs are replaced only after guarded validation;
-original block framing, queue, transport and scheduler remain the owner.
+Snapshot and apply to fresh output. Archive 0 keeps its music controls, loop
+and replacement owners. Mono archive commands go to the PC playback owner.
 """
 from __future__ import annotations
 import argparse
@@ -14,6 +13,7 @@ import re
 import shutil
 import struct
 from instrument_text_units import inventory
+from native_sources import AUDIO_RUNTIME_ADAPTERS
 
 ADX_PAIR_AOT_SHA256 = 'bfc80841ee279401972d3ef4e565da307d2326734c0098a56f6199a21d658271'
 LOOP_HOOKS = {3808580: ('unit_00A8.cpp', 3808632, '5968960d15df9fc92717943a03193265ba875e4676f3d737293d01112361ce20', '7a8bbfe2fd6efe79c410a37ac680deec212d2709712b686b1cd0d306431d940c', 3752853552), 3844480: ('unit_00AA.cpp', 3844524, '5c7af4c4cfaf4a348ac51d4abf365295df9506e4753506fc9d3b5df24fe19130', '3fd0fb50a3266e91049bf03575f56037c024b8e6719bdb2a082de16e8ceb2e35', 666763216), 3844616: ('unit_00AA.cpp', 3844664, '5a9d98e592fc0b69c090cdcf1c6dd0646b1168c190b4164a3dabae186467f9ee', '4ce4dc7896b75c07a0dd2b59998704cc9de8ab7a2afc01a8106d2f4cfbe47d15', 1006960699), 3844664: ('unit_00AA.cpp', 3844716, 'a4962df919037a785730482050e8b54741f7eddac06a30a4464b652c3516a90d', 'a0f177298c90aa6648d1adca1217163ada7632abb30c8aba4967b3804a9682d5', 666763184), 3845024: ('unit_00AA.cpp', 3845040, '0e2e0f4e7d7186da9d0c12e4e7fd25c003bbd514583dc42a26b8e8d2c9b5c5e6', '2d85c57a326fa2c8fd488867634bc67bb337743e6927e3fe3acebc4302a9b397', 2384592972), 3845040: ('unit_00AA.cpp', 3845072, 'ab58891f0daf00d5e04a957d2495c7bfd9799318fd13d80835cd68e0b41b602f', '721e18f70a09f1d4ff17fc1c98475031dfd156b7a719042787cd43030fa7aec8', 3752919064)}
@@ -57,10 +57,97 @@ HOOKS = {
     0x3A93DC: (0x0C0E695C, 'GetLpCnt_result_r2'),
     0x3AA4A8: (0xDFB00020, 'StartAfs_post_state'),
 }
+MONO_OWNER = 'unit_0012.cpp'
+MONO_HOOKS = {
+    0x14801c: 'mount_only_retail_music_archive_in_cri',
+    0x1480f4: 'initialize_native_mono_archives',
+    0x1481dc: 'retire_native_mono_sources',
+    0x148768: 'observe_native_mono_completion',
+}
+MONO_SPANS = (
+    (0x14801c, 0x1480f4, '749ea9fcaae74297e6bb88287356c84b5229cd7eb17b5b1611d3b5ad5eb22b83', '46ea441f3a1e5c038c7d6e9edc2e49c5bd876618825a992e44da270bee9439dd'),
+    (0x1480f4, 0x1481b0, '4f447f3830f5f0c17bd378edd4cb0ca7d8c5be51eae7010a0daa426a0a87bcb0', '5f4f68f29f7b63a561a354173129935dd3542867aed8075e6092b435b15f4d4d'),
+    (0x1481b0, 0x14822c, '9cd37a20dd39627e68caf748fed8ced183b80eb95eabb15e86ff7227483eac25', 'd5a8f603f9c973261506edf0e26f9eacb7df0c3aaed8b84681aacac8ea8949b1'),
+    (0x1482d0, 0x148348, '746bb63bb51ea8bf6e1e217d53ad85349649aa530573b25e6ed92f0640780b5d', '9fd82cb0a8df74201868b45ae161747c97c5af66c401200fd53f9fcb2744daff'),
+    (0x148348, 0x148484, '6c62cc7879baad92f06c8ed368927ab785ae9f1383155aff8ec152703f2ba8a7', '667bed4bac2e9333402ac4c204c78f5b6613b3d55a94fbf527a6a9cbf3f2921b'),
+    (0x148628, 0x148740, 'f0a2d5dda7a390e085746ce9e53e0942669c98913095e8ac32bdcc9ecfad0f87', '82744eead2a1c6a80a1a054b21e51c56993bd6b5f7e9ff092a32bbd43224b02a'),
+    (0x148740, 0x1487f0, '5925ab5d5a4aa678d1f37ef0b11478a81fb19f784599b3f47402e651f6591689', '8bebb6582d73f83fcb5927f281510feefb1d8085d4fea9a18af60aae146aa3a8'),
+)
+MONO_ADAPTERS = ('native/at1_mono_audio.hpp',
+                 *('upstream/runtime/' + name for name in AUDIO_RUNTIME_ADAPTERS))
 
 
 def sha(b):
     return hashlib.sha256(b).hexdigest()
+
+
+def mono_span(source, start, end):
+    a, b = f'L_{start:08X}:\n', f'L_{end:08X}:\n'
+    if source.count(a) != 1 or source.count(b) != 1:
+        raise ValueError(f'native mono audio source span drift at {start:08X}')
+    return source[source.index(a):source.index(b)]
+
+
+def validate_mono(source, elf):
+    for lo, hi, aot, code in MONO_SPANS:
+        if sha(mono_span(source, lo, hi).encode()) != aot or sha(elf[lo-0xff000:hi-0xff000]) != code:
+            raise ValueError(f'native mono audio retail owner drift at {lo:08X}')
+    table = elf[0x591070-0xff000:0x5910d0-0xff000]
+    if sha(table) != 'a7073ebb1a30a5cbadbcba5ca2b6060433994b963edb6c70fdd4c25b41b27ee7':
+        raise ValueError('native mono audio archive roster drift')
+
+
+def instrument_mono(source):
+    opening = mono_span(source, 0x14801c, 0x1480f4)
+    if opening.count('c.r[17].sd[0] < 12ll') != 1:
+        raise ValueError('native mono audio archive open loop drift')
+    source = source.replace(opening, opening.replace('c.r[17].sd[0] < 12ll', 'c.r[17].sd[0] < 1ll'), 1)
+
+    retired = set()
+
+    def replace(start, end, keep):
+        nonlocal source
+        previous = mono_span(source, start, end)
+        current = keep(previous)
+        expression = r'^L_[A-F0-9]{8}(?=:)'
+        retired.update(set(re.findall(expression, previous, re.M)) -
+                       set(re.findall(expression, current, re.M)))
+        source = source.replace(previous, current, 1)
+
+    def init_tail(text):
+        reset = '    c.r[17].d[0] = 0ull + 0ull;\n'
+        tail = text[text.rindex(reset):].replace('c.r[17].sd[0] < 4ll', 'c.r[17].sd[0] < 2ll')
+        return 'L_001480F4:\n    ps2::at1_mono_audio::initialize();\n' + tail
+
+    def destroy_tail(text):
+        split = '    c.r[16].d[0] = 0ull + 0ull;\n'
+        restore = '    c.r[16].d[0] = ld64((c.r[29].w[0]));\n'
+        return text[:text.index(split)] + '    ps2::at1_mono_audio::reset();\n' + text[text.rindex(restore):]
+
+    def update_tail(text):
+        restore = '    c.r[16].d[0] = ld64((c.r[29].w[0]));\n'
+        return 'L_00148768:\n    ps2::at1_mono_audio::heartbeat();\n' + text[text.rindex(restore):]
+
+    replace(0x1480f4, 0x1481b0, init_tail)
+    replace(0x1481dc, 0x14822c, destroy_tail)
+    replace(0x148768, 0x1487f0, update_tail)
+    retired_entries = {m[1] for m in re.finditer(r'^    case (\d+)u: goto (L_[A-F0-9]{8});\n', source, re.M)
+                       if m[2] in retired}
+    source = re.sub(r'^    case (\d+)u: goto (L_[A-F0-9]{8});\n',
+                    lambda m: '' if m[2] in retired else m[0], source, flags=re.M)
+    if retired.intersection(re.findall(r'goto (L_[A-F0-9]{8});', source)):
+        raise ValueError('live audio branch reaches retired mono transport')
+    table = re.search(r'(const std::uint16_t entries_0012\[4096\] = \{)(.*?)(\n\};)', source, re.S)
+    if not table or not retired_entries.issubset(re.findall(r'\b\d+\b', table[2])):
+        raise ValueError('native mono audio continuation table drift')
+    updated = re.sub(r'\b\d+\b', lambda m: '0' if m[0] in retired_entries else m[0], table[2])
+    source = source[:table.start(2)] + updated + source[table.end(2):]
+    for pc, owner in ((0x1482d0, 'start'), (0x148348, 'control'), (0x148628, 'volume')):
+        anchor = f'    ps2::at1_native_music::observe(c, 0x{pc:08X}u);\n'
+        if source.count(anchor) != 1:
+            raise ValueError('native mono audio wrapper witness drift')
+        source = source.replace(anchor, anchor + f'    if (ps2::at1_mono_audio::{owner}(c)) return;\n', 1)
+    return '#include "at1_mono_audio.hpp"\n' + source
 
 
 def first_instruction(word):
@@ -92,6 +179,7 @@ def snapshot(folder, elf):
     # Source .data table: ordinal 0 really is STREAM, 1 is SSE; not display titles.
     if struct.unpack_from('<I', data, 0x591070-0xFF000)[0] != 0x98DD58:
         raise ValueError('source AFS table drift')
+    validate_mono((Path(folder) / MONO_OWNER).read_text(encoding='utf-8'), data)
     return {'format': 'at1-audio-input-v1', 'elf_sha256': sha(data), 'files': inventory(folder)}
 
 
@@ -240,13 +328,19 @@ def instrument(folder, output, elf, binding):
     hooks['003C0418'] = {'file':'unit_00B0.cpp','name':'native_adx_stereo_block',
                         'source_sha256':STEREO_BLOCK_ELF_SHA256,
                         'generated_sha256':STEREO_BLOCK_AOT_SHA256}
+    files[MONO_OWNER] = instrument_mono(files[MONO_OWNER].decode()).encode()
+    elf_data = Path(elf).read_bytes()
+    hooks.update({f'{pc:08X}': {'file': MONO_OWNER, 'name': name,
+                              'source_instruction': f'{struct.unpack_from("<I", elf_data, pc-0xff000)[0]:08X}'}
+                  for pc, name in MONO_HOOKS.items()})
     project = Path(__file__).resolve().parents[1]
     result = {'format': 'at1-audio-native-block-v8', 'input': binding, 'hooks': hooks,
               'instrumenter_sha256': sha(Path(__file__).read_bytes()),
               'adapter_sources': {n: sha((project/n).read_bytes()) for n in
                                   ('native/at1_native_music.hpp', 'native/at1_native_music.cpp', 'native/at1_audio_contract.hpp', 'native/at1_audio_codec.hpp', 'native/at1_audio_trace.hpp', 'native/at1_audio_loop_contract.hpp',
                                    'native/at1_audio_guest_read.inc', 'native/at1_audio_trace.inc',
-                                   'native/at1_audio_replacement.inc', 'native/at1_audio_loop.inc', 'native/at1_audio_adx.inc')},
+                                   'native/at1_audio_replacement.inc', 'native/at1_audio_loop.inc', 'native/at1_audio_adx.inc',
+                                   *MONO_ADAPTERS)},
               'files': {n: sha(b) for n, b in files.items()}}
     output.parent.mkdir(parents=True, exist_ok=True)
     output.mkdir()

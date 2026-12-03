@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 
@@ -22,6 +23,8 @@ void dma_stop(int core);
 void dump_audio(const char *path);
 void dump_voices();
 void set_sink(std::function<void(const std::int16_t *samples, std::size_t frames)> sink);
+using NativeMonoInput = bool (*)(std::int32_t *mono, std::size_t frames);
+void set_native_mono_input(NativeMonoInput);
 // Both callbacks belong to the serialized producer/EE owner. A discontinuity
 // revokes queued host output before reset/load starts, including failed loads.
 // The host callback must only request a callback-thread flush; it must not wait

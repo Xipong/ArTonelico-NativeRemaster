@@ -35,6 +35,12 @@ bool read_boot_program(std::string &program, std::string &why);
 // backing-source error. A failed multi-extent read may have filled part
 // of out; guest consumers must publish their staging buffer only on success.
 void read_exact_bytes(std::uint64_t offset, void *out, std::size_t size);
+struct NativeFile {
+    std::uint64_t mount{};
+    std::uint64_t size{};
+    std::function<void(std::uint64_t, void *, std::size_t)> read;
+};
+NativeFile open_native_file(const std::string &name);
 // Render/IOP owner prepares an exact worker read against the held mounted
 // layout. The worker only calls read; the owner checks mount before publishing.
 struct NativeRead {

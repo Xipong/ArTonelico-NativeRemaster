@@ -252,6 +252,7 @@ else()
         runtime/src/iop/hw.cpp
         runtime/src/iop/spu2.cpp
         runtime/src/iop/native_adx.cpp
+        runtime/src/iop/at1_mono_audio.cpp
         runtime/src/iop/sio2.cpp
         runtime/src/iop/io.cpp
         runtime/src/iop/cdvd.cpp

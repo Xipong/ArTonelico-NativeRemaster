@@ -143,7 +143,7 @@ SLICE_NATIVE_SOURCES = {
     for name in (
     'at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_native_lzr.hpp',
     'at1_native_lzr.cpp', 'at1_native_strings.hpp', 'at1_native_strings.cpp',
-    'at1_native_memory.hpp', 'at1_native_memory.cpp', 'at1_native_music.hpp', 'at1_native_music.cpp',
+    'at1_native_memory.hpp', 'at1_native_memory.cpp', 'at1_native_music.hpp', 'at1_native_music.cpp', 'at1_mono_audio.hpp',
     'at1_field_grid.hpp', 'at1_field_collision.hpp', 'at1_field_collision_source.hpp', 'at1_field_support.hpp',
     'at1_room_objects.hpp', 'at1_room_objects_source.hpp',
     'at1_field_movement.hpp', 'at1_field_movement_source.hpp', 'at1_field_volumes.hpp',
@@ -159,7 +159,10 @@ SLICE_NATIVE_SOURCES = {
     'at1_field_interaction.hpp',
 )}
 
-ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp', 'runtime/include/ps2/native_lossless_game.hpp', 'runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_adx.cpp',
+AUDIO_RUNTIME_ADAPTERS = ('runtime/src/iop/at1_mono_audio.cpp', 'runtime/src/iop/native_adx.cpp',
+                          'runtime/src/iop/spu2.cpp', 'runtime/src/disc.cpp')
+ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp', 'runtime/include/ps2/native_lossless_game.hpp', 'runtime/src/iop/native_adx.hpp',
+               *AUDIO_RUNTIME_ADAPTERS,
                'runtime/src/iop/native_lossless_music.hpp', 'runtime/src/iop/native_lossless_music.cpp',
                'runtime/src/iop/native_lossless_reader.inc',
                'runtime/src/iop/native_lossless_manifest.inc',

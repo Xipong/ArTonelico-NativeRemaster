@@ -57,6 +57,10 @@ namespace at1_event_vm {
 void reset() {}
 void state(ps2::state::Stream &s) { s.tag("event-vm"); s.count(0); }
 }
+namespace at1_mono_audio {
+void reset() {}
+void source_state(ps2::state::Stream &s) { s.tag("mono-adx"); }
+}
 namespace at1_archive_io {
 void reset() {}
 void source_state(ps2::state::Stream &s) { s.tag("rpk-read"); bool active=false; s.pod(active); }
