@@ -166,8 +166,8 @@ image readback, or synthetic replay alone is not an accepted gameplay run.
 
 Для отдельного захвата RGP установите `AT1_HAL_GPU_PROFILE=1` до запуска
 Windows PLAYER. HAL запишет выбранные GPU, backend и драйвер в
-`[at1-gpu-profile]`. На Vulkan он включит debug labels и информацию шейдеров
-для отладчика. Режим не
+`[at1-gpu-profile]`. Он включает Vulkan debug labels и имена графических
+объектов для отладчика. Режим не
 включает validation, timestamps или readback.
 
 Подключите [Radeon Developer Panel](https://gpuopen.com/manuals/rdp_manual/)
