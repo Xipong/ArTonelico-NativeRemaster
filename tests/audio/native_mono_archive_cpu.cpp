@@ -133,15 +133,15 @@ int main(int argc, char **argv) {
         auto sse = member(audio_root / "SSE/SSE.AFS", 0);
         auto voice = member(audio_root / "voice/V1000.AFS", 0);
         std::vector<std::int16_t> pcm;
-        check(iop::native_adx::decode_mono24(sse, pcm) && pcm.size() == 34888 &&
+        check(iop::native_adx::decode_mono(sse, pcm) == 24000 && pcm.size() == 34888 &&
               std::any_of(pcm.begin(), pcm.end(), [](auto value) { return value != 0; }),
               "retail SSE decode lost its sample extent");
         pcm.clear();
-        check(iop::native_adx::decode_mono24(voice, pcm) && pcm.size() == 78282,
+        check(iop::native_adx::decode_mono(voice, pcm) == 24000 && pcm.size() == 78282,
               "retail voice decode lost its sample extent");
         voice.resize(voice.size() - 128);
         const auto unaffected = pcm;
-        check(!iop::native_adx::decode_mono24(voice, pcm) && pcm == unaffected,
+        check(!iop::native_adx::decode_mono(voice, pcm) && pcm == unaffected,
               "truncated data partially published decoded PCM");
 
         mono::initialize();
@@ -245,6 +245,38 @@ int main(int argc, char **argv) {
               "completion was not on the 48 kHz game clock");
         mono::heartbeat();
         check(silent(), "completed clip retained audible payload");
+
+        const auto fractional_voice = member(audio_root / "voice/V9000.AFS", 616);
+        check(iop::native_adx::decode_mono(fractional_voice, pcm) == 44100 && pcm.size() == 75520,
+              "retail 44.1 kHz voice could not be decoded");
+        start(11, 616);
+        output = wait_for_audio();
+        // The retail general resampler's discrete carry and consumed counts.
+        constexpr unsigned step = 30105, one = 32768;
+        unsigned fraction = 0;
+        std::size_t input = 0, output_batches = 0;
+        std::int32_t carried = 0;
+        audible = false;
+        do {
+            for (const auto actual : output) {
+                std::int32_t expected = 0;
+                if (input < pcm.size()) {
+                    expected = carried + ((pcm[input] - carried) * static_cast<int>(fraction) >> 15);
+                    fraction += step;
+                    if (fraction >= one) {
+                        fraction -= one;
+                        carried = pcm[input++];
+                    }
+                }
+                check(actual == (expected * 180 >> 8), "retail fractional voice phase changed");
+                audible |= actual != 0;
+            }
+            ++output_batches;
+            output.fill(0);
+        } while (provider(output.data(), output.size()));
+        check(audible && input == pcm.size() &&
+              output_batches == (pcm.size() * one + step * batch - 1) / (step * batch),
+              "retail fractional voice did not reach its completion");
         ++mount;
         check(silent(), "closed mount still contributed PCM");
         mono::reset();

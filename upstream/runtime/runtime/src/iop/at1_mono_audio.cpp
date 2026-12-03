@@ -26,6 +26,8 @@ constexpr std::array archives{
 constexpr std::array member_counts{190u, 1000u, 1000u, 1000u, 1000u, 1000u, 1000u, 2000u, 1000u, 1000u, 1000u};
 constexpr std::uint32_t member_limit = 1u << 20;
 constexpr std::uint32_t slot_count = 2;
+constexpr std::uint32_t mixer_rate = 48000;
+constexpr std::uint32_t phase_one = 1u << 15;
 
 struct Member {
     std::uint32_t offset{}, bytes{};
@@ -70,13 +72,14 @@ struct Load {
     disc::NativeFile file;
     Member range;
     std::vector<std::int16_t> pcm;
+    std::uint32_t sample_rate{};
     std::atomic<bool> ready{false};
 
     void read() noexcept {
         try {
             std::vector<std::uint8_t> encoded(range.bytes);
             file.read(range.offset, encoded.data(), encoded.size());
-            iop::native_adx::decode_mono24(encoded, pcm);
+            sample_rate = iop::native_adx::decode_mono(encoded, pcm);
         } catch (const std::exception &) {
             pcm.clear();
         }
@@ -134,7 +137,8 @@ private:
 
 enum class Phase : std::uint8_t { inactive, queued, playing, ended };
 struct Slot {
-    std::uint32_t bank{}, member{}, output_frame{};
+    std::uint32_t bank{}, member{}, output_frame{}, sample_step{};
+    std::size_t output_limit{};
     std::uint64_t start_tick{};
     Phase phase{};
     std::int16_t attenuation{};
@@ -175,8 +179,17 @@ void fetch(unsigned index, bool immediate = false) {
 
 bool ready(Slot &slot) {
     if (!slot.request || !slot.request->ready.load(std::memory_order_acquire)) return false;
-    if (slot.request->file.mount != mount || slot.request->pcm.empty() ||
-        slot.output_frame >= slot.request->pcm.size() * 2 + 1) {
+    if (slot.request->file.mount != mount || !slot.request->sample_rate) {
+        silence(slot);
+        return false;
+    }
+    // CRI_ADXI +0x98a8 computes a Q15 source step. The 2x path
+    // (+0xa3bc) emits its last carried sample after the last midpoint.
+    const auto rate = slot.request->sample_rate;
+    slot.sample_step = rate * phase_one / mixer_rate;
+    const auto source_extent = std::uint64_t(slot.request->pcm.size()) * phase_one;
+    slot.output_limit = (source_extent + slot.sample_step - 1) / slot.sample_step + (rate == mixer_rate / 2);
+    if (slot.output_frame >= slot.output_limit) {
         silence(slot);
         return false;
     }
@@ -192,21 +205,21 @@ bool mix(std::int32_t *mono, std::size_t frames) {
     for (auto &slot : slots) {
         if (slot.phase == Phase::queued) ready(slot);
         if (slot.phase != Phase::playing || slot.paused) continue;
-        // CRI_ADXI +0x9650 initializes the doubled-rate path with one
-        // pending zero sample. +0xa3bc then emits the midpoint from the
-        // previous sample to the current sample, followed by the current one.
-        const auto limit = slot.pcm.size() * 2 + 1;
-        const auto count = std::min(frames, limit - slot.output_frame);
-        for (std::size_t i = 0; i < count; ++i, ++slot.output_frame) {
-            if (!slot.output_frame) continue;
-            const auto idx = (slot.output_frame - 1) >> 1;
-            const std::int32_t current = slot.pcm[idx];
-            const std::int32_t previous = idx ? slot.pcm[idx - 1] : 0;
-            const auto sample = (slot.output_frame & 1u) ? (previous + current) >> 1 : current;
+        // Both retail paths start with a carried zero. The fractional-rate
+        // path (+0xaca8) advances the source only when the phase crosses 1.
+        const auto count = std::min(frames, slot.output_limit - slot.output_frame);
+        auto phase = std::uint64_t(slot.output_frame) * slot.sample_step;
+        for (std::size_t i = 0; i < count; ++i, phase += slot.sample_step) {
+            const auto index = phase >> 15;
+            const auto fraction = static_cast<std::int32_t>(phase & (phase_one - 1));
+            const std::int32_t previous = index ? slot.pcm[index - 1] : 0;
+            auto sample = previous;
+            if (fraction) sample += ((slot.pcm[index] - previous) * fraction) >> 15;
             mono[i] += (sample * slot.gain) >> 8;
         }
+        slot.output_frame += count;
         produced |= count != 0;
-        if (slot.output_frame == limit) silence(slot);
+        if (slot.output_frame == slot.output_limit) silence(slot);
     }
     return produced;
 }

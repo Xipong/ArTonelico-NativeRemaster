@@ -16,24 +16,25 @@ std::int32_t signed16(const std::uint8_t *p) {
 // Explicit floor division: do not depend on signed right shift or overflow.
 std::int64_t floor12(std::int64_t v) { return v >= 0 ? v / 4096 : -((-v + 4095) / 4096); }
 }
-bool decode_mono24(std::span<const std::uint8_t> member, std::vector<std::int16_t> &out) {
+std::uint32_t decode_mono(std::span<const std::uint8_t> member, std::vector<std::int16_t> &out) {
     using namespace ::at1::audio::adx;
-    if (member.size() < 40) return false;
+    if (member.size() < 40) return 0;
     const auto *h = member.data();
     const auto offset = std::uint32_t(be16(h + 2)) + 4;
+    const auto rate = be32(h + 8);
     const auto samples = be32(h + 12);
     const auto cutoff = be16(h + 16);
     if (be16(h) != 0x8000 || h[4] != 3 || h[5] != 18 || h[6] != 4 ||
-        h[7] != 1 || be32(h + 8) != 24000 || h[18] != 4 || h[19] != 0 ||
-        offset != 40 || !samples || !cutoff || cutoff >= 12000 ||
+        h[7] != 1 || (rate != 24000 && rate != 44100) || h[18] != 4 || h[19] != 0 ||
+        offset != 40 || !samples || !cutoff || cutoff >= rate / 2 ||
         std::memcmp(h + offset - 6, "(c)CRI", 6))
-        return false;
+        return 0;
 
     constexpr unsigned samples_per_block = 32, block_bytes = 18;
     const auto blocks = (std::uint64_t(samples) + samples_per_block - 1) / samples_per_block;
-    if (blocks > (member.size() - offset) / block_bytes) return false;
+    if (blocks > (member.size() - offset) / block_bytes) return 0;
     const double b = std::sqrt(2.0) - 1.0;
-    const double a = b + 1.0 - std::cos(2.0 * std::acos(-1.0) * cutoff / 24000.0);
+    const double a = b + 1.0 - std::cos(2.0 * std::acos(-1.0) * cutoff / rate);
     const double c = (a - std::sqrt((a + b) * (a - b))) / b;
     const Coefficients coefficients{static_cast<std::int16_t>(c * 8192),
                                     static_cast<std::int16_t>(-c * c * 4096)};
@@ -44,7 +45,7 @@ bool decode_mono24(std::span<const std::uint8_t> member, std::vector<std::int16_
     for (std::uint64_t block = 0; block < blocks; ++block) {
         const auto *p = h + offset + block * block_bytes;
         const auto header = ::at1::audio::adx::Header::read(std::span<const std::uint8_t, 2>{p, 2}, 0, 0, 0);
-        if (header.end) return false;
+        if (header.end) return 0;
         const auto pcm = decode_block(std::span<const std::uint8_t, 16>{p + 2, 16},
                                       header.scale, coefficients, history);
         const auto count = std::min<std::size_t>(samples_per_block, samples - position);
@@ -53,7 +54,7 @@ bool decode_mono24(std::span<const std::uint8_t> member, std::vector<std::int16_
         position += count;
     }
     out = std::move(decoded);
-    return true;
+    return rate;
 }
 
 bool Decoder::fail(const char *message) {
