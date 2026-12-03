@@ -94,6 +94,7 @@ def icon_lane(src):
     draw_image = next(s for s in projected.splitlines() if 'c.pc = 0x00119060u' in s)
     row = f'{lane}.row(c.r[17].w[0]).icon'
     src = replace_body(src, 0x1e6d50, 0x1e6e44, f'''L_001E6D50:
+    if (c.r[17].w[0] >= {lane}.size()) goto L_001E6E44;
     {OWNER}icon_descriptor(c.r[16].w[0], c.r[17].w[0]);
     if (!static_cast<std::int8_t>({row}.alternate)) goto L_001E6E08;
     set32(c.r[5], 267u - {row}.x);
@@ -128,7 +129,7 @@ def operations(src):
             (0x1e7050, f'c.r[2].sd[0] = {q}.remove({actor});'),
             (0x1e70f4, f'c.r[2].sd[0] = {q}.remove({actor}, true);'),
             (0x1e720c, f'c.r[2].sd[0] = {q}.rename({actor}, {value});'),
-            (0x1e74e0, f'{q}.choose_ready();'),
+            (0x1e74e0, f'{OWNER}choose_ready(c.r[4].w[0]);'),
             (0x1e74f8, f'{OWNER}tick(c.r[4].w[0]);'),
         )),
         (0x1e7588, 0x1e7598, (

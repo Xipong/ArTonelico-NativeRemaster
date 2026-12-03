@@ -49,7 +49,7 @@ public:
     void clear_gauge() { gauge_override_ = -1; }
 
     void choose_ready() {
-        acting_ = turns_.front().remaining <= 0 ? turns_.front().actor : -1;
+        acting_ = count_ && turns_.front().remaining <= 0 ? turns_.front().actor : -1;
     }
 
     std::int32_t time(std::int32_t actor) const {

@@ -155,7 +155,7 @@ L_001E768C:
 ''')
     order = initiative.timeline(17)
     src = replace_body(src, 0x1e7698, 0x1e76c8, f'''L_001E7698:
-    {order}.choose_ready();
+    {OWNER}choose_ready(c.r[17].w[0]);
     if ({order}.acting() >= 0) {{
         {order}.place_icons(false, false);
         goto L_001E76F8;
