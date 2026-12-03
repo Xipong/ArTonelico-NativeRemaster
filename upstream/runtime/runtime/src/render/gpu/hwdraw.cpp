@@ -18,6 +18,7 @@
 #include "at1_hd_textures.hpp"
 
 #include "ps2/at1_tail_trace.hpp"
+#include "ps2/at1_hitch_history.hpp"
 #include "ps2/at1_draw_trace.hpp"
 #include "ps2/at1_motion_ingress.hpp"
 #include "ps2/hitch.hpp"
@@ -918,7 +919,10 @@ At1HalRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_o
     using Clock = std::chrono::steady_clock;
     const auto mark = [trace, count_miss] { return (trace || count_miss) ? Clock::now() : Clock::time_point{}; };
     const auto start = mark();
-    const auto pipeline = memlog::new_rpipe(c.device, &d);
+    const auto pipeline = [&] {
+        const hitch_history::Scope compile("render-pipeline-miss", "window", frame, key, static_cast<unsigned>(path));
+        return memlog::new_rpipe(c.device, &d);
+    }();
     const auto created = mark();
     if (count_miss) {
         tail_trace::event("scene-pipeline-miss", frame, key, pipeline != nullptr, start, created);
@@ -1005,6 +1009,7 @@ At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     if(const auto found=g_gpu.pc_pipelines.find(key);found!=g_gpu.pc_pipelines.end())return found->second;
     if(use==PipelineUse::Cached)return nullptr;
     const auto frame=tail_trace::source_frame;
+    const hitch_history::Scope compile("world-pipeline-miss", "window", frame, key, static_cast<unsigned>(path));
     const bool log=trace_pipeline_miss(),trace=tail_trace::includes(frame);
     const auto begin=log || trace ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     const auto module=pass.dual_source ? pc_dual_module() : g_gpu.render_module;

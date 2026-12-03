@@ -11,6 +11,7 @@
 #include "at1_surface_resources.hpp"
 #include "at1_surface_source.hpp"
 #include "ps2/at1_tail_trace.hpp"
+#include "ps2/at1_hitch_history.hpp"
 #include "ps2/at1_draw_trace.hpp"
 #include "ps2/at1_motion_ingress.hpp"
 #include "ps2/native_pointer.hpp"
@@ -1383,6 +1384,7 @@ void flush_and_wait() {
     g_flush_error = {};
     const auto seen = g_flush_done.load(std::memory_order_acquire);
     const tail_trace::Scope span("ee-render-flush", frame_count(), seen);
+    const hitch_history::Scope wait("render-flush", "ee", frame_count(), seen);
     queue::post_boundary(queue::kFlush, 0, 0, nullptr, 0);
     while (g_flush_done.load(std::memory_order_acquire) == seen) queue::wait(g_flush_done, seen);
     if (g_flush_error) std::rethrow_exception(g_flush_error);
@@ -1500,12 +1502,14 @@ void post_present() {
     const QueuedPicture picture{source,display_picture(),::at1::camera::latch_aspect()};
     {
         const tail_trace::Scope enqueue("ee-present-enqueue", frame);
+        const hitch_history::Scope publish("source-enqueue", "ee", frame, source.token, queued_aspect);
         queue::post_boundary(queue::kPresent, source.token, queued_aspect | (movie ? 4u : 0u), &picture, sizeof picture);
     }
     ++g_published_sources;
     for (auto received = g_received_sources.load(std::memory_order_acquire);
          g_published_sources - received > 2; received = g_received_sources.load(std::memory_order_acquire)) {
         tail_trace::Scope span("ee-ack-wait", frame, g_published_sources-2, received);
+        const hitch_history::Scope wait("source-receipt-wait", "ee", frame, g_published_sources-2, received);
         queue::wait(g_received_sources, received);
     }
 }
@@ -1526,6 +1530,7 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
     static std::uint32_t messages[16] = {}, last_frame = 0;
     static double cpu_at_start = 0;
     const bool hitch_on = hitch::on();
+    const bool hitch_history_on = hitch_history::enabled();
     for (std::uint32_t n = 1; queue::render().peek(h, payload); ++n) {
         // One native item can consume the entire host slice. Checking only
         // every eighth message let six more expensive items cross a source
@@ -1581,6 +1586,11 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
         if (tail_trace::range().first) draw_trace::begin_source(draw_frame);
         const auto draw_capture=draw_trace::source_frame;
         const draw_trace::Current draw_scope(draw_capture);
+        const bool trace_message = hitch_history_on && (h.type == queue::kWorldScene || h.type == queue::kAuthoredScene ||
+            h.type == queue::kNativeUi || h.type == queue::kPresent || h.type == queue::kFlush ||
+            h.type == queue::kWorldUvResolve || h.type == queue::kNativeCapture || h.type == queue::kVblank);
+        const hitch_history::Scope message(trace_message ? "render-message" : nullptr, "window", next_seal, h.type, h.arg0,
+                                          std::chrono::microseconds(250));
         switch (h.type) {
         case queue::kWorldScene:
             consume_world_geometry(h,payload);
