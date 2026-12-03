@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 ELF_SHA256 = "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15"
-LIMIT = 9 * 1024 * 1024
+LIMIT = 4 * 1024 * 1024
 HOOK_NAMES = {
     0x1482D0: 'game_play', 0x148348: 'game_control', 0x148628: 'game_volume',
     0x3A7968: 'stop', 0x3A96B0: 'pause', 0x3A8770: 'volume', 0x3A9428: 'loop_flag',
@@ -47,7 +47,7 @@ def main():
     with args.trace.open('rb') as file:
         raw = file.read(LIMIT + 1)
     if len(raw) > LIMIT:
-        raise ValueError('capture exceeds 9 MiB bound')
+        raise ValueError('capture exceeds 4 MiB bound')
     print(json.dumps(summarize(json.loads(raw)), indent=2))
 
 

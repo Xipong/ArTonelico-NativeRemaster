@@ -15,7 +15,7 @@
 #endif
 namespace ps2::host {
 inline void write_music_capture_new(const std::filesystem::path &path,std::string_view bytes) {
-    if(bytes.size()>2u*1024u*1024u)throw std::runtime_error("music capture exceeds bounded export limit");
+    if(bytes.size()>4u*1024u*1024u)throw std::runtime_error("music capture exceeds bounded export limit");
 #ifdef _WIN32
     const HANDLE file=CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(file==INVALID_HANDLE_VALUE)throw std::runtime_error("cannot exclusively create music capture");

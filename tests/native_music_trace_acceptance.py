@@ -21,7 +21,7 @@ MODES = ('flood', 'variants', 'clock', 'poll-pressure', 'reclaim', 'invalid', 'r
 POLL_PCS = {0x3A7A58, 0x3A7A74, 0x3A7DD8, 0x3A7E0C, 0x3A81A8, 0x3A81C4,
             0x3A9120, 0x3A913C, 0x3A93C0, 0x3A93DC}
 ELF_SHA = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-JSON_BOUND = 2048 * 4096 + 4096
+JSON_BOUND = 4 * 1024 * 1024
 
 
 def digest(data):
@@ -56,14 +56,19 @@ def consume(mode, raw):
     for e in es:
         clock = e['clock']
         assert clock['timeline_valid'] and clock['pipe_valid']
-        assert clock['adma']['valid'] and clock['adma']['epoch'] == 2
-        assert clock['adma']['accepted'] == [256,512] and clock['adma']['consumed'] == [32,32]
-        assert clock['adma']['queued'] == [224,480] and clock['adma']['padding'] == [0,0]
-        assert clock['adma']['sink_frames'] == 32
-        assert clock['ee_ticks'] % 6144 == 0
-        assert clock['accepted_frames'] - clock['played_frames'] == 200
-        assert clock['played_frames'] - clock['source_position_frames'] == 100
-        assert (clock['dropped_frames'], clock['silence_frames'], clock['dry_events']) == (7, 9, 3)
+        assert clock['adma']['valid']
+        if mode == 'max-json':
+            assert clock['ee_ticks'] == clock['adma']['epoch'] == 2**64 - 1
+            assert clock['adma']['accepted'] == [2**64 - 1] * 2
+        else:
+            assert clock['adma']['epoch'] == 2
+            assert clock['adma']['accepted'] == [256,512] and clock['adma']['consumed'] == [32,32]
+            assert clock['adma']['queued'] == [224,480] and clock['adma']['padding'] == [0,0]
+            assert clock['adma']['sink_frames'] == 32
+            assert clock['ee_ticks'] % 6144 == 0
+            assert clock['accepted_frames'] - clock['played_frames'] == 200
+            assert clock['played_frames'] - clock['source_position_frames'] == 100
+            assert (clock['dropped_frames'], clock['silence_frames'], clock['dry_events']) == (7, 9, 3)
         assert len(e['registers_u32']) == 32
         assert len(e['time_outputs']) == 2
         handle = e['argument_handle']

@@ -24,6 +24,12 @@ ClockSnapshot probe() noexcept {
     result.adma_accepted={256,512};result.adma_consumed={32,32};result.adma_queued={224,480};
     return result;
 }
+ClockSnapshot full_clock() noexcept {
+    ++clock_calls;
+    constexpr auto max = std::numeric_limits<std::uint64_t>::max();
+    return {max, max, max, max, max, max, max, max, true, true, max, max, max, max,
+            {max, max}, {max, max}, {max, max}, {max, max}, {max, max}, true};
+}
 std::vector<std::uint8_t> expected_ram;
 void require(bool b,const char *s) { if(!b) throw std::runtime_error(s); }
 void put(std::uint32_t at,std::uint32_t value) {
@@ -156,6 +162,7 @@ int main(int argc,char **argv) try {
     } else if(mode=="disabled") {
         disable_trace(); emit(0x1482D0); emit(0x3A7A58);
     } else if(mode=="max-json") {
+        require(configure_trace(retail_sha256, full_clock),"retail binding refused");
         for(auto &r:c.r) for(auto &w:r.w) w=std::numeric_limits<std::uint32_t>::max();
         c.budget=std::numeric_limits<std::int32_t>::min();
         put(0x8D4B00,std::numeric_limits<std::uint32_t>::max());
