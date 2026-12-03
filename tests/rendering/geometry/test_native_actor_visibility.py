@@ -53,6 +53,22 @@ def test_original_actor_visibility_and_packets(tmp_path):
                      'identity(c);',raw_scale)
     output+=('namespace original_hse_transform { using namespace ps2; static void identity(Cpu &c) {\n'+identity+
              '} void run(Cpu &c) {\n'+raw_scale+'\nL_00127BE8: return; } }\n')
+    field_unit='unit_002D.cpp'
+    raw_field=(Path(generated)/field_unit).read_text()
+    native_field=hse_transform.instrument_unit(field_unit,raw_field)
+    copy_128=effects.body((Path(generated)/'unit_0090.cpp').read_text(),0x341ef0,0x341f00)
+    for name,text in (('original_field_billboard',raw_field),('native_field_billboard',native_field)):
+        field=hse_pose.scope(text,0x1b5034,0x1b52c0)
+        field=re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
+                     r'boundary(c, \1);',field)
+        output+=('namespace '+name+' { using namespace ps2;\nvoid copy_position(Cpu &c) {\n'+copy_128+
+                 '} void boundary(Cpu &c,unsigned pc) {\n'
+                 'if(pc==0x341ef0)copy_position(c);\n'
+                 'else if(pc==0x341f68)original_hse_transform::identity(c);\n'
+                 'else ps2::observe_field_turn(c,pc);\n}\n'
+                 'void run(Cpu &c) {\n'+field+'} }\n')
+    with pytest.raises(ValueError,match='HSE transform source body drift'):
+        hse_transform.instrument_unit(field_unit,raw_field.replace('L_001B5034:\n','L_001B5034:\n    // drift\n'))
     battle_unit='unit_0036.cpp'
     pc,first,last,witness,_=hse_transform.SHARED_PRODUCERS[battle_unit][0]
     battle_source=(Path(generated)/battle_unit).read_text()
