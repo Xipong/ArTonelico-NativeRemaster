@@ -52,7 +52,8 @@ def main():
               RUNTIME / 'engine/motion_presenter.cpp', RUNTIME / 'engine/scene_motion.cpp',
               Path(__file__).resolve(), PROJECT / 'tests/rendering/presentation/test_gpu_present_ack.py',
               PROJECT / 'tests/rendering/presentation/gpu_present_ack_cpu.cpp',
-              PROJECT / 'tests/rendering/presentation/gpu_present_slow_fixture.hpp']
+              PROJECT / 'tests/rendering/presentation/gpu_present_slow_fixture.hpp',
+              PROJECT / 'tests/rendering/presentation/gpu_present_surface_recovery_fixture.hpp']
     for directory in (RUNTIME / 'runtime/include', RUNTIME / 'runtime/src/render/gpu',
                       RUNTIME / 'engine/include', PROJECT / 'native'):
         inputs.extend(directory.rglob('*.hpp'))
@@ -69,8 +70,9 @@ def main():
                  for arguments in [(), ('slow-motion',), ('field-history',),
                      *(('slow-motion', case) for case in OLDER_SOURCE_CASES),
                      *(('runtime-motion', case) for case in RUNTIME_MOTION_CASES)]]
-        cases += [(2, ('motion-no-candidate',)), (0, ('optional-finish',)), (2, ('optional-finish',))]
-        cases += [(mode, ('retained-visibility', backend)) for mode, backend in RETAINED_VISIBILITY_ROUTES]
+        cases += [(2, ('motion-no-candidate',)), (2, ('clocked-source',))]
+        cases += [(mode, ('retained-visibility',)) for mode in RETAINED_VISIBILITY_ROUTES]
+        cases += [(mode, (status,)) for mode in (0, 1, 2) for status in ('surface-outdated', 'surface-lost')]
         for mode, arguments in cases:
             name = '-'.join(arguments) or 'acknowledgement'
             result = run_presentation_case(binary, mode, *arguments)

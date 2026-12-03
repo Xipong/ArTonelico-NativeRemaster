@@ -48,18 +48,11 @@ public:
         return r && lifetime_==r->lifetime_ && x_!=r->x_;
     }
     bool record_to(const MotionScene &right,at1::scene_motion::Sample sample,
-                   At1HalEncoder encoder,const scene::HeldSceneTarget &) const override {
+                   At1HalEncoder,const scene::HeldSceneTarget &) const override {
         check(moves_to(right) && sample.alpha()>0 && sample.alpha()<1,
               "stationary, cut or invalid interior pose reached encoding");
         sampled_times.push_back(sample);
         sampled_alphas.push_back(sample.alpha());
-        auto &finish=optional_finish;
-        if (finish.render_owner!=std::thread::id{}) {
-            std::lock_guard lock(finish.mutex);
-            check(!finish.encoder || finish.released==finish.entered,"new optional work replaced an outstanding finish");
-            finish.encoder=encoder;
-            finish.allowed=false;
-        }
         fake::time_ns+=motion_record_wall_ns;
         ++midpoint_draws;
         last_midpoint=std::lerp(double(x_),double(static_cast<const Quad &>(right).x_),sample.alpha());
@@ -359,224 +352,10 @@ void verify_slow_schedule(const ps2::renderer::gpu::DisplaySource &src, std::str
     std::puts("40/60/80 ms: no late midpoint hold; source ACK, recovery and cut PASS");
 }
 
-void verify_optional_finish(const ps2::renderer::gpu::DisplaySource &src) {
-    using namespace std::chrono;
-    using namespace ps2::renderer::gpu;
-    using fake::check;
-    namespace hp=host_presentation;
-    {
-        motion::OptionalFinish finish;
-        const auto base=hp::Clock::time_point(1s);
-        const motion::FinishCost expensive{5'760'000,600};
-        const motion::FinishCost cheaper{5'760'000,100};
-        finish.missed_record(1,expensive,base,base+5ms);
-        check(finish.can_prepare(1,expensive,base+6ms),"one expired CPU recording stopped subsequent slots");
-        finish.missed_record(1,expensive,base+10ms,base+15ms);
-        check(!finish.can_prepare(1,expensive,base+16ms),"CPU overload left repeated expired replay enabled");
-        check(finish.can_prepare(1,cheaper,base+16ms),"CPU overload blocked a smaller scene");
-    }
-    auto &edge=hp::source_edge;
-    auto &gate=fake::optional_finish;
-    fake::slow_fixture=true;
-    gate.render_owner=std::this_thread::get_id();
-    g_shader_backend="dx12";
-    hp::set_interpolation_hz(240);
-    hp::boundary.configure(240);
-    edge.configure_motion(240);
-    at1::window_ui::publish_display({1280,720,1280,720,1});
-    g_live_submissions.bind_queue();
-    set_scheduled_presentation(true);
-    set_scheduled_surface_visible(true);
-    const auto set_time=[](TestClock::time_point t) { fake::time_ns=t.time_since_epoch().count(); };
-    std::uint64_t token=100;
-    const auto submit=[&](TestClock::time_point stamp,unsigned x,nanoseconds lead) {
-        set_time(stamp);
-        fake::scene_x=x;
-        fake::latest_ee_frame=++token;
-        edge.defer(token);
-        constexpr auto nominal=16ms;
-        edge.time_motion_source(edge.motion_epoch(),token,stamp+lead-nominal,nominal);
-        check(present(src, published_frame(ps2::native_pointer_source(7,token),std::int64_t(token)*16'000'000),0),"source production unhandled");
-        post::drain();
-        check(edge.release(token),"optional finish affected the EE gate");
-    };
-    const auto pump=[&](TestClock::time_point stamp) { set_time(stamp); service_gpu_presentation(false,nullptr,true); post::drain(); };
-    const auto ack=[&](unsigned count) { fake::expect_ack(count,ps2::native_pointer_source(7,token),true); };
-    const auto wait_count=[&](const unsigned &count,unsigned want,const char *why) {
-        std::unique_lock lock(gate.mutex);
-        // Presentation uses a frozen steady clock. The failure watchdog must
-        // use the real wall clock or a missing worker can wait forever.
-        check(gate.cv.wait_until(lock,system_clock::now()+seconds(2),[&] { return count>=want; }),why);
-    };
-    const auto permit_finish=[&] {
-        std::lock_guard lock(gate.mutex);
-        gate.allowed=true;
-        gate.cv.notify_all();
-    };
-    const auto wait_idle=[&] {
-        const auto bound=real_now()+seconds(2);
-        while (!motion::optional_finish.idle() && real_now()<bound) std::this_thread::yield();
-        check(motion::optional_finish.idle(),"abandoned optional handles still occupy the finish lane");
-    };
-    const auto origin=TestClock::time_point(10s);
-    submit(origin,10,3ms);pump(origin);pump(origin+3ms);ack(1);
-    submit(origin+40ms,20,20ms);
-    const auto first=scheduled_motion_pair();
-    check(first.midpoint!=TestClock::time_point{} && first.after_deadline==origin+60ms,
-          "moving pair did not arm within its natural window");
-    service_midpoint_before_native(nullptr);
-    wait_count(gate.entered,1,"optional finish did not reach the controlled API");
-    const auto before=fake::submissions;
-    pump(first.after_deadline);ack(2);
-    check(fake::submissions==before+1 && fake::midpoint_draws==1,"expired finish blocked the canonical successor or escaped to the queue");
-    // A new naturally eligible pair cannot replace the one occupied encoder.
-    submit(origin+80ms,30,20ms);
-    check(scheduled_motion_pair().midpoint==TestClock::time_point{},"occupied lane armed another midpoint");
-    pump(origin+100ms);ack(3);
-    check(fake::midpoint_draws==1,"more than one optional recording was outstanding");
-    permit_finish();
-    wait_count(gate.released,1,"overdue command buffer was not retired");
-    check(gate.queued==0,"late optional work appeared on the canonical queue");
-    wait_idle();
-    const auto cold=g_live_submissions.epoch;
-    const auto estimate=[&] {
-        return motion::optional_finish.preparation_cost(cold,motion::record_cost,PresentationClock::now());
-    };
-    check(estimate()>12ms,"long Finish did not constrain the immediate lookahead");
-
-    submit(origin+120ms,40,20ms);
-    const auto next=scheduled_motion_pair();
-    const auto count=fake::events().size();
-    check(next.midpoint!=TestClock::time_point{} && next.after_deadline==origin+140ms,"one late finish disabled recovery");
-    service_midpoint_before_native(nullptr);
-    wait_count(gate.entered,2,"fresh optional finish did not reach the controlled API");
-    permit_finish();
-    wait_count(gate.finished,2,"fresh optional finish did not complete");
-    const ScheduledMotionSlot slot{next.before,next.after,next.midpoint,next.midpoint_expires,240,1};
-    const auto bound=real_now()+seconds(2);
-    const auto previous=fake::submissions;
-    do {
-        present_scheduled_picture(false,false,&slot);
-        std::this_thread::yield();
-    } while (fake::submissions==previous && real_now()<bound);
-    check(fake::submissions==previous+1 && gate.queued==1 && fake::events().size()==count,
-          "fresh optional queue was not owned by render or consumed source ACK");
-    const auto prior_presents=fake::presents;
-    pump(next.midpoint);
-    check(fake::presents==prior_presents+1 && fake::events().size()==count,"fresh optional command did not present once without source ACK");
-    check(scheduled_source_deadline()==origin+140ms,"ready finish extended the canonical deadline");
-    pump(origin+140ms);ack(4);
-
-    // The GPU may still be executing B when the CPU could already prepare
-    // its optional pose. Keep the exact source fence pending while Finish
-    // completes, then admit only after the mandatory queue credit is free.
-    fake::queue_empty=false;
-    submit(origin+160ms,50,20ms);
-    const auto overlap=scheduled_motion_pair();
-    const auto source_fence=g_live_submissions.seal_index;
-    const auto source_submissions=fake::submissions;
-    const auto source_acquisitions=fake::acquisitions;
-    check(overlap.midpoint!=TestClock::time_point{},"pending source did not retain its exact motion pair");
-    service_midpoint_before_native(nullptr);
-    wait_count(gate.entered,3,"pending GPU source blocked optional CPU preparation");
-    check(fake::submissions==source_submissions && fake::acquisitions==source_acquisitions &&
-          fake::events().size()==4 && g_live_submissions.completed<source_fence,
-          "CPU preparation spent GPU credit, acquired a drawable or completed the source");
-    permit_finish();
-    wait_count(gate.finished,3,"overlapped optional finish did not complete");
-    const ScheduledMotionSlot overlap_slot{overlap.before,overlap.after,overlap.midpoint,overlap.midpoint_expires,240,1};
-    check(present_scheduled_picture(false,false,&overlap_slot)==PictureAdmission::deferred &&
-          fake::submissions==source_submissions && gate.queued==1,
-          "ready CPU commands bypassed the pending source fence");
-    fake::poll_completed_index=source_fence;
-    const auto overlap_bound=real_now()+seconds(2);
-    do {
-        present_scheduled_picture(false,false,&overlap_slot);
-        std::this_thread::yield();
-    } while (fake::submissions==source_submissions && real_now()<overlap_bound);
-    check(fake::submissions==source_submissions+1 && gate.queued==2,
-          "completed source did not admit its already prepared optional command");
-    const auto drawing=g_live_submissions.last;
-    set_time(overlap.midpoint);
-    check(present_scheduled_picture(false,false,&overlap_slot)==PictureAdmission::completed &&
-          g_live_submissions.completed==source_fence && g_live_submissions.last>drawing,
-          "exact optional draw did not order its blit without advancing physical completion");
-    check(fake::acquisitions==source_acquisitions+1 && fake::events().size()==4,
-          "ordered overlapped pose was not presented exactly once without source ACK");
-    fake::complete_work(g_live_submissions.last);
-    g_live_submissions.collect();
-    check(scheduled_source_deadline()==origin+180ms,"overlapped preparation moved the source deadline");
-    fake::queue_empty=true;
-    pump(origin+180ms);ack(5);
-
-    submit(origin+200ms,60,20ms);
-    service_midpoint_before_native(nullptr);
-    wait_count(gate.entered,4,"reset control did not reach the controlled API");
-    set_scheduled_presentation(false);
-    fake::expect_ack(6,ps2::native_pointer_source(7,token),false);
-    permit_finish();
-    wait_count(gate.released,4,"a reset left optional work unretired");
-    check(gate.queued==2,"a canceled renderer generation submitted optional work");
-    wait_idle();
-
-    // Start a nominal pose before the ordinary one-millisecond lead. The
-    // window's pre-GS turn may record but cannot acquire or submit anything.
-    set_scheduled_presentation(true,[] {
-        auto &finish=fake::optional_finish;
-        std::lock_guard lock(finish.mutex);
-        ++finish.wakes;
-        finish.cv.notify_all();
-    });
-    submit(origin+240ms,70,3ms);pump(origin+243ms);ack(7);
-    submit(origin+244ms,80,15'700us);
-    const auto nominal=scheduled_motion_pair();
-    const auto nominal_due=origin+243ms+hp::motion_grid(240);
-    check(nominal && nominal.midpoint==TestClock::time_point{} && nominal.after_deadline==origin+259'700us,
-          "early preparation fixture did not retain an exact nominal pair");
-    check(PresentationClock::now()+hp::motion_record_lead < nominal_due,
-          "nominal preparation fixture is already in the normal recording turn");
-    const auto nominal_submissions=fake::submissions, nominal_acquires=fake::acquisitions;
-    service_midpoint_before_native(nullptr);
-    wait_count(gate.entered,5,"nominal pre-GS turn did not start the optional finish worker");
-    check(fake::submissions==nominal_submissions && fake::acquisitions==nominal_acquires &&
-          fake::events().size()==7 && scheduled_source_deadline()==nominal.after_deadline,
-          "nominal CPU-only preparation consumed a GPU, drawable or source turn");
-    permit_finish();
-    wait_count(gate.wakes,1,"nominal finish was not published and did not wake the window");
-    set_time(nominal_due-hp::motion_record_lead);
-    const auto nominal_bound=real_now()+seconds(2);
-    do {
-        service_gpu_presentation(false);
-        std::this_thread::yield();
-    } while (fake::submissions==nominal_submissions && real_now()<nominal_bound);
-    check(fake::submissions==nominal_submissions+1 && fake::acquisitions==nominal_acquires,
-          "exact nominal finish was not submitted within its original slot");
-    set_time(nominal_due);
-    service_gpu_presentation(false);post::drain();
-    check(fake::acquisitions==nominal_acquires+1 && fake::events().size()==7,
-          "nominal pose did not present at its own turn independently of source ACK");
-    pump(nominal.after_deadline);ack(8);
-
-    set_time(origin+600ms);
-    check(g_live_submissions.epoch==cold && estimate()==8ms,"old Finish blocked a same-epoch probe indefinitely");
-    submit(origin+610ms,90,3ms);pump(origin+613ms);ack(9);
-    submit(origin+614ms,100,15'700us);
-    service_midpoint_before_native(nullptr);
-    wait_count(gate.entered,6,"recovered estimate did not start a fresh Finish");
-    permit_finish();
-    wait_count(gate.wakes,2,"fresh Finish did not publish a replacement estimate");
-    check(g_live_submissions.epoch==cold && estimate()==8ms,"fresh cheap Finish inherited expired history");
-    set_scheduled_presentation(false);
-    fake::expect_ack(10,ps2::native_pointer_source(7,token),false);
-    wait_idle();
-    finish_motion_output();
-    std::puts("DX12 nominal finish: early CPU-only recording, unchanged slot and source ACK PASS");
-    std::puts("DX12 optional finish: CPU preparation overlaps a pending source; submit and present retain exact fences PASS");
-    std::puts("DX12 optional finish: late disposal, canonical progress, exact in-window queue and ACK PASS");
-}
 
 
-void verify_retained_visibility(const ps2::renderer::gpu::DisplaySource &src, const char *backend) {
+
+void verify_retained_visibility(const ps2::renderer::gpu::DisplaySource &src) {
     using namespace std::chrono;
     using namespace ps2::renderer::gpu;
     using fake::check;
@@ -587,7 +366,7 @@ void verify_retained_visibility(const ps2::renderer::gpu::DisplaySource &src, co
     };
     fake::time_ns=duration_cast<nanoseconds>(stamp.time_since_epoch()).count();
     constexpr std::uint64_t source=2001;
-    g_shader_backend=backend;
+
     hp::set_interpolation_hz(0);
     hp::boundary.configure(0);
     set_scheduled_presentation(true);
@@ -778,7 +557,7 @@ void verify_clocked_originals(const ps2::renderer::gpu::DisplaySource &src,bool 
         fake::time_ns=value;
     };
     fake::slow_fixture=true;
-    g_shader_backend="vulkan";
+
     hp::set_interpolation_hz(0);
     hp::boundary.configure(60);
     hp::source_edge.configure_motion(0,1,true);
@@ -852,12 +631,8 @@ void verify_clocked_originals(const ps2::renderer::gpu::DisplaySource &src,bool 
     set_scheduled_presentation(false);
 }
 
-enum class HeldPreparation {
-    ordinary, prequeue, short_runway, producer_pressure, native_pressure, native_owner,
-    held_source_pressure, held_source_room, reserve_h, reserve_h_retry,
-    reserve_h_overlay, reserve_no_h, reserve_no_b, reserve_native_pressure
-};
-void verify_held_transport(const ps2::renderer::gpu::DisplaySource &src,HeldPreparation test=HeldPreparation::ordinary) {
+
+void verify_held_transport(const ps2::renderer::gpu::DisplaySource &src) {
     using namespace std::chrono;
     using namespace ps2::renderer::gpu;
     using fake::check;
@@ -873,22 +648,13 @@ void verify_held_transport(const ps2::renderer::gpu::DisplaySource &src,HeldPrep
         fake::time_ns=value;
     };
     fake::slow_fixture=true;
-    const bool reserve=test>=HeldPreparation::reserve_h;
-    fake::held_transport=test==HeldPreparation::reserve_no_h ? 0 : h;
-    const bool prequeue=test!=HeldPreparation::ordinary;
-    auto &finish=fake::optional_finish;
-    g_shader_backend=prequeue ? "dx12" : "vulkan";
-    if (prequeue) finish.render_owner=std::this_thread::get_id();
+    fake::held_transport=h;
+
     hp::set_interpolation_hz(360);
     hp::source_edge.configure_motion(360,3);
-    hp::boundary.configure(reserve ? 360 : 0);
+    hp::boundary.configure(0);
     ui::publish_display({1280,720,1280,720,revision});
-    set_scheduled_presentation(true,prequeue ? +[] {
-        auto &gate=fake::optional_finish;
-        std::lock_guard lock(gate.mutex);
-        ++gate.wakes;
-        gate.cv.notify_all();
-    } : nullptr);
+    set_scheduled_presentation(true);
     set_scheduled_surface_visible(true);
     g_window_pipeline=reinterpret_cast<At1HalRenderPipeline>(82);
     g_live_submissions.bind_queue();
@@ -896,8 +662,7 @@ void verify_held_transport(const ps2::renderer::gpu::DisplaySource &src,HeldPrep
     const auto submit_source=[&](std::uint64_t frame,unsigned alias,unsigned x) {
         const auto ack_count=fake::events().size();
         const auto natural=origin+period*(frame-a);
-        const auto delayed=test==HeldPreparation::producer_pressure && frame==b ? 9ms : 0ms;
-        advance(natural+delayed);
+        advance(natural);
         hp::source_edge.time_motion_source(hp::source_edge.motion_epoch(),frame,natural,period,hp::Clock::now());
         if (alias) {
             auto layer=std::make_shared<WindowLayer>();
@@ -920,7 +685,6 @@ void verify_held_transport(const ps2::renderer::gpu::DisplaySource &src,HeldPrep
     // Actual field cadence paints the HUD on its own intervening tick.
     submit_source(a,0,20);
     submit_source(h,85,20);
-    if (test==HeldPreparation::reserve_no_b) ++fake::scene_lifetime; // continuity cut, exact B still renders
     submit_source(b,0,48);
     // C renders at A's exact edge. First use A's original turn, then feed C
     // while A–B is still active. It must wait outside the displayed pair.
@@ -930,258 +694,16 @@ void verify_held_transport(const ps2::renderer::gpu::DisplaySource &src,HeldPrep
     submit_source(c,0,60);
     const auto pair=scheduled_motion_pair();
     const auto middle=first+period;
-    if (reserve) {
-        const auto after=first+2*period;
-        const auto offer=[&](unsigned ordinal,PresentationClock::time_point at) {
-            const auto w=hp::motion_window(360,first,after,first,at,ordinal-1,middle);
-            check(w.ordinal==ordinal,"reservation test did not run on the held grid");
-            return ScheduledMotionSlot{a,b,w.deadline,w.expires,360,w.ordinal};
-        };
-        const auto original_at=[&](PresentationClock::time_point at,unsigned count,std::uint64_t frame) {
-            advance(at);
-            service_gpu_presentation(false); post::drain();
-            fake::expect_ack(count,source(frame),true);
-        };
-        const bool exact=bool(pair) && pair.held_deadlines[0]==middle;
-        const bool has_endpoints=test!=HeldPreparation::reserve_no_h && test!=HeldPreparation::reserve_no_b;
-        check(exact==has_endpoints,"missing transport/continuity was accepted as an exact H pair");
-        const bool overlay=test==HeldPreparation::reserve_h_overlay;
-        const bool pressure=test==HeldPreparation::reserve_native_pressure;
-        advance(middle-15900us);
-        const auto early=offer(4,PresentationClock::now());
-        const auto held=offer(6,PresentationClock::now());
-        if (has_endpoints && !overlay && !pressure) {
-            namespace engine=at1::wgpu_scene;
-            engine::MotionSlot probe{&motion::output->right(),motion::completed(),a,motion::ns(pair.shown),
-                motion::ns(PresentationClock::now()),motion::ns(held.deadline),motion::ns(held.expires),
-                true,6,20'000'000,true};
-            check(!motion::output->can_record(probe),"ordinary held lookahead crossed 12 ms");
-            probe.now_ns=probe.deadline_ns-12'000'000;
-            check(motion::output->can_record(probe),"ordinary held lookahead lost its 12 ms turn");
-            probe.now_ns=motion::ns(PresentationClock::now());
-            probe.reserved_held_source=true;
-            probe.rate_hz=360;
-            check(motion::output->can_record(probe),"presenter refused exact reserved H at 15.9 ms");
-            probe.ordinal=5;
-            check(!motion::output->can_record(probe),"unrelated ordinal widened exact H lookahead");
-            probe.ordinal=6;
-            probe.now_ns=motion::ns(pair.shown)-1;
-            check(!motion::output->can_record(probe),"reserved H preparation ran before A was shown");
-            const auto &left=motion::output->left();
-            auto short_transport=motion::output->right();
-            short_transport.held[0].timeline.time_ns=left.timeline.time_ns+14'000'000;
-            check(engine::reserved_held_lookahead_ns(left,short_transport,probe.deadline_ns,6,360)==14'000'000,
-                  "reserved H lead exceeded actual EE transport");
-        }
-        if (overlay) g_overlay.on=true;
-        if (pressure) fake::world_pending_draws=512;
-        prepare_nominal_motion(early);
-        if (!has_endpoints || overlay || pressure) {
-            check(!motion::early_slot.ordinal && !fake::midpoint_draws,"blocked transport started reserved motion");
-            fake::world_pending_draws=0;
-            original_at(pressure ? middle+hp::motion_grid(360) : middle,2,h);
-            original_at(after,3,b);
-            g_overlay.on=false;
-        } else {
-            check(motion::early_slot.ordinal==held.ordinal && fake::midpoint_draws==1 && fake::events().size()==1,
-                  "one optional recording did not reserve exact H at 15.9 ms");
-            {
-                std::unique_lock lock(finish.mutex);
-                check(finish.cv.wait_until(lock,system_clock::now()+seconds(2),[&]{return finish.entered;}),
-                      "reserved H did not enter the Finish worker");
-                advance(middle-1ms);
-                finish.allowed=true;
-                finish.cv.notify_all();
-                check(finish.cv.wait_until(lock,system_clock::now()+seconds(2),[&]{return finish.wakes;}),
-                      "reserved H Finish did not release the worker");
-            }
-            prepare_nominal_motion(held);
-            advance(middle);
-            if (test==HeldPreparation::reserve_h_retry) {
-                fake::acquire=At1HalSurfaceGetCurrentTextureStatus_Timeout;
-                fake::missing_texture=true;
-                check(present_scheduled_picture(false,false,&held)==PictureAdmission::rejected &&
-                      !motion::shown && pending_original_frame()==h && fake::events().size()==1,
-                      "failed H acquire retired an original or replayed the old scene");
-                fake::acquire=At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal;
-                fake::missing_texture=false;
-                original_at(middle+hp::motion_grid(360),2,h);
-            } else {
-                check(present_scheduled_picture(false,false,&held)==PictureAdmission::completed &&
-                      motion::shown==1 && ui::presented(h,revision,owner,ui::Layer::hud),
-                      "reserved H did not show the correct motion and HUD");
-                fake::expect_ack(2,source(h),false);
-            }
-            original_at(after,3,b);
-        }
-        set_scheduled_presentation(false);
-        finish_motion_output();
-        std::puts("reserved exact H: ordinary B and exact accounting PASS");
-        return;
-    }
+
     check(pair.before==a && pair.after==b && pair.held_deadlines[0]==middle &&
           pending_original_frame()==h && motion::future_count==1,
           "future C evicted the held-world pair or H token");
     const auto window=hp::motion_window(360,first,pair.after_deadline,pair.shown,middle,5,middle);
     check(window.ordinal==6 && window.deadline==middle,"H did not own its exact middle grid turn");
     const ScheduledMotionSlot slot{a,b,window.deadline,window.expires,360,window.ordinal};
-    if (test==HeldPreparation::held_source_pressure || test==HeldPreparation::held_source_room) {
-        const bool room=test==HeldPreparation::held_source_room;
-        const auto wait_for=[&](const unsigned &value,unsigned count) {
-            std::unique_lock lock(finish.mutex);
-            check(finish.cv.wait_until(lock,system_clock::now()+seconds(2),[&]{return value>=count;}),
-                  "warm held wave did not report its worker handoff");
-        };
-        const auto offer=[&](unsigned ordinal) {
-            const auto w=hp::motion_window(360,first,pair.after_deadline,pair.shown,
-                                           PresentationClock::now(),ordinal-1,middle);
-            check(w.ordinal==ordinal,"requested warm slot did not use the exact grid");
-            return ScheduledMotionSlot{a,b,w.deadline,w.expires,360,ordinal};
-        };
-        const auto ready_draw=[&](const ScheduledMotionSlot &show,PresentationClock::time_point ready,
-                                  unsigned wave) {
-            wait_for(finish.entered,wave);
-            advance(ready);
-            {
-                std::lock_guard lock(finish.mutex);
-                finish.allowed=true;
-                finish.cv.notify_all();
-            }
-            wait_for(finish.wakes,wave);
-            prepare_nominal_motion(show);
-        };
-        fake::motion_record_wall_ns=4'000'000;
-        const auto begin=room ? first : first+2ms;
-        advance(begin);
-        const auto pre_held=offer(room ? 3 : 4);
-        prepare_nominal_motion(pre_held);
-        check(motion::early_slot.ordinal==pre_held.ordinal,"first interior warm job was not admitted");
-        ready_draw(pre_held,begin+7ms,1);
-        advance(pre_held.deadline);
-        check(present_scheduled_picture(false,false,&pre_held)==PictureAdmission::completed &&
-              motion::shown==1 && fake::events().size()==1 && pending_original_frame()==h,
-              "pre-H interior did not leave the real H token pending");
-        const auto before_followup=fake::submissions;
-        if (room) {
-            const auto follow=offer(6);
-            prepare_nominal_motion(follow);
-            check(motion::early_slot.ordinal==follow.ordinal && fake::midpoint_draws==2,
-                  "early work was denied despite finishing inside exact H runway");
-            ready_draw(follow,middle-1ms,2);
-            advance(middle);
-            check(present_scheduled_picture(false,false,&follow)==PictureAdmission::completed &&
-                  motion::shown==2 && ui::presented(h,revision,owner,ui::Layer::hud),
-                  "the second interior did not show the exact H HUD");
-        } else {
-            advance(first+13ms); // H is 3.667 ms away, B 20.333 ms away.
-            const auto follow=offer(9);
-            prepare_nominal_motion(follow);
-            check(!motion::early_slot.ordinal && fake::midpoint_draws==1 && fake::submissions==before_followup &&
-                  pending_original_frame()==h && fake::events().size()==1,
-                  "a post-H warm wave started with a still-pending H and insufficient H runway");
-        }
-        advance(pair.after_deadline);
-        check(scheduled_picture_available() && pending_original_frame()==b,
-              "B did not enter its ordinary surface turn after H retired");
-        fake::expect_ack(2,source(h),false);
-        service_gpu_presentation(false); post::drain();
-        fake::expect_ack(3,source(b),true);
-        check(fake::events().size()==3,"held source pressure minted or lost an ACK");
-        set_scheduled_presentation(false);
-        finish_motion_output();
-        std::printf("held source runway: %s and exact B PASS\n",room ? "two interiors" : "declined warm follow-up");
-        return;
-    }
-    if (test==HeldPreparation::short_runway || test==HeldPreparation::producer_pressure ||
-        test==HeldPreparation::native_pressure) {
-        advance(middle-(test==HeldPreparation::short_runway ? 7ms : 9ms));
-        if (test==HeldPreparation::native_pressure) fake::world_pending_draws=512;
-        const auto submits=fake::submissions, acquires=fake::acquisitions;
-        service_midpoint_before_native(nullptr);
-        check(!motion::early_slot.ordinal && !fake::midpoint_draws && fake::submissions==submits &&
-              fake::acquisitions==acquires,"a mandatory constraint still recorded optional motion");
-        fake::world_pending_draws=0;
-        advance(middle+hp::motion_grid(360));
-        service_gpu_presentation(false); post::drain();
-        fake::expect_ack(2,source(h),true);
-        check(ui::presented(h,revision,owner,ui::Layer::hud) && scheduled_source_deadline()==first+2*period,
-              "declining early preparation lost exact H or delayed B");
-        advance(first+2*period);
-        service_gpu_presentation(false); post::drain();
-        fake::expect_ack(3,source(b),true);
-        set_scheduled_presentation(false);
-        if (test==HeldPreparation::short_runway) std::puts("held prequeue: short runway preserves both originals PASS");
-        else {
-            finish_motion_output();
-            std::puts("held pressure: source priorities and both exact originals PASS");
-        }
-        return;
-    }
-    if (prequeue) {
-        const auto wait_for=[&](const unsigned &value,unsigned count=1) {
-            std::unique_lock lock(finish.mutex);
-            check(finish.cv.wait_until(lock,system_clock::now()+seconds(2),[&]{return value>=count;}),
-                  "prequeued held slot did not reach the finish worker");
-        };
-        const auto submits=fake::submissions, acquires=fake::acquisitions;
-        const auto source_due=scheduled_source_deadline();
-        fake::motion_record_wall_ns=duration_cast<nanoseconds>(5500us).count();
-        advance(middle-9ms);
-        service_midpoint_before_native(nullptr);
-        wait_for(finish.entered);
-        check(motion::early_slot.ordinal==slot.ordinal && fake::midpoint_draws==1 && fake::submissions==submits,
-              "earliest safe held slot did not begin recording on the existing CPU owner");
-        const bool native_owner=test==HeldPreparation::native_owner;
-        auto &native=fake::native_finish;
-        if (native_owner) {
-            auto &job=post::slot();
-            job.enc=at1HalBeginEncoding(g_device,nullptr);
-            job.trace_route="fixture-canonical-post";
-            job.trace_frame=h;
-            {
-                std::lock_guard lock(native.mutex);
-                native.encoder=job.enc;
-            }
-            post::go();
-            std::unique_lock lock(native.mutex);
-            check(native.cv.wait_until(lock,system_clock::now()+seconds(2),[&]{return native.entered;}),
-                  "mandatory native owner did not enter Finish");
-        }
-        advance(middle-2ms); // 5.5 ms recording and 1.5 ms worker Finish
-        {
-            std::lock_guard lock(finish.mutex);
-            finish.allowed=true;
-            finish.cv.notify_all();
-        }
-        wait_for(finish.wakes);
-        service_midpoint_before_native(nullptr);
-        if (native_owner) {
-            check(!post::try_idle() && fake::submissions==submits && fake::acquisitions==acquires,
-                  "ready pose entered the queue ahead of the mandatory native owner");
-            service_midpoint_before_native(nullptr); // duplicate observation coalesces
-            {
-                std::lock_guard lock(native.mutex);
-                native.released=true;
-                native.cv.notify_all();
-            }
-            wait_for(finish.wakes,2);
-            check(post::try_idle() && fake::submissions==submits+1,"mandatory release did not wake the waiting render owner");
-            // An idle owner observed during registration must also notify.
-            post::request_idle_wake();
-            wait_for(finish.wakes,3);
-            service_midpoint_before_native(nullptr);
-        }
-        const auto expected_submits=submits+1+int(native_owner);
-        check(fake::submissions==expected_submits && fake::acquisitions==acquires && fake::events().size()==1 &&
-              scheduled_source_deadline()==source_due,"prepared held draw did not enter spare GPU credit before its slot");
-        service_midpoint_before_native(nullptr);
-        check(fake::submissions==expected_submits && fake::midpoint_draws==1,"preparation exceeded one outstanding held draw");
-        service_gpu_presentation(false);
-        check(fake::acquisitions==acquires && fake::events().size()==1,"prepared held draw appeared early");
-    } else {
-        advance(middle-1ms);
-        check(present_scheduled_picture(false,false,&slot)==PictureAdmission::deferred,"H pose did not record");
-    }
+
+    advance(middle-1ms);
+    check(present_scheduled_picture(false,false,&slot)==PictureAdmission::deferred,"H pose did not record");
     advance(middle);
     check(present_scheduled_picture(false,false,&slot)==PictureAdmission::completed,"H did not display its pose");
     fake::expect_ack(2,source(h),false);
@@ -1195,16 +717,11 @@ void verify_held_transport(const ps2::renderer::gpu::DisplaySource &src,HeldPrep
     const auto next=scheduled_motion_pair();
     check(next.before==b && next.after==c,"original B did not open the staged B–C pair");
     set_scheduled_presentation(false);
-    if (prequeue) {
-        finish_motion_output();
-        if (test==HeldPreparation::native_owner)
-            std::puts("held prequeue: native owner releases before exact ready wake and submit PASS");
-        else std::puts("held prequeue: long record, early spare submit and exact composite PASS");
-    }
+    finish_motion_output();
     std::puts("held transport: exact HUD, ordered original ACKs and future-pair isolation PASS");
 }
 
-void verify_held_chain(const ps2::renderer::gpu::DisplaySource &src,unsigned hz,bool broken,bool prequeue) {
+void verify_held_chain(const ps2::renderer::gpu::DisplaySource &src,unsigned hz,bool broken) {
     using namespace std::chrono;
     using namespace ps2::renderer::gpu;
     using fake::check;
@@ -1219,15 +736,10 @@ void verify_held_chain(const ps2::renderer::gpu::DisplaySource &src,unsigned hz,
     };
     const auto source=[](std::uint64_t frame){return ps2::native_pointer_source(7,frame);};
     fake::slow_fixture=true;fake::held_transport=a+1;fake::held_transport_last=a+2;
-    auto &finish=fake::optional_finish;
-    g_shader_backend=prequeue ? "dx12" : "vulkan";
-    if(prequeue)finish.render_owner=std::this_thread::get_id();
+
     hp::set_interpolation_hz(hz);hp::source_edge.configure_motion(hz,3);hp::boundary.configure(0);
     ui::publish_display({1280,720,1280,720,revision});
-    set_scheduled_presentation(true,prequeue ? +[] {
-        auto &gate=fake::optional_finish;std::lock_guard lock(gate.mutex);
-        ++gate.wakes;gate.cv.notify_all();
-    } : nullptr);
+    set_scheduled_presentation(true);
     set_scheduled_surface_visible(true);
     g_window_pipeline=reinterpret_cast<At1HalRenderPipeline>(82);g_live_submissions.bind_queue();
     for(std::uint64_t frame=a;frame<=b;++frame) {
@@ -1272,16 +784,8 @@ void verify_held_chain(const ps2::renderer::gpu::DisplaySource &src,unsigned hz,
                 check(window.ordinal!=0,"held chain has no live HUD turn");consumed=window.ordinal;
             } while(window.deadline<first+period*held);
             const ScheduledMotionSlot slot{a,b,window.deadline,window.expires,hz,window.ordinal};
-            advance(window.deadline-(prequeue ? 10ms : 1ms));
-            if(prequeue) {
-                prepare_nominal_motion(slot);
-                check(motion::early_slot.ordinal==slot.ordinal,"non-360 held turn was not prepared");
-                std::unique_lock lock(finish.mutex);
-                check(finish.cv.wait_until(lock,system_clock::now()+seconds(2),[&]{return finish.entered>=held;}),"held chain finish did not start");
-                finish.allowed=true;finish.cv.notify_all();
-                check(finish.cv.wait_until(lock,system_clock::now()+seconds(2),[&]{return finish.wakes>=held;}),"held chain finish did not publish");
-                lock.unlock();prepare_nominal_motion(slot);
-            } else check(present_scheduled_picture(false,false,&slot)==PictureAdmission::deferred,"held chain pose did not record");
+            advance(window.deadline-1ms);
+            check(present_scheduled_picture(false,false,&slot)==PictureAdmission::deferred,"held chain pose did not record");
             advance(window.deadline);
             check(present_scheduled_picture(false,false,&slot)==PictureAdmission::completed,"held chain pose did not present");
             fake::expect_ack(held+1,source(a+held),false);
@@ -1292,7 +796,7 @@ void verify_held_chain(const ps2::renderer::gpu::DisplaySource &src,unsigned hz,
         fake::expect_ack(4,source(b),true);
     }
     set_scheduled_presentation(false);finish_motion_output();
-    std::printf("held chain hz=%u broken=%u prequeue=%u: ordered HUDs, exact B and bounded horizon PASS\n",hz,unsigned(broken),unsigned(prequeue));
+    std::printf("held chain hz=%u broken=%u: ordered HUDs, exact B and bounded horizon PASS\n",hz,unsigned(broken));
 }
 
 void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::string_view scenario) {
@@ -1302,7 +806,7 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
     namespace hp=host_presentation;
     auto &edge=hp::source_edge;
     fake::slow_fixture=true;
-    g_shader_backend="vulkan";
+
     const bool scheduled_rate=scenario.starts_with("hz");
     const bool phase_offset=scenario=="hz360-phase-offset";
     const bool vulkan_fifo=scenario=="hz240-vulkan-fifo";

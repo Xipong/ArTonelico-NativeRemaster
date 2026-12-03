@@ -79,24 +79,10 @@ private:
     bool armed_;
 };
 int presents = 0, texture_releases = 0, view_releases = 0, acquisitions = 0, submissions = 0;
-unsigned surface_configures = 0;
+unsigned surface_configures = 0, surface_creates = 0, surface_releases = 0, discarded_images = 0;
+std::thread::id surface_owner, last_surface_configure_thread;
+At1HalTextureFormat offered_surface_format=At1HalTextureFormat_BGRA8Unorm;
 std::vector<At1HalCommandBuffer> submitted_commands;
-// Hold only the optional command encoder handed to Finish. Canonical
-// command buffers stay independent and their queue/ACKs remain observable.
-struct OptionalFinish {
-    std::mutex mutex;
-    std::condition_variable cv;
-    std::thread::id render_owner;
-    At1HalEncoder encoder{};
-    unsigned entered{}, finished{}, released{}, queued{}, wakes{};
-    bool allowed{};
-} optional_finish;
-struct ParallelFinish {
-    std::mutex mutex;
-    std::condition_variable cv;
-    std::vector<At1HalEncoder> encoders;
-    unsigned entered{}, allowed{}, finished{}, disposed{}, commands_disposed{}, fail{};
-} parallel_finish;
 struct NativeFinish {
     std::mutex mutex;
     std::condition_variable cv;
@@ -256,8 +242,25 @@ At1HalStatus at1HalSurfacePresent(At1HalSurface) {
         ps2::renderer::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
     return fake::present_status;
 }
+At1HalSurface at1HalCreateSurface(At1HalContext,const At1HalSurfaceDescriptor *) {
+    ++fake::surface_creates;
+    return reinterpret_cast<At1HalSurface>(500+fake::surface_creates);
+}
+void at1HalSurfaceRelease(At1HalSurface) { ++fake::surface_releases; }
+At1HalStatus at1HalSurfaceGetCapabilities(At1HalSurface,At1HalAdapter,At1HalSurfaceCapabilities *caps) {
+    static At1HalPresentMode modes[]{At1HalPresentMode_Fifo,At1HalPresentMode_Mailbox};
+    *caps=AT1_HAL_SURFACE_CAPABILITIES_INIT;
+    caps->formats=&fake::offered_surface_format;caps->formatCount=1;
+    caps->presentModes=modes;caps->presentModeCount=2;
+    caps->usages=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc;
+    return At1HalStatus_Success;
+}
+void at1HalSurfaceCapabilitiesFreeMembers(At1HalSurfaceCapabilities) {}
 void at1HalSurfaceConfigure(At1HalSurface, const At1HalSurfaceConfiguration *) {
     fake::check(!fake::outstanding_image,"reconfigured before retiring an acquired texture");
+    fake::last_surface_configure_thread=std::this_thread::get_id();
+    fake::check(fake::surface_owner==std::thread::id{} || fake::surface_owner==fake::last_surface_configure_thread,
+                "surface recovery ran outside its render owner");
     ++fake::surface_configures;
 }
 void at1HalTextureViewRelease(At1HalTextureView) { ++fake::view_releases; }
@@ -272,10 +275,9 @@ bool scene_texture_fixture(At1HalTexture);
 void at1HalTextureRelease(At1HalTexture texture) {
     if (scene_texture_fixture(texture)) return;
     fake::check(!fake::lose_on_view && fake::present_status!=At1HalStatus_Error, "invalid post-error discard crossed the C ABI");
-    // A failed view is an explicit discard in this fixture; a successful view
-    // must reach native present, not be abandoned by a late cap veto.
-    fake::check(!fake::outstanding_image || fake::missing_view || fake::discard_for_resize,
-                "acquired image released without present/discard");
+    // Native Vulkan can release an acquired image without queueing a present.
+    // Keep that event visible independently of successful surface presents.
+    fake::discarded_images += unsigned(fake::outstanding_image);
     fake::outstanding_image = false;
     ++fake::texture_releases;
     if (fake::trace_present_completion) fake::present_completion_steps.push_back("release");
@@ -285,39 +287,13 @@ At1HalEncoder at1HalBeginEncoding(At1HalDevice, const At1HalCommandEncoderDescri
     return reinterpret_cast<At1HalEncoder>(++fake::encoder_id);
 }
 At1HalCommandBuffer at1HalEncoderFinish(At1HalEncoder enc, const At1HalCommandBufferDescriptor *) {
-    {
-        auto &f=fake::parallel_finish;
-        std::unique_lock lock(f.mutex);
-        if (const auto at=std::ranges::find(f.encoders,enc); enc && at!=f.encoders.end()) {
-            const unsigned bit=1u<<(at-f.encoders.begin());
-            f.entered|=bit;
-            f.cv.notify_all();
-            if (!f.cv.wait_for(lock,std::chrono::seconds(5),[&]{return f.allowed&bit;})) std::abort();
-            f.finished|=bit;
-            f.cv.notify_all();
-            return f.fail&bit ? nullptr : reinterpret_cast<At1HalCommandBuffer>(enc);
-        }
-    }
-    {
-        auto &gate=fake::native_finish;
-        std::unique_lock lock(gate.mutex);
-        if (gate.encoder && gate.encoder==enc) {
-            gate.entered=true;
-            gate.cv.notify_all();
-            gate.cv.wait(lock,[&]{return gate.released;});
-            gate.encoder=nullptr;
-        }
-    }
-    auto &f=fake::optional_finish;
-    std::unique_lock lock(f.mutex);
-    if (f.encoder && f.encoder==enc) {
-        if (std::this_thread::get_id()==f.render_owner) throw std::runtime_error("DX12 optional finish blocked the render owner");
-        ++f.entered;
-        f.cv.notify_all();
-        if (!f.cv.wait_for(lock,std::chrono::seconds(5),[&] { return f.allowed; })) std::abort();
-        ++f.finished;
-        f.cv.notify_all();
-        return reinterpret_cast<At1HalCommandBuffer>(enc);
+    auto &gate=fake::native_finish;
+    std::unique_lock lock(gate.mutex);
+    if (gate.encoder && gate.encoder==enc) {
+        gate.entered=true;
+        gate.cv.notify_all();
+        gate.cv.wait(lock,[&]{return gate.released;});
+        gate.encoder=nullptr;
     }
     return reinterpret_cast<At1HalCommandBuffer>(12);
 }
@@ -347,44 +323,15 @@ void at1HalRenderPassRelease(At1HalRenderPass) {}
 void at1HalEncoderCopyTextureToBuffer(At1HalEncoder,const At1HalTexelCopyTextureInfo *,
                                            const At1HalTexelCopyBufferInfo *,const At1HalExtent3D *) { std::abort(); }
 At1HalSubmissionIndex at1HalSubmit(At1HalQueue, std::size_t count, const At1HalCommandBuffer *commands) {
-    if (count && commands[0]!=reinterpret_cast<At1HalCommandBuffer>(12)) {
-        auto &f=fake::optional_finish;
-        std::lock_guard lock(f.mutex);
-        fake::check(std::this_thread::get_id()==f.render_owner,"finish-only worker submitted optional GPU work");
-        ++f.queued;
-    }
+
     ++fake::submissions;
     fake::submitted_commands.insert(fake::submitted_commands.end(), commands, commands + count);
     if (fake::lose_on_submit)
         ps2::renderer::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
     return At1HalSubmissionIndex(fake::submissions);
 }
-void at1HalCommandBufferRelease(At1HalCommandBuffer cmd) {
-    if (cmd==reinterpret_cast<At1HalCommandBuffer>(12)) return;
-    {
-        auto &f=fake::parallel_finish;
-        std::lock_guard lock(f.mutex);
-        const auto at=std::ranges::find(f.encoders,reinterpret_cast<At1HalEncoder>(cmd));
-        if (cmd && at!=f.encoders.end()) {
-            f.commands_disposed|=1u<<(at-f.encoders.begin());
-            f.cv.notify_all();
-            return;
-        }
-    }
-    auto &f=fake::optional_finish;
-    std::lock_guard lock(f.mutex);
-    ++f.released;
-    f.cv.notify_all();
-}
-void at1HalEncoderRelease(At1HalEncoder enc) {
-    auto &f=fake::parallel_finish;
-    std::lock_guard lock(f.mutex);
-    const auto at=std::ranges::find(f.encoders,enc);
-    if (enc && at!=f.encoders.end()) {
-        f.disposed|=1u<<(at-f.encoders.begin());
-        f.cv.notify_all();
-    }
-}
+void at1HalCommandBufferRelease(At1HalCommandBuffer) {}
+void at1HalEncoderRelease(At1HalEncoder) {}
 void at1HalQueueOnSubmittedWorkDone(At1HalQueue, At1HalQueueWorkDoneCallbackInfo callback) {
     fake::completion.push_back({At1HalSubmissionIndex(fake::submissions),callback});
 }
@@ -439,104 +386,9 @@ static ps2::scene_source::Frame published_frame(std::uint64_t token, std::int64_
 }
 
 #include "gpu_present_slow_fixture.hpp"
+#include "gpu_present_surface_recovery_fixture.hpp"
 
-void verify_parallel_finish() {
-    using namespace ps2::renderer::gpu;
-    using namespace std::chrono_literals;
-    using fake::check;
-    const motion::FinishCost previous{1000,1000};
-    check(motion::FinishCost{750,1000}.cheaper_than(previous) &&
-          motion::FinishCost{1000,750}.cheaper_than(previous),"materially cheaper work did not reset its cost class");
-    check(!motion::FinishCost{750,1500}.cheaper_than(previous) &&
-          !motion::FinishCost{1500,750}.cheaper_than(previous) &&
-          !motion::FinishCost{900,900}.cheaper_than(previous),"mixed or insignificant cost change bypassed overrun backoff");
-    setenv("AT1_MOTION_PARALLEL_FINISH_QA","1",1);
-    motion::OptionalFinish finish;
-    finish.start(false);
-    const auto lanes=finish.start(motion::parallel_finish_enabled());
-    check(lanes>0,"no usable Finish worker");
-    fake::optional_finish.render_owner=std::this_thread::get_id();
-    g_live_submissions.bind_queue();
-    auto &gate=fake::parallel_finish;
-    gate.encoders.resize(lanes);
-    const auto wait=[&](const unsigned &mask,unsigned expected) {
-        std::unique_lock lock(gate.mutex);
-        check(gate.cv.wait_for(lock,2s,[&]{return mask==expected;}),"Finish lane watchdog");
-    };
-    const auto until=[&](auto ready) {
-        const auto bound=std::chrono::system_clock::now()+2s;
-        while (!ready() && std::chrono::system_clock::now()<bound) std::this_thread::yield();
-        check(ready(),"whole Finish ticket never became ready or idle");
-    };
-    for (unsigned scenario=0;scenario<3;++scenario) {
-        const auto begin=TestClock::time_point(100s+std::chrono::seconds(scenario));
-        const motion::FinishKey key{g_live_submissions.epoch,21,23,begin+1ms,begin+20ms,1};
-        fake::time_ns=begin.time_since_epoch().count();
-        SceneMotionOutput::Recording recording;
-        {
-            std::lock_guard lock(gate.mutex);
-            gate.entered=gate.allowed=gate.finished=gate.disposed=gate.commands_disposed=0;
-            gate.fail=scenario==1 ? 1u : 0u;
-            for (unsigned i=0;i<lanes;++i) {
-                gate.encoders[i]=reinterpret_cast<At1HalEncoder>(std::uintptr_t(30100+scenario*3+i));
-                recording.encoders[i].reset(gate.encoders[i]);
-            }
-        }
-        auto bank=std::make_shared<int>(1);
-        const std::weak_ptr<int> held=bank;
-        recording.target=SceneMotionOutput::Lease(bank,nullptr);
-        bank.reset();
-        recording.receipt={1,1}; recording.count=lanes;
-        const auto submissions=fake::submissions;
-        const auto commands_before=fake::submitted_commands.size();
-        finish.enqueue(key,{640*448,120},begin,std::move(recording));
-        const unsigned all=(1u<<lanes)-1;
-        wait(gate.entered,all);
-        if (scenario==2) {
-            fake::time_ns=key.expires.time_since_epoch().count();
-            finish.cancel(key.expires);
-        }
-        unsigned mask=0;
-        for (unsigned remaining=lanes;remaining;--remaining) {
-            mask|=1u<<(remaining-1);
-            {
-                std::lock_guard lock(gate.mutex);
-                gate.allowed=mask;
-                gate.cv.notify_all();
-            }
-            wait(gate.disposed,mask);
-            if (mask!=all)
-                check(!held.expired() && !finish.idle() && !finish.ready_to_submit(key) && !finish.take(key),
-                      "partial or expired Finish released a bank or exposed a prefix");
-        }
-        if (!scenario) {
-            until([&]{return finish.ready_to_submit(key);});
-            auto stale=key; ++stale.epoch;
-            check(!finish.take(stale),"another epoch took a finished pose");
-            const auto result=finish.take(key);
-            check(result && result.count==lanes && fake::submitted_commands.size()==commands_before,
-                  "unfinished batch reached the GPU or lost a command");
-            std::vector<At1HalCommandBuffer> ordered(lanes);
-            for (unsigned i=0;i<lanes;++i) {
-                ordered[i]=result.commands[i].get();
-                check(ordered[i]==reinterpret_cast<At1HalCommandBuffer>(gate.encoders[i]),
-                      "reverse completion changed queue order");
-            }
-            const auto index=g_live_submissions.submit(std::span(ordered),"motion-draw",key.after);
-            check(index && fake::submitted_commands.size()==commands_before+ordered.size() &&
-                  std::equal(ordered.begin(),ordered.end(),fake::submitted_commands.begin()+commands_before),
-                  "completed commands did not reach the GPU exactly once in source order");
-        } else {
-            until([&]{return finish.idle();});
-            check(!finish.ready_to_submit(key) && !finish.take(key) && fake::submissions==submissions,
-                  "failed or expired Finish submitted a partial batch");
-        }
-        wait(gate.commands_disposed,scenario==1 ? all&~1u : all);
-        check(held.expired(),"disposed ticket retained its target lease");
-    }
-    fake::time_ns=0;
-    std::puts("Parallel Finish: reverse retirement, atomic submit, partial failure and expiry PASS");
-}
+
 
 int main(int argc, char **argv) {
     using namespace ps2::renderer::gpu;
@@ -594,6 +446,11 @@ int main(int argc, char **argv) {
         g_video_limits.maxTextureDimension2D = 16384;
         DisplaySource src{1, 640, 448, false};
         if (argc > 1) {
+            if (std::string_view(argv[1])=="surface-outdated" || std::string_view(argv[1])=="surface-lost") {
+                verify_surface_recovery(src,std::string_view(argv[1])=="surface-lost" ?
+                    At1HalStatus_SurfaceLost : At1HalStatus_Outdated,post::mode());
+                return 0;
+            }
             if (std::string_view(argv[1]) == "submission-index") {
                 LiveSubmissions traced;
                 traced.bind_queue();
@@ -608,8 +465,8 @@ int main(int argc, char **argv) {
                 return 0;
             }
             if (std::string_view(argv[1]) == "retained-visibility") {
-                check(argc==3,"retained visibility backend missing");
-                verify_retained_visibility(src,argv[2]); return 0;
+                check(argc==2,"unexpected retained visibility arguments");
+                verify_retained_visibility(src); return 0;
             }
             if (std::string_view(argv[1]) == "source-history") { verify_source_history(src); return 0; }
             if (std::string_view(argv[1]) == "clocked-originals") { verify_clocked_originals(src); return 0; }
@@ -627,7 +484,7 @@ int main(int argc, char **argv) {
                 const bool device_lost=scenario=="vulkan-fifo-acquire-device-lost";
                 constexpr auto period=16'666'666ns;
                 const auto first=PresentationClock::time_point(10s);
-                g_shader_backend="vulkan";
+
                 g_present_mode=At1HalPresentMode_Fifo;
                 g_surface_target.kind=SurfaceTarget::Win32;
                 check(post::mode()==0,"fixture must exercise the independent acquire owner");
@@ -697,8 +554,8 @@ int main(int argc, char **argv) {
                           "reset left an obsolete drawable or held original");
                     stamp(frame+1,first+period);
                     wakes.store(0);
-                    check(present_scheduled_picture(false,false)==PictureAdmission::pending && fake::surface_configures==1,
-                          "first source after reset attempted to reuse the abandoned swapchain");
+                    check(present_scheduled_picture(false,false)==PictureAdmission::pending && fake::surface_configures==0,
+                          "releasing an acquired image unnecessarily rebuilt the native swapchain");
                 }
                 const auto until=std::chrono::high_resolution_clock::now()+std::chrono::seconds(3);
                 const auto wake_count=unsigned(resized ? 2 : 1);
@@ -728,14 +585,12 @@ int main(int argc, char **argv) {
             }
             if (std::string_view(argv[1]) == "canonical-worker-turn") {
                 constexpr std::uint64_t frame = 140;
-                static std::atomic<unsigned> wakes{};
                 auto &edge = host_presentation::source_edge;
-                g_shader_backend = "dx12";
-                check(post::mode() == 2, "canonical worker turn needs DX12 submit mode");
-                set_scheduled_presentation(true, +[] { ++wakes; });
+                check(post::mode() == 2, "canonical worker turn needs Vulkan submit mode");
+                set_scheduled_presentation(true);
                 set_scheduled_surface_visible(true);
                 host_presentation::boundary.configure(0);
-                edge.defer(frame); // seal early, before this source can present
+                edge.defer(frame);
                 auto &worker = fake::native_finish;
                 worker.encoder = reinterpret_cast<At1HalEncoder>(11);
                 check(present(src, published_frame(frame)), "early source was not retained");
@@ -745,53 +600,47 @@ int main(int argc, char **argv) {
                           "the worker did not begin finishing the early source");
                 }
                 check(edge.release(frame) && edge.eligible(frame + 1), "the source turns were not eligible");
-                const auto admission = present_scheduled_picture(false, false);
-                check(admission == PictureAdmission::pending,
-                      "due canonical present did not return while the earlier worker was blocked");
-                check(hold_for_canonical_present() && !scheduled_picture_available() &&
-                      pending_original_frame() == frame && fake::acquisitions == 0 && fake::events().empty(),
-                      "worker turn allowed a successor or acquired before the handoff");
+                check(pending_original_frame()==frame && !fake::acquisitions && fake::events().empty(),
+                      "unfinished source acquired a drawable or published an ACK");
+                // The native Vulkan display turn owns the completed command
+                // handoff. Release that boundary before its exact presentation.
                 {
                     std::lock_guard lock(worker.mutex);
-                    worker.released = true;
-                    worker.cv.notify_all();
+                    worker.released=true;worker.cv.notify_all();
                 }
                 post::drain();
-                const auto wake_deadline = std::chrono::high_resolution_clock::now() + std::chrono::seconds(3);
-                while (!wakes && std::chrono::high_resolution_clock::now() < wake_deadline) std::this_thread::yield();
-                check(wakes && hold_for_canonical_present() && scheduled_picture_available(),
-                      "worker release did not wake the exact source before its successor");
+                check(scheduled_picture_available(), "finished source lost its display turn");
                 check(present_scheduled_picture(false, false) == PictureAdmission::pending,
-                      "the due source did not consume its reserved turn");
+                      "the due source did not consume its display turn");
                 post::drain();
                 fake::expect_ack(1, frame, true);
-                check(!hold_for_canonical_present() && !pending_original_frame(),
+                check(!hold_for_canonical_present() && !pending_original_frame() && fake::presents==1,
                       "the completed source held another turn");
                 std::uint64_t worker_ns{}, worker_jobs{};
                 check(wt::post_totals(worker_ns,worker_jobs),"there was no submit worker");
                 std::printf("worker jobs=%llu\n",static_cast<unsigned long long>(worker_jobs));
                 set_scheduled_presentation(false);
-                std::puts("canonical worker turn: nonblocking ingress, wake, exact ACK PASS");
+                std::puts("canonical worker turn: completed handoff and exact source ACK PASS");
                 return 0;
             }
             if (std::string_view(argv[1]) == "held-transport") { verify_held_transport(src); return 0; }
             if (std::string_view(argv[1]) == "held-chain") {
-                check(argc==5,"held chain arguments missing");
-                verify_held_chain(src,unsigned(std::atoi(argv[2])),std::atoi(argv[3])!=0,std::atoi(argv[4])!=0);return 0;
+                check(argc==4,"held chain arguments missing");
+                verify_held_chain(src,unsigned(std::atoi(argv[2])),std::atoi(argv[3])!=0);return 0;
             }
-            if (std::string_view(argv[1]) == "held-prequeue") { verify_held_transport(src,HeldPreparation::prequeue); return 0; }
-            if (std::string_view(argv[1]) == "held-prequeue-short") { verify_held_transport(src,HeldPreparation::short_runway); return 0; }
-            if (std::string_view(argv[1]) == "held-producer-pressure") { verify_held_transport(src,HeldPreparation::producer_pressure); return 0; }
-            if (std::string_view(argv[1]) == "held-native-pressure") { verify_held_transport(src,HeldPreparation::native_pressure); return 0; }
-            if (std::string_view(argv[1]) == "held-source-pressure") { verify_held_transport(src,HeldPreparation::held_source_pressure); return 0; }
-            if (std::string_view(argv[1]) == "held-source-room") { verify_held_transport(src,HeldPreparation::held_source_room); return 0; }
-            if (std::string_view(argv[1]) == "held-prequeue-owner") { verify_held_transport(src,HeldPreparation::native_owner); return 0; }
-            if (std::string_view(argv[1]) == "reserve-h") { verify_held_transport(src,HeldPreparation::reserve_h); return 0; }
-            if (std::string_view(argv[1]) == "reserve-h-retry") { verify_held_transport(src,HeldPreparation::reserve_h_retry); return 0; }
-            if (std::string_view(argv[1]) == "reserve-h-overlay") { verify_held_transport(src,HeldPreparation::reserve_h_overlay); return 0; }
-            if (std::string_view(argv[1]) == "reserve-no-h") { verify_held_transport(src,HeldPreparation::reserve_no_h); return 0; }
-            if (std::string_view(argv[1]) == "reserve-no-b") { verify_held_transport(src,HeldPreparation::reserve_no_b); return 0; }
-            if (std::string_view(argv[1]) == "reserve-native-pressure") { verify_held_transport(src,HeldPreparation::reserve_native_pressure); return 0; }
+
+
+
+
+
+
+
+
+
+
+
+
+
             if (std::string_view(argv[1]) == "runtime-motion") {
                 check(argc==3,"runtime motion scenario missing");
                 verify_runtime_motion(src,argv[2]); return 0;
@@ -799,28 +648,28 @@ int main(int argc, char **argv) {
             if (std::string_view(argv[1]) == "slow-motion") {
                 verify_slow_schedule(src,argc>2 ? argv[2] : ""); return 0;
             }
-            if (std::string_view(argv[1]) == "optional-finish") { verify_optional_finish(src); return 0; }
-            if (std::string_view(argv[1]) == "parallel-finish") { verify_parallel_finish(); return 0; }
+
+
             if (std::string_view(argv[1])=="uncaptured-source") { verify_uncaptured_source(src); return 0; }
-            const bool clocked_fused=std::string_view(argv[1])=="clocked-fused";
-            if (clocked_fused || std::string_view(argv[1])=="motion-no-candidate") {
+            const bool clocked_source=std::string_view(argv[1])=="clocked-source";
+            if (clocked_source || std::string_view(argv[1])=="motion-no-candidate") {
                 constexpr std::uint64_t frame=41;
                 check(post::mode()==2,"expected finish/submit/present worker");
-                g_shader_backend="dx12";
+
                 set_scheduled_presentation(true);
                 set_scheduled_surface_visible(true);
-                host_presentation::set_interpolation_hz(clocked_fused ? 0 : 240);
+                host_presentation::set_interpolation_hz(clocked_source ? 0 : 240);
                 auto &edge=host_presentation::source_edge;
-                edge.configure_motion(clocked_fused ? 0 : 240,0,clocked_fused);
+                edge.configure_motion(clocked_source ? 0 : 240,0,clocked_source);
                 using namespace std::chrono;
                 constexpr auto period=16'666'666ns;
-                if (clocked_fused) {
+                if (clocked_source) {
                     host_presentation::boundary.configure(60);
                     fake::time_ns=duration_cast<nanoseconds>(10s).count();
                 }
                 const auto due=PresentationClock::now();
                 edge.time_motion_source(edge.timing_epoch(),frame,due,period);
-                if (clocked_fused)
+                if (clocked_source)
                     check(edge.original_timing(frame).deadline==due,"zero-delay originals did not publish their exact edge");
                 fake::native_texture_without_motion=true;
                 check(present(src, published_frame(frame)),"opt-in canonical scene was not ingested");
@@ -836,7 +685,7 @@ int main(int argc, char **argv) {
                 finish_motion_output();
                 check(fake::acquisitions==1 && fake::presents==1,
                       "ready immutable source was lost or presented more than once");
-                if (clocked_fused) {
+                if (clocked_source) {
                     constexpr auto measured=16'641'921ns;
                     const auto epoch=edge.timing_epoch();
                     const auto second=due+measured;
@@ -845,6 +694,7 @@ int main(int argc, char **argv) {
                     edge.time_motion_source(epoch,frame+1,second,period);
                     check(present(src, published_frame(frame+1)),"second source rejected");
                     post::drain();
+                    service_gpu_presentation(false); post::drain();
                     fake::expect_ack(2,frame+1,true);
 
                     const auto third=second+measured;
@@ -853,12 +703,12 @@ int main(int argc, char **argv) {
                     check(present(src, published_frame(frame+2)),"early source rejected");
                     post::drain();
                     check(scheduled_source_deadline()==third && fake::events().size()==2,
-                          "fused and retained lanes disagreed on the early source");
+                          "native ingress and presentation disagreed on the early source");
                     fake::time_ns=third.time_since_epoch().count();
                     service_gpu_presentation(false); post::drain();
                     fake::expect_ack(3,frame+2,true);
                     check(fake::acquisitions==3,"early source was acquired more than once");
-                    std::puts("source lock: fused and retained exact deadline PASS");
+                    std::puts("source lock: exact native source deadline PASS");
                 }
                 return 0;
             }

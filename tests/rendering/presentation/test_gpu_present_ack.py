@@ -25,7 +25,7 @@ RUNTIME_MOTION_CASES = (
     'hz120', 'hz144', 'hz165', 'hz200', 'hz240', 'hz360', 'hz360-phase-offset',
 )
 OLDER_SOURCE_CASES = ('older-acquire-failure', 'older-superseded', 'older-cap', 'older-successor-gate')
-RETAINED_VISIBILITY_ROUTES = ((2, 'vulkan'), (2, 'metal'), (0, 'dx12'), (1, 'dx12'))
+RETAINED_VISIBILITY_ROUTES = (0, 1, 2)
 
 
 def scope(source: str, marker: str) -> str:
@@ -157,8 +157,8 @@ def compile_presentation_fixture(source: str, out: Path, name: str, support=None
 
 def run_presentation_case(binary: Path, mode: int, *args, depth=None):
     env = os.environ.copy()
-    for key in ('PS2_PRESENT_FAKE', 'PS2_PRESENT_LOG', 'PS2_HITCH_LOG', 'AT1_FUSE_DX12_SOURCE',
-                'AT1_GPU_SUBMISSION_DEPTH_QA', 'AT1_DX12_REPEAT_GRACE'):
+    for key in ('PS2_PRESENT_FAKE', 'PS2_PRESENT_LOG', 'PS2_HITCH_LOG',
+                'AT1_GPU_SUBMISSION_DEPTH_QA'):
         env.pop(key, None)
     env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
     if depth is not None:
@@ -218,7 +218,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
     def test_due_canonical_worker_turn_preserves_the_exact_source(self):
         proc = self.run_case(self.binary, 2, 'canonical-worker-turn')
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn('canonical worker turn: nonblocking ingress, wake, exact ACK PASS', proc.stdout)
+        self.assertIn('canonical worker turn: completed handoff and exact source ACK PASS', proc.stdout)
 
     def test_vulkan_fifo_acquire_releases_render_owner_until_the_exact_drawable(self):
         for scenario in ('vulkan-fifo-acquire', 'vulkan-fifo-acquire-resize',
@@ -279,68 +279,20 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('exact HUD, ordered original ACKs and future-pair isolation PASS', proc.stdout)
 
-    def test_held_prequeue_submits_before_its_exact_composite(self):
-        for scenario, receipt in (
-            ('held-prequeue', 'long record, early spare submit and exact composite PASS'),
-            ('held-prequeue-short', 'short runway preserves both originals PASS'),
-            ('held-prequeue-owner', 'native owner releases before exact ready wake and submit PASS'),
-        ):
-            with self.subTest(scenario=scenario):
-                with patch.dict(os.environ, {'AT1_MOTION_PRESENT_TRACE':'2001:2004',
-                                            'AT1_MOTION_PARALLEL_FINISH_QA':'0'}):
-                    proc = self.run_case(self.binary, 2, scenario)
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertIn(f'held prequeue: {receipt}', proc.stdout)
 
-    def test_parallel_motion_leaves_room_for_mandatory_sources(self):
-        for scenario in ('held-producer-pressure','held-native-pressure'):
-            with self.subTest(scenario=scenario):
-                with patch.dict(os.environ, {'AT1_MOTION_PRESENT_TRACE':'2001:2004'}):
-                    os.environ.pop('AT1_MOTION_PARALLEL_FINISH_QA',None)
-                    os.environ.pop('AT1_MOTION_RESERVE_HELD_QA',None)
-                    proc = self.run_case(self.binary, 2, scenario)
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertIn('source priorities and both exact originals PASS', proc.stdout)
 
-    def test_parallel_followup_preserves_intervening_source_runway(self):
-        for scenario, receipt in (('held-source-pressure','declined warm follow-up'),('held-source-room','two interiors')):
-            with self.subTest(scenario=scenario):
-                with patch.dict(os.environ, {'AT1_MOTION_PRESENT_TRACE':'2001:2004','AT1_MOTION_PARALLEL_FINISH_QA':'1',
-                                            'AT1_MOTION_RESERVE_HELD_QA':'0'}):
-                    proc = self.run_case(self.binary, 2, scenario)
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertIn(f'held source runway: {receipt} and exact B PASS', proc.stdout)
 
     def test_source_ledger_distinguishes_composite_and_retained_success(self):
-        for scenario, reason in (('held-source-pressure','retire-successor-due'),
-                                 ('held-source-room','retire-held-composite')):
-            with self.subTest(scenario=scenario):
-                with patch.dict(os.environ, {'AT1_HELD_SOURCE_LEDGER':'2001:2003','AT1_MOTION_PARALLEL_FINISH_QA':'1',
-                                            'AT1_MOTION_RESERVE_HELD_QA':'0'}):
-                    proc = self.run_case(self.binary, 2, scenario)
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertIn(f'[source-ledger] frame=2002 phase={reason} related=2003', proc.stderr)
-                self.assertNotIn('[source-ledger] frame=2002 phase=ack-shown', proc.stderr)
-                self.assertIn('[source-ledger] frame=2003 phase=retained-attempt', proc.stderr)
-                self.assertRegex(proc.stderr, r'frame=2003 phase=surface-(inline|post) ')
-                self.assertIn('[source-ledger] frame=2003 phase=ack-shown', proc.stderr)
-                self.assertNotIn('[source-ledger] frame=2004 ', proc.stderr)
-                self.assertRegex(proc.stderr, r'\[source-ledger-end\] records=[1-9][0-9]* omitted=0')
-
-    def test_reserving_exact_h_keeps_ordinary_sources_and_faster_motion(self):
-        scenarios=('reserve-h','reserve-h-retry','reserve-h-overlay','reserve-no-h','reserve-no-b',
-                   'reserve-native-pressure','held-source-room')
-        for scenario in scenarios:
-            with self.subTest(scenario=scenario):
-                with patch.dict(os.environ, {'AT1_MOTION_PRESENT_TRACE':'2001:2004'}):
-                    os.environ.pop('AT1_MOTION_PARALLEL_FINISH_QA',None)
-                    os.environ.pop('AT1_MOTION_RESERVE_HELD_QA',None)
-                    proc = self.run_case(self.binary, 2, scenario)
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                if scenario=='held-source-room':
-                    self.assertIn('two interiors and exact B PASS',proc.stdout)
-                    continue
-                self.assertIn('reserved exact H: ordinary B and exact accounting PASS',proc.stdout)
+        with patch.dict(os.environ, {'AT1_HELD_SOURCE_LEDGER':'2001:2003'}):
+            proc = self.run_case(self.binary, 2, 'held-transport')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('[source-ledger] frame=2002 phase=retire-held-composite related=2003', proc.stderr)
+        self.assertNotIn('[source-ledger] frame=2002 phase=ack-shown', proc.stderr)
+        self.assertIn('[source-ledger] frame=2003 phase=retained-attempt', proc.stderr)
+        self.assertRegex(proc.stderr, r'frame=2003 phase=surface-(inline|post) ')
+        self.assertIn('[source-ledger] frame=2003 phase=ack-shown', proc.stderr)
+        self.assertNotIn('[source-ledger] frame=2004 ', proc.stderr)
+        self.assertRegex(proc.stderr, r'\[source-ledger-end\] records=[1-9][0-9]* omitted=0')
 
     def test_motion_without_typed_author_preserves_source_ack_and_deadline(self):
         for mode in (0, 2):
@@ -348,13 +300,13 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                 proc = self.run_case(self.binary, mode, 'uncaptured-source')
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('uncaptured world source: three paced original ACKs PASS', proc.stdout)
-        for scenario in ('motion-no-candidate', 'clocked-fused'):
+        for scenario in ('motion-no-candidate', 'clocked-source'):
             with self.subTest(scenario=scenario):
                 proc = self.run_case(self.binary, 2, scenario)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('source without motion candidate: exact original ACK PASS', proc.stdout)
-                if scenario == 'clocked-fused':
-                    self.assertIn('source lock: fused and retained exact deadline PASS', proc.stdout)
+                if scenario == 'clocked-source':
+                    self.assertIn('source lock: exact native source deadline PASS', proc.stdout)
 
     def test_expired_vulkan_drawable_follows_original_admission_at_depth_two(self):
         for mode in (0, 1, 2):
@@ -380,10 +332,10 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
             self.assertIn('terminal source ACK 99 0', proc.stderr)
 
     def test_idle_repeats_preserve_source_ownership_and_last_queue_credit(self):
-        for mode, backend in RETAINED_VISIBILITY_ROUTES:
+        for mode in RETAINED_VISIBILITY_ROUTES:
             for depth in (None, 4):
-                with self.subTest(submit_thread=mode, backend=backend, depth=depth):
-                    proc = run_presentation_case(self.binary, mode, 'retained-visibility', backend, depth=depth)
+                with self.subTest(submit_thread=mode, depth=depth):
+                    proc = run_presentation_case(self.binary, mode, 'retained-visibility', depth=depth)
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
     def test_source_retention_handles_duplicate_skipped_and_rewound_frames(self):
@@ -393,31 +345,24 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('source retention: duplicate, skipped, rewind, progressive and reset PASS', proc.stdout)
 
-    def test_parallel_finish_retires_one_complete_ordered_ticket(self):
-        result = run_presentation_case(self.binary, 0, 'parallel-finish')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('atomic submit, partial failure and expiry PASS', result.stdout)
 
     def test_multiple_confirmed_holds_preserve_each_source_receipt_at_supported_rates(self):
         for hz in (120, 144, 165, 200, 240, 360):
             with self.subTest(hz=hz):
-                proc = self.run_case(self.binary, 2, 'held-chain', str(hz), '0', '0')
+                proc = self.run_case(self.binary, 2, 'held-chain', str(hz), '0')
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('ordered HUDs, exact B and bounded horizon PASS', proc.stdout)
-        for hz in (120, 240):
-            with self.subTest(prequeue=hz):
-                proc = self.run_case(self.binary, 2, 'held-chain', str(hz), '0', '1')
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        proc = self.run_case(self.binary, 2, 'held-chain', '360', '1', '0')
+        proc = self.run_case(self.binary, 2, 'held-chain', '360', '1')
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
-    def test_optional_dx12_finish_does_not_block_canonical_sources(self):
-        for mode in (0, 2):
-            with self.subTest(submit_thread=mode):
-                with patch.dict(os.environ, {'AT1_MOTION_PRESENT_TRACE': '104:110'}):
-                    proc = self.run_case(self.binary, mode, 'optional-finish')
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertIn('late disposal, canonical progress, exact in-window queue and ACK PASS', proc.stdout)
+
+    def test_recoverable_native_present_retires_source_and_preserves_owned_surface(self):
+        for mode in (0, 1, 2):
+            for where in ('surface-outdated', 'surface-lost'):
+                with self.subTest(submit_thread=mode, status=where):
+                    proc = self.run_case(self.binary, mode, where)
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertIn('Vulkan surface recovery: PASS', proc.stdout)
 
     def test_returned_device_loss_retires_exact_source_negatively(self):
         for mode in (0, 1, 2):
