@@ -69,6 +69,20 @@ def test_original_actor_visibility_and_packets(tmp_path):
                  'void run(Cpu &c) {\n'+field+'} }\n')
     with pytest.raises(ValueError,match='HSE transform source body drift'):
         hse_transform.instrument_unit(field_unit,raw_field.replace('L_001B5034:\n','L_001B5034:\n    // drift\n'))
+    for unit,(entry,stop,_,_,_,source,_) in hse_transform.PRIVATE_PRODUCERS.items():
+        original=(Path(generated)/unit).read_text()
+        native=hse_transform.instrument_unit(unit,original)
+        for variant,text in (('original',original),('native',native)):
+            body=hse_pose.scope(text,entry,stop)
+            body=re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
+                        r'boundary(c, \1);',body)
+            output+=(f'namespace {variant}_{source} {{ using namespace ps2;\n'
+                     'void boundary(Cpu &c,unsigned pc) {\n'
+                     'if(pc==0x341f68)original_hse_transform::identity(c);\n'
+                     'else observe_private_billboard_turn(c,pc);\n}\n'
+                     'void run(Cpu &c) {\n'+body+'} }\n')
+        with pytest.raises(ValueError,match='HSE transform source body drift'):
+            hse_transform.instrument_unit(unit,original.replace(f'L_{entry:08X}:\n',f'L_{entry:08X}:\n    // drift\n'))
     battle_unit='unit_0036.cpp'
     pc,first,last,witness,_=hse_transform.SHARED_PRODUCERS[battle_unit][0]
     battle_source=(Path(generated)/battle_unit).read_text()
@@ -91,10 +105,6 @@ def test_original_actor_visibility_and_packets(tmp_path):
              '\nL_00128724: c.pc=0; return; } }\n')
     authored = {n: effects.graph_unit(n, text) for n, text in motion.items()}
     authored = {n: hse_transform.instrument_unit(n,text) for n,text in authored.items()}
-    for name in hse_transform.PRODUCERS:
-        producer=(Path(generated)/name).read_text()
-        translated=hse_transform.instrument_unit(name,producer)
-        assert translated.count('c.vu0.vf[20]')==producer.count('c.vu0.vf[20]')-1
     warm = {name: residency.instrument_unit(name, text, data) for name, text in motion.items()}
     authored = {name: hse_pose.instrument_unit(name,text) for name,text in authored.items()}
     motion = {name: hse_pose.instrument_unit(name,hse_transform.instrument_unit(name,text)) for name,text in motion.items()}

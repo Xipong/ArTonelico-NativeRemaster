@@ -1,12 +1,16 @@
-"""Bind the original HSE scaling owner and its private clip matrix authors."""
+"""Bind HSE scaling and the original private billboard authors."""
 from hashlib import sha256
 
 from instrument_screen_font_units import exact
 
 
-PRODUCERS = {
-    'unit_000B.cpp': (0x12f9c4, 17, '773860366357b3625ee2dd220fd12eb68cf6e0501d10950082fcee3eb7722a4f'),
-    'unit_0020.cpp': (0x1806f8, 16, '88b0e769cb073813e52a776ae1da586d2ef5523b16748577c76c7adca9045c13'),
+PRIVATE_PRODUCERS = {
+    'unit_000B.cpp': (0x12f99c, 0x12fac4, 0x12f9c4, 0x12faac,
+                     '06e9fca7685a5bd208612c4f3564baaf7fb46eb34bdc9afe3e6b745668b3a930',
+                     'attached_actor', '    set32(c.r[15], 0u + 1u);'),
+    'unit_0020.cpp': (0x180658, 0x1808ac, 0x1806f8, 0x180878,
+                     'c2e6e54ff7b8757ac7820e8e5b1abd92b2f977a9a3e9755f34a3be8b9f344d7b',
+                     'animation_effect', '    set32(c.r[15], 0u + 1u);'),
 }
 FIELD_SETUP = '    set32(c.r[13], c.r[18].w[0] + 208u);'
 FIELD_END = '    set32(c.r[15], 0u + 1u);'
@@ -34,6 +38,28 @@ def authenticate(source, witness):
         raise ValueError('HSE transform source body drift')
 
 
+def private_billboard(name,text):
+    entry,stop,setup,drawn,witness,source,resume=PRIVATE_PRODUCERS[name]
+    begin=text.index(f'L_{entry:08X}:\n')
+    end=text.index(f'L_{stop:08X}:\n',begin)
+    original=text[begin:end]
+    authenticate(original,witness)
+    setup_label=f'L_{setup:08X}:\n'
+    before,contents=original.split(setup_label)
+    identity=before.rsplit('\n',2)[-2]+'\n'
+    if 'c.pc = 0x00341F68u' not in identity:
+        raise ValueError('HSE billboard identity owner drift')
+    before=exact(before,identity,'    c.budget -= 10;\n')
+    after=contents[contents.index(resume):]
+    draw_call=next(line for line in after.splitlines(keepends=True) if 'c.pc = 0x00127A88u' in line)
+    start=f'    ps2::at1_actor_projection::begin_{source}_turn(c);\n'
+    after=exact(after,draw_call,start+draw_call)
+    drawn_label=f'L_{drawn:08X}:\n'
+    after=exact(after,drawn_label,drawn_label+'    ps2::at1_actor_projection::finish_effect_turn(\n'
+                f'        c,ps2::at1_actor_projection::BillboardSource::{source});\n')
+    return text[:begin]+before+setup_label+after+text[end:]
+
+
 def field_sprite(text):
     begin=text.index('L_001B5034:\n')
     end=text.index('L_001B52C0:\n',begin)
@@ -57,13 +83,8 @@ def field_sprite(text):
 
 
 def instrument_unit(name,text):
-    if name in PRODUCERS:
-        entry,context,witness=PRODUCERS[name]
-        start=text.index(f'    set32(c.r[13], c.r[{context}].w[0] + 208u);',text.index(f'\nL_{entry:08X}:\n'))
-        end=text.index('    set32(c.r[15], 0u + 1u);',start)
-        source=text[start:end]
-        authenticate(source,witness)
-        return text[:start]+text[end:]
+    if name in PRIVATE_PRODUCERS:
+        return '#include "at1_actor_projection.hpp"\n'+private_billboard(name,text)
     if name in SHARED_PRODUCERS:
         if name=='unit_002D.cpp':
             text=field_sprite(text)
