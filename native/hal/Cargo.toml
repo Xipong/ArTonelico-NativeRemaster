@@ -1,5 +1,5 @@
 [package]
-name = "at1-wgpu-hal"
+name = "at1-vulkan-hal"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.87"
@@ -7,16 +7,14 @@ publish = false
 license = "MIT"
 
 [lib]
-name = "at1_wgpu_hal"
+name = "at1_vulkan_hal"
 crate-type = ["staticlib", "cdylib"]
 
 [dependencies]
-wgpu-hal = { version = "=30.0.2", features = ["vulkan", "dx12", "metal"] }
-wgpu-types = { version = "=30.0.2", features = ["counters"] }
 naga = { version = "=30.0.2", features = ["wgsl-in", "spv-out"] }
 spirv = "0.4"
-ash = "0.38"
-raw-window-handle = "0.6"
+ash = "=0.38.0"
+gpu-allocator = { version = "=0.28.0", default-features = false, features = ["std", "vulkan"] }
 parking_lot = "0.12"
 log = "0.4"
 
