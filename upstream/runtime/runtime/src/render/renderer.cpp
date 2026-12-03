@@ -314,6 +314,12 @@ bool valid_screen(const screen_source::Draw &draw) {
     if((first_u || past_u) && (!draw.textured || !draw.texture.image || !draw.fixed_uv || draw.canvas || draw.paint ||
                   draw.topology!=T::rectangle || first_u>=past_u ||
                   std::min(draw.vertices[0].v,draw.vertices[1].v)<8))return false;
+    if(draw.linear_cell) {
+        const auto [left,top,right,bottom]=*draw.linear_cell;
+        if(!draw.textured || !draw.texture.image || !draw.fixed_uv || draw.canvas || draw.paint || first_u || past_u ||
+           draw.topology!=T::rectangle || left>right || top>bottom || right>1023 || bottom>1023 ||
+           draw.vertices[0].u<8 || draw.vertices[0].v<8 || draw.vertices[1].u<8 || draw.vertices[1].v<8)return false;
+    }
     if(draw.paint) {
         const auto &paint=*draw.paint;
         const auto &texture=paint.texture;
@@ -756,6 +762,13 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
     state.prim=std::uint64_t(draw.topology) | (draw.smooth?8u:0u) | (draw.textured?16u:0u) |
         (draw.fog?32u:0u) | (draw.blend?64u:0u) | (draw.antialias?128u:0u) |
         (draw.fixed_uv?256u:0u) | (draw.context<<9);
+    if(draw.linear_cell) {
+        const auto [left,top,right,bottom]=*draw.linear_cell;
+        auto &c=state.ctx[draw.context];
+        c.tex1=0x60; // linear magnification and minification at level zero
+        c.clamp=0xau | (std::uint64_t(left)<<4) | (std::uint64_t(right)<<14) |
+            (std::uint64_t(top)<<24) | (std::uint64_t(bottom)<<34);
+    }
     const at1::hud_source::Scope hud(draw.hud ? &*draw.hud : nullptr);
     if(draw.canvas) {
         const char *reason=nullptr;
@@ -772,6 +785,12 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
         const auto &v=draw.vertices[i];
         vertices[i]={v.x,v.y,v.z,std::uint8_t(v.rgba),std::uint8_t(v.rgba>>8),
             std::uint8_t(v.rgba>>16),std::uint8_t(v.rgba>>24),v.q,v.s,v.t,v.u,v.v,v.fog};
+        if (draw.linear_cell) {
+            // Fixed UVs name integer GS samples. Use the cell edges with
+            // centered drawable samples, then clamp every linear tap to the cell.
+            vertices[i].u-=8;
+            vertices[i].v-=8;
+        }
     }
     const auto emit=[&](const Vertex *v,unsigned count) {
         const auto [first_u,past_u]=draw.sample_u;

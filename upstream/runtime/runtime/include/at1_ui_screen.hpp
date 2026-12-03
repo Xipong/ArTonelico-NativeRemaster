@@ -46,6 +46,27 @@ inline unsigned capture_extent(bool vertical) {
         throw std::runtime_error("Captured UI texture has no explicit source extent");
     return vertical?lease->spec.height:lease->spec.width;
 }
+inline void dialogue_frame_corner(unsigned sprite,screen_source::Draw &draw) {
+    // These are the four AT_WINDOW1_1 body corners and two speaker-band
+    // end caps, not the rectangular fills. All six have their own atlas cell.
+    std::array<std::uint16_t,4> cell;
+    switch (sprite) {
+    case 0x410dd0: cell={0,184,23,207}; break;
+    case 0x410df8: cell={48,184,71,207}; break;
+    case 0x410e48: cell={0,232,23,255}; break;
+    case 0x410e70: cell={48,232,71,255}; break;
+    case 0x410d80: cell={72,229,95,255}; break;
+    case 0x410da8: cell={120,229,143,255}; break;
+    default: return;
+    }
+    const auto &a=draw.vertices[0],&b=draw.vertices[1];
+    const auto [left,top,right,bottom]=cell;
+    constexpr scene_source::ImageSource atlas{0xadeae0u+43u*320u,0,0};
+    if (ld16(sprite)!=43 || draw.texture.image!=atlas || a.u!=left*16u+8 || a.v!=top*16u+8 ||
+        b.u!=right*16u+24 || b.v!=bottom*16u+24 ||
+        b.x-a.x!=(right-left+1)*16u || b.y-a.y!=(bottom-top+1)*16u)return;
+    draw.linear_cell=cell;
+}
 inline screen_source::Draw sprite(Cpu &c,Writer writer) {
     const bool stretched=writer==Writer::stretched,burst=writer==Writer::burst;
     const auto source=c.r[burst?16:17].w[0];
@@ -77,6 +98,7 @@ inline screen_source::Draw sprite(Cpu &c,Writer writer) {
     }
     vertex(draw.vertices[0],xy(x,y,z),uv0,rgbaq);
     vertex(draw.vertices[1],xy(x1,y1,z),uv1,rgbaq);
+    if (writer==Writer::sprite)dialogue_frame_corner(source,draw);
     return draw;
 }
 // 113e98's unrotated branch has already resolved mirroring and source scale.

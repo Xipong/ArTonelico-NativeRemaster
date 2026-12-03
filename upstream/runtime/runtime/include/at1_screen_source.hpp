@@ -45,6 +45,7 @@ struct Draw {
     std::optional<::at1::native_ui::Canvas> canvas;
     std::optional<ImagePaint> paint;
     std::array<std::uint16_t,2> sample_u{}; // half-open texel span in the original UV period
+    std::optional<std::array<std::uint16_t,4>> linear_cell; // inclusive atlas bounds for a native screen quad
     std::uint64_t frame{};
 };
 // Shares the renderer's world-work queue. A successful call owns a copy of
