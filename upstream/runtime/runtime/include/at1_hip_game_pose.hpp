@@ -4,6 +4,7 @@
 #include "at1_model_transform.hpp"
 #include "at1_scene_camera.hpp"
 #include "ps2/fpu.hpp"
+#include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include <algorithm>
