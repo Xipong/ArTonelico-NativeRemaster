@@ -1,5 +1,32 @@
 // Immutable native image/palette resource views. The source owner supplies
 // every identity; physical graphics addresses never participate in lookup.
+struct TextureSelection {
+    scene_source::ImageSource image;
+    scene_source::PaletteSource palette;
+    std::array<scene_source::ImageSource,6> mips{};
+    std::uint32_t width,height,format,palette_format,levels,texa;
+    bool aem;
+    bool operator==(const TextureSelection &) const =default;
+};
+
+struct TextureSelections {
+    struct Entry {
+        std::uint64_t revision{};
+        TextureSelection selection{};
+        std::weak_ptr<const owned_image::Texture> lease;
+    };
+    std::array<Entry,128> entries{};
+
+    Entry &at(const TextureSelection &selection) noexcept {
+        const auto id=selection.image.object^(selection.palette.image.object<<1);
+        const auto hash=(id^(id>>16)^(id>>32))*0x9e3779b97f4a7c15ull;
+        const auto variant=selection.image.bank+17u*selection.palette.first+5u*selection.palette.image.bank;
+        return entries[((hash>>32)^variant)&(entries.size()-1)];
+    }
+
+};
+TextureSelections g_texture_selections;
+
 void reset_native_images() {
     g_image_bindings.clear();g_native_images.clear();g_palette_views.clear();
     g_image_publications=0;
@@ -44,17 +71,26 @@ owned_image::TextureLease bind_native_image(const std::uint32_t *s,const std::ui
             std::max(bounds&1023u,(bounds>>16)&1023u)));
         return value;
     };
-    owned_image::Texture texture;
-    texture.width=dimension(s[15]&255u,(s[7]>>24)&3u,s[18]);
-    texture.height=dimension(s[15]>>8,(s[7]>>26)&3u,s[19]);
-    texture.levels=mip ? 1+mip_top_of(mip) : 1;
-    texture.texa=s[20];texture.aem=s[0]&32768u;
     const auto psm=s[14];
     const bool four=psm==PSMT4 || psm==PSMT4HL || psm==PSMT4HH;
     const bool indexed=four || psm==PSMT8 || psm==PSMT8H;
     const auto colors=four ? 16u : 256u;
+    TextureSelection selection{source,indexed ? palette_source : scene_source::PaletteSource{}, {},
+        dimension(s[15]&255u,(s[7]>>24)&3u,s[18]),dimension(s[15]>>8,(s[7]>>26)&3u,s[19]),
+        psm,indexed ? s[16] : 0u,mip ? 1+mip_top_of(mip) : 1,s[20],bool(s[0]&32768u)};
+    const auto extra_levels=selection.levels-1;
+    if(extra_levels>selection.mips.size() || extra_levels>mip_sources.size())return refuse();
+    std::copy_n(mip_sources.begin(),extra_levels,selection.mips.begin());
+    auto &entry=g_texture_selections.at(selection);
+    const auto revision=g_native_images.image_generation();
+    if (entry.revision==revision && entry.selection==selection)
+        if (auto lease=entry.lease.lock())return lease;
+
+    owned_image::Texture texture;
+    texture.width=selection.width;texture.height=selection.height;
+    texture.levels=selection.levels;texture.texa=selection.texa;texture.aem=selection.aem;
     if(indexed) {
-        texture.palette_format=s[16];
+        texture.palette_format=selection.palette_format;
         if(!palette_source || palette_source.count<colors)return refuse();
         const auto &key=palette_source.image;
         const auto image=g_native_images.find({key.object,key.part,key.bank});
@@ -64,14 +100,17 @@ owned_image::TextureLease bind_native_image(const std::uint32_t *s,const std::ui
     }
     for(unsigned i=0;i<texture.levels;++i) {
         const auto w=std::max(1u,(texture.width+(1u<<i)-1)>>i),h=std::max(1u,(texture.height+(1u<<i)-1)>>i);
-        const auto identity=!i ? source : i<=mip_sources.size() ? mip_sources[i-1] : scene_source::ImageSource{};
+        const auto identity=!i ? source : selection.mips[i-1];
         if(!identity)return refuse();
         auto image=g_native_images.find({identity.object,identity.part,identity.bank});
         if(!image || image->format!=psm || image->width<w || image->height<h)return refuse();
         texture.images[i]=std::move(image);
     }
     const auto key=texture.key();
-    if(auto it=g_image_bindings.find(key);it!=g_image_bindings.end())if(auto value=it->second.lock())return value;
+    if(auto it=g_image_bindings.find(key);it!=g_image_bindings.end())if(auto value=it->second.lock()) {
+        entry={revision,selection,value};
+        return value;
+    }
     // The admitted lease certifies coverage of the exact cropped palette.
     if(indexed) {
         for(unsigned i=0;i<colors;++i)
@@ -79,5 +118,6 @@ owned_image::TextureLease bind_native_image(const std::uint32_t *s,const std::ui
     }
     auto value=std::make_shared<const owned_image::Texture>(std::move(texture));
     g_image_bindings[key]=value;
+    entry={revision,selection,value};
     return value;
 }

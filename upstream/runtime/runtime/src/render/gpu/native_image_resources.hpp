@@ -95,11 +95,16 @@ class Registry {
     std::map<SourceKey, std::shared_ptr<const Image>> images_;
     std::unordered_map<std::size_t, std::vector<std::weak_ptr<const Palette>>> palettes_;
     std::uint64_t next_id_{1}, next_revision_{1};
+    std::uint64_t image_generation_{1};
     unsigned palette_insertions_{};
 
     static std::uint64_t take(std::uint64_t &next) {
         if (!next) throw std::overflow_error("Native image identity exhausted");
         return next++;
+    }
+    void change_images() {
+        if (image_generation_==UINT64_MAX) throw std::overflow_error("Native image generation exhausted");
+        ++image_generation_;
     }
     static bool payload_equal(const Image &image, Upload upload,
                               std::span<const std::uint8_t> bytes, bool odd_nibble) {
@@ -122,11 +127,17 @@ public:
     Registry() = default;
     Registry(const Registry &) = delete;
     Registry &operator=(const Registry &) = delete;
+    std::uint64_t image_generation() const noexcept {return image_generation_;}
     std::shared_ptr<const Image> find(SourceKey key) const {
         const auto found = images_.find(key);
         return found == images_.end() ? nullptr : found->second;
     }
-    void release(SourceKey key) { images_.erase(key); }
+    void release(SourceKey key) {
+        const auto found=images_.find(key);
+        if (found==images_.end()) return;
+        change_images();
+        images_.erase(found);
+    }
     void release_object(std::uint64_t object) {
         release_object_ordered(object,[] {});
     }
@@ -135,6 +146,7 @@ public:
         if(first==images_.end() || (object && first->first.object!=object))return false;
         const auto last=object ? images_.upper_bound({object,UINT32_MAX,UINT32_MAX}) : images_.end();
         before_change();
+        change_images();
         images_.erase(first,last);
         return true;
     }
@@ -146,7 +158,7 @@ public:
         bool changed=false;
         for(auto it=images_.begin();it!=images_.end();) {
             if(!matches(it->first)) {++it;continue;}
-            if(!changed) {before_change();changed=true;}
+            if(!changed) {before_change();change_images();changed=true;}
             it=images_.erase(it);
         }
         return changed;
@@ -166,6 +178,7 @@ public:
                 throw std::invalid_argument("invalid saved native image");
     }
     void clear() {
+        if (!images_.empty()) change_images();
         images_.clear(); palettes_.clear(); palette_insertions_ = 0;
         // Retained consumers can outlive a reset; never reuse their IDs.
     }
@@ -216,6 +229,7 @@ public:
         }
         value->id = previous == images_.end() ? take(next_id_) : previous->second->id;
         value->revision = take(next_revision_);
+        change_images();
         images_.insert_or_assign(key, value);
         return value;
     }
