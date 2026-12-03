@@ -171,6 +171,7 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_audio_trace.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_audio_loop_contract.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_hse_owner_epoch.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_timeline.hpp"
         runtime/src/iop/native_lossless_music.cpp
         runtime/src/iop/native_lossless_game.cpp
         "${AT1_NATIVE_SOURCE_DIR}/at1_pointer.cpp"

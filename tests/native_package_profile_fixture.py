@@ -166,6 +166,7 @@ def install(test, port, project, put, json_put):
             hooks['asset_instrumenter'] = port.binding(test.project / 'tools/instrument_effect_asset_units.py')
             hooks['glyph_instrumenter'] = port.binding(test.project / 'tools/instrument_glyph_cache_units.py')
             hooks['hse_screen_instrumenter'] = port.binding(test.project / 'tools/instrument_hse_screen_writers.py')
+            hooks['hse_timeline_instrumenter'] = port.binding(test.project / 'tools/instrument_hse_timeline.py')
             hooks['binding'] = {'path': authored_binding, **port.binding(json_put(test.root, authored_binding, record))}
         elif mode == 'screen':
             import importlib.util

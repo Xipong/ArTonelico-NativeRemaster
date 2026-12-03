@@ -607,7 +607,9 @@ def graph_unit(name, text, profile=PRODUCTION):
     if name=='unit_000A.cpp':
         text=replace_actor_projector(text)
     text=instrument_battle_body(name,text)
-    return OWNER+(INGRESS if name in HSE_MOTION_ABI else '')+hse_motion_unit(name,text)
+    from instrument_hse_timeline import transform as native_hse_timeline
+    text=native_hse_timeline(name,hse_motion_unit(name,text))
+    return OWNER+(INGRESS if name in HSE_MOTION_ABI else '')+text
 
 
 def plan(source, elf, *, profile=PRODUCTION):

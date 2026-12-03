@@ -5,6 +5,7 @@
 #include "at1_hip_scene.hpp"
 #include "at1_actor_projection.hpp"
 #include "at1_game_cadence.hpp"
+#include "at1_hse_timeline.hpp"
 #include "at1_field_collision.hpp"
 #include "at1_room_objects_source.hpp"
 #include "at1_model_collection.hpp"
@@ -689,6 +690,7 @@ void retire_native_timeline(bool replacing_elf) {
     ::at1::field::active_room_objects.clear();
     at1_effect_graph_cut::cancel();
     at1_actor_projection::reset();
+    at1_hse_timeline::reset();
     at1_model_collection::reset();
     scene_source::world_epoch.fetch_add(1,std::memory_order_acq_rel);
     // ELF and state loads may replace RAM without going through guest stores.
