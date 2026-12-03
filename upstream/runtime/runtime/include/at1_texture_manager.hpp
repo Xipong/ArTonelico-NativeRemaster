@@ -80,6 +80,11 @@ inline bool palette_ready(unsigned address) {
     return at1_tim2_transfer::published({address==at1_glyph_cache::descriptor ?
         at1_glyph_cache::object : address,1,ld16(address+304)});
 }
+inline void select_palette(unsigned address,std::uint16_t bank) {
+    if(ld16(address+304)==bank)return;
+    st16(address+304,bank);
+    at1_tim2_transfer::changed_descriptor(address);
+}
 inline scene_source::PaletteSource palette_source(unsigned address,std::uint64_t tex0) {
     if(!span(address,stride))throw std::runtime_error("Invalid source palette descriptor");
     if(address==at1_glyph_cache::descriptor)return at1_glyph_cache::palette_source(tex0);

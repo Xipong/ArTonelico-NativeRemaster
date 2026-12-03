@@ -1,0 +1,79 @@
+#pragma once
+
+#include "at1_scene_source.hpp"
+#include "ps2/memory.hpp"
+#include <cstring>
+#include <optional>
+
+namespace ps2::at1_qmap_records {
+
+struct Layout { unsigned bytes,handle,flags,fog,tag; };
+inline constexpr std::array<Layout,5> layouts{{
+    {45,32,36,37,0x992c58},
+    {77,64,68,69,0x992c78},
+    {39,20,30,31,0x992c98},
+    {59,40,50,51,0x992cd8},
+    {52,20,24,44,0x992cb8},
+}};
+
+inline bool span(unsigned address,unsigned size) noexcept {
+    return address && size<=kRamSize && address<=kRamSize-size;
+}
+
+template<class T> inline T word(const std::uint8_t *data) noexcept {
+    T value;
+    std::memcpy(&value,data,sizeof value);
+    return value;
+}
+
+inline bool rectangle(unsigned kind) noexcept {return kind==0 || kind==2 || kind==4;}
+
+inline unsigned mesh_bytes(unsigned kind) noexcept {
+    return (kind<2 ? 16u : 10u)*(rectangle(kind) ? 2u : 4u);
+}
+
+inline void decode(scene_source::WorldGeometry &mesh,unsigned kind,const std::uint8_t *data) {
+    mesh.count=rectangle(kind) ? 2 : 4;
+    mesh.topology=rectangle(kind) ? scene_source::WorldTopology::rectangle : scene_source::WorldTopology::strip;
+    for(unsigned i=0;i<mesh.count;++i) {
+        auto &v=mesh.vertices[i];
+        v.local[3]=1.f;
+        v.rgba=0x80808080u;
+        for(unsigned axis=0;axis<3;++axis) {
+            v.local[axis]=kind<2 ? word<float>(data+12*i+4*axis) :
+                float(word<std::int16_t>(data+10*i+4+2*axis));
+        }
+        for(unsigned axis=0;axis<2;++axis) {
+            const auto offset=kind<2 ? 12*mesh.count+4*i+2*axis : 10*i+2*axis;
+            v.uv[axis]=float(word<std::int16_t>(data+offset))/16.f;
+        }
+    }
+}
+
+struct Cell {
+    std::int32_t left{},top{},right{},bottom{};
+    bool operator==(const Cell &) const = default;
+};
+
+inline std::optional<Cell> cell(const std::uint8_t *row) noexcept {
+    const Cell value{word<std::uint16_t>(row+2),word<std::uint16_t>(row+4),
+                     word<std::uint16_t>(row+6),word<std::uint16_t>(row+8)};
+    if(value.left>value.right || value.top>value.bottom ||
+       word<std::uint16_t>(row+10)!=value.right-value.left+1 ||
+       word<std::uint16_t>(row+12)!=value.bottom-value.top+1)return {};
+    return value;
+}
+
+inline std::optional<std::array<std::int32_t,4>> atlas_bounds(
+    const scene_source::WorldGeometry &geometry,const Cell &cell,bool rectangle) {
+    for(unsigned i=0;i<geometry.count;++i) {
+        const auto &uv=geometry.vertices[i].uv;
+        const bool right=rectangle ? i!=0 : (i&1)!=0;
+        const bool bottom=rectangle ? i!=0 : (i&2)!=0;
+        if(uv[0]!=float(right ? cell.right+1 : cell.left) ||
+           uv[1]!=float(bottom ? cell.bottom+1 : cell.top))return {};
+    }
+    return std::array{cell.left,cell.top,cell.right,cell.bottom};
+}
+
+} // namespace ps2::at1_qmap_records

@@ -478,10 +478,18 @@ def instrument_qmap_field_basis(source,image=None):
     call='    { c.r[31].sd[0] = static_cast<std::int32_t>(0x001B02D8u);'
     if body.count(call)!=1:raise ValueError('Qmap field-scene dispatch drift')
     owned=('L_001B0218:\n'
-           '    ps2::at1_qmap_atlas::prepare_field_scene_basis(c);\n'
            '    if (!ps2::at1_qmap_atlas::route_field_scene_item<unit_0017>(c,depth)) '
            f'{{ {projector}.end(); return; }}\n')
     source = source.replace(body,owned,1)
+    for pc in (0x1b01ec,0x1b02d8):
+        label=f'L_{pc:08X}:\n'
+        start=source.index(label)+len(label)
+        read='set32(c.r[15], ld32((c.r[16].w[0])));'
+        first=source.index(read,start)
+        if source.find('\nL_',start,first)!=-1:
+            raise ValueError('Qmap field roster cursor drift')
+        source=source[:first]+source[first:].replace(
+            read,'set32(c.r[15], ps2::at1_qmap_atlas::field_room_has_placement(c));',1)
     member, bounds = (block(source,lo,hi) for lo,hi,_,_ in (FIELD_REGISTRY_MEMBER, FIELD_REGISTRY_BOUNDS))
     for body,(lo,hi,aot,elf) in ((member, FIELD_REGISTRY_MEMBER), (bounds, FIELD_REGISTRY_BOUNDS)):
         if sha(body.encode())!=aot or (image is not None and sha(image.read(lo,hi-lo))!=elf):

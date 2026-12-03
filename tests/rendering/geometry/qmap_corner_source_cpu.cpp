@@ -390,6 +390,148 @@ static void static_units17(Cpu &c,unsigned entry,unsigned depth) {
     }
 }
 
+static void exercise_registered_room_qmap() {
+    constexpr unsigned owner=0x1740000,roster=0x1750000,meshes=0x1760000;
+    constexpr unsigned descriptors=0x1770000,rows=0x1780000,pixels=0x1790000;
+    constexpr unsigned count=15,texture=at1_texture_manager::descriptors+320*7,
+        cold=texture+320,multi=texture+640,linear=texture+960;
+    auto &rooms=at1_field_rooms::rooms;
+    rooms.clear();
+    fill_ram(roster,0,48*(count+1));
+    fill_ram(owner,0,44);
+    st32(owner+4,29);st16(owner+16,count);st32(owner+20,roster);st32(owner+40,256);
+    for(unsigned i=0;i<count;++i) {
+        const auto kind=i%5,entry=roster+48*i,mesh=meshes+128*i;
+        seed(kind,false);
+        std::memcpy(PS2_RAM+mesh,PS2_RAM+data,128);
+        const auto layout=at1_qmap_atlas::world_records[kind];
+        st8(mesh+layout.fog+3,255);st8(mesh+layout.fog+7,255);
+        st32(entry,descriptors+16*i);st8(entry+32,kind);st32(entry+36,mesh);
+        st32(entry+16,std::bit_cast<unsigned>(float(100*i)));
+        st32(entry+28,std::bit_cast<unsigned>(1.f));
+        st32(descriptors+16*i,rows+20*i);
+        st32(descriptors+16*i+12,i<5 || i>=10 ? 50 : 51);
+        std::memcpy(PS2_RAM+rows+20*i,PS2_RAM+row,20);
+        if(i==10)st16(mesh+layout.handle,2);
+        if(i==11)st16(mesh+layout.handle,9);
+        if(i==12)st16(rows+20*i+14,256);
+        if(i==13)st16(mesh+layout.handle,10);
+        if(i==5) {
+            st16(mesh+layout.handle,8);
+            st16(rows+20*i,8);
+        }
+    }
+    st8(0xd10de0+19,0);st8(0xd10de0+51,0);
+    st32(context+656,1);st32(context+660,1);
+    st16(texture+82,1);st16(texture+16,0);st64(texture+32,0);
+    st16(cold+82,1);st16(cold+16,0);st16(cold+8,0x13);
+    st16(cold+22,4);st16(cold+24,4);st32(cold+96,pixels);st64(cold+32,0);
+    st16(multi+82,1);st16(multi+16,2);
+    st16(linear+82,1);st16(linear+16,1);st64(linear+32,1ull<<55);
+    at1_tim2_transfer::invalidate(cold);
+    publish(texture,false);
+    rooms.publish(owner);
+
+    static std::shared_ptr<const at1_geometry::WorldPlacementRoster> held;
+    static scene_source::WorldRoomView room_view;
+    static unsigned first_seen,count_seen;
+    static std::uint64_t sample_seen;
+    at1_geometry::world_room_submit.store(+[](Cpu &,
+        const std::shared_ptr<const at1_geometry::WorldPlacementRoster> &placements,
+        const std::shared_ptr<const scene_source::Camera> &camera,unsigned first,unsigned size,
+        const scene_source::WorldRoomView &view) {
+        held=placements;room_view=view;first_seen=first;count_seen=size;sample_seen=camera->sample;
+        for(const auto &item:std::span(*placements).subspan(first,size))
+            check(item && item->image_source && scene_source::valid(*item,camera.get()),"bound material receipt");
+        return true;
+    });
+    screen_source::submit_material.store(+[](Cpu &,const scene_source::WorldMaterial &){return true;});
+    const auto run=[&](unsigned index,int budget=10000,unsigned room_index=0) {
+        Cpu c{};
+        c.budget=budget;
+        set32(c.r[16],roster+48*index);set32(c.r[17],room_index);set32(c.r[22],context);set32(c.r[29],stack);
+        check(at1_qmap_atlas::submit_room_segment(c,0) && c.pc==0x1b02d8 &&
+              c.r[16].w[0]==roster+48*(index+count_seen-1),"native room range resumes at its visited endpoint");
+        return c;
+    };
+    run(0,0);check(count_seen==1 && first_seen==0 && !at1_texture_manager::image_ready(cold),
+          "the source budget permits one member and does not upload a later texture");
+    run(0);check(count_seen==5 && first_seen==0 && !at1_texture_manager::image_ready(cold),
+          "the first unbound resource splits its source order");
+    run(5);check(count_seen==5 && first_seen==5 && at1_texture_manager::image_ready(cold),
+          "the resource is prepared when its placement is actually visited");
+    const auto stable=held;
+    for(unsigned i=0;i<10;++i) {
+        const auto &member=*stable->at(i);
+        const auto &mesh=*member.geometry;
+        check(mesh.count==(i%5==1 || i%5==3 ? 4u : 2u) &&
+              mesh.vertices[0].local==scene_source::Vector{12,16,2,1} &&
+              mesh.vertices[0].uv==std::array{8.f,12.f},"all five room formats publish authored XYZ and UV");
+        check(bool(member.atlas_cell)==(i<5),"only matching Type 50 charts own an atlas cell");
+    }
+    const auto first_pair=sample_seen;
+    st32(context+128,std::bit_cast<unsigned>(4.f));st32(0xc265d0,111);
+    st32(context+336,std::bit_cast<unsigned>(2.f));
+    run(0);
+    check(held==stable && first_pair!=sample_seen && count_seen==10 &&
+          room_view.billboard[0][0]==2.f && (room_view.rgba&255u)==111 &&
+          room_view.authored_alpha && ((held->at(4)->tint>>24)==91),
+          "camera, tint and billboard use a new view of the same room and preserve compact alpha");
+    for(unsigned i=10;i<14;++i) {
+        Cpu c{};
+        set32(c.r[16],roster+48*i);
+        check(!at1_qmap_atlas::submit_room_segment(c,0) && c.r[16].w[0]==roster+48*i,
+              "the special author still owns its position in the room order");
+    }
+    run(14);check(first_seen==0 && count_seen==1,"one placement after the material boundary is native");
+
+    Cpu effect{};
+    set32(effect.r[4],roster+48+16);
+    set32(effect.r[5],173);
+    effect.f[12]=std::bit_cast<unsigned>(1.f);
+    rooms.approach(effect);
+    run(0);check(count_seen==1,"the spatial effect creates an appearance boundary");
+    run(1);check(count_seen==1 && room_view.fog==173 && held==stable,
+          "proximity changes only the effected placement's appearance");
+
+    st32(0x58eba8,callback);
+    run(0);check(count_seen==1 && room_view.fog==197 && held==stable && calls.back()[0]==callback,
+          "the live ambient fog author remains ordered without recreating the placement");
+    st32(0x58eba8,0);
+    st32(at1_qmap_atlas::field_light::anchor_slot,context);
+    fill_ram(at1_qmap_atlas::field_light::slots,0,32);
+    st8(at1_qmap_atlas::field_light::slots+16,137);
+    st8(at1_qmap_atlas::field_light::slots+18,1);
+    st8(at1_qmap_atlas::field_light::slots+19,1);
+    run(0);check(count_seen==1 && room_view.fog==137 && held==stable,
+          "an active field light preserves the retail shared-anchor attenuation");
+    st8(at1_qmap_atlas::field_light::slots+19,0);
+
+    publish(multi,false);
+    at1_tim2_transfer::invalidate(multi);
+    run(0);check(held==stable,"an unrelated texture retirement leaves the room lease alone");
+    at1_tim2_transfer::invalidate(texture);
+    st64(texture+32,1ull<<34);
+    publish(texture,false);
+    run(0);
+    check(held!=stable && held->at(0)->tex0==1ull<<34 && stable->at(0)->tex0==0 &&
+          held->at(5)==stable->at(5) && held->at(0)->geometry==stable->at(0)->geometry,
+          "texture replacement changes only its own material bindings and retains queued versions");
+
+    const auto old_lifetime=stable->front()->lifetime;
+    rooms.retire(0);
+    check(!rooms.at(0) && stable->front()->geometry->vertices[0].uv==std::array{8.f,12.f},
+          "room release leaves queued immutable leases valid");
+    rooms.publish(owner);
+    run(0,10000,1);
+    check(held->front()->lifetime!=old_lifetime,
+          "reusing the same source address starts a new room lifetime");
+    rooms.clear();
+    at1_geometry::world_room_submit.store(nullptr);
+    screen_source::submit_material.store(nullptr);
+    held.reset();
+}
+
 template<unsigned Kind>
 static void exercise_inactive_light() {
     constexpr unsigned flags=data+(Kind==0 ? 36 : 68);
@@ -811,6 +953,7 @@ int main(int argc,char **argv) {try {
     exercise_inactive_light<0>();exercise_inactive_light<1>();
     for(unsigned kind:{0u,1u,2u,3u,4u})exercise_static_qmap_section(kind);
     exercise_static_qmap_section(0,true);
+    exercise_registered_room_qmap();
     exercise<0>();exercise<1>();exercise<2>();exercise<3>();exercise<4>();
     std::puts("persistent Qmap: five source formats, callbacks, checkpoints, 20 capture policies, 40 display aliases, camera reuse, dirty geometry and allocation lifetimes passed");
     return 0;

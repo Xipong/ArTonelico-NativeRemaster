@@ -60,6 +60,8 @@ RESOURCE_PROJECT_ADAPTERS = (
 RESOURCE_RUNTIME_ADAPTERS = ('upstream/runtime/runtime/include/at1_scene_source.hpp',
                              'upstream/runtime/runtime/include/at1_field_rooms.hpp',
                              'upstream/runtime/runtime/include/at1_qmap_material.hpp',
+                             'upstream/runtime/runtime/include/at1_room_qmap.hpp',
+                             'upstream/runtime/runtime/include/at1_qmap_records.hpp',
                              'upstream/runtime/runtime/include/source_memory_revision.hpp',
                              'upstream/runtime/runtime/include/at1_display_source.hpp',
                              'upstream/runtime/runtime/include/at1_native_capture_source.hpp',

@@ -4046,7 +4046,8 @@ void draw_raster_band(const State &state,const Vertex *vertices,
 
 
 void draw_world_geometry(const State &state,const scene_source::WorldDraw &source,const scene_source::Camera *camera,
-                         std::optional<std::uint64_t> frame,const scene_source::WorldActorPose *actor) {
+                         std::optional<std::uint64_t> frame,const scene_source::WorldActorPose *actor,
+                         const scene_source::WorldRoomView *room) {
     if (!g_pc_scene || !scene_source::valid(source,camera))
         throw std::logic_error("invalid persistent scene submission");
     // Bind the current native target and immutable source material before drawing.
@@ -4058,6 +4059,12 @@ void draw_world_geometry(const State &state,const scene_source::WorldDraw &sourc
         draw.object.source.camera=*camera;
     }
     if (actor) scene_source::apply_actor_pose(draw.object,*actor);
+    if (room) {
+        draw.object.source.billboard=room->billboard;
+        draw.object.tint=room->authored_alpha
+            ? (room->rgba&0xffffffu)|(source.tint&0xff000000u) : room->rgba;
+        draw.object.fog=room->fog;
+    }
     const std::uint64_t attr=source.prim;
     const auto &material=state.ctx[(attr>>9)&1u];
     make_setup(state,attr,draw.setup.data(),&material);

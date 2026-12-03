@@ -1,5 +1,6 @@
 #pragma once
 
+#include "at1_room_qmap.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
@@ -33,6 +34,7 @@ public:
         unsigned roster{}, roster_end{}, reject_first{};
         std::int16_t group{}, subgroup{};
         std::array<std::int16_t,4> extent{};
+        at1_room_qmap::Plan qmap;
 
         [[nodiscard]] bool active() const { return (flags&0x100u)!=0; }
         [[nodiscard]] bool ordered() const { return (flags&0x200u)!=0; }
@@ -60,6 +62,7 @@ public:
         addresses_.clear();
         rejected_steps_.clear();
         qmap_materials_.clear();
+        qmap_textures_.clear();
         proximity_.clear();
         indexed_=false;
     }
@@ -79,7 +82,14 @@ public:
                 rejected_steps_.erase(placement);
                 qmap_materials_.erase(placement);
             }
-            rooms_[index].address=0;
+            for(const auto &section:room->qmap.segments)
+                for(const auto &binding:section.texture_members) {
+                    if(auto it=qmap_textures_.find(binding.first);it!=qmap_textures_.end()) {
+                        std::erase_if(it->second,[=](const auto &location) {return location.first==index;});
+                        if(it->second.empty())qmap_textures_.erase(it);
+                    }
+                }
+            rooms_[index]={};
             indexed_=false;
         }
     }
@@ -132,9 +142,21 @@ public:
         return it->second;
     }
 
+    void qmap_texture_changed(unsigned texture) const {
+        if(!texture) {
+            for(const auto &room:rooms_)
+                for(const auto &segment:room.qmap.segments)segment.invalidate_texture(0);
+            return;
+        }
+        const auto it=qmap_textures_.find(texture);
+        if(it==qmap_textures_.end())return;
+        for(const auto &[room,segment]:it->second)
+            rooms_[room].qmap.segments[segment].invalidate_texture(texture);
+    }
+
     // A source effect grows or fades room appearance around a world point.
     // Disabled rooms still receive the effect. Each slot owns its mesh byte.
-    void approach(Cpu &c) const {
+    void approach(Cpu &c) {
         const auto position=c.r[4].w[0]&~15u;
         if(!span(position,16))throw std::runtime_error("invalid field effect position");
         const std::array origin{ld32(position),ld32(position+4),ld32(position+8)};
@@ -155,7 +177,16 @@ public:
             const auto weight=fp::ee::div(c.fcr31,fp::ee::sub(c.fcr31,radius,distance),radius);
             const auto value=fp::ee::add(c.fcr31,fp::cvt_s_w(current),fp::ee::mul(c.fcr31,delta,weight));
             const auto opacity=std::uint8_t(fp::cvt_w_s(value));
-            if(current!=opacity)st8(item.appearance,opacity);
+            if(current!=opacity) {
+                // The checkpoint and the other EE field consumers still use
+                // the authored effect byte. The draw path consumes the event.
+                st8(item.appearance,opacity);
+                auto &plan=rooms_[item.owner].qmap;
+                if(item.member<plan.order.size()) {
+                    const auto entry=plan.order[item.member];
+                    if(entry.segment)plan.segments[entry.segment-1].appearance(entry.member,opacity);
+                }
+            }
         };
         // The guard covers the VU's last-bit rounding at the range boundary.
         // The original three-dimensional radius is evaluated for all survivors.
@@ -198,7 +229,7 @@ private:
         std::vector<unsigned> next,charge;
     };
     struct Proximity {
-        unsigned owner,appearance;
+        unsigned owner,appearance,member;
         std::array<unsigned,3> position;
     };
 
@@ -233,6 +264,7 @@ private:
         const auto end=room.roster+unsigned(count)*48u;
         room.roster_end=end;
         std::vector<std::pair<double,Proximity>> nearby;
+        const auto lifetime=++next_placement_lifetime_;
         for(unsigned placement=room.roster;placement<end;placement+=48) {
             const auto descriptor=read32(placement);
             if(!descriptor) {
@@ -242,10 +274,19 @@ private:
             const auto kind=std::int8_t(ld8(placement+32));
             constexpr std::array<unsigned,4> opacity_offsets{40,72,34,54};
             const auto mesh=read32(placement+36);
+            const auto member=(placement-room.roster)/48;
+            if(!room.ordered() && span(descriptor,16)) {
+                const auto type=ld16(descriptor+12);
+                const auto row=read32(descriptor)+20u*std::int16_t(ld16(descriptor+8));
+                if(span(row,20))
+                    if(auto tile=at1_room_qmap::ordinary(placement,unsigned(kind),mesh,type,row,lifetime))
+                        room.qmap.append(std::move(*tile));
+            }
+            if(room.qmap.order.size()==member)room.qmap.boundary();
             if(unsigned(kind)<opacity_offsets.size() && span(mesh,opacity_offsets[kind]+1u)) {
                 const std::array origin{ld32(placement+16),ld32(placement+20),ld32(placement+24)};
                 const auto x=double(std::bit_cast<float>(origin[0]));
-                if(std::isfinite(x))nearby.emplace_back(x,Proximity{index,mesh+opacity_offsets[kind],origin});
+                if(std::isfinite(x))nearby.emplace_back(x,Proximity{index,mesh+opacity_offsets[kind],member,origin});
             }
         }
         std::vector<std::pair<unsigned,unsigned>> effects;
@@ -276,7 +317,10 @@ private:
         qmap_materials_.insert(materials.begin(),materials.end());
         groups_[room.group].push_back(index);
         addresses_.emplace(address,index);
-        rooms_.push_back(room);
+        for(unsigned section=0;section<room.qmap.segments.size();++section)
+            for(const auto &binding:room.qmap.segments[section].texture_members)
+                qmap_textures_[binding.first].emplace_back(index,section);
+        rooms_.push_back(std::move(room));
         indexed_=false;
     }
 
@@ -309,11 +353,19 @@ private:
     std::array<LaneIndex,2> lanes_;
     std::unordered_map<unsigned,unsigned> rejected_steps_;
     std::unordered_map<unsigned,QmapBlend> qmap_materials_;
+    std::unordered_map<unsigned,std::vector<std::pair<unsigned,unsigned>>> qmap_textures_;
     std::multimap<double,Proximity> proximity_;
+    inline static std::uint64_t next_placement_lifetime_=1ull<<63;
     bool indexed_{};
 };
 
 inline Rooms rooms;
+inline const bool qmap_texture_events=[] {
+    at1_tim2_transfer::descriptor_changed.store(+[](std::uint64_t texture) {
+        rooms.qmap_texture_changed(unsigned(texture));
+    },std::memory_order_release);
+    return true;
+}();
 inline void source_state(state::Stream &stream) { rooms.state(stream); }
 
 inline bool visible_to_source(unsigned address) {

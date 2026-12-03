@@ -66,6 +66,9 @@ using WorldPlacementBatchSubmit=bool (*)(Cpu &,unsigned,
     const std::shared_ptr<const WorldPlacementRoster> &,
     const std::shared_ptr<const scene_source::Camera> &,std::uint64_t frame);
 inline std::atomic<WorldPlacementBatchSubmit> world_placement_batch_submit{};
+using WorldRoomSubmit=bool (*)(Cpu &,const std::shared_ptr<const WorldPlacementRoster> &,
+    const std::shared_ptr<const scene_source::Camera> &,unsigned,unsigned,const scene_source::WorldRoomView &);
+inline std::atomic<WorldRoomSubmit> world_room_submit{};
 using WorldActorSubmit=bool (*)(Cpu &,unsigned,const std::shared_ptr<const WorldPlacementRoster> &,
     const std::shared_ptr<const scene_source::Camera> &,std::uint64_t frame,const scene_source::WorldActorPose &);
 inline std::atomic<WorldActorSubmit> world_actor_submit{};

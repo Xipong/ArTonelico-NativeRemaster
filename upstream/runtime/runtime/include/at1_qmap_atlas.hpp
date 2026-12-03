@@ -19,13 +19,9 @@ namespace ps2::at1_qmap_atlas {
 // The original type-50/51 descriptor owns the flattened quad's resource and
 // UV record. Resolve it once for both emitted cells and culled native quads;
 // a map address, a texture handle or one captured record is never an owner.
-template<class T> inline T word(const std::uint8_t *data) noexcept {
-    T value;std::memcpy(&value,data,sizeof value);return value;
-}
-struct Cell {
-    std::int32_t left{},top{},right{},bottom{};
-    bool operator==(const Cell &) const = default;
-};
+using at1_qmap_records::word;
+using at1_qmap_records::Cell;
+using at1_qmap_records::atlas_bounds;
 struct Source {
     const std::uint8_t *row;
     unsigned kind, handle;
@@ -56,13 +52,7 @@ inline std::optional<Source> source(unsigned slot, unsigned data, bool sprite=fa
 // inferred atlas limits.
 inline std::optional<Cell> source_cell(const Source &owner) noexcept {
     if(owner.kind!=50)return {};
-    const auto *p=owner.row;
-    const Cell cell{word<std::uint16_t>(p+2),word<std::uint16_t>(p+4),
-                               word<std::uint16_t>(p+6),word<std::uint16_t>(p+8)};
-    if(cell.left>cell.right || cell.top>cell.bottom ||
-       word<std::uint16_t>(p+10)!=cell.right-cell.left+1 ||
-       word<std::uint16_t>(p+12)!=cell.bottom-cell.top+1)return {};
-    return cell;
+    return at1_qmap_records::cell(owner.row);
 }
 
 // Each authored local record owns its immutable mesh. The geometry watcher
@@ -71,27 +61,12 @@ inline std::optional<Cell> source_cell(const Source &owner) noexcept {
 template<unsigned Kind>
 inline std::shared_ptr<const scene_source::WorldGeometry> world_geometry(unsigned record) {
     static_assert(Kind<5);
-    constexpr bool rectangle=Kind==0 || Kind==2 || Kind==4;
-    constexpr unsigned count=rectangle ? 2 : 4;
-    constexpr unsigned bytes=Kind<2 ? 16*count : 10*count;
+    const auto bytes=at1_qmap_records::mesh_bytes(Kind);
     if(!field_camera::span(record,bytes))return {};
     return at1_geometry::world_resources.get(record,bytes,
         [&]{return std::span<const std::uint8_t>(PS2_RAM+record,bytes);},
         [](scene_source::WorldGeometry &mesh,std::span<const std::uint8_t> data) {
-            const auto read=[&]<class T>(unsigned at) {
-                T value;std::memcpy(&value,data.data()+at,sizeof value);return value;
-            };
-            mesh.count=count;
-            mesh.topology=rectangle ? scene_source::WorldTopology::rectangle : scene_source::WorldTopology::strip;
-            for(unsigned i=0;i<count;++i) {
-                auto &v=mesh.vertices[i];v.local[3]=1.f;v.rgba=0x80808080u;
-                for(unsigned axis=0;axis<3;++axis) {
-                    if constexpr(Kind<2)v.local[axis]=read.template operator()<float>(12*i+4*axis);
-                    else v.local[axis]=float(read.template operator()<std::int16_t>(10*i+4+2*axis));
-                }
-                for(unsigned axis=0;axis<2;++axis)
-                    v.uv[axis]=float(read.template operator()<std::int16_t>(Kind<2 ? 12*count+4*i+2*axis : 10*i+2*axis))/16.f;
-            }
+            at1_qmap_records::decode(mesh,Kind,data.data());
             return true;
         },(0x51ull<<56)|(std::uint64_t(Kind)<<48)|record);
 }
@@ -103,18 +78,6 @@ struct Placement {
     mutable std::shared_ptr<const scene_source::WorldDraw> value;
     mutable std::optional<Cell> atlas_input;
 };
-
-inline std::optional<std::array<std::int32_t,4>> atlas_bounds(
-    const scene_source::WorldGeometry &geometry,const Cell &cell,bool rectangle) {
-    for(unsigned i=0;i<geometry.count;++i) {
-        const auto &uv=geometry.vertices[i].uv;
-        const bool right=rectangle ? i!=0 : (i&1)!=0;
-        const bool bottom=rectangle ? i!=0 : (i&2)!=0;
-        if(uv[0]!=float(right ? cell.right+1 : cell.left) ||
-           uv[1]!=float(bottom ? cell.bottom+1 : cell.top))return {};
-    }
-    return std::array{cell.left,cell.top,cell.right,cell.bottom};
-}
 
 // A resumed list is a new producer scope. An authored callback can publish
 // another ordered message or yield, which closes the visited prefix.
@@ -134,13 +97,18 @@ struct LocalPlacementRun {
     }
 };
 
+inline bool submit_room_segment(Cpu &c,unsigned depth);
+inline void prepare_field_scene_basis(Cpu &c);
+
 // The room registry can continue an ordered run across separately allocated
 // members. Returning to the pinned continuation preserves the pending run;
 // a source suspension closes it before another EE scope can publish.
 template<UnitFn Unit>
 inline bool route_field_scene_item(Cpu &c,unsigned depth) {
     constexpr unsigned resume=0x1b02d8;
+    if(submit_room_segment(c,depth))return true;
     LocalPlacementRun run;
+    prepare_field_scene_basis(c);
     set32(c.r[31],resume);
     c.r[5].d[0]=c.r[16].d[0];
     if(depth<kMaxDepth)Unit(c,132,depth+1);
@@ -159,14 +127,7 @@ struct WorldWriter {
     unsigned fog_callback,fog_alternate,fog_base;
     unsigned clut,upload,palette,epilogue,restore;
 };
-struct WorldRecordLayout { unsigned bytes,handle,flags,fog,tag; };
-inline constexpr std::array<WorldRecordLayout,5> world_records{{
-    {45,32,36,37,0x992c58},
-    {77,64,68,69,0x992c78},
-    {39,20,30,31,0x992c98},
-    {59,40,50,51,0x992cd8},
-    {52,20,24,44,0x992cb8},
-}};
+inline constexpr auto &world_records=at1_qmap_records::layouts;
 inline constexpr std::array<WorldWriter,5> world_writers{{
     {0x15bcb0,0x15c044,0x15c08c,0x15c0c4,0x15c0f0,0x15c134,0x15c168,0x15c1ac,0x15c1ec,0x15c238,0x15c324,0x15c328},
     {0x15c33c,0x15c780,0x15c7c8,0x15c800,0x15c82c,0x15c870,0x15c8a4,0x15c8f0,0x15c930,0x15c97c,0x15cab8,0x15cabc},
@@ -357,6 +318,128 @@ inline bool finish_active(Cpu &c,unsigned data,unsigned resume,unsigned depth) {
     return true;
 }
 } // namespace field_light
+
+struct RoomLight {
+    const field_light::Sample *sample{};
+    unsigned peak{};
+    std::array<unsigned,2> cost{31,47};
+};
+
+inline RoomLight room_light() {
+    RoomLight result{nullptr,0,{11,29}};
+    const auto anchor=ld32(field_light::anchor_slot)+64;
+    for(unsigned index=0;index<2;++index) {
+        const auto source=field_light::slots+32*index;
+        for(auto &cost:result.cost)cost+=4;
+        if(ld8(source+19)) {
+            result.cost[0]+=18;
+            result.cost[1]+=25;
+            const auto &light=field_light::sample(index,anchor);
+            if(!light.outside) {
+                for(auto &cost:result.cost)cost+=25;
+                result.sample=&light;
+                result.peak=ld8(source+16);
+                return result;
+            }
+        }
+        for(auto &cost:result.cost)cost+=5;
+    }
+    result.cost[0]+=2;
+    return result;
+}
+
+inline unsigned room_fog(Cpu &c,const at1_room_qmap::Tile &tile,const RoomLight &light) {
+    if(tile.kind>=2 || !light.sample)return tile.fog();
+    const auto base=tile.base_fog>>24;
+    c.fcr31|=light.sample->factor_flags;
+    const auto delta=fp::ee::mul(c.fcr31,fp::cvt_s_w(light.peak-base),light.sample->factor);
+    const auto opacity=std::uint8_t(fp::cvt_w_s(fp::ee::add(c.fcr31,fp::cvt_s_w(base),delta)));
+    return (tile.alternate_fog&0xffffffu)|(unsigned(opacity)<<24);
+}
+
+inline unsigned apply_room_fog_callback(Cpu &c,unsigned callback,unsigned fog,unsigned depth) {
+    constexpr unsigned resume=0x1b02d8;
+    const auto sp=c.r[29].w[0];
+    const auto saved=c.r[31].d[0];
+    set32(c.r[29],sp-16);
+    st32(sp-16,fog);
+    set32(c.r[4],sp-16);
+    set32(c.r[5],1);
+    set32(c.r[31],resume);
+    c.pc=callback;
+    // The retail ambient callbacks process one color here. Their only
+    // preemption point continues to another record, so this call completes.
+    dispatch(c,0,std::min(depth+1,kMaxDepth));
+    if(c.pc!=resume)throw std::runtime_error("room fog callback did not return");
+    const auto value=ld32(sp-16);
+    set32(c.r[29],sp);
+    c.r[31].d[0]=saved;
+    return value;
+}
+
+inline bool submit_room_segment(Cpu &c,unsigned depth) {
+    const auto *room=at1_field_rooms::rooms.at(c.r[17].w[0]);
+    if(!room || room->ordered())return false;
+    const auto slot=c.r[16].w[0];
+    if(slot<room->roster || slot>=room->roster_end)return false;
+    const auto entry=room->qmap.order[(slot-room->roster)/48];
+    if(!entry.segment)return false;  // A distinct ordered source author.
+    const auto &segment=room->qmap.segments[entry.segment-1];
+    const auto context=c.r[22].w[0];
+    const auto *camera=field_camera::resolve_lease(context);
+    const auto submit=at1_geometry::world_room_submit.load(std::memory_order_acquire);
+    if(!camera || !submit)throw std::runtime_error("room Qmap transport is not available");
+
+    finish_qmap_run();
+    st32(context+1156,1);
+    constexpr auto clamp=at1_qmap_material::AddressMode::clamp_to_edge;
+    if(!at1_qmap_material::sampler_matches(context,clamp)) {
+        c.budget-=95+3*unsigned(ld32(context+656)==unsigned(clamp));
+        at1_qmap_material::set_sampler(c,context,clamp);
+    }
+    scene_source::WorldRoomView view;
+    std::memcpy(view.billboard.data(),PS2_RAM+context+336,sizeof view.billboard);
+    for(unsigned i=0;i<4;++i)view.rgba|=(ld32(0xc265d0+4*i)&255u)<<(8*i);
+    view.authored_alpha=ld32(0xc265dc)==128;
+    const auto ambient=ld32(0x58eba8);
+    const bool active_lights=segment.lighting && !field_light::inactive();
+    const auto start=entry.member;
+    const auto effect=segment.effects.lower_bound(start);
+    const auto stop=effect==segment.effects.end() ? unsigned(segment.tiles.size()) : *effect;
+    unsigned count=1;
+    auto charge=segment.costs[start+1]-segment.costs[start];
+    const bool batch=!ambient && !active_lights && start!=stop;
+    if(!batch) {
+        const auto &tile=segment.tiles[start];
+        const auto light=active_lights && tile.kind<2 ? room_light() : RoomLight{};
+        if(tile.kind<2)charge=charge+light.cost[tile.kind]-field_light::inactive_light_costs[tile.kind];
+        auto fog=room_fog(c,tile,light);
+        if(ambient)fog=apply_room_fog_callback(c,ambient,fog,depth);
+        view.fog=float(fog>>24);
+        if(view.fog!=255.f) {
+            for(unsigned axis=0;axis<3;++axis)st8(context+704+axis,std::uint8_t(fog>>(8*axis)));
+            scene_source::WorldMaterial material;
+            material.values.fields=scene_source::WorldMaterialValues::fog_color;
+            material.values.fog_color_value=fog&0xffffffu;
+            screen_material_source::publish(c,material);
+            charge+=45;
+        }
+    }
+    const auto &roster=segment.bind(c,ld32(context),start);
+    if(batch) {
+        const auto pending=segment.pending_textures.upper_bound(start);
+        const auto limit=pending==segment.pending_textures.end() ? stop : std::min(stop,*pending);
+        const auto available=segment.costs[start]+unsigned(std::max(c.budget,0));
+        const auto end=std::upper_bound(segment.costs.begin()+start+1,segment.costs.begin()+limit,available);
+        count=unsigned(end-(segment.costs.begin()+start));
+        charge=segment.costs[start+count]-segment.costs[start];
+    }
+    if(!submit(c,roster,*camera,start,count,view))throw std::runtime_error("room Qmap submission failed");
+    c.budget-=int(charge)-4; // 1B02D8 charges the final cursor step.
+    set32(c.r[16],slot+48*(count-1));
+    c.pc=0x1b02d8;
+    return true;
+}
 
 // This owner retains the retail material/CLUT and game lighting calls, with
 // their actual continuation PCs. Its guest frame survives yielding callbacks
@@ -725,6 +808,13 @@ inline FieldRegistryProjection field_registry_projection;
 
 // The main field roster checks registry state before it projects an anchor.
 enum class RegistryMember { end, skip, candidate };
+
+inline unsigned field_room_has_placement(const Cpu &c) {
+    const auto *room=at1_field_rooms::rooms.at(c.r[17].w[0]);
+    if(!room)throw std::runtime_error("missing field room placement owner");
+    const auto slot=c.r[16].w[0];
+    return slot>=room->roster && slot<room->roster_end;
+}
 
 template<bool Begin>
 inline RegistryMember select_field_registry_member(Cpu &c) { // 0x1B0090 / 0x1B0094
