@@ -305,6 +305,34 @@ static void guards() {
     }
 }
 
+static void batch_publication() {
+    Stream stream;
+    for (unsigned i = 0; i != 256; ++i) stream.literal(i);
+    auto c = leaf(stream, 100000, true);
+    const auto destination = kDestination + 4090; // crosses two subscribed pages
+    st32(kFrame, destination);
+    c.r[11].d[0] = destination;
+    const auto before = ram_revision::stamp(destination, stream.expected.size(), true);
+    const auto neighbour = ram_revision::stamp(kDestination + 8192, 1, true);
+    require(at1_native_lzr::decode_tokens(c), "validated publication did not complete");
+    require(std::equal(stream.expected.begin(), stream.expected.end(), g_ram + destination),
+            "batched publication changed payload bytes");
+    require(ram_revision::stamp(destination, stream.expected.size(), false) > before &&
+            ram_revision::stamp(destination, 1, false) > before &&
+            ram_revision::stamp(destination + 255, 1, false) > before,
+            "batched publication missed a touched proof page");
+    require(ram_revision::stamp(kDestination + 8192, 1, false) == neighbour,
+            "batched publication invalidated an untouched owner");
+
+    c = leaf(stream, 100000, true);
+    g_ram[c.r[10].w[0]] ^= 0x10; // a valid changed payload still publishes normally
+    c.budget = 1; // no complete token can cross this scheduler boundary
+    const auto suspended = ram_revision::stamp(kDestination, stream.expected.size(), true);
+    require(!at1_native_lzr::decode_tokens(c) &&
+            ram_revision::stamp(kDestination, stream.expected.size(), false) == suspended,
+            "refused batch invalidated a resource before yielding");
+}
+
 static void routed(Cpu &c, unsigned depth=0) {
     paired(c,0x103a80,depth);
     ++routed_cases; ++cases;
@@ -529,6 +557,7 @@ int main(int argc, char **argv) { try {
         compare_leaf(zero, 1000000); compare_wrapper(zero, 20000, kMaxDepth);
     }
     context = "transactional guards"; guards();
+    context = "batched resource publication"; batch_publication();
     refuse_failed_allocation();
     general_engine();
     std::cout << "{\"cases\":" << cases << ",\"guard_cases\":" << guard_cases
