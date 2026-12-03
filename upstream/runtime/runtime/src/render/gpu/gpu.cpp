@@ -4300,11 +4300,11 @@ void publish_display(const ::at1::display_resources::Turn &turn) {
         throw std::logic_error("invalid authored display resource");
     g_native_display=turn;
     std::array<hw::SceneSurfaceBinding,2> bindings{};
-    const auto source=ps2::renderer::input_source_frame();
+    const auto source_frame=ps2::renderer::input_source_frame();
     const auto flags=turn.draw_bank | (unsigned(turn.initializing)<<1) | (unsigned(turn.clear.enabled)<<2);
-    hitch_history::mark("display-bank-selection","window",source,turn.resources->colors[turn.draw_bank].value,flags);
+    hitch_history::mark("display-bank-selection","window",source_frame,turn.resources->colors[turn.draw_bank].value,flags);
     {
-        const hitch_history::Scope bind("display-bank-bind-resources","window",source,
+        const hitch_history::Scope bind("display-bank-bind-resources","window",source_frame,
                                        turn.source_counter,turn.draw_bank,std::chrono::microseconds(250));
         for(unsigned bank=0;bank<2;++bank) {
             bindings[bank]={turn.resources->colors[bank].value,turn.resources->depth.value,
