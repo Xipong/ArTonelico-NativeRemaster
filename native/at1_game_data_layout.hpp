@@ -36,6 +36,10 @@ public:
     std::uint32_t named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output) const;
     struct ArchiveMember { std::uint32_t ordinal, bytes; };
     std::optional<ArchiveMember> archive_member(std::string_view name) const;
+    // Mounted immutable payload owner. Revalidates backing identity on reuse;
+    // guest allocations and async publication retain their own read-only lease.
+    using ArchiveLease = std::shared_ptr<const std::vector<std::uint8_t>>;
+    ArchiveLease archive_resource(ArchiveMember member) const;
     void read_archive_member(ArchiveMember member, void *out) const;
     // Archive 0 track ordinals are shared by the retail file and split install.
     std::uint32_t stream_member_size(std::uint32_t ordinal) const;

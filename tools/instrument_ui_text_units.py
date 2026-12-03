@@ -775,13 +775,41 @@ def system_page_binding(profile, image):
         raise ValueError('System native UI original glyph packet context drift')
     input_address = (operand('system_update', 21, 15, 0, 15) << 16) + operand(
         'system_update', 22, 9, 15, 14, True)
-    # The appended row on the System parent uses its two authored plate states.
-    chrome = [image.read(widgets['widgets'] + i * 48, 48) for i in (1, 2)]
-    for record in chrome:
+    # Retail System's normal plate, purple selection, bevel and mirrored arrows.
+    # Bind the actual records and ensure their complete sprite tables are file-backed.
+    chrome = [image.read(widgets['widgets'] + i * 48, 48) for i in (1, 2, 4, 5, 6)]
+    for record, kind, sprites in zip(chrome, (11, 11, 25, 0, 3), (9, 9, 9, 1, 1)):
         descriptor, = struct.unpack_from('<I', record)
-        if not descriptor or struct.unpack_from('<H', record, 12)[0] != 11:
-            raise ValueError('System PC parent entry plate drift')
-        image.read(descriptor, 20 * 9)
+        if not descriptor or struct.unpack_from('<H', record, 12)[0] != kind:
+            raise ValueError('System PC page original chrome widget drift')
+        image.read(descriptor, 20 * sprites)
+    # The large Sound panel is the authored information well, not another
+    # option. Reuse its nine-slice plate and caption anchor, not the speaker art.
+    sound = widgets['widgets'] + 40 * 48
+    caption = widgets['widgets'] + 44 * 48
+    if image.u32(sound) != struct.unpack_from('<I', chrome[0])[0] or u16(sound + 12) != 11:
+        raise ValueError('System PC page original information well drift')
+    help_layout = [u16(sound + 4), image.u32(sound + 16),
+                   u16(caption + 4) - u16(sound + 4), u16(caption + 6) - u16(sound + 6)]
+    # Widget 43 selects the three tall Sound-frame columns (not the speaker
+    # widgets or its later variants). AT_CONFIG_PARTS has distinct 8-texel
+    # cap bands; keep them at 1:1, resize only the middle in the draw consumer.
+    edge = sound + 3 * 48
+    source = image.u32(edge)
+    if u16(edge + 12) != 25 or image.read(edge + 4, 8) != image.read(sound + 4, 8):
+        raise ValueError('System Sound frame widget drift')
+    columns = [struct.unpack('<10H', image.read(source + 20*i, 20)) for i in range(3)]
+    height = image.u32(sound + 20)
+    cap = 8
+    if height <= 2*cap or any(
+        col[0] != u16(image.u32(sound)) or col[2] != 0 or col[4] != height-1 or
+        col[3]-col[1]+1 != col[5] or col[6] != height or any(col[7:]) for col in columns
+    ):
+        raise ValueError('System Sound frame source slice drift')
+    frame = bytearray()
+    for first, end in ((0,cap),(cap,height-cap),(height-cap,height)):
+        for tex,u0,_,u1,_,width,_,z,x,y in columns:
+            frame += struct.pack('<10H',tex,u0,first,u1,end-1,width,end-first,z,x,y)
     return {
         'global_pointer': widgets['global_pointer'], 'owner_bytes': info['owner_stack_bytes'],
         'stack_floor': (image.memory_end + 15) & ~15,
@@ -822,6 +850,9 @@ def system_page_binding(profile, image):
         'settings': widgets['settings'],
         'title_wrapper_caller': 0x2d3d4c,
         'pc_chrome': list(b''.join(chrome)),
+        'pc_origin_x': info['widget_template']['origin'][0],
+        'pc_help': help_layout,
+        'pc_help_frame': list(frame),
     }
 
 

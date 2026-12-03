@@ -55,3 +55,40 @@ int main() {
     assert open_span['end'] == '0'
     assert closed_span['end'] == '90072000000'
     assert lines[-1].startswith('[at1-hitch-history] windows=1 windows_omitted=0 active_omitted=0')
+
+
+def test_worst_late_transition_replaces_earlier_lesser_capture(tmp_path):
+    source = tmp_path / 'late.cpp'
+    source.write_text(r'''
+#include "ps2/at1_hitch_history.hpp"
+using namespace ps2::hitch_history;
+int main() {
+    auto &trace = history();
+    Time now{10s};
+    unsigned frame = 1;
+    trace.observe(Counter::source_publish, frame, now, 50ms);
+    for (unsigned window = 0; window < 20; ++window) {
+        now += 60ms;
+        trace.observe(Counter::source_publish, ++frame, now, 50ms);
+        for (unsigned n = 0; n < 30; ++n) {
+            now += 16ms;
+            trace.observe(Counter::source_publish, ++frame, now, 50ms);
+        }
+    }
+    auto slot = trace.begin("late-state-load", "ee", 9000, 0, 0, now + 1ms);
+    now += 500ms;
+    trace.observe(Counter::source_publish, 9000, now, 50ms);
+    trace.end(slot, now + 10ms, 0ms);
+    trace.write(stdout);
+}
+''')
+    binary = tmp_path / 'late'
+    compiler = shlex.split(os.environ.get('CXX', 'c++'))
+    subprocess.run([*compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread',
+                    '-I', str(ROOT / 'upstream/runtime/runtime/include'),
+                    str(source), '-o', str(binary)], check=True, timeout=30)
+    lines = subprocess.run([binary], check=True, capture_output=True, text=True, timeout=10).stdout.splitlines()
+    assert sum(line.startswith('[at1-hitch-window]') for line in lines) == 16
+    assert any('phase=source-publish-gap route=ee frame=9000' in line for line in lines)
+    assert any('phase=late-state-load route=ee frame=9000' in line and 'end=0' not in line for line in lines)
+    assert lines[-1].startswith('[at1-hitch-history] windows=16 windows_omitted=5')

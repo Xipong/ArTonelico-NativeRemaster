@@ -33,11 +33,13 @@ int buffers_created = 0;
 std::mutex shader_mutex;
 std::condition_variable shader_ready;
 int shader_in_flight = 0;
-bool hold_shaders = false, allow_shader_finish = true, fault_injected = false;
-struct Pipeline { bool released{}; };
+bool hold_shaders = false, allow_shader_finish = true;
+struct Pipeline { bool released{}, compute{}; };
+struct AutomaticLayout { bool released{}; };
 // The fake driver outlives application static owners, just as the loaded
 // graphics library does; their destructors still release through this API.
 auto &pipelines=*new std::deque<Pipeline>;
+auto &automatic_layouts=*new std::deque<AutomaticLayout>;
 auto live_pipelines() {
     return std::ranges::count_if(pipelines, [&](const auto &p) { return !p.released; });
 }
@@ -76,9 +78,13 @@ void check_module(At1HalDevice d, At1HalShaderModule module) {
 }
 void reset() {
     using namespace ps2::renderer::gpu;
+    // The persistent capture owner must retire through the still-live fake
+    // driver before this fixture replaces its resource tables.
+    g_capture_readback.reset();
     g_instance = nullptr; g_adapter = nullptr; g_device = nullptr; g_surface = nullptr;
     g_surface_target = {};
     g_blit = nullptr; g_mode = Mode::off;
+    g_overlay = {};
     incompatible_mask = empty_caps_mask = 0;
     surfaces_created = surfaces_released = caps_queried = caps_freed = devices_requested = 0;
     expect_surface = live_surface = caps_validated = false;
@@ -87,8 +93,8 @@ void reset() {
     attempts.clear(); fail_mask = 0; fail_stage = 0;
     software_vulkan = software_all = false; timestamp = dual = true;
     init_failure.clear(); buffers_created = 0;
-    shader_in_flight=0;hold_shaders=false;allow_shader_finish=true;fault_injected=false;
-    pipelines.clear();module_refs.clear();g_device_lost=false;
+    shader_in_flight=0;hold_shaders=false;allow_shader_finish=true;
+    pipelines.clear();automatic_layouts.clear();module_refs.clear();g_device_lost=false;
     texture_configs = locale_prepares = 0;
     compiling = false;
     setenv("PS2_AT1_TEXTURE_LOCALE_ROOT", "test-locale", 1);
@@ -100,6 +106,21 @@ void reset() {
     unsetenv("PS2_PRESENT_MODE"); unsetenv("PS2_FRAME_LATENCY");
     unsetenv("PS2_RENDER_PERCENT"); unsetenv("PS2_SCALE");
     unsetenv("AT1_FAKE_DXC");
+}
+void capture_prepared() {
+    using namespace ps2::renderer::gpu;
+    check(std::ranges::count_if(automatic_layouts,[](const auto &layout){return !layout.released;})==1,
+          "startup did not retain the capture pipeline layout");
+    const auto pipeline_count=pipelines.size(),layout_count=automatic_layouts.size();
+    const auto buffer_count=buffers_created;
+    g_capture_readback.prepare(g_device);
+    check(pipelines.size()==pipeline_count && automatic_layouts.size()==layout_count &&
+          buffers_created==buffer_count,"prepared capture workspace recompiled or reallocated on reuse");
+}
+void release_capture() {
+    ps2::renderer::gpu::g_capture_readback.reset();
+    check(std::ranges::all_of(automatic_layouts,[](const auto &layout){return layout.released;}),
+          "capture owner retained an automatic pipeline layout after reset");
 }
 }
 namespace ps2 {
@@ -329,7 +350,20 @@ At1HalTextureView at1HalTextureCreateView(At1HalTexture texture, const At1HalTex
     return fake::blit_dummy_view;
 }
 At1HalBindGroup at1HalDeviceCreateBindGroup(At1HalDevice, const At1HalBindGroupDescriptor *) { return reinterpret_cast<At1HalBindGroup>(15); }
-void at1HalBindGroupLayoutRelease(At1HalBindGroupLayout) {}
+At1HalBindGroupLayout at1HalComputePipelineGetBindGroupLayout(At1HalComputePipeline pipeline, std::uint32_t group) {
+    std::lock_guard lock(fake::shader_mutex);
+    const auto found=std::ranges::find_if(fake::pipelines,[&](const auto &entry){return &entry==reinterpret_cast<void *>(pipeline);});
+    fake::check(found!=fake::pipelines.end() && !found->released && found->compute && group==0,
+                "automatic layout requested from an unavailable compute pipeline or group");
+    fake::automatic_layouts.push_back({});
+    return reinterpret_cast<At1HalBindGroupLayout>(&fake::automatic_layouts.back());
+}
+void at1HalBindGroupLayoutRelease(At1HalBindGroupLayout layout) {
+    if(layout==reinterpret_cast<At1HalBindGroupLayout>(11))return; // explicit startup layouts
+    const auto found=std::ranges::find_if(fake::automatic_layouts,[&](const auto &entry){return &entry==reinterpret_cast<void *>(layout);});
+    fake::check(found!=fake::automatic_layouts.end() && !found->released,"unknown or already released automatic layout");
+    found->released=true;
+}
 void at1HalBindGroupRelease(At1HalBindGroup) {}
 void at1HalPipelineLayoutRelease(At1HalPipelineLayout) {}
 void at1HalBufferRelease(At1HalBuffer buffer) {
@@ -338,6 +372,7 @@ void at1HalBufferRelease(At1HalBuffer buffer) {
     fake::buffer_live[index]=false;
 }
 // Sanitizer metadata can retain the optional render worker, but startup must never encode.
+void at1HalSurfaceGetCurrentTexture(At1HalSurface, At1HalBool, At1HalSurfaceTexture *) { std::abort(); }
 At1HalCommandBuffer at1HalEncoderFinish(At1HalEncoder, const At1HalCommandBufferDescriptor *) { std::abort(); }
 void at1HalEncoderRelease(At1HalEncoder) { std::abort(); }
 void at1HalCommandBufferRelease(At1HalCommandBuffer) { std::abort(); }
@@ -353,11 +388,8 @@ At1HalComputePipeline at1HalDeviceCreateComputePipeline(At1HalDevice device, con
     ++shader_in_flight;compiling=true;shader_ready.notify_all();
     if(hold_shaders)shader_ready.wait(lock,[]{return allow_shader_finish;});
     --shader_in_flight;
-    if(!fault_injected) {
-        fault_injected=true;
-        if(init_failure=="canvas-null")return nullptr;
-    }
-    pipelines.push_back({false});
+    if(init_failure=="canvas-null" && text(d->compute.entryPoint)=="canvas")return nullptr;
+    pipelines.push_back({false,true});
     return reinterpret_cast<At1HalComputePipeline>(&pipelines.back());
 }
 void at1HalShaderModuleRelease(At1HalShaderModule module) {
@@ -382,6 +414,8 @@ float at1HalQueueGetTimestampPeriod(At1HalQueue) { return 1.0f; }
 int main(int argc, char **argv) {
     using namespace ps2::renderer::gpu;
     using fake::check;
+    // Application globals otherwise outlive the fixture's buffer tables.
+    struct CaptureCleanup { ~CaptureCleanup() { g_capture_readback.reset(); } } capture_cleanup;
     try {
         fake::reset();
         if (argc == 2) {
@@ -419,10 +453,13 @@ int main(int argc, char **argv) {
                     check(invalid && std::string_view(error.what())=="invalid native sample density","unexpected density failure");
                 }
                 if (invalid) {
-                    check(!ready && fake::buffer_sizes.empty(), "invalid headless grid reached resource allocation");
+                    fake::release_capture();
+                    check(!ready && std::ranges::none_of(fake::buffer_live,[](bool live){return live;}),
+                          "invalid headless grid retained resources beyond the capture workspace");
                     return 0;
                 }
                 check(ready, "failed to initialize renderer for density control");
+                fake::capture_prepared();
                 check((fake::locale_prepares>0)==windowed,"locale readiness did not follow the windowed init boundary");
                 check(fake::authored_available,"the initialized renderer has no usable material owner");
                 if (windowed) {
@@ -484,6 +521,7 @@ int main(int argc, char **argv) {
                 if (fake::init_failure == "unavailable")
                     check(fake::locale_prepares>0, "adapter refusal did not join the localization preload");
                 if (expected_ready) {
+                    fake::capture_prepared();
                     check(fake::locale_prepares>0, "renderer returned before locale preload completed");
                     check(!caught && fake::shader_in_flight==0 && std::ranges::all_of(fake::module_refs,[](auto &entry){return entry.second==0;}),
                           "renderer returned with incomplete shader work or retained modules");
@@ -498,12 +536,16 @@ int main(int argc, char **argv) {
                     if(fake::init_failure=="canvas-null") {
                         check(caught && failure=="native PC scene initialization failed" && fake::shader_in_flight==0,
                               "shader failure bypassed the caller or left compilation unfinished");
+                        fake::release_capture();
                         check(fake::live_pipelines()==0 && std::ranges::all_of(fake::module_refs,[](auto &entry){return entry.second==0;}),
                               "failed startup retained a partial pipeline or shader module");
                     } else if(fake::init_failure=="module" || fake::init_failure=="buffer" || fake::init_failure=="hd")
                         check(caught,"resource initialization error did not reach the caller");
-                    else
-                        check(!caught && fake::buffers_created==0,"early refusal allocated renderer resources");
+                    else {
+                        fake::release_capture();
+                        check(!caught && std::ranges::none_of(fake::buffer_live,[](bool live){return live;}),
+                              "early refusal retained renderer resources beyond the capture workspace");
+                    }
                 }
                 std::printf("production initialization returned to launcher: PASS (%s)\n", which.c_str());
                 return 0;
@@ -612,6 +654,8 @@ int main(int argc, char **argv) {
             check(fake::caps_freed == fake::caps_queried, "startup capabilities allocation leaked");
             g_mode = Mode::primary;
             check(attach_surface(fake::target), "prepared surface attach failed");
+            check(g_overlay.pipeline && g_overlay.layout && g_overlay.group && g_overlay.pixels &&
+                  g_overlay.rect && !g_overlay.on,"surface attach left the first settings compositor cold or visible");
             check(fake::surfaces_created-fake::surfaces_released==int(fake::live_surface),"surface attachment leaked a prior resource");
             auto other = fake::target; ++other.window;
             check(!prepare_surface(other) && g_surface == fake::surface, "different target silently reused startup surface");

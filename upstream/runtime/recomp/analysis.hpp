@@ -20,6 +20,8 @@ struct Program {
     // Entries that only a guess made (a data word that points at code, an address constant, a place after a return, a stack frame): not
     // reached by a call or jump of the code that was walked. If the memory there is rewritten later it is most likely data, not code.
     std::set<std::uint32_t> weak;
+    // Proved switch sites and their exact slots, for build-time coverage diagnostics.
+    std::map<std::uint32_t, std::vector<std::uint32_t>> indexed_tables;
 
     bool is_code(std::uint32_t address) const {
         return address >= base && address < end && (address & 3u) == 0 && code[(address - base) >> 2];
@@ -44,6 +46,9 @@ struct Search {
     // Explicit JR sites using a guarded table of absolute EE addresses. A requested site that cannot be proved is an error.
     // Opt in per ELF/build profile: automatic promotion changes existing AOT unit bodies and entry indices.
     std::set<std::uint32_t> indexed_jump_tables;
+    // Discover other proved bounded tables in reachable code to a fixed point.
+    // Explicit sites above remain required proofs; unproved automatic candidates are ignored.
+    bool discover_indexed_jump_tables = false;
 };
 
 Program analyse(const Image &image, const std::vector<std::uint32_t> &extra_entries, const std::set<std::uint32_t> &dynamic = {}, const Search &search = {});

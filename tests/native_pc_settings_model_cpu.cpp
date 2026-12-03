@@ -5,13 +5,15 @@
 #include <type_traits>
 namespace model=at1::pc_settings;
 void fits(const model::View &view) {
-    for(unsigned selected=0;selected<model::row_count;++selected) {
+    const auto layout=model::layout(view);
+    for(unsigned selected=0;selected<layout.count;++selected) {
         const auto page=model::build(view,selected);
         for(unsigned i=0;i<model::row_count;++i) {
+            if(i>=layout.count){assert(page.rows[i].empty());continue;}
             assert(page.rows[i].size()<=model::source_line_glyphs);
             for(const auto c:page.rows[i])assert(c>=32&&c<127);
             assert(page.rows[i][0]==(selected==i?'>':' '));
-            std::u32string ru;assert(model::russian_line(i+1,page.rows[i],ru));
+            std::u32string ru;if(!model::russian_line(i+1,page.rows[i],ru)){std::cerr << "untranslated row " << i << ": " << page.rows[i] << "\n";std::abort();}
             assert(ru.size()<=model::source_line_glyphs);
             // Existing caption/native font paths support ASCII and Cyrillic;
             // new labels must not add an unprovided punctuation/glyph bank.
@@ -26,105 +28,53 @@ void fits(const model::View &view) {
 int main() {
     static_assert(std::is_same_v<model::View,ps2::at1_system_menu::HostView>);
     model::View view;view.width=1280;view.height=720;
-    auto page=model::build(view,2);
-    const std::array<std::string,7> basic{{"  Resolution: 1280 x 720","  Fullscreen: OFF","> Present cap: 60 FPS",
-        "  Game & display settings","  Audio settings","  Preview for 15 s","  Back / cancel"}};
-    assert(page.rows==basic && page.note=="Output cap; game speed fixed");
-    view.fps=0;page=model::build(view,2);
-    assert(page.rows[2]=="> Present cap: Unlimited" && page.note=="No cap; game speed unchanged");
-    view.advanced=true;view.cursor=0;view.present_mode=4;
-    page=model::build(view,3);
-    const std::array<std::string,7> advanced{{"  Cursor size: Auto","  Interpolation: OFF","  Mode: Relaxed",
-        "> Queue: Auto","  Controls","  Preview for 15 s","  Back to display"}};
-    assert(page.rows==advanced && page.note=="Auto: backend queue depth");
-    std::u32string text_interpolation;
-    assert(model::russian_line(2,advanced[1],text_interpolation) && text_interpolation==U"  Интерполяция: выкл.");
-    auto motion=view;
-    motion.interpolation_hz=240;
-    page=model::build(motion,1);
-    assert(page.rows[1]=="> Interpolation: 240 Hz" && page.note=="Where motion data is available");
-    assert(model::russian_line(2,page.rows[1],text_interpolation) && text_interpolation==U"> Интерполяция: 240 Гц");
-    assert(model::localized_line(2,page.rows[1],text_interpolation,nullptr,true) && text_interpolation==U"> 動き補間: 240 Hz");
-    assert(model::localized_line(8,page.note,text_interpolation,nullptr,true) && text_interpolation==U"動きデータがある場面のみ");
-    fits(motion);
-    auto walls=view;
-    walls.audio=true;walls.packs=true;walls.packs_available=true;walls.walls_available=true;
-    page=model::build(walls,4);
-    assert(page.rows[4]=="> Wall textures: Original" && page.note=="Wall textures: next launch");
-    walls.next_installed_walls=true;walls.walls_pending=true;
-    page=model::build(walls,4);
-    assert(page.rows[4]=="> Wall textures: Installed *");
-    std::u32string walls_ru;
-    assert(model::russian_line(5,page.rows[4],walls_ru) && walls_ru==U"> Стены: установленные *");
-    fits(walls);
-    model::View sound;
-    sound.audio=true;
-    assert(model::build(sound,4).rows[4]=="> More audio settings");
-    assert(model::build(sound,6).rows[6]=="> Back to basic");
-    sound.audio_levels=true;
-    assert(model::build(sound,6).rows[6]=="> Back to audio");
-    assert(model::build(sound,1).rows[1]=="> Basic settings");
-    assert(model::build(sound,4).rows[4]=="> Audio settings");
-    sound.soundtrack_available=true;
-    page=model::build(sound,1);
-    assert(page.rows[1]=="> Soundtrack: Original"&&page.note=="Soundtrack: next launch");
-    sound.next_installed_soundtrack=sound.soundtrack_pending=true;
-    page=model::build(sound,1);
-    assert(page.rows[1]=="> Soundtrack: Installed *");
-    assert(model::russian_line(2,page.rows[1],walls_ru)&&walls_ru==U"> Музыка: установленная *");
-    fits(sound);
-    view.frame_latency=8;page=model::build(view,3);
-    assert(page.rows[3]=="> Queue: 8 frames" && page.note=="Lower may reduce input delay");
-    view.audio=true;view.audio_mode=1;view.audio_background=1;view.audio_output_default=false;
-    view.next_widescreen=true;view.aspect_pending=true;view.render_percent=150;
-    const auto display=model::build(view,1);
-    assert(display.rows[4]=="  Basic settings" && display.rows[6]=="  Back to basic");
-    assert(display.rows[0]=="  Aspect: Match window *");
-    assert(display.rows[1]=="> Render: 150% (SS target)" && display.note=="Larger image, scaled down");
-    auto low_render = view;
-    low_render.render_percent = 75;
-    assert(model::context_note(low_render,1)=="Smaller image, scaled up");
-    low_render.render_percent = 100;
-    assert(model::context_note(low_render,1)=="Matches the game view");
+    using Cmd=model::Command;
+    auto expect=[](const auto &v, std::initializer_list<Cmd> commands) {
+        const auto p=model::layout(v);
+        assert(p.count==commands.size()&&std::equal(commands.begin(),commands.end(),p.actions.begin()));
+    };
+    view.unchanged=true;
+    expect(view,{Cmd::display,Cmd::audio,Cmd::controls,Cmd::advanced,Cmd::cancel});
+    fits(view);
+    view.packs_available=true;
+    expect(view,{Cmd::display,Cmd::audio,Cmd::controls,Cmd::advanced,Cmd::packs,Cmd::cancel});
+    view.advanced=view.audio=true;
+    expect(view,{Cmd::resolution,Cmd::fullscreen,Cmd::render_percent,Cmd::fps,Cmd::interpolation_hz,Cmd::basic});
     std::u32string ru;
-    view.language_managed=true;
-    assert(model::build(view,3).rows[3]=="> Language: Japanese");
-    assert(model::build(view,3).note=="Russian package unavailable");
-    view.russian_available=true;view.next_russian=true;view.language_pending=true;
-    const auto language=model::build(view,3);
-    assert(language.rows[3]=="> Language: Russian opening *" && language.note=="Language: next launch");
-    assert(model::russian_line(4,language.rows[3],ru) && ru==U"> Язык: русский пролог *");
-    assert(model::russian_line(1,display.rows[0],ru) && ru==U"  Формат: по окну *");
-    assert(model::russian_line(2,display.rows[1],ru) && ru==U"> Рендер: 150% (суперсэмпл.)");
-    view.save_for_restart=true;page=model::build(view,5);
-    assert(page.rows[5]=="> Save for restart" && page.note=="Applies on next launch");
-    assert(model::russian_line(6,page.rows[5],ru) && ru==U"> Сохранить для перезапуска");
-    assert(model::russian_line(8,page.note,ru) && ru==U"Применится при новом запуске");
-    fits(view);
-    view.save_for_restart=false;view.unchanged=true;page=model::build(view,5);
-    assert(page.rows[5]=="> No changes to save" && page.note=="Edit a setting first");
-    assert(model::russian_line(6,page.rows[5],ru) && ru==U"> Нет изменений");
-    assert(model::russian_line(8,page.note,ru) && ru==U"Сначала измените настройку");
-    fits(view);
-    view.unchanged=false;
-    view.advanced=false;
+    view.unchanged=false;view.interpolation_hz=240;
+    auto page=model::build(view,4);
+    assert(page.rows[4]=="> Interpolation: 240 Hz"&&page.note=="Where motion data is available");
+    assert(model::russian_line(5,page.rows[4],ru)&&ru==U"> Интерполяция: 240 Гц");
+    assert(model::localized_line(5,page.rows[4],ru,nullptr,true)&&ru==U"> 動き補間: 240 Hz");
+    view.fps=0;assert(model::build(view,3).rows[3]=="> Present cap: Unlimited");
+    view.fullscreen=true;view.desktop_width=2560;view.desktop_height=1440;
+    assert(model::build(view,0).rows[0]=="> Desktop: 2560 x 1440");
+    view.render_percent=150;assert(model::build(view,2).note=="Larger image, scaled down");
+    view.render_percent=75;assert(model::build(view,2).note=="Smaller image, scaled up");
+    view.render_percent=100;assert(model::build(view,2).note=="Matches the game view");
+    view.audio=false;view.next_widescreen=true;view.language_managed=view.next_russian=view.language_pending=true;
+    expect(view,{Cmd::aspect,Cmd::language,Cmd::cursor,Cmd::apply,Cmd::basic});
+    page=model::build(view,1);
+    assert(page.rows[1]=="> Language: Russian opening *"&&model::russian_line(2,page.rows[1],ru)&&ru==U"> Язык: русский пролог *");
+    view.advanced=false;view.audio=true;
+    view.soundtrack_available=true;view.next_installed_soundtrack=view.soundtrack_pending=true;
+    expect(view,{Cmd::audio_output,Cmd::background_audio,Cmd::soundtrack,Cmd::apply,Cmd::basic});
+    page=model::build(view,2);
+    assert(page.rows[2]=="> Soundtrack: Installed *"&&page.note=="Soundtrack: next launch");
+    view.audio_output_default=false;
     std::snprintf(view.audio_output_name.data(),view.audio_output_name.size(),"USB headphones");
-    page=model::build(view,0);
-    assert(page.rows[0]=="> Basic settings" && page.rows[1]=="  Audio: Direct" && page.rows[2]=="  Background: Mute");
-    assert(page.note=="Return to basic settings");
-    assert(model::build(view,1).note=="Direct: no stretch, may gap");
-    assert(model::russian_line(1,page.rows[0],ru) && ru==U"> Основные настройки");
-    assert(model::build(view,3).note=="USB headphones");
-    view.save_for_restart=true;view.preview=true;page=model::build(view,5);
-    assert(page.rows[5]=="> Keep / save changes" && page.rows[6]=="  Cancel / restore");
-    assert(page.note=="Keep saves; cancel restores");
-    assert(model::build(view,6).note=="Restore previous settings");
-    view.recovery=true;assert(model::build(view,5).rows[5]=="> Retry restore");
-    assert(model::build(view,6).rows[6]=="> Back / retry restore");
-    assert(model::build(view,6).note=="Retry restore; back on success");
+    assert(model::build(view,0).note=="USB headphones");
+    view.audio=false;view.packs=true;view.walls_available=view.next_installed_walls=view.walls_pending=true;
+    page=model::build(view,4);assert(page.rows[4]=="> Wall textures: Installed *");
+    assert(model::russian_line(5,page.rows[4],ru)&&ru==U"> Стены: установленные *");
+    view.save_for_restart=true;
+    assert(model::build(view,5).rows[5]=="> Save for restart");
+    view.preview=true;
+    assert(model::build(view,5).rows[5]=="> Keep / save changes"&&model::build(view,6).note=="Restore previous settings");
+    view.recovery=true;
+    assert(model::build(view,5).rows[5]=="> Retry restore"&&model::build(view,6).note=="Retry restore; back on success");
     std::snprintf(view.note.data(),view.note.size(),"REVERT FAILED: error");
-    assert(model::build(view,0).note=="REVERT FAILED: error");
-    assert(model::build(view,0,true).note=="Waiting for host...");
+    assert(model::build(view,0).note=="REVERT FAILED: error"&&model::build(view,0,true).note=="Waiting for host...");
     for(const auto &[host, expected] : std::array{
         std::pair{"Focus lost; previous settings restored.", U"Потеря фокуса: отменено"},
         std::pair{"Preview timed out; previous settings restored.", U"Время вышло: отменено"},
@@ -139,8 +89,8 @@ int main() {
     view.note.fill('x');assert(model::build(view,0).note.size()==view.note.size());
     std::u32string text;
     assert(model::russian_line(0,"PC SETTINGS",text) && text==U"Настройки ПК");
-    assert(model::russian_line(3,basic[2],text) && text==U"> Лимит вывода: 60 FPS");
-    assert(model::russian_line(3,"> Present cap: Unlimited",text) && text==U"> Лимит вывода: без лимита");
+    assert(model::russian_line(3,"> Present cap: 60 FPS",text) && text==U"> Лимит FPS: 60");
+    assert(model::russian_line(3,"> Present cap: Unlimited",text) && text==U"> Лимит FPS: выкл.");
     assert(model::russian_line(4,"> Queue: 8 frames",text) && text==U"> Очередь: 8 кадр.");
     assert(model::russian_line(6,"> Retry restore",text) && text==U"> Повторить восстановление");
     assert(model::russian_line(8,"REVERT FAILED: error",text) && text==U"REVERT FAILED: error");

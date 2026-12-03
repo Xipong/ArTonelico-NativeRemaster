@@ -106,7 +106,7 @@ std::vector<Snr2Module> read_overlays(const std::string &dir) {
 }
 
 int usage() {
-    std::fprintf(stderr, "usage: eerecomp <elf> [--entries file] [--indexed-jump-table <jr-hex>]... [--modules dir] [--overlays dir] [--probes file] [--out dir] [--stats]\n");
+    std::fprintf(stderr, "usage: eerecomp <elf> [--entries file] [--indexed-jump-table <jr-hex>]... [--discover-indexed-jump-tables] [--modules dir] [--overlays dir] [--probes file] [--out dir] [--stats]\n");
     return 2;
 }
 
@@ -141,6 +141,7 @@ int main(int argc, char **argv) {
             if (pc & 3u) return usage();
             search.indexed_jump_tables.insert(pc);
         }
+        else if (arg == "--discover-indexed-jump-tables") search.discover_indexed_jump_tables = true;
         else if (arg == "--stats") stats = true;
         else if (arg == "--out" && i + 1 < argc) out = argv[++i];
         else if (arg == "--probes" && i + 1 < argc) probes_path = argv[++i];
@@ -160,8 +161,16 @@ int main(int argc, char **argv) {
         const std::size_t code = code_size(program);
         std::printf("code %zu instructions (%zu KiB), functions %zu, entries %zu, rejected seeds %zu\n",
                     code, code * 4 / 1024, program.functions.size(), program.entries.size(), program.rejected.size());
-        if (stats)
+        if (!program.indexed_tables.empty())
+            std::printf("proved %zu indexed jump tables\n", program.indexed_tables.size());
+        if (stats) {
             for (const auto &[op, count] : histogram) std::printf("%10zu %s\n", count, name(op));
+            for (const auto &[site, slots] : program.indexed_tables) {
+                std::printf("indexed-table %08X", site);
+                for (const auto target : slots) std::printf(" %08X", target);
+                std::printf("\n");
+            }
+        }
 
         std::vector<Translation> translations{{&image, &program, imports.empty() ? nullptr : &imports, "", false, "", 0, {}}};
         const std::vector<Snr2Module> modules = modules_dir.empty() ? std::vector<Snr2Module>{} : read_modules(modules_dir);

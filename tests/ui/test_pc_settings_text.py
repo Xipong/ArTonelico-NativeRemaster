@@ -71,7 +71,7 @@ int main(int argc, char **argv) {
     expect(1, "> Resolution: 1920 x 1080", U"> Экран: 1080 by 1920", &*catalog);
     expect(2, "  Render: 75% (upscale) *", U"  Render: 75% *", &*catalog);
     expect(2, "  Render: 75% (upscale)", U"  Render: 75%", &*catalog);
-    expect(2, "> Render: 100% (output)", U"> Рендер: 100% (вывод)", &*catalog);
+    expect(2, "> Render: 100% (output)", U"> Масштаб рендера: 100%", &*catalog);
     expect(1, "  Cursor size: 150%", U"  Размер курсора: 150%", &*catalog);
     expect(4, "  Queue: 2 frames", U"  Queue: 2 frames", &*catalog);
     expect(8, "Revert in 7 s: keep / cancel", U"7s left", &*catalog);
@@ -85,7 +85,7 @@ int main(int argc, char **argv) {
     expect(8, "An unrelated host status", U"An unrelated host status", &*catalog);
     expect(8, "Waiting for host...", U"Ожидание ответа...", &*catalog);
     auto view = pc::View{};
-    view.width = 1920; view.height = 1080;
+    view.width = 1920; view.height = 1080; view.advanced = view.audio = true;
     assert(pc::build(view, 0).rows[0] == "> Resolution: 1920 x 1080");
 
     std::ifstream sample(argv[2], std::ios::binary);
