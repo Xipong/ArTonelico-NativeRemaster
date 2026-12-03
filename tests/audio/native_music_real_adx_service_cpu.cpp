@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <cassert>
 #include <cstring>
@@ -11,9 +12,6 @@
 #include <fstream>
 #include <iterator>
 #include "ps2/mmi.hpp"
-#include "at1_native_music.hpp"
-#include "ps2/native_lossless_game.hpp"
-#include "original_music_replacement_fixture.hpp"
 #include <span>
 namespace ps2 {alignas(16) std::uint8_t g_ram[32*1024*1024]{};std::uint8_t g_spr[16384]{};}
 namespace proof {using namespace ps2;
@@ -38,13 +36,11 @@ void sdr(Reg128&r,unsigned a){unsigned n=(a&7)*8;st64(a&~7u,(r.d[0]<<n)|(ld64(a&
 
 namespace gen {using namespace proof;constexpr unsigned kMaxDepth=192,kUnwind=1;
 unsigned T=0x10000,Buf=0x20000,Ack=Buf+2112;constexpr unsigned Record=0x8f2750;bool bridge_phase=false;unsigned bridge_serialized=0,bridge_responses=0;
-unsigned Handle,Destination,Requested=1;std::vector<std::int16_t> captured;bool drop_dma=false;bozo::native::irx::CompiledLibraries *host;
+unsigned Handle,Destination,Requested=1;std::vector<std::int16_t> captured;bozo::native::irx::CompiledLibraries *host;
 unsigned serialized,responses,dmas,caches;bool retry;
-std::vector<std::int16_t> raw_reference;bool expect_replacement=false;
-void completion_hook(Cpu&c){auto before=c;const auto d=c.r[16].w[0],j=ld32(d+8),offset=ld32(d+136);assert(offset<=1792);
- for(unsigned i=0;i<256;++i)for(unsigned ch=0;ch<2;++ch)assert(std::int16_t(ld16(ld32(j+32+ch*4)+2*i))==raw_reference[2*(offset+i)+ch]);
- ps2::at1_native_music::replacement_observe(c,0x399688);assert(!std::memcmp(&before,&c,sizeof c));
- assert(ps2::at1_native_music::replacement_stats().frames==(expect_replacement?offset+256:0));}
+std::vector<std::int16_t> original_pcm;
+void check_completed_pcm(Cpu&c){const auto d=c.r[16].w[0],j=ld32(d+8),offset=ld32(d+136);assert(offset<=1792);
+ for(unsigned i=0;i<256;++i)for(unsigned ch=0;ch<2;++ch)assert(std::int16_t(ld16(ld32(j+32+ch*4)+2*i))==original_pcm[2*(offset+i)+ch]);}
 void packet(Cpu&,unsigned);
 constexpr unsigned P=0x8fa790,Vt=0x63000;unsigned Src=0,Data=0;
 std::function<std::array<unsigned,4>(unsigned,std::initializer_list<unsigned>,unsigned)> rpc_words;
@@ -97,7 +93,7 @@ void bridge_create(Cpu&c,unsigned depth){goto L_003BC5D0;
 }
 
 void call(Cpu&c,unsigned t,unsigned depth){unsigned ret=c.r[31].w[0];if(t==0x3bc298){++bridge_serialized;bridge_packet(c,depth);return;}if(t==0x3bc1f8){++bridge_responses;bridge_response(c,depth);return;}switch(t){case 0x3a1728:game_capacity(c,depth);return;case 0x398528:unit_00A6(c,901,depth);return;case 0x398558:unit_00A6(c,900,depth);return;case 0x3ba518:unit_00AE(c,216,depth);return;case 0x3ba8e8:unit_00AE(c,228,depth);return;case 0x3ba718:unit_00AE(c,221,depth);return;case 0x3ba4c8:unit_00AE(c,214,depth);return;case 0x3bb368:unit_00AE(c,298,depth);return;case 0x3bb690:unit_00AE(c,312,depth);return;case 0x3bb518:unit_00AE(c,306,depth);return;}if(t==0x3b7ab0){assert(c.r[4].w[0]==0&&c.r[5].w[0]==Buf&&c.r[6].w[0]==2112);++serialized;packet(c,depth);}else {assert(t==0x123400&&c.r[4].w[0]==0x55&&c.r[5].w[0]==Buf&&c.r[6].w[0]==2112);++responses;c.pc=ret;}}
-void unit_0090(Cpu&c,unsigned e,unsigned){if(e==326){assert(c.r[4].w[0]==91);set32(c.r[2],dma_busy?0:unsigned(-1));}else if(e==384||e==390){++caches;}else if(e==328&&c.r[4].w[0]==P+28){assert(c.r[5].w[0]==1&&ld32(P+28)==Data&&ld32(P+36)==4096&&ld32(P+40)==0);++producer_dma;if(!reject_dma){auto view=host->allocatedBuffer(ld32(P+32),4096);std::memcpy(view.data(),ram.data()+Data,4096);}set32(c.r[2],reject_dma?0:91);}else {assert(e==328&&c.r[4].w[0]==T+48&&c.r[5].w[0]==1);assert(ld32(T+48)==Buf&&ld32(T+52)==Destination&&ld32(T+56)==2176&&ld32(T+60)==0);unsigned count=ld32(Buf);if(!bridge_phase){assert(count==1||count==3);unsigned last=Buf+16*count;assert(ld16(last)==2&&ld32(last+4)==Handle&&ld32(last+8)==Requested);if(count==3){assert(ld16(Buf+16)==9&&ld32(Buf+20)==Handle&&ld32(Buf+24)==0&&ld32(Buf+28)==unsigned(-15));assert(ld16(Buf+32)==9&&ld32(Buf+36)==Handle&&ld32(Buf+40)==1&&ld32(Buf+44)==15);}}++dmas;auto bytes=host->allocatedBuffer(Destination,2176);if(!drop_dma)std::memcpy(bytes.data(),ram.data()+Buf,2176);set32(c.r[2],73);}c.pc=c.r[31].w[0];}
+void unit_0090(Cpu&c,unsigned e,unsigned){if(e==326){assert(c.r[4].w[0]==91);set32(c.r[2],dma_busy?0:unsigned(-1));}else if(e==384||e==390){++caches;}else if(e==328&&c.r[4].w[0]==P+28){assert(c.r[5].w[0]==1&&ld32(P+28)==Data&&ld32(P+36)==4096&&ld32(P+40)==0);++producer_dma;if(!reject_dma){auto view=host->allocatedBuffer(ld32(P+32),4096);std::memcpy(view.data(),ram.data()+Data,4096);}set32(c.r[2],reject_dma?0:91);}else {assert(e==328&&c.r[4].w[0]==T+48&&c.r[5].w[0]==1);assert(ld32(T+48)==Buf&&ld32(T+52)==Destination&&ld32(T+56)==2176&&ld32(T+60)==0);unsigned count=ld32(Buf);if(!bridge_phase){assert(count==1||count==3);unsigned last=Buf+16*count;assert(ld16(last)==2&&ld32(last+4)==Handle&&ld32(last+8)==Requested);if(count==3){assert(ld16(Buf+16)==9&&ld32(Buf+20)==Handle&&ld32(Buf+24)==0&&ld32(Buf+28)==unsigned(-15));assert(ld16(Buf+32)==9&&ld32(Buf+36)==Handle&&ld32(Buf+40)==1&&ld32(Buf+44)==15);}}++dmas;auto bytes=host->allocatedBuffer(Destination,2176);std::memcpy(bytes.data(),ram.data()+Buf,2176);set32(c.r[2],73);}c.pc=c.r[31].w[0];}
 void packet(Cpu&c,unsigned depth){goto L_003B7AB0;
 #include "packet.inc"
 }
@@ -123,10 +119,10 @@ void invoke(){auto c=cpu();set32(c.r[4],T);pump(c,0);assert(c.pc==0xdeadbeef&&c.
 void setup(){serialized=responses=dmas=caches=0;st8(T,1);st8(T+2,1);st32(T+12,Buf);st32(T+16,2112);st32(T+20,Ack);st32(T+24,Destination);st32(T+28,2176);st32(T+32,0x123400);st32(T+36,0x55);st32(0x8e84ac,1);st8(Record,1);st32(Record+32,Handle);st8(Record+80,1);st8(Record+82,2);st8(Record+83,2);st32(Record+64,unsigned(-15));st32(Record+68,15);auto c=cpu();set32(c.r[4],T);set32(c.r[5],0x3b7ab0);set32(c.r[6],0);registration(c,0);assert(ld32(T+40)==0x3b7ab0&&ld32(T+44)==0);}
 }
 
-int main(int argc,char**argv){using namespace proof;using namespace gen;assert(argc==4||argc==5);const std::string_view mode=argc==5?argv[4]:"";assert(mode.empty()||mode=="--wrong-length"||mode=="--wrong-source");drop_dma=false;const bool skip_publication=false;expect_replacement=mode.empty();
+int main(int argc,char**argv){using namespace proof;using namespace gen;assert(argc==4);
  std::ifstream ef(argv[2],std::ios::binary);std::vector<std::uint8_t> elf{std::istreambuf_iterator<char>(ef),{}};
  auto word=[&](unsigned p){assert(p+4<=elf.size());unsigned v;std::memcpy(&v,elf.data()+p,4);return v;};for(unsigned i=0;i<(elf[44]|unsigned(elf[45])<<8);++i){auto p=word(28)+i*32;if(word(p)!=1)continue;assert(word(p+8)<=ram.size()&&word(p+16)<=ram.size()-word(p+8)&&word(p+4)<=elf.size()&&word(p+16)<=elf.size()-word(p+4));std::memcpy(ram.data()+word(p+8),elf.data()+word(p+4),word(p+16));}
- std::ifstream pf(argv[3],std::ios::binary);std::vector<std::uint8_t> prefix{std::istreambuf_iterator<char>(pf),{}};assert(prefix.size()==16+2304+8192+44);std::vector<std::int16_t> reference(4096);std::memcpy(reference.data(),prefix.data()+16+2304,8192);
+ std::ifstream pf(argv[3],std::ios::binary);std::vector<std::uint8_t> prefix{std::istreambuf_iterator<char>(pf),{}};assert(prefix.size()==16+2304+8192);std::vector<std::int16_t> reference(4096);std::memcpy(reference.data(),prefix.data()+16+2304,8192);
 
  std::ifstream f(argv[1],std::ios::binary);std::vector<std::uint8_t> image{std::istreambuf_iterator<char>(f),{}};assert(image.size()==0x16200);
  bozo::libs::Libraries services(ram.data(),ram.size());services.printOutput=false;bozo::native::irx::CompiledLibraries native(services,0x120000);host=&native;std::uint64_t clock=123456;services.setEeCycle(clock);native.advanceTo(clock);native.addImage(descriptor(image));assert(native.startImage("cri_adxi.irx;1")>=0);
@@ -140,27 +136,20 @@ int main(int argc,char**argv){using namespace proof;using namespace gen;assert(a
  auto commit=[&](unsigned q,unsigned mode,unsigned d){auto c=cpu();set32(c.r[4],q);set32(c.r[5],mode);set32(c.r[6],d);call(c,0x3ba718,0);assert(c.pc==0xdeadbeef);};
  for(unsigned ch=0;ch<2;++ch)sources[ch]=circular(bases[ch],16384);
  unsigned compressed=circular(CompData,4096);acquire(compressed,0,2304,0x64000);assert(ld32(0x64000)==CompData);std::memcpy(ram.data()+CompData,prefix.data()+16,2304);commit(compressed,1,0x64000);
- raw_reference=reference;if(expect_replacement)for(unsigned f=0;f<2048;++f){reference[2*f]=std::int16_t(1000+f);reference[2*f+1]=std::int16_t(-2000-int(f));}
- st32(QT+4,D);st32(QT+8,compressed);st32(QT+12,sources[0]);st32(QT+16,sources[1]);unsigned original_total=0;std::memcpy(&original_total,prefix.data()+12,4);assert(original_total>=2048);st32(D+24,original_total);st8(D+14,2);std::memset(ram.data()+0x8e1108,0,16*60);std::memcpy(ram.data()+J+40,prefix.data(),12);if(argc==5&&std::string_view(argv[4])=="--zero-history")std::memset(ram.data()+J+40,0,8);st32(J,1);st32(0x8fb3e4,0);st32(0x8e1100,0);
- // Explicitly supplied start/header observations, not execution of AFS startup.
- constexpr unsigned H=0x68000,HEAD=0x69000;unsigned member=0;std::memcpy(&member,prefix.data()+16+2304+8192,4);std::memcpy(ram.data()+HEAD,prefix.data()+16+2304+8192+4,40);
- st32(H+4,QT);st32(D+8,J);st8(D+12,3);st8(D+13,4);st8(D+15,18);st32(D+16,32);st32(D+20,48000);st32(D+80,2);st32(D+84,18);st32(D+88,32);st32(D+120,0x3a1728);st32(D+124,QT);st32(D+128,0x398558);st32(D+132,D);
- auto manifest=std::string(argv[3])+(mode=="--wrong-length"?".wrong.manifest":".manifest");assert(original_music_fixture::configure(ps2::at1_native_music::retail_sha256,manifest));
- auto observe=cpu();set32(observe.r[4],H);set32(observe.r[5],0);set32(observe.r[6],member+(mode=="--wrong-source"?1:0));ps2::at1_native_music::replacement_observe(observe,0x3aa378);set32(observe.r[31],0x3aa408);ps2::at1_native_music::replacement_observe(observe,0x3a7968);
- set32(observe.r[16],H);set32(observe.r[17],0);set32(observe.r[18],member+(mode=="--wrong-source"?1:0));st8(H+1,1);ps2::at1_native_music::replacement_observe(observe,0x3aa4a8);set32(observe.r[16],QT);ps2::at1_native_music::replacement_observe(observe,0x3a13d4);
- st32(observe.r[29].w[0],HEAD);st32(observe.r[29].w[0]+4,40);set32(observe.r[16],compressed);set32(observe.r[19],QT);set32(observe.r[18],D);set32(observe.r[17],40);ps2::at1_native_music::replacement_observe(observe,0x3a1608);assert(ps2::at1_native_music::replacement_stats().headers==(expect_replacement?1u:0u));
+ original_pcm=reference;
+ st32(QT+4,D);st32(QT+8,compressed);st32(QT+12,sources[0]);st32(QT+16,sources[1]);unsigned original_total=0;std::memcpy(&original_total,prefix.data()+12,4);assert(original_total>=2048);st32(D+24,original_total);st8(D+14,2);std::memset(ram.data()+0x8e1108,0,16*60);std::memcpy(ram.data()+J+40,prefix.data(),12);st32(J,1);st32(0x8fb3e4,0);st32(0x8e1100,0);
  for(unsigned job=0;job<8;++job){acquire(compressed,1,288,QT+20);for(unsigned ch=0;ch<2;++ch)std::memset(ram.data()+bases[ch]+job*512,0xa5,512);
  // Supply compressed source lease/format/owner capacity; original game callback leases PCM queues and the original service creates the job.
  st32(D+4,1);st32(D+8,J);st32(D+72,ld32(QT+20));st32(D+76,288/18);st32(D+80,2);st32(D+84,18);st32(D+88,32);st32(D+92,bases[0]);st32(D+96,8192);st32(D+100,(bases[1]-bases[0])/2);st32(D+64,8192);st32(D+68,(bases[1]-bases[0])/2);st32(D+120,0x3a1728);st32(D+124,QT);st32(QT+56,256);st32(QT+60,original_total);st32(QT+64,job*256);st32(D+128,0x398558);st32(D+132,D);st32(D+144,0xdead);st32(D+148,0xbeef);
  // Busy job cannot be stolen, decoded or notify: only an idle lease may be armed.
  st32(J+12,1);std::array<unsigned char,240> before_owner;std::array<unsigned char,60> before_job;std::memcpy(before_owner.data(),ram.data()+D,240);std::memcpy(before_job.data(),ram.data()+J,60);auto busy=cpu();set32(busy.r[4],D);unit_00A6(busy,115,0);assert(busy.pc==0xdeadbeef&&!std::memcmp(before_owner.data(),ram.data()+D,240)&&!std::memcmp(before_job.data(),ram.data()+J,60));st32(J+12,0);
- assert(ld32(D+140)==0);auto complete=cpu();set32(complete.r[4],D);if(!(argc==5&&std::string_view(argv[4])=="--skip-completion"))unit_00A6(complete,115,0);else complete.pc=complete.r[31].w[0];
+ assert(ld32(D+140)==0);auto complete=cpu();set32(complete.r[4],D);unit_00A6(complete,115,0);
  assert(complete.pc==0xdeadbeef&&complete.r[29].w[0]==0x1f00000);assert(ld32(D+144)==256&&ld32(D+148)==288&&ld32(D+4)==3&&ld32(D+140)==256&&ld32(D+136)==(job+1)*256&&ld32(J+12)==0);
  assert(ld32(J+20)==2&&ld32(J+24)==ld32(QT+20)&&ld32(J+28)==16&&ld32(J+32)==ld32(QT+28)&&ld32(J+36)==ld32(QT+36)&&ld32(J+16)==16);assert(ld32(D+104)==job*256&&ld32(D+108)==256&&ld32(D+112)==original_total-job*256);
  for(unsigned f=0;f<256;++f)for(unsigned ch=0;ch<2;++ch)assert(std::int16_t(ld16(bases[ch]+job*512+2*f))==reference[2*(job*256+f)+ch]);
  // A second service poll must not notify or retire the completed job again.
  auto again=cpu();set32(again.r[4],D);unit_00A6(again,115,0);assert(again.pc==0xdeadbeef&&ld32(D+136)==(job+1)*256&&ld32(D+140)==256);
- auto c=cpu();set32(c.r[4],QT);if(skip_publication)c.pc=c.r[31].w[0];else publish(c,0);assert(c.pc==0xdeadbeef&&c.r[29].w[0]==0x1f00000);assert(ld32(QT+52)==(job+1)*256&&ld32(QT+48)==(job+1)*288);assert(ld32(D+4)==0&&ld32(D+140)==0&&ld32(J+12)==0);}
+ auto c=cpu();set32(c.r[4],QT);publish(c,0);assert(c.pc==0xdeadbeef&&c.r[29].w[0]==0x1f00000);assert(ld32(QT+52)==(job+1)*256&&ld32(QT+48)==(job+1)*288);assert(ld32(D+4)==0&&ld32(D+140)==0&&ld32(J+12)==0);}
  assert(ld32(compressed+12)==0&&ld32(compressed+16)==4096);for(auto q:sources)assert(ld32(q+12)==4096&&ld32(q+16)==12288);
  unsigned channel=0;for(auto&i:queues){auto buffer=native.allocateBuffer(4096);assert(buffer);buffers[channel]=buffer;auto descriptors=native.allocateBuffer(256);assert(descriptors);i=rpc(0x422,{1,descriptors,256},1);assert(i);queue_id=i;Src=sources[channel];Data=bases[channel];producer_dma=0;
 
@@ -200,5 +189,5 @@ int main(int argc,char**argv){using namespace proof;using namespace gen;assert(a
  assert(std::any_of(expected.begin(),expected.end(),[](auto v){return v!=0;}));
  auto matched=std::search(captured.begin(),captured.end(),expected.begin(),expected.end());assert(matched!=captured.end()&&((matched-captured.begin())%2)==0);
  assert(std::all_of(captured.begin(),matched,[](auto v){return v==0;}));assert(std::all_of(matched+expected.size(),captured.end(),[](auto v){return v==0;}));
- std::cout<<"2048 real-disc ADX stereo frames through source-bound WAV completion replacement/original state1 service/game capacity/job/decoder/publication/circular queues/PCM producer/slot0 bridge and EE pan/run packets, actual IRX queues/ACK and native mixer; no global handoff\n";
+ std::cout<<"2048 real-disc ADX stereo frames through original state1 service/game capacity/job/decoder/publication/circular queues/PCM producer/slot0 bridge and EE pan/run packets, actual IRX queues/ACK and native mixer; no global handoff\n";
 }

@@ -4,6 +4,7 @@
 // supplies two real native UnitFn functions; production dispatch selects them.
 #include "ps2/system.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/state.hpp"
 #include "iop/sif.hpp"
 #include <cstdlib>
 namespace ps2 {
@@ -49,7 +50,7 @@ namespace fixture {
 bool fail_snapshot{};
 bool text_cold_boot{};
 unsigned snapshots{};
-unsigned input_timeline_audio_resets{}, music_bindings_resets{}, music_loop_resets{};
+unsigned input_timeline_audio_resets{}, archive_audio_resets{};
 }
 namespace ps2::at1_native_resources {
 Session& session(){static Session s;return s;}
@@ -124,9 +125,9 @@ namespace ps2::at1_battle_pointer {Bridge::Bridge(std::string_view){}}
 namespace ps2::at1_shop_pointer {Bridge::Bridge(std::string_view){}}
 namespace ps2::at1_items_pointer {Bridge::Bridge(std::string_view){}}
 namespace ps2::ipu {std::uint64_t decode_commands(){return 0;}}
-namespace ps2::at1_native_music {
-void invalidate_replacement_bindings(){++fixture::music_bindings_resets;}
-void invalidate_loop_capture_owners(){++fixture::music_loop_resets;}
+namespace ps2::at1_mono_audio {
+void reset(){++fixture::archive_audio_resets;}
+void source_state(ps2::state::Stream &s) { s.tag("mono-adx"); }
 }
 namespace ps2::iop::spu2 {void output_discontinuity(){++fixture::input_timeline_audio_resets;}}
 namespace ps2 {

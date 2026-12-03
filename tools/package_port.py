@@ -172,7 +172,7 @@ def audio_hook_pcs() -> frozenset[str]:
         spec.loader.exec_module(producer)
     finally:
         sys.path.pop(0)
-    pcs = {*producer.HOOKS, *producer.LOOP_HOOKS, *producer.MONO_HOOKS,
+    pcs = {*producer.HOOKS, *producer.MONO_HOOKS,
            0x003BFEB8, 0x003BFE58, 0x003C04E8, 0x003C0418}
     return frozenset(f'{pc:08X}' for pc in pcs)
 
@@ -1617,12 +1617,8 @@ def slice_hook_owners(bound, canonical):
 def archive_slice_adapters(mode, source_pins, tools, resource_inputs):
     """Resolve producer paths against independent source/tool pins, never its own receipt."""
     if mode == 'audio':
-        modules = ('at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp',
-                   'at1_audio_codec.hpp', 'at1_audio_trace.hpp', 'at1_audio_loop_contract.hpp',
-                   'at1_audio_guest_read.inc', 'at1_audio_trace.inc', 'at1_audio_replacement.inc',
-                   'at1_audio_loop.inc', 'at1_audio_adx.inc', 'at1_mono_audio.hpp')
         runtime_sources = tuple('upstream/runtime/' + name for name in _NATIVE_SOURCES.AUDIO_RUNTIME_ADAPTERS)
-        paths = (*('native/' + name for name in modules), *runtime_sources)
+        paths = (*('native/' + name for name in _NATIVE_SOURCES.AUDIO_PROJECT_ADAPTERS), *runtime_sources)
     elif mode == 'resource':
         profile = build_helper().resource_profile()
         paths = (*profile.RESOURCE_PROJECT_ADAPTERS, *profile.RESOURCE_RUNTIME_ADAPTERS, *resource_inputs)

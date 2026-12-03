@@ -79,7 +79,7 @@ def native_record(stages, labels=False, runtime=R):
 
 
 SLICE_MEMBERS = ('native/at1_native_music.hpp', 'native/at1_audio_contract.hpp',
-                 'native/at1_audio_trace.hpp', 'native/at1_audio_loop_contract.hpp', 'native/at1_resource_identity.hpp',
+                 'native/at1_audio_trace.hpp', 'native/at1_resource_identity.hpp',
                  'native/at1_native_lzr.cpp', 'native/at1_native_lzr.hpp',
                  'native/at1_native_strings.cpp', 'native/at1_native_strings.hpp',
                  'native/at1_native_memory.cpp', 'native/at1_native_memory.hpp',

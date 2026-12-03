@@ -139,19 +139,22 @@ SCENE_CAMERA_HEADERS = ('runtime/include/at1_qmap_atlas.hpp',
                         'runtime/include/at1_hip_textures.hpp')
 RETIRED_PROJECT_MIRRORS = ('native/at1_hd_sampling.wgsl', 'native/at1_scene_source.hpp',
                            'native/at1_hip_scene.hpp')
+AUDIO_PROJECT_ADAPTERS = (
+    'at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp',
+    'at1_audio_codec.hpp', 'at1_audio_trace.hpp', 'at1_audio_guest_read.inc',
+    'at1_audio_trace.inc', 'at1_audio_adx.inc', 'at1_mono_audio.hpp',
+)
+
 SLICE_NATIVE_SOURCES = {
     'native/' + name: 'native/' + name
     for name in (
     'at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_native_lzr.hpp',
     'at1_native_lzr.cpp', 'at1_native_strings.hpp', 'at1_native_strings.cpp',
-    'at1_native_memory.hpp', 'at1_native_memory.cpp', 'at1_native_music.hpp', 'at1_native_music.cpp', 'at1_mono_audio.hpp',
+    'at1_native_memory.hpp', 'at1_native_memory.cpp', *AUDIO_PROJECT_ADAPTERS,
     'at1_field_grid.hpp', 'at1_field_collision.hpp', 'at1_field_collision_source.hpp', 'at1_field_support.hpp',
     'at1_room_objects.hpp', 'at1_room_objects_source.hpp',
     'at1_room_tick.hpp', 'at1_room_tick_source.hpp',
     'at1_field_movement.hpp', 'at1_field_movement_source.hpp', 'at1_field_volumes.hpp',
-    'at1_audio_codec.hpp', 'at1_audio_contract.hpp', 'at1_audio_trace.hpp',
-    'at1_audio_loop_contract.hpp', 'at1_audio_guest_read.inc', 'at1_audio_trace.inc',
-    'at1_audio_replacement.inc', 'at1_audio_loop.inc', 'at1_audio_adx.inc',
     'at1_resource_manifest.hpp', 'at1_event_script.hpp', 'at1_event_script.cpp', 'at1_event_executor.cpp', 'at1_event_state.hpp',
     'at1_archive_io.hpp', 'at1_archive_io.cpp',
     'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp',
@@ -173,7 +176,7 @@ ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp',
                'runtime/src/iop/native_lossless_manifest.inc',
                'runtime/src/iop/native_music_source.hpp',
                'runtime/src/iop/native_music_source_block.hpp',
-               'runtime/src/iop/native_music_replacement.hpp', 'runtime/src/iop/vendor/dr_flac.h')
+               'runtime/src/iop/vendor/dr_flac.h')
 GAME_DATA_NATIVE_SOURCES = {
     'native/at1_installed_rpk.hpp': 'native/at1_installed_rpk.hpp',
     'native/at1_installed_stream.hpp': 'native/at1_installed_stream.hpp',

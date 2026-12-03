@@ -1,4 +1,4 @@
-"""Source-bound authored WAV through actual ADX completion and native IRX mixer."""
+"""Retail ADX through the original scheduling service and the actual IRX mixer."""
 from pathlib import Path
 import hashlib,os,subprocess,tempfile,unittest,sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"tools"))
@@ -12,9 +12,11 @@ SLICES += [('scheduler.inc', 'unit_00AB.cpp', 'L_003AC170:', 'L_003AC2E8:', '416
 SLICES += [('job-state.inc', 'unit_00AB.cpp', 'L_003AC070:', 'L_003AC078:', 'acf4a1cb9baf50a779ae2fc60fecf0587981d2337c6108d393c3b471cc9841d6'), ('job-count.inc', 'unit_00AB.cpp', 'L_003AC168:', 'L_003AC170:', 'c85ddbbbeec80b58f599699a4e189be3682718917054ce410fbc3e3ef768c223'), ('completion.inc', 'unit_00A6.cpp', 'L_00399130:', 'L_003996D0:', '30d87f1dcc4711073beeae75b4ac0cf61267885cb671a7d078755f2fee5a6445'), ('complete-notify.inc', 'unit_00A6.cpp', 'L_00398528:', 'L_00398578:', '4cdf820a5e5c80bce009dbbf18d1c00e66c542a8e866a00f37ac7cac17f07907')]
 SLICES += [('job-arm.inc', 'unit_00AB.cpp', 'L_003AC078:', 'L_003AC150:', 'a2d9a486099eff0708f9fde71df515c859403741aadd8dfb9e42ca0dc6e3ecab')]
 SLICES += [('source-address.inc', 'unit_00A6.cpp', 'L_00398C48:', 'L_00398C50:', 'c8c1507f10d7e3f1714637870b68e4ac9ab9ce208a3e477257e95333cf158228'), ('game-capacity.inc', 'unit_00A8.cpp', 'L_003A1728:', 'L_003A1848:', '4f9d7d9435e1acc11b8d23e1980288a0726c7e2d63dd00ac074262d840b29f38')]
-class RealReplacement(unittest.TestCase):
- def test_real_replacement(self):
-  if not all(os.environ.get(k) for k in ('AT1_GENERATED','AT1_ELF','AT1_MODULES_FP','AT1_DISC_PAK')):self.skipTest('private source/ELF required')
+class RealAdxService(unittest.TestCase):
+ def test_real_service_completion_and_output(self):
+  if (not all(os.environ.get(k) for k in ('AT1_GENERATED','AT1_ELF','AT1_MODULES_FP'))
+      or not (os.environ.get('AT1_STREAM_AFS') or os.environ.get('AT1_DISC_PAK'))):
+   self.skipTest('private generated/ELF, modules.fp and installed STREAM.AFS or disc inputs required')
   self.assertEqual(hashlib.sha256(Path(os.environ['AT1_ELF']).read_bytes()).hexdigest(),'2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15')
   import struct
   elf=Path(os.environ['AT1_ELF']).read_bytes(); phoff=struct.unpack_from('<I',elf,28)[0]; size,count=struct.unpack_from('<HH',elf,42)
@@ -30,50 +32,51 @@ class RealReplacement(unittest.TestCase):
    for name,unit,a,b,digest in SLICES:
     text=(Path(os.environ['AT1_GENERATED'])/unit).read_text();self.assertEqual(text.count(a),1);self.assertEqual(text.count(b),1)
     body=text[text.index(a):text.index(b)];self.assertEqual(hashlib.sha256(body.encode()).hexdigest(),digest)
+    # Extracted wrappers omit the dispatcher entry parameter. Preserve each
+    # tail return while compiling the reduced test-only signatures.
+    body=body.replace('[[clang::musttail]] ', '')
     if name=='completion.inc':
-     self.assertEqual(body.count('L_00399688:'),1);body=body.replace('L_00399688:','L_00399688:\n completion_hook(c);')
+     self.assertEqual(body.count('L_00399688:'),1);body=body.replace('L_00399688:','L_00399688:\n check_completed_pcm(c);')
     (tmp/name).write_text(body)
    source=(Path(os.environ['AT1_GENERATED'])/'unit_00AE.cpp').read_text()
    import re
    cases=[(int(e),a) for e,a in re.findall(r'case (\d+)u: goto L_([0-9A-F]+);',source) if 0x3bae28<=int(a,16)<0x3bbb20 or 0x3ba220<=int(a,16)<0x3bace0]
    self.assertEqual(cases,[(196, '003BA220'), (197, '003BA244'), (198, '003BA254'), (199, '003BA25C'), (200, '003BA278'), (201, '003BA2B0'), (202, '003BA330'), (203, '003BA348'), (204, '003BA35C'), (205, '003BA364'), (206, '003BA378'), (207, '003BA3E8'), (208, '003BA400'), (209, '003BA408'), (210, '003BA418'), (211, '003BA42C'), (212, '003BA434'), (213, '003BA448'), (214, '003BA4C8'), (215, '003BA504'), (216, '003BA518'), (217, '003BA544'), (218, '003BA558'), (219, '003BA578'), (220, '003BA708'), (221, '003BA718'), (222, '003BA73C'), (223, '003BA74C'), (224, '003BA768'), (225, '003BA82C'), (226, '003BA86C'), (227, '003BA8D0'), (228, '003BA8E8'), (229, '003BA90C'), (230, '003BA91C'), (231, '003BA938'), (232, '003BAA54'), (233, '003BAAD4'), (234, '003BAB00'), (235, '003BAB18'), (236, '003BAB44'), (237, '003BAB58'), (238, '003BAB60'), (239, '003BAB80'), (240, '003BABDC'), (241, '003BAC54'), (242, '003BAC78'), (243, '003BAC80'), (244, '003BAC88'), (245, '003BACA8'), (246, '003BACC0'), (262, '003BAE28'), (263, '003BAE4C'), (264, '003BAE5C'), (265, '003BAE64'), (266, '003BAE80'), (267, '003BAEB8'), (268, '003BAF50'), (269, '003BAF68'), (270, '003BAF7C'), (271, '003BAF84'), (272, '003BAF98'), (273, '003BB008'), (274, '003BB020'), (275, '003BB034'), (276, '003BB03C'), (277, '003BB044'), (278, '003BB058'), (279, '003BB09C'), (280, '003BB0B0'), (281, '003BB0D4'), (282, '003BB0E4'), (283, '003BB100'), (284, '003BB160'), (285, '003BB174'), (286, '003BB17C'), (287, '003BB190'), (288, '003BB1F8'), (289, '003BB240'), (290, '003BB268'), (291, '003BB284'), (292, '003BB290'), (293, '003BB298'), (294, '003BB2B0'), (295, '003BB2F4'), (296, '003BB320'), (297, '003BB338'), (298, '003BB368'), (299, '003BB394'), (300, '003BB3A8'), (301, '003BB3C8'), (302, '003BB3F8'), (303, '003BB420'), (304, '003BB448'), (305, '003BB4D4'), (306, '003BB518'), (307, '003BB53C'), (308, '003BB54C'), (309, '003BB568'), (310, '003BB5EC'), (311, '003BB660'), (312, '003BB690'), (313, '003BB6B4'), (314, '003BB6C4'), (315, '003BB6E0'), (316, '003BB7BC'), (317, '003BB800'), (318, '003BB82C'), (319, '003BB840'), (320, '003BB848'), (321, '003BB868'), (322, '003BB8AC'), (323, '003BB8D8'), (324, '003BB930'), (325, '003BB94C'), (326, '003BB958'), (327, '003BB960'), (328, '003BB978'), (329, '003BB9BC'), (330, '003BB9D8'), (331, '003BBA08'), (332, '003BBA1C'), (333, '003BBA24'), (334, '003BBA2C'), (335, '003BBA40'), (336, '003BBA84'), (337, '003BBA98'), (338, '003BBAC0')])
    (tmp/'queue-dispatch.inc').write_text('\n'.join(f'case {e}:goto L_{a};' for e,a in cases))
-   from test_native_adx_real_disc import subdirectory
+   from test_native_adx_real_disc import original_stream_member
    from test_adx_original_coefficients import original_coefficients
-   from extract_native_audio_modules import PakReader,root_files,ISO_BYTES,ISO_SHA256
    coefficients=original_coefficients(Path(os.environ['AT1_GENERATED']),Path(os.environ['AT1_ELF']));self.assertEqual(coefficients,(7400,-3342))
-   reader=PakReader(Path(os.environ['AT1_DISC_PAK']));chosen=None
-   try:
-    self.assertEqual((reader.logical_bytes,reader.source_sha256),(ISO_BYTES,ISO_SHA256));files=root_files(reader);base,size,isdir=subdirectory(reader,subdirectory(reader,files['SOUND'])['STREAM'])['STREAM.AFS'];self.assertFalse(isdir);self.assertEqual(reader.read(base,8),b'AFS\0'+struct.pack('<I',121))
-    for member,(offset,length) in enumerate(struct.iter_unpack('<II',reader.read(base+8,121*8))):
-     self.assertLessEqual(offset+length,size);h=reader.read(base+offset,40);history=list(struct.unpack('>hhhh',h[24:32]))
-     if member!=40:continue
-     self.assertEqual(h[2:4],bytes([0,36]));self.assertFalse(any(history))
-     self.assertEqual(h[4:8],bytes([3,18,4,2]));self.assertEqual(h[18:20],b'\x04\0');self.assertEqual(int.from_bytes(h[8:12],'big'),48000);self.assertEqual(int.from_bytes(h[16:18],'big'),500)
-     n=int.from_bytes(h[2:4],'big')+4;self.assertGreaterEqual(int.from_bytes(h[12:16],'big'),2048);self.assertLessEqual(n+2304,length);data=reader.read(base+offset+n,2304);samples=[[],[]];states=[history[:2],history[2:]]
-     for block in range(64):
-      for ch in range(2):
-       chunk=data[block*36+ch*18:block*36+ch*18+18];scale=(int.from_bytes(chunk[:2],'big')&8191)+1;h1,h2=states[ch]
-       for byte in chunk[2:]:
-        for nibble in (byte>>4,byte&15):
-         v=(nibble if nibble<8 else nibble-16)*scale+(coefficients[0]*h1+coefficients[1]*h2)//4096;v=max(-32768,min(32767,v));samples[ch].append(v);h2,h1=h1,v
-       states[ch]=[h1,h2]
-     interleaved=[v for pair in zip(*samples) for v in pair]
-     self.assertTrue(any(interleaved))
-     chosen=member;payload=struct.pack('<6hI',*history,*coefficients,int.from_bytes(h[12:16],'big'))+data+struct.pack('<4096h',*interleaved)+struct.pack('<I',member)+h;total=int.from_bytes(h[12:16],'big');break
-   finally:reader.close()
-   self.assertIsNotNone(chosen);(tmp/'prefix.private').write_bytes(payload);print('real member',chosen,'finite source, zero initial history, 2048 frames')
-   # Authored replacement, exact full source length; no original decoded PCM exported.
-   def wav(name,frames):
-    import wave
-    with wave.open(str(tmp/name),'wb') as w:
-     w.setnchannels(2);w.setsampwidth(2);w.setframerate(48000);w.writeframes(struct.pack('<4096h',*[v for f in range(2048) for v in (1000+f,-2000-f)])+bytes((frames-2048)*4))
-   wav('replacement.wav',total);wav('wrong.wav',total+1)
-   (tmp/'prefix.private.manifest').write_text(f'AT1_LOSSLESS_MUSIC_V3\n0 {chosen} "replacement.wav" - - - -\n')
-   (tmp/'prefix.private.wrong.manifest').write_text(f'AT1_LOSSLESS_MUSIC_V3\n0 {chosen} "wrong.wav" - - - -\n')
+   member = original_stream_member(elf, 40)
+   history = struct.unpack_from('>hhhh', member, 24)
+   self.assertEqual(member[2:4], bytes([0, 36]))
+   self.assertFalse(any(history))
+   self.assertEqual(member[4:8], bytes([3, 18, 4, 2]))
+   self.assertEqual(member[18:20], b'\x04\0')
+   self.assertEqual(int.from_bytes(member[8:12], 'big'), 48000)
+   self.assertEqual(int.from_bytes(member[16:18], 'big'), 500)
+   frames = int.from_bytes(member[12:16], 'big')
+   self.assertGreaterEqual(frames, 2048)
+   data = member[40:40 + 64 * 36]
+   self.assertEqual(len(data), 64 * 36)
+   samples = [[], []]
+   for channel in range(2):
+    head, tail = history[2 * channel:2 * channel + 2]
+    for offset in range(channel * 18, len(data), 36):
+     chunk = data[offset:offset + 18]
+     scale = (int.from_bytes(chunk[:2], 'big') & 8191) + 1
+     for byte in chunk[2:]:
+      for nibble in (byte >> 4, byte & 15):
+       sample = (nibble if nibble < 8 else nibble - 16) * scale
+       sample += (coefficients[0] * head + coefficients[1] * tail) // 4096
+       sample = max(-32768, min(32767, sample))
+       samples[channel].append(sample)
+       head, tail = sample, head
+   interleaved = [sample for pair in zip(*samples) for sample in pair]
+   self.assertTrue(any(interleaved))
+   payload = struct.pack('<6hI', *history, *coefficients, frames) + data + struct.pack('<4096h', *interleaved)
+   (tmp/'prefix.private').write_bytes(payload)
    private=tmp/'private';prep.prepare(Path(os.environ['AT1_MODULES_FP']),private)
    vendor=ROOT/'third_party/bozo_native_irx';sources=[vendor/'runtime'/p for p in ['native/compiled_libraries.cpp','native/host_services.cpp','audio/libsd.cpp','audio/mixer.cpp','audio/port_stream.cpp']]
-   exe=tmp/'proof';cmd=[os.environ.get('CXX','g++'),'-std=c++20','-O0','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(private),'-I'+str(vendor/'include'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),*map(str,sources),str(private/'cri_adxi_iop.cpp'),str(ROOT/'tests/audio/native_music_real_replacement_cpu.cpp'),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/src/iop'),str(ROOT/'native/at1_native_music.cpp'),str(ROOT/'upstream/runtime/runtime/src/iop/native_lossless_game.cpp'),str(ROOT/'upstream/runtime/runtime/src/iop/native_lossless_music.cpp'),'-o',str(exe)]
+   exe=tmp/'proof';cmd=[os.environ.get('CXX','g++'),'-std=c++20','-O0','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(private),'-I'+str(vendor/'include'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),*map(str,sources),str(private/'cri_adxi_iop.cpp'),str(ROOT/'tests/audio/native_music_real_adx_service_cpu.cpp'),'-o',str(exe)]
    subprocess.run(cmd,check=True,timeout=180);subprocess.run([str(exe),str(private/'cri_adxi.bin'),os.environ['AT1_ELF'],str(tmp/'prefix.private')],check=True,timeout=30)
-   for mode in ('--wrong-length','--wrong-source'):subprocess.run([str(exe),str(private/'cri_adxi.bin'),os.environ['AT1_ELF'],str(tmp/'prefix.private'),mode],check=True,timeout=30)
 if __name__=='__main__':unittest.main()

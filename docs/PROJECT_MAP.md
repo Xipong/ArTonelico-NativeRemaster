@@ -42,7 +42,7 @@ Embedded PLAYER → SDL2 host / clock → EE AOT и нативные игров�
 - [`movies`](#movies) — Ролики, титульные фоны и переходы
 - [`runtime`](#runtime) — EE/VU0, AOT, RAM, guest scheduling и сохранения
 - [`resources`](#resources) — Архивы, компоненты, ресурсы и загрузка
-- [`audio`](#audio) — Музыка, звук, ADX, loop и SPU2 (живой владелец)
+- [`audio`](#audio) — Музыка, звук, ADX, петли и SPU2
 - [`build`](#build) — Build, SOURCE, PLAYER, hooks, mirrors
 - [`navigation`](#navigation) — Инструкции агентов, документация и карта владельцев
 - [`testing`](#testing) — Драйверы проверок, явные входы и диагностика PLAYER
@@ -198,13 +198,13 @@ Embedded PLAYER → SDL2 host / clock → EE AOT и нативные игров�
 
 <a id="audio"></a>
 
-### Музыка, звук, ADX, loop и SPU2 (живой владелец)
+### Музыка, звук, ADX, петли и SPU2
 
 - **Владельцы:** [`native/at1_audio_adx.inc`](../native/at1_audio_adx.inc) :: `decode_adx_stereo_block`; [`upstream/runtime/runtime/src/iop/native_lossless_game.cpp`](../upstream/runtime/runtime/src/iop/native_lossless_game.cpp) :: `configure_game_lossless`, `game_lossless_source`; [`upstream/runtime/runtime/src/iop/spu2.cpp`](../upstream/runtime/runtime/src/iop/spu2.cpp) :: `render_voice`; [`upstream/runtime/host/stretch.cpp`](../upstream/runtime/host/stretch.cpp); [`upstream/runtime/runtime/src/iop/at1_mono_audio.cpp`](../upstream/runtime/runtime/src/iop/at1_mono_audio.cpp) :: `initialize`, `prefetch`, `mix`, `source_state`.
 - **Адаптеры:** [`tools/instrument_audio_units.py`](../tools/instrument_audio_units.py); [`native/at1_mono_audio.hpp`](../native/at1_mono_audio.hpp); [`upstream/runtime/runtime/src/disc.cpp`](../upstream/runtime/runtime/src/disc.cpp) :: `open_native_stream_member`.
 - **Потребители:** [`upstream/runtime/host/window.cpp`](../upstream/runtime/host/window.cpp).
 - **Контракт:** [`docs/audio/README.md`](audio/README.md).
-- **Проверки:** [`tests/audio/test_native_spu2_contracts.py`](../tests/audio/test_native_spu2_contracts.py); [`tests/audio/test_audio_cpu.py`](../tests/audio/test_audio_cpu.py); [`tests/audio/test_audio_direct_output.py`](../tests/audio/test_audio_direct_output.py); [`tests/audio/test_native_music_real_loop_pipeline.py`](../tests/audio/test_native_music_real_loop_pipeline.py); [`tests/audio/test_audio_adx_module.py`](../tests/audio/test_audio_adx_module.py); [`tests/audio/test_audio_codec_boundary.py`](../tests/audio/test_audio_codec_boundary.py); [`tests/audio/test_native_mono_archive.py`](../tests/audio/test_native_mono_archive.py).
+- **Проверки:** [`tests/audio/test_native_spu2_contracts.py`](../tests/audio/test_native_spu2_contracts.py); [`tests/audio/test_audio_cpu.py`](../tests/audio/test_audio_cpu.py); [`tests/audio/test_audio_direct_output.py`](../tests/audio/test_audio_direct_output.py); [`tests/audio/test_native_music_real_loop_end.py`](../tests/audio/test_native_music_real_loop_end.py); [`tests/audio/test_audio_adx_module.py`](../tests/audio/test_audio_adx_module.py); [`tests/audio/test_audio_codec_boundary.py`](../tests/audio/test_audio_codec_boundary.py); [`tests/audio/test_native_mono_archive.py`](../tests/audio/test_native_mono_archive.py).
 
 <a id="build"></a>
 

@@ -49,7 +49,7 @@ namespace at1_desktop_pointer { Policy &session() { static Policy s; return s; }
 namespace at1_fastboot { Policy &session() { static Policy s; return s; } }
 namespace at1_widescreen { Policy &session() { static Policy s; return s; } }
 namespace at1_text { bool cold_boot_required{}; bool state_requires_cold_boot() { return cold_boot_required; } }
-unsigned input_resets{};
+unsigned input_resets{}, archive_audio_resets{};
 void reset_native_input() { ++input_resets; }
 // Capture and packet lifetimes need no renderer here. The dispatch invalidation
 // is observable: a load must discard any matched code window before replacing RAM.
@@ -59,7 +59,7 @@ void reset() {}
 void state(ps2::state::Stream &s) { s.tag("event-vm"); s.count(0); }
 }
 namespace at1_mono_audio {
-void reset() {}
+void reset() { ++archive_audio_resets; }
 void source_state(ps2::state::Stream &s) { s.tag("afs-audio"); }
 }
 namespace at1_archive_io {
@@ -125,10 +125,6 @@ void restore(const Snapshot &value,Cpu&) {check(!value.active,"unexpected effect
 namespace hip_scene { void reset_source(bool) { ++restore_invalidations; } }
 namespace at1_native_effect_assets { auto &session() { static struct Owner { void reset() { ++restore_invalidations; } } owner; return owner; } }
 namespace iop::spu2 { void output_discontinuity() { ++restore_invalidations; } }
-namespace at1_native_music {
-void invalidate_replacement_bindings() { ++restore_invalidations; }
-void invalidate_loop_capture_owners() { ++restore_invalidations; }
-}
 // Generated verbatim from actual runtime source, constants included.
 #include "production_machine_state.inc"
 
@@ -232,6 +228,7 @@ int main(int argc,char **argv) { try {
         auto load = [&](const auto &bytes) {
             bool started = false;
             const auto invalidations=restore_invalidations;
+            const auto audio_resets=archive_audio_resets;
             const auto epoch=scene_source::world_epoch.load();
             Event old_event{};
             g_next_event=&old_event;
@@ -240,8 +237,9 @@ int main(int argc,char **argv) { try {
                   "test world resource was not installed");
             check(load_state_data(bytes.data(), bytes.size(), started), "current checkpoint refused");
             check(started, "restore must invalidate the old owners");
-            check(restore_invalidations==invalidations+7 && scene_source::world_epoch==epoch+1,
+            check(restore_invalidations==invalidations+5 && scene_source::world_epoch==epoch+1,
                   "admitted restore must retire each owner once");
+            check(archive_audio_resets==audio_resets+1,"admitted restore must retire archive audio sources");
             check(g_next_event==nullptr,"restore retained the previous event cache");
             check(at1_geometry::world_resources.lifetime(geometry_source)==0,"restore retained a stale world resource");
         };

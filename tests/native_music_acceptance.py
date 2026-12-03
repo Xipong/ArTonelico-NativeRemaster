@@ -102,17 +102,16 @@ def instrumentation(out, evidence):
     binding=hooks.snapshot(G, ELF)
     dest=out/'generated'
     receipt=hooks.instrument(G,dest,ELF,binding)
-    assert len(receipt['hooks'])==38
+    assert len(receipt['hooks'])==29
     assert hooks.inventory(G)==binding['files']
     changed={n for n in binding['files'] if receipt['files'][n]!=binding['files'][n]}
-    assert changed=={'unit_0012.cpp','unit_00A6.cpp','unit_00A8.cpp','unit_00A9.cpp','unit_00AA.cpp','unit_00AF.cpp','unit_00B0.cpp'}
+    assert changed=={'unit_0012.cpp','unit_00A9.cpp','unit_00AA.cpp','unit_00AF.cpp','unit_00B0.cpp'}
     for n in changed:
         before=(G/n).read_text(); after=(dest/n).read_text()
         if n == hooks.MONO_OWNER:
             assert after == hooks.instrument_mono('#include "at1_native_music.hpp"\n' + before)
             continue
-        restored=re.sub(r'^    ps2::at1_native_music::(?:observe|replacement_observe)\(c, 0x[0-9A-F]{8}u\);\n','',after,flags=re.M)
-        restored=re.sub(r'^    if \(ps2::at1_native_music::loop_capture_enabled\) ps2::at1_native_music::loop_capture_observe\(c, 0x[0-9A-F]{8}u\);\n','',restored,flags=re.M)
+        restored=re.sub(r'^    ps2::at1_native_music::observe\(c, 0x[0-9A-F]{8}u\);\n','',after,flags=re.M)
         restored=restored.replace('    if (ps2::at1_native_music::decode_adx_pair(c)) goto L_003BFF68;\n','')
         restored=restored.replace('    if (ps2::at1_native_music::decode_adx_stereo_pair(c)) goto L_003C0658;\n','')
         restored=restored.replace('    if (ps2::at1_native_music::decode_adx_mono_block(c)) goto AT1_ADX_MONO_BLOCK_DONE;\n','').replace('AT1_ADX_MONO_BLOCK_DONE:\n','')
@@ -224,7 +223,7 @@ def main(argv=None):
             assert trace['observed']==1 and trace['dropped']==0 and trace['capacity']==2048
             event=trace['events'][0]
             assert event['pc']==0x3A7E0C and event['time_outputs']==[12345,48000]
-            assert len(event['game_handles'][0]['raw_hex'])==400
+            assert len(event['argument_handle']['raw_hex'])==400
             assert event['argument_handle']['address']==0x20000
         report['trace_json_roundtrip']='passed on clang/UBSan; exact handle/time fields and bounded metadata'
         assert (out/'clang.pcm').read_bytes()==(out/'ubsan.pcm').read_bytes()

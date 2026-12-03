@@ -73,9 +73,6 @@ constexpr TracePoint trace_points[] = {
     {0x3A9450, TracePhase::result, PollValue::none},
     {0x3A96B0, TracePhase::entry,  PollValue::none}, // Pause
     {0x3A96D8, TracePhase::result, PollValue::none},
-    {0x3AA378, TracePhase::entry,  PollValue::none}, // StartAfs
-    {0x3AA3AC, TracePhase::result, PollValue::none},
-    {0x3AA4A8, TracePhase::result, PollValue::none}, // StartAfs post-state
 };
 static_assert([] {
     for (std::size_t i = 0; i < std::size(trace_points); ++i) {
@@ -174,7 +171,7 @@ void write_trace_json(std::ostream &out) {
         if (h.valid) for (auto b : h.raw) { out.put("0123456789abcdef"[b>>4]); out.put("0123456789abcdef"[b&15]); }
         out << "\"}";
     };
-    out << "{\"format\":\"at1-adxt-passive-v1\",\"elf_sha256\":\"" << retail_sha256 << "\",\"capacity\":";
+    out << "{\"format\":\"at1-cri-passive-v2\",\"elf_sha256\":\"" << retail_sha256 << "\",\"capacity\":";
     number(trace_capacity); out << ",\"observed\":"; number(stats.observed);
     out << ",\"dropped\":"; number(stats.dropped);
     out << ",\"retained\":"; number(stats.retained);
@@ -216,8 +213,6 @@ void write_trace_json(std::ostream &out) {
         out << "},\"budget\":"; number(e.budget); out << ",\"cri_tick_raw\":"; number(e.cri_tick_raw);
         out << ",\"registers_u32\":[";
         for (unsigned i=0;i<32;++i) { if(i) out.put(','); number(e.registers[i]); }
-        out << "],\"game_handles\":[";
-        for (unsigned i=0;i<4;++i) { if(i) out.put(','); handle(e.game_handles[i]); }
         out << "],\"argument_handle\":"; handle(e.argument_handle);
         out << ",\"time_outputs\":[";
         for (unsigned i=0;i<2;++i) { if(i) out.put(','); if(e.time_output_valid[i]) number(e.time_outputs[i]); else out << "null"; }
@@ -239,11 +234,6 @@ void observe(const Cpu &c, std::uint32_t pc) {
     e.ordinal = ordinal; e.pc = pc; e.budget = c.budget;
     for (unsigned r = 0; r < 32; ++r) e.registers[r] = c.r[r].w[0];
     word(0x8D4B00, e.cri_tick_raw); // source GetTime's guest ticker, NOT samples/wall time
-    for (unsigned i = 0; i < 4; ++i) {
-        std::uint32_t address{};
-        word(0xC40720+i*4, address); // game-created ADXT handles
-        snapshot(e.game_handles[i], address);
-    }
     // All post-inner wrapper labels still have the original handle in s0/r16;
     // raw r4 after the guest call is NOT the API handle.
     if (point->phase != TracePhase::game) snapshot(e.argument_handle, c.r[point->handle_register()].w[0]);

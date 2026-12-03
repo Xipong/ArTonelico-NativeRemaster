@@ -11,7 +11,7 @@ namespace fixture {
 std::uint64_t clock{}, next{};
 ps2::iop::kernel::JobHandler handler{};
 std::unique_ptr<ps2sound::SoundPipe> pipe;
-unsigned discontinuities{}, bindings_invalidated{}, loops_invalidated{};
+unsigned discontinuities{}, archive_resets{};
 void advance() {
     clock = next;
     handler(ps2::iop::kernel::Job{ps2::iop::kernel::kJobSpuTick});
@@ -34,20 +34,35 @@ void schedule(std::uint64_t at, const Job &job) {
     if (job.kind == kJobSpuTick) fixture::next = at;
 }
 }
-namespace ps2::at1_native_music {
-void invalidate_replacement_bindings() { ++fixture::bindings_invalidated; }
-void invalidate_loop_capture_owners() { ++fixture::loops_invalidated; }
-}
 namespace ps2::at1_native_effect_assets {
 // The extracted load_state() also revokes renderer-only asset leases.
 Session &session() noexcept { static Session instance; return instance; }
 void Session::reset() noexcept {}
 }
+namespace at1::field_grid {
+struct Collision { void reset() {} };
+Collision &collision_owner() { static Collision collision; return collision; }
+}
 // The audio fixture has no renderer or resident geometry to retire.
+namespace ps2::at1_archive_io { void reset() {} }
+namespace ps2::at1_game_cadence { void reset() {} }
+namespace ps2::at1_field_rooms { struct Rooms { void clear() {} } rooms; }
+namespace ps2::at1_room_objects_source { void retire() {} }
+namespace ps2::at1_battle_targets { struct Encounter { void clear() {} } encounter; }
 namespace ps2::scene_source { std::atomic<std::uint64_t> world_epoch{}; }
 namespace ps2::hip_scene { void reset_source(bool) {} }
+namespace ps2::hip_textures { void reset() {} }
 namespace ps2::at1_effect_graph_cut { void cancel() {} }
+namespace ps2::at1_actor_projection { void reset() {} }
+namespace ps2::at1_hse_timeline { void reset() {} }
+namespace ps2::at1_model_collection { void reset() {} }
+namespace ps2::at1_event_vm { void reset() {} }
+namespace ps2::at1_scene_registry { struct Actors { void clear() {} } actors; }
+namespace ps2::at1_display_source { struct Owner { void reset() {} } owner; }
 namespace ps2::source_memory_revision { void replace_ram(const void *) {} }
+namespace ps2::at1_mono_audio {
+void reset() { ++fixture::archive_resets; }
+}
 namespace ps2::at1_geometry {
 struct EmptyWorldResources { void clear() {} } world_resources;
 std::atomic<void (*)(std::uint32_t, std::uint32_t)> world_retire{};
@@ -115,8 +130,10 @@ void scenario(bool adaptive) {
     render(false, adaptive);
 
     feed(); const auto before_load = fixture::discontinuities;
+    const auto archive_before_load = fixture::archive_resets;
     assert(ps2::load_state(saved.out.data(), saved.out.size()));
     assert(fixture::discontinuities >= before_load + 1);
+    assert(fixture::archive_resets == archive_before_load + 1);
     render(true, adaptive); // neither old queued frames nor adaptive tail survives
     feed(); render(false, adaptive);
 
@@ -126,15 +143,15 @@ void scenario(bool adaptive) {
     const std::uint8_t invalid[] = {0, 1, 2};
     assert(!ps2::load_state(invalid, sizeof invalid));
     assert(fixture::discontinuities == before_bad);
+    assert(fixture::archive_resets == archive_before_load + 1);
     assert(fixture::pipe->queued_ms() == queued_before_bad);
     render(false, adaptive);
 
     // A late truncated load also revokes output before mutating any restored core.
     feed();
     assert(!ps2::load_state(saved.out.data(), saved.out.size() - 1));
+    assert(fixture::archive_resets == archive_before_load + 2);
     render(true, adaptive);
-    assert(fixture::bindings_invalidated >= 2 && fixture::loops_invalidated >= 2);
-
     // Cold reset/warm IOP reset uses the same notification without a quick key.
     feed(); const auto before_reset = fixture::discontinuities;
     spu::reset(); assert(fixture::discontinuities == before_reset + 1);

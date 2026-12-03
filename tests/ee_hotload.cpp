@@ -15,7 +15,7 @@ namespace fixture {
 extern bool fail_snapshot;
 extern bool text_cold_boot;
 extern unsigned snapshots;
-extern unsigned input_timeline_audio_resets, music_bindings_resets, music_loop_resets;
+extern unsigned input_timeline_audio_resets, archive_audio_resets;
 }
 namespace {
 int failed=0;
@@ -128,15 +128,14 @@ int main(int argc,char** argv) {
     write_quick(state_b);
     queue_input();
     auto audio_resets = fixture::input_timeline_audio_resets;
-    auto bindings_resets = fixture::music_bindings_resets;
-    auto loop_resets = fixture::music_loop_resets;
+    auto archive_audio_resets = fixture::archive_audio_resets;
     ps2::quick::load();
     expect_quick(2, "F8 reports successful load", ps2::QuickKey::load, "Игра загружена (F8)");
     check_input_reset();
     check(run() == 2, "F8 restores executable image B");
     check(fixture::input_timeline_audio_resets == audio_resets + 1 &&
-          fixture::music_bindings_resets == bindings_resets + 1 &&
-          fixture::music_loop_resets == loop_resets + 1, "F8 revokes host PCM and native music bindings");
+          fixture::archive_audio_resets == archive_audio_resets + 1,
+          "F8 retires queued host PCM and archive audio sources");
 
     // Keep the magic, version and end marker and damage a section after RAM.
     auto bad_quick = state_a;

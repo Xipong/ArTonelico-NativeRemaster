@@ -34,9 +34,9 @@ void tracer() {
     const auto before = c;
     auto ram = std::vector<std::uint8_t>(ps2::g_ram, ps2::g_ram+ps2::kRamSize);
     require(!configure_trace("wrong ELF"), "trace binding must refuse");
-    observe(c,0x3AA378); require(trace_events().empty(), "disabled trace");
+    observe(c,0x3A7968); require(trace_events().empty(), "disabled trace");
     require(configure_trace(retail_sha256), "trace binding");
-    observe(c,0x3AA378); require(trace_events().size()==1 && !trace_events()[0].argument_handle.valid, "bad pointer");
+    observe(c,0x3A7968); require(trace_events().size()==1 && !trace_events()[0].argument_handle.valid, "bad pointer");
     observe(c,0xdeadbeef); require(trace_stats().observed==1, "unknown PC");
     for (std::size_t i=0;i<trace_capacity+7;++i) observe(c,0x1482D0);
     require(trace_stats().retained==trace_capacity && trace_stats().dropped==8, "bounded trace loss");
@@ -45,11 +45,11 @@ void tracer() {
     require(!std::memcmp(ram.data(),ps2::g_ram,ram.size()), "tracer RAM mutation");
     require(configure_trace(retail_sha256), "reset trace");
     const std::uint32_t ptr=0x120000, h=0x20000, x=12345, y=48000;
-    std::memcpy(ps2::g_ram+0xC40720,&h,4); std::memcpy(ps2::g_ram+ptr,&x,4); std::memcpy(ps2::g_ram+ptr+4,&y,4);
+    std::memcpy(ps2::g_ram+ptr,&x,4); std::memcpy(ps2::g_ram+ptr+4,&y,4);
     c.r[16].w[0]=h; c.r[17].w[0]=ptr; c.r[18].w[0]=ptr+4;
     observe(c,0x3A7E0C);
     const auto &e=trace_events()[0];
-    require(e.game_handles[0].address==h && e.argument_handle.address==h && e.time_outputs[0]==x && e.time_outputs[1]==y && e.time_output_valid[0] && e.time_output_valid[1], "source handle/time outputs");
+    require(e.argument_handle.address==h && e.time_outputs[0]==x && e.time_outputs[1]==y && e.time_output_valid[0] && e.time_output_valid[1], "source handle/time outputs");
     disable_trace();
 }
 int main(int argc,char **argv) try {

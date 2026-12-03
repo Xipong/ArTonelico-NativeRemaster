@@ -47,7 +47,6 @@
 #include "at1_fastboot.hpp"
 #include "at1_native_resources.hpp"
 #include "at1_native_effect_assets.hpp"
-#include "at1_native_music.hpp"
 #include "at1_desktop_pointer.hpp"
 #include "ps2/native_pointer.hpp"
 #include "../../host/desktop_pointer.hpp"
@@ -714,7 +713,6 @@ void retire_native_timeline(bool replacing_elf) {
         retire(0,UINT32_MAX);
     at1_native_effect_assets::session().reset();
     iop::spu2::output_discontinuity();
-    at1_native_music::invalidate_loop_capture_owners();
 }
 
 void machine_state(state::Stream &s) {

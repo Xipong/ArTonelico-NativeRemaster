@@ -185,8 +185,11 @@ void check_music(std::span<char *> manifests) {
     const MusicReference field(120), event(45);
     check(field.pcm.size() / 2 == 177882 && event.loop_end % 32 != 0, "retail music fixture drift");
     mono::initialize();
-    auto &witness = at1_native_music::original_cue_witness;
-    witness = {.member = 120, .enabled = true, .require_native_adx = true};
+    using namespace at1_native_music;
+    check(!configure_original_cue_witness("wrong ELF", 120, true), "QA accepted an unverified source");
+    check(!configure_original_cue_witness(retail_sha256, 121, true), "QA accepted an out-of-range archive cue");
+    check(configure_original_cue_witness(retail_sha256, 120, true), "native QA did not admit its selected cue");
+    check(!configure_original_cue_witness(retail_sha256, 45, true), "QA admitted a second cue");
     const auto reads = music_reads.load();
     prefetch(0, 120, false);
     prefetch(0, 120, true);
@@ -200,10 +203,11 @@ void check_music(std::span<char *> manifests) {
     control(2, 0, 120);
     compare_music(next_music(), event, music_tick, &field, music_tick);
     control(0, 0, 120);
+    const auto witness = original_cue_witness_stats();
     check(witness.starts == 1 && witness.stops == 1 && witness.headers == 1 && witness.blocks == 1 &&
           witness.frames == 2 * music_tick && witness.native_adx_blocks == 2 && !witness.rejected,
           "native QA selected a peer cue or counted queued frames");
-    witness.enabled = false;
+    disable_original_cue_witness();
 
     std::size_t frame = 2 * music_tick;
     for (; frame < event.loop_end + 2 * music_tick; frame += music_tick)
@@ -224,6 +228,7 @@ void check_music(std::span<char *> manifests) {
         check(iop::native_music::configure_game_lossless(
               "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15", manifest),
               "valid lossless catalog did not load");
+        check(!configure_original_cue_witness(retail_sha256, 120, true), "original QA admitted a soundtrack override");
         start(0, 120);
         const auto replaced = next_music();
         for (std::size_t n = 0; n < music_tick; ++n)
