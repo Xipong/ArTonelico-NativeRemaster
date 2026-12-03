@@ -47,7 +47,7 @@ impl Instance {
         raw: ash::Instance,
         enabled_extensions: Vec<&'static CStr>,
     ) -> Arc<Self> {
-        let surface_loader = ash::khr::surface::Instance::new(&entry, &raw);
+        let surface_loader = ash::khr::surface::Instance::load(&entry, &raw);
         Arc::new(Self {
             entry,
             raw,
@@ -325,8 +325,8 @@ unsafe fn create_instance(desc: &At1HalContextDescriptor) -> Result<Arc<Instance
     let raw = entry
         .create_instance(&info, None)
         .map_err(|e| format!("create Vulkan 1.4 instance: {e}"))?;
-    let surface_loader = ash::khr::surface::Instance::new(&entry, &raw);
-    let debug = debug_enabled.then(|| ash::ext::debug_utils::Instance::new(&entry, &raw));
+    let surface_loader = ash::khr::surface::Instance::load(&entry, &raw);
+    let debug = debug_enabled.then(|| ash::ext::debug_utils::Instance::load(&entry, &raw));
     let messenger = if let Some(debug) = &debug {
         match debug.create_debug_utils_messenger(&debug_info, None) {
             Ok(messenger) => messenger,
@@ -792,7 +792,7 @@ unsafe fn open_device(
         .instance
         .debug
         .as_ref()
-        .map(|_| ash::ext::debug_utils::Device::new(&adapter.instance.raw, &raw));
+        .map(|_| ash::ext::debug_utils::Device::load(&adapter.instance.raw, &raw));
     Ok(Arc::new(Device {
         raw,
         queue,
