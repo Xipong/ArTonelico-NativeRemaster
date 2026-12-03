@@ -1737,6 +1737,54 @@ fn discrete_fragment(raw: VOut) -> VOut {
     return result;
 }
 
+fn native_shaded(in: VOut,b: u32,rgba: vec4i,previous: vec4u,keep_alpha: bool,keep_depth: bool) -> Shaded {
+    let flags=setups[b];
+    let modes=setups[b+7u];
+    let native_color=setups[b+51u];
+    let native_color_mode=native_color&7u;
+    let native_alpha_fail_depth=(native_color&8u)!=0u;
+    let r=rgba.r; let g=rgba.g; let bl=rgba.b; let a=rgba.a;
+    var s: Shaded;
+    s.keep_depth=keep_depth;
+    s.factor=f32(min(a,128))/128.0;
+    let dst=vec3i(previous.rgb);
+    let src=vec3i(r,g,bl);
+    var rgb=src;
+    if (native_color_mode==3u || native_color_mode==4u) {
+        let c=select(a,i32(setups[b+9u]&255u),((modes>>16u)&3u)==2u);
+        // Arithmetic right shift of the negative GS term is floor;
+        // reverse subtract therefore needs ceil of its positive magnitude.
+        let bias=select(0,127,native_color_mode==4u);
+        rgb=(src*c+vec3i(bias))>>vec3u(7u);
+    } else if (BMODE==5u && native_color_mode!=2u && (flags&F_ABE)!=0u &&
+               ((flags&F_PABE)==0u || (a&128)!=0)) {
+        let source_a=native_rgb_operand((modes>>12u)&3u,src,dst);
+        let source_b=native_rgb_operand((modes>>14u)&3u,src,dst);
+        let source_d=native_rgb_operand((modes>>18u)&3u,src,dst);
+        let factor=(modes>>16u)&3u;
+        var c=i32(setups[b+9u]&255u);
+        if (factor==0u) { c=a; }
+        if (factor==1u) { c=select(i32(previous.a),128,(setups[b+3u]&15u)==1u); }
+        rgb=(((source_a-source_b)*c)>>vec3u(7u))+source_d;
+    }
+    let frame_format=setups[b+3u]&15u;
+    if (BMODE==5u && (flags&F_DTHE)!=0u && (frame_format==2u || frame_format==10u)) {
+        rgb+=vec3i(native_dither(in,b));
+    }
+    if ((flags&F_COLCLAMP)!=0u) { rgb=clamp(rgb,vec3i(0),vec3i(255)); }
+    else { rgb=rgb&vec3i(255); }
+    let alpha=u32(a&255)|select(0u,128u,(flags&F_FBA)!=0u);
+    var output=vec4u(vec3u(rgb),alpha);
+    if (BMODE==5u) {
+        let mask=setups[b+4u]|select(0u,0xff000000u,keep_alpha);
+        output=native_frame_merge(output,previous,mask,frame_format);
+    }
+    s.rgb=vec3f(output.rgb)/255.0;
+    s.alpha=select(f32(output.a)/255.0,1.0,native_alpha_fail_depth && native_color_mode==1u);
+    s.awrite=1.0;
+    return s;
+}
+
 fn shade(in: VOut) -> Shaded {
     // Keep derivatives before all setup-dependent branches and discards.
     let dsx=dpdxFine(in.st);
@@ -1851,42 +1899,7 @@ fn shade(in: VOut) -> Shaded {
     var levels = vec3<f32>(f32(r & 255), f32(g & 255), f32(bl & 255));
     s.factor = f32(min(a, 128)) / 128.0;
     if (BMODE >= 5u) {
-        let dst=vec3i(previous.rgb);
-        let src=vec3i(r,g,bl);
-        var rgb=src;
-        if (native_color_mode==3u || native_color_mode==4u) {
-            let c=select(a,i32(setups[b+9u]&255u),((modes>>16u)&3u)==2u);
-            // Arithmetic right shift of the negative GS term is floor;
-            // reverse subtract therefore needs ceil of its positive magnitude.
-            let bias=select(0,127,native_color_mode==4u);
-            rgb=(src*c+vec3i(bias))>>vec3u(7u);
-        } else if (BMODE==5u && native_color_mode!=2u && (flags&F_ABE)!=0u &&
-                   ((flags&F_PABE)==0u || (a&128)!=0)) {
-            let source_a=native_rgb_operand((modes>>12u)&3u,src,dst);
-            let source_b=native_rgb_operand((modes>>14u)&3u,src,dst);
-            let source_d=native_rgb_operand((modes>>18u)&3u,src,dst);
-            let factor=(modes>>16u)&3u;
-            var c=i32(setups[b+9u]&255u);
-            if (factor==0u) { c=a; }
-            if (factor==1u) { c=select(i32(previous.a),128,(setups[b+3u]&15u)==1u); }
-            rgb=(((source_a-source_b)*c)>>vec3u(7u))+source_d;
-        }
-        let frame_format=setups[b+3u]&15u;
-        if (BMODE==5u && (flags&F_DTHE)!=0u && (frame_format==2u || frame_format==10u)) {
-            rgb+=vec3i(native_dither(in,b));
-        }
-        if ((flags&F_COLCLAMP)!=0u) { rgb=clamp(rgb,vec3i(0),vec3i(255)); }
-        else { rgb=rgb&vec3i(255); }
-        let alpha=u32(a&255)|select(0u,128u,(flags&F_FBA)!=0u);
-        var output=vec4u(vec3u(rgb),alpha);
-        if (BMODE==5u) {
-            let mask=setups[b+4u]|select(0u,0xff000000u,keep_alpha);
-            output=native_frame_merge(output,previous,mask,frame_format);
-        }
-        s.rgb=vec3f(output.rgb)/255.0;
-        s.alpha=select(f32(output.a)/255.0,1.0,native_alpha_fail_depth && native_color_mode==1u);
-        s.awrite=1.0;
-        return s;
+        return native_shaded(in,b,rgba,previous,keep_alpha,keep_depth);
     } else if (BMODE == 4u) {
         let dst = vec3<i32>(round(textureLoad(dst_tex, vec2<i32>(in.pos.xy), 0).rgb * 255.0));
         let src = vec3<i32>(r, g, bl);
