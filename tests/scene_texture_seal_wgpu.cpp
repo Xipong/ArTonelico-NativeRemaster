@@ -437,6 +437,7 @@ int seal_run() {
     screen_source_color_dependencies();
     native_live_exact_depth();
     native_alpha_tested_reverse_subtract();
+    native_mixed_party_attachment_blend();
     native_compose_without_snapshot_order();
     native_snapshot_batch_order();
     return 0;
