@@ -115,9 +115,9 @@ inline void place_charge_stack(Cpu &c,const ChargeListRow &row) noexcept {
     const auto bounds=row.list==charge_list ? charge_bounds(x,y) :
         std::optional(src::Rect{left,top,left+int(row.width)*u,top+half(row.sprite+12)*u});
     if(!bounds || bounds->left>=bounds->right) return;
-    // Center on the authored second heading. The white gauge can appear or
+    // Use the popup lane left of the white gauge. That gauge can appear or
     // change its attachment during an attack without moving this message.
-    constexpr int center=464;
+    constexpr int center=450;
     const int dx=(center-(bounds->left+bounds->right)/(2*u))*u;
     if(bounds->left+dx<0 || bounds->right+dx>src::width*u)return;
     // 1163B0 owns r18 across the full list and restores it on return.

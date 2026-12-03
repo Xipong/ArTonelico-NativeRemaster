@@ -68,17 +68,17 @@ void verify_charge_source(bool wide) {
         }
     };
     st32(numeric+16,190);
-    verify(0x4a7f98,1,0x307a28,357,27,wide?337:357); // 254 px heading
-    verify(0x4a7ff8,1,0x307a40,336,79,wide?337:336); // 255 px heading
-    verify(0x4a8058,2,0x307a58,570,125,wide?466:570); // 3 digits centered around x-2
+    verify(0x4a7f98,1,0x307a28,357,27,wide?323:357); // 254 px heading
+    verify(0x4a7ff8,1,0x307a40,336,79,wide?323:336); // 255 px heading
+    verify(0x4a8058,2,0x307a58,570,125,wide?452:570); // 3 digits centered around x-2
     st32(numeric+16,9);
-    verify(0x4a8058,2,0x307a58,570,125,wide?452:570); // sign sets the right edge
+    verify(0x4a8058,2,0x307a58,570,125,wide?438:570); // sign sets the right edge
     st32(numeric+16,2500);
-    verify(0x4a8058,2,0x307a58,570,125,wide?466:570);
+    verify(0x4a8058,2,0x307a58,570,125,wide?452:570);
     // The white Burst widget can move or disappear without moving the message.
     st16(battle+hud::burst_offset+40+100,500);
     st16(battle+hud::burst_offset+40+102,160);
-    verify(0x4a8058,2,0x307a58,570,125,wide?466:570);
+    verify(0x4a8058,2,0x307a58,570,125,wide?452:570);
     verify(0x4a8058,2,0x307a40,570,125,570);
     st64(listsp+32,0x1cf414);
     verify(0x4a8058,2,0x307a58,570,125,570);
