@@ -161,8 +161,10 @@ def run_presentation_case(binary: Path, mode: int, *args, depth=None):
                 'AT1_GPU_SUBMISSION_DEPTH_QA', 'AT1_DX12_REPEAT_GRACE'):
         env.pop(key, None)
     env.pop('AT1_VULKAN_EARLY_ACQUIRE_QA', None)
+    env.pop('AT1_VULKAN_SOURCE_HANDOFF_QA', None)
     if args and args[0] == 'vulkan-early-acquire':
         env['AT1_VULKAN_EARLY_ACQUIRE_QA'] = '1'
+        env['AT1_VULKAN_SOURCE_HANDOFF_QA'] = '1'
     env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
     if depth is not None:
         env['AT1_GPU_SUBMISSION_DEPTH_QA'] = str(depth)

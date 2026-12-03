@@ -75,6 +75,8 @@ bool canonical_worker_wait=false;
 struct { bool active() const { return canonical_worker_wait; } } retained_acquire;
 bool hold_for_canonical_present(){return canonical_worker_wait;}
 bool prepare_scheduled_source_drawable(){return false;}
+hp::Clock::time_point handoff_until{};
+hp::Clock::time_point protected_source_acquire_until(){return handoff_until>::now ? handoff_until : hp::Clock::time_point{};}
 void suspend_presentation(){assert(false);}
 ScheduledMotionPair scheduled_motion_pair(){return {};}
 hp::Clock::time_point scheduled_source_deadline(){
@@ -127,7 +129,7 @@ struct Fixture {
         gpu::g_scheduled_presentation=gpu::g_scheduled_window_visible=gpu::g_surface=gpu::allow_submit=true;
         gpu::g_device_lost=gpu::g_present_inflight=false;
         gpu::g_picture={};gpu::g_pending_present_frame=0;gpu::midpoint_drawable=false;gpu::canonical_worker_wait=false;
-        gpu::g_motion_shown_successor_revision=0;
+        gpu::g_motion_shown_successor_revision=0;gpu::handoff_until={};
         shown.clear();retired.clear();q::ring={};renderer::g_received_sources=0;
         assert(hp::boundary.begin(now)); // f9 uses the slot before f10 is sealed
         now+=3ms;
@@ -148,7 +150,7 @@ struct Fixture {
     }
 };
 
-int main(int argc,char **){
+int main(int argc,char **argv){
     {
         Fixture f;
         q::ring.pending.push_front({q::kWorldScene,0});
@@ -171,6 +173,25 @@ int main(int argc,char **){
         service_gpu_presentation(false);
         service_gpu_presentation(true);
         assert((shown==Frames{10,11}) && retired.empty());
+    }
+    if (argc>1 && std::string_view(argv[1])=="handoff") {
+        Fixture f(60);
+        const auto due=hp::boundary.deadline();
+        f.stamp_predecessor(due,16'666'666ns);
+        q::ring.pending.push_front({q::kWorldScene,0});
+        q::ring.message_cost=31ms;
+        now=due+100us;
+        gpu::canonical_worker_wait=true;
+        gpu::handoff_until=due+1ms;
+        assert(f.render()==Rendered::source_turn && now==due+100us && q::ring.pops==1);
+        // The acquired image returns while the next source's atomic work is queued.
+        now=due+350us;
+        gpu::canonical_worker_wait=false;
+        gpu::handoff_until={};
+        service_gpu_presentation(false);
+        assert(shown==Frames{10} && now==due+350us);
+        assert(f.render()==Rendered::busy && now==due+350us+31ms && q::ring.pops==2);
+        return 0;
     }
     if (argc>1) {
         Fixture f;

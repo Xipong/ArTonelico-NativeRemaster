@@ -2378,6 +2378,10 @@ bool wait_for_original_deadline(bool held_marker, std::uint32_t observed_wake) {
     if (clocked) {
         const auto acquire=gpu::scheduled_source_acquire_wake();
         if (acquire>now && acquire<deadline) deadline=acquire;
+        if (held_marker) {
+            const auto handoff=gpu::protected_source_acquire_until();
+            if (handoff>now && (deadline<=now || handoff<deadline)) deadline=handoff;
+        }
     }
     const auto remaining=deadline-now;
     // Switch before the short millisecond ring wait can overshoot an exact
