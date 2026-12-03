@@ -265,6 +265,73 @@ impl Drop for QuerySet {
     }
 }
 
+// Copy-only uploads are consumed once by the transfer engine. Prefer system
+// memory over a discrete GPU's BAR aperture, while allowing primary mapped
+// uniforms/vertices to use device-local host-visible memory. Readback prefers
+// cached host memory. This policy is independent of allocator block sizing.
+fn buffer_memory_policy(
+    properties: &vk::PhysicalDeviceMemoryProperties,
+    compatible: u32,
+    usage: u64,
+    mapped: bool,
+) -> (u32, MemoryLocation) {
+    if !mapped && usage & (At1HalBufferUsage_MapRead | At1HalBufferUsage_MapWrite) == 0 {
+        return (compatible, MemoryLocation::GpuOnly);
+    }
+    let mut visible = 0;
+    let mut coherent = 0;
+    let mut cached = 0;
+    let mut host_only = 0;
+    for (index, memory) in properties.memory_types[..properties.memory_type_count as usize]
+        .iter()
+        .enumerate()
+    {
+        let flags = memory.property_flags;
+        let bit = 1u32 << index;
+        if compatible & bit == 0 || !flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE) {
+            continue;
+        }
+        visible |= bit;
+        if flags.contains(vk::MemoryPropertyFlags::HOST_COHERENT) {
+            coherent |= bit;
+        }
+        if flags.contains(vk::MemoryPropertyFlags::HOST_CACHED) {
+            cached |= bit;
+        }
+        if !flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL) {
+            host_only |= bit;
+        }
+    }
+    let readback = usage & At1HalBufferUsage_MapRead != 0;
+    let copy_only =
+        !readback && usage & !(At1HalBufferUsage_MapWrite | At1HalBufferUsage_CopySrc) == 0;
+    let selected = if copy_only && host_only != 0 {
+        host_only
+    } else {
+        visible
+    };
+    if selected & coherent == 0 {
+        // gpu-allocator's CpuToGpu/GpuToCpu require coherent memory. Native
+        // Vulkan can also use non-coherent mapped heaps with our atom-aligned
+        // flush/invalidate path; Unknown is safe after the explicit type mask.
+        let selected = if readback && selected & cached != 0 {
+            selected & cached
+        } else {
+            selected
+        };
+        (selected, MemoryLocation::Unknown)
+    } else {
+        (
+            selected,
+            if readback {
+                MemoryLocation::GpuToCpu
+            } else {
+                MemoryLocation::CpuToGpu
+            },
+        )
+    }
+}
+
 pub(crate) fn create_buffer(
     device: Arc<Device>,
     size: u64,
@@ -291,13 +358,6 @@ fn create_buffer_named(
         return Err("aligned buffer exceeds device limit".into());
     }
     let host = mapped || usage & (At1HalBufferUsage_MapRead | At1HalBufferUsage_MapWrite) != 0;
-    let location = if usage & At1HalBufferUsage_MapRead != 0 {
-        MemoryLocation::GpuToCpu
-    } else if host {
-        MemoryLocation::CpuToGpu
-    } else {
-        MemoryLocation::GpuOnly
-    };
     // TRANSFER_DST supports the renderer's explicit initial clear and uploads.
     let buffer_usage = convert::buffer_usage(usage) | vk::BufferUsageFlags::TRANSFER_DST;
     unsafe {
@@ -318,6 +378,18 @@ fn create_buffer_named(
             &mut requirements2,
         );
         let mut requirements = requirements2.memory_requirements;
+        let (memory_types, location) = buffer_memory_policy(
+            &device.adapter.memory_properties,
+            requirements.memory_type_bits,
+            usage,
+            mapped,
+        );
+        if memory_types == 0 {
+            device.raw.destroy_buffer(raw, None);
+            return Err("no compatible memory type for this buffer's host/GPU access".into());
+        }
+        requirements.memory_type_bits = memory_types;
+
         if host && dedicated.requires_dedicated_allocation == 0 {
             let atom = device
                 .adapter
