@@ -17,6 +17,7 @@
 #include "at1_archive_io.hpp"
 #include "at1_event_vm.hpp"
 #include "at1_mono_audio.hpp"
+#include "at1_sequence_source.hpp"
 #include "at1_card_service.hpp"
 #include "dmac.hpp"
 #include "graphics_sync.hpp"
@@ -623,7 +624,7 @@ std::uint32_t video_options() { return g_video_options.load(std::memory_order_re
 namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t kStateVersion = 40;
+constexpr std::uint32_t kStateVersion = 41;
 
 enum class TimelineOperation { state, elf, boot };
 
@@ -705,6 +706,7 @@ void retire_native_timeline(bool replacing_elf) {
     at1_scene_lists::stage_environment::reset_source();
     at1_event_vm::reset();
     at1_mono_audio::reset();
+    at1_sequence_source::reset();
     if (replacing_elf) at1_card_service::reset();
     if (replacing_elf) at1_scene_registry::actors.clear();
     scene_source::world_epoch.fetch_add(1,std::memory_order_acq_rel);
@@ -773,6 +775,7 @@ void machine_state(state::Stream &s) {
     graphics_sync::state(s);
     iop::state(s);
     at1_mono_audio::source_state(s);
+    at1_sequence_source::source_state(s);
     sif::state(s);
     at1_archive_io::source_state(s);
     at1_card_service::state(s);

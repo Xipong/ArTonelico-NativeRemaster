@@ -52,6 +52,7 @@ namespace ps2::at1_room_objects_source { void retire() {} }
 namespace ps2::at1_battle_targets { struct Encounter { void clear() {} } encounter; }
 namespace ps2::at1_battle_initiative { struct Encounter { void clear() {} } encounter; }
 namespace ps2::at1_card_service { void reset() {} }
+namespace ps2::at1_sequence_source { void reset() {} }
 namespace ps2::scene_source { std::atomic<std::uint64_t> world_epoch{}; }
 namespace ps2::hip_scene { void reset_source(bool) {} }
 namespace ps2::hip_textures { void reset() {} }

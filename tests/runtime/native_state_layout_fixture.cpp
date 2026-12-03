@@ -65,6 +65,10 @@ namespace at1_mono_audio {
 void reset() { ++archive_audio_resets; }
 void source_state(ps2::state::Stream &s) { s.tag("afs-audio"); }
 }
+namespace at1_sequence_source {
+void reset() {}
+void source_state(ps2::state::Stream &s) { s.tag("game-sampled-sequences"); }
+}
 namespace at1_archive_io {
 void reset() {}
 void source_state(ps2::state::Stream &s) { s.tag("rpk-read"); bool active=false; s.pod(active); }

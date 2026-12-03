@@ -66,6 +66,79 @@ MONO_SPANS = (
     (0x148628, 0x148740, 'f0a2d5dda7a390e085746ce9e53e0942669c98913095e8ac32bdcc9ecfad0f87', '82744eead2a1c6a80a1a054b21e51c56993bd6b5f7e9ff092a32bbd43224b02a'),
     (0x148740, 0x1487f0, '5925ab5d5a4aa678d1f37ef0b11478a81fb19f784599b3f47402e651f6591689', '8bebb6582d73f83fcb5927f281510feefb1d8085d4fea9a18af60aae146aa3a8'),
 )
+SEQUENCE_SPANS = {
+    'unit_0002.cpp': (
+        (0x108c30, 0x108d20, 'omit_sequence_module',
+         'a1e127f9a7dfdf2a001e8e9c21ddddfc58dd80e9ea57fc11cc8399d2b75e8ec3',
+         '2d7c2747e69c8ab21c181843fd3d8b8a678d51793da1b10d170dfb7df9ed5ab6'),
+    ),
+    'unit_0010.cpp': (
+        (0x1437b8, 0x1437cc, 'initialize',
+         '60e599693569861afbbd92ea570b8c3a2aaf3f433bef7f5a31dfff89cbf08b5d',
+         'f9497dfd0dceb44ffecca7df5ef6154fb0f43bf19a4ae53fa6ad95a284b41685'),
+    ),
+    'unit_0011.cpp': (
+        (0x1448e4, 0x144a0c, 'initialize_bgm',
+         '6a2df111b46d0f327d9b67db793ac0283dfe321cb0701d6e52cb9178c5cfba00',
+         'bb44fa2374358a62f0842496ffe365e42c646631dd6b1e67167027872d74451e'),
+        (0x144a9c, 0x144de0, 'load_bgm_instruments',
+         '51688dd290eb722f35cb3ee9b916fe285469f093f815dc7d75a3149bc03ac1d0',
+         'b34bdac5fdb1b7233a6976a66bebfaf993a0d4be0a933e1ea0c44f00942f1257'),
+        (0x144f3c, 0x145048, 'attach_bgm_instruments',
+         'e84ee45e05f410c5633dfc21839d04ec22f3c01905e2a8a9c684dba7f8eafcc5',
+         '776752675f270c9b62e1f38eb5a4619aa96bee03f8da668fb333564db9e4bd4c'),
+        (0x145088, 0x1451e4, 'prepare_bgm',
+         'a73458dd0aa69d0e5c0efe503c49fca091ccf9840221a6238daf4459a64cbbcc',
+         'da3b63f1f1898e035ca90d27e8e4bfe791ef2e1988452c4bb88e07c1800b4129'),
+        (0x1451e4, 0x1452ac, 'play_bgm',
+         'f880414e3e0284a956e6550d3704c2d3a576928708864fab5bf3e395332339a5',
+         '2aeba72eb20bb356bd5480958217f03064465c29d0d3074b8fcbaab83cfb0d59'),
+        (0x145d7c, 0x145de8, 'bind_current_bgm',
+         '20895b96e5108a2f106d32da1e7d41b2cb4297e4fe537fa50389086595f242f1',
+         '463a16979a99c2ef7144df4fabdca7adbab20e49a9aee98332265500ea56828b'),
+        (0x145f44, 0x146108, 'initialize_effects',
+         '296e4e8226c4f7411a51c3408d214aac4df6d3594e04b2b05d6bdf6ee5671f36',
+         'c3a531b7b95d004e940e8ac602aa714d71dc150344b7040192e2ee7f9cd3bebc'),
+        (0x146414, 0x1466f0, 'load_effect_instruments',
+         '1c2a3bb3333dc151b4b56048f19f96fd485086627d624de60e82d58bf079a058',
+         '33b2bafce6cbbd9e82c65435ab34b03991bc728bd0987790a76b68e0df4a8736'),
+        (0x1466f0, 0x146804, 'attach_effect_instruments',
+         'b897da76baa16b4cf49856578f30b758399fbff275fe06fb4e42afdf1f648eb2',
+         '1b035aaae0bd9c4279941738e9cd0e6f516512f6549bf185d108bcb299518eec'),
+        (0x146fd0, 0x147008, 'preload_effect',
+         '5589f03387bb4308c13b1f8cc111f1923d9dcbacb061fca683716424879c620e',
+         '57b73f50f25da5629b570a54156a8d04af0ba53843fe966c0c35d22be6cde579'),
+        (0x147008, 0x147040, 'preload_environment',
+         'bdf34a807174b514468b504d6d430584409f89a3fd8d7444aa29060261718c63',
+         '6d22898dbf72ca68831233aa994b9de945de1d8b92ae7b6bddcb56fe69885201'),
+        (0x147510, 0x147614, 'prepare_effect',
+         '6993869e80d8d5845d26e38d6e109d95bc67be24611d032c951e04c62a119ef8',
+         '91220f15869026a42cdebc6a087446095570accaa89484ff49a47ae2b7fb5ea1'),
+        (0x147638, 0x147724, 'play_effect',
+         '016781c972922a27d32d200c9d29ccc454b0f0484aa1b3ea0938fda1a04f1d76',
+         'e0721fcc4867d55b155a35c62d3204f30b64ed567dae16c1cfc748a6b5e269ea'),
+        (0x147724, 0x14776c, 'stop_effect',
+         'a68519f85889cc4bb958bbed0f1ddc6c51f23d9c9f1e0a28425de341183c7e96',
+         '4a9b5b4a1e49cc9cc3140995e8445123781578c6ba643c0d7e7ae146fafe8dbb'),
+        (0x14776c, 0x1477e4, 'set_effect_parameters',
+         '1c56d8a89c3788afbb767956db202754eb6cb5ec706a6977357e0db17fb6b2cb',
+         '24382c283c6aaf7b65e69854cdc176c7aa7cb2bc07880244d890005b13b018eb'),
+        (0x1477e4, 0x14791c, 'attach_environment_music',
+         '4d5cd34f20c56b389c1a10004161b698e7c607f5573947508238241250fcc16f',
+         'bf366ac719f27e6cf865d04a28cb38774577746b87b9a00f91c5da9ec148bb3c'),
+    ),
+    'unit_0012.cpp': (
+        (0x1487f0, 0x148894, None,
+         '07b2d543ec9f6c801d28e038e26d21e396c2110215677ea098467b8d4340b476',
+         '975d0907bd6bf808a69a67a809a88a77f6ff2f766ee212d33bd0fd2783c5c54a'),
+        (0x148894, 0x148a24, 'command',
+         'cd574ed1f9734d7d78a3e5eeccc2ab65e1c05c2bdf7dccdf9a53a5892090734d',
+         'f17a74c4a3b2c7dfc3ba7b072d6d6ab5e82686e1b70198af31954b5795e305c8'),
+    ),
+}
+SEQUENCE_DRIVERS = ('modmidi', 'modsein', 'modsesq', 'modhsyn', 'ezmidi')
+CONTROLLER_GATE = ('    if (c.r[4].w[0] == 3u) { '
+                   'ps2::at1_native_controller::omit_controller_module(c); return; }\n')
 AUDIO_ADAPTERS = (*('native/' + name for name in AUDIO_PROJECT_ADAPTERS),
                   *('upstream/runtime/' + name for name in AUDIO_RUNTIME_ADAPTERS))
 
@@ -79,6 +152,59 @@ def mono_span(source, start, end):
     if source.count(a) != 1 or source.count(b) != 1:
         raise ValueError(f'native mono audio source span drift at {start:08X}')
     return source[source.index(a):source.index(b)]
+
+
+def authenticate_sequences(source, owners, elf):
+    for (lo, hi, _, aot, code) in owners:
+        current = mono_span(source, lo, hi)
+        if lo == 0x108c30:
+            current = current.replace(CONTROLLER_GATE, '')
+        if sha(current.encode()) != aot or sha(elf[lo-0xff000:hi-0xff000]) != code:
+            raise ValueError(f'native sampled audio retail owner drift at {lo:08X}')
+    for slot, driver in enumerate(SEQUENCE_DRIVERS, 7):
+        ptr = struct.unpack_from('<I', elf, 0x40bD98-0xff000+4*slot)[0]
+        name = driver.encode() + b'\x00'
+        if elf[ptr-0xff000:ptr-0xff000+len(name)] != name:
+            raise ValueError('native sampled audio IOP driver roster drift')
+
+
+def instrument_sequences(name, source, elf):
+    owners = SEQUENCE_SPANS[name]
+    authenticate_sequences(source, owners, elf)
+    exits = {'initialize': (0x1437cc, '()'), 'bind_current_bgm': (0x145de8, '(c)')}
+    retired = set()
+    records = {}
+    labels = r'^L_([A-F0-9]{8})(?=:)'
+    for start, end, function, _, _ in owners:
+        old = mono_span(source, start, end)
+        label = f'L_{start:08X}:\n'
+        namespace = 'ps2::at1_sequence_source::'
+        if function == 'omit_sequence_module':
+            gate = ('    if (c.r[4].w[0] >= 7u && c.r[4].w[0] <= 11u) { '
+                    f'{namespace}{function}(c); return; }}\n')
+            new = old.replace(label, label + gate, 1)
+        elif function in exits:
+            target, args = exits[function]
+            new = label + f'    {namespace}{function}{args};\n    goto L_{target:08X};\n'
+        elif function is None:
+            new = ''
+        else:
+            new = label + f'    {namespace}{function}(c);\n    c.pc = c.r[31].w[0];\n    return;\n'
+        retired.update(set(re.findall(labels, old, re.M)) - set(re.findall(labels, new, re.M)))
+        source = source.replace(old, new, 1)
+        if function:
+            records[f'{start:08X}'] = {'file': name, 'name': function,
+                                       'source_instruction': f'{struct.unpack_from("<I", elf, start-0xff000)[0]:08X}'}
+    switch = r'^    case (\d+)u: goto L_([A-F0-9]{8});\n'
+    entries = {m[1] for m in re.finditer(switch, source, re.M) if m[2] in retired}
+    source = re.sub(switch, lambda m: '' if m[2] in retired else m[0], source, flags=re.M)
+    if retired.intersection(re.findall(r'goto L_([A-F0-9]{8});', source)):
+        raise ValueError('live audio branch reaches retired sampled sequence transport')
+    table = re.search(r'(const std::uint16_t entries_' + name[5:9] + r'\[4096\] = \{)(.*?)(\n\};)', source, re.S)
+    if not table or not entries.issubset(re.findall(r'\b\d+\b', table[2])):
+        raise ValueError('native sampled audio continuation table drift')
+    updated = re.sub(r'\b\d+\b', lambda m: '0' if m[0] in entries else m[0], table[2])
+    return '#include "at1_sequence_source.hpp"\n' + source[:table.start(2)] + updated + source[table.end(2):], records, retired
 
 
 def mono_volume_lut(elf):
@@ -171,6 +297,8 @@ def snapshot(folder, elf):
     if struct.unpack_from('<I', data, 0x591070-0xFF000)[0] != 0x98DD58:
         raise ValueError('source AFS table drift')
     validate_mono((Path(folder) / MONO_OWNER).read_text(encoding='utf-8'), data)
+    for name, spans in SEQUENCE_SPANS.items():
+        authenticate_sequences((Path(folder) / name).read_text(encoding='utf-8'), spans, data)
     return {'format': 'at1-audio-input-v1', 'elf_sha256': sha(data), 'files': inventory(folder)}
 
 
@@ -289,6 +417,16 @@ def instrument(folder, output, elf, binding):
     hooks.update({f'{pc:08X}': {'file': MONO_OWNER, 'name': name,
                               'source_instruction': f'{struct.unpack_from("<I", elf_data, pc-0xff000)[0]:08X}'}
                   for pc, name in MONO_HOOKS.items()})
+    retired = set()
+    for name in SEQUENCE_SPANS:
+        result, translated, removed = instrument_sequences(name, files[name].decode(), elf_data)
+        files[name] = result.encode()
+        hooks.update(translated)
+        retired.update(removed)
+    retired_pc = re.compile(rb'c\.pc = 0x(' + b'|'.join(pc.encode() for pc in sorted(retired)) + rb')u')
+    for name, compiled in files.items():
+        if name.startswith('unit_') and retired_pc.search(compiled):
+            raise ValueError(f'live audio caller reaches a retired sequence continuation in {name}')
     project = Path(__file__).resolve().parents[1]
     result = {'format': 'at1-audio-native-block-v8', 'input': binding, 'hooks': hooks,
               'instrumenter_sha256': sha(Path(__file__).read_bytes()),

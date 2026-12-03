@@ -153,12 +153,12 @@
     {
       "id": "audio",
       "label": "Музыка, звук, ADX, петли и SPU2",
-      "aliases": ["audio", "spu2", "music", "adx", "loop", "underrun", "pcm", "звук", "музыка", "петля", "заикание"],
-      "owners": [{"path": "native/at1_audio_adx.inc", "symbols": ["decode_adx_stereo_block"]}, {"path": "upstream/runtime/runtime/src/iop/native_lossless_game.cpp", "symbols": ["configure_game_lossless", "game_lossless_source"]}, {"path": "upstream/runtime/runtime/src/iop/spu2.cpp", "symbols": ["render_voice"]}, {"path": "upstream/runtime/host/stretch.cpp"}, {"path": "upstream/runtime/runtime/src/iop/at1_mono_audio.cpp", "symbols": ["initialize", "prefetch", "mix", "source_state"]}],
+      "aliases": ["audio", "spu2", "music", "adx", "ezmidi", "qses", "loop", "underrun", "pcm", "звук", "музыка", "петля", "заикание"],
+      "owners": [{"path": "native/at1_audio_adx.inc", "symbols": ["decode_adx_stereo_block"]}, {"path": "upstream/runtime/runtime/src/iop/native_lossless_game.cpp", "symbols": ["configure_game_lossless", "game_lossless_source"]}, {"path": "upstream/runtime/runtime/src/iop/spu2.cpp", "symbols": ["render_voice"]}, {"path": "upstream/runtime/host/stretch.cpp"}, {"path": "upstream/runtime/runtime/src/iop/at1_mono_audio.cpp", "symbols": ["initialize", "prefetch", "mix", "source_state"]}, {"path": "upstream/runtime/runtime/src/iop/at1_sequence_player.cpp", "symbols": ["play_effect", "play_midi", "render"]}],
       "adapters": [{"path": "tools/instrument_audio_units.py"}, {"path": "native/at1_mono_audio.hpp"}, {"path": "upstream/runtime/runtime/src/disc.cpp", "symbols": ["open_native_stream_member"]}],
       "consumers": [{"path": "upstream/runtime/host/window.cpp"}],
       "contracts": ["docs/audio/README.md"],
-      "tests": ["tests/audio/test_native_spu2_contracts.py", "tests/audio/test_audio_cpu.py", "tests/audio/test_audio_direct_output.py", "tests/audio/test_native_music_real_loop_end.py", "tests/audio/test_audio_adx_module.py", "tests/audio/test_audio_codec_boundary.py", "tests/audio/test_native_mono_archive.py"]
+      "tests": ["tests/audio/test_native_spu2_contracts.py", "tests/audio/test_audio_cpu.py", "tests/audio/test_audio_direct_output.py", "tests/audio/test_native_music_real_loop_end.py", "tests/audio/test_audio_adx_module.py", "tests/audio/test_audio_codec_boundary.py", "tests/audio/test_native_mono_archive.py", "tests/audio/test_ezmidi_sequence_assets.py"]
     },
     {
       "id": "build",
