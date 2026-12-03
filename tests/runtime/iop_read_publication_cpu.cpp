@@ -204,7 +204,6 @@ void ee_cache_publication() {
     namespace scene=ps2::scene_source;
     auto &resources=ps2::at1_geometry::world_resources;
     resources.clear();
-    check(!ps2::scene_registry_revision::enabled.load(),"production observer does not require diagnostics");
     constexpr unsigned at=0x12000, offset=31*ps2::disc::kSector;
     std::fill_n(ps2::g_ram+at,256,0xa5);
     unsigned source_reads=0;

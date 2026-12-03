@@ -8,6 +8,7 @@
 #include "at1_battle_hud.hpp"
 #include "at1_battle_numbers_source.hpp"
 #include "at1_scene_capture.hpp"
+#include "at1_scene_registry.hpp"
 #include "at1_effect_recipe_binding.hpp"
 #include "at1_effect_author.hpp"
 #include "at1_encounter_gauge.hpp"
@@ -351,16 +352,14 @@ bool Patch::native_sprite_visible(const Cpu &c, std::uint32_t continuation) noex
         c.pc != continuation || c.r[31].w[0] != continuation) return source_visible;
     const auto *projected=at1_actor_projection::current(c);
     if(!projected || projected->count!=count) return source_visible;
-    constexpr unsigned context = 0xd01850, table = 0xd11e20;
+    constexpr unsigned context = 0xd01850;
     const auto sp = c.r[29].w[0], sprite = c.r[20].w[0];
     if (c.r[30].w[0] != context) return source_visible;
     if (ld32(sp + 296) == 0x1b5294) {
         if (sprite < 0x100040 || ((sprite - 64) & 15) || sprite - 64 > kRamSize - 432)
             return source_visible;
-        unsigned owners = 0;
-        for (unsigned slot = 1; slot < 30; ++slot)
-            owners += ld32(table + slot * 4) == sprite - 64;
-        if (owners != 1) return source_visible;
+        if (at1_scene_registry::actors.unique_slot(sprite - 64, 1) == at1_scene_registry::slot_count)
+            return source_visible;
     } else if (!at1_scene_capture::battle_body::owner(c)) {
         return source_visible;
     }

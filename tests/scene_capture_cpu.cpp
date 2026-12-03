@@ -36,7 +36,9 @@ int main(int argc,char **argv){try{
  for(unsigned i=0;i<(elf[44]|unsigned(elf[45])<<8);++i){auto p=word(28)+i*32;if(word(p)!=1)continue;check(word(p+8)+word(p+16)<=kRamSize);std::memcpy(g_ram+word(p+8),elf.data()+word(p+4),word(p+16));}
  check(capture::source_matches());
  constexpr unsigned actor=0x1a00000,stack=0x1f00000;
- for(unsigned i=0;i<30;++i){store(g_ram+0xd11e20+i*4,actor+i*512);for(unsigned j=0;j<432;++j)g_ram[actor+i*512+j]=(i+j)&255;}
+ auto reset_actors=[&]{for(unsigned i=0;i<30;++i)at1_scene_registry::actors.set(i,actor+i*512);};
+ reset_actors();
+ for(unsigned i=0;i<30;++i)for(unsigned j=0;j<432;++j)g_ram[actor+i*512+j]=(i+j)&255;
  for(unsigned i=0;i<16;++i)g_ram[capture::kOriginAddress+i]=0x40+i;
  std::vector<unsigned char>initial(g_ram,g_ram+kRamSize),expected(kRamSize);
  auto run=[&](auto fn,Cpu &c){unsigned turns=0;do{fn(c);if(c.pc==0xdead0000)return;c.pc=c.r[31].w[0];check(++turns<=3);}while(true);};
@@ -64,12 +66,13 @@ int main(int argc,char **argv){try{
  source_frame=100;
  // Disabled path changes no observation or game bytes.
  capture::configure(false);Cpu c{};c.r[29].w[0]=stack;c.r[31].w[0]=0xdead0000;capture::begin(c);check(capture::stats.begun==0);
- // Refuse watched RAM, unsupported pointers, duplicate identities and code drift.
+ // Refuse unsupported pointers, duplicate identities and code drift.
  for(unsigned fault=1;fault<4;++fault){std::memcpy(g_ram,initial.data(),kRamSize);capture::configure(true,frame_number);
-  if(fault==1)store(g_ram+0xd11e20,0x70000000u);if(fault==2)store(g_ram+0xd11e24,actor);if(fault==3)g_ram[0x1b248c]^=1;
+  reset_actors();
+  if(fault==1)at1_scene_registry::actors.set(0,0x70000000u);if(fault==2)at1_scene_registry::actors.set(1,actor);if(fault==3)g_ram[0x1b248c]^=1;
   auto cpu=c;std::memcpy(expected.data(),g_ram,kRamSize);capture::begin(c);check(capture::stats.rejected==1);check(!std::memcmp(&c,&cpu,sizeof c));check(!std::memcmp(expected.data(),g_ram,kRamSize));
  }
- std::memcpy(g_ram,initial.data(),kRamSize);capture::configure(true,frame_number);capture::begin(c);capture::begin(c);check(capture::stats.interrupted==1);
+ std::memcpy(g_ram,initial.data(),kRamSize);reset_actors();capture::configure(true,frame_number);capture::begin(c);capture::begin(c);check(capture::stats.interrupted==1);
  c.r[29].w[0]-=16;store(g_ram+c.r[29].w[0]+8,0xdead0000u);++source_frame;capture::end(c);check(capture::stats.rejected==1);--source_frame;
  capture::configure(true,frame_number);c.r[29].w[0]=stack;capture::begin(c);c.r[29].w[0]-=16;store(g_ram+c.r[29].w[0]+8,0xdead0000u);capture::end(c);
  // An origin change inside a transaction is visible, never silently accepted

@@ -1,6 +1,7 @@
 #include "at1_geometry.hpp"
 #include "at1_display_source.hpp"
 #include "at1_scene_capture.hpp"
+#include "at1_scene_registry.hpp"
 #include "at1_effect_graph_state.hpp"
 #include "at1_hip_scene.hpp"
 #include "at1_actor_projection.hpp"
@@ -694,6 +695,7 @@ void retire_native_timeline(bool replacing_elf) {
     at1_hse_timeline::reset();
     at1_model_collection::reset();
     at1_event_vm::reset();
+    if (replacing_elf) at1_scene_registry::actors.clear();
     scene_source::world_epoch.fetch_add(1,std::memory_order_acq_rel);
     // ELF and state loads may replace RAM without going through guest stores.
     source_memory_revision::replace_ram(g_ram);
@@ -769,6 +771,7 @@ void machine_state(state::Stream &s) {
     s.pod(effect.next_pc);s.pod(effect.next_sp);s.pod(effect.next_ra);s.pod(effect.route);s.pod(effect.return_pc);
     if(s.loading())at1_effect_graph_cut::restore(effect,g_cpu);
     at1_room_objects_source::state(s);
+    at1_scene_registry::actors.state(s);
     s.tag("end");
 }
 

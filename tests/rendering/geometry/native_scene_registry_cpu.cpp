@@ -1,102 +1,254 @@
 #include "at1_scene_registry.hpp"
-#include "ps2/memory.hpp"
-#include "ps2/mmi.hpp"
+
 #include <algorithm>
+#include <array>
 #include <cstring>
-#include <fstream>
 #include <iostream>
-#include <random>
 #include <stdexcept>
 #include <vector>
-namespace ps2 {
-std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 
-unsigned polls=0,native_chunks=0;
-bool preempt(Cpu&){++polls;return true;}
-std::uint16_t slow_ld16(unsigned){throw std::runtime_error("unexpected device short");}
-std::uint32_t slow_ld32(unsigned){throw std::runtime_error("unexpected device word read");}
-void slow_st8(unsigned,std::uint8_t){throw std::runtime_error("unexpected device byte");}
-void slow_st32(unsigned,std::uint32_t){throw std::runtime_error("unexpected device word write");}
-void slow_st64(unsigned,std::uint64_t){throw std::runtime_error("unexpected device word");}
-void slow_st128(unsigned,const Reg128&){throw std::runtime_error("unexpected device vector");}
-inline void set32(Reg128&r,std::uint32_t v){r.sd[0]=static_cast<std::int32_t>(v);}
-bool query(Cpu &c,unsigned offset){bool yes=at1_scene_registry::query(c,offset);native_chunks+=yes;return yes;}
+namespace ps2 {
+alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
+unsigned polls{};
+bool preempt(Cpu &) { ++polls; return true; }
+std::uint16_t slow_ld16(unsigned) { throw std::runtime_error("device short read"); }
+std::uint32_t slow_ld32(unsigned) { throw std::runtime_error("device word read"); }
+std::uint64_t slow_ld64(unsigned) { throw std::runtime_error("device long read"); }
+void slow_st32(unsigned, std::uint32_t) { throw std::runtime_error("device word write"); }
+void slow_st16(unsigned, std::uint16_t) { throw std::runtime_error("device short write"); }
+void slow_st64(unsigned, std::uint64_t) { throw std::runtime_error("device long write"); }
+}
+
+namespace fixture {
+using namespace ps2;
+namespace registry = at1_scene_registry;
+constexpr unsigned player = 0xd0af00, second_player = player + 464;
+constexpr unsigned base = 0x1a00000, stack = 0x1f00000, ret = 0x3e0000;
+constexpr unsigned allocated = base + 4096;
+constexpr unsigned table = 0xd11e20, padding = 0x48484848, room = 0x16b0000;
+using Membership = std::array<unsigned, registry::slot_count>;
+
+struct Event {
+    unsigned pc, subject, argument;
+    Membership scene;
+    bool operator==(const Event &) const = default;
+};
+std::vector<Event> callbacks;
+bool native{}, mutate_during_tick{};
+unsigned pause_pc{};
+
+void check(bool pass, const char *description) {
+    if (!pass) throw std::runtime_error(description);
+}
+unsigned at(unsigned slot) {
+    return native ? registry::actor_at(slot) : ld32(table + slot * 4);
+}
+void set(unsigned slot, unsigned address) {
+    if (native) registry::actors.set(slot, address);
+    else st32(table + slot * 4, address);
+}
+Membership membership() {
+    Membership members{};
+    for (unsigned slot = 0; slot < members.size(); ++slot) members[slot] = at(slot);
+    return members;
+}
+
+void callback(Cpu &c, unsigned pc) {
+    const unsigned actor = c.r[4].w[0], arg = c.r[5].w[0];
+    callbacks.push_back({pc, actor, arg, membership()});
+    switch (pc) {
+    case 0x100388:
+        check(actor == 16 && arg == registry::actor_bytes, "NPC allocator argument");
+        set32(c.r[2], allocated);
+        break;
+    case 0x1b2df8:
+        set32(c.r[2], actor != player && actor != second_player);
+        break;
+    case 0x1b427c:
+        if (mutate_during_tick && actor == base) {
+            set(2, 0);
+            set(7, base + 1024);
+        }
+        break;
+    case 0x19bc70: case 0x19bae8: case 0x1003c0: case 0x1b3fdc:
+    case 0x125db4: case 0x1b5034: case 0x1b52c0:
+        break;
+    default:
+        throw std::runtime_error("unexpected real actor callback");
+    }
+    // Introduce a suspension on return from the same real callback. Resuming
+    // the outer function must neither replay a callback nor republish a slot.
+    c.pc = pc == pause_pc ? ret + 4 : c.r[31].w[0];
+}
 }
 
 #include "native_scene_registry_aot.inc"
-int main(int argc,char**argv){try{
- using namespace ps2;unsigned checks=0,cases=0;
- auto check=[&](bool ok){++checks;if(!ok)throw std::runtime_error("scene check "+std::to_string(checks)+" case "+std::to_string(cases));};
- check(argc==2);std::ifstream file(argv[1],std::ios::binary);std::vector<std::uint8_t>elf((std::istreambuf_iterator<char>(file)),{});
- auto word=[&](unsigned p){std::uint32_t v;std::memcpy(&v,elf.data()+p,4);return v;};
- for(unsigned i=0;i<(elf[44]|unsigned(elf[45])<<8);++i){auto p=word(28)+i*32;if(word(p)!=1)continue;check(word(p+8)+word(p+16)<=kRamSize);std::memcpy(g_ram+word(p+8),elf.data()+word(p+4),word(p+16));}
- std::mt19937 random(0x1af104);std::vector<std::uint8_t>before(kRamSize);
- constexpr unsigned table=0xd11e20,base=0x1a00000,entry=0x1af104;
- Cpu last_initial{};
- auto run=[&](unsigned offset,int match,std::int64_t key,int budget,unsigned pattern){
-  ++cases;std::fill_n(g_ram+table,120,0);
-  for(unsigned i=0;i<30;++i){
-   bool occupied=pattern==0 || (pattern==1 && i%2) || int(i)==match;
-   if(!occupied)continue;
-   auto pointer=base+i*512;store(g_ram+table+i*4,pointer);
-   store(g_ram+pointer+offset,std::int16_t(int(i)==match?key:key^0x1234));
-  }
-  // Earlier duplicate wins; a later match must never override it.
-  if(match>=0 && match<29 && pattern==0){auto p=ld32(table+(match+1)*4);store(g_ram+p+offset,std::int16_t(key));}
-  Cpu original;auto *raw=reinterpret_cast<std::uint8_t*>(&original);for(unsigned i=0;i<sizeof original;++i)raw[i]=std::uint8_t(random());
-  original.r[0]={};original.r[4].sd[0]=key;original.r[31].d[0]=0xdead0000;original.pc=offset==8?entry:entry+72;original.budget=budget;
-  last_initial=original;Cpu native=original;unsigned turns=0;std::memcpy(before.data(),g_ram,kRamSize);
-  do{
-   auto old_polls=polls;original_aot::run(original);auto expected_polls=polls-old_polls;
-   auto native_polls=polls;native_aot::run(native);check(polls-native_polls==expected_polls);
-   check(!std::memcmp(&original,&native,sizeof(Cpu)));
-   if(original.pc==0xdead0000)break;
-   check(original.pc&kUnwind);original.pc&=~kUnwind;native.pc&=~kUnwind;
-   original.budget=native.budget=1000;check(++turns<31);
-  }while(true);
-  check(!std::memcmp(before.data(),g_ram,kRamSize));
-  if(match>=0 && key>=-32768 && key<=32767)check(original.r[2].d[0]==base+unsigned(match)*512);
-  else check(original.r[2].d[0]==0);
- };
- const int budgets[]{-1,0,7,13,100,337,1000};
- for(unsigned offset:{8u,186u})for(int match=-1;match<30;++match)for(unsigned pattern=0;pattern<3;++pattern)
-   for(int budget:{0,337})run(offset,match,match%2?-32768:32767,budget,pattern);
- for(unsigned offset:{8u,186u})for(auto key:{std::int64_t(-32768),std::int64_t(-1),std::int64_t(0),std::int64_t(32767),std::int64_t(65535),std::int64_t(0x100000000ull)})
-   for(int budget:budgets)run(offset,key>=-32768 && key<=32767?0:-1,key,budget,0);
- check(native_chunks>100);
- // Invalid later records are not read after a valid earlier first match.
- for(unsigned offset:{8u,186u}){
-  std::fill_n(g_ram+table,120,0);store(g_ram+table,base);store(g_ram+table+4,0xffffffffu);store(g_ram+base+offset,std::int16_t(-7));
-  Cpu c{};c.budget=1000;c.r[4].sd[0]=-7;c.r[31].d[0]=0xdead0000;check(at1_scene_registry::query(c,offset));check(c.r[2].d[0]==base);
- }
- // Actual first-free and slot0 registration; mutation/removal must be visible
- // immediately. No native lookup cache outlives this call.
- std::fill_n(g_ram+table,120,0);
- for(unsigned slot=0;slot<3;++slot){Cpu c{};c.pc=slot?0x1aee28:0x1aee1c;c.budget=1000;c.r[4].d[0]=base+slot*512;c.r[31].d[0]=0xdead0000;
-  lifecycle::register_actor(c);check(c.pc==0xdead0000);check(ld32(table+slot*4)==base+slot*512);
-  store(g_ram+base+slot*512+8,std::int16_t(7));store(g_ram+base+slot*512+186,std::int16_t(-9));
- }
- for(unsigned offset:{8u,186u})for(unsigned first=0;first<3;++first){
-  Cpu c{};c.budget=1000;c.r[4].sd[0]=offset==8?7:-9;c.r[31].d[0]=0xdead0000;
-  check(at1_scene_registry::query(c,offset));check(c.r[2].d[0]==base+first*512);
-  store(g_ram+base+first*512+offset,std::int16_t(3)); // live key mutation
- }
- for(unsigned first=0;first<3;++first){Cpu c{};c.budget=1000;c.r[4].d[0]=3;c.r[31].d[0]=0xdead0000;
-  check(at1_scene_registry::query(c,8));check(c.r[2].d[0]==base+first*512);store(g_ram+table+first*4,0u);
- }
- // All failure modes leave every CPU byte, budget and RAM byte intact.
- for(unsigned fault=1;fault<9;++fault){std::fill_n(g_ram+table,120,0);store(g_ram+table,base);store(g_ram+base+8,std::int16_t(5));
-  auto c=last_initial;c.r[4].d[0]=5;c.budget=1000;unsigned offset=8;auto code=g_ram[entry];
 
-  if(fault==1)c.budget=0;
-  if(fault==2)offset=9;
-  if(fault==3)store(g_ram+table,0x80000000u|base);
-  if(fault==4)store(g_ram+table,base+1);
-  if(fault==5)store(g_ram+table,kRamSize-8);
-  if(fault==6)store(g_ram+table,0x70000000u);
-  if(fault==7)g_ram[entry]^=1;
-  if(fault==8)store(g_ram+table,2u);
-  auto saved=c;std::memcpy(before.data(),g_ram,kRamSize);check(!at1_scene_registry::query(c,offset));check(!std::memcmp(&c,&saved,sizeof c));check(!std::memcmp(before.data(),g_ram,kRamSize));g_ram[entry]=code;
- }
- std::cout<<"{\"checks\":"<<checks<<",\"cases\":"<<cases<<",\"native_queries\":"<<native_chunks<<",\"game_launched\":false}\n";
-}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+namespace fixture {
+struct Result {
+    unsigned value, yields;
+    std::vector<Event> callbacks;
+    Membership scene;
+};
+
+Result run(bool use_native, const Membership &initial, unsigned pc,
+           std::int64_t arg, int budget, unsigned suspend = 0, bool mutate = false) {
+    native = use_native;
+    pause_pc = suspend;
+    mutate_during_tick = mutate;
+    callbacks.clear();
+    polls = 0;
+    registry::actors.clear();
+    for (unsigned slot = 0; slot < initial.size(); ++slot) {
+        set(slot, initial[slot]);
+        if (native) st32(table + slot * 4, padding);
+    }
+    st32(table + 4 * registry::slot_count, room);
+    Cpu c{};
+    c.pc = pc;
+    c.budget = budget;
+    set32(c.r[29], stack);
+    set32(c.r[31], ret);
+    c.r[4].sd[0] = arg;
+    set32(c.r[5], 13);
+    for (unsigned calls = 0; c.pc != ret; ++calls) {
+        check(calls < 128, "actor consumer did not complete");
+        if (native) native_aot::run(c);
+        else original_aot::run(c);
+        if (c.pc == ret + 4) c.pc = c.r[31].w[0];
+        if (c.pc & kUnwind) {
+            c.pc &= ~kUnwind;
+            c.budget = 37;
+        }
+    }
+    check(c.r[29].w[0] == stack, "callback or actor frame did not return");
+    check(ld32(table + 4 * registry::slot_count) == room, "adjacent Qmap slot overwritten");
+    if (native) {
+        for (unsigned slot = 0; slot < initial.size(); ++slot) {
+            check(ld32(table + slot * 4) == padding, "native actor wrote guest membership");
+        }
+    }
+    return {c.r[2].w[0], polls, callbacks, membership()};
+}
+
+Result compare(const Membership &initial, unsigned pc, std::int64_t arg, int budget,
+               unsigned suspend = 0, bool mutate = false, bool returns_actor = false) {
+    const auto reference = run(false, initial, pc, arg, budget, suspend, mutate);
+    const auto current = run(true, initial, pc, arg, budget, suspend, mutate);
+    if (reference.yields != current.yields || reference.callbacks != current.callbacks ||
+        reference.scene != current.scene || (returns_actor && reference.value != current.value)) {
+        throw std::runtime_error("field actor source divergence at decimal PC " + std::to_string(pc));
+    }
+    return current;
+}
+
+unsigned check_queries() {
+    unsigned cases = 0;
+    for (unsigned pc : {0x1af104u, 0x1af14cu}) {
+        const unsigned offset = pc == 0x1af104 ? 8 : 186;
+        for (int first = -1; first < int(registry::slot_count); ++first) {
+            for (unsigned pattern = 0; pattern < 3; ++pattern) {
+                for (int budget : {0, 37, 1000}) {
+                    Membership initial{};
+                    const auto key = first % 2 ? std::int16_t(-32768) : std::int16_t(32767);
+                    for (unsigned slot = 0; slot < initial.size(); ++slot) {
+                        if (pattern == 0 || (pattern == 1 && slot % 2) || int(slot) == first) {
+                            initial[slot] = base + 512 * slot;
+                            const bool match = int(slot) == first || (first >= 0 && int(slot) == first + 1);
+                            st16(initial[slot] + offset, match ? key : 0);
+                        }
+                    }
+                    const auto result = compare(initial, pc, key, budget, 0, false, true);
+                    check(result.value == (first < 0 ? 0 : base + 512 * first), "first signed ID did not win");
+                    ++cases;
+                }
+            }
+        }
+    }
+    return cases;
+}
+
+unsigned check_lifecycle() {
+    Membership initial{};
+    initial[0] = player;
+    initial[1] = base;
+    initial[2] = second_player;
+    initial[14] = base + 512;
+    initial[24] = base; // pointer removal selects the first registration
+    check(compare(initial, 0x1aed48, 0, 1).scene == Membership{}, "all actors removed on reset");
+    check(compare(initial, 0x1aee1c, second_player, 1).scene[0] == second_player, "replace primary actor");
+    check(compare(initial, 0x1aee28, allocated, 1).scene[3] == allocated, "first free actor slot");
+    const auto created = compare(initial, 0x1aeedc, 7, 1, 0x1b3fdc, false, true);
+    check(created.value == allocated && created.callbacks.size() == 2 &&
+          created.callbacks[1].scene[3] == allocated, "actor published before constructor");
+    Membership full;
+    full.fill(base);
+    check(compare(full, 0x1aeedc, 3, 5, 0, false, true).value == 0, "full registry reports no allocation");
+    const auto detached = compare(initial, 0x1aee6c, base, 1, 0x19bc70);
+    check(detached.callbacks.size() == 2 && detached.scene[1] == 0 && detached.scene[24] == base,
+          "detachment never frees or removes a second registration");
+    check(compare(initial, 0x1af194, 2, 1, 0x19bae8).callbacks.size() == 3,
+          "static player cleanup keeps its storage");
+    const auto destroyed = compare(initial, 0x1af194, 14, 1, 0x1003c0);
+    check(destroyed.callbacks.size() == 4 && destroyed.callbacks.back().pc == 0x1003c0 &&
+          destroyed.callbacks.back().scene[14] == base + 512 && destroyed.scene[14] == 0,
+          "heap release precedes membership retirement");
+    const auto wiped = compare(initial, 0x1af294, 0, 1, 0x19bae8);
+    check(wiped.scene[0] == player &&
+          std::count_if(wiped.scene.begin(), wiped.scene.end(), [](unsigned actor) { return actor != 0; }) == 1,
+          "scene change retains primary player only");
+    check(compare(initial, 0x1af0a8, 30, 1, 0, false, true).value == room, "adjacent boundary read");
+
+    const auto tick = compare(initial, 0x1af328, 0, 1, 0x1b427c, true);
+    check(tick.callbacks.size() == 5 && tick.callbacks[2].subject == base + 1024 &&
+          tick.callbacks[2].pc == 0x1b427c, "simulation follows live registration changes");
+    const auto sorting = compare(initial, 0x1af3ec, 0, 1, 0x1b52c0);
+    const auto draw = compare(initial, 0x1af380, 0, 1, 0x1b5034);
+    const auto rebound = compare(initial, 0x1af2c8, 0, 1, 0x125db4);
+    check(sorting.callbacks.size() == 5 && draw.callbacks.size() == 4 && rebound.callbacks.size() == 5,
+          "render, draw and animation keep their distinct source membership");
+    return static_cast<unsigned>(created.callbacks.size() + detached.callbacks.size() +
+                                 wiped.callbacks.size() + tick.callbacks.size() + sorting.callbacks.size() +
+                                 draw.callbacks.size() + rebound.callbacks.size());
+}
+
+void check_registration_restore() {
+    registry::actors.clear();
+    registry::actors.set(2, base);
+    const auto first = registry::actors.registration(2).generation;
+    registry::actors.set(2, base);
+    const auto registered = registry::actors.registration(2);
+    check(registered.generation > first, "reused actor storage cannot retain registration identity");
+    registry::actors.set(4, base);
+    check(registry::actors.unique_slot(base) == registry::slot_count, "ambiguous renderer identity");
+    registry::actors.set(4, 0);
+    state::Writer output;
+    registry::actors.state(output);
+    registry::actors.clear();
+    state::Reader input(output.out.data(), output.out.size());
+    registry::actors.state(input);
+    check(registry::actors.unique_slot(base) == 2 &&
+          registry::actors.registration(2).generation == registered.generation, "restore live actor identity");
+    bool rejected = false;
+    try {
+        state::Reader truncated(output.out.data(), output.out.size() - 1);
+        registry::actors.state(truncated);
+    } catch (const std::runtime_error &) {
+        rejected = true;
+    }
+    check(rejected && registry::actors.unique_slot(base) == 2,
+          "bad checkpoint cannot partially replace actor membership");
+}
+}
+
+int main() {
+    try {
+        const auto queries = fixture::check_queries();
+        const auto callbacks = fixture::check_lifecycle();
+        fixture::check_registration_restore();
+        std::cout << "{\"queries\":" << queries << ",\"callbacks\":" << callbacks << "}\n";
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

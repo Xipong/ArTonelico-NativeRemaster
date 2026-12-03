@@ -85,10 +85,11 @@ from instrument_scene_units import (
     WORLD_FREE_OWNER, WORLD_FREE_SPAN, instrument_world_free,
     FIELD_CAMERA_OWNER, FIELD_CAMERA_SPANS, FIELD_CAMERA_HOOKS, LOOK_AT_CAMERA_OWNER,
     instrument_field_camera, instrument_look_at_camera, validate_field_camera,
-    SCENE_OWNER, SCENE_QUERIES, CAPTURE_OWNER, CAPTURE_SPANS, SPRITE_SPANS,
+    SCENE_OWNER, SCENE_QUERIES, ACTOR_DEBUG_OWNER, ACTOR_MEMBERSHIP_SPANS,
+    CAPTURE_OWNER, CAPTURE_SPANS, SPRITE_SPANS,
     block, sprite_block, instrument_sprite_capture, inverse_sprite_capture,
     instrument_scene_capture, inverse_scene_capture,
-    instrument_scene_registry, inverse_scene_registry,
+    instrument_scene_registry, validate_actor_membership,
 )
 
 
@@ -528,8 +529,7 @@ def validate(files, elf):
     for owner,lo,hi,aot_hash,elf_hash in SPRITE_SPANS:
         instrument_sprite_capture(files[owner].decode(),owner)
         if sha(image.read(lo,hi-lo))!=elf_hash:raise ValueError('sprite complete ELF drift')
-    scene = files[SCENE_OWNER].decode('utf-8')
-    instrument_scene_registry(scene)  # Exact complete bodies and entry dispatch.
+    validate_actor_membership(files, image)
     for pc, (end, _, _, _, elf_hash) in SCENE_QUERIES.items():
         if sha(image.read(pc, end-pc)) != elf_hash:
             raise ValueError('native scene registry ELF body drift')
@@ -600,7 +600,8 @@ def validate(files, elf):
                         for _,lo,_,aot,code in display_source.SPANS},
         hip_textures={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code}
                       for _,lo,_,aot,code in hip_textures.SPANS},
-        scene_registry={f'{pc:08X}': {'aot_sha256': v[3], 'elf_sha256': v[4]} for pc, v in SCENE_QUERIES.items()},
+        scene_registry={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': elf}
+                        for _, lo, _, aot, elf in ACTOR_MEMBERSHIP_SPANS},
         event_vm={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code}
                   for lo, _, _, _, aot, code in EVENT_VM_BODIES + EVENT_EXECUTION_BODIES},
         archive={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code} for lo, _, aot, code in ARCHIVE_SPANS},
@@ -675,7 +676,8 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
     strings=instrument_strlen(strings)
     strings=instrument_memset(strings)
     transformed[STRINGS_OWNER]=('#include "at1_native_strings.hpp"\n#include "at1_native_memory.hpp"\n'+strings).encode()
-    transformed[SCENE_OWNER]=instrument_scene_registry(files[SCENE_OWNER].decode()).encode()
+    for owner in (SCENE_OWNER, ACTOR_DEBUG_OWNER):
+        transformed[owner]=instrument_scene_registry(files[owner].decode(), owner).encode()
     transformed[FADE_OWNER]=instrument_scene_fade(files[FADE_OWNER].decode()).encode()
     transformed[CAPTURE_OWNER]=instrument_qmap_field_basis(
         instrument_scene_capture(files[CAPTURE_OWNER].decode())).encode()
@@ -717,7 +719,9 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                '001037F0':'native LZR token engine and serialized partial-run continuations; original diagnostic/epilogue retained',
                '00103A4C':'LZR allocation failure returns without writing output',
                '0033EF60':'source-owned color/depth surfaces and explicit draw/present bank; complete display MMIO and GIF publisher retired',
-               **{f'{pc:08X}':'native live scene actor registry query; original lifecycle and resumed loops retained' for pc in SCENE_QUERIES},
+               **{f'{lo:08X}':'native field actor membership, source callback ordering and registration lifetime'
+                  for _, lo, _, _, _ in ACTOR_MEMBERSHIP_SPANS},
+               **{f'{pc:08X}':'first matching actor in native registration order' for pc in SCENE_QUERIES},
                '00128728':'source actor part completion and serialized submission advance',
                '00127ABC':'serialized source actor phase initialization before the original prologue',
                '00127CA4':'retained field HSE actor pose or ordered texture continuation before projection',

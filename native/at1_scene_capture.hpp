@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_actor_projection.hpp"
+#include "at1_scene_registry.hpp"
 // Motion source and opt-in evidence at the real scene draw wrapper. Neither
 // observes a whole scene or replays a guest draw. Moving parts carry values,
 // not dereferenceable guest pointers, into the ordered render stream.
@@ -24,11 +25,13 @@
 #include <utility>
 
 namespace ps2::at1_scene_capture {
-constexpr unsigned kActors = 30, kActorBytes = 432, kContextBytes = 1184;
+constexpr unsigned kActors = at1_scene_registry::slot_count;
+constexpr unsigned kActorBytes = at1_scene_registry::actor_bytes;
+constexpr unsigned kContextBytes = 1184;
 // Four scalar loads in source-bound actor draw 0x1b5034, not a guessed camera.
 constexpr unsigned kOriginAddress = 0xa0ff98;
 struct Actor {
-    scene_registry_revision::Snapshot registry_revision{};
+    std::uint64_t registration_generation{};
     std::uint32_t source_address{}; // provenance only, never dereferenced by a consumer
     std::array<std::uint8_t, kActorBytes> bytes{};
 };
@@ -56,9 +59,6 @@ inline void configure(bool on, std::uint64_t (*number)() = nullptr) {
     // Host startup/shutdown only: never reconfigure beneath a running EE.
     enabled.store(on);
     ++observation_epoch;
-    // The ordinary actor author also needs same-value registry writes. It is
-    // independent of the opt-in diagnostic capture and its large snapshots.
-    scene_registry_revision::configure(on || number);
     frame_number = number;
     reset_actor_scene();
     active = have_retained = have_previous = false;
@@ -67,10 +67,7 @@ inline void configure(bool on, std::uint64_t (*number)() = nullptr) {
 // Native source observations never span guest replacement.
 inline void retire_for_guest_reset(bool reset_world=true) {
     ++observation_epoch;
-    if(reset_world) {
-        reset_actor_scene();
-        scene_registry_revision::configure(enabled.load(std::memory_order_relaxed) || frame_number);
-    }
+    if(reset_world) reset_actor_scene();
     if(!enabled.load(std::memory_order_relaxed))return;
     std::lock_guard lock(report_mutex);
     if(active)++stats.interrupted;
@@ -146,7 +143,7 @@ struct WarmPose {
 };
 struct ActorState {
     unsigned address{};
-    scene_registry_revision::Snapshot registration{};
+    std::uint64_t registration{};
     std::array<Part,max_parts> parts{};
     WarmPose warm;
     void reset() noexcept {
@@ -159,23 +156,6 @@ inline std::uint64_t next_identity{};
 inline source_memory_revision::CachedCheck source_check;
 struct Pending { unsigned stack{},slot{},ordinal{},actor{},component{}; };
 inline Pending pending{};
-
-struct SlotWitness {
-    std::array<std::uint32_t,kActors> table{};
-    unsigned actor{},slot{kActors};
-    unsigned unique_slot(unsigned address) noexcept {
-        constexpr auto bytes=kActors*sizeof(std::uint32_t);
-        const auto *source=PS2_RAM+scene_registry_revision::base;
-        if(actor==address && !std::memcmp(table.data(),source,bytes))return slot;
-        std::memcpy(table.data(),source,bytes);actor=address;slot=kActors;
-        for(unsigned i=0;i<kActors;++i)if(table[i]==address) {
-            if(slot!=kActors){slot=kActors;break;}
-            slot=i;
-        }
-        return slot;
-    }
-};
-inline SlotWitness slot_witness;
 
 inline std::shared_ptr<const scene_source::WorldGeometry> mesh(bool rectangle) {
     static const auto meshes=[] {
@@ -286,9 +266,9 @@ inline ActorPose read_pose(unsigned sprite,unsigned stack) noexcept {
     return pose;
 }
 inline ActorState *resolve_actor(unsigned address) {
-    const auto slot=slot_witness.unique_slot(address);
-    const auto registration=scene_registry_revision::snapshot(slot);
-    if(!registration.epoch)return nullptr;
+    const auto slot=at1_scene_registry::actors.unique_slot(address);
+    if(slot==kActors)return nullptr;
+    const auto registration=at1_scene_registry::actors.registration(slot).generation;
     auto &actor=actors[slot];
     if(actor.address!=address || actor.registration!=registration) {
         if(actor.address)if(const auto retire=at1_geometry::world_retire.load(std::memory_order_acquire))
@@ -724,7 +704,6 @@ inline bool submit(Cpu &cpu) {
 inline void reset_actor_scene() noexcept {
     battle_body::reset();
     actor_scene::pending={};actor_scene::source_check={};
-    actor_scene::slot_witness={};
     for(auto &actor:actor_scene::actors)actor.reset();
 }
 inline void begin(const Cpu &c) {
@@ -738,7 +717,10 @@ inline void begin(const Cpu &c) {
     pending.observation_epoch=pending_epoch;
     pending_sp=c.r[29].w[0];pending_ra=c.r[31].w[0];
     for(unsigned i=0;i<kActors;++i){
-        auto &actor=pending.actors[i];actor.registry_revision=scene_registry_revision::snapshot(i);actor.source_address=load<std::uint32_t>(PS2_RAM+0xd11e20+i*4);
+        const auto registration=at1_scene_registry::actors.registration(i);
+        auto &actor=pending.actors[i];
+        actor.registration_generation=registration.generation;
+        actor.source_address=registration.address;
         if(!actor.source_address)continue;
         if(!range(actor.source_address,kActorBytes)){++stats.rejected;return;}
         // Duplicate entries may be legitimate but cannot prove identity for a
@@ -779,8 +761,9 @@ inline void end(const Cpu &c) {
     pending.table_unchanged=true;pending.actor_positions_restored=true;
     for(unsigned i=0;i<kActors;++i){
         const auto &actor=pending.actors[i];
-        const auto pointer=load<std::uint32_t>(PS2_RAM+0xd11e20+i*4);
-        if(pointer!=actor.source_address||scene_registry_revision::snapshot(i)!=actor.registry_revision){pending.table_unchanged=false;continue;}
+        const auto registration=at1_scene_registry::actors.registration(i);
+        const auto pointer=registration.address;
+        if(pointer!=actor.source_address||registration.generation!=actor.registration_generation){pending.table_unchanged=false;continue;}
         if(pointer && std::memcmp(actor.bytes.data()+96,PS2_RAM+pointer+96,16))pending.actor_positions_restored=false;
     }
     std::memcpy(pending.context_after.data(),PS2_RAM+0xd01850,kContextBytes);

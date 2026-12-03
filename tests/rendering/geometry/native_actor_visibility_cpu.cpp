@@ -85,7 +85,7 @@ void material_call(Cpu &c, unsigned address) {
 namespace {
 using namespace ps2;
 constexpr unsigned sp=0x1e00000, actor=0x1a00000, component=0x1800000;
-constexpr unsigned context=0xd01850, table=0xd11e20, command=0x1700000;
+constexpr unsigned context=0xd01850, command=0x1700000;
 constexpr unsigned scratch=0x70000100;
 unsigned checks{};
 void check(bool ok, const char *why) { ++checks; if (!ok) throw std::runtime_error(why); }
@@ -100,7 +100,7 @@ Cpu projected(unsigned continuation, float x, float y, float width=32, float hei
     std::memcpy(g_ram, initial.data(), kRamSize);
     source_memory_revision::replace_ram(g_ram);
     std::memset(g_spr, 0x65, kScratchpadSize);
-    store(g_ram+table+4, actor);
+    at1_scene_registry::actors.set(1,actor);
     store(g_ram+sp+296, 0x1b5294u);
     store(g_ram+sp+192, 0u);
     store(g_ram+sp+196, 1u);
@@ -391,8 +391,8 @@ void verify_motion() {
     at1_geometry::world_submit.store(world_submit);at1_geometry::world_retire.store(world_retire);
     std::memcpy(g_ram,initial.data(),kRamSize);
     std::memset(g_spr,0x65,kScratchpadSize);
-    for(unsigned i=0;i<30;++i)store(g_ram+table+4*i,0u);
-    store(g_ram+table+4,actor);
+    at1_scene_registry::actors.clear();
+    at1_scene_registry::actors.set(1,actor);
     store(g_ram+sp+296,std::uint64_t(0x127ab0));
     store(g_ram+sp+352,std::uint64_t(0x1b5294));
     store(g_ram+sp+192,0u);store(g_ram+sp+196,1u);store(g_ram+sp+208,0u);
@@ -496,7 +496,7 @@ void verify_motion() {
         }
     }
     const auto prior=run(87);const auto retired_count=retired_actors.size();
-    st32(table+4,actor);const auto reused=run(88);
+    at1_scene_registry::actors.set(1,actor);const auto reused=run(88);
     check(prior.instance!=reused.instance && prior.geometry==reused.geometry,"registry reuse replaces instance identity, retaining immutable resource");
     check(retired_actors.size()==retired_count+1 && retired_actors.back()==std::pair<unsigned,unsigned>{actor,432},
           "registry reuse must retire the old GPU allocation");
@@ -644,7 +644,7 @@ void verify_motion() {
     }
     st32(0x1b248c,source_instruction);
     run_actor(true);
-    st32(table+4,actor);
+    at1_scene_registry::actors.set(1,actor);
     run_actor(true);
     check(actor_rosters.back()!=advanced && actor_rosters.back()->front()->instance!=advanced->front()->instance,
           "same-value actor registration must begin a distinct pose lifetime");
@@ -765,8 +765,8 @@ int main(int argc,char **argv) { try {
         c.r[31].w[0]+=4;check(!decision(c,pc),"foreign continuation accepted");c=valid;
         c.vu0.vf[20].w[0]^=1;check(!decision(c,pc),"camera matrix drift accepted");c=valid;
         store(g_ram+sp+296,0x1db810u);check(!decision(c,pc),"battle/UI caller accepted");store(g_ram+sp+296,0x1b5294u);
-        store(g_ram+table+4,0u);check(!decision(c,pc),"unowned actor accepted");store(g_ram+table+4,actor);
-        store(g_ram+table+8,actor);check(!decision(c,pc),"duplicate actor accepted");store(g_ram+table+8,0u);
+        at1_scene_registry::actors.set(1,0);check(!decision(c,pc),"unowned actor accepted");at1_scene_registry::actors.set(1,actor);
+        at1_scene_registry::actors.set(2,actor);check(!decision(c,pc),"duplicate actor accepted");at1_scene_registry::actors.set(2,0);
         check(decision(c,pc),"tracked actor code rejected");
         for (unsigned address:{0x128f2cu,0x128144u}) {
             const auto word=ld8(address);
