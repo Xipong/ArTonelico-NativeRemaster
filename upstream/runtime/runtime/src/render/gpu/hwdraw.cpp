@@ -5848,7 +5848,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         // material which writes source color and has only whole-byte masks
         // can keep masked lanes in the actual native color attachment.
         // No destination image is needed merely because Z is exact.
-        const bool plain_material=ordinary && !b.wide_only && !feedback && !bank_copy && !l.scene_rgba8;
+        // Placement belongs to the individual record, even when its batch also carries HUD members.
+        const bool fixed_placement=!portrait && !part && !b.wide_only && !feedback && !bank_copy;
+        const bool plain_material=fixed_placement && !l.scene_rgba8;
         const bool flat_source_z=(triangle && f(r[25])==0.f && f(r[26])==0.f) || primitive_kind==1;
         const bool compare_candidate=plain_material && l.native_compose && l.ztest && flat_source_z;
         const bool flat_z32=compare_candidate && s[6]==0x30u && s[23]==~0u && r[24]<0xffffffu;
@@ -6176,8 +6178,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                     ((triangle && LV.vertices.size()-vertex_begin==3) ||
                      (primitive_kind==1 && LV.vertices.size()-vertex_begin==6)))
                     LV.runs.back().snapshot_afail=(s[7]>>4)&3u;
-                copy.snapshot_shape = ordinary && (triangle || primitive_kind==1) &&
-                    !b.wide_only && !feedback && !bank_copy;
+                copy.snapshot_shape = fixed_placement && (triangle || primitive_kind==1);
                 if (capture_snapshot_gate) {
                     // Batch portraits, batch party, wide-only, feedback, bank,
                     // replacement, this portrait, this party, forced snapshot.
