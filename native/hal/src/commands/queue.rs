@@ -568,10 +568,18 @@ pub(super) unsafe fn submit(
         .wait_semaphore_infos(&waits)
         .command_buffer_infos(&command_infos)
         .signal_semaphore_infos(&signals);
-    if let Err(error) = device
+    trace_vulkan(format_args!(
+        "begin vkQueueSubmit2 index={} commands={} waits={} signals={}",
+        index,
+        command_infos.len(),
+        waits.len(),
+        signals.len()
+    ));
+    let result = device
         .raw
-        .queue_submit2(device.queue, &[submission], vk::Fence::null())
-    {
+        .queue_submit2(device.queue, &[submission], vk::Fence::null());
+    trace_vulkan(format_args!("end vkQueueSubmit2 index={index} result={result:?}"));
+    if let Err(error) = result {
         for texture in &surfaces {
             texture.surface_frame().unwrap().mark_submission_failed();
         }
