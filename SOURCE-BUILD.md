@@ -1,6 +1,6 @@
 # Сборка единственного native PC player
 
-Поддерживается один полный профиль `at1-native-pc-v1`: **SDL2 + прямой wgpu-hal + встроенный `ArTonelico.exe`**. Исходники runtime находятся в `upstream/runtime`; общий список обязательных преобразований — `NATIVE_TRANSFORMS` в `tools/build_windows.py`.
+Поддерживается один полный профиль `at1-native-pc-v1`: **SDL2 + нативный Vulkan 1.3 + встроенный `ArTonelico.exe`**. Исходники runtime находятся в `upstream/runtime`; общий список обязательных преобразований — `NATIVE_TRANSFORMS` в `tools/build_windows.py`.
 
 `eerecomp` и `vurecomp` работают на этапе сборки. Готовый runtime не компилирует EE/VU-код во время игры: для EE используются AOT-модули, VU0 сохраняет AOT и интерпретатор для игровой логики. Графический VU1 заменён нативной HiP-сценой и GPU-шейдерами. `game-data/disc.at1layout` и файлы компонентов нужны для запуска; импорт ISO/AT1PAK выполняется отдельно. [Какие части оригинального runtime ещё используются](docs/build/native-only-pipeline.md).
 
@@ -72,16 +72,24 @@ python3 tools/build_windows.py \
 
 ## Прямой HAL
 
-Рендерер использует `wgpu-hal` из `native/hal/Cargo.lock`. Игровой C++ обращается к HAL через
-внутренние декларации в `native/hal/include/at1/hal.h`.
-Windows-драйверы автоматически собирают статический `at1_wgpu_hal` из текущего
+Рендерер использует Rust + `ash`, Naga → SPIR-V и `gpu-allocator` из
+[`native/hal/Cargo.lock`](native/hal/Cargo.lock). Игровой C++ обращается к
+нативным командам Vulkan через внутренний C ABI версии 3 в
+[`native/hal/include/at1/hal.h`](native/hal/include/at1/hal.h).
+Устройство должно поддерживать Vulkan 1.3, synchronization2, timeline semaphores
+и dynamic rendering; оконный вывод также требует `VK_EXT_swapchain_maintenance1`.
+Точный набор обязательных возможностей проверяет
+[`device.rs`](native/hal/src/device.rs), доступность форматов и режимов поверхности —
+[`wsi.rs`](native/hal/src/wsi.rs). Отсутствие нужных возможностей даёт явный отказ
+инициализации. Других графических backend в PLAYER нет.
+Windows-драйверы автоматически собирают статический `at1_vulkan_hal` из текущего
 исходника и сохраняют хеш библиотеки и `Cargo.lock` в build receipt.
 
 Для Linux GPU-проверок (нужны Rust, libclang и Vulkan-драйвер):
 
 ```sh
-python tools/build_wgpu_hal.py --sdk build/hal-sdk
-export AT1_LINUX_WGPU_ROOT="$PWD/build/hal-sdk"
+python tools/build_vulkan_hal.py --sdk build/hal-sdk
+export AT1_LINUX_VULKAN_ROOT="$PWD/build/hal-sdk"
 python tests/rendering/source_memory/run_wgpu_compute_order.py --backend vulkan-cpu
 ```
 
@@ -95,8 +103,8 @@ headers рядом с llvm-mingw. Настройте `LIBCLANG_PATH` и при �
 передают уже собранный архив.
 
 Для пиксельных проверок на Windows передайте собранный Windows-архив HAL,
-llvm-mingw и каталог DXC в `tests/rendering/hal/run_hal_pipeline.py`.
-Параметр `--backend` принимает `vulkan` или `dx12`.
+llvm-mingw в `tests/rendering/hal/run_hal_pipeline.py`.
+Параметр `--backend` принимает только `vulkan`.
 
 ## Быстрые повторные сборки
 
@@ -144,7 +152,7 @@ Windows HAL использует единый `at1-hal-target/shared-v1` в SDK-
 
 В `build-receipt.json` записываются `jobs`, `build_workspace`, `translation_cache` (hit/miss/disabled) и `timings`: ожидание блокировок, генерация, синхронизация, планирование, компиляция и публикация. Строка `[build-cache]` показывает путь и состояние warm/cold. Блокировка Windows drive mapping сохранена: два одновременных WSL-сборщика могут ждать друг друга; время ожидания теперь видно отдельно.
 
-Для полного runtime нужен Clang C++20: VU использует его встроенные vector operations. CMake требует SDL2/WGPU при сборке player и отклоняет удалённый browser backend. Отдельный native engine остаётся доступен как библиотека:
+Для полного runtime нужен Clang C++20: VU использует его встроенные vector operations. CMake требует SDL2/Vulkan при сборке player и отклоняет удалённый browser backend. Отдельный native engine остаётся доступен как библиотека:
 
 ```sh
 cmake -S upstream/runtime/engine -B /absolute/new-engine-build -DCMAKE_BUILD_TYPE=Release
@@ -155,7 +163,7 @@ cmake --build /absolute/new-engine-build --target at1_engine
 
 ## ThinLTO и профиль игровой нагрузки
 
-Оба штатных Windows-драйвера (`build_windows.py` и `ci_windows_runtime.py`) принимают `--lto thin`. Это тот же embedded PLAYER и тот же граф нативных преобразований. ThinLTO оптимизирует связи между объектами engine, runtime, игрового AOT и host; translator и внешние SDL/WGPU остаются отдельными инструментами и зависимостями. Нужны совместимые Clang, LLVM archiver/ranlib и linker. CMake проверяет компиляцию и линковку выбранной конфигурации до большой сборки. В ручном Windows workflow доступен параметр `link_optimization: thin`.
+Оба штатных Windows-драйвера (`build_windows.py` и `ci_windows_runtime.py`) принимают `--lto thin`. Это тот же embedded PLAYER и тот же граф нативных преобразований. ThinLTO оптимизирует связи между объектами engine, runtime, игрового AOT и host; translator и внешние SDL/Vulkan остаются отдельными инструментами и зависимостями. Нужны совместимые Clang, LLVM archiver/ranlib и linker. CMake проверяет компиляцию и линковку выбранной конфигурации до большой сборки. В ручном Windows workflow доступен параметр `link_optimization: thin`.
 
 Обычная конфигурация по умолчанию остаётся `--lto off`; её прежний постоянный кэш сохраняется. ThinLTO получает отдельный workspace. Ни один режим не добавляет `fast-math` или `march=native`; существующий `-ffp-contract=off` сохраняется.
 
@@ -200,10 +208,10 @@ Snapshot подтверждает конкретное дерево; стару�
 `--game-cache PRIOR_BUILD_DIR` и `--game-cache-patch PRIOR_BUILD_DIR` остаются явными операциями с ранее опубликованным архивом того же полного профиля. Они проверяют исходники, генерацию, compiler и receipts. Для обычной итерации используйте автоматический Ninja workspace выше: он сохраняет также runtime-объекты и не зависит от старой временной папки generated.
 
 Для прямых Windows GPU fixtures явно задайте `AT1_WINDOWS_CXX` на
-Windows-компилятор и `AT1_WGPU_ROOT` на подходящий HAL SDK. Общий helper
-`tests/wgpu_test_support.py` разрешает эти пути; он не доказывает наличие
+Windows-компилятор и `AT1_VULKAN_ROOT` на подходящий HAL SDK. Общий helper
+`tests/vulkan_test_support.py` разрешает эти пути; он не доказывает наличие
 драйвера или доступность физического GPU. Linux fixtures используют
-отдельный `AT1_LINUX_WGPU_ROOT`.
+отдельный `AT1_LINUX_VULKAN_ROOT`.
 
 ## Данные и SOURCE ZIP
 

@@ -51,7 +51,7 @@ input маршрут этим workflow не проверяются. Их рез�
 Notices берутся из закреплённых SDK и проверенных Cargo archives. Для
 недостающего legal-файла допускается только exact upstream commit из
 проверенного crate и SHA-256 inventory
-[ci_wgpu_legal_pins.json](../../tools/ci_wgpu_legal_pins.json). Ошибка источника
+[ci_vulkan_legal_pins.json](../../tools/ci_vulkan_legal_pins.json). Ошибка источника
 или лицензии не заменяется пустым notice.
 
 ## Проверка изменения workflow
