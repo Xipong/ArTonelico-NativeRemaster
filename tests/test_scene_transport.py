@@ -41,6 +41,7 @@ def run_cpu(tmp_path, fixture, source=None):
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
         '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-pthread',
         '-I', RUNTIME / 'engine/include', '-I', RUNTIME / 'runtime/include', '-I', ROOT / 'native', '-I', gs, '-I', gs.parent,
+        '-I', ROOT / 'native/hal/include',
         source or ROOT / f'tests/{fixture}.cpp', gs / 'queue.cpp', '-o', out,
     ], check=True, timeout=45)
     subprocess.run([out], check=True, timeout=20)
