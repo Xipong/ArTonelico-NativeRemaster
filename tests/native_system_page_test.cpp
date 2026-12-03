@@ -69,6 +69,7 @@ unsigned wide_child_canvases = 0;
 unsigned japanese_pages = 0, japanese_canvases = 0, japanese_ink = 0;
 bool mixed_edit = false, saw_mixed_ink = false;
 unsigned interpolation_commands = 0;
+bool display_in_transaction = false;
 bool japanese = false, japanese_subpage = false, desktop_drawable = false;
 const char *visual_output = nullptr;
 unsigned help_frames = 0, help_slices = 0, pc_entry_plates = 0;
@@ -139,9 +140,9 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
             check(canvas.glyphs.front().x==first_left && canvas.glyphs.front().y==0,
                   "PC caption no longer follows the first plate");
             constexpr int first_row_y=27+(26-14)/2-4;
-            // The Audio page now starts with a navigation action, not a
-            // volume. Like Choose textures, its caption is centered in X.
-            const bool first_is_action = japanese_subpage && (japanese_pages==3 || japanese_pages==5);
+            // Root navigation and the first pack action are centered;
+            // adjustable values on the other pages use two columns.
+            const bool first_is_action = !japanese_subpage || japanese_pages==0 || japanese_pages==4;
             const auto first = std::find_if(canvas.glyphs.begin(),canvas.glyphs.end(),[&](const auto &q){
                 return q.y==first_row_y;
             });
@@ -160,13 +161,13 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
     if(child && !diagnostic_note.empty() && !ps2::ld64(0x01800000 - 6144 + 24)) {
         std::string ink;
         unsigned next_lines=0;
-        for(const auto &q:canvas.glyphs)if(canvas.y+q.y >= 52+244) {
+        for(const auto &q:canvas.glyphs)if(canvas.y+q.y >= 52+310) {
             const auto y=canvas.y+q.y;
-            check(y==52+244 || y==52+258,"help escaped its two apertures");
+            check(y==52+310 || y==52+324,"help escaped its two apertures");
             const int left=wide_child?77:152, right=wide_child?441:394;
             check(at1::native_ui::origin24(q)>=left*24 && at1::native_ui::right24(q)<=right*24,
                   "typed help escaped the Sound caption inset");
-            next_lines+=y==52+258;
+            next_lines+=y==52+324;
             ink.push_back(char(q.glyph.alpha4[0]));
         }
         check(ink==expected_diagnostic_ink && (next_lines>0)==expected_note_wrap,
@@ -190,12 +191,12 @@ menu::HostView host_view() {
     menu::HostView v;
     v.available = true; v.preview = settings.preview; v.widescreen = widescreen;
     v.japanese = japanese;
+    v.advanced=v.audio=display_in_transaction;
     if(japanese && japanese_subpage) {
         v.advanced = japanese_pages==1 || japanese_pages==2;
-        v.audio = japanese_pages==1 || japanese_pages==3 || japanese_pages==4;
-        v.audio_levels = japanese_pages==4;
-        v.packs = japanese_pages==5;
-        v.controls = japanese_pages==6;
+        v.audio = japanese_pages==1 || japanese_pages==3;
+        v.packs = japanese_pages==4;
+        v.controls = japanese_pages==5;
         v.packs_available=v.walls_available=v.soundtrack_available=v.language_managed=true;
         for (auto &row:v.key_rows) std::snprintf(row.data(),row.size(),"Up: Page Down");
     }
@@ -237,7 +238,7 @@ void service() {
                                                       at1_player_settings::presentation_rates);
             rates.insert(settings.draft.fps); break;
         case menu::Command::interpolation_hz:
-            check(japanese && japanese_pages==2 && request.step==-1,"unexpected interpolation-ui command");
+            check(japanese && japanese_pages==1 && request.step==-1,"unexpected interpolation-ui command");
             settings.draft.interpolation_hz = host_settings::cycle(settings.draft.interpolation_hz, request.step,
                                                                    at1_player_settings::interpolation_rates);
             check(settings.draft.interpolation_hz==360,"interpolation setting did not wrap from Off to 360 Hz");
@@ -247,10 +248,13 @@ void service() {
             if (settings.preview) ++keeps; else ++applied;
             accepted = settings.apply(frame * 100, setter); break;
         case menu::Command::cancel: accepted = settings.cancel(setter); ++cancels; break;
-        case menu::Command::basic: case menu::Command::display: case menu::Command::audio:
-        case menu::Command::packs_back: case menu::Command::controls_back: {
-            constexpr std::array expected{menu::Command::cancel,menu::Command::basic,menu::Command::display,
-                menu::Command::basic,menu::Command::audio,menu::Command::packs_back,menu::Command::controls_back};
+        case menu::Command::display:
+            check(!display_in_transaction && !japanese_subpage,"opened Display twice");
+            display_in_transaction=true;break;
+        case menu::Command::basic: case menu::Command::packs_back: case menu::Command::controls_back: {
+            if(display_in_transaction) {display_in_transaction=false;break;}
+            constexpr std::array expected{menu::Command::cancel,menu::Command::basic,menu::Command::basic,
+                menu::Command::basic,menu::Command::packs_back,menu::Command::controls_back};
             check(japanese && japanese_subpage && expected.at(japanese_pages)==request.command,
                   "Back did not request the immediate parent of the displayed page");
             japanese_subpage=false; break;
@@ -308,7 +312,7 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
               ld16(desc+6)==u+7 && ld16(desc+8)==end_v[v],"Sound frame lost original atlas UVs or used speaker art");
         const unsigned left=widescreen?67:142, width=widescreen?384:262;
         const unsigned widths[]{8,width-16,8}, heights[]{8,28,8};
-        const unsigned xs[]{left,left+8,left+width-8}, ys[]{236,244,272};
+        const unsigned xs[]{left,left+8,left+width-8}, ys[]{302,310,338};
         check(c.r[7].w[0]==(1728+179+xs[i%3])*16 && c.r[8].w[0]==(1824+52+ys[v])*16,
               "Sound frame slice destination does not meet its neighbours");
         if(entry==88) check(c.r[9].w[0]==16*widths[i%3] && c.r[10].w[0]==16*heights[v],
@@ -334,7 +338,8 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
                 const auto owner=header-binding.owner_bytes;
                 const auto selected=ld16(owner+binding.selected_offset)==6;
                 const auto authored=base+48*(selected?2:1);
-                check(ld32(widget)==ld32(authored) && ld16(widget+4)==16 && ld16(widget+6)==224 &&
+                check(ld32(widget)==ld32(authored) && ld16(widget+4)==ld16(base+40*48+4)+(ld32(base+40*48+16)-132)/2 &&
+                      ld16(widget+6)==ld16(base+40*48+6)+ld32(base+40*48+20)+10 &&
                       !ld16(widget+8) && ld32(widget+16)==132 && ld32(widget+20)==26,
                       "PC entry did not submit the shared plate or its selected form");
                 ++pc_entry_plates;
@@ -349,18 +354,18 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
                 check(type == ld16(original+12) && ld32(widget+24) == ld32(original+24),
                       "child chrome changed its original draw family");
                 if(slot!=16)check(desc==source,"chrome did not use its unmodified retail descriptor");
-                if (slot<7) check(ld16(widget+8)==0 && ld32(widget+16)==panel_width &&
+                if (slot<7) check(ld16(widget+8)==(slot<at1::pc_settings::layout(host_view()).count?0:0xffff) && ld32(widget+16)==panel_width &&
                                   (!widescreen || ld16(widget+4)==43+4*slot),
                                   "child retail plate was not visible at the authored width and stagger");
-                if (slot==7) check(ld16(widget+8)==0 && ld16(widget+4)==help_left && ld16(widget+6)==236 &&
+                if (slot==7) check(ld16(widget+8)==0 && ld16(widget+4)==help_left && ld16(widget+6)==302 &&
                                    ld32(widget+16)==help_width && ld32(widget+20)==44 && desc==ld32(base+40*48),
                                    "help did not adopt the source-bound Sound well plate and anchor");
                 if(slot==16) {
-                    check(ld16(widget+8)==0 && ld16(widget+4)==help_left && ld16(widget+6)==236 &&
+                    check(ld16(widget+8)==0 && ld16(widget+4)==help_left && ld16(widget+6)==302 &&
                           ld32(widget+16)==help_width && ld32(widget+20)==44 && desc>widget &&
                           desc+180<=0x01800000,"missing private Sound frame on the help well");
                     const auto last_row_bezel=chrome_start+15*48;
-                    check(ld16(widget+6)==ld16(last_row_bezel+6)+ld16(ld32(last_row_bezel)+12)+5,
+                    check(ld16(widget+6)>=ld16(last_row_bezel+6)+ld16(ld32(last_row_bezel)+12)+10,
                           "Sound frame must clear the full last option bezel, not just its fill");
                     help_slices=0;active_help_frame=desc;
                     Cpu frame_draw{};frame_draw.budget=10000;
@@ -570,17 +575,17 @@ int main(int argc, char **argv) {
         }
         settings.path = argv[2]; settings.current.fps = 60; settings.draft = settings.current;
         at1_player_settings::atomic_ini(settings.path, at1_player_settings::video_patch(settings.current));
-        frames = {{16, 6}, {8192, 0}, {0, 0}, {64, 1}, {64, 2}};
-        for (int i = 0; i < 6; ++i) { frames.push_back({32, 2}); frames.push_back({0, 2}); }
-        frames.insert(frames.end(), {{64,3},{64,4},{64,5},
+        frames = {{16,6},{8192,0},{0,0},{8192,0},{0,0},{64,1},{64,2},{64,3}};
+        for (int i = 0; i < 6; ++i) { frames.push_back({32,3}); frames.push_back({0,3}); }
+        frames.insert(frames.end(), {{64,4},{64,5},
             {8192,5},{0,5,true}, // actual preview rolled back by focus-loss tick
-            {16,4},{16,3},{16,2}});
+            {16,4},{16,3}});
         // Rollback resets the real draft to current=60; reauthor 240 rather
         // than incorrectly assuming that rejected preview values persisted.
-        for (int i = 0; i < 6; ++i) { frames.push_back({32, 2}); frames.push_back({0, 2}); }
-        frames.insert(frames.end(), {{64,3},{64,4},{64,5},
+        for (int i = 0; i < 6; ++i) { frames.push_back({32,3}); frames.push_back({0,3}); }
+        frames.insert(frames.end(), {{64,4},{64,5},
             {8192,5},{0,5},{8192,5},{0,5}, // preview again then keep/save
-            {16384,5},{0,6}, // cancel/return to original parent
+            {16384,5},{0,0},{16384,0},{0,6}, // Screen -> PC -> to original parent
             {8192,0},{0,0},{16384,0},{0,6}, // reopen and cancel child
             {16384,6}}); // original parent cancel => original cleanup and return
         wrapper(true);
@@ -643,27 +648,27 @@ int main(int argc, char **argv) {
             "AT1-PC-SETTINGS-LANG 1\ndisplay.resolution = Size: {width} x {height}\n",at1::pc_settings::text_fields);
         check(partial && !partial->empty(),"partial JP catalog");
         ps2::at1_system_menu::host_set_pc_settings_text(*partial,nullptr);
-        for(japanese_pages=0;japanese_pages<7;++japanese_pages) {
+        for(japanese_pages=0;japanese_pages<6;++japanese_pages) {
             widescreen = japanese_pages!=0;
             japanese_subpage=true;
             frames = {{16,6},{8192,0},{0,0},{16384,0},{0,6},{16384,6}};
             if(japanese_pages!=0)
                 frames.insert(frames.begin()+4,{{0,0},{16384,0}});
-            if (japanese_pages==2) {
+            if (japanese_pages==1) {
                 // Actual selector movement/down then left on the new adjustable row.
-                frames.insert(frames.begin()+3,{{64,1},{128,1},{0,1}});
-                frames[6].selected=1;
+                frames.insert(frames.begin()+3,{{64,1},{64,2},{64,3},{64,4},{128,4},{0,4}});
+                frames[9].selected=4;
             }
             wrapper(true,false,japanese_pages==1);
         }
-        check(japanese_ink==127 && japanese_canvases>=7,"JP rendering did not reach all seven settings views");
+        check(japanese_ink==63 && japanese_canvases>=6,"JP rendering did not reach all six settings views");
         check(interpolation_commands==1,"real selector did not emit interpolation command");
         const auto mixed=at1::pc_settings_text::Catalog::parse(
             "AT1-PC-SETTINGS-LANG 1\ndisplay.resolution = Я: {width} x {height}\n",at1::pc_settings::text_fields);
         check(mixed && !mixed->empty(),"mixed JP catalog");
         ps2::at1_system_menu::host_set_pc_settings_text(*mixed,nullptr);
-        mixed_edit=true; japanese_pages=0; widescreen=false; japanese_subpage=true;
-        frames={{16,6},{8192,0},{0,0},{16384,0},{0,6},{16384,6}};
+        mixed_edit=true; japanese_pages=1; widescreen=false; japanese_subpage=true;
+        frames={{16,6},{8192,0},{0,0},{16384,0},{0,0},{16384,0},{0,6},{16384,6}};
         wrapper(true);
         check(saw_mixed_ink,"edited Cyrillic setting never reached the Japanese page's submitted canvas");
         mixed_edit=false;
@@ -672,11 +677,11 @@ int main(int argc, char **argv) {
         // read-only row, and both variants must use the retail JP glyph bank.
         settings.current.fullscreen=true;
         for(bool drawable:{false,true}) {
-            desktop_drawable=drawable;widescreen=drawable;
+            japanese_pages=1;japanese_subpage=true;desktop_drawable=drawable;widescreen=drawable;
             const auto before=japanese_canvases, sent=requests;
-            frames={{16,6},{8192,0},{0,0},{128,0},{0,0},{8192,0},{0,0},{16384,0},{0,6},{16384,6}};
+            frames={{16,6},{8192,0},{0,0},{128,0},{0,0},{8192,0},{0,0},{16384,0},{0,0},{16384,0},{0,6},{16384,6}};
             wrapper(true,false,drawable);
-            check(japanese_canvases>before && requests==sent+2,"fullscreen row refused its canvas or submitted a resize");
+            check(japanese_canvases>before && requests==sent+3,"fullscreen row refused its canvas or submitted a resize");
         }
         japanese=false;
         widescreen=false;
@@ -694,7 +699,7 @@ int main(int argc, char **argv) {
 
                   << ",\"original_font_unchanged\":true,\"native_glyph_pixels\":14,\"line_glyph_limit\":30"
                   << ",\"native_canvases\":" << native_canvases << ",\"wide_child_canvases\":" << wide_child_canvases << ",\"native_attempts\":" << native_attempts
-                  << ",\"japanese_views\":7,\"japanese_native_canvases\":" << japanese_canvases
+                  << ",\"japanese_views\":" << std::popcount(japanese_ink) << ",\"japanese_native_canvases\":" << japanese_canvases
                   << ",\"reserve_refusals\":21,\"title_options_lifecycle\":true,\"reset_cases\":1,\"actual_preemptions\":" << ps2::preemptions << "}\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

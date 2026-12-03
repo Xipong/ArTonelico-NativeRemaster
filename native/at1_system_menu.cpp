@@ -180,8 +180,8 @@ constexpr unsigned line_glyphs = 30;
 // 24px and 96px atlases onto this cell; neither the raster grid nor the width
 // of a localized label is allowed to change it.
 constexpr unsigned glyph_pixels = 14;
-// The last option's retail type-25 bezel is 30px high (not the 26px
-// plate under it). Leave five logical pixels after its bottom at y=231.
+// Reserve a consistent footer below all seven possible rows, clear of the
+// final type-25 bezel (30 logical pixels tall, versus the 26px fill).
 constexpr unsigned help_y = 302, help_pitch = glyph_pixels, child_canvas_y = 4, canvas_height = 342;
 constexpr unsigned help_caption_inset_y = 8; // inside the unscaled Sound-frame caps
 // The source surface is 640 pixels wide even at a 16:9 presentation.

@@ -331,7 +331,7 @@ inline constexpr Message settings_labels[]{
     {"Desktop: Auto", "display.resolution.desktop_auto", U"Экран: авто", U"画面: 自動"},
     {"Fullscreen: ON", "display.fullscreen.on", U"Полный экран: вкл.", U"全画面: ON"},
     {"Fullscreen: OFF", "display.fullscreen.off", U"Полный экран: выкл.", U"全画面: OFF"},
-    {"Present cap: Unlimited", "display.fps.unlimited", U"Лимит вывода: без лимита", U"表示上限: なし"},
+    {"Present cap: Unlimited", "display.fps.unlimited", U"Лимит FPS: выкл.", U"表示上限: なし"},
     {"Retry restore", "action.retry_restore", U"Повторить восстановление", U"復元を再試行"},
     {"Keep / save changes", "action.keep", U"Сохранить изменения", U"変更を保存"},
     {"Keep changes", "action.keep", U"Сохранить изменения", U"変更を保存"},
@@ -432,7 +432,7 @@ inline bool localized_line(unsigned index, std::string_view source, std::u32stri
         if (body == label.source && body != "PC SETTINGS" && body != "PC settings")
             return append(label.key, label.default_text, label.japanese_text);
 
-    if(body=="Back to basic")return append("controls.basic",U"Назад к основным",U"基本設定へ戻る");
+    if(body=="Back to basic")return append("controls.basic",U"Назад",U"基本設定へ戻る");
     if(body=="Controls")return append("controls.title",U"Управление",U"操作設定");
     if(body=="Save bindings")return append("controls.save",U"Сохранить кнопки",U"キー設定を保存");
     if(body=="Back to display")return append("controls.back",U"Назад к экрану",U"画面設定へ戻る");
@@ -472,21 +472,21 @@ inline bool localized_line(unsigned index, std::string_view source, std::u32stri
         if (space == render.npos || !space) return false;
         const auto kind = render.substr(space + 1);
         const auto number = render.substr(0, space);
+        // Preserve the editable keys without putting a second rendering glossary in each value.
         std::string_view key;
-        std::u32string_view label, jp_label;
-        if (kind == "(SS target)") { key = "display.render.supersample"; label = U" (суперсэмпл.)"; jp_label = U"（縮小表示）"; }
-        else if (kind == "(upscale)") { key = "display.render.upscale"; label = U" (апскейл)"; jp_label = U"（拡大表示）"; }
-        else if (kind == "(output)") { key = "display.render.output"; label = U" (вывод)"; jp_label = U"（等倍）"; }
+        if (kind == "(SS target)") key = "display.render.supersample";
+        else if (kind == "(upscale)") key = "display.render.upscale";
+        else if (kind == "(output)") key = "display.render.output";
         else return false;
         const auto original = ascii(number);
         const auto magnitude = ascii(number.substr(0, number.size() - 1));
-        return append(key, U"Рендер: " + original + std::u32string(label) + std::u32string(pending),
-                      U"描画サイズ: " + original + std::u32string(jp_label) + std::u32string(pending),
+        return append(key, U"Масштаб рендера: " + original + std::u32string(pending),
+                      U"描画サイズ: " + original + std::u32string(pending),
                       {magnitude, pending});
     }
     const bool desktop = body.starts_with("Desktop: ");
     const auto resolution_prefix = desktop ? "Desktop: "sv : "Resolution: "sv;
-    if (index == 1 && body.starts_with(resolution_prefix)) {
+    if (body.starts_with(resolution_prefix)) {
         const auto resolution = body.substr(resolution_prefix.size());
         const auto split = resolution.find(" x ");
         const auto fallback = (desktop ? U"Экран: " : U"Разрешение: ") + ascii(resolution);
@@ -495,9 +495,9 @@ inline bool localized_line(unsigned index, std::string_view source, std::u32stri
         return append(desktop ? "display.resolution.desktop" : "display.resolution", fallback, jp_label,
                       {ascii(resolution.substr(0, split)), ascii(resolution.substr(split + 3))});
     }
-    if (index == 3 && body.size() > 17 && body.starts_with("Present cap: ") && body.ends_with(" FPS")) {
+    if (body.size() > 17 && body.starts_with("Present cap: ") && body.ends_with(" FPS")) {
         const auto fps = ascii(body.substr(13, body.size() - 17));
-        return append("display.fps.cap", U"Лимит вывода: " + fps + U" FPS", U"表示上限: " + fps + U" FPS", {fps});
+        return append("display.fps.cap", U"Лимит FPS: " + fps, U"表示上限: " + fps + U" FPS", {fps});
     }
     constexpr auto interpolation_prefix = "Interpolation: "sv, interpolation_units = " Hz"sv;
     if (body.starts_with(interpolation_prefix) && body.ends_with(interpolation_units) &&

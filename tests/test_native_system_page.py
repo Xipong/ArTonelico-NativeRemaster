@@ -160,8 +160,8 @@ class NativeSystemPageTests(unittest.TestCase):
             self.assertGreater(result['retail_chrome_lists'], 30)
             self.assertEqual(result['retail_chrome_records'], 19 * result['retail_chrome_lists'])
             self.assertGreaterEqual(result['wide_child_canvases'], 2)
-            self.assertEqual(result['japanese_views'], 7)
-            self.assertGreaterEqual(result['japanese_native_canvases'], 7)
+            self.assertEqual(result['japanese_views'], 6)
+            self.assertGreaterEqual(result['japanese_native_canvases'], 6)
             self.assertGreater(result['native_canvases'], 30)
             self.assertTrue(result['original_font_unchanged'])
 
