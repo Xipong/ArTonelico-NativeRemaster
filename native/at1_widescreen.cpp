@@ -195,7 +195,8 @@ using scene_source::Vector;
 
 struct BodyEnvelope {
     std::uint32_t registry{};
-    std::shared_ptr<const Resources::Pose> pose;
+    std::shared_ptr<const Resources::HseAsset> animation;
+    Resources::Slots slots{};
     std::array<int,4> orientation{};
     std::array<float,4> bounds{}; // min X/Y, max X/Y before actor scale
 };
@@ -209,29 +210,36 @@ const std::array<float,4> *body_bounds(unsigned sprite,BodyEnvelope &cache) {
     std::shared_ptr<const Resources::HseAsset> animation;
     auto refusal=Refusal::hse_owner;
     if (!Resources::snapshot_hse(cache.registry,table,read<std::int16_t>(sprite+124),animation,refusal)) return nullptr;
-    const auto pose=animation->select(ld16(sprite+126),read<std::array<std::int16_t,32>>(sprite+52));
-    if (!pose || pose->parts.empty()) return nullptr;
+    const auto slots=read<Resources::Slots>(sprite+52);
     const std::array orientation{int(read<std::int16_t>(sprite+132)),int(read<std::int16_t>(sprite+134)),
                              int(read<std::int16_t>(sprite+136)),int(ld32(sprite+148)&6u)};
-    if (pose==cache.pose && orientation==cache.orientation) return &cache.bounds;
+    if (animation==cache.animation && orientation==cache.orientation && slots==cache.slots) return &cache.bounds;
     ::at1::effect_recipe::Actor local;
     local.rotation=orientation[0];
     local.pivot_x=orientation[1];
     local.pivot_y=orientation[2];
     local.flags=orientation[3];
     auto minimum=std::array{INFINITY,INFINITY},maximum=std::array{-INFINITY,-INFINITY};
-    for (const auto &part:pose->parts) {
-        const auto shape=::at1::effect_recipe::detail::projected_hse_instance(*pose,part,local,true,::at1::effect_trig::source);
-        if (!shape) return nullptr;
-        for (unsigned axis=0;axis<2;++axis) {
-            const auto &v=axis ? shape->y : shape->x;
-            const auto extent=std::abs(v[1])+std::abs(v[2]);
-            minimum[axis]=std::min(minimum[axis],v[0]-extent);
-            maximum[axis]=std::max(maximum[axis],v[0]+extent);
+    // The camera fits the active body animation, independent of which
+    // idle cel is visible. Attached and separately submitted effects never
+    // reach this path. Decode each pose through its existing resource owner.
+    for (unsigned cel=0;cel<animation->cels;++cel) {
+        const auto pose=animation->select(cel,slots);
+        if (!pose) continue;
+        for (const auto &part:pose->parts) {
+            const auto shape=::at1::effect_recipe::detail::projected_hse_instance(*pose,part,local,true,::at1::effect_trig::source);
+            if (!shape) return nullptr;
+            for (unsigned axis=0;axis<2;++axis) {
+                const auto &v=axis ? shape->y : shape->x;
+                const auto extent=std::abs(v[1])+std::abs(v[2]);
+                minimum[axis]=std::min(minimum[axis],v[0]-extent);
+                maximum[axis]=std::max(maximum[axis],v[0]+extent);
+            }
         }
     }
     if (!(minimum[0]<maximum[0]) || !(minimum[1]<maximum[1])) return nullptr;
-    cache.pose=pose;
+    cache.animation=std::move(animation);
+    cache.slots=slots;
     cache.orientation=orientation;
     cache.bounds={minimum[0],minimum[1],maximum[0],maximum[1]};
     return &cache.bounds;
