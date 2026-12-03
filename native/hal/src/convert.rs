@@ -54,10 +54,13 @@ pub(crate) fn block_info(format: vk::Format) -> (u32, u32, u32) {
         vk::Format::BC1_RGBA_UNORM_BLOCK => (4, 4, 8),
         vk::Format::BC2_UNORM_BLOCK | vk::Format::BC3_UNORM_BLOCK => (4, 4, 16),
         vk::Format::R8_UNORM | vk::Format::R8_UINT => (1, 1, 1),
-        vk::Format::R16_UINT | vk::Format::R16_SFLOAT | vk::Format::R8G8_UNORM
-            | vk::Format::D16_UNORM => (1, 1, 2),
-        vk::Format::R32G32_SFLOAT | vk::Format::R32G32_UINT
-            | vk::Format::R16G16B16A16_SFLOAT => (1, 1, 8),
+        vk::Format::R16_UINT
+        | vk::Format::R16_SFLOAT
+        | vk::Format::R8G8_UNORM
+        | vk::Format::D16_UNORM => (1, 1, 2),
+        vk::Format::R32G32_SFLOAT | vk::Format::R32G32_UINT | vk::Format::R16G16B16A16_SFLOAT => {
+            (1, 1, 8)
+        }
         vk::Format::R32G32B32A32_SFLOAT | vk::Format::R32G32B32A32_UINT => (1, 1, 16),
         _ => (1, 1, 4),
     }
@@ -66,16 +69,38 @@ pub(crate) fn block_info(format: vk::Format) -> (u32, u32, u32) {
 pub(crate) fn buffer_usage(usage: u64) -> vk::BufferUsageFlags {
     let mut result = vk::BufferUsageFlags::empty();
     for (flag, native) in [
-        (ffi::At1HalBufferUsage_CopySrc, vk::BufferUsageFlags::TRANSFER_SRC),
-        (ffi::At1HalBufferUsage_CopyDst, vk::BufferUsageFlags::TRANSFER_DST),
-        (ffi::At1HalBufferUsage_Index, vk::BufferUsageFlags::INDEX_BUFFER),
-        (ffi::At1HalBufferUsage_Vertex, vk::BufferUsageFlags::VERTEX_BUFFER),
-        (ffi::At1HalBufferUsage_Uniform, vk::BufferUsageFlags::UNIFORM_BUFFER),
-        (ffi::At1HalBufferUsage_Storage, vk::BufferUsageFlags::STORAGE_BUFFER),
-        (ffi::At1HalBufferUsage_Indirect, vk::BufferUsageFlags::INDIRECT_BUFFER),
-        (ffi::At1HalBufferUsage_QueryResolve, vk::BufferUsageFlags::TRANSFER_DST),
+        (
+            ffi::At1HalBufferUsage_CopySrc,
+            vk::BufferUsageFlags::TRANSFER_SRC,
+        ),
+        (
+            ffi::At1HalBufferUsage_CopyDst,
+            vk::BufferUsageFlags::TRANSFER_DST,
+        ),
+        (
+            ffi::At1HalBufferUsage_Index,
+            vk::BufferUsageFlags::INDEX_BUFFER,
+        ),
+        (
+            ffi::At1HalBufferUsage_Vertex,
+            vk::BufferUsageFlags::VERTEX_BUFFER,
+        ),
+        (
+            ffi::At1HalBufferUsage_Uniform,
+            vk::BufferUsageFlags::UNIFORM_BUFFER,
+        ),
+        (
+            ffi::At1HalBufferUsage_Storage,
+            vk::BufferUsageFlags::STORAGE_BUFFER,
+        ),
+        (
+            ffi::At1HalBufferUsage_Indirect,
+            vk::BufferUsageFlags::INDIRECT_BUFFER,
+        ),
     ] {
-        if usage & flag != 0 { result |= native; }
+        if usage & flag != 0 {
+            result |= native;
+        }
     }
     result
 }
@@ -85,13 +110,30 @@ pub(crate) fn buffer_usage(usage: u64) -> vk::BufferUsageFlags {
 pub(crate) fn texture_usage(usage: u64) -> vk::ImageUsageFlags {
     let mut result = vk::ImageUsageFlags::empty();
     for (flag, native) in [
-        (ffi::At1HalTextureUsage_CopySrc, vk::ImageUsageFlags::TRANSFER_SRC),
-        (ffi::At1HalTextureUsage_CopyDst, vk::ImageUsageFlags::TRANSFER_DST),
-        (ffi::At1HalTextureUsage_TextureBinding, vk::ImageUsageFlags::SAMPLED),
-        (ffi::At1HalTextureUsage_StorageBinding, vk::ImageUsageFlags::STORAGE),
-        (ffi::At1HalTextureUsage_RenderAttachment, vk::ImageUsageFlags::COLOR_ATTACHMENT),
+        (
+            ffi::At1HalTextureUsage_CopySrc,
+            vk::ImageUsageFlags::TRANSFER_SRC,
+        ),
+        (
+            ffi::At1HalTextureUsage_CopyDst,
+            vk::ImageUsageFlags::TRANSFER_DST,
+        ),
+        (
+            ffi::At1HalTextureUsage_TextureBinding,
+            vk::ImageUsageFlags::SAMPLED,
+        ),
+        (
+            ffi::At1HalTextureUsage_StorageBinding,
+            vk::ImageUsageFlags::STORAGE,
+        ),
+        (
+            ffi::At1HalTextureUsage_RenderAttachment,
+            vk::ImageUsageFlags::COLOR_ATTACHMENT,
+        ),
     ] {
-        if usage & flag != 0 { result |= native; }
+        if usage & flag != 0 {
+            result |= native;
+        }
     }
     result
 }
@@ -122,8 +164,20 @@ fn blend_factor(value: u32, default: vk::BlendFactor, alpha: bool) -> vk::BlendF
         ffi::At1HalBlendFactor_DstAlpha => vk::BlendFactor::DST_ALPHA,
         ffi::At1HalBlendFactor_OneMinusDstAlpha => vk::BlendFactor::ONE_MINUS_DST_ALPHA,
         ffi::At1HalBlendFactor_SrcAlphaSaturated => vk::BlendFactor::SRC_ALPHA_SATURATE,
-        ffi::At1HalBlendFactor_Constant => if alpha { vk::BlendFactor::CONSTANT_ALPHA } else { vk::BlendFactor::CONSTANT_COLOR },
-        ffi::At1HalBlendFactor_OneMinusConstant => if alpha { vk::BlendFactor::ONE_MINUS_CONSTANT_ALPHA } else { vk::BlendFactor::ONE_MINUS_CONSTANT_COLOR },
+        ffi::At1HalBlendFactor_Constant => {
+            if alpha {
+                vk::BlendFactor::CONSTANT_ALPHA
+            } else {
+                vk::BlendFactor::CONSTANT_COLOR
+            }
+        }
+        ffi::At1HalBlendFactor_OneMinusConstant => {
+            if alpha {
+                vk::BlendFactor::ONE_MINUS_CONSTANT_ALPHA
+            } else {
+                vk::BlendFactor::ONE_MINUS_CONSTANT_COLOR
+            }
+        }
         ffi::At1HalBlendFactor_Src1 => vk::BlendFactor::SRC1_COLOR,
         ffi::At1HalBlendFactor_OneMinusSrc1 => vk::BlendFactor::ONE_MINUS_SRC1_COLOR,
         ffi::At1HalBlendFactor_Src1Alpha => vk::BlendFactor::SRC1_ALPHA,
@@ -140,16 +194,35 @@ fn blend_op(value: u32) -> vk::BlendOp {
         _ => vk::BlendOp::ADD,
     }
 }
-pub(crate) fn color_blend(target: &ffi::At1HalColorTargetState) -> vk::PipelineColorBlendAttachmentState {
+pub(crate) fn color_blend(
+    target: &ffi::At1HalColorTargetState,
+) -> vk::PipelineColorBlendAttachmentState {
     let mut state = vk::PipelineColorBlendAttachmentState::default()
         .color_write_mask(vk::ColorComponentFlags::from_raw(target.writeMask as u32));
     if let Some(blend) = unsafe { target.blend.as_ref() } {
-        state = state.blend_enable(true)
-            .src_color_blend_factor(blend_factor(blend.color.srcFactor, vk::BlendFactor::ONE, false))
-            .dst_color_blend_factor(blend_factor(blend.color.dstFactor, vk::BlendFactor::ZERO, false))
+        state = state
+            .blend_enable(true)
+            .src_color_blend_factor(blend_factor(
+                blend.color.srcFactor,
+                vk::BlendFactor::ONE,
+                false,
+            ))
+            .dst_color_blend_factor(blend_factor(
+                blend.color.dstFactor,
+                vk::BlendFactor::ZERO,
+                false,
+            ))
             .color_blend_op(blend_op(blend.color.operation))
-            .src_alpha_blend_factor(blend_factor(blend.alpha.srcFactor, vk::BlendFactor::ONE, true))
-            .dst_alpha_blend_factor(blend_factor(blend.alpha.dstFactor, vk::BlendFactor::ZERO, true))
+            .src_alpha_blend_factor(blend_factor(
+                blend.alpha.srcFactor,
+                vk::BlendFactor::ONE,
+                true,
+            ))
+            .dst_alpha_blend_factor(blend_factor(
+                blend.alpha.dstFactor,
+                vk::BlendFactor::ZERO,
+                true,
+            ))
             .alpha_blend_op(blend_op(blend.alpha.operation));
     }
     state
@@ -176,10 +249,18 @@ fn stencil_op(value: u32) -> vk::StencilOp {
         _ => vk::StencilOp::KEEP,
     }
 }
-pub(crate) fn stencil_face(value: &ffi::At1HalStencilFaceState, read: u32, write: u32) -> vk::StencilOpState {
-    vk::StencilOpState::default().fail_op(stencil_op(value.failOp))
-        .pass_op(stencil_op(value.passOp)).depth_fail_op(stencil_op(value.depthFailOp))
-        .compare_op(compare(value.compare)).compare_mask(read).write_mask(write)
+pub(crate) fn stencil_face(
+    value: &ffi::At1HalStencilFaceState,
+    read: u32,
+    write: u32,
+) -> vk::StencilOpState {
+    vk::StencilOpState::default()
+        .fail_op(stencil_op(value.failOp))
+        .pass_op(stencil_op(value.passOp))
+        .depth_fail_op(stencil_op(value.depthFailOp))
+        .compare_op(compare(value.compare))
+        .compare_mask(read)
+        .write_mask(write)
 }
 pub(crate) fn vertex_format(value: u32) -> Option<vk::Format> {
     Some(match value {
@@ -193,31 +274,67 @@ pub(crate) fn vertex_format(value: u32) -> Option<vk::Format> {
 }
 pub(crate) fn shader_stages(value: u64) -> vk::ShaderStageFlags {
     let mut result = vk::ShaderStageFlags::empty();
-    if value & ffi::At1HalShaderStage_Vertex != 0 { result |= vk::ShaderStageFlags::VERTEX; }
-    if value & ffi::At1HalShaderStage_Fragment != 0 { result |= vk::ShaderStageFlags::FRAGMENT; }
-    if value & ffi::At1HalShaderStage_Compute != 0 { result |= vk::ShaderStageFlags::COMPUTE; }
+    if value & ffi::At1HalShaderStage_Vertex != 0 {
+        result |= vk::ShaderStageFlags::VERTEX;
+    }
+    if value & ffi::At1HalShaderStage_Fragment != 0 {
+        result |= vk::ShaderStageFlags::FRAGMENT;
+    }
+    if value & ffi::At1HalShaderStage_Compute != 0 {
+        result |= vk::ShaderStageFlags::COMPUTE;
+    }
     result
 }
 pub(crate) fn pipeline_stages(value: u64) -> vk::PipelineStageFlags2 {
     let mut result = vk::PipelineStageFlags2::empty();
-    if value & ffi::At1HalShaderStage_Vertex != 0 { result |= vk::PipelineStageFlags2::VERTEX_SHADER; }
-    if value & ffi::At1HalShaderStage_Fragment != 0 { result |= vk::PipelineStageFlags2::FRAGMENT_SHADER; }
-    if value & ffi::At1HalShaderStage_Compute != 0 { result |= vk::PipelineStageFlags2::COMPUTE_SHADER; }
+    if value & ffi::At1HalShaderStage_Vertex != 0 {
+        result |= vk::PipelineStageFlags2::VERTEX_SHADER;
+    }
+    if value & ffi::At1HalShaderStage_Fragment != 0 {
+        result |= vk::PipelineStageFlags2::FRAGMENT_SHADER;
+    }
+    if value & ffi::At1HalShaderStage_Compute != 0 {
+        result |= vk::PipelineStageFlags2::COMPUTE_SHADER;
+    }
     result
 }
 
-pub(crate) fn descriptor_type(entry: &ffi::At1HalBindGroupLayoutEntry) -> Result<vk::DescriptorType, String> {
+pub(crate) fn descriptor_type(
+    entry: &ffi::At1HalBindGroupLayoutEntry,
+) -> Result<vk::DescriptorType, String> {
     if entry.buffer.type_ != ffi::At1HalBufferBindingType_BindingNotUsed {
-        return Ok(match (entry.buffer.type_, entry.buffer.hasDynamicOffset != 0) {
-            (ffi::At1HalBufferBindingType_Uniform | ffi::At1HalBufferBindingType_Undefined, false) => vk::DescriptorType::UNIFORM_BUFFER,
-            (ffi::At1HalBufferBindingType_Uniform | ffi::At1HalBufferBindingType_Undefined, true) => vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC,
-            (ffi::At1HalBufferBindingType_Storage | ffi::At1HalBufferBindingType_ReadOnlyStorage, false) => vk::DescriptorType::STORAGE_BUFFER,
-            (ffi::At1HalBufferBindingType_Storage | ffi::At1HalBufferBindingType_ReadOnlyStorage, true) => vk::DescriptorType::STORAGE_BUFFER_DYNAMIC,
-            _ => return Err("unsupported buffer binding type".into()),
-        });
+        return Ok(
+            match (entry.buffer.type_, entry.buffer.hasDynamicOffset != 0) {
+                (
+                    ffi::At1HalBufferBindingType_Uniform | ffi::At1HalBufferBindingType_Undefined,
+                    false,
+                ) => vk::DescriptorType::UNIFORM_BUFFER,
+                (
+                    ffi::At1HalBufferBindingType_Uniform | ffi::At1HalBufferBindingType_Undefined,
+                    true,
+                ) => vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC,
+                (
+                    ffi::At1HalBufferBindingType_Storage
+                    | ffi::At1HalBufferBindingType_ReadOnlyStorage,
+                    false,
+                ) => vk::DescriptorType::STORAGE_BUFFER,
+                (
+                    ffi::At1HalBufferBindingType_Storage
+                    | ffi::At1HalBufferBindingType_ReadOnlyStorage,
+                    true,
+                ) => vk::DescriptorType::STORAGE_BUFFER_DYNAMIC,
+                _ => return Err("unsupported buffer binding type".into()),
+            },
+        );
     }
-    if entry.sampler.type_ != ffi::At1HalSamplerBindingType_BindingNotUsed { return Ok(vk::DescriptorType::SAMPLER); }
-    if entry.texture.sampleType != ffi::At1HalTextureSampleType_BindingNotUsed { return Ok(vk::DescriptorType::SAMPLED_IMAGE); }
-    if entry.storageTexture.access != ffi::At1HalStorageTextureAccess_BindingNotUsed { return Ok(vk::DescriptorType::STORAGE_IMAGE); }
+    if entry.sampler.type_ != ffi::At1HalSamplerBindingType_BindingNotUsed {
+        return Ok(vk::DescriptorType::SAMPLER);
+    }
+    if entry.texture.sampleType != ffi::At1HalTextureSampleType_BindingNotUsed {
+        return Ok(vk::DescriptorType::SAMPLED_IMAGE);
+    }
+    if entry.storageTexture.access != ffi::At1HalStorageTextureAccess_BindingNotUsed {
+        return Ok(vk::DescriptorType::STORAGE_IMAGE);
+    }
     Err(format!("binding {} has no resource type", entry.binding))
 }

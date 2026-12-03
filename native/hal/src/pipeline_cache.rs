@@ -43,12 +43,22 @@ pub(crate) struct PipelineCache {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceEnablePipelineCache(handle: At1HalDevice, seed: *const u8, size: usize) -> At1HalBool {
-    if handle.is_null() || size > MAX_BYTES || (size != 0 && seed.is_null()) { return 0; }
+pub unsafe extern "C" fn at1HalDeviceEnablePipelineCache(
+    handle: At1HalDevice,
+    seed: *const u8,
+    size: usize,
+) -> At1HalBool {
+    if handle.is_null() || size > MAX_BYTES || (size != 0 && seed.is_null()) {
+        return 0;
+    }
     let device = ref_handle::<Device, _>(handle);
-    if device.lost.load(Ordering::Acquire) { return 0; }
+    if device.lost.load(Ordering::Acquire) {
+        return 0;
+    }
     let mut cache = device.pipeline_cache.lock();
-    if cache.is_some() { return 1; }
+    if cache.is_some() {
+        return 1;
+    }
     let identity = Identity::for_device(device);
     let input = identity.initial_data(slice(seed, size));
     if size != 0 && input.is_none() {
@@ -58,31 +68,50 @@ pub unsafe extern "C" fn at1HalDeviceEnablePipelineCache(handle: At1HalDevice, s
     let info = vk::PipelineCacheCreateInfo::default().initial_data(input.unwrap_or(&[]));
     match device.raw.create_pipeline_cache(&info, None) {
         Ok(raw) => {
-            eprintln!("[at1-vulkan-cache] initial_blob_bytes={} create_ms={:.3}",
-                input.map_or(0, <[u8]>::len), start.elapsed().as_secs_f64()*1000.0);
+            eprintln!(
+                "[at1-vulkan-cache] initial_blob_bytes={} create_ms={:.3}",
+                input.map_or(0, <[u8]>::len),
+                start.elapsed().as_secs_f64() * 1000.0
+            );
             *cache = Some(PipelineCache { raw, identity });
             1
         }
         Err(error) => {
             eprintln!("[at1-vulkan-cache] creation failed: {error}");
-            if error == vk::Result::ERROR_DEVICE_LOST { device.device_lost("pipeline cache device lost"); }
+            if error == vk::Result::ERROR_DEVICE_LOST {
+                device.device_lost("pipeline cache device lost");
+            }
             0
         }
     }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceExportPipelineCache(handle: At1HalDevice, sink: At1HalPipelineCacheSink, userdata: *mut c_void) -> At1HalBool {
-    let Some(sink) = sink.filter(|_| !handle.is_null()) else { return 0; };
+pub unsafe extern "C" fn at1HalDeviceExportPipelineCache(
+    handle: At1HalDevice,
+    sink: At1HalPipelineCacheSink,
+    userdata: *mut c_void,
+) -> At1HalBool {
+    let Some(sink) = sink.filter(|_| !handle.is_null()) else {
+        return 0;
+    };
     let device = ref_handle::<Device, _>(handle);
-    if device.lost.load(Ordering::Acquire) { return 0; }
+    if device.lost.load(Ordering::Acquire) {
+        return 0;
+    }
     // Release the native-cache lock before calling caller-controlled code.
     let seed = {
         let guard = device.pipeline_cache.lock();
-        let Some(cache) = guard.as_ref() else { return 0; };
-        let Ok(data) = device.raw.get_pipeline_cache_data(cache.raw) else { return 0; };
-        if data.len() > MAX_BYTES-KEY_BYTES || !data.starts_with(&cache.identity.header) { return 0; }
-        let mut seed = Vec::with_capacity(KEY_BYTES+data.len());
+        let Some(cache) = guard.as_ref() else {
+            return 0;
+        };
+        let Ok(data) = device.raw.get_pipeline_cache_data(cache.raw) else {
+            return 0;
+        };
+        if data.len() > MAX_BYTES - KEY_BYTES || !data.starts_with(&cache.identity.header) {
+            return 0;
+        }
+        let mut seed = Vec::with_capacity(KEY_BYTES + data.len());
         seed.extend_from_slice(&cache.identity.key);
         seed.extend_from_slice(&data);
         seed
