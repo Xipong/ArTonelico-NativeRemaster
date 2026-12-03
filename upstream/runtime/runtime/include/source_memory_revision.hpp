@@ -41,7 +41,7 @@ constexpr Range envelope(const BoundRange (&ranges)[N]) noexcept {
     return result;
 }
 inline constexpr BoundRange code_ranges[] = {
-    {{0x12e070,0x12e1f4},Proof::model_bounds},
+    {{0x12e070,0x12e1f8},Proof::model_bounds},
     {{0x14f4bc,0x14f7c4},Proof::model_bounds},
     {{0x14fccc,0x14fd2c},Proof::model_bounds},
     {{0x151898,0x151a3c},Proof::model_bounds},

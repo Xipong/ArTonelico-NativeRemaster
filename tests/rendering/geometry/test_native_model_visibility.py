@@ -104,7 +104,8 @@ def original_model_fixture(tmp_path_factory):
     from instrument_authored_effect_units import HIP_REBUILT_SHAPE_UNIT, graph_unit
     generated_order = graph_unit(HIP_REBUILT_SHAPE_UNIT, raw['0014'])
     assert all(f'ps2::hip_scene::{method}(c); return;' in generated_order for method in
-               ('admit_model_order', 'update_model_order', 'retire_model_order'))
+               ('admit_model_order', 'retire_model_order'))
+    assert 'ps2::hip_scene::update_model_order(' not in generated_order
     for name, start, end in (('original_rebuild', 0x150a24, 0x151134),
                              ('original_triangle_order', 0x1511f0, 0x15181c)):
         body = span('0014', start, end)
