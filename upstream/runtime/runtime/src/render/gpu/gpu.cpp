@@ -916,7 +916,7 @@ struct SpriteImageMaterial {
     owned_image::TextureLease texture;
     std::uint64_t surface{};
     std::uint32_t sample_u{};
-    ::at1::display_resources::RasterBand raster_band;
+    ::at1::display_resources::RasterBand raster_band{};
     bool operator==(const SpriteImageMaterial &) const = default;
 };
 struct Batch {
