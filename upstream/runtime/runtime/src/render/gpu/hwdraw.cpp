@@ -6545,8 +6545,7 @@ at1::dialogue_scene::Receipt scene_dialogue_end(const at1::dialogue_scene::Ticke
     }
     // The source glyph journal can complete without emitting body ink.
     // Any name Canvas still belongs to the validated chrome scope above.
-    const bool valid_body=ticket.chrome_only ? !empty_body && count==0 : empty_body || count!=0;
-    if (!has_draw || !valid_body || snapshot!=LV.ops.size() ||
+    if (!has_draw || (!empty_body && !count) || snapshot!=LV.ops.size() ||
         next_run!=LV.runs.size() || next_vertex!=LV.vertices.size())return {};
 
     if (ticket.portrait && (ticket.portrait.source!=ticket.source ||

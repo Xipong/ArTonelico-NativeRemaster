@@ -275,18 +275,18 @@ void qhd_portrait_dialogue_pixels() {
         at1::dialogue_scene::Ticket ticket{
             invocation,7,0xc3fb98,scale,{{std::min(body_x-32,tail_x),body_y-24,std::max(body_x+120,tail_x+43),body_y+63},body_x+shift,body_x},
             false,0,0,{invocation,invocation,hud::epoch.load(),left?1u:2u}};
-        ticket.chrome_only=fade;
         if (actor) {
             ticket.portrait={};
             ticket.actor_tip=true;
             ticket.body_dx=shift;
             ticket.tip_dx=shift/2;
         }
-        need(scene_dialogue_begin(ticket),"authored placement begins a native original-chart dialogue");
+        const int chrome_x=fade ? at1::dialogue_scene::portrait_offset(ticket.placement,scale,ticket.portrait) : 0;
+        if (!fade)need(scene_dialogue_begin(ticket),"authored placement begins a native original-chart dialogue");
         auto chrome=b;
         std::array<unsigned,2*kPrimWords> r{};
-        make_sprite(r.data(),float(body_x),float(body_y),120,30,0x80000000u|body_rgb);
-        make_sprite(r.data()+kPrimWords,float(body_x-32),float(body_y-24),32,24,0x80000000u|body_rgb);
+        make_sprite(r.data(),float(body_x+chrome_x),float(body_y),120,30,0x80000000u|body_rgb);
+        make_sprite(r.data()+kPrimWords,float(body_x-32+chrome_x),float(body_y-24),32,24,0x80000000u|body_rgb);
         chrome.prims=r.data();chrome.prim_count=2;chrome.materials=std::span(materials).first(1);chrome.portraits={};
         scene_batch(chrome,false);
         dispatch_linear(kSceneDraw,1); // position of the ordinary native chrome
@@ -324,7 +324,7 @@ void qhd_portrait_dialogue_pixels() {
         std::array<Vertex,2> tip{};
         for (unsigned i=0;i<tip.size();++i) {
             auto &v=tip[i];
-            v.x=(tail_x+i*43)*16;
+            v.x=(tail_x+i*43+chrome_x)*16;
             v.y=(body_y+24+i*39)*16;
             v.u=((left!=(i!=0))?73:115)*16+8;
             v.v=(189+i*38)*16+8;
@@ -354,33 +354,36 @@ void qhd_portrait_dialogue_pixels() {
             throw std::runtime_error(std::string("ordinary native body: ")+(reason?reason:"unknown"));
         if (body_visible && !draw_native_ui(text,emphasis,&reason))
             throw std::runtime_error(std::string("third native ink member: ")+(reason?reason:"unknown"));
-        const auto proven=scene_dialogue;
-        const auto refusal=[&](const char *reason,const auto &which) {
-            scene_dialogue=proven;scene_dialogue.ticket=which;
-            need(!dialogue_scope(at1::dialogue_scene::Edge::finish,which),reason);
-        };
-        if (!actor) {
-            auto wrong=ticket;++wrong.portrait.invocation;
-            refusal("wrong invocation cannot authorize portrait movement",wrong);
-            wrong=ticket;wrong.portrait={};wrong.actor_tip=true;
-            wrong.body_dx=shift;wrong.tip_dx=shift/2;
-            refusal("missing actor provenance cannot relocate the dialogue",wrong);
-        }
-        if (empty && !name_visible) {
+        if (!fade) {
+            const auto proven=scene_dialogue;
+            const auto refusal=[&](const char *reason,const auto &which) {
+                scene_dialogue=proven;scene_dialogue.ticket=which;
+                need(!dialogue_scope(at1::dialogue_scene::Edge::finish,which),reason);
+            };
+            if (!actor) {
+                auto wrong=ticket;++wrong.portrait.invocation;
+                refusal("wrong invocation cannot authorize portrait movement",wrong);
+                wrong=ticket;wrong.portrait={};wrong.actor_tip=true;
+                wrong.body_dx=shift;wrong.tip_dx=shift/2;
+                refusal("missing actor provenance cannot relocate the dialogue",wrong);
+            }
+            if (empty && !name_visible) {
+                scene_dialogue=proven;
+                need(!dialogue_scope(at1::dialogue_scene::Edge::finish,ticket),
+                     "a missing visible body cannot be treated as an empty reveal");
+            }
             scene_dialogue=proven;
-            need(!dialogue_scope(at1::dialogue_scene::Edge::finish,ticket),
-                 "a missing visible body cannot be treated as an empty reveal");
+            const auto completion=empty ? at1::dialogue_scene::Edge::finish_empty_body : at1::dialogue_scene::Edge::finish;
+            need(dialogue_scope(completion,ticket),
+                 "same-source portrait or actor proof authorizes dialogue with an immutable indexed tail");
         }
-        scene_dialogue=proven;
-        const auto completion=empty ? at1::dialogue_scene::Edge::finish_empty_body : at1::dialogue_scene::Edge::finish;
-        need(dialogue_scope(completion,ticket),
-             "same-source portrait or actor proof authorizes dialogue with an immutable indexed tail");
         const auto selected=scene_picture({fixture_color,640,448,invocation},true,true);
         need(selected.width==width,"selected portrait source");
         const auto buffer=ps2::renderer::gpu::make_buffer(std::uint64_t(pitch)*height,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
         need(bool(scene_seal_texture()),"seal selected portrait texture");
         const auto painted = scene_dialogue_selected();
-        need(painted.shown_at(invocation) && painted.dx == shift, "exact source bank receipt");
+        need(fade ? !painted : painted.shown_at(invocation) && painted.dx == shift,
+             "dialogue input receipt belongs to the interactive picture");
         ps2::renderer::gpu::submit();
         const auto encoder=at1HalBeginEncoding(g_device,nullptr);
         copy_scene_color(encoder,buffer,pitch);
