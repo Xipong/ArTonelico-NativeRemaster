@@ -25,17 +25,25 @@ fn require_api_version(version: u32, owner: &str) -> Result<(), String> {
     Ok(())
 }
 
-// Inline shader creation is an optional CPU-side optimization, not a
-// renderer requirement. Keep the existing cached VkShaderModule path on
-// the proprietary Windows AMD ICD while investigating startup AVs.
-// An explicit A/B override may re-enable it only if advertised.
-fn select_inline_spirv(
+// fs_map_ordered crashes inside vkCreateGraphicsPipelines on Windows AMD
+// with both inline SPIR-V and VkShaderModule. The ordinary native material
+// path does not require the optional interlock optimization. Keep it
+// available for explicit driver verification, never on an unsupported ICD.
+fn select_pixel_interlock(
     supported: bool,
     driver_id: vk::DriverId,
     windows: bool,
-    opt_in: bool,
+    requested: Option<bool>,
 ) -> bool {
-    supported && (!windows || driver_id != vk::DriverId::AMD_PROPRIETARY || opt_in)
+    supported && requested.unwrap_or(!windows || driver_id != vk::DriverId::AMD_PROPRIETARY)
+}
+
+fn optional_feature_override(name: &str) -> Option<bool> {
+    match std::env::var(name).as_deref() {
+        Ok("0") => Some(false),
+        Ok("1") => Some(true),
+        _ => None,
+    }
 }
 
 pub(crate) struct Instance {
@@ -669,16 +677,23 @@ pub unsafe extern "C" fn at1HalSelectAdapter(
         }
     });
     candidates.into_iter().next().map_or(ptr::null_mut(), |mut a| {
-        let inline = select_inline_spirv(
-            a.maintenance5,
-            a.driver_id,
+        // No other owner has been handed this candidate yet.
+        let capabilities = Arc::get_mut(&mut a).unwrap();
+        let interlock = select_pixel_interlock(
+            capabilities.ordered_fragment_interlock,
+            capabilities.driver_id,
             cfg!(windows),
-            std::env::var_os("AT1_HAL_INLINE_SPIRV").is_some_and(|v| v == "1"),
+            optional_feature_override("AT1_HAL_PIXEL_INTERLOCK"),
         );
-        if a.maintenance5 && !inline {
-            eprintln!("[at1-vulkan] Windows AMD ICD: using cached VkShaderModule objects");
-            // No other owner has been handed this candidate yet.
-            Arc::get_mut(&mut a).unwrap().maintenance5 = false;
+        if capabilities.ordered_fragment_interlock && !interlock {
+            eprintln!("[at1-vulkan] ordered pixel interlock disabled by driver/diagnostic policy; using ordinary native material passes");
+        }
+        capabilities.ordered_fragment_interlock = interlock;
+        // The hardware A/B isolated interlock, not maintenance5.
+        // Restore the normal negotiated shader path, with an independent
+        // opt-out for future diagnostics.
+        if optional_feature_override("AT1_HAL_INLINE_SPIRV") == Some(false) {
+            capabilities.maintenance5 = false;
         }
         if a.instance.gpu_profile {
             eprintln!(
@@ -944,7 +959,7 @@ pub unsafe extern "C" fn at1HalAdapterGetInfo(
                 .into_owned(),
         ),
         description: output_string(format!(
-            "{} {} (native Vulkan {}.{}; device API {}.{}.{}; maintenance5={}; swapchainMaintenance1={})",
+            "{} {} (native Vulkan {}.{}; device API {}.{}.{}; maintenance5={}; swapchainMaintenance1={}; pixelInterlock={})",
             a.driver_name,
             a.driver_info,
             vk::api_version_major(a.properties.api_version.min(a.instance.api_version)),
@@ -953,7 +968,8 @@ pub unsafe extern "C" fn at1HalAdapterGetInfo(
             vk::api_version_minor(a.properties.api_version),
             vk::api_version_patch(a.properties.api_version),
             a.maintenance5,
-            a.swapchain_maintenance1
+            a.swapchain_maintenance1,
+            a.ordered_fragment_interlock
         )),
         backendType: At1HalBackendType_Vulkan,
         adapterType: match a.properties.device_type {
@@ -1256,15 +1272,16 @@ mod tests {
     }
 
     #[test]
-    fn windows_amd_uses_cached_shader_modules_unless_explicitly_requested() {
+    fn pixel_interlock_policy_respects_platform_capability_and_override() {
         let amd = vk::DriverId::AMD_PROPRIETARY;
         let mesa = vk::DriverId::MESA_LLVMPIPE;
-        assert!(!select_inline_spirv(true, amd, true, false));
-        assert!(select_inline_spirv(true, amd, true, true));
-        assert!(select_inline_spirv(true, amd, false, false));
-        assert!(select_inline_spirv(true, mesa, true, false));
-        assert!(!select_inline_spirv(false, amd, true, true));
-        assert!(!select_inline_spirv(false, mesa, false, false));
+        assert!(!select_pixel_interlock(true, amd, true, None));
+        assert!(select_pixel_interlock(true, amd, true, Some(true)));
+        assert!(select_pixel_interlock(true, amd, false, None));
+        assert!(select_pixel_interlock(true, mesa, true, None));
+        assert!(!select_pixel_interlock(true, mesa, false, Some(false)));
+        assert!(!select_pixel_interlock(false, amd, true, Some(true)));
+        assert!(!select_pixel_interlock(false, mesa, false, None));
     }
 
     extern "C" {
