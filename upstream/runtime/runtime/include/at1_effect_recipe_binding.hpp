@@ -222,10 +222,11 @@ struct Resources {
         // Image slots select a material variant of the imported geometry.
         mutable std::map<Slots,std::vector<std::shared_ptr<const Pose>>> poses;
         mutable std::weak_ptr<const Relocation> validated_row;
+        unsigned cel_count() const { return animation.cel_count(); }
         std::shared_ptr<const Pose> select(unsigned cel,const Slots &slots) const {
-            if(cel>=animation.cel_count())return {};
+            if(cel>=cel_count())return {};
             auto &variants=poses[slots];
-            if(variants.empty())variants.resize(animation.cel_count());
+            if(variants.empty())variants.resize(cel_count());
             if(!variants[cel]) {
                 auto selected=animation.select(cel,slots);
                 if(!selected)return {};
@@ -277,7 +278,7 @@ struct Resources {
             if(!hse)return false;
         }
         const auto &groups=hse->animation.groups();
-        if(desc->cels!=hse->animation.cel_count() || desc->groups!=groups.size())return false;
+        if(desc->cels!=hse->cel_count() || desc->groups!=groups.size())return false;
         const auto relocated=resources.get_object<Relocation>(row,648,[&]{return ram(row,648);},
             [](Relocation &out,std::span<const std::uint8_t> src) {
                 for(unsigned i=0;i<127;++i) {

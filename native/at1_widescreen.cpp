@@ -225,7 +225,7 @@ const std::array<float,4> *body_bounds(unsigned sprite,BodyEnvelope &cache) {
     // The camera fits the active body animation, independent of which
     // idle cel is visible. Attached and separately submitted effects never
     // reach this path. Decode each pose through its existing resource owner.
-    for (unsigned cel=0;cel<animation->cels;++cel) {
+    for (unsigned cel=0;cel<animation->cel_count();++cel) {
         const auto pose=animation->select(cel,slots);
         if (!pose) continue;
         for (const auto &part:pose->parts) {
