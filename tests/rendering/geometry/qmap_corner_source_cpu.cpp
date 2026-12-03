@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <random>
 #include <stdexcept>
 #include <vector>
 
@@ -115,6 +116,89 @@ static void admitted_local_item(Cpu &c) {
     c.pc=c.r[31].w[0];
 }
 #include "retail_qmap_world_oracle.inc"
+
+template<unsigned Kind>
+static void exercise_active_light() {
+    namespace light=at1_qmap_atlas::field_light;
+    constexpr unsigned camera=0x1900000,flags=data+(Kind==0 ? 36 : 68);
+    constexpr unsigned fog=flags+4,alpha=fog+4;
+    st32(light::anchor_slot,camera);
+    std::mt19937 rng(37+Kind);
+    unsigned selected_first=0,selected_second=0,misses=0;
+    for(unsigned iteration=0;iteration<384;++iteration) {
+        const auto group=iteration/4;
+        const auto position=[&](unsigned address,unsigned light_index) {
+            for(unsigned axis=0;axis<3;++axis) {
+                unsigned value=0;
+                if(axis==0) {
+                    const bool outside=group%4==0 || (group%4==1 && light_index==0);
+                    value=std::bit_cast<unsigned>(outside ? 2048.f : 0.f);
+                }
+                if(group%7==5)value=(axis==0 ? 0x7fffffffu : 0x80000005u);
+                st32(address+4*axis,value);
+            }
+            st32(address+12,0x3f800000u|(light_index<<20)|group);
+        };
+        position(camera+64,2);st32(camera+64,0);
+        for(unsigned index=0;index<2;++index) {
+            const auto source=light::slots+32*index;
+            position(source,index);
+            st8(source+16,std::uint8_t((index ? 204 : 64)+iteration%11));
+            st8(source+18,group%4==3 ? 0 : 1);
+            st8(source+19,std::uint8_t((group%5==4) ? index : 1));
+        }
+        Cpu input{};
+        for(auto &reg:input.r)for(auto &word:reg.w)word=rng();
+        for(auto &word:input.f)word=rng();
+        input.fcr31=rng();input.vu0.status=rng();input.vu0.mac=rng();
+        set32(input.r[29],stack);set32(input.r[5],data);set32(input.r[31],returned);
+        input.budget=1000;
+        auto expected=input,actual=input;
+        const auto prepare=[&] {
+            st32(flags,0x24680101u);
+            st8(fog,std::uint8_t(100+iteration%150));st8(alpha,128);
+        };
+        prepare();
+        if constexpr(Kind==0)retail_rectangle_light(expected);
+        else retail_quad_light(expected);
+        std::array<std::uint8_t,96> expected_record;
+        std::array<std::uint8_t,64> expected_stack;
+        std::memcpy(expected_record.data(),PS2_RAM+data,expected_record.size());
+        std::memcpy(expected_stack.data(),PS2_RAM+stack-64,expected_stack.size());
+        if(ld32(flags)&1) {
+            if(expected.vu0.vf[4].w[3]==ld32(light::slots+12))++selected_first;
+            else ++selected_second;
+        } else ++misses;
+        prepare();
+        check(light::finish_active<Kind>(actual,data,returned,0),"active Qmap light uses its native author");
+        if(std::memcmp(&actual,&expected,sizeof actual)!=0)
+            throw std::runtime_error("active Qmap light CPU state differs for kind "+
+                std::to_string(Kind)+" at case "+std::to_string(iteration));
+        check(!std::memcmp(expected_record.data(),PS2_RAM+data,expected_record.size()) &&
+              !std::memcmp(expected_stack.data(),PS2_RAM+stack-64,expected_stack.size()),
+              "active Qmap light preserves source writes and the guest frame");
+        auto limited=input;
+        limited.budget=0;
+        const auto initial=limited;
+        check(!light::finish_active<Kind>(limited,data,returned,0) &&
+              !std::memcmp(&limited,&initial,sizeof limited),
+              "the original active light owns guest preemption");
+    }
+    check(selected_first && selected_second && misses,"sample both Qmap lights and an out-of-range record");
+    const auto witness=Kind==0 ? 0x19de6cu : light::quad_probe;
+    const auto word=ld32(witness);
+    st32(witness,word^1u);
+    Cpu revised{};
+    revised.budget=1000;
+    set32(revised.r[5],data);set32(revised.r[29],stack);
+    const auto before=revised;
+    check(!light::finish_active<Kind>(revised,data,returned,0) &&
+          !std::memcmp(&before,&revised,sizeof before),
+          "a changed retail light source retains the original dispatch");
+    st32(witness,word);
+    st32(light::anchor_slot,0);
+    st8(light::slots+19,0);st8(light::slots+51,0);
+}
 
 static unsigned native_bounds_calls;
 static void native_roster_callee(Cpu &c,unsigned entry,unsigned) {
@@ -316,13 +400,13 @@ static void exercise_inactive_light() {
     for(unsigned bits:{2u,3u}) {
         auto expected=input,actual=input;
         st32(flags,bits);
-        if constexpr(Kind==0)retail_inactive_rectangle_light(expected);
-        else retail_inactive_quad_light(expected);
+        if constexpr(Kind==0)retail_rectangle_light(expected);
+        else retail_quad_light(expected);
         std::array<std::uint8_t,64> saved_frame;
         std::memcpy(saved_frame.data(),PS2_RAM+stack-64,64);
         st32(flags,bits);
         const auto revision=ram_revision::stamp(flags,4,true);
-        check(at1_qmap_atlas::finish_inactive_light<Kind>(actual,data,returned,0),
+        check(at1_qmap_atlas::field_light::finish_inactive<Kind>(actual,data,returned,0),
               "inactive Qmap light uses its native author");
         check(std::memcmp(&actual,&expected,sizeof actual)==0 && ld32(flags)==2 &&
               !std::memcmp(saved_frame.data(),PS2_RAM+stack-64,64),
@@ -331,10 +415,10 @@ static void exercise_inactive_light() {
               "inactive light writes only a changed source flag");
     }
     auto low_budget=input;low_budget.budget=0;
-    check(!at1_qmap_atlas::finish_inactive_light<Kind>(low_budget,data,returned,0),
+    check(!at1_qmap_atlas::field_light::finish_inactive<Kind>(low_budget,data,returned,0),
           "inactive light still honors the original yield boundary");
     st8(0xd10de0+19,1);
-    check(!at1_qmap_atlas::finish_inactive_light<Kind>(input,data,returned,0),
+    check(!at1_qmap_atlas::field_light::finish_inactive<Kind>(input,data,returned,0),
           "active light still calls its source owner");
 }
 
@@ -466,6 +550,26 @@ template<unsigned Kind> static void native(Cpu &cpu) {
     check(cpu.pc==returned && cpu.r[29].w[0]==stack,"original continuation ABI");
     check(draws.size()==1,"single native publication");
 }
+template<unsigned Kind> static void exercise_shared_render_light() {
+    namespace light=at1_qmap_atlas::field_light;
+    constexpr unsigned camera=0x1900000;
+    constexpr unsigned source_light=Kind==0 ? 0x19de6c : 0x19df70;
+    st32(light::anchor_slot,camera);
+    fill_ram(camera+64,0,16);fill_ram(light::slots,0,64);
+    st8(light::slots+16,123);st8(light::slots+18,1);st8(light::slots+19,1);
+    for(const bool registry:{false,true}) {
+        auto cpu=seed(Kind,false);oracle=false;yield_at=0;
+        st64(stack+16,registry ? 0x1b02d8 : 0x15f704);
+        native<Kind>(cpu);
+        const auto via_source=std::ranges::any_of(calls,[](const auto &call){
+            return call[0]==source_light;
+        });
+        check(via_source!=registry && draws.front().fog==(registry ? 123.f : 173.f),
+              "the field registry shares light math and local billboard lists retain their source owner");
+    }
+    st32(light::anchor_slot,0);st8(light::slots+19,0);
+}
+
 template<unsigned Kind> static void exercise() {
     constexpr bool rectangle=Kind==0 || Kind==2 || Kind==4;
     constexpr unsigned count=rectangle ? 2 : 4,frame=rectangle ? 192 : 288;
@@ -692,6 +796,8 @@ int main(int argc,char **argv) {try {
     file.seekg(0x1000);file.read(reinterpret_cast<char *>(PS2_RAM+0x100000),9938616);check(bool(file),"retail constants");
     at1_geometry::world_submit.store(submitted);
     at1_geometry::world_placement_submit.store(placed);
+    exercise_active_light<0>();exercise_active_light<1>();
+    exercise_shared_render_light<0>();exercise_shared_render_light<1>();
     exercise_local_roster();
     exercise_inactive_light<0>();exercise_inactive_light<1>();
     for(unsigned kind:{0u,1u,2u,3u,4u})exercise_static_qmap_section(kind);

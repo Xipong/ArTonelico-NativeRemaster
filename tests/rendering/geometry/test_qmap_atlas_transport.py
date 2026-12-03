@@ -80,8 +80,12 @@ def test_persistent_qmap_sources(tmp_path):
 '''
     oracle+=wrap('retail_static_descriptor',setup)
     light=(raw/'unit_0027.cpp').read_text()
-    oracle+=wrap('retail_inactive_rectangle_light',scene.block(light,0x19de6c,0x19df70))
-    oracle+=wrap('retail_inactive_quad_light',scene.block(light,0x19df70,0x19e0c8))
+    probe=(raw/'unit_0030.cpp').read_text()
+    oracle+=wrap('retail_light_probe',scene.block(probe,0x1c26e8,0x1c26f0))
+    oracle+=wrap('retail_rectangle_light',scene.block(light,0x19de6c,0x19df70))
+    quad=scene.block(light,0x19df70,0x19e0c8).replace(
+        'unit_0030(c, 233u, depth + 1u)','retail_light_probe(c,depth+1)')
+    oracle+=wrap('retail_quad_light',quad)
     (tmp_path/'retail_qmap_world_oracle.inc').write_text(oracle)
     exe=tmp_path/'qmap-world'
     command=shlex.split(os.environ.get('CXX','clang++'))+[
