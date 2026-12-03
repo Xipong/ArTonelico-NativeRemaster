@@ -22,9 +22,11 @@ struct ModelRecord {
     bool visible() const { return !ld32(address+108); }
     bool enabled() const { return ld32(address+512)!=0; }
     bool loaded() const { return ld32(address+596)!=0; }
+    bool order_triangles() const { return ld32(address+96)!=0; }
     unsigned material() const { return ld32(address+308); }
     std::uint32_t projected_depth() const { return ld32(address+124); }
     void set_visible(bool visible) const { st32(address+108,unsigned(!visible)); }
+    void set_projected_depth(std::uint32_t depth) const { st32(address+124,depth); }
     void select_material(unsigned value) const { st32(address+44,value); }
 };
 

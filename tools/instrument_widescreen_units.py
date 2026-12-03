@@ -144,9 +144,11 @@ SORTED_MODEL_UNIT = 'unit_0014.cpp'
 # is inert base64 used solely to authenticate the inverse composition; it cannot
 # be dispatched or compiled as a legacy fallback.
 SCENE_LIST_SPANS = {
-    'unit_0013.cpp': ((0x14f4bc,0x14f7c4,'project_model'),
+    'unit_0013.cpp': ((0x14f4bc,0x14f7c4,'retired_model_phase'),
+                      (0x14fccc,0x14fd2c,'retired_model_phase'),
                       (0x14fe1c,0x150000,'model_pass')),
-    'unit_0014.cpp': ((0x150000,0x150680,'model_pass'),),
+    'unit_0014.cpp': ((0x150000,0x150680,'model_pass'),
+                      (0x151898,0x151a3c,'retired_model_phase')),
     'unit_0015.cpp': ((0x155eb8,0x15611c,'render_field_direct,decor_strip'),
                       (0x15611c,0x156440,'render_field_direct,backdrop_strip'),
                       (0x157394,0x157614,'render_field_direct,decor_fan'),
@@ -187,6 +189,7 @@ GAUGE_PREPARED_SOURCE = (
 GAUGE_FINISH_SOURCE = f'    {SESSION}.finish_prepared_encounter(c);\n'
 ADAPTER_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_widescreen.hpp', 'native/at1_widescreen.cpp',
                    'native/at1_ui_layout_data.hpp', 'native/at1_hud_layout.hpp', 'native/at1_scene_lists.hpp',
+                   'upstream/runtime/runtime/include/at1_model_transform.hpp',
                    'native/at1_hud_source.hpp',  'native/at1_window_ui.hpp', 'native/at1_native_ui.hpp',
                    'upstream/runtime/runtime/include/at1_ui_texture_source.hpp',
                    'upstream/runtime/runtime/include/at1_battle_hud.hpp',
@@ -842,9 +845,13 @@ def _native_scene_span(original, lo, hi, owner):
     method, _, family = owner.partition(',')
     for pc in re.findall(r'^L_([0-9A-F]{8}):$',original,re.MULTILINE):
         extra = ', ps2::at1_scene_lists::' + family if family else ''
-        body += (f'L_{pc}:\n' + (metadata if int(pc,16)==lo else '') +
-                 f'    ps2::at1_scene_lists::{method}(c, 0x{pc}u, depth{extra});\n'
-                 '    return;\n')
+        body += f'L_{pc}:\n' + (metadata if int(pc,16)==lo else '')
+        if method=='retired_model_phase':
+            body += '    throw std::runtime_error("Retired source model projection phase");\n'
+        else:
+            if method=='model_pass':
+                body += '    ps2::at1_model_transform::authenticate();\n'
+            body += f'    ps2::at1_scene_lists::{method}(c, 0x{pc}u, depth{extra});\n    return;\n'
     return body + end
 
 

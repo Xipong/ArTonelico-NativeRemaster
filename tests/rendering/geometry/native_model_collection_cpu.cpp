@@ -5,6 +5,7 @@
 #include <array>
 #include <bit>
 #include <cstdio>
+#include <cstring>
 #include <stdexcept>
 #include <vector>
 
@@ -19,7 +20,7 @@ constexpr auto bits(float value) { return std::bit_cast<unsigned>(value); }
 
 int thread=1;
 bool slice=false, suspend_draw=false, edit_materials=false;
-std::vector<unsigned> checked, auxiliary, draws, material_phases, display_phases;
+std::vector<unsigned> draws, material_phases, display_phases;
 unsigned cameras{};
 
 void require(bool ok,const char *why) { if(!ok) throw std::runtime_error(why); }
@@ -28,17 +29,27 @@ void prepare() {
     constexpr std::array<unsigned,10> types{2,3,2,1,4,4,2,3,5,0};
     constexpr std::array<float,10> depths{1,3,3,2,3,1,4,2,3,3};
     st32(0xa77af4,bits(4095.f));
+    std::memcpy(g_ram+0xc26930,&at1_model_transform::identity,sizeof(at1_model_transform::identity));
+    hip_scene::ordered_models.clear();hip_scene::ordered_shapes.clear();
     for(unsigned i=0;i<types.size();++i) {
         st32(object(i)+44,0);
         st32(object(i)+88,types[i]);
         st32(object(i)+108,99);
-        st32(object(i)+156,bits(depths[i]));
+        st32(object(i)+288,i!=excluded);
+        for(unsigned corner=0;corner<8;++corner) {
+            st32(object(i)+144+16*corner,bits(-500.f));
+            st32(object(i)+156+16*corner,bits(depths[i]));
+        }
+        std::memcpy(g_ram+object(i)+320,&at1_model_transform::identity,sizeof(at1_model_transform::identity));
+        std::memcpy(g_ram+object(i)+384,&at1_model_transform::identity,sizeof(at1_model_transform::identity));
         st32(object(i)+308,128+i);
         st32(object(i)+512,i!=disabled);
         st32(object(i)+596,i==0 || i>=8);
+        if(types[i]==1 || types[i]==2) {
+            hip_scene::ordered_models.emplace(object(i),object(i));
+            hip_scene::ordered_shapes[object(i)].object=object(i);
+        }
     }
-    checked.clear();
-    auxiliary.clear();
     draws.clear();
     material_phases.clear();
     display_phases.clear();
@@ -50,7 +61,6 @@ Cpu start(unsigned sp,unsigned count,int budget,unsigned base=objects) {
     set32(cpu.r[4],base); set32(cpu.r[5],count);
     set32(cpu.r[29],sp); set32(cpu.r[31],done);
     cpu.r[16].d[0]=0x1234;
-    cpu.vu0.vf[19].w[3]=bits(1);
     cpu.budget=budget;
     return cpu;
 }
@@ -78,20 +88,8 @@ void dispatch(Cpu &cpu,unsigned,unsigned) {
     const auto model=cpu.r[4].w[0];
     const auto ordinal=(model-objects)/608;
     switch(cpu.pc) {
-    case 0x14f4bc:
-        checked.push_back(ordinal);
-        cpu.r[2].d[0]=unsigned(ordinal==excluded);
-        if(slice && ordinal==disabled) cpu.budget=100;
-        break;
-    case 0x1511f0:
-        auxiliary.push_back(ordinal);
-        break;
-    case 0x14fccc:
-        require(ld32(model+596)!=0,"unloaded unsorted model reached the author");
-        require(ld32(model+44)==ld32(model+308),"unsorted material did not reach the author");
-        draws.push_back(ordinal);
-        break;
     case 0x14f7c4:
+        if(ordinal>=8)require(ld32(model+596)!=0,"unloaded unsorted model reached the author");
         require(ld32(model+44)==ld32(model+308),"material not visible at the draw boundary");
         draws.push_back(ordinal);
         if(ordinal==2 && edit_materials) {
@@ -128,8 +126,9 @@ void check_result(const Cpu &cpu,unsigned sp,bool changed) {
     const std::vector<unsigned> expected=changed ? std::vector<unsigned>{8,9,2,1,0,5,4,3} :
         std::vector<unsigned>{8,9,2,1,0,3,4,5};
     require(cpu.pc==done && cpu.r[29].w[0]==sp && cpu.r[16].d[0]==0x1234,"caller continuation or registers changed");
-    require(checked==std::vector<unsigned>{0,1,2,3,4,5,6,7},"projection order changed");
-    require(auxiliary==std::vector<unsigned>{0,2,3},"auxiliary draw order changed");
+    for(unsigned ordinal:{0u,2u,3u})
+        require(hip_scene::ordered_shapes.at(object(ordinal)).projection.has_value(),"visible model lost triangle admission");
+    require(!hip_scene::ordered_shapes.at(object(excluded)).projection.has_value(),"rejected model reached triangle admission");
     require(draws==expected,"depth, tie, or live material/ordinal order changed");
     require(material_phases==std::vector<unsigned>{1,3,1},"phase effects changed");
     require(cameras==2 && display_phases==std::vector<unsigned>{0,2},"background pass ordering changed");
@@ -164,7 +163,7 @@ int main() try {
     cpu=start(stack,10,120000,unloaded);
     at1_scene_lists::model_pass(cpu,entry,0);
     require(cpu.pc==done && cpu.r[29].w[0]==stack,"unloaded range did not return");
-    require(draws.empty() && checked.empty() && cameras==0,"unloaded range reached model submission");
+    require(draws.empty() && cameras==0,"unloaded range reached model submission");
 
     prepare();
     cpu=start(stack,10,38);

@@ -45,7 +45,7 @@ HIP_ORDERED_SHAPE = (
     (0x151134, 0x1511f0, '7a0b19439de4d8b3a44b7214670424c37bb266666d5414b4b9ef318a528a6635',
      'retire_model_order'),
     (0x1511f0, 0x15181c, '26fbf072cba5245e45e67844ba0886aba6360dccbb8d64cfa3c25d4cafc22649',
-     'update_model_order'),
+     None),
 )
 HIP_PREPARE_RANGE = (
     (0x337d08,0x337da0,'84a8e0da91cdfea07c43bd42f9a94679926b9bb231d9252b1c8c58e2e277b297',
@@ -491,8 +491,8 @@ def surface_source_unit(text):
 
 def ordered_shape_owner(text):
     for lo,hi,pin,method in HIP_ORDERED_SHAPE:
-        text=replace_hip_source_scope(text,lo,hi,pin,
-            f'\nL_{lo:08X}:\n    ps2::hip_scene::{method}(c); return;\n',owner='HiP ordered Shape')
+        replacement=f'\nL_{lo:08X}:\n    ps2::hip_scene::{method}(c); return;\n' if method else ''
+        text=replace_hip_source_scope(text,lo,hi,pin,replacement,owner='HiP ordered Shape')
     return '#include "at1_hip_scene.hpp"\n'+text
 
 

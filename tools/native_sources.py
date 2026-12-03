@@ -132,6 +132,7 @@ SCENE_CAMERA_HEADERS = ('runtime/include/at1_qmap_atlas.hpp',
                         'runtime/include/at1_screen_material_source.hpp',
                         'runtime/include/at1_scene_camera.hpp',
                         'runtime/include/at1_model_collection.hpp',
+                        'runtime/include/at1_model_transform.hpp',
                         'runtime/include/at1_hip_scene.hpp',
                         'runtime/include/at1_hip_textures.hpp')
 RETIRED_PROJECT_MIRRORS = ('native/at1_hd_sampling.wgsl', 'native/at1_scene_source.hpp',

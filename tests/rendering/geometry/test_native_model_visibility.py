@@ -8,6 +8,7 @@ import hashlib
 import os
 import re
 import subprocess
+from struct import iter_unpack
 
 import pytest
 
@@ -40,11 +41,12 @@ def original_model_fixture(tmp_path_factory):
     text_units.instrument(generated, text_folder, elf, text_units.snapshot(generated, elf))
     files = {name: (text_folder / name).read_bytes() for name in wide.COMPOSITION_UNITS}
     transformed, hooks = wide.composition_transform(files, apply=True)
-    for unit, owner in (('0013', 'project_model'), ('0014', 'model_pass')):
+    for unit, owner in (('0013', 'model_pass'), ('0014', 'model_pass')):
         name = f'unit_{unit}.cpp'
         native = transformed[name].decode()
         assert wide.composition_original(name, native) == raw[unit]
         assert f'ps2::at1_scene_lists::{owner}(c,' in native
+        assert 'Retired source model projection phase' in native
         for lo, _, method in wide.SCENE_LIST_SPANS[name]:
             assert hooks[f'{lo:08X}']['kind'] == f'native scene collection {method}'
             assert hooks[f'{lo:08X}']['legacy_body_executable'] is False
@@ -52,12 +54,28 @@ def original_model_fixture(tmp_path_factory):
             wide.composition_original(name, native.replace(
                 f'::{owner}(c,', f'::{owner}(c /*drift*/,', 1))
 
+    expected = {0x14f4bc: [0x14fce4, 0x15018c], 0x14fccc: [0x14ff10, 0x150010],
+                0x151898: [0x14f4e4, 0x151980], 0x1511f0: [0x14fd0c, 0x150298]}
+    callers = {target: [] for target in expected}
+    for offset, (word,) in enumerate(iter_unpack('<I', data[:len(data)//4*4])):
+        assert word not in expected
+        target = (word & 0x3ffffff)*4
+        if word >> 26 in (2, 3) and target in callers:
+            callers[target].append(0xff000+4*offset)
+    assert callers == expected
+
     def span(unit, start, end):
         text = raw[unit]
         return text[text.index(f'L_{start:08X}:\n'):text.index(f'L_{end:08X}:\n')]
 
     parts = {
         'original_matrix': span('0014', 0x151898, 0x151a3c),
+        'original_angles': span('000B', 0x12e070, 0x12e1f8),
+        'original_translate': span('0090', 0x341ec0, 0x341ef0),
+        'original_sin_cos': span('0090', 0x341f90, 0x342008),
+        'original_rotate_z': span('0090', 0x342008, 0x3420b0),
+        'original_rotate_x': span('0090', 0x3420b0, 0x342158),
+        'original_rotate_y': span('0090', 0x342158, 0x342200),
         'original_cull': span('0013', 0x14f4bc, 0x14f7c4),
         'original_sort': span('000B', 0x12ec28, 0x12ec9c),
         'original_model': span('0013', 0x14fccc, 0x14fd2c),

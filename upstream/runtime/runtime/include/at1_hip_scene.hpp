@@ -594,11 +594,11 @@ inline void retire_model_order(Cpu &c) {
     c.budget-=15;
     c.pc=c.r[31].w[0];
 }
-inline void update_model_order(Cpu &c) {
-    const auto object=physical(c.r[4].w[0]);
+inline void update_model_order(unsigned object,const DepthRow &row) {
+    object=physical(object);
     auto &shape=ordered_shapes.at(ordered_models.at(object));
     OrderProjection projection;
-    for(unsigned i=0;i<projection.row.size();++i)projection.row[i]=c.vu0.vf[16+i].w[3];
+    projection.row=row;
     projection.lower=projection.upper=projected_depth(projection.row,read<scene_source::Vector>(object+144));
     for(unsigned i=1;i<9;++i) {
         const auto depth=projected_depth(projection.row,read<scene_source::Vector>(object+144+16*i));
@@ -606,9 +606,6 @@ inline void update_model_order(Cpu &c) {
         projection.upper=fp::vu_max(projection.upper,depth);
     }
     shape.update(projection);
-    // Account for projection at the remaining EE call boundary.
-    c.budget-=274;
-    c.pc=c.r[31].w[0];
 }
 
 inline void ordered_shape_state(state::Stream &stream) {

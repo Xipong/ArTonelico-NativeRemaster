@@ -32,15 +32,11 @@ void slow_st128(unsigned at, const Reg128 &value) {
     }
     throw std::runtime_error("slow write128");
 }
-bool (*projection_boundary)(Cpu&){};
-bool preempt(Cpu& c) {
-    if(projection_boundary)return projection_boundary(c);
-    throw std::runtime_error("preempt");
-}
+bool preempt(Cpu&) { throw std::runtime_error("preempt"); }
 void model_call(Cpu&, unsigned);
 void rebuild_call(Cpu&, unsigned);
 namespace kernel { int current_thread() { return 1; } }
-unsigned draws{}, auxiliary{}, materials{}, render_v0{};
+unsigned draws{}, auxiliary{}, materials{};
 std::array<unsigned, 8> draw_order{};
 bool native_projector=false;
 void bad_entry(Cpu&, unsigned) { throw std::runtime_error("bad native model entry"); }
@@ -51,22 +47,24 @@ unsigned g_vi24{};
 namespace ps2 {
 void model_call(Cpu &c, unsigned address) {
     if (address == 0x151898) return original_matrix::run(c);
-    if (address == 0x14f4bc) {
-        if(native_projector) return at1_scene_lists::project_model(c, address, 0);
-        original_cull::run(c);
-        return;
-    }
+    if (address == 0x14f4bc) return original_cull::run(c);
+    if (address == 0x12e070) return original_angles::run(c);
+    if (address == 0x341ec0) return original_translate::run(c);
+    if (address == 0x341f90) return original_sin_cos::run(c);
+    if (address == 0x342008) return original_rotate_z::run(c);
+    if (address == 0x3420b0) return original_rotate_x::run(c);
+    if (address == 0x342158) return original_rotate_y::run(c);
     if (address == 0x12ec28) return original_sort::run(c);
     if (address == 0x341c70) return original_clip_matrix::run(c);
     if (address == 0x342898) return original_clip_bounds::run(c);
     switch (address) {
     case 0x14f7c4:
         draw_order.at(draws++) = c.r[4].w[0];
-        render_v0 = c.r[2].w[0];
         break;
     case 0x1511f0: ++auxiliary; break;
     case 0x100388: c.r[2].w[0]=0x1900000; break;
     case 0x1003c0: break;
+    case 0x10ec9c: case 0x12c888: break;
     case 0x32d5b8: case 0x32d808: case 0x10694c: case 0x33fa78: case 0x33dd00:
         if(native_projector)throw std::runtime_error("native model called retired graphics transport");
         break;
@@ -143,7 +141,12 @@ void setup(float x,float y,float width=32,float height=48,float w=1,unsigned typ
         store(g_ram+p,bits(x+(i&1?width:0)));store(g_ram+p+4,bits(y+(i&2?height:0)));
         store(g_ram+p+8,bits(i&4?1.f:0.f));store(g_ram+p+12,bits(1));
     }
-    draws=auxiliary=materials=render_v0=0;
+    draws=auxiliary=materials=0;
+    hip_scene::ordered_models.clear();hip_scene::ordered_shapes.clear();
+    if(type==1 || type==2) {
+        hip_scene::ordered_models.emplace(object,object);
+        hip_scene::ordered_shapes[object].object=object;
+    }
 }
 
 Cpu caller(unsigned parent=0x150018) {
@@ -210,51 +213,87 @@ void paired_first(float x,float y,float w,bool stock_visible,bool native_visible
     prepare(); auto original=caller(parent);
     original_model::run(original);
     check(draws==unsigned(stock_visible),"stock unsorted draw");
-    prepare(); auto native=caller(parent);
+    prepare(); auto native=sorted_caller(1);
+    native.r[4].d[0]=object;native.r[31].d[0]=parent;
     store(g_ram+object+512,unsigned(enabled));
     native_projector=true;
-    original_model::run(native);
+    at1_scene_lists::model_pass(native,0x1505e8,0);
     native_projector=false;
     if(draws!=unsigned(native_visible && enabled))
         std::cerr<<"native model x="<<x<<" y="<<y<<" w="<<w<<" type="<<type
                  <<" scale="<<::at1::camera::active_x_scale()<<" draws="<<draws<<"\n";
     check(draws==unsigned(native_visible && enabled),"native unsorted draw");
-    check(native.pc==original.pc && native.r[29].w[0]==original.r[29].w[0],"model caller ABI");
-    if(draws) check(draw_order[0]==object && render_v0==0,"native visible result did not reach packet author");
+    check(native.pc==original.pc && native.r[29].w[0]==sp,"model caller ABI");
+    if(draws) check(draw_order[0]==object,"native visible result did not reach packet author");
 }
 
-void project_bounds_across_event(bool unwind) {
-    // All original corners are to the left of the widened viewport. The
-    // event can edit a corner already committed to the guest frame.
-    setup(-300,96);
-    auto c=caller();
-    c.r[16].w[0]=object+320;
-    c.r[17].w[0]=object;
-    c.r[29].w[0]-=208;
-    const auto frame=c.r[29].w[0],returned=c.r[31].w[0];
-    st64(frame+192,returned);
-    c.budget=55;
-    projection_boundary=unwind ? +[](Cpu& state) {
-        check(state.r[13].w[0]==1,"single projected corner at checkpoint");
-        check(ld32(state.r[29].w[0])<28000,"corner missing at checkpoint");
-        return true;
-    } : +[](Cpu& state) {
-        check(state.r[13].w[0]==1,"single projected corner at event");
-        check(ld32(state.r[29].w[0])<28000,"corner missing at event");
-        st32(state.r[29].w[0],45000);
-        state.budget=1000000;
-        return false;
+void transforms_and_camera() {
+    constexpr unsigned parent=object+0x1000,grandparent=parent+0x1000;
+    struct Sample { bool visible; at1_model_transform::Matrix world; std::uint32_t depth; };
+    const auto frame_sample=[&](bool native,unsigned phase) {
+        if(phase==0) {
+            for(const auto model:{object,parent,grandparent}) {
+                const auto transform=model+320;
+                std::memcpy(g_ram+transform,g_ram+object+320,64);
+                std::memcpy(g_ram+transform+64,g_ram+object+384,64);
+                st32(model+480,bits(.75f));st32(model+484,bits(1.25f));st32(model+488,bits(1.5f));
+                st32(model+464,bits(model==object ? .7f : -.3f));
+                st32(model+468,bits(model==object ? -4.5f : .45f));
+                st32(model+472,bits(model==object ? .23f : 0.f));
+                st32(model+500,1);
+            }
+            st32(object+496,parent+320);st32(parent+496,grandparent+320);
+        }
+        if(phase==1) {
+            st32(matrix+48,bits(3000.f));
+            st32(parent+448,bits(250.f));st32(parent+500,1);
+        }
+        if(phase==2) {
+            st32(matrix+48,bits(1910.f));
+            st32(object+496,0); // Same object and local transform with a different parent.
+            st32(object+484,bits(.25f));st32(object+500,1);
+        }
+        if(phase==3) {
+            st32(object+288,1);
+            st32(matrix+60,bits(-1.f));
+        }
+        auto c=caller();
+        at1_model_transform::Projection projection;
+        if(native) {
+            int credit=0;
+            projection=at1_model_transform::admit(object,1,false,true,c.fcr31,credit);
+        } else {
+            original_cull::run(c);
+            const auto corner=at1_model_transform::read_aligned<at1_model_transform::Vector>(object+144);
+            const auto stack=std::bit_cast<Reg128>(corner);
+            c.vu0.vf[4]=stack;
+            vu::mulabc4<0>(c.vu0,15,16,stack.w[0]);
+            vu::maddabc4<0>(c.vu0,15,17,stack.w[1]);
+            vu::maddabc4<0>(c.vu0,15,18,stack.w[2]);
+            vu::maddbc4<1>(c.vu0,15,5,19,stack.w[3]);
+            projection.visible=c.r[2].w[0]==0;projection.first_depth=c.vu0.vf[5].w[3];
+        }
+        return Sample{projection.visible,at1_model_transform::read_aligned<at1_model_transform::Matrix>(object+320),
+                      projection.first_depth};
     };
-    at1_scene_lists::project_model(c,0x14f4ec,0);
-    projection_boundary=nullptr;
-    if(unwind) {
-        check(c.pc==(0x14f574|kUnwind),"saved model projection return PC");
-        st32(frame,45000);
-        c.budget=1000000;
-        at1_scene_lists::project_model(c,0x14f574,0);
+    std::array<Sample,4> old;
+    setup(50,65);
+    for(unsigned phase=0;phase<old.size();++phase)old[phase]=frame_sample(false,phase);
+    setup(50,65);
+    for(unsigned phase=0;phase<old.size();++phase) {
+        const auto next=frame_sample(true,phase);
+        check(next.world==old[phase].world,"render-visible world transform changed after authored motion or reparent");
+        check(next.depth==old[phase].depth,"native W row changed sorting depth during camera movement");
+        check(next.visible==old[phase].visible,"native bounds changed admission during camera movement");
     }
-    check(c.pc==returned && c.r[29].w[0]==frame+208,"model projection frame restored");
-    check(c.r[2].w[0]==0 && ld32(frame+144)==45000,"bounds use guest edits across event");
+    at1_model_transform::authenticate();
+    const auto value=ld8(0x14f4bc);
+    st8(0x14f4bc,value^1u);
+    bool caught=false;
+    try { at1_model_transform::authenticate(); } catch(const std::runtime_error &) { caught=true; }
+    check(caught,"modified projection source was accepted");
+    st8(0x14f4bc,value);
+    at1_model_transform::authenticate();
 }
 
 void clip_guardband(float x,float w,bool rejected,float near=.125f) {
@@ -371,11 +410,11 @@ void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
     compare(*expected.front(),*initial,0);
     bool order_changed=false;
     for(unsigned phase=0;phase<cameras.size();++phase) {
-        invoke(hip_scene::update_model_order,cameras[phase]);
+        hip_scene::update_model_order(object,cameras[phase]);
         const auto ordered=hip_scene::prepare_part(shape_state,0);
         order_changed|=ordered!=initial;
         compare(*expected[phase+1],*ordered,phase+1);
-        invoke(hip_scene::update_model_order,cameras[phase]);
+        hip_scene::update_model_order(object,cameras[phase]);
         check(hip_scene::prepare_part(shape_state,0)==ordered,"unchanged logical order prepared a new mesh");
     }
     check(order_changed,"camera witness left the authored triangle order unchanged");
@@ -663,7 +702,7 @@ int main(int argc,char**argv) { try {
         std::cout<<checks<<" retail Inventory constructor and native publication checks PASS (ASan/UBSan)\n";
         return 0;
     }
-    initial.assign(g_ram,g_ram+kRamSize);auto &wide=at1_widescreen::session();std::string error;
+    initial.assign(g_ram,g_ram+kRamSize);source_memory_revision::replace_ram(g_ram);auto &wide=at1_widescreen::session();std::string error;
     paired_first(-80,96,1,false,false);
     paired_first(80,96,1,true,true);
     check(wide.bind_cold_boot(elf,error),"retail bind");
@@ -697,7 +736,7 @@ int main(int argc,char**argv) { try {
         paired_sorted(680,type,true);
         paired_sorted(-240,type,false);
     }
-    project_bounds_across_event(false);project_bounds_across_event(true);
+    transforms_and_camera();
     clip_guardband(-80,1,false);clip_guardband(680,1,false);
     clip_guardband(-1800,1,true);clip_guardband(2500,1,true);clip_guardband(-80,20000,true);
     clip_guardband(-80,1,true,1);

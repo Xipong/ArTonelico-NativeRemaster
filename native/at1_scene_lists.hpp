@@ -2,6 +2,8 @@
 
 #include "at1_scene_visibility.hpp"
 #include "at1_model_collection.hpp"
+#include "at1_model_transform.hpp"
+#include "at1_hip_scene.hpp"
 #include "at1_field_camera.hpp"
 #include "at1_geometry.hpp"
 #include "at1_texture_manager.hpp"
@@ -71,11 +73,6 @@ inline void model_camera_args(Cpu &c) {
 inline void transform_preloaded(Cpu &c) {
     field_camera::project_column<16,5,true>(c.vu0,c.vu0.vf[4]);
 }
-inline void transform(Cpu &c,unsigned source) {
-    ld128(source&~15u,c.vu0.vf[4]);
-    transform_preloaded(c);
-}
-
 inline std::shared_ptr<const scene_source::WorldGeometry> floor_geometry(unsigned record) {
     if(!field_camera::span(record,352))return {};
     return at1_geometry::world_resources.get(record+16,321,
@@ -174,176 +171,6 @@ inline scene_source::WorldDraw floor_draw(const Cpu &c,unsigned record) {
     for(unsigned i=0;i<4;++i)draw.tint|=(ld32(record+4*i)&255u)<<(8*i);
     return draw;
 }
-inline void camera_matrix(Cpu &c,unsigned model) {
-    for(unsigned column=0;column<4;++column) ld128(0xc26930+16*column,c.vu0.vf[4+column]);
-    for(unsigned column=0;column<4;++column) {
-        ld128((model+16*column)&~15u,c.vu0.vf[8]);
-        vu::mulabc4<0>(c.vu0,15,4,c.vu0.vf[8].w[0]);
-        vu::maddabc4<0>(c.vu0,15,5,c.vu0.vf[8].w[1]);
-        vu::maddabc4<0>(c.vu0,15,6,c.vu0.vf[8].w[2]);
-        vu::maddbc4<1>(c.vu0,15,16+column,7,c.vu0.vf[8].w[3]);
-    }
-}
-inline bool axis(std::int32_t lo,std::int32_t hi,std::int32_t first,std::int32_t last) {
-    return lo<first ? first<hi : (last<hi ? lo<last : true);
-}
-} // namespace detail
-
-// Eight-corner projection and admission, shared by every model type, including
-// animated, skinned, billboard and custom far-plane records. The transform
-// updater remains a simulation callback; no material graph whitelist controls
-// whether an object is allowed to enter the native viewport.
-inline void project_model(Cpu &c,unsigned pc,unsigned depth) {
-    constexpr std::array<unsigned,5> saved{16,17,18,19,31};
-    const auto finish=[&](bool rejected) {
-        set32(c.r[2],rejected);
-        c.budget-=7;
-        detail::restore(c,208,160,saved);
-    };
-    if(pc==0x14f4bc) {
-        detail::save(c,208,160,saved);
-        c.r[17].d[0]=c.r[4].d[0];
-        c.r[18].d[0]=c.r[19].d[0]=0;
-        set32(c.r[16],c.r[4].w[0]+320);
-        c.r[4].d[0]=c.r[16].d[0];
-        c.budget-=12;
-        if(!detail::invoke(c,0x151898,0x14f4ec,depth)) return;
-        pc=0x14f4ec;
-    }
-    if(pc==0x14f4ec) {
-        detail::camera_matrix(c,c.r[16].w[0]);
-        c.budget-=29;
-        if(ld32(c.r[17].w[0]+288)) { finish(false); return; }
-        c.r[13].d[0]=0;
-        set32(c.r[12],0xc26870);
-        set32(c.r[11],65536);
-        c.budget-=5;
-        pc=0x14f574;
-    }
-    if(pc!=0x14f574) { bad_entry(c,pc); return; }
-
-    const auto x_scale=::at1::camera::active_x_scale();
-    // The open, authenticated source frame enables the override. Its shape
-    // comes from the configured chart; identity keeps the original tests.
-    const bool use_apron=x_scale!=::at1::camera::classic_x_scale &&
-                         at1_widescreen::session().native_ui_active();
-    const auto sp=c.r[29].w[0],object=c.r[17].w[0];
-    std::array<Reg128,8> projected;
-    auto index=c.r[13].w[0];
-    auto far_count=c.r[18].w[0];
-    auto behind_count=c.r[19].w[0];
-    // Materialize the ABI at real EE boundaries. Earlier corners may have
-    // been changed by an event or restored with the guest continuation.
-    unsigned prefix=index;
-    const auto publish_progress=[&] {
-        set32(c.r[13],index);
-        set32(c.r[18],far_count);
-        set32(c.r[19],behind_count);
-    };
-    const auto admit=[&] {
-        publish_progress();
-        finish(false);
-    };
-    while(index<projected.size()) {
-        const auto vertex=sp+16*index;
-        detail::transform(c,object+144+16*index);
-        vu::div(c.vu0,c.vu0.vf[0].w[3],c.vu0.vf[5].w[3]);
-        c.r[8].d[0]=0x450e000045140000ull;
-        c.r[9].d[0]=0x44e4000044d80000ull;
-        c.vu0.vf[29]=c.r[8];
-        c.vu0.vf[30]=c.r[9];
-        ctc2(c,16,0);
-        vu::mulbc4<0>(c.vu0,14,5,5,c.vu0.q);
-        vu::sub4<0>(c.vu0,13,7,5,30);
-        vu::sub4<1>(c.vu0,12,7,29,5);
-        vu::ftoi4(c.vu0,15,6,5,4);
-        vu::ftoi4(c.vu0,3,6,5,0);
-        st128(vertex&~15u,c.vu0.vf[6]);
-        const auto x=c.vu0.vf[6].sw[0],y=c.vu0.vf[6].sw[1];
-        const auto custom=ld32(object+304);
-        const bool classic_inside=(c.vu0.status&192u)==0;
-        const bool wide_inside=use_apron && at1_scene_visibility::overlaps_apron(x,x,y,y,x_scale);
-        const bool front=!use_apron || fp::key(c.vu0.vf[5].w[3])>0;
-        c.budget-=32;
-        if(front && (use_apron ? wide_inside : classic_inside)) {
-            c.budget-=3;
-            if(!custom) {
-                // The retail centre can keep its early acceptance. A corner
-                // admitted only by widening must still pass the old far test.
-                if(classic_inside || fp::key(fp::cvt_s_w(c.vu0.vf[6].w[3]))<=
-                                     fp::key(ld32(0xc26870+456))) {
-                    c.budget-=2; admit(); return;
-                }
-            } else {
-                c.f[1]=fp::cvt_s_w(c.vu0.vf[6].w[3]);
-                c.f[0]=ld32(custom+36);
-                fpu_compare(c,fp::key(c.f[1])<=fp::key(c.f[0]));
-                c.budget-=8;
-                if(c.fcr31&kFpuCondition) { admit(); return; }
-                c.budget-=1;
-            }
-        }
-        c.f[1]=fp::cvt_s_w(c.vu0.vf[6].w[3]);
-        c.f[0]=ld32(custom ? custom+36 : 0xc26870+456);
-        fpu_compare(c,fp::key(c.f[0])<fp::key(c.f[1]));
-        c.budget-=custom ? 10 : 9;
-        far_count+=unsigned((c.fcr31&kFpuCondition)!=0);
-        c.budget-=5;
-        auto corner=c.vu0.vf[6];
-        if(!front || corner.sw[3]<0) {
-            corner.w[0]=65536u-corner.w[0];
-            corner.w[1]=65536u-corner.w[1];
-            st32(vertex,corner.w[0]);
-            st32(vertex+4,corner.w[1]);
-            ++behind_count;
-            c.budget-=7;
-        }
-        projected[index++]=corner;
-        c.budget-=3;
-        if(index<projected.size() && c.budget<0) {
-            publish_progress();
-            if(detail::pause(c,0x14f574)) return;
-            index=c.r[13].w[0];
-            far_count=c.r[18].w[0];
-            behind_count=c.r[19].w[0];
-            prefix=index;
-        }
-    }
-    publish_progress();
-    c.budget-=3;
-    if(far_count==8) { finish(true); return; }
-    c.budget-=3;
-    if(behind_count==8) { finish(true); return; }
-
-    // Aligned RAM is the ordinary call frame. Keep the guest memory semantics
-    // for other address mappings.
-    if((sp&15u) || sp>kRamSize-sizeof(projected))
-        prefix=projected.size();
-    for(unsigned i=0;i<std::min<std::size_t>(prefix,projected.size());++i)
-        ld128(sp+16*i,projected[i]);
-    auto lo=projected.front(),hi=lo;
-    for(const auto &corner:std::span(projected).subspan(1)) {
-        for(unsigned lane=0;lane<4;++lane) {
-            lo.sw[lane]=std::min(lo.sw[lane],corner.sw[lane]);
-            hi.sw[lane]=std::max(hi.sw[lane],corner.sw[lane]);
-        }
-    }
-    st128(sp+128,lo); st128(sp+144,hi);
-    c.budget-=104;
-    bool visible;
-    if(use_apron) visible=at1_scene_visibility::overlaps_apron(lo.sw[0],hi.sw[0],lo.sw[1],hi.sw[1],x_scale);
-    else {
-        visible=true;
-        for(unsigned lane=0;lane<2;++lane)
-            visible&=detail::axis(lo.sw[lane],hi.sw[lane],
-                std::bit_cast<std::int32_t>(ld32(0x592da0+4*lane)),
-                std::bit_cast<std::int32_t>(ld32(0x592db0+4*lane)));
-    }
-    c.budget-=40;
-    finish(!visible);
-}
-
-namespace detail {
 // The game still uses virtual credits to schedule callbacks. Consume the
 // eliminated array and depth traversals in batches up to the next event.
 inline unsigned clock_steps(const Cpu &c,unsigned remaining,unsigned cost) {
@@ -373,12 +200,32 @@ inline bool advance_depth_clock(Cpu &c,at1_model_collection::Pass &pass,unsigned
     return true;
 }
 
-inline bool draw_model(Cpu &c,at1_model_collection::Pass &pass,unsigned author,
-                       unsigned continuation,unsigned depth) {
+inline at1_model_transform::Projection model_projection(Cpu &c,at1_model_collection::ModelRecord object,
+                                                        bool need_depth) {
+    const auto scale=::at1::camera::active_x_scale();
+    const bool apron=scale!=::at1::camera::classic_x_scale && at1_widescreen::session().native_ui_active();
+    int credit=0;
+    auto result=at1_model_transform::admit(object.address,scale,apron,need_depth,c.fcr31,credit);
+    c.budget-=credit;
+    return result;
+}
+
+inline bool draw_unsorted_model(Cpu &c,at1_model_collection::Pass &pass,unsigned continuation,unsigned depth) {
     const auto object=pass.models.at(pass.ordinal);
     model_material(c,pass,object);
+    c.budget-=11;
+    if(!object.loaded())return true;
+    const auto auxiliary=object.order_triangles();
+    const auto projection=model_projection(c,object,auxiliary);
+    c.budget-=5;
+    if(!projection.visible || !object.enabled())return true;
+    if(auxiliary) {
+        hip_scene::update_model_order(object.address,projection.depth_row);
+        c.budget-=276;
+    }
     set32(c.r[4],object.address);
-    return invoke(c,author,continuation,depth);
+    c.budget-=8;
+    return invoke(c,0x14f7c4,continuation,depth);
 }
 } // namespace detail
 
@@ -430,7 +277,7 @@ inline void model_pass(Cpu &c,unsigned pc,unsigned depth) {
     case 0x14feec:
         pass->drew=true;
         c.budget-=6;
-        if(!detail::draw_model(c,*pass,0x14fccc,0x14ff18,depth))return;
+        if(!detail::draw_unsorted_model(c,*pass,0x14ff18,depth))return;
         pc=0x14ff18; continue;
     case 0x14ff18:
         ++pass->ordinal;
@@ -477,7 +324,7 @@ inline void model_pass(Cpu &c,unsigned pc,unsigned depth) {
             pc=0x150018; continue;
         }
         c.budget-=5;
-        if(!detail::draw_model(c,*pass,0x14fccc,0x150018,depth))return;
+        if(!detail::draw_unsorted_model(c,*pass,0x150018,depth))return;
         pc=0x150018; continue;
     case 0x150018:
         ++pass->ordinal;
@@ -515,19 +362,13 @@ inline void model_pass(Cpu &c,unsigned pc,unsigned depth) {
         const auto type=object.type();
         c.budget-=7;
         if(type==0 || type==5) { pc=0x1502a0; continue; }
-        set32(c.r[4],object.address);
-        c.budget-=2;
-        if(!detail::invoke(c,0x14f4bc,0x150194,depth))return;
-        pc=0x150194; continue;
-    }
-    case 0x150194: {
-        const auto object=pass->models.at(pass->ordinal);
-        object.set_visible(c.r[2].d[0]==0); c.budget-=6;
-        if(c.r[2].d[0] || !object.enabled()) { pc=0x1502a0; continue; }
-        detail::transform(c,object.address+144);
-        const auto &position=c.vu0.vf[5];
-        st128((object.address+112)&~15u,position); c.budget-=17;
-        const auto depth_word=position.w[3];
+        const auto projection=detail::model_projection(c,object,true);
+        object.set_visible(projection.visible);
+        c.budget-=8;
+        if(!projection.visible || !object.enabled()) { pc=0x1502a0; continue; }
+        const auto depth_word=projection.first_depth;
+        object.set_projected_depth(depth_word);
+        c.budget-=17;
         if(pass->have_depth) {
             pass->near_depth=fp::vu_min(pass->near_depth,depth_word);
             pass->far_depth=fp::vu_max(pass->far_depth,depth_word);
@@ -537,12 +378,10 @@ inline void model_pass(Cpu &c,unsigned pc,unsigned depth) {
             pass->have_depth=true;
             c.budget-=16;
         }
-        const auto type=object.type();
         c.budget-=7;
         if(type==1 || type==2) {
-            set32(c.r[4],object.address);
-            c.budget-=2;
-            if(!detail::invoke(c,0x1511f0,0x1502a0,depth))return;
+            hip_scene::update_model_order(object.address,projection.depth_row);
+            c.budget-=276;
         }
         pc=0x1502a0; continue;
     }

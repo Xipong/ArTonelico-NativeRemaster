@@ -366,7 +366,7 @@ def test_scene_list_boundary_preserves_original_unit(composed):
     assert wide.model_visibility_stage(predecessor, inverse=True) == fastboot.replace(
         movie, movie+wide.MOVIE_CALL, 1)
     with pytest.raises(ValueError, match='native scene owner inverse body drift'):
-        wide.model_visibility_stage(predecessor.replace('::project_model(c,', '::foreign(c,', 1), inverse=True)
+        wide.model_visibility_stage(predecessor.replace('::model_pass(c,', '::foreign(c,', 1), inverse=True)
 
 
 def test_fmv_stage_refuses_foreign_elf_unit_and_stage_order(composed, tmp_path):
