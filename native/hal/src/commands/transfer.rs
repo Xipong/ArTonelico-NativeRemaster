@@ -936,6 +936,9 @@ pub unsafe extern "C" fn at1HalQueueWriteRgba8MipChain(
             slice(mip.pixels.cast(), mip.wordCount * 4),
             &layout,
         ) {
+            // Error handlers may inspect submission completion on this
+            // device; never invoke caller code while holding its queue lock.
+            drop(queue);
             fail(&device, message);
             return 0;
         }

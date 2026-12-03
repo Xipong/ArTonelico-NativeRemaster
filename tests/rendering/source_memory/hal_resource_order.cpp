@@ -415,6 +415,42 @@ static void released_device_recordings(Context &c) {
     std::puts("PASS abandoned encoders and unsubmitted commands outlive public device/resource handles");
 }
 
+static void error_callback_reentry(Context &c) {
+    struct Receipt { unsigned errors{}, losses{}; } receipt;
+    auto descriptor = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
+    descriptor.uncapturedErrorCallbackInfo.userdata1 = &receipt;
+    descriptor.uncapturedErrorCallbackInfo.callback = [](const At1HalDevice *device, At1HalErrorType type,
+                                                        At1HalStringView, void *owner) {
+        require(type == At1HalErrorType_Validation, "lost-device upload reports validation failure");
+        (void)at1HalDeviceGetCompletedSubmissionIndex(*device);
+        ++static_cast<Receipt *>(owner)->errors;
+    };
+    descriptor.deviceLostCallbackInfo.userdata1 = &receipt;
+    descriptor.deviceLostCallbackInfo.callback = [](const At1HalDevice *device, At1HalDeviceLostReason,
+                                                   At1HalStringView, void *owner) {
+        (void)at1HalDeviceGetCompletedSubmissionIndex(*device);
+        ++static_cast<Receipt *>(owner)->losses;
+    };
+    const auto device = at1HalOpenDevice(c.adapter, &descriptor);
+    require(device, "callback reentry device");
+    const auto queue = at1HalDeviceGetQueue(device);
+    auto texture_desc = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+    texture_desc.size = {1, 1, 1};
+    texture_desc.format = At1HalTextureFormat_RGBA8Unorm;
+    texture_desc.usage = At1HalTextureUsage_CopyDst;
+    const auto texture = at1HalDeviceCreateTexture(device, &texture_desc);
+    require(texture, "callback reentry texture");
+    at1HalDeviceDestroy(device);
+    const std::uint32_t pixel = 0xffabcdef;
+    const At1HalRgba8MipData mip{&pixel, 1};
+    require(!at1HalQueueWriteRgba8MipChain(queue, texture, 1, &mip), "lost device rejects mip upload");
+    require(receipt.errors == 1 && receipt.losses == 1, "error and lost callbacks reenter completion exactly once");
+    at1HalTextureRelease(texture);
+    at1HalQueueRelease(queue);
+    at1HalDeviceRelease(device);
+    std::puts("PASS error and device-loss callbacks can observe submission completion");
+}
+
 static void concurrent_submissions(Context &c) {
     constexpr unsigned lanes = 4, words = 8;
     const auto readback = c.buffer(lanes * words * 4, At1HalBufferUsage_CopyDst | At1HalBufferUsage_MapRead);
@@ -733,7 +769,7 @@ int main(int argc,char**argv){
     Context c(argc>=2?argv[1]:"vulkan");
     buffers(c);
     encoder_prefix(c);
-    partial_maps(c);mapping_excludes_gpu(c);textures(c);upload_pages(c);attachments(c);released_device_recordings(c);concurrent_submissions(c);concurrent_completion(c);completion(c);
+    partial_maps(c);mapping_excludes_gpu(c);textures(c);upload_pages(c);attachments(c);released_device_recordings(c);error_callback_reentry(c);concurrent_submissions(c);concurrent_completion(c);completion(c);
 #ifdef AT1_TEST_XLIB
     if (argc==3 && std::strcmp(argv[2],"surface-x11")==0) surface_acquisition(c);
 #endif
