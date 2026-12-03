@@ -984,12 +984,21 @@ At1HalBlendFactor pc_factor(pc_material::Factor factor,bool dual) {
 // encoding. References and fixed fade values remain material parameters.
 std::uint64_t pc_pipeline_key(const pc_material::Material &material,
         const pc_material::CoveragePass &pass,WorldPath path,bool replacement,bool raster_depth=false) {
-    return std::uint64_t(material.source) | (std::uint64_t(material.destination)<<3) |
-        (std::uint64_t(material.operation)<<6) | (std::uint64_t(material.depth)<<8) |
+    // The alpha-only pass has no attachment blend and returns raw opacity.
+    // Its RGB factors and premultiplication are not pipeline inputs. Retaining
+    // them here recompiles an identical PSO whenever an actor changes blend
+    // mode (or the next effect first uses that mode).
+    const auto source=pass.alpha_only ? pc_material::Factor::one : material.source;
+    const auto destination=pass.alpha_only ? pc_material::Factor::zero : material.destination;
+    const auto operation=pass.alpha_only ? pc_material::Operation::add : material.operation;
+    const auto premultiply=pass.alpha_only ? pc_material::Premultiply::none : material.premultiply;
+    const bool factor_alpha=material.uses_alpha_factor() && !pass.alpha_only && !pass.dual_source;
+    return std::uint64_t(source) | (std::uint64_t(destination)<<3) |
+        (std::uint64_t(operation)<<6) | (std::uint64_t(material.depth)<<8) |
         (std::uint64_t(pass.gate)<<10) | (std::uint64_t(pass.color_mask)<<13) |
         (std::uint64_t(pass.depth_write)<<17) | (std::uint64_t(pass.alpha_only)<<18) |
-        (std::uint64_t(pass.dual_source)<<19) | (std::uint64_t(material.premultiply)<<20) |
-        (std::uint64_t(material.uses_alpha_factor())<<22) | (std::uint64_t(replacement)<<23) |
+        (std::uint64_t(pass.dual_source)<<19) | (std::uint64_t(premultiply)<<20) |
+        (std::uint64_t(factor_alpha)<<22) | (std::uint64_t(replacement)<<23) |
         (std::uint64_t(path)<<24) | (std::uint64_t(material.exact_texel_filter)<<28) |
         (std::uint64_t(raster_depth)<<29);
 }
