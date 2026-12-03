@@ -170,6 +170,11 @@ bool open(const std::string &path) {
 }
 
 bool is_open() { return static_cast<bool>(g_native_layout); }
+
+void require_installed_game() {
+    if (!g_native_layout || !g_native_layout->matches_retail_index())
+        throw std::runtime_error("[disc] the installed game data is unavailable");
+}
 std::uint64_t mount_revision() { return g_mount; }
 
 void read_exact_bytes(std::uint64_t offset, void *out, std::size_t size) {

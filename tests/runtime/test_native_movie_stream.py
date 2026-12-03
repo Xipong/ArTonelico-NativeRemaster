@@ -121,15 +121,24 @@ def test_movie_retail_aot(raw_aot, tmp_path):
     original = (raw_aot / movie.UNIT).read_bytes()
     native = movie.translate_unit(original)
     for address, (name, _) in movie.HOOKS.items():
-        anchor = f'L_{address:08X}:\n    if (ps2::at1_movie_file::{name}(c)) return;'
+        anchor = f'L_{address:08X}:\n    ps2::at1_movie_file::{name}(c);\n    return;'
         assert native.count(anchor.encode()) == 1
+    boot = movie.translate_boot((raw_aot / movie.BOOT_UNIT).read_bytes())
+    catalog = movie.translate_catalog((raw_aot / movie.CATALOG_UNIT).read_bytes())
+    assert b'ps2::disc::require_installed_game();' in boot
+    assert b'L_00101A58:' not in boot and b'L_00101A9C:' not in boot
+    assert b'L_003B3488:' not in native and b'L_003B3588:' not in native
+    assert b'L_003B4320:' not in catalog and b'L_003B4438:' not in catalog
     with pytest.raises(ValueError, match='DVCI AOT unit drift'):
         movie.translate_unit(original + b'\n')
-    unit = tmp_path / movie.UNIT
-    unit.write_bytes(native)
+    units = []
+    for name, body in ((movie.UNIT, native), (movie.BOOT_UNIT, boot), (movie.CATALOG_UNIT, catalog)):
+        unit = tmp_path / name
+        unit.write_bytes(body)
+        units.append(unit)
     includes = (raw_aot, ROOT / 'native', RUNTIME / 'include', RUNTIME.parent / 'engine/include')
     compiler = shlex.split(os.environ.get('CXX', 'clang++'))
     result = subprocess.run([*compiler, '-std=c++20', '-fsyntax-only',
-                             *('-I' + str(path) for path in includes), unit],
+                             *('-I' + str(path) for path in includes), *units],
                             capture_output=True, text=True, timeout=100)
     assert result.returncode == 0, result.stdout + result.stderr
