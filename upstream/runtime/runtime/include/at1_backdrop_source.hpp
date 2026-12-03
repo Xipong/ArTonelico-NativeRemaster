@@ -6,6 +6,7 @@
 #include "at1_tim2_transfer.hpp"
 #include "at1_native_capture.hpp"
 #include <atomic>
+#include <utility>
 #include <vector>
 
 namespace ps2::at1_backdrop_source {
@@ -27,9 +28,8 @@ struct SurfaceImage {
 using SurfaceSubmit=bool (*)(Cpu &,const SurfaceImage &);
 inline std::atomic<SurfaceSubmit> surface_submit{};
 
-// Only the two neutral menu fades consume a complete capture as a picture.
 // A changed bank or a write between capture spans still produces guest tiles,
-// but those mixed versions cannot name a single raster.
+// but those mixed versions cannot name a single raster for the menu fade.
 struct MenuCapture {
     ::at1::display_resources::Lease resources;
     ::at1::display_resources::RasterLease raster;
@@ -46,6 +46,17 @@ struct MenuCapture {
     }
 };
 inline MenuCapture menu_capture;
+struct PreparedBand {
+    ::at1::display_resources::RasterBand source;
+    unsigned stack{},record{};
+};
+inline PreparedBand prepared_band;
+
+inline ::at1::display_resources::RasterLease captured_menu(
+    const ::at1::display_resources::Lease &resources,unsigned base) {
+    return resources && menu_capture.resources==resources && menu_capture.base==base &&
+        menu_capture.next==tile_count ? menu_capture.raster : nullptr;
+}
 
 inline void require_source() {
     constexpr auto proof=source_memory_revision::Proof::backdrop_source;
@@ -101,10 +112,6 @@ inline bool surrounds_ui(unsigned sp) {
     }
 }
 
-inline constexpr unsigned band_view_width=1024;
-// Reserve the last texel for the right endpoint's half-texel phase.
-inline constexpr unsigned band_padding=(band_view_width-width)/2-1;
-
 inline bool surround_band(unsigned sp) {
     return ::at1::camera::active_x_scale()<1.f && surrounds_ui(sp);
 }
@@ -125,6 +132,15 @@ inline void surround_band_sprite(const Cpu &c,unsigned index,std::uint32_t &x0,
     x0-=padding;
     x1+=padding;
     u1+=2*padding;
+}
+
+inline ::at1::display_resources::RasterBand take_band(const Cpu &c,unsigned index,unsigned record) {
+    const auto sp=c.r[29].w[0];
+    if(!prepared_band.source || index!=1 || (sp&15u) || sp>kRamSize-152 ||
+       sp+48!=prepared_band.stack || record!=prepared_band.record) return {};
+    const auto caller=ld64(sp+32);
+    if(caller!=0x134788 && caller!=0x134888) return {};
+    return std::exchange(prepared_band,{}).source;
 }
 
 inline unsigned pixels(unsigned offset,unsigned bytes) {
@@ -164,7 +180,7 @@ inline void release(Cpu &c) {
     require_source();
     const auto consume=at1_tim2_transfer::retire.load(std::memory_order_acquire);
     if(!consume)throw std::runtime_error("Native backdrop retirement is not installed");
-    menu_capture={};
+    menu_capture={};prepared_band={};
     at1_tim2_transfer::invalidate(descriptor);
     consume(c,descriptor);
 }
@@ -178,7 +194,7 @@ inline void pack_rgb(Cpu &c) {
     const auto address=pixels(current_offset,count*4);
     if(ram_address::offset(c.r[4].w[0])!=address)
         throw std::runtime_error("Native backdrop decoded image owner changed");
-    menu_capture={};
+    menu_capture={};prepared_band={};
     note_ram_write(address,count*3);
     for(unsigned i=0;i<count;++i) {
         const auto *from=PS2_RAM+address+i*4;
@@ -225,7 +241,17 @@ inline void publish_band(Cpu &c,unsigned band,bool old) {
     const auto view_height=1u<<unsigned((tex0>>30)&15u);
     if(((tex0>>20)&63u)!=1 || view_width<width || view_width>2048 || view_height!=band_height)
         throw std::runtime_error("Native backdrop material extent changed");
-    const auto side=view_width==band_view_width && surround_band(c.r[29].w[0])?band_padding:0;
+    const auto sp=c.r[29].w[0];
+    const auto side=view_width==band_view_width && surround_band(sp)?band_padding:0;
+    prepared_band={};
+    const auto raster=!old && view_width==band_view_width && surrounds_ui(sp) ?
+        captured_menu(at1_display_source::owner.current(),address-current_offset-band*width*band_height*3) : nullptr;
+    if(raster) {
+        constexpr unsigned records=0xc3ee40;
+        prepared_band={{raster,band*band_height,side},sp,records+band*96};
+        c.r[2].d[0]=0;
+        return;
+    }
     const auto image=linear_image(address,band_height,view_width,side);
     const at1_tim2_transfer::Upload value{{descriptor,0,0},view_width,band_height,1,image};
     if(!at1_tim2_transfer::publish(c,display,value))
@@ -251,9 +277,7 @@ inline void publish_surface(Cpu &c) {
     const auto caller=ui_stack ? ld64(sp+112) : 0;
     const auto address=pixels(current_offset,width*height*3);
     const bool menu_fade=caller==0x2befd8 || caller==0x2cdd34;
-    const auto raster=menu_fade && menu_capture.resources==resources &&
-        menu_capture.base==address-current_offset && menu_capture.next==tile_count
-        ? menu_capture.raster : nullptr;
+    const auto raster=menu_fade ? captured_menu(resources,address-current_offset) : nullptr;
     const auto image=raster ? std::vector<std::uint8_t>{} : linear_image(address,height,width);
     const SurfaceImage value{resources,resources->colors[bank],width,height,image,surround,raster};
     const auto submit=surface_submit.load(std::memory_order_acquire);

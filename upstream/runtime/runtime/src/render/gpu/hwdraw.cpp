@@ -2036,6 +2036,7 @@ struct LOp {
     std::shared_ptr<scene_source::WorldUvValue> world_uv;
     std::shared_ptr<const SceneSurfaceValue> surface;
     std::shared_ptr<const ::at1::hd::Image> rgb24;
+    ::at1::display_resources::RasterLease sampled_color;
     std::shared_ptr<const SceneColorRead> rgb24_raster;
     bool rgb24_surround=false;
 };
@@ -5692,7 +5693,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
     std::size_t pending = r0;
     bool pending_backdrop = false, pending_color_overwrite=false, pending_rgb_overwrite=false;
     std::size_t backdrop_at=~std::size_t(0);
-    const auto emit = [&](bool snapshot, Gen *bank = nullptr) {
+    const auto emit = [&](bool snapshot, Gen *bank = nullptr,
+                          const ::at1::display_resources::RasterLease &capture={}) {
         if (pending == LV.runs.size()) return;
         LOp &o = push_op(LOp::Draw, SC.gen.get());
         o.destination_snapshot=std::any_of(LV.runs.begin()+pending,LV.runs.end(),
@@ -5720,6 +5722,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         if (pending_backdrop) backdrop_at=LV.ops.size()-1;
         o.src = snapshot ? SC.gen.get() : bank;
         o.src_frozen = snapshot;
+        o.sampled_color = capture;
 
         o.run_first = static_cast<std::uint32_t>(pending);
         o.run_count = static_cast<std::uint32_t>(LV.runs.size() - pending);
@@ -5739,6 +5742,12 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         const auto *s = material.raster.data();
         const auto &owned_image = material.image;
         const auto surface_source = !owned_image ? material.surface : 0;
+        const auto &band=material.raster_band;
+        if(band && (!band.valid() || !*band.raster || band.raster->color==SC.gen->color ||
+           band.raster->logical_w!=::at1::backdrop::width || band.raster->logical_h!=::at1::backdrop::height ||
+           owned_image || surface_source || material.replacement ||
+           s[SceneRasterState::texture_psm]!=1 || (s[0]&(2u|16u))!=(2u|16u) || (r[1]&255u)!=1))
+            return fail("invalid captured backdrop band");
         const bool backdrop_draw = i==0 && backdrop;
         // A draw with no physical samples cannot read or write the native
         // attachments. Refuse only a material that could affect the picture.
@@ -5958,7 +5967,13 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         w[51]=attachment_color ? attachment_color : unsigned(backdrop_draw || depth_snapshot_only);
         w[52] = material.mip_policy;
         if(replacement)std::ranges::copy(replacement.descriptor,w+kHwReplacement);
-        if (charted_source && !physical_bank_copy) {
+        if (band) {
+            w[41]=4194304u;
+            w[44]=band.top;
+            w[45]=band.padding;
+            w[46]=scene_x_projection(band.raster->x_scale);
+            w[47]=band.raster->scale;
+        } else if (charted_source && !physical_bank_copy) {
             w[41]=4096u;
             if(surface_source && scene_surface_only_source(s,r,*native_source,mipmapped,
                 surface_cell_centers ? &surface_cells : nullptr))w[41]|=kSurfaceOnlySource;
@@ -6274,9 +6289,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         // physical scissor and execute the ordinary unconditional Z write.
         const bool full_exact_depth_write=solid_depth && SC.x_scale==1.f && LV.vertices.size()==vertex_begin+6 &&
             !sc[0] && !sc[1] && sc[2]==SC.width && sc[3]==SC.height;
-        if (snapshot) emit(feedback,bank_copy); // source and destination bindings have independent ownership
-        else if (bank_copy) emit(false,bank_copy);
-        else emit(false); // each immutable texture descriptor owns its draw binding
+        emit(feedback,bank_copy,band.raster); // source and destination bindings have independent ownership
         if ((motion_solid || motion_seed || backdrop_draw || full_exact_depth_write) && !LV.ops.empty() &&
             LV.ops.back().kind==LOp::Draw && LV.ops.back().run_count==1) {
             auto &seed=LV.ops.back();
@@ -9973,7 +9986,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
 
 static bool source_needs_decode(const std::uint32_t *setup,bool replacement) {
     if(!(setup[0]&2u) || replacement) return false;
-    return !(setup[41]&(8u|4096u));
+    return !(setup[41]&(8u|4096u|4194304u));
 }
 
 namespace {
@@ -10336,7 +10349,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 if (copy.kind!=LOp::Copy || (composed_only && !copy.snapshot_shape) || copy.g!=op.g || copy.after!=op.after ||
                     draw.kind!=LOp::Draw || draw.g!=op.g || draw.after!=op.after || draw.run_count!=1 ||
                     !draw.destination_snapshot || draw.clear || draw.clear_color || draw.clear_depth || draw.storage_depth ||
-                    draw.motion_seed || draw.motion_reset_color || draw.motion_reset_z || draw.src ||
+                    draw.motion_seed || draw.motion_reset_color || draw.motion_reset_z || draw.src || draw.sampled_color ||
                     !same_planes(draw.surface_layout,op.surface_layout)) return nullptr;
                 if (LV.motion_capture && at!=begin && draw.motion_marked && !LV.ops[begin+1].motion_marked &&
                     (!g.motion || !g.motion->native || g.motion->depth_revision!=g.depth_owner->motion_revision)) return nullptr;
@@ -10854,8 +10867,8 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                             texture=decode_source(setup);
                         }
                     }
-                    const auto source=draw.src ? (draw.src_frozen ? draw.src->source_snapshot_view : draw.src->color_view)
-                                               : nullptr;
+                    const auto source=draw.sampled_color ? draw.sampled_color->view :
+                        draw.src ? (draw.src_frozen ? draw.src->source_snapshot_view : draw.src->color_view) : nullptr;
                     const bool destination_read=(run.look.native_compose && !setup[51]) || run.look.gs_source_over;
                     const auto *shadow=destination_read ? scene_shadow(g) : nullptr;
                     if (destination_read && !shadow) throw std::runtime_error("Native destination snapshot unavailable");
@@ -11066,7 +11079,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                             continue;
                         }
                         if (!g.motion || !g.motion->native || draw.clear || draw.clear_color || draw.clear_depth ||
-                            (draw.src && (draw.src!=draw.g || !draw.src_frozen))) {
+                            draw.sampled_color || (draw.src && (draw.src!=draw.g || !draw.src_frozen))) {
                             if (draw.motion_marked && !g.motion && g.motion_no_history!=UINT32_MAX) ++g.motion_no_history;
                             if (g.motion) g.motion_refusal="unretained-draw-source-or-load";
                             g.motion.reset(); continue;

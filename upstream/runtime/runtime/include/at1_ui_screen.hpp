@@ -23,7 +23,8 @@ inline void vertex(screen_source::Vertex &out,std::uint64_t position,std::uint64
     out.u=texture&0x3fff;out.v=texture>>16&0x3fff;
     out.rgba=std::uint32_t(color);out.q=std::bit_cast<float>(std::uint32_t(color>>32));
 }
-inline screen_source::Draw make(Writer writer,unsigned index) {
+inline screen_source::Draw make(Writer writer,unsigned index,
+                                ::at1::display_resources::RasterBand band={}) {
     if(!at1_ui_texture_source::source_matches(writer))
         throw std::runtime_error("Native screen writer source changed");
     constexpr auto table=at1_texture_manager::descriptors,stride=at1_texture_manager::stride;
@@ -31,12 +32,15 @@ inline screen_source::Draw make(Writer writer,unsigned index) {
         throw std::runtime_error("Native screen image descriptor is out of range");
     screen_source::Draw draw;
     draw.textured=true;draw.blend=true;draw.count=2;
-    if(index==4)at1_capture_source::texture(draw);
+    if(band) {
+        draw.texture.tex0=ld64(table+index*stride+32);
+        draw.raster_band=std::move(band);
+    } else if(index==4)at1_capture_source::texture(draw);
     else {
         draw.texture=at1_ui_texture_source::capture(index,ld64(table+index*stride+32),writer);
         if(index==2 || index==3)draw.surface_lease=at1_display_source::owner.current();
     }
-    if(!draw.texture)throw std::runtime_error("Native screen image has no source owner");
+    if(!draw.texture && !draw.raster_band)throw std::runtime_error("Native screen image has no source owner");
     draw.frame=::at1::hud_source::source_frame();
     return draw;
 }
@@ -113,7 +117,7 @@ inline screen_source::Draw record(const Cpu &c) {
     const auto source=c.r[17].w[0];
     if(source>kRamSize-84 || (source&15))throw std::runtime_error("Invalid source screen record");
     const auto index=ld32(source+80);
-    auto draw=make(Writer::record_sprite,index);
+    auto draw=make(Writer::record_sprite,index,at1_backdrop_source::take_band(c,index,source));
     std::uint64_t color=std::uint64_t(0x3f800000u)<<32;
     for(unsigned i=0;i<4;++i)color|=std::uint64_t(ld32(source+4*i)&255)<<(8*i);
     for(unsigned i=0;i<2;++i) {

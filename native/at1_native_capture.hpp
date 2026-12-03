@@ -8,6 +8,19 @@ namespace ps2::renderer::gpu::hw { struct SceneColorRead; }
 namespace at1::display_resources {
 using RasterLease=std::shared_ptr<const ps2::renderer::gpu::hw::SceneColorRead>;
 
+// A band draw samples a rectangle of the immutable captured color while
+// retaining the original band geometry and material state.
+struct RasterBand {
+    RasterLease raster;
+    unsigned top{},padding{};
+    explicit operator bool() const noexcept { return bool(raster); }
+    bool valid() const noexcept {
+        return raster && top<backdrop::height && top%backdrop::band_height==0 &&
+            (padding==0 || padding==backdrop::band_padding);
+    }
+    bool operator==(const RasterBand &) const = default;
+};
+
 struct CapturedTiles {
     std::vector<std::uint8_t> rgb;
     RasterLease raster;

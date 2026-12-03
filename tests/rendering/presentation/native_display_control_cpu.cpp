@@ -84,6 +84,9 @@ void retire_world_geometry(std::uint32_t,unsigned){std::abort();}
 void publish_image(const at1_tim2_transfer::Upload &){std::abort();}
 void upload_surface_rgb24(std::uint64_t,unsigned,unsigned,std::span<const std::uint8_t>,bool,::at1::display_resources::RasterLease){std::abort();}
 ::at1::display_resources::CapturedTiles capture_span(const ::at1::display_resources::CaptureSpan &){std::abort();}
+void draw_raster_band(const State &,const Vertex *,const ::at1::display_resources::RasterBand &) {
+    std::abort();
+}
 void draw(const State &,const Vertex *,int,std::uint32_t){std::abort();}
 bool dialogue_scope(at1::dialogue_scene::Edge,const at1::dialogue_scene::Ticket &){std::abort();}
 bool draw_native_ui(const State &,const at1::native_ui::Canvas &,const char **){std::abort();}

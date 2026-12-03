@@ -2,6 +2,7 @@
 #include "at1_scene_source.hpp"
 #include "at1_hud_source.hpp"
 #include "at1_native_ui.hpp"
+#include "at1_native_capture.hpp"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -46,6 +47,7 @@ struct Draw {
     std::optional<ImagePaint> paint;
     std::array<std::uint16_t,2> sample_u{}; // half-open texel span in the original UV period
     std::optional<std::array<std::uint16_t,4>> linear_cell; // inclusive atlas bounds for a native screen quad
+    ::at1::display_resources::RasterBand raster_band;
     std::uint64_t frame{};
 };
 // Shares the renderer's world-work queue. A successful call owns a copy of

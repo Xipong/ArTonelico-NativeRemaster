@@ -35,6 +35,9 @@ scene_source::PaletteSource palette;
 bool allow_canvas=true;
 bool fail_draw=false;
 bool select_palette(const scene_source::PaletteSource &source){palette=source;return true;}
+void draw_raster_band(const State &,const Vertex *,const ::at1::display_resources::RasterBand &) {
+    std::abort();
+}
 void draw(const State &material,const Vertex *vertices,int count,std::uint32_t) {
     if(fail_draw)throw std::runtime_error("test refusal");
     rendered.push_back({material,{vertices,vertices+count},false,current_image((material.prim>>9)&1)});

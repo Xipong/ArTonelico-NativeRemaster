@@ -309,7 +309,14 @@ bool valid_screen(const screen_source::Draw &draw) {
     case T::rectangle: if(draw.count!=2)return false;break;
     default:return false;
     }
-    if(draw.textured && !at1::hud_source::valid(draw.texture))return false;
+    if(draw.raster_band) {
+        const auto tex0=draw.texture.tex0;
+        if(!draw.raster_band.valid() || !draw.textured || draw.texture || draw.texture.palette ||
+           !draw.fixed_uv || draw.topology!=T::rectangle || draw.material_only || draw.canvas || draw.paint ||
+           draw.sample_u[0] || draw.sample_u[1] || draw.linear_cell ||
+           ((tex0>>20)&63u)!=1u || ((tex0>>30)&15u)!=5u ||
+           ((tex0>>26)&15u)!=10u)return false;
+    } else if(draw.textured && !at1::hud_source::valid(draw.texture))return false;
     const auto [first_u,past_u]=draw.sample_u;
     if((first_u || past_u) && (!draw.textured || !draw.texture.image || !draw.fixed_uv || draw.canvas || draw.paint ||
                   draw.topology!=T::rectangle || first_u>=past_u ||
@@ -794,7 +801,8 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
     }
     const auto emit=[&](const Vertex *v,unsigned count) {
         const auto [first_u,past_u]=draw.sample_u;
-        gpu::draw(state,v,int(count),std::uint32_t(first_u)|(std::uint32_t(past_u)<<16));
+        if(draw.raster_band) gpu::draw_raster_band(state,v,draw.raster_band);
+        else gpu::draw(state,v,int(count),std::uint32_t(first_u)|(std::uint32_t(past_u)<<16));
         ++g_primitives;
     };
     if(draw.paint) {

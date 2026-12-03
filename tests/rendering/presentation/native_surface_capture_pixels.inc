@@ -98,6 +98,58 @@ void native_surface_capture_pixels() {
                 ((read_sample(cleared.color,point.first,point.second)&0xff000000u)|sample(point.first,point.second,0)),
                 "menu fade re-quantized captured pixels");
         check_pattern(1,48,80);
+
+        // A shifted/tinted band samples the old physical raster even after
+        // bank zero has been cleared and used by a neutral upload.
+        constexpr auto clear=0x80315273u;
+        gpu::publish_display(owner.turn(3,{true,clear,0x1234u}));
+        auto band_state=gpu::state(0,PSMCT24);
+        band_state.prim=0x116u;band_state.texa=0x8000000080ull;
+        auto &band_context=band_state.ctx[0];
+        band_context.native_color=resources->colors[1].value;band_context.native_depth=resources->depth.value;
+        band_context.native_width=logical_w;band_context.native_height=logical_h;
+        band_context.frame=(10ull<<16)|(std::uint64_t(PSMCT24)<<24);
+        band_context.zbuf=280u|(std::uint64_t(PSMZ16S&15u)<<24)|(1ull<<32);
+        band_context.xyoffset=(1728u*16u)|(std::uint64_t(1824u*16u)<<32);
+        band_context.scissor=(std::uint64_t(logical_w-1)<<16)|(std::uint64_t(logical_h-1)<<48);
+        band_context.tex0=(1ull<<14)|(1ull<<20)|(10ull<<26)|(5ull<<30)|(1ull<<34);
+        ++renderer::g_setup_generation;
+        const auto band=[&](unsigned top,unsigned x,unsigned y,unsigned padding,unsigned tint) {
+            const auto v=gpu::make_sprite({double(1728+x-padding),double(1824+y),double(logical_w+2*padding),32,
+                .5,.5,double(logical_w+2*padding),32},tint);
+            gpu::draw_raster_band(band_state,v.data(),{snapshot,top,padding});
+        };
+        band(32,20,3,0,0x80408080u);
+        band(192,0,35,wide ? at1::backdrop::band_padding : 0u,0x80808080u);
+        gpu::wait_idle();
+        const auto band_color=hw::scene_read_color(resources->colors[1].value);
+        const auto chart_left=(wide?112u:0u)*g_scale;
+        const auto shifted=chart_left+(wide?21u:20u)*g_scale;
+        const auto output_y=4u*g_scale;
+        const auto source_y=33u*g_scale;
+        const auto target_alpha=read_sample(band_color.color,chart_left,2u*g_scale)&0xff000000u;
+        const auto want=[&](unsigned source_x,unsigned y,unsigned mask) {
+            const auto pixel=sample(source_x,y,0);
+            return target_alpha|(pixel&0x0000ffffu)|(((pixel>>16)&255u)>>mask<<16);
+        };
+        for(unsigned x=0;x<3;++x) {
+            need(read_sample(band_color.color,shifted+x,output_y)==want(chart_left+x,source_y,1),
+                "shifted tinted backdrop band changed physical samples");
+            need(read_sample(band_color.color,chart_left+x,36u*g_scale)==want(chart_left+x,193u*g_scale,0),
+                "second backdrop band sampled the preceding source rectangle");
+        }
+        need(read_sample(band_color.color,chart_left,2u*g_scale)==(target_alpha|(clear&0x00ffffffu)),
+            "backdrop band affected pixels outside its destination");
+        if(wide) {
+            const auto x=8u*g_scale,y=36u*g_scale;
+            const auto edge=sample(chart_left,193u*g_scale,0);
+            const auto cell=static_cast<int>(std::floor((double(x)+.5-chart_left)/(1.05*g_scale)));
+            const auto fade=unsigned(-cell-1);
+            unsigned expected=target_alpha;
+            for(unsigned channel=0;channel<3;++channel)
+                expected|=at1::backdrop::surround_sample((edge>>(channel*8))&255u,channel,fade)<<(channel*8);
+            need(read_sample(band_color.color,x,y)==expected,"backdrop band changed its authored surround ramp");
+        }
         gpu::publish_display(owner.turn(4,{true,0x806b2517u,0x5678u}));
         check_solid(0,0x6b2517u,320,224);
         gpu::publish_display(owner.turn(5,{true,0x8029a4d3u,0x9abcu}));

@@ -916,6 +916,7 @@ struct SpriteImageMaterial {
     owned_image::TextureLease texture;
     std::uint64_t surface{};
     std::uint32_t sample_u{};
+    ::at1::display_resources::RasterBand raster_band;
     bool operator==(const SpriteImageMaterial &) const = default;
 };
 struct Batch {
@@ -3741,6 +3742,7 @@ static void append_scene_material(Batch &batch, const std::uint32_t *raster,
     material.image = source.texture;
     material.surface = source.surface;
     material.sample_u = source.sample_u;
+    material.raster_band = source.raster_band;
     batch.last_source = source;
     batch.any_mip |= material.mip_policy != 0;
 }
@@ -3821,7 +3823,8 @@ static std::optional<hw::ScenePartySprite> scene_party_sprite(const Vertex *v,un
         source.reserved,packets::scene_party_card(source.family)}};
 }
 
-static bool draw_impl(const State &st, const Vertex *v, int count, std::uint32_t sample_u) {
+static bool draw_impl(const State &st, const Vertex *v, int count, std::uint32_t sample_u,
+                      const ::at1::display_resources::RasterBand &band={}) {
     if (draw_original_hud(st,v,count))return true;
     std::uint64_t attr = st.prim;
     const std::uint32_t prim = static_cast<std::uint32_t>(st.prim) & 7u;
@@ -3841,8 +3844,8 @@ static bool draw_impl(const State &st, const Vertex *v, int count, std::uint32_t
     }
     const std::uint32_t *setup = cache.setup;
     const std::uint32_t flags = cache.flags;
-    auto source_image=scene_sprite_image(st,v,count,setup,cache.mip);
-    source_image.sample_u=sample_u;
+    auto source_image=band ? SpriteImageMaterial{} : scene_sprite_image(st,v,count,setup,cache.mip);
+    source_image.sample_u=sample_u;source_image.raster_band=band;
     const bool fst = flags & 16u, iip = flags & 1u;
     const int ofx = static_cast<int>(c.xyoffset & 0xFFFFu), ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
     const int scax0 = static_cast<int>(setup[10] & 0xFFFFu), scax1 = static_cast<int>(setup[10] >> 16);
@@ -4020,6 +4023,10 @@ static bool draw_impl(const State &st, const Vertex *v, int count, std::uint32_t
 
 void draw(const State &st, const Vertex *v, int count, std::uint32_t sample_u) {
     draw_impl(st,v,count,sample_u);
+}
+void draw_raster_band(const State &state,const Vertex *vertices,
+                      const ::at1::display_resources::RasterBand &band) {
+    draw_impl(state,vertices,2,0,band);
 }
 
 

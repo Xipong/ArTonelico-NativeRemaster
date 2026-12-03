@@ -14,6 +14,7 @@
 #include <vector>
 #include "at1/motion_presenter.hpp"
 #include "at1_hud_source.hpp"
+#include "at1_native_capture.hpp"
 #include "at1_scene_source.hpp"
 #include "native_raster_state.hpp"
 
@@ -94,6 +95,7 @@ struct SceneMaterial {
     std::uint64_t surface{};
     SceneReplacement replacement;
     std::uint32_t sample_u{}; // half-open U range, first low and past-last high
+    ::at1::display_resources::RasterBand raster_band;
 };
 
 struct SceneBatch {
