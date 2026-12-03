@@ -10201,8 +10201,15 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
     constexpr unsigned max_group_ops=32;
     std::size_t snapshot_group_end=0;
     enum class ZCompare { snapshot, attachment, attachment_fused, live_integer };
+    const auto comparison_look=[](Look look,ZCompare compare) {
+        look.live_exact_depth=compare==ZCompare::live_integer;
+        look.hardware_z=compare==ZCompare::attachment || compare==ZCompare::attachment_fused;
+        return look;
+    };
     const LOp *compare_group=nullptr;
     std::array<ZCompare,max_group_ops> z_compare{};
+    // Only entries in the selected live comparison group are read.
+    std::array<At1HalRenderPipeline,max_group_ops> live_depth_pipelines{};
     std::uint32_t source_frontier=~0u;
     while (LV.cursor < LV.ops.size() && LV.ops[LV.cursor].after <= upto) {
         const LOp &op = LV.ops[LV.cursor++];
@@ -10351,7 +10358,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             const auto reads_live_depth=[&](std::size_t at) {
                 const auto *run=shape(at);
                 const auto &copy=LV.ops[at];
-                return run && !run->look.zwrite && !run->look.two_pass &&
+                return run && !run->look.zwrite && !split_draws(run->look) &&
                     copy.copy_exact_depth && !copy.copy_color;
             };
             if (op.kind==LOp::Copy && LV.ops.size()-begin>=4 &&
@@ -10445,9 +10452,23 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             }
             compare_group=nullptr;
             z_compare.fill(ZCompare::snapshot);
+            // Prepare the pipeline before omitting the Z copy. The draw must
+            // use this same pipeline with the one-color attachment layout.
+            const auto prepare_live_depth=[&](unsigned index,const Run &run) {
+                const auto look=comparison_look(run.look,ZCompare::live_integer);
+                const auto pipeline=pipeline_for(look,false,false);
+                if (!pipeline) throw std::runtime_error("Native live integer depth pipeline unavailable (frame="+
+                    std::to_string(tail_trace::source_frame)+", command="+std::to_string(op.after)+
+                    ", color="+std::to_string(op.surface_layout.color_resource)+")");
+                live_depth_pipelines[index]=pipeline;
+                z_compare[index]=ZCompare::live_integer;
+            };
             if (shared_live_depth) {
+                for (unsigned i=0;i<count;++i) {
+                    const auto &draw=LV.ops[begin+2*i+1];
+                    prepare_live_depth(i,LV.runs[draw.run_first]);
+                }
                 g.depth_owner->ensure_integer(enc,unsigned(g.w),unsigned(g.h));
-                std::fill_n(z_compare.begin(),count,ZCompare::live_integer);
                 compare_group=&LV.ops[begin+1];
             } else if (!field.metadata && op.kind==LOp::Copy && op.copy_exact_depth && op.g->depth_owner->exact_float_view &&
                 !force_snapshot_z()) {
@@ -10463,8 +10484,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                         // f32(min(Z,0xffffff))/2^24 is exact and strictly
                         // increasing below its ceiling. Every saturated old
                         // value is still greater than this flat candidate.
-                        Look candidate=run.look;
-                        candidate.hardware_z=true;
+                        auto candidate=comparison_look(run.look,ZCompare::attachment);
                         if (run.snapshot_afail==2 && !force_split_afail()) {
                             candidate.fused_afail=true;
                             candidate.two_pass=false;
@@ -10492,14 +10512,14 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     const auto &run=LV.runs[draw.run_first];
                     auto &owner=*draw.g->depth_owner;
                     // The RGB snapshot remains ordered independently of the read-only Z comparison.
-                    const bool read_only=!run.look.zwrite && !run.look.two_pass;
+                    const bool read_only=!run.look.zwrite;
                     // GEQUAL with a zero candidate accepts only raw zero if
                     // the owner certifies the compared range. An identical
                     // integer write may still have to reset fractional D32.
-                    if (run.shapes==1 && (read_only ||
+                    if (run.shapes==1 && !split_draws(run.look) && (read_only ||
                         (!op.copy_color && run.flat_zero_depth && owner.raw_fits_mask(texture_setup(run).second[23])))) {
+                        prepare_live_depth(0,run);
                         owner.ensure_integer(enc,unsigned(draw.g->w),unsigned(draw.g->h));
-                        z_compare[0]=ZCompare::live_integer;
                         compare_group=&draw;
                     }
                 }
@@ -10954,16 +10974,14 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     }
                     return false;
                 };
-                Look look=r.look;
                 if (item.op->reads_fork_alpha) {
-                    look=fork_alpha_look();
+                    const auto look=fork_alpha_look();
                     draw(pipeline_for(look,false,false),look,false,false,r.first_vertex,r.vertices);
                     continue;
                 }
-                look.live_exact_depth=live_exact_depth;
-                look.hardware_z=item.compare==ZCompare::attachment || item.compare==ZCompare::attachment_fused;
+                const auto look=comparison_look(r.look,item.compare);
                 if (item.compare==ZCompare::attachment_fused ||
-                    (!look.hardware_z && r.snapshot_afail && r.shapes==1 && !item.op->clear && !item.op->clear_color && !item.op->clear_depth &&
+                    (!live_exact_depth && !look.hardware_z && r.snapshot_afail && r.shapes==1 && !item.op->clear && !item.op->clear_color && !item.op->clear_depth &&
                      !force_split_afail() && (r.snapshot_afail==2u || (look.sloped_depth && g.depth_owner->exact_float_view)))) {
                     Look fused=look;
                     fused.fused_afail=true;
@@ -10978,6 +10996,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 // to the draw call. Consecutive triangles with identical GPU
                 // state keep their raster order in one draw. Legal render-pass
                 // groups already protect texture reads against earlier writes.
+                const auto prepared_pipeline=live_exact_depth ? live_depth_pipelines[i] : nullptr;
                 auto vertices=r.vertices;
                 const bool join_draws=live_exact_depth ||
                     (ordinary(*item.op) && !r.look.gs_source_over && !r.look.native_compose);
@@ -10992,7 +11011,8 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     ++i;
                     if (trace_copies) ++joined_runs;
                 }
-                draw(pipeline_for(look,false,false),look, false, false, r.first_vertex, vertices);
+                const auto pipeline=live_exact_depth ? prepared_pipeline : pipeline_for(look,false,false);
+                draw(pipeline,look,false,false,r.first_vertex,vertices);
             }
             at1HalRenderPassEnd(rp);
             at1HalRenderPassRelease(rp);
