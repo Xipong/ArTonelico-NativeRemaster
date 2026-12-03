@@ -196,6 +196,8 @@ unsigned g_inflight_playout_ticks = 0;
 std::uint64_t g_overlay_revision = 0, g_inflight_overlay_revision = 0;
 std::atomic<std::uint64_t> g_presented_overlay_revision{0};
 std::atomic<std::uint64_t> g_retained_revision{0}, g_retained_presented{0}, g_retained_unique{0}, g_unseen_retired{0};
+// Render-owner only. A scene-only experiment suppresses retries without inventing a display receipt.
+std::uint64_t g_scene_only_revision{};
 // Read by the render owner only after observing an idle post worker.
 std::uint64_t g_last_native_source{};
 PresentationClock::time_point g_last_native_shown{};
@@ -5589,6 +5591,8 @@ bool scheduled_picture_available() {
         g_pending_present_source.load(std::memory_order_acquire) == g_canonical_worker_source &&
         !post::try_idle()) return false;
     refresh_motion_receipt();
+    if (g_scene_only_revision && !g_delayed_count && g_picture.revision==g_scene_only_revision)
+        return false;
     return scheduled_picture_turn_available();
 }
 
@@ -5726,6 +5730,28 @@ PictureAdmission present_retained(bool handoff_idle, const AcquiredDrawable *acq
     // A clocked original advances the cadence at admission, before the
     // driver wait. A matching worker already owns this turn.
     if (original && !waiting_drawable && !admit_surface()) return PictureAdmission::deferred;
+    static const bool scene_only=[] {
+        const auto *v=std::getenv("AT1_SCENE_ONLY_QA");
+        return v && std::string_view(v)=="1";
+    }();
+    // The ordinary Vulkan source stage submitted the scene before this
+    // surface turn. Keep the window, source clock and scene submit, and omit
+    // both the blit and WSI for the bounded tail-trace interval.
+    if (scene_only && !waiting_drawable && !acquired && g_scheduled_window_visible &&
+        g_surface_target.kind==SurfaceTarget::Win32 && std::strcmp(g_shader_backend,"vulkan")==0 &&
+        picture.texture_scene && !motion::enabled() && !g_present_capture.armed() && !g_overlay.on &&
+        tail_trace::includes(picture.frame)) {
+        if (!original && !admit_surface()) return PictureAdmission::deferred;
+        const auto now=tail_trace::Clock::now();
+        tail_trace::event("scene-only",picture.frame,key.token,picture.revision,now,now);
+        if (older) {
+            retire_delayed_source("scene-only");
+        } else {
+            g_scene_only_revision=picture.revision;
+            retire_pending_picture();
+        }
+        return PictureAdmission::rejected;
+    }
     static const bool plain_acquire=!std::getenv("PS2_PRESENT_FAKE") && !std::getenv("PS2_PRESENT_LOG");
     if (!waiting_drawable && !acquired && g_scheduled_presentation && g_scheduled_window_visible &&
                post::render_wake && key.token &&

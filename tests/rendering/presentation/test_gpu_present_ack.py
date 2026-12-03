@@ -238,6 +238,14 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('clocked Win32 Vulkan FIFO: acquire delay preserves all three source turns PASS', proc.stdout)
 
+    def test_scene_only_vulkan_submits_the_source_without_a_display_receipt(self):
+        with patch.dict(os.environ, AT1_SCENE_ONLY_QA='1', AT1_RENDER_TAIL_TRACE='2102:2102'):
+            proc = self.run_case(self.binary, 0, 'scene-only-vulkan')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('scene-only Vulkan: native scene submitted, no WSI or blit, following source shown PASS',
+                      proc.stdout)
+        self.assertEqual(re.findall(r'kind=scene-only frame=(\d+)', proc.stderr), ['2102'])
+
     def test_device_loss_during_worker_acquire_fails_its_exact_source(self):
         proc = self.run_case(self.binary, 0, 'vulkan-fifo-acquire-device-lost')
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
