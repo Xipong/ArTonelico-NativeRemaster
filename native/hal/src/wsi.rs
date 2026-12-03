@@ -5,7 +5,7 @@
 //! each swapchain image owns its own present-wait semaphore. No CPU acquire
 //! fence is inserted into the ordinary frame path.
 use crate::*;
-use ash::{ext, khr, vk};
+use ash::{ext, khr, vk, vk::TaggedStructure};
 use ffi::*;
 use std::{
     cell::UnsafeCell,
@@ -69,10 +69,46 @@ struct FrameSlot {
     present_pending: AtomicBool,
 }
 
+enum SwapchainMaintenance {
+    Khr(khr::swapchain_maintenance1::Device),
+    Ext(ext::swapchain_maintenance1::Device),
+}
+
+impl SwapchainMaintenance {
+    fn new(instance: &ash::Instance, device: &Device) -> Self {
+        if device.swapchain_maintenance1_khr {
+            Self::Khr(khr::swapchain_maintenance1::Device::load(
+                instance,
+                &device.raw,
+            ))
+        } else {
+            Self::Ext(ext::swapchain_maintenance1::Device::load(
+                instance,
+                &device.raw,
+            ))
+        }
+    }
+
+    unsafe fn release_images(
+        &self,
+        info: &vk::ReleaseSwapchainImagesInfoKHR<'_>,
+    ) -> Result<(), vk::Result> {
+        match self {
+            Self::Khr(loader) => {
+                match (loader.fp().release_swapchain_images_khr)(loader.device(), info) {
+                    vk::Result::SUCCESS => Ok(()),
+                    error => Err(error),
+                }
+            }
+            Self::Ext(loader) => loader.release_swapchain_images(info),
+        }
+    }
+}
+
 struct SwapchainGeneration {
     raw: vk::SwapchainKHR,
     loader: khr::swapchain::Device,
-    maintenance: ext::swapchain_maintenance1::Device,
+    maintenance: SwapchainMaintenance,
     device: Arc<Device>,
     _surface: Arc<NativeSurface>,
     extent: vk::Extent2D,
@@ -203,8 +239,8 @@ impl SurfaceFrame {
                 return Err(error);
             }
         }
-        generation.maintenance.release_swapchain_images(
-            &vk::ReleaseSwapchainImagesInfoEXT::default()
+        generation.maintenance.release_images(
+            &vk::ReleaseSwapchainImagesInfoKHR::default()
                 .swapchain(generation.raw)
                 .image_indices(&[self.image]),
         )
@@ -219,7 +255,7 @@ impl SwapchainGeneration {
         old: Option<&Arc<Self>>,
     ) -> Result<Arc<Self>, String> {
         if !device.swapchain_enabled || !device.swapchain_maintenance1 {
-            return Err("window rendering requires VK_KHR_swapchain and VK_EXT_swapchain_maintenance1 with swapchainMaintenance1; headless rendering does not".into());
+            return Err("window rendering requires VK_KHR_swapchain and KHR/EXT swapchain maintenance1 with swapchainMaintenance1; headless rendering does not".into());
         }
         if !Arc::ptr_eq(&surface.instance, &device.adapter.instance) {
             return Err("surface and device were created from different Vulkan instances".into());
@@ -285,9 +321,8 @@ impl SwapchainGeneration {
             image_count = image_count.min(caps.max_image_count);
         }
         let slot_count = latency.min(image_count).max(1);
-        let loader = khr::swapchain::Device::new(&surface.instance.raw, &device.raw);
-        let maintenance =
-            ext::swapchain_maintenance1::Device::new(&surface.instance.raw, &device.raw);
+        let loader = khr::swapchain::Device::load(&surface.instance.raw, &device.raw);
+        let maintenance = SwapchainMaintenance::new(&surface.instance.raw, &device);
         let transform = if caps
             .supported_transforms
             .contains(vk::SurfaceTransformFlagsKHR::IDENTITY)
@@ -656,7 +691,7 @@ pub unsafe extern "C" fn at1HalCreateSurface(
         At1HalNativeSurfaceKind_Win32
             if enabled(&instance, khr::win32_surface::NAME) && !desc.surface.is_null() =>
         {
-            khr::win32_surface::Instance::new(&instance.entry, &instance.raw).create_win32_surface(
+            khr::win32_surface::Instance::load(&instance.entry, &instance.raw).create_win32_surface(
                 &vk::Win32SurfaceCreateInfoKHR::default()
                     .hinstance(desc.display as _)
                     .hwnd(desc.surface as _),
@@ -668,7 +703,7 @@ pub unsafe extern "C" fn at1HalCreateSurface(
                 && !desc.display.is_null()
                 && desc.window != 0 =>
         {
-            khr::xlib_surface::Instance::new(&instance.entry, &instance.raw).create_xlib_surface(
+            khr::xlib_surface::Instance::load(&instance.entry, &instance.raw).create_xlib_surface(
                 &vk::XlibSurfaceCreateInfoKHR::default()
                     .dpy(desc.display.cast())
                     .window(desc.window as _),
@@ -681,7 +716,7 @@ pub unsafe extern "C" fn at1HalCreateSurface(
                 && desc.window != 0
                 && desc.window <= u32::MAX as u64 =>
         {
-            khr::xcb_surface::Instance::new(&instance.entry, &instance.raw).create_xcb_surface(
+            khr::xcb_surface::Instance::load(&instance.entry, &instance.raw).create_xcb_surface(
                 &vk::XcbSurfaceCreateInfoKHR::default()
                     .connection(desc.display.cast())
                     .window(desc.window as u32),
@@ -693,7 +728,7 @@ pub unsafe extern "C" fn at1HalCreateSurface(
                 && !desc.display.is_null()
                 && !desc.surface.is_null() =>
         {
-            khr::wayland_surface::Instance::new(&instance.entry, &instance.raw)
+            khr::wayland_surface::Instance::load(&instance.entry, &instance.raw)
                 .create_wayland_surface(
                     &vk::WaylandSurfaceCreateInfoKHR::default()
                         .display(desc.display.cast())
@@ -748,7 +783,7 @@ pub unsafe extern "C" fn at1HalSurfaceGetCapabilities(
         return At1HalStatus_Error;
     }
     if !adapter.swapchain_enabled || !adapter.swapchain_maintenance1 {
-        eprintln!("[at1-vulkan] window rendering requires VK_EXT_swapchain_maintenance1 and its instance dependencies");
+        eprintln!("[at1-vulkan] window rendering requires KHR/EXT swapchain maintenance1 and its instance dependencies");
         return At1HalStatus_Error;
     }
     let loader = &surface.instance.surface_loader;
@@ -1144,12 +1179,12 @@ pub unsafe extern "C" fn at1HalSurfacePresent(surface: At1HalSurface) -> At1HalS
     let swapchains = [generation.raw];
     let indices = [frame.image];
     let fences = [slot.present_fence];
-    let mut present_fences = vk::SwapchainPresentFenceInfoEXT::default().fences(&fences);
+    let mut present_fences = vk::SwapchainPresentFenceInfoKHR::default().fences(&fences);
     let present = vk::PresentInfoKHR::default()
         .wait_semaphores(&semaphores)
         .swapchains(&swapchains)
         .image_indices(&indices)
-        .push_next(&mut present_fences);
+        .push(&mut present_fences);
     let result = {
         let _queue = generation.device.state.lock();
         generation
@@ -1290,14 +1325,21 @@ mod tests {
     ) -> (Arc<Instance>, At1HalSurface, ValidationOwner) {
         let entry =
             ash::Entry::load().expect("Vulkan loader is required for the WSI integration test");
-        let extensions = vec![
+        let mut extensions = vec![
             khr::surface::NAME,
             khr::get_surface_capabilities2::NAME,
-            ext::surface_maintenance1::NAME,
             ext::headless_surface::NAME,
             ext::debug_utils::NAME,
             ext::validation_features::NAME,
         ];
+        let available = entry.enumerate_instance_extension_properties(None).unwrap();
+        for name in [khr::surface_maintenance1::NAME, ext::surface_maintenance1::NAME] {
+            if available.iter().any(|extension| {
+                extension.extension_name_as_c_str().is_ok_and(|found| found == name)
+            }) {
+                extensions.push(name);
+            }
+        }
         let names: Vec<_> = extensions.iter().map(|name| name.as_ptr()).collect();
         let layers = [c"VK_LAYER_KHRONOS_validation".as_ptr()];
         let features = [vk::ValidationFeatureEnableEXT::SYNCHRONIZATION_VALIDATION];
@@ -1314,24 +1356,24 @@ mod tests {
             .user_data(Arc::as_ptr(&errors).cast_mut().cast());
         let app = vk::ApplicationInfo::default()
             .application_name(c"at1-native-wsi-test")
-            .api_version(vk::API_VERSION_1_3);
+            .api_version(vk::API_VERSION_1_4);
         let raw = entry
             .create_instance(
                 &vk::InstanceCreateInfo::default()
                     .application_info(&app)
                     .enabled_extension_names(&names)
                     .enabled_layer_names(&layers)
-                    .push_next(&mut validation_features)
-                    .push_next(&mut debug_info),
+                    .push(&mut validation_features)
+                    .push(&mut debug_info),
                 None,
             )
             .expect("EXT_headless_surface, maintenance1 and Khronos validation are required");
-        let loader = ext::debug_utils::Instance::new(&entry, &raw);
+        let loader = ext::debug_utils::Instance::load(&entry, &raw);
         let messenger = loader
             .create_debug_utils_messenger(&debug_info, None)
             .unwrap();
         let instance = Instance::test_from_raw(entry, raw, extensions);
-        let raw_surface = ext::headless_surface::Instance::new(&instance.entry, &instance.raw)
+        let raw_surface = ext::headless_surface::Instance::load(&instance.entry, &instance.raw)
             .create_headless_surface(&vk::HeadlessSurfaceCreateInfoEXT::default(), None)
             .unwrap();
         let surface = arc_handle(Arc::new(Surface {
