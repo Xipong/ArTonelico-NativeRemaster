@@ -934,7 +934,8 @@ void atlas_framebuffer_only_coverage() {
         }
         draw.source.geometry=std::move(geometry);
         if (format==0x13u) draw.source.atlas_cell=std::array{int(left),int(top),int(left+7),int(bottom)};
-        else draw.source.resource=scene_source::field_qmap_resource|0x0001000000110020ull;
+        // Use the authored kind 3 quad to isolate atlas coverage from the kind 1 partition.
+        else draw.source.resource=scene_source::field_qmap_resource|0x0003000000110020ull;
         draw.source.prim|=16u|256u;
         draw.source.image_source={image,0,0};
         draw.source.palette_source={{palette,0,0},0,256,0,0,scene_source::PaletteSource::Order::linear};
