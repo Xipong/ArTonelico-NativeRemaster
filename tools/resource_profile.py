@@ -409,6 +409,7 @@ def adapter_sources(project, runtime=None):
                  'native/at1_native_memory.hpp', 'native/at1_native_memory.cpp',
                  'native/at1_field_grid.hpp', 'native/at1_field_collision.hpp', 'native/at1_field_collision_source.hpp',
                  'native/at1_field_support.hpp',
+                 'native/at1_room_objects.hpp', 'native/at1_room_objects_source.hpp', 'tools/instrument_room_objects.py',
                  'native/at1_item_effects.hpp', 'native/at1_event_vm.hpp', 'native/at1_display_resources.hpp', 'native/at1_native_capture.hpp',
                  'native/at1_scene_registry.hpp', 'native/at1_scene_capture.hpp', 'native/at1_actor_projection.hpp',
                  'native/at1_surface_resources.hpp',

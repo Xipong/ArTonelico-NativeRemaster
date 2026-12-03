@@ -20,6 +20,7 @@ import resource_profile as profiles
 import instrument_display_units as display_source
 import instrument_hip_texture_units as hip_textures
 import instrument_pointer_units as pointer_source
+import instrument_room_objects as room_objects
 from instrument_fastboot_units import plain_path, read_inputs, load_binding, sha
 
 PROFILE = profiles.load_profile()
@@ -469,6 +470,8 @@ def validate(files, elf):
     validate_archive(files[OWNER].decode(), image)
     instrument_field_collision(files[COLLISION_OWNER].decode(), image)
     instrument_field_support(files[FIELD_SUPPORT_OWNER].decode(), image)
+    for unit in room_objects.SPANS:
+        room_objects.instrument_unit(files[unit].decode(), unit, image)
     display_source.validate(files, data)
     hip_textures.validate(files, data)
     text = files[OWNER].decode('utf-8')
@@ -663,6 +666,8 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         transformed[COLLISION_OWNER].decode(), collision_image).encode()
     transformed[FIELD_SUPPORT_OWNER] = instrument_field_support(
         transformed[FIELD_SUPPORT_OWNER].decode(), collision_image).encode()
+    for unit in room_objects.SPANS:
+        transformed[unit] = room_objects.instrument_unit(transformed[unit].decode(), unit, collision_image).encode()
     receipt=dict(format='at1-resource-aot-output-v1',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
@@ -691,6 +696,9 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                '0019F730':'publish native collision field after authored base cells and room overlays are complete',
                '001A6668':'native support under the actor footprint using the resolved collision field',
                '001A6F50':'retire layer covering loop used only by the replaced support query',
+               '001B2DA8':'select active room object membership without publishing a guest table',
+               '001B0B04':'retire active room membership after gameplay teardown',
+               '001AEDB8':'clear native active room membership at a field reset',
                **{f'{pc:08X}':'native field collision '+call for pc, _, _, call, _, _ in
                   COLLISION_FUNCTIONS + COLLISION_LIFETIME},
                '003DBF5C':'retire native geometry at actual SDK allocation free before coalescing',

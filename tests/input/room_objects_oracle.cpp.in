@@ -1,0 +1,175 @@
+#include "at1_room_objects_source.hpp"
+
+#include <initializer_list>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+namespace {
+
+constexpr std::uint32_t OldTable = 0x00D13E98, Room = 0x1200000, Stack = 0x1700000;
+constexpr std::uint32_t Candidate = 0x1300000, Flags = Candidate + 16, Height = Flags + 4;
+constexpr std::uint32_t Return = 0x100100, A = 0x1400000, B = A + 0x400, C = B + 0x400;
+std::vector<std::uint32_t> visits;
+bool yield_once;
+
+void check(bool valid, const char* message) {
+    if (!valid) throw std::runtime_error(message);
+}
+
+}
+
+namespace ps2 {
+
+alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
+bool g_watch_on = false;
+std::uint32_t g_watch_base{}, g_watch_end{};
+void watch_hit(std::uint32_t, std::uint32_t, const char*) { throw std::runtime_error("unexpected RAM watch"); }
+bool preempt(Cpu& c) {
+    c.budget = 100000;
+    return std::exchange(yield_once, false);
+}
+
+#define LOAD(N,T) T slow_ld##N(std::uint32_t) { throw std::runtime_error("unexpected I/O read"); }
+LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
+#define STORE(N,T) void slow_st##N(std::uint32_t,T) { throw std::runtime_error("unexpected I/O write"); }
+STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
+
+void unit_002F(Cpu& c, unsigned entry, unsigned) {
+    if (entry == 20) {
+        visits.push_back(c.r[4].w[0]);
+    } else if (entry == 6) {
+        const auto candidate = c.r[7].w[0];
+        const auto object = c.r[5].w[0];
+        visits.push_back(object);
+        st32(candidate, (ld32(candidate) << 1) + 1);
+        if (object == B) st32(c.r[10].w[0], 0x3f800000u);
+        if (object == C) st32(c.r[9].w[0], 8);
+        c.r[2].d[0] = object == C;
+    } else {
+        throw std::runtime_error("unexpected room object receiver");
+    }
+    c.pc = c.r[31].w[0];
+}
+
+#define ENTRIES \
+    switch (entry) { \
+    case 0x1B0B04: goto L_001B0B04; case 0x1B1238: goto L_001B1238; \
+    case 0x1B16A8: goto L_001B16A8; case 0x1B16E0: goto L_001B16E0; \
+    case 0x1B23E4: goto L_001B23E4; case 0x1B2DA8: goto L_001B2DA8; \
+    default: throw std::runtime_error("unexpected room object caller"); \
+    }
+
+void original(Cpu& c, unsigned entry, unsigned depth = 0) {
+    ENTRIES
+@ORIGINAL@
+}
+
+void native(Cpu& c, unsigned entry, unsigned depth = 0) {
+    ENTRIES
+@NATIVE@
+}
+
+}
+
+namespace {
+
+using namespace ps2;
+
+Cpu cpu(std::uint32_t argument = 0) {
+    Cpu c{};
+    c.r[4].w[0] = argument;
+    c.r[29].w[0] = Stack;
+    c.r[31].w[0] = Return;
+    c.budget = 100000;
+    return c;
+}
+
+void assign(std::initializer_list<std::pair<unsigned, std::uint32_t>> records) {
+    for (unsigned i = 0; i < 256; ++i) st32(Room + 4 + 4 * i, 0);
+    for (auto [slot, object] : records) st32(Room + 4 + slot * 4, object);
+    auto c = cpu(Room);
+    original(c, 0x1B2DA8);
+    auto n = cpu(Room);
+    native(n, 0x1B2DA8);
+    check(n.pc == Return, "native room activation did not return to the room loader");
+}
+
+struct Movement {
+    std::vector<std::uint32_t> tested;
+    std::uint32_t result, candidate, flags, height;
+    bool operator==(const Movement&) const = default;
+};
+
+Movement movement(bool host) {
+    st32(Candidate, 0);
+    st32(Flags, 4);
+    st32(Height, 0);
+    auto c = cpu();
+    c.r[6].w[0] = Candidate;
+    c.r[7].w[0] = Flags;
+    c.r[8].w[0] = Height;
+    visits.clear();
+    (host ? native : original)(c, 0x1B1238, 0);
+    check(c.pc == Return, "movement receiver did not return");
+    return {visits, c.r[2].w[0], ld32(Candidate), ld32(Flags), ld32(Height)};
+}
+
+std::vector<std::uint32_t> support(bool host, bool suspend = false) {
+    auto c = cpu();
+    visits.clear();
+    auto caller = host ? native : original;
+    if (suspend) {
+        c.budget = 40;
+        yield_once = true;
+    }
+    caller(c, 0x1B16A8, 0);
+    if (suspend) {
+        check(c.pc == (0x1B16E0 | kUnwind), "support missed the scheduler boundary");
+        caller(c, c.pc & ~kUnwind, 0);
+    }
+    check(c.pc == Return, "support receiver did not return");
+    return visits;
+}
+
+}
+
+int main() {
+    assign({{61, A}, {64, B}, {255, C}});
+    const auto retail_support = support(false, true);
+    check(retail_support == std::vector<std::uint32_t>({A, B, C}), "fixture missed ordered slots");
+    const auto retail_movement = movement(false);
+    check(retail_movement.tested == std::vector<std::uint32_t>({A, B}), "fixture missed early height exit");
+
+    for (unsigned i = 0; i < 256; ++i) st32(OldTable + 4 * i, C);
+    check(support(true, true) == retail_support, "native support lost source order across a yield");
+    check(movement(true) == retail_movement, "native movement changed early exit or mutations");
+
+    assign({{1, A}, {20, C}, {135, A}});
+    check(movement(true) == movement(false), "native movement changed contact flags or candidate");
+    for (auto key : {0u, A, B, C}) {
+        auto a = cpu(key), b = cpu(key);
+        original(a, 0x1B23E4);
+        native(b, 0x1B23E4);
+        check(b.r[2].d[0] == a.r[2].d[0], "script lookup changed the first matching slot");
+    }
+
+    state::Writer saved;
+    at1_room_objects_source::state(saved);
+    auto retire = cpu();
+    native(retire, 0x1B0B04);
+    check(support(true).empty(), "retirement left live room objects");
+    assign({{199, B}});
+    check(support(true) == std::vector<std::uint32_t>({B}), "same-address room reload reused stale membership");
+
+    state::Reader restored(saved.out.data(), saved.out.size());
+    at1_room_objects_source::state(restored);
+    check(support(true) == std::vector<std::uint32_t>({A, C, A}), "checkpoint lost active room objects");
+
+    state::Reader truncated(saved.out.data(), saved.out.size() - 1);
+    bool refused = false;
+    try { at1_room_objects_source::state(truncated); }
+    catch (const std::runtime_error&) { refused = true; }
+    check(refused && support(true) == std::vector<std::uint32_t>({A, C, A}),
+          "partial checkpoint mutated active room membership");
+}

@@ -110,6 +110,27 @@ def test_field_collision_retail_support(tmp_path, monkeypatch):
                    .replace('@TRIGONOMETRY@', trig))
     cpp_consumer(src, tmp_path, elf, avx=True)
 
+def test_retail_room_object_membership(tmp_path, monkeypatch):
+    elf, raw = private_inputs()
+    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
+    import instrument_resource_units as resources
+
+    image = resources.profiles.validate_elf(elf.read_bytes(), resources.PROFILE)
+    units = resources.room_objects
+    native = {}
+    for name in units.SPANS:
+        native[name] = units.instrument_unit((raw / name).read_text(), name, image)
+
+    spans = ((0x1B1238, 0x1B1334), (0x1B16A8, 0x1B1730), (0x1B23E4, 0x1B2420),
+             (0x1B2DA8, 0x1B2DF8), (0x1B0B04, 0x1B0B40))
+    original = (raw / 'unit_002C.cpp').read_text()
+    template = (ROOT / 'tests/input/room_objects_oracle.cpp.in').read_text()
+    src = tmp_path / 'room-objects-retail.cpp'
+    src.write_text(template.replace('@ORIGINAL@', ''.join(part(original, *span) for span in spans))
+                   .replace('@NATIVE@', ''.join(part(native['unit_002C.cpp'], *span) for span in spans)))
+    cpp_consumer(src, tmp_path)
+
+
 def test_field_retail_projection(tmp_path):
     _,raw=private_inputs()
     data=(raw/'unit_0016.cpp').read_bytes()
