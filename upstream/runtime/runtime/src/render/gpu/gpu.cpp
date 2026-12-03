@@ -4235,7 +4235,13 @@ void restore_display(const ::at1::display_resources::Turn *turn) {
 static void publish_target(const hw::SceneSurfaceBinding &target,
                            const ::at1::display_resources::Viewport &viewport,
                            const ::at1::display_resources::Clear &value,bool initializing,bool depth_write) {
-    flush_all();
+    const bool trace_bank=target.display_chart && hitch_history::enabled();
+    const auto source=ps2::renderer::input_source_frame();
+    {
+        const hitch_history::Scope flush(trace_bank ? "display-bank-flush-batch" : nullptr,"window",source,
+                                        target.color,g_batch.prims.size()/kPrimWords,std::chrono::microseconds(250));
+        flush_all();
+    }
     hw::scene_surface_binding(target);
     hw::SceneBatch clear{};
     hw::SceneMaterial material{};
@@ -4259,12 +4265,21 @@ static void publish_target(const hw::SceneSurfaceBinding &target,
     clear.color_format=target.color_format;clear.depth_format=target.depth_format;
     clear.zte=clear.zwrite=depth_write;
     clear.minx=int(left);clear.miny=int(top);clear.maxx=int(right);clear.maxy=int(bottom);
-    clear.frame=frame_count();clear.input_source=ps2::renderer::input_source_frame();
+    clear.frame=frame_count();clear.input_source=source;
     clear.color_resource=target.color;clear.depth_resource=target.depth;
     clear.initialize_surfaces=initializing;
+    clear.trace_display_bank=trace_bank;
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-    hw::scene_display_target(clear);
-    if(value.enabled)hw::scene_batch(clear,false);
+    {
+        const hitch_history::Scope bind(trace_bank ? "display-bank-bind-target" : nullptr,"window",source,
+                                       target.color,target.depth,std::chrono::microseconds(250));
+        hw::scene_display_target(clear);
+    }
+    if(value.enabled) {
+        const hitch_history::Scope record(trace_bank ? "display-bank-record-clear" : nullptr,"window",source,
+                                         target.color,target.depth,std::chrono::microseconds(250));
+        hw::scene_batch(clear,false);
+    }
 }
 
 void publish_display(const ::at1::display_resources::Turn &turn) {
@@ -4275,11 +4290,18 @@ void publish_display(const ::at1::display_resources::Turn &turn) {
         throw std::logic_error("invalid authored display resource");
     g_native_display=turn;
     std::array<hw::SceneSurfaceBinding,2> bindings{};
-    for(unsigned bank=0;bank<2;++bank) {
-        bindings[bank]={turn.resources->colors[bank].value,turn.resources->depth.value,
-            PSMCT24,PSMZ16S,turn.resources->spec.width,turn.resources->spec.height};
-        hw::scene_surface_binding(bindings[bank]);
-        hw::scene_surface_owner(bindings[bank].color,turn.resources);
+    const auto source_frame=ps2::renderer::input_source_frame();
+    const auto flags=turn.draw_bank | (unsigned(turn.initializing)<<1) | (unsigned(turn.clear.enabled)<<2);
+    hitch_history::mark("display-bank-selection","window",source_frame,turn.resources->colors[turn.draw_bank].value,flags);
+    {
+        const hitch_history::Scope bind("display-bank-bind-resources","window",source_frame,
+                                       turn.source_counter,turn.draw_bank,std::chrono::microseconds(250));
+        for(unsigned bank=0;bank<2;++bank) {
+            bindings[bank]={turn.resources->colors[bank].value,turn.resources->depth.value,
+                PSMCT24,PSMZ16S,turn.resources->spec.width,turn.resources->spec.height};
+            hw::scene_surface_binding(bindings[bank]);
+            hw::scene_surface_owner(bindings[bank].color,turn.resources);
+        }
     }
     publish_target(bindings[turn.draw_bank],turn.viewport,turn.clear,turn.initializing,true);
 }
