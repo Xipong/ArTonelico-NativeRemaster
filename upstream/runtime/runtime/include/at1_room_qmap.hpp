@@ -64,7 +64,7 @@ struct Segment {
     // Sorted once as the authored room is registered. Slots in this array
     // are stable from the first bind until room retirement.
     std::vector<TextureMembers> textures;
-    mutable std::shared_ptr<Roster> draws;
+    mutable std::shared_ptr<const Roster> draws;
     mutable std::uint64_t device{};
     mutable std::vector<unsigned> changed;
     mutable MemberFlags pending_textures;
@@ -145,37 +145,38 @@ struct Segment {
         next.bindings[binding]=std::move(group);
     }
 
-    std::shared_ptr<const Roster> bind(Cpu &c,unsigned display,unsigned first) const {
+    const std::shared_ptr<const Roster> &bind(Cpu &c,unsigned display,unsigned first) const {
         const auto next_device=at1_tim2_transfer::publication_epoch.load(std::memory_order_acquire);
+        std::shared_ptr<Roster> edit;
         if(!draws || reset_bindings || device!=next_device) {
-            auto next=std::make_shared<Roster>();
-            if(draws)next->order=draws->order;
+            edit=std::make_shared<Roster>();
+            if(draws)edit->order=draws->order;
             else {
                 auto order=std::make_shared<Roster::Order>(tiles.size());
                 for(unsigned i=0;i<textures.size();++i)
                     for(unsigned j=0;j<textures[i].members.size();++j)
                         (*order)[textures[i].members[j]]={i,j};
-                next->order=std::move(order);
+                edit->order=std::move(order);
             }
-            next->bindings.resize(textures.size());
+            edit->bindings.resize(textures.size());
             reset_bindings=false;
             for(unsigned i=0;i<textures.size();++i) {
-                refresh(*next,i,ready(textures[i].texture));
+                refresh(*edit,i,ready(textures[i].texture));
                 textures[i].dirty=false;
             }
             changed.clear();
-            draws=std::move(next);
             device=next_device;
         } else if(!changed.empty()) {
-            if(draws.use_count()!=1)draws=std::make_shared<Roster>(*draws);
+            edit=std::make_shared<Roster>(*draws);
             for(auto i:changed) {
-                refresh(*draws,i,ready(textures[i].texture));
+                refresh(*edit,i,ready(textures[i].texture));
                 textures[i].dirty=false;
             }
             changed.clear();
         }
-        const auto binding=(*draws->order)[first].binding;
-        if(!draws->bindings[binding]) {
+        const auto &current=edit ? *edit : *draws;
+        const auto binding=(*current.order)[first].binding;
+        if(!current.bindings[binding]) {
             const auto texture=textures[binding].texture;
             if(!at1_texture_manager::image_ready(texture))
                 at1_texture_manager::ensure(c,texture,false,0,display);
@@ -185,9 +186,10 @@ struct Segment {
                 at1_texture_manager::ensure(c,texture,true,bank,display);
                 st16(texture+306,bank);
             }
-            if(draws.use_count()!=1)draws=std::make_shared<Roster>(*draws);
-            refresh(*draws,binding,true);
+            if(!edit)edit=std::make_shared<Roster>(*draws);
+            refresh(*edit,binding,true);
         }
+        if(edit)draws=std::move(edit);
         return draws;
     }
 };

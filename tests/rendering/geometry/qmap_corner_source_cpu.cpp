@@ -530,6 +530,21 @@ static void exercise_registered_room_qmap() {
     check((*held)[0].lifetime!=old_lifetime,
           "reusing the same source address starts a new room lifetime");
     rooms.clear();
+    // A cold binding in two different flag words must split the range at its
+    // first use. Admitting it once unblocks both placements, not just that word.
+    constexpr unsigned long_count=130;
+    st16(owner+16,long_count);
+    for(unsigned i=1;i<long_count;++i) {
+        std::memcpy(PS2_RAM+roster+48*i,PS2_RAM+roster,48);
+        if(i==64 || i==128)st32(roster+48*i+36,meshes+128*5);
+    }
+    at1_tim2_transfer::invalidate(cold);
+    rooms.publish(owner);
+    run(0,100000);check(count_seen==64 && !at1_texture_manager::image_ready(cold),
+          "room stops at the first unpublished material after slot 63");
+    run(64,100000);check(count_seen==66 && (*held)[64].image_source==(*held)[128].image_source,
+          "one material publication completes both cold runs in order");
+    rooms.clear();
     at1_geometry::world_room_submit.store(nullptr);
     screen_source::submit_material.store(nullptr);
     held.reset();
