@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -120,6 +121,7 @@ struct File {
 
 Reader reader;
 std::array<std::optional<File>, slot_count> opened;
+std::uint64_t pending_slots{};
 
 std::uint32_t address(unsigned index) { return slot_base + index * slot_size; }
 
@@ -142,27 +144,29 @@ std::string_view guest_name(std::uint32_t at) {
     return end ? std::string_view(start, end) : std::string_view{};
 }
 
-bool movie_name(std::string_view name) {
-    const auto stem = name.substr(0, name.find(';'));
-    if (stem.size() < 4) return false;
-    const auto suffix = stem.substr(stem.size() - 4);
-    return suffix[0] == '.' && (suffix[1] == 's' || suffix[1] == 'S') &&
-           (suffix[2] == 'f' || suffix[2] == 'F') && (suffix[3] == 'd' || suffix[3] == 'D');
-}
-
-bool finish(Cpu &cpu, std::uint32_t result = 0) {
+void finish(Cpu &cpu, std::uint32_t result = 0) {
     cpu.r[2].sd[0] = static_cast<std::int32_t>(result);
     cpu.pc = cpu.r[31].w[0];
-    return true;
 }
 
 bool aligned_file(const disc::NativeFile &source) {
     return source.read && source.size != 0 && source.size <= UINT32_MAX && source.size % disc::kSector == 0;
 }
 
-void discard(File &file) {
+constexpr std::uint64_t slot_bit(unsigned index) { return std::uint64_t{1} << index; }
+
+void begin_read(unsigned index, Range range) {
+    auto &file = *opened[index];
+    file.pending.emplace(reader.submit(file.source, range));
+    file.status = Status::pending;
+    pending_slots |= slot_bit(index);
+}
+
+void discard(unsigned index) {
+    auto &file = *opened[index];
     if (file.pending) file.pending->canceled->store(true);
     file.pending.reset();
+    pending_slots &= ~slot_bit(index);
 }
 
 bool valid(const File &file, Range range) {
@@ -172,16 +176,17 @@ bool valid(const File &file, Range range) {
            range.requested >= range.size / disc::kSector && range.requested <= INT32_MAX;
 }
 
-void complete(File &file, bool block) {
-    if (!file.pending) return;
+void complete(unsigned index, bool block) {
+    auto &file = *opened[index];
     if (!disc::native_read_current(file.source.mount)) {
-        discard(file);
+        discard(index);
         file.status = Status::error;
         return;
     }
     if (!block && file.pending->result.wait_for(std::chrono::seconds::zero()) != std::future_status::ready) return;
     auto pending = std::move(*file.pending);
     file.pending.reset();
+    pending_slots &= ~slot_bit(index);
     try {
         const auto bytes = pending.result.get();
         if (bytes.size() != pending.range.size || !valid(file, pending.range))
@@ -197,50 +202,42 @@ void complete(File &file, bool block) {
 
 }
 
-bool exists(Cpu &cpu) {
+void exists(Cpu &cpu) {
     const auto name = guest_name(cpu.r[4].w[0]);
-    if (!movie_name(name)) return false;
     return finish(cpu, aligned_file(disc::open_native_movie(std::string(name))));
 }
 
-bool size(Cpu &cpu) {
+void size(Cpu &cpu) {
     const auto name = guest_name(cpu.r[4].w[0]);
-    if (!movie_name(name)) return false;
     const auto file = disc::open_native_movie(std::string(name));
     return finish(cpu, aligned_file(file) ? static_cast<std::uint32_t>(file.size) : 0u);
 }
 
-bool open(Cpu &cpu) {
+void open(Cpu &cpu) {
     const auto name = guest_name(cpu.r[4].w[0]);
-    if (!movie_name(name)) return false;
     if (cpu.r[6].w[0] != 0) return finish(cpu);
     auto source = disc::open_native_movie(std::string(name));
     if (!aligned_file(source)) return finish(cpu);
     for (unsigned index = slot_count; index-- > 0;) {
-        const auto at = address(index);
-        if (ld8(at) != 0) continue;
-        if (opened[index]) discard(*opened[index]);
+        if (opened[index]) continue;
         opened[index].emplace(File{std::string(name), std::move(source), Status::idle, 0, 0, {}});
-        fill_ram(at, 0, slot_size);
-        st8(at, 1);
-        return finish(cpu, at);
+        return finish(cpu, address(index));
     }
     return finish(cpu);
 }
 
-bool close(Cpu &cpu) {
-    const auto at = cpu.r[4].w[0];
-    auto *file = owned(at);
-    if (!file) return false;
-    discard(*file);
-    opened[*slot_index(at)].reset();
-    fill_ram(at, 0, slot_size);
+void close(Cpu &cpu) {
+    const auto index = slot_index(cpu.r[4].w[0]);
+    if (index && opened[*index]) {
+        discard(*index);
+        opened[*index].reset();
+    }
     return finish(cpu);
 }
 
-bool seek(Cpu &cpu) {
+void seek(Cpu &cpu) {
     auto *file = owned(cpu.r[4].w[0]);
-    if (!file) return false;
+    if (!file) return finish(cpu);
     const auto amount = static_cast<std::int32_t>(cpu.r[5].w[0]);
     std::int64_t sectors = file->cursor / disc::kSector;
     switch (cpu.r[6].w[0]) {
@@ -255,93 +252,95 @@ bool seek(Cpu &cpu) {
     return finish(cpu, static_cast<std::uint32_t>(sectors));
 }
 
-bool tell(Cpu &cpu) {
+void tell(Cpu &cpu) {
     auto *file = owned(cpu.r[4].w[0]);
-    return file && finish(cpu, static_cast<std::uint32_t>(file->cursor / disc::kSector));
+    finish(cpu, file ? static_cast<std::uint32_t>(file->cursor / disc::kSector) : 0u);
 }
 
-bool read(Cpu &cpu) {
-    auto *file = owned(cpu.r[4].w[0]);
-    if (!file) return false;
+void read(Cpu &cpu) {
+    const auto index = slot_index(cpu.r[4].w[0]);
+    if (!index || !opened[*index]) return finish(cpu);
+    auto &file = *opened[*index];
     const auto sectors = static_cast<std::int32_t>(cpu.r[5].w[0]);
     const auto buffer = cpu.r[6].w[0];
-    if (!buffer || sectors < 0 || file->status == Status::pending) return finish(cpu);
+    if (!buffer || sectors < 0 || file.status == Status::pending) return finish(cpu);
+    if (!disc::native_read_current(file.source.mount)) {
+        file.status = Status::error;
+        return finish(cpu);
+    }
     if (!sectors) {
-        file->status = Status::ready;
+        file.status = Status::ready;
         return finish(cpu);
     }
-    if (!disc::native_read_current(file->source.mount)) {
-        file->status = Status::error;
-        return finish(cpu);
-    }
-    const auto position = std::min(file->cursor, file->source.size);
-    const auto remaining = (file->source.size - position) / disc::kSector;
+    const auto position = std::min(file.cursor, file.source.size);
+    const auto remaining = (file.source.size - position) / disc::kSector;
     const auto admitted = static_cast<std::uint32_t>(std::min<std::uint64_t>(sectors, remaining));
     const Range range{static_cast<std::uint32_t>(position), admitted * disc::kSector, ram_address::offset(buffer),
                       static_cast<std::uint32_t>(sectors)};
-    if (!valid(*file, range)) {
-        file->status = Status::error;
+    if (!valid(file, range)) {
+        file.status = Status::error;
         return finish(cpu);
     }
     try {
-        file->pending.emplace(reader.submit(file->source, range));
+        begin_read(*index, range);
     } catch (const std::exception &) {
-        file->status = Status::error;
+        file.status = Status::error;
         return finish(cpu);
     }
-    file->status = Status::pending;
     if (ld32(synchronous_reads) != 1) return finish(cpu, admitted);
-    complete(*file, true);
-    return finish(cpu, file->status == Status::ready ? static_cast<std::uint32_t>(sectors) : 0u);
+    complete(*index, true);
+    return finish(cpu, file.status == Status::ready ? static_cast<std::uint32_t>(sectors) : 0u);
 }
 
-bool pump(Cpu &cpu) {
-    auto *file = owned(cpu.r[4].w[0]);
-    if (!file) return false;
-    complete(*file, false);
+void pump(Cpu &cpu) {
+    // The device callback is invoked even when no stream is waiting. The
+    // native owner only visits accepted decoder requests, in original order.
+    for (auto work = pending_slots; work; work &= work - 1)
+        complete(std::countr_zero(work), false);
     cpu.pc = cpu.r[31].w[0];
-    return true;
 }
 
-bool stop(Cpu &cpu) {
-    auto *file = owned(cpu.r[4].w[0]);
-    if (!file) return false;
-    if (file->status >= Status::pending) {
-        discard(*file);
-        file->status = Status::idle;
-        file->completed = 0;
+void stop(Cpu &cpu) {
+    const auto index = slot_index(cpu.r[4].w[0]);
+    if (index && opened[*index] && opened[*index]->status >= Status::pending) {
+        discard(*index);
+        opened[*index]->status = Status::idle;
+        opened[*index]->completed = 0;
     }
     return finish(cpu);
 }
 
-bool status(Cpu &cpu) {
+void status(Cpu &cpu) {
     auto *file = owned(cpu.r[4].w[0]);
-    return file && finish(cpu, static_cast<std::uint32_t>(file->status));
+    if (!file) return finish(cpu);
+    const auto value = disc::native_read_current(file->source.mount) ? file->status : Status::error;
+    finish(cpu, static_cast<std::uint32_t>(value));
 }
 
-bool completed_bytes(Cpu &cpu) {
+void completed_bytes(Cpu &cpu) {
     auto *file = owned(cpu.r[4].w[0]);
-    return file && finish(cpu, file->status == Status::ready ? static_cast<std::uint32_t>(file->completed) : 0);
+    finish(cpu, file && file->status == Status::ready && disc::native_read_current(file->source.mount)
+                   ? static_cast<std::uint32_t>(file->completed) : 0u);
 }
 
-bool control(Cpu &cpu) {
+void control(Cpu &cpu) {
     const auto command = cpu.r[5].w[0];
     if (command == 203 || command == 205) {
         const auto name = guest_name(cpu.r[4].w[0]);
-        if (!movie_name(name)) return false;
         return finish(cpu, disc::native_movie_sector(std::string(name)).value_or(0));
     }
     const auto *file = owned(cpu.r[4].w[0]);
-    if (!file) return false;
+    if (!file) return finish(cpu);
     if (command == 200) return finish(cpu, static_cast<std::uint32_t>(file->completed >> 32));
     if (command == 201) return finish(cpu, static_cast<std::uint32_t>(file->completed));
     return finish(cpu, command == 299);
 }
 
 void reset() {
-    for (auto &file : opened) {
-        if (file) discard(*file);
-        file.reset();
+    for (unsigned index = 0; index != slot_count; ++index) {
+        if (!opened[index]) continue;
+        discard(index);
+        opened[index].reset();
     }
 }
 
@@ -354,6 +353,8 @@ void source_state(ps2::state::Stream &stream) {
         stream.pod(active);
         if (!active) continue;
         auto &file = stream.saving() ? *slot : slot.emplace();
+        if (stream.saving() && !disc::native_read_current(file.source.mount))
+            throw std::runtime_error("movie layout changed during checkpoint");
         const auto length = stream.count(file.name.size());
         if (!length || length >= path_limit) throw std::runtime_error("invalid movie path in checkpoint");
         if (stream.loading()) file.name.resize(length);
@@ -365,9 +366,9 @@ void source_state(ps2::state::Stream &stream) {
         stream.pod(file.completed);
         if (stream.loading()) {
             file.source = disc::open_native_movie(file.name);
-            if (!movie_name(file.name) || !aligned_file(file.source) || size != file.source.size ||
+            if (!aligned_file(file.source) || size != file.source.size ||
                 file.status > Status::error || file.cursor > size * 2 || file.cursor % disc::kSector ||
-                file.completed % disc::kSector || ld8(address(index)) != 1)
+                file.completed % disc::kSector)
                 throw std::runtime_error("invalid movie file checkpoint");
         }
         if (file.status != Status::pending) continue;
@@ -379,7 +380,7 @@ void source_state(ps2::state::Stream &stream) {
         if (stream.loading()) {
             if (!valid(file, range))
                 throw std::runtime_error("invalid movie read checkpoint");
-            file.pending.emplace(reader.submit(file.source, range));
+            begin_read(index, range);
         }
     }
 }
