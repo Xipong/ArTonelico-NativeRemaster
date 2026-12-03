@@ -17,6 +17,7 @@
 #include "at1_archive_io.hpp"
 #include "at1_event_vm.hpp"
 #include "at1_mono_audio.hpp"
+#include "at1_card_service.hpp"
 #include "dmac.hpp"
 #include "graphics_sync.hpp"
 #include "vif.hpp"
@@ -622,7 +623,7 @@ std::uint32_t video_options() { return g_video_options.load(std::memory_order_re
 namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t kStateVersion = 37;
+constexpr std::uint32_t kStateVersion = 38;
 
 enum class TimelineOperation { state, elf, boot };
 
@@ -703,6 +704,7 @@ void retire_native_timeline(bool replacing_elf) {
     at1_model_collection::reset();
     at1_event_vm::reset();
     at1_mono_audio::reset();
+    if (replacing_elf) at1_card_service::reset();
     if (replacing_elf) at1_scene_registry::actors.clear();
     scene_source::world_epoch.fetch_add(1,std::memory_order_acq_rel);
     // ELF and state loads may replace RAM without going through guest stores.
@@ -772,6 +774,7 @@ void machine_state(state::Stream &s) {
     at1_mono_audio::source_state(s);
     sif::state(s);
     at1_archive_io::source_state(s);
+    at1_card_service::state(s);
     auto effect=s.saving() ? at1_effect_graph_cut::snapshot(g_cpu) : at1_effect_graph_cut::Snapshot{};
     s.tag("effect-continuation");
     s.pod(effect.active);s.pod(effect.root_sp);s.pod(effect.owner);s.pod(effect.caller);s.pod(effect.guest);

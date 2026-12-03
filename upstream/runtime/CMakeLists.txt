@@ -174,6 +174,8 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_mono_audio.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_native_controller.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_native_controller.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_card_service.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_card_service.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_audio_trace.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_hse_owner_epoch.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_hse_timeline.hpp"
@@ -266,6 +268,7 @@ else()
         runtime/src/iop/native_adx.cpp
         runtime/src/iop/at1_mono_audio.cpp
         runtime/src/iop/sio2.cpp
+        runtime/src/iop/card_filesystem.cpp
         runtime/src/iop/io.cpp
         runtime/src/iop/cdvd.cpp
         runtime/src/iop/sif.cpp

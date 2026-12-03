@@ -23,7 +23,7 @@ Each newly opened controller also has its own connection gate. Both ports wait f
 
 The [game controller adapter](../../../native/at1_native_controller.cpp) reads the latched port 0 sample when the game calls its controller tick. The report reaches authored button edges, stick calibration, repeat, and vibration pattern functions at their existing call sites. Authored vibration amplitudes reach the host motors directly. Opening and reconnecting first clear the game’s previous input state. Detaching or closing stops the motors. The original film button getter uses the same current report.
 
-The [controller source transform](../../../tools/instrument_controller_units.py) verifies the retail ELF, the AOT input and vibration boundaries, and the controller module entry in the retail load order. It replaces that module registration and the calls used by this game to negotiate, poll, and deliver vibration through Dbc. The memory card has its own SIO2 and Dbc consumers and still loads those services. The [controller tests](../../../tests/input/test_native_controller.py) cover the host snapshot and both retail AOT boundaries.
+The [controller source transform](../../../tools/instrument_controller_units.py) verifies the retail ELF, the AOT input and vibration boundaries, and the controller module entry in the retail load order. It replaces that module registration and the calls used by this game to negotiate, poll, and deliver vibration through Dbc. The [game’s memory card](../../runtime/native-iop-memory.md#игровые-операции-карты-памяти) has a separate file service. The [controller tests](../../../tests/input/test_native_controller.py) cover the host snapshot and both retail AOT boundaries.
 
 ## Verify and stage a change
 

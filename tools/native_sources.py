@@ -154,6 +154,7 @@ SLICE_NATIVE_SOURCES = {
     'at1_native_lzr.cpp', 'at1_native_strings.hpp', 'at1_native_strings.cpp',
     'at1_native_memory.hpp', 'at1_native_memory.cpp', *AUDIO_PROJECT_ADAPTERS,
     'at1_native_controller.hpp', 'at1_native_controller.cpp',
+    'at1_card_service.hpp', 'at1_card_service.cpp',
     'at1_field_grid.hpp', 'at1_field_collision.hpp', 'at1_field_collision_source.hpp', 'at1_field_support.hpp',
     'at1_room_objects.hpp', 'at1_room_objects_source.hpp', 'at1_room_volume_index.hpp',
     'at1_room_tick.hpp', 'at1_room_tick_source.hpp',

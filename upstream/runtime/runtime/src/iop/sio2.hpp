@@ -1,5 +1,7 @@
 #pragma once
 
+#include "card_filesystem.hpp"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -31,6 +33,16 @@ struct ControllerSample {
 ControllerSample controller_sample(unsigned port);
 bool set_controller_motors(unsigned port, bool small, std::uint8_t large);
 std::uint16_t rumble(int pad);
+card::Result card_capacity();
+card::Result list_card_files(std::string_view pattern, std::size_t skip, std::span<card::Entry> entries);
+card::Status stat_card_file(std::string_view path, card::Entry &entry);
+card::Result read_card_data(std::string_view path, std::size_t offset, std::span<std::uint8_t> destination);
+card::Result write_card_data(std::string_view path, std::size_t offset, std::span<const std::uint8_t> source);
+card::Status create_card_file(std::string_view path);
+card::Status create_card_directory(std::string_view path);
+card::Status set_card_directory_mode(std::string_view path, std::uint16_t mode);
+card::Status delete_card_entry(std::string_view path);
+card::Status format_card(bool formatted);
 void flush_cards();
 void flush_cards_now(bool hurry);
 bool card_image(std::vector<std::uint8_t> &out, bool wait);

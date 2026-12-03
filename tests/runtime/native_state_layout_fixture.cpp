@@ -7,6 +7,7 @@
 #include "at1_hip_textures.hpp"
 #include "at1_actor_projection.hpp"
 #include "at1_battle_targets_source.hpp"
+#include "at1_card_service.hpp"
 #include "at1_field_collision.hpp"
 #include "at1_field_rooms.hpp"
 #include "at1_game_cadence.hpp"
@@ -14,6 +15,7 @@
 #include "at1_model_collection.hpp"
 #include "at1_room_objects_source.hpp"
 #include "at1_scene_registry.hpp"
+#include "iop/sio2.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include <atomic>
@@ -65,6 +67,19 @@ void source_state(ps2::state::Stream &s) { s.tag("afs-audio"); }
 namespace at1_archive_io {
 void reset() {}
 void source_state(ps2::state::Stream &s) { s.tag("rpk-read"); bool active=false; s.pod(active); }
+}
+namespace iop::sio2 {
+[[noreturn]] void unexpected_card_io() { throw std::runtime_error("unexpected mounted card access"); }
+card::Result card_capacity() { unexpected_card_io(); }
+card::Result list_card_files(std::string_view, std::size_t, std::span<card::Entry>) { unexpected_card_io(); }
+card::Status stat_card_file(std::string_view, card::Entry &) { unexpected_card_io(); }
+card::Result read_card_data(std::string_view, std::size_t, std::span<std::uint8_t>) { unexpected_card_io(); }
+card::Result write_card_data(std::string_view, std::size_t, std::span<const std::uint8_t>) { unexpected_card_io(); }
+card::Status create_card_file(std::string_view) { unexpected_card_io(); }
+card::Status create_card_directory(std::string_view) { unexpected_card_io(); }
+card::Status set_card_directory_mode(std::string_view, std::uint16_t) { unexpected_card_io(); }
+card::Status delete_card_entry(std::string_view) { unexpected_card_io(); }
+card::Status format_card(bool) { unexpected_card_io(); }
 }
 namespace at1_scene_lists::stage_environment {
 void source_state(ps2::state::Stream &s) { s.tag("stageenv"); s.count(0); }

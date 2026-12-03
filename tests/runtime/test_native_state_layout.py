@@ -44,7 +44,7 @@ def built_state_machine(tmp_path_factory):
     root = tmp_path_factory.mktemp('production-state-layout')
     sources = [P / 'tests/runtime/native_state_layout_fixture.cpp', *(P / 'native' / name for name in (
         'at1_native_resources.cpp', 'at1_resource_package.cpp', 'at1_resource_file.cpp',
-        'at1_native_lzr.cpp', 'at1_native_strings.cpp'))]
+        'at1_native_lzr.cpp', 'at1_native_strings.cpp', 'at1_card_service.cpp'))]
     inputs = [R / 'src/system.cpp', R / 'include/ps2/state.hpp', R / 'include/ps2/cpu.hpp',
               R / 'include/ps2/memory.hpp', R / 'include/at1_display_source.hpp',
               R / 'include/at1_hip_textures.hpp', R / 'include/at1_model_collection.hpp', R / 'include/at1_tim2_transfer.hpp',
@@ -59,7 +59,7 @@ def built_state_machine(tmp_path_factory):
                   'at1_room_tick_source.hpp',
                   'at1_field_collision.hpp', 'at1_field_grid.hpp', 'at1_geometry.hpp',
                   'at1_hse_timeline.hpp', 'at1_room_objects.hpp', 'at1_room_objects_source.hpp',
-                  'at1_scene_registry.hpp')), *sources]
+                  'at1_scene_registry.hpp', 'at1_card_service.hpp')), *sources]
     hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
     source = inputs[0].read_text()
     body = re.search(r'^void machine_state\(state::Stream &s\) \{.*?^\}', source, re.M | re.S)[0]
