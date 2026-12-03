@@ -359,6 +359,9 @@ inline bool valid(const WorldGeometry &geometry) noexcept {
     }
     return true;
 }
+inline bool valid(const WorldMeshResource &source) noexcept {
+    return source.resource && source.lifetime && source.geometry && valid_lease(*source.geometry);
+}
 inline bool valid(const WorldDraw &draw,const Camera *sample=nullptr) noexcept {
     if(draw.material_only)
         return draw.resource && draw.instance && draw.lifetime && draw.material && !draw.geometry && !draw.program && !draw.tex0;

@@ -88,6 +88,7 @@ void image_state(state::Stream &stream) {
 // These endpoints only satisfy registrations made by renderer::init.
 // Reject unexpected work instead of simulating a renderer operation.
 void prepare_world_geometry(const scene_source::WorldMeshResource &){std::abort();}
+void prepare_world_geometry_batch(std::span<const scene_source::WorldMeshResource>){std::abort();}
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &){std::abort();}
 bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue>>,
                       std::span<std::array<std::uint32_t,2>>){std::abort();}

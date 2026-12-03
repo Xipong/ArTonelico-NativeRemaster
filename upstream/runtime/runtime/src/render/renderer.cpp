@@ -180,7 +180,8 @@ struct SurfaceUploadWork {
           surround(value.surround),rgb(value.rgb.begin(),value.rgb.end()) {}
 };
 using WorldPreparation=std::variant<std::shared_ptr<scene_source::WorldUvValue>,scene_source::WorldMeshResource,
-                                    ImageUploadWork,ImageRetirement,::at1::display_resources::Turn,SurfaceUploadWork,::at1::surface_resources::Turn>;
+                                    ImageUploadWork,ImageRetirement,::at1::display_resources::Turn,SurfaceUploadWork,
+                                    ::at1::surface_resources::Turn,at1_geometry::WorldMeshBatch>;
 // A field transition can prepare hundreds of resources while the preceding
 // frame is rendering. Give those preparations their own space and allow two
 // source bursts of draws. Both streams deliver through the same ordered bus;
@@ -465,10 +466,18 @@ bool prepare_world_uv(Cpu &,unsigned,const std::shared_ptr<scene_source::WorldUv
 }
 
 bool prepare_world_geometry(const scene_source::WorldMeshResource &source) {
-    if (!gpu_on() || !source.resource || !source.lifetime || !source.geometry ||
-        !scene_source::valid_lease(*source.geometry)) return false;
+    if (!gpu_on() || !scene_source::valid(source)) return false;
     if (!queue::active()) { gpu::prepare_world_geometry(source); return true; }
     return submit_world_work(g_world_preparations,2,WorldPreparation{source});
+}
+
+bool prepare_world_geometry_batch(at1_geometry::WorldMeshBatch &&sources) {
+    if(sources.size()==1)return prepare_world_geometry(sources.front());
+    if(!gpu_on() || sources.empty() || sources.size()>at1_geometry::world_mesh_batch_limit ||
+       !std::ranges::all_of(sources,[](const auto &source) {return scene_source::valid(source);}))return false;
+    if(!queue::active()) {gpu::prepare_world_geometry_batch(sources);return true;}
+    constexpr auto marker=std::variant_size_v<WorldPreparation>;
+    return submit_world_work(g_world_preparations,marker,WorldPreparation{std::move(sources)});
 }
 
 bool submit_source_image(Cpu &,unsigned,const at1_tim2_transfer::Upload &source) {
@@ -495,7 +504,8 @@ bool submit_surface_image(Cpu &,const at1_backdrop_source::SurfaceImage &source)
 
 void consume_world_geometry(const queue::Header &header,const std::uint8_t *payload) {
     using namespace authored_scene::transport;
-    if (header.bytes!=sizeof(Ticket) || header.arg1>7) throw std::logic_error("invalid world scene marker");
+    if (header.bytes!=sizeof(Ticket) || header.arg1>std::variant_size_v<WorldPreparation>)
+        throw std::logic_error("invalid world scene marker");
     Ticket ticket;
     std::memcpy(&ticket,payload,sizeof ticket);
     // A resize can revoke the raster target while preserving ordered material
@@ -539,10 +549,9 @@ void consume_world_geometry(const queue::Header &header,const std::uint8_t *payl
                 apply_native_display(*value);
             else if(const auto *value=std::get_if<::at1::surface_resources::Turn>(&work.group))
                 apply_native_surface(*value);
-            else {
-                const auto &surface=std::get<SurfaceUploadWork>(work.group);
-                gpu::upload_surface_rgb24(surface.target.value,surface.width,surface.height,surface.rgb,surface.surround);
-            }
+            else if(const auto *surface=std::get_if<SurfaceUploadWork>(&work.group))
+                gpu::upload_surface_rgb24(surface->target.value,surface->width,surface->height,surface->rgb,surface->surround);
+            else gpu::prepare_world_geometry_batch(std::get<at1_geometry::WorldMeshBatch>(work.group));
         },StampScope::source);
     if (status==Delivery::unknown_ticket)
         throw std::logic_error("expired world scene marker");
@@ -1097,6 +1106,7 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     at1_geometry::world_uv_prepare.store(prepare_world_uv,std::memory_order_release);
     at1_geometry::world_uv_resolve.store(resolve_world_uv,std::memory_order_release);
     at1_geometry::world_mesh_prepare.store(prepare_world_geometry,std::memory_order_release);
+    at1_geometry::world_mesh_prepare_batch.store(prepare_world_geometry_batch,std::memory_order_release);
     at1_tim2_transfer::submit.store(submit_source_image,std::memory_order_release);
     at1_tim2_transfer::retire.store(retire_source_images,std::memory_order_release);
     at1_backdrop_source::surface_submit.store(submit_surface_image,std::memory_order_release);

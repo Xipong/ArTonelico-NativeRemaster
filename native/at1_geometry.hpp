@@ -82,6 +82,10 @@ inline std::atomic<WorldUvPrepare> world_uv_prepare{};
 inline std::atomic<WorldUvResolve> world_uv_resolve{};
 using WorldMeshPrepare=bool (*)(const scene_source::WorldMeshResource &);
 inline std::atomic<WorldMeshPrepare> world_mesh_prepare{};
+using WorldMeshBatch=std::vector<scene_source::WorldMeshResource>;
+using WorldMeshBatchPrepare=bool (*)(WorldMeshBatch &&);
+inline std::atomic<WorldMeshBatchPrepare> world_mesh_prepare_batch{};
+inline constexpr std::size_t world_mesh_batch_limit=256;
 inline auto &world_epoch=scene_source::world_epoch;
 
 // CPU ownership of immutable authored meshes. Revisions follow writes to the
