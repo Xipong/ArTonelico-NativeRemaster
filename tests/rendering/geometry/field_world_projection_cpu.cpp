@@ -265,12 +265,22 @@ void exercise_battle_decor(unsigned context,std::span<const std::uint8_t> elf) {
         for(unsigned i=0;i<count;++i)assert(stage_order[i]==decor_base+i*env::record_bytes);
     };
 
-    // At capacity the retail author attempts one more quad, then replaces its
-    // descriptor with the terminator. The retained draw list ends there.
+    // At capacity the field author attempts one more quad and clears its
+    // descriptor. The stage loader then writes metadata into the same word.
     constexpr unsigned image=0x1a20000,descriptors=image+20;
     for(unsigned i=0;i<=author_capacity;++i)st32(descriptors+i*48,image);
     author(descriptors,std::vector<unsigned>(author_capacity+1,image));
+    constexpr unsigned layer=stage+160,floor_base=stage+0x67c90;
+    constexpr unsigned layer_param=stage+47264,floor_enabled=stage+0x73490;
+    constexpr unsigned decor_enabled=stage+0x88000+25664;
+    assert(ld32(decor_enabled)==0);
+    std::memcpy(PS2_RAM+layer,PS2_RAM+decor_base,128*env::record_bytes);
+    std::memcpy(PS2_RAM+floor_base,PS2_RAM+decor_base,128*env::record_bytes);
+    st32(stage+env::source_globals+env::layer_count_offset,1);
+    st16(layer_param,25);st16(floor_enabled,1);st16(decor_enabled,1);
     env::stage_lists.publish(stage);
+    assert(env::roster_end(layer)==layer_param && env::roster_end(floor_base)==floor_enabled &&
+           env::roster_end(decor_base)==decor_enabled);
     render(author_capacity);
     env::stage_lists.retire(stage);
     assert(!env::roster_end(decor_base));
@@ -299,6 +309,8 @@ void exercise_battle_decor(unsigned context,std::span<const std::uint8_t> elf) {
 
     // Load the real shared battle decorations into the same allocation. The
     // old 300-entry list leaves valid stale descriptors beyond the new end.
+    st32(stage+env::source_globals+env::layer_count_offset,0);
+    st32(floor_base,0);
     author(sources,images);
     env::stage_lists.publish(stage);
     render(retail_count);

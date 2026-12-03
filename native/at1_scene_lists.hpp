@@ -1110,17 +1110,16 @@ inline void refresh_field_placement(const FieldPlacement &placement,std::uint64_
     placement.material_proof=material_proof;placement.slot=slot;
 }
 
-inline scene_source::PanoramaEdge authored_panorama_edge(unsigned stage,unsigned mesh) {
+inline scene_source::PanoramaEdge authored_panorama_edge(unsigned stage,unsigned mesh,unsigned count) {
     using Edge=scene_source::PanoramaEdge;
-    constexpr unsigned record_bytes=368, descriptor_bytes=48, first_offset=160, maximum=128;
+    constexpr unsigned record_bytes=368, descriptor_bytes=48, first_offset=160;
     if (!field_camera::span(stage,first_offset+record_bytes) || ld16(stage+first_offset+4)!=1)
         return Edge::none;
     const auto first=stage+first_offset;
     if (mesh==first+16) return Edge::left;
     if (mesh<first+16 || (mesh-first-16)%record_bytes) return Edge::none;
     const auto last=(mesh-first-16)/record_bytes;
-    if (last>=maximum || !field_camera::span(first,(last+1)*record_bytes+4) ||
-        ld32(first+(last+1)*record_bytes)) return Edge::none;
+    if (last+1!=count || !field_camera::span(first,count*record_bytes)) return Edge::none;
     // The final record must close the same ordered type-50 panorama. A list
     // containing another material role, discontinuity, or band is ineligible.
     const auto source=ld32(first);
@@ -1310,21 +1309,25 @@ private:
 
     static Roster import(unsigned stage,unsigned base,RosterKind kind) {
         // 1DC34C and 1DC650 give the field author 128 layer or floor records.
-        // 1DC6A4 gives the shared battle decor 300. The author writes a null
-        // descriptor at the first unused slot, including at the full limit.
+        // 1DC6A4 gives the shared battle decor 300. Once a roster is full,
+        // the next word belongs to stage metadata written after expansion.
         constexpr unsigned layer_capacity=128,decor_capacity=300;
-        static_assert(layer_capacity*record_bytes+4<=layer_bytes);
-        static_assert(visual_floor_offset+layer_capacity*record_bytes+4<=decor_offset);
-        static_assert(decor_offset+decor_capacity*record_bytes+4<=source_globals+layer_count_offset);
+        static_assert(roster_offset+layer_capacity*record_bytes==47264);
+        static_assert(visual_floor_offset+layer_capacity*record_bytes==0x73490);
+        static_assert(decor_offset+decor_capacity*record_bytes==source_globals+25664);
         const auto capacity=kind==RosterKind::decor ? decor_capacity : layer_capacity;
         Roster roster;
         roster.owner=stage;roster.base=roster.end=base;
-        while(field_camera::span(roster.end,4) && ld32(roster.end)) {
-            if(roster.placements.size()>=capacity || !field_camera::span(roster.end,record_bytes))
-                throw std::runtime_error("Unterminated authored stage roster");
+        while(roster.placements.size()<capacity) {
+            if(!field_camera::span(roster.end,4))
+                throw std::runtime_error("Invalid authored stage roster end");
+            const auto descriptor=ld32(roster.end);
+            if(!descriptor)break;
+            if(!field_camera::span(roster.end,record_bytes))
+                throw std::runtime_error("Invalid authored stage record");
             auto &item=roster.placements.emplace_back();
             item.record=roster.end;
-            item.descriptor=ld32(item.record);
+            item.descriptor=descriptor;
             if(!field_camera::span(item.descriptor,32))
                 throw std::runtime_error("Invalid authored stage descriptor");
             const auto shape=ld16(item.record+4);
@@ -1339,13 +1342,12 @@ private:
                 if(slot>4 && !(ld16(item.material_row+14)&0x100u))item.resident_run=1;
             }
         }
-        if(!field_camera::span(roster.end,4))
-            throw std::runtime_error("Invalid authored stage roster end");
         if(kind==RosterKind::layer && base==stage+roster_offset && !roster.placements.empty()) {
+            const auto count=unsigned(roster.placements.size());
             auto &first=roster.placements.front(), &last=roster.placements.back();
-            first.panorama=detail::authored_panorama_edge(stage,first.record+16);
+            first.panorama=detail::authored_panorama_edge(stage,first.record+16,count);
             if(last.record!=first.record)
-                last.panorama=detail::authored_panorama_edge(stage,last.record+16);
+                last.panorama=detail::authored_panorama_edge(stage,last.record+16,count);
         }
         unsigned next=0;
         for(auto it=roster.placements.rbegin();it!=roster.placements.rend();++it) {
