@@ -50,6 +50,8 @@ namespace ps2::at1_field_rooms { struct Rooms { void clear() {} } rooms; }
 namespace ps2::at1_scene_lists::stage_environment { void reset_source() {} }
 namespace ps2::at1_room_objects_source { void retire() {} }
 namespace ps2::at1_battle_targets { struct Encounter { void clear() {} } encounter; }
+namespace ps2::at1_battle_initiative { struct Encounter { void clear() {} } encounter; }
+namespace ps2::at1_card_service { void reset() {} }
 namespace ps2::scene_source { std::atomic<std::uint64_t> world_epoch{}; }
 namespace ps2::hip_scene { void reset_source(bool) {} }
 namespace ps2::hip_textures { void reset() {} }

@@ -57,13 +57,12 @@ inline void restore(Cpu &c,unsigned bytes,unsigned at,std::span<const unsigned> 
     set32(c.r[29],sp+bytes);
     c.pc=c.r[31].w[0];
 }
-inline void model_material(Cpu &c,at1_model_collection::Pass &pass,
-                           at1_model_collection::ModelRecord object) {
-    const auto value=object.material();
+inline void model_program_credit(Cpu &c,at1_model_collection::Pass &pass,
+                                 const at1_model_collection::Model &object) {
+    const auto value=object.program;
     c.budget-=3;
     if(value!=pass.material) {
         pass.material=value;
-        object.select_material(value);
         c.budget-=2;
     }
 }
@@ -208,30 +207,44 @@ inline bool advance_depth_clock(Cpu &c,at1_model_collection::Pass &pass,unsigned
     return true;
 }
 
-inline at1_model_transform::Projection model_projection(Cpu &c,at1_model_collection::ModelRecord object,
+inline bool seek_model_phase(Cpu &c,at1_model_collection::Pass &pass,at1_model_collection::CollectionPhase phase,
+                             unsigned cost,unsigned continuation) {
+    const auto target=at1_model_collection::registry.next(pass.models,pass.ordinal,phase);
+    while(pass.ordinal<target) {
+        const auto steps=clock_steps(c,target-pass.ordinal,cost);
+        pass.ordinal+=steps;
+        c.budget-=int(cost*steps);
+        if(pass.ordinal<pass.models.count && pause(c,continuation))return false;
+    }
+    return true;
+}
+
+inline at1_model_transform::Projection model_projection(Cpu &c,unsigned address,
                                                         bool need_depth) {
     const auto scale=::at1::camera::active_x_scale();
     const bool apron=scale!=::at1::camera::classic_x_scale && at1_widescreen::session().native_ui_active();
     int credit=0;
-    auto result=at1_model_transform::admit(object.address,scale,apron,need_depth,c.fcr31,credit);
+    auto result=at1_model_transform::admit(address,scale,apron,need_depth,c.fcr31,credit);
     c.budget-=credit;
     return result;
 }
 
 inline bool draw_unsorted_model(Cpu &c,at1_model_collection::Pass &pass,unsigned continuation,unsigned depth) {
-    const auto object=pass.models.at(pass.ordinal);
-    model_material(c,pass,object);
+    const auto address=pass.models.address(pass.ordinal);
+    const auto *object=at1_model_collection::registry.find(address);
+    if(!object)return true;
+    model_program_credit(c,pass,*object);
     c.budget-=11;
-    if(!object.loaded())return true;
-    const auto auxiliary=object.order_triangles();
-    const auto projection=model_projection(c,object,auxiliary);
+    if(!object->ready)return true;
+    const auto auxiliary=hip_scene::ordered_models.contains(ram_address::offset(address));
+    const auto projection=model_projection(c,address,auxiliary);
     c.budget-=5;
-    if(!projection.visible || !object.enabled())return true;
+    if(!projection.visible || !object->enabled)return true;
     if(auxiliary) {
-        hip_scene::update_model_order(object.address,projection.depth_row);
+        hip_scene::update_model_order(address,projection.depth_row);
         c.budget-=276;
     }
-    set32(c.r[4],object.address);
+    set32(c.r[4],address);
     c.budget-=8;
     return invoke(c,0x14f7c4,continuation,depth);
 }
@@ -248,7 +261,8 @@ inline void model_pass(Cpu &c,unsigned pc,unsigned depth) {
         const auto count=std::max(0,std::bit_cast<std::int32_t>(c.r[5].w[0]));
         ModelRange models{c.r[4].w[0],unsigned(count)};
         if(!models.valid())throw std::runtime_error("invalid native model range");
-        if(models.count && !models.at(0).loaded())models.count=0;
+        const auto *head=models.count ? registry.find(models.first) : nullptr;
+        if(!head || !head->ready)models.count=0;
         // Reserve stack identity for nested guest calls. All continuation
         // values, including the caller's return address, live in the pass.
         const auto frame=c.r[29].w[0]-frame_bytes;
@@ -270,8 +284,9 @@ inline void model_pass(Cpu &c,unsigned pc,unsigned depth) {
         c.budget-=7;
         pc=0x14fea8; continue;
     case 0x14fea8:
+        if(!detail::seek_model_phase(c,*pass,CollectionPhase::background,9,pc))return;
+        if(pass->ordinal==pass->models.count) { pc=0x14ff28; continue; }
         c.budget-=5;
-        if(pass->models.at(pass->ordinal).type()!=5) { pc=0x14ff18; continue; }
         c.budget-=2;
         if(pass->drew) { pc=0x14feec; continue; }
         detail::model_camera_args(c);
@@ -326,11 +341,9 @@ inline void model_pass(Cpu &c,unsigned pc,unsigned depth) {
         pc=pass->models.count ? 0x14ffe0 : 0x150030;
         continue;
     case 0x14ffe0:
+        if(!detail::seek_model_phase(c,*pass,CollectionPhase::foreground,10,pc))return;
+        if(pass->ordinal==pass->models.count) { pc=0x150030; continue; }
         c.budget-=5;
-        if(pass->models.at(pass->ordinal).type()!=0) {
-            pass->has_sorted=true;
-            pc=0x150018; continue;
-        }
         c.budget-=5;
         if(!detail::draw_unsorted_model(c,*pass,0x150018,depth))return;
         pc=0x150018; continue;
@@ -346,6 +359,8 @@ inline void model_pass(Cpu &c,unsigned pc,unsigned depth) {
         c.budget-=8;
         [[fallthrough]];
     case 0x150050:
+        pass->has_sorted=registry.next(pass->models,0,CollectionPhase::ordered)<pass->models.count ||
+            registry.next(pass->models,0,CollectionPhase::background)<pass->models.count;
         c.budget-=5;
         if(std::bit_cast<std::int32_t>(ld32(0xadea24))>=-1) {
             c.budget-=2;
@@ -366,16 +381,17 @@ inline void model_pass(Cpu &c,unsigned pc,unsigned depth) {
         pass->ordinal=0;
         pc=0x150170; continue;
     case 0x150170: {
-        const auto object=pass->models.at(pass->ordinal);
-        const auto type=object.type();
+        if(!detail::seek_model_phase(c,*pass,CollectionPhase::ordered,11,pc))return;
+        if(pass->ordinal==pass->models.count) { pc=0x1502b0; continue; }
+        const auto address=pass->models.address(pass->ordinal);
+        auto &object=*registry.find(address);
         c.budget-=7;
-        if(type==0 || type==5) { pc=0x1502a0; continue; }
-        const auto projection=detail::model_projection(c,object,true);
-        object.set_visible(projection.visible);
+        const auto projection=detail::model_projection(c,address,true);
+        object.visible=projection.visible;
         c.budget-=8;
-        if(!projection.visible || !object.enabled()) { pc=0x1502a0; continue; }
+        if(!projection.visible || !object.enabled) { pc=0x1502a0; continue; }
         const auto depth_word=projection.first_depth;
-        object.set_projected_depth(depth_word);
+        object.depth=depth_word;
         c.budget-=17;
         if(pass->have_depth) {
             pass->near_depth=fp::vu_min(pass->near_depth,depth_word);
@@ -387,8 +403,8 @@ inline void model_pass(Cpu &c,unsigned pc,unsigned depth) {
             c.budget-=16;
         }
         c.budget-=7;
-        if(type==1 || type==2) {
-            hip_scene::update_model_order(object.address,projection.depth_row);
+        if(object.type==DrawClass::scene_ordered || object.type==DrawClass::scene_ordered_with_depth) {
+            hip_scene::update_model_order(address,projection.depth_row);
             c.budget-=276;
         }
         pc=0x1502a0; continue;
@@ -416,14 +432,15 @@ inline void model_pass(Cpu &c,unsigned pc,unsigned depth) {
     }
     case 0x150304:
         while(pass->ordinal<pass->models.count) {
-            const auto object=pass->models.at(pass->ordinal);
-            const auto type=object.type();
+            if(!detail::seek_model_phase(c,*pass,CollectionPhase::ordered,17,pc))return;
+            if(pass->ordinal==pass->models.count)break;
+            const auto &object=*registry.find(pass->models.address(pass->ordinal));
             c.budget-=13;
-            if(type && type!=5 && object.visible() && object.enabled()) {
-                const auto offset=fp::ee::sub(c.fcr31,object.projected_depth(),pass->far_depth);
+            if(object.visible && object.enabled) {
+                const auto offset=fp::ee::sub(c.fcr31,object.depth,pass->far_depth);
                 const auto scaled=fp::ee::mul(c.fcr31,offset,pass->depth_scale);
                 const auto key=std::clamp(std::bit_cast<std::int32_t>(fp::cvt_w_s(scaled)),0,int(depth_count-1));
-                pass->entries.push_back({pass->ordinal,unsigned(key)});
+                pass->entries.push_back({pass->ordinal,unsigned(key),object.lifetime});
                 c.budget-=23;
             }
             ++pass->ordinal; c.budget-=4;
@@ -440,16 +457,18 @@ inline void model_pass(Cpu &c,unsigned pc,unsigned depth) {
         while(pass->more()) {
             if(!detail::advance_depth_clock(c,*pass,loop))return;
             if(pass->cursor==pass->entries.size())break;
-            const auto ordinal=pass->entries[pass->cursor].ordinal;
-            const auto object=pass->models.at(ordinal);
-            const auto type=object.type();
+            const auto &entry=pass->entries[pass->cursor];
+            const auto address=pass->models.address(entry.ordinal);
+            const auto *object=registry.find(address);
             c.budget-=loop==0x1503b8 ? 10 : 8;
-            const bool draw=loop==0x1503b8 ? type==2 || type==3 : type==(loop==0x150438 ? 1u : 4u);
+            const bool draw=object && object->lifetime==entry.lifetime && (loop==0x1503b8 ?
+                object->type==DrawClass::scene_ordered_with_depth || object->type==DrawClass::depth :
+                object->type==(loop==0x150438 ? DrawClass::scene_ordered : DrawClass::overlay));
             if(draw) {
-                detail::model_material(c,*pass,object); c.budget-=2;
+                detail::model_program_credit(c,*pass,*object); c.budget-=2;
                 if(!pass->drew) { pass->drew=true; c.budget-=2; }
                 const auto completed=loop==0x1503b8 ? 0x15040cu : loop==0x150438 ? 0x150484u : 0x150540u;
-                set32(c.r[4],object.address); c.budget-=2;
+                set32(c.r[4],address); c.budget-=2;
                 if(!detail::invoke(c,0x14f7c4,completed,depth))return;
                 pc=completed; break;
             }

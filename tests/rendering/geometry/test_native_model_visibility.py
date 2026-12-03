@@ -32,6 +32,9 @@ def original_model_fixture(tmp_path_factory):
         '0013': wide.COMPOSITION_UNITS['unit_0013.cpp'],
         '0014': '0caf6b81a85f1db6e42d12d6c127fb5c06af2602ecb4899441ed2b2f459a8a61',
         '0015': 'dae468eb77a96afc69a7fd1f94ef6b7c83f111a2dc71bf317f309e62f72ad304',
+        '0073': '04679c3553a307ad9f944d3476edbcb8d9eeca2ee2d32fc9ce280ad01e878cba',
+        '0088': 'e074ab38d97db079adac9d6b4922caa74cf963d8f2c3de54bd4db822422eb462',
+        '008D': '46abb7e92b6ceceedb507c0f23714fb57d11f68a04654c794a962810ada55872',
         '008E': 'd73ae8fc68d1a8660c10466b5370276ccb41071b6b29c0894ada163ef6dd21f5',
         '008F': '52d759c7dbeb77d99a95ad003109abb681addca819c889e8a5f6b2cea12a9c53',
         '0090': 'e8b4bb0aba3a9eb45fb597e37ed6b7d7a4d648de078ca522cb6974a094a3416f',
@@ -57,7 +60,10 @@ def original_model_fixture(tmp_path_factory):
 
     expected = {0x14f4bc: [0x14fce4, 0x15018c], 0x14fccc: [0x14ff10, 0x150010],
                 0x151898: [0x14f4e4, 0x151980], 0x1511f0: [0x14fd0c, 0x150298],
-                0x33b9d8: [0x14f9a0, 0x14fc7c, 0x1546b8, 0x33880c, 0x338ba0, 0x338c50, 0x339538]}
+                0x33b9d8: [0x14f9a0, 0x14fc7c, 0x1546b8, 0x33880c, 0x338ba0, 0x338c50, 0x339538],
+                0x1505e8: [0x152ca0, 0x2cf9ac, 0x320500],
+                0x14f43c: [0x153a5c, 0x2ce97c, 0x32032c],
+                0x14fda8: [0x152b48, 0x15410c, 0x2ceca4, 0x320548]}
     callers = {target: [] for target in expected}
     for offset, (word,) in enumerate(iter_unpack('<I', data[:len(data)//4*4])):
         assert word not in expected
@@ -129,6 +135,25 @@ def original_model_fixture(tmp_path_factory):
     assert clip.endswith(tail)
     parts['original_clip'] = clip[:-len(tail)] + span('008F', 0x33c000, 0x33c018)
     from instrument_authored_effect_units import HIP_REBUILT_SHAPE_UNIT, graph_unit
+    lifecycle = (
+        ('model_publish', '0013', 0x14f474, 0x14f498, (0x14f498,)),
+        ('model_retire', '0013', 0x14fda8, 0x14fdd4, (0x14fdd4, 0x14fdd8, 0x14fe0c)),
+        ('field_activation', '0014', 0x153614, 0x153618, (0x153618,)),
+        ('battle_activation', '0073', 0x2ce324, 0x2ce328, (0x2ce328,)),
+        ('inventory_selection', '0088', 0x3203fc, 0x320434, ()),
+        ('model_micro_selection', '008D', 0x3362d4, 0x3362fc, (0x3362fc,)),
+    )
+    for unit in {scope[1] for scope in lifecycle}:
+        filename = f'unit_{unit}.cpp'
+        source = transformed[filename].decode() if filename in transformed else raw[unit]
+        composed = graph_unit(filename, source)
+        for action, owner, start, end, boundaries in lifecycle:
+            if owner != unit:
+                continue
+            start_label, end_label = f'L_{start:08X}:\n', f'L_{end:08X}:\n'
+            stop = ''.join(f'L_{pc:08X}:\n    c.pc={pc:#x}; return;\n' for pc in boundaries)
+            for variant, unit_text in (('native', composed), ('original', raw[unit])):
+                parts[f'{variant}_{action}'] = unit_text[unit_text.index(start_label):unit_text.index(end_label)]+stop
     joint_scopes = (
         ('face', 0x14f924, 0x14f99c, 0x14fa04),
         ('advance', 0x14fbf8, 0x14fc78, 0x14fca4),

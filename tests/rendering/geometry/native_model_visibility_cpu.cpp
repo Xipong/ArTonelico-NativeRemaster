@@ -179,6 +179,8 @@ unsigned bits(float v) { return std::bit_cast<unsigned>(v); }
 
 void setup(float x,float y,float width=32,float height=48,float w=1,unsigned type=0) {
     std::memcpy(g_ram,initial.data(),kRamSize);std::memset(g_spr,0x65,kScratchpadSize);
+    at1_model_collection::reset();
+    at1_model_collection::publish(object,type,1);
     std::memset(g_ram+object,0,608);store(g_ram+list,object);
     store(g_ram+object+88,type);store(g_ram+object+512,1u);store(g_ram+object+596,1u);
     store(g_ram+object+44,1u);store(g_ram+object+520,~0u);
@@ -226,6 +228,7 @@ void paired_sorted(float x,unsigned type,bool admitted) {
         setup(x,96,32,48,1,type);
         store(g_ram + object + 308, 1u);
         std::memcpy(g_ram + interior, g_ram + object, 608);
+        at1_model_collection::publish(interior,3,1);
         store(g_ram + interior + 88, 3u);
         for (unsigned i=0; i<8; ++i) {
             store(g_ram + interior + 144 + 16*i, bits(i&1 ? 112.f : 80.f));
@@ -246,7 +249,8 @@ void paired_sorted(float x,unsigned type,bool admitted) {
     native_projector=false;
     check(native.pc==original.pc && native.r[29].w[0]==original.r[29].w[0],"sort caller ABI");
     check(draws==1u+unsigned(admitted),"native sorted draw count");
-    check(ld32(object+108)==unsigned(!admitted),"shared visibility flag");
+    check(at1_model_collection::registry.find(object)->visible==admitted && !ld32(object+108),
+          "projection publishes visibility without writing the source record");
     if(!admitted) check(draw_order[0]==interior,"native sort lost center");
     else
         check(draw_order[0]==interior && draw_order[1]==object,
@@ -269,7 +273,7 @@ void paired_first(float x,float y,float w,bool stock_visible,bool native_visible
     check(draws==unsigned(stock_visible),"stock unsorted draw");
     prepare(); auto native=sorted_caller(1);
     native.r[4].d[0]=object;native.r[31].d[0]=parent;
-    store(g_ram+object+512,unsigned(enabled));
+    at1_model_collection::enable(object,enabled);
     native_projector=true;
     at1_scene_lists::model_pass(native,0x1505e8,0);
     native_projector=false;
@@ -279,6 +283,96 @@ void paired_first(float x,float y,float w,bool stock_visible,bool native_visible
     check(draws==unsigned(native_visible && enabled),"native unsorted draw");
     check(native.pc==original.pc && native.r[29].w[0]==sp,"model caller ABI");
     if(draws) check(draw_order[0]==object,"native visible result did not reach packet author");
+}
+
+void check_model_lifetime_authors() {
+    using namespace at1_model_collection;
+    constexpr unsigned micro=0x1af0000;
+    at1_model_collection::reset();
+    std::memset(g_ram+object,0,4*model_stride);
+    auto publish=caller();
+    publish.r[19].w[0]=object; publish.r[16].w[0]=3; publish.r[17].w[0]=7;
+    auto original=publish, native=publish;
+    original_model_publish::run(original);
+    const auto authored_type=ld32(object+88), authored_program=ld32(object+44);
+    at1_model_collection::retire(object);
+    st32(object+88,99); st32(object+44,99); st32(object+308,99);
+    native_model_publish::run(native);
+    const auto *model=registry.find(object);
+    check(model && model->ready && model->enabled && unsigned(model->type)==authored_type &&
+          model->program==authored_program && native.pc==original.pc && native.budget==original.budget,
+          "the retail constructor publishes the registered model at its original continuation");
+    const auto first_lifetime=model->lifetime;
+    check(ld32(object+88)==99 && ld32(object+44)==99 && ld32(object+308)==99,
+          "registration leaves the retired guest words untouched");
+
+    st32(micro+52,11);
+    auto select=caller();
+    select.r[2].w[0]=object+44; select.r[17].w[0]=micro;
+    original=native=select;
+    st32(object+44,authored_program);
+    original_model_micro_selection::run(original);
+    const auto selected=ld32(micro+32);
+    st32(object+44,99);
+    native_model_micro_selection::run(native);
+    check(ld32(micro+32)==selected && native.pc==original.pc && native.budget==original.budget,
+          "Micro selects the authored program without a guest program copy");
+    st32(micro+128,2);
+    native=select;
+    native.r[2].w[0]=micro+128;
+    native_model_micro_selection::run(native);
+    check(ld32(micro+32)==2,"independent Micro inputs keep their authored value");
+
+    auto field=caller();
+    field.r[4].w[0]=object-1040; field.r[15].w[0]=0;
+    original=native=field;
+    original_field_activation::run(original);
+    st32(object+512,99);
+    native_field_activation::run(native);
+    check(!registry.find(object)->enabled && native.pc==original.pc && native.budget==original.budget &&
+          ld32(object+512)==99,"field stage changes the active model through its original branch");
+    auto battle=caller();
+    battle.r[18].w[0]=object-1056; battle.r[15].w[0]=1;
+    original=native=battle;
+    original_battle_activation::run(original);
+    st32(object+512,99);
+    native_battle_activation::run(native);
+    check(registry.find(object)->enabled && native.pc==original.pc && native.budget==original.budget &&
+          ld32(object+512)==99,"battle stage changes the active model through its original branch");
+
+    auto inventory=caller();
+    inventory.r[5].w[0]=2;
+    original=native=inventory;
+    original_inventory_selection::run(original);
+    for(unsigned i=0;i<4;++i) {
+        const auto address=object+608*i;
+        if(i)at1_model_collection::publish(address,3,7);
+        check(ld32(address+512)==unsigned(i==2),"source Inventory selects one model");
+        st32(address+512,99);
+    }
+    native_inventory_selection::run(native);
+    for(unsigned i=0;i<4;++i) {
+        const auto address=object+608*i;
+        check(registry.find(address)->enabled==(i==2) && ld32(address+512)==99,
+              "Inventory selection updates persistent activation without writing the model array");
+    }
+    check(native.pc==original.pc && native.budget==original.budget,"Inventory selection returns to its caller");
+
+    auto dying=caller();
+    st32(object+596,1);
+    original=native=dying;
+    original_model_retire::run(original);
+    st32(object+596,0);
+    native_model_retire::run(native);
+    check(!registry.find(object) && native.pc==original.pc && native.budget==original.budget,
+          "retirement takes the real loaded-resource continuation");
+    native=dying;
+    native_model_retire::run(native);
+    check(native.pc==0x14fe0c,"retirement of an absent model skips resource release");
+    native=publish;
+    native_model_publish::run(native);
+    check(registry.find(object)->lifetime!=first_lifetime && registry.find(object)->enabled,
+          "reuse of a model allocation starts a new active lifetime");
 }
 
 void transforms_and_camera() {
@@ -1344,6 +1438,7 @@ int main(int argc,char**argv) { try {
     check_hierarchy_and_attachment();
     check_keyed_animation();
     check_scripted_joint_authors();
+    check_model_lifetime_authors();
     initial.assign(g_ram,g_ram+kRamSize);source_memory_revision::replace_ram(g_ram);auto &wide=at1_widescreen::session();std::string error;
     paired_first(-80,96,1,false,false);
     paired_first(80,96,1,true,true);

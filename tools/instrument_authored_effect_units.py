@@ -66,6 +66,9 @@ HIP_SHAPE_RANGES = (
 HIP_ATTACHMENT_UNIT = 'unit_0015.cpp'
 HIP_JOINT_UNIT = 'unit_0013.cpp'
 HIP_POSE_UNITS = {'unit_008F.cpp', HIP_REBUILT_SHAPE_UNIT, HIP_JOINT_UNIT}
+# Three scene collection callers share the model layout but have independent
+# source events for their stage, battle and inventory activation gates.
+MODEL_EVENT_UNITS = {'unit_0073.cpp', 'unit_0088.cpp'}
 
 SCOPES = {
     **{name: () for name in RETIRED_VU1_WRITERS},
@@ -77,6 +80,7 @@ SCOPES = {
     'unit_000B.cpp': (), # raw attached battle camera transform
     'unit_001D.cpp': (), # ordinary pooled HSE actor/descriptor lifecycle
     'unit_001E.cpp': (), # resident surface leaves
+    **{name: () for name in MODEL_EVENT_UNITS},
     'unit_001F.cpp': (
         (0x17f244,0x17f24c,'dab810980ad223bdc886d125042cbe44f0d3c0e233819f05341e9820b91abba4'),
         (0x17f1a0,0x17f1a8,'0730db8a7c495e1765d5d21cde94788fa087eb2d83ba13352a6a5baf29985bf4'),
@@ -176,7 +180,7 @@ PARTICLE_INGRESS = '#include "at1_battle_particle_ingress.hpp"\n'
 RESULT = 'at1-authored-effect-instrumentation.json'
 FORMAT = 'at1-authored-effect-source-v1'
 PRODUCTION = 'effect-families'
-EFFECT_UNITS = {'unit_000B.cpp', 'unit_0018.cpp', 'unit_001E.cpp', 'unit_001F.cpp', 'unit_001D.cpp', 'unit_0009.cpp', 'unit_000A.cpp', *RETIRED_VU1_WRITERS, HIP_SHAPE_UNIT, HIP_PREPARE_UNIT, *HIP_POSE_UNITS}
+EFFECT_UNITS = {'unit_000B.cpp', 'unit_0018.cpp', 'unit_001E.cpp', 'unit_001F.cpp', 'unit_001D.cpp', 'unit_0009.cpp', 'unit_000A.cpp', *RETIRED_VU1_WRITERS, HIP_SHAPE_UNIT, HIP_PREPARE_UNIT, *HIP_POSE_UNITS, *MODEL_EVENT_UNITS}
 
 
 def units_for(profile):
@@ -494,6 +498,78 @@ def hip_source_unit(name,text):
     return '#include "at1_hip_scene.hpp"\n'+text
 
 
+def model_lifetime_unit(name,text):
+    models='ps2::at1_model_collection::'
+    if name==HIP_JOINT_UNIT:
+        spans=(
+            (0x14efe4,0x14f0b4,'40362b556e67097c7b71ef16c2d1c128306af4b3e584017a1f7c53490c4ba29a',(
+                ('\nL_0014EFE4:\n',1,f'\nL_0014EFE4:\n    (void){models}retire(c.r[4].w[0]);\n'),
+                ('    st32((c.r[16].w[0] + 88u), 0u);\n',1,''),
+                ('    st32((c.r[16].w[0] + 308u), c.r[15].w[0]);\n',1,''),
+                ('    st32((c.r[16].w[0] + 44u), c.r[15].w[0]);\n',1,''),
+                ('    st32((c.r[16].w[0] + 512u), 0u);\n',1,''),
+                ('    st32((c.r[16].w[0] + 596u), 0u);\n',1,''),
+            )),
+            (0x14f0b4,0x14f14c,'09576a332ada1df5f9bb511deee04bd116debc9ce57291e8877e07fd3f9962c5',(
+                ('    st32((c.r[17].w[0] + 88u), 0u);\n',1,''),
+                ('    st32((c.r[17].w[0] + 308u), c.r[16].w[0]);\n',1,''),
+                ('    st32((c.r[17].w[0] + 44u), c.r[16].w[0]);\n',1,''),
+                ('    st32((c.r[17].w[0] + 512u), c.r[16].w[0]);\n',1,''),
+                ('    st32((c.r[17].w[0] + 596u), c.r[16].w[0]);\n',1,''),
+            )),
+            (0x14f364,0x14f380,'c23c7004db5812175b7f54a348ec083312ab8357cbd1804e527faf6b898ecdac',(
+                ('ld32((c.r[4].w[0] + 44u))',1,f'{models}program(c.r[4].w[0])'),
+            )),
+            (0x14f474,0x14f498,'d0c4f99e4e9edb2ac1709acc11c013af845667692d921aac83db4201090db66f',(
+                ('    st32((c.r[19].w[0] + 308u), c.r[17].w[0]);\n'
+                 '    st32((c.r[19].w[0] + 44u), c.r[17].w[0]);\n'
+                 '    st32((c.r[19].w[0] + 88u), c.r[16].w[0]);\n',1,
+                 f'    {models}publish(c.r[19].w[0],c.r[16].w[0],c.r[17].w[0]);\n'),
+            )),
+            (0x14fa28,0x14fb90,'ea4c67776d869a3cb82a28fe769fe4b177931478887fea1fc11d79b514e222a8',(
+                ('ld32((c.r[17].w[0] + 44u))',5,f'{models}program(c.r[17].w[0])'),
+            )),
+            (0x14fda8,0x14fdd4,'ff468f0a97f6f2ebbb65f8dd1f7ec4d98fa7caca932e38a43b26634124eb6250',(
+                ('ld32((c.r[4].w[0] + 596u))',1,f'{models}retire(c.r[4].w[0])'),
+            )),
+        )
+    elif name==HIP_REBUILT_SHAPE_UNIT:
+        spans=((0x15354c,0x153618,'ba17c0617706885e522b0aa7e7b3a0554eb18449e85a776187df80ef5f01d0bd',(
+            ('st32((c.r[4].w[0] + 2160u), 0u)',1,f'{models}enable(c.r[4].w[0]+1648,false)'),
+            ('st32((c.r[4].w[0] + 2160u), c.r[15].w[0])',2,f'{models}enable(c.r[4].w[0]+1648,c.r[15].w[0]!=0)'),
+            ('st32((c.r[4].w[0] + 1552u), 0u)',1,f'{models}enable(c.r[4].w[0]+1040,false)'),
+            ('st32((c.r[4].w[0] + 1552u), c.r[15].w[0])',1,f'{models}enable(c.r[4].w[0]+1040,c.r[15].w[0]!=0)'),
+        )),)
+    elif name=='unit_0073.cpp':
+        spans=((0x2ce280,0x2ce6b4,'7f4b78cc811266855b2b8206d5de0ee55513a49d362a17fed6f889a8a8db6579',(
+            ('st32((c.r[4].w[0] + 2176u), 0u)',1,f'{models}enable(c.r[4].w[0]+1664,false)'),
+            ('st32((c.r[4].w[0] + 2176u), c.r[15].w[0])',2,f'{models}enable(c.r[4].w[0]+1664,c.r[15].w[0]!=0)'),
+            ('st32((c.r[4].w[0] + 1568u), 0u)',1,f'{models}enable(c.r[4].w[0]+1056,false)'),
+            ('st32((c.r[18].w[0] + 1568u), c.r[15].w[0])',1,f'{models}enable(c.r[18].w[0]+1056,c.r[15].w[0]!=0)'),
+            ('st32((c.r[15].w[0]), c.r[14].w[0])',3,f'{models}enable(c.r[15].w[0]-512,c.r[14].w[0]!=0)'),
+            ('st32((c.r[16].w[0] + 1568u), c.r[2].w[0])',1,f'{models}enable(c.r[16].w[0]+1056,c.r[2].w[0]!=0)'),
+        )),)
+    elif name=='unit_0088.cpp':
+        spans=((0x3203fc,0x320434,'3429192b03ac7c90d4dc41598f70387df0b85140d3c7345b88e96a8a912ff765',(
+            ('st32((c.r[14].w[0] + 512u), c.r[15].w[0])',1,f'{models}enable(c.r[14].w[0],c.r[15].w[0]!=0)'),
+        )),)
+    else:
+        spans=((0x3362d4,0x3362f8,'c6d8f6eb5d9676689c46f16859b286f2be1cb947eb499d2de5b02a9e3fd52d0d',(
+            ('set32(c.r[2], ld32((c.r[2].w[0])))',1,f'set32(c.r[2], {models}micro_selection(c.r[2].w[0]))'),
+        )),)
+    for lo,hi,pin,edits in spans:
+        original=body(text,lo,hi)
+        if digest(original.encode('ascii'))!=pin:
+            raise ValueError(f'native model lifecycle AOT body drift: {lo:08x}')
+        updated=original
+        for old,count,new in edits:
+            if updated.count(old)!=count:
+                raise ValueError(f'native model lifecycle writer drift: {lo:08x}')
+            updated=updated.replace(old,new)
+        text=text.replace(original,updated,1)
+    return '#include "at1_model_collection.hpp"\n'+text
+
+
 def particle_source_unit(text):
     for lo,hi,pin in (*PARTICLE_ABI,*PARTICLE_LIFECYCLE_ABI):
         if digest(body(text,lo,hi).encode('ascii'))!=pin:
@@ -591,9 +667,13 @@ def ordered_shape_owner(text):
 
 def graph_unit(name, text, profile=PRODUCTION):
     if name == HIP_REBUILT_SHAPE_UNIT:
-        return ordered_shape_owner(text)
-    if name in (HIP_JOINT_UNIT, 'unit_008F.cpp'):
+        return model_lifetime_unit(name,ordered_shape_owner(text))
+    if name == HIP_JOINT_UNIT:
+        return model_lifetime_unit(name,hip_pose_unit(name,text))
+    if name == 'unit_008F.cpp':
         return hip_pose_unit(name,text)
+    if name in MODEL_EVENT_UNITS:
+        return model_lifetime_unit(name,text)
     if name in RETIRED_VU1_WRITERS:
         for lo,hi,pin in RETIRED_VU1_WRITERS[name]:
             text=replace_hip_source_scope(text,lo,hi,pin,'',owner='VU1 packet')
@@ -605,7 +685,7 @@ def graph_unit(name, text, profile=PRODUCTION):
     if name == HIP_PREPARE_UNIT:
         prepared = replace_hip_shape_owner(text,HIP_PREPARE_RANGE,
             'prepare<unit_008B,unit_008D>','Prepare',', depth')
-        return hip_source_unit(name,prepared)
+        return model_lifetime_unit(name,hip_source_unit(name,prepared))
     if name in SOURCE_HELPERS:
         for lo,hi,pin in SOURCE_HELPERS[name]:
             if digest(body(text,lo,hi).encode('ascii'))!=pin:
