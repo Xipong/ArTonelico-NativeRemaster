@@ -1379,6 +1379,62 @@ mod tests {
         at1HalQueueRelease(queue);
     }
 
+    unsafe fn compute_readback(
+        device: At1HalDevice,
+        pipeline: At1HalComputePipeline,
+        bytes: usize,
+    ) -> Vec<u8> {
+        let output = at1HalDeviceCreateBuffer(
+            device,
+            &At1HalBufferDescriptor {
+                size: bytes as u64,
+                usage: At1HalBufferUsage_Storage | At1HalBufferUsage_CopySrc,
+                ..Default::default()
+            },
+        );
+        let readback = at1HalDeviceCreateBuffer(
+            device,
+            &At1HalBufferDescriptor {
+                size: bytes as u64,
+                usage: At1HalBufferUsage_MapRead | At1HalBufferUsage_CopyDst,
+                ..Default::default()
+            },
+        );
+        assert!(!output.is_null() && !readback.is_null());
+        let layout = at1HalComputePipelineGetBindGroupLayout(pipeline, 0);
+        let entry = At1HalBindGroupEntry {
+            buffer: output,
+            size: bytes as u64,
+            ..Default::default()
+        };
+        let group = at1HalDeviceCreateBindGroup(
+            device,
+            &At1HalBindGroupDescriptor {
+                layout,
+                entryCount: 1,
+                entries: &entry,
+                ..Default::default()
+            },
+        );
+        assert!(!group.is_null());
+        let encoder = at1HalBeginEncoding(device, ptr::null());
+        let pass = at1HalEncoderBeginComputePass(encoder, ptr::null());
+        assert!(!encoder.is_null() && !pass.is_null());
+        at1HalComputePassSetPipeline(pass, pipeline);
+        at1HalComputePassSetBindGroup(pass, 0, group, 0, ptr::null());
+        at1HalComputePassDispatchWorkgroups(pass, 1, 1, 1);
+        at1HalComputePassEnd(pass);
+        at1HalComputePassRelease(pass);
+        at1HalEncoderCopyBufferToBuffer(encoder, output, 0, readback, 0, bytes as u64);
+        submit_test_encoder(device, encoder);
+        let result = test_readback(device, readback, bytes);
+        at1HalBindGroupRelease(group);
+        at1HalBindGroupLayoutRelease(layout);
+        at1HalBufferRelease(output);
+        at1HalBufferRelease(readback);
+        result
+    }
+
     unsafe fn baseline_shader_outputs(device: At1HalDevice) {
         let shader = at1HalCompileShader(
             device,
@@ -1477,58 +1533,11 @@ mod tests {
         assert!(at1HalDeviceCreateRenderPipeline(device, &different_desc).is_null());
         at1HalShaderModuleRelease(shader);
         for (pipeline, expected) in compute {
-            let output = at1HalDeviceCreateBuffer(
-                device,
-                &At1HalBufferDescriptor {
-                    size: 4,
-                    usage: At1HalBufferUsage_Storage | At1HalBufferUsage_CopySrc,
-                    ..Default::default()
-                },
-            );
-            let readback = at1HalDeviceCreateBuffer(
-                device,
-                &At1HalBufferDescriptor {
-                    size: 4,
-                    usage: At1HalBufferUsage_MapRead | At1HalBufferUsage_CopyDst,
-                    ..Default::default()
-                },
-            );
-            assert!(!output.is_null() && !readback.is_null());
-            let layout = at1HalComputePipelineGetBindGroupLayout(pipeline, 0);
-            let entry = At1HalBindGroupEntry {
-                buffer: output,
-                size: 4,
-                ..Default::default()
-            };
-            let group = at1HalDeviceCreateBindGroup(
-                device,
-                &At1HalBindGroupDescriptor {
-                    layout,
-                    entryCount: 1,
-                    entries: &entry,
-                    ..Default::default()
-                },
-            );
-            assert!(!group.is_null());
-            let encoder = at1HalBeginEncoding(device, ptr::null());
-            let pass = at1HalEncoderBeginComputePass(encoder, ptr::null());
-            assert!(!encoder.is_null() && !pass.is_null());
-            at1HalComputePassSetPipeline(pass, pipeline);
-            at1HalComputePassSetBindGroup(pass, 0, group, 0, ptr::null());
-            at1HalComputePassDispatchWorkgroups(pass, 1, 1, 1);
-            at1HalComputePassEnd(pass);
-            at1HalComputePassRelease(pass);
-            at1HalEncoderCopyBufferToBuffer(encoder, output, 0, readback, 0, 4);
-            submit_test_encoder(device, encoder);
             assert_eq!(
-                u32::from_ne_bytes(test_readback(device, readback, 4).try_into().unwrap()),
+                u32::from_ne_bytes(compute_readback(device, pipeline, 4).try_into().unwrap()),
                 expected
             );
-            at1HalBindGroupRelease(group);
-            at1HalBindGroupLayoutRelease(layout);
             at1HalComputePipelineRelease(pipeline);
-            at1HalBufferRelease(output);
-            at1HalBufferRelease(readback);
         }
         let size = At1HalExtent3D {
             width: 2,
@@ -1605,92 +1614,172 @@ mod tests {
         at1HalRenderPipelineRelease(graphics);
     }
 
+    unsafe fn shared_storage_and_local_layout_readback(device: At1HalDevice) {
+        let shader = at1HalCompileShader(
+            device,
+            &At1HalShaderModuleDescriptor {
+                code: message_view(
+                    r#"
+                struct SharedLayout {
+                    values: array<vec2<u32>, 3>,
+                    matrix: mat2x2<f32>,
+                    stamp: u32,
+                }
+                @group(0) @binding(0) var<storage, read_write> data: SharedLayout;
+                @compute @workgroup_size(1) fn cs() {
+                    var local = SharedLayout(
+                        array<vec2<u32>, 3>(vec2u(11, 13), vec2u(17, 19), vec2u(23, 29)),
+                        mat2x2<f32>(vec2f(2, 3), vec2f(5, 7)),
+                        11u,
+                    );
+                    data = local;
+                    local = data;
+                    local.values[1].y += u32(local.matrix[1].x);
+                    data.values = local.values;
+                    data.matrix = local.matrix;
+                    data.stamp = local.stamp + local.values[1].y;
+                }
+            "#,
+                ),
+                ..Default::default()
+            },
+        );
+        assert!(!shader.is_null());
+        let pipeline = at1HalDeviceCreateComputePipeline(
+            device,
+            &At1HalComputePipelineDescriptor {
+                compute: At1HalComputeState {
+                    module: shader,
+                    entryPoint: message_view("cs"),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        assert!(!pipeline.is_null());
+        at1HalShaderModuleRelease(shader);
+        let bytes = compute_readback(device, pipeline, 48);
+        let words: Vec<_> = bytes
+            .chunks_exact(4)
+            .map(|word| u32::from_ne_bytes(word.try_into().unwrap()))
+            .collect();
+        assert_eq!(
+            &words[..6],
+            &[11, 13, 17, 24, 23, 29],
+            "array stride remains eight bytes"
+        );
+        assert_eq!(
+            &words[6..10],
+            &[
+                2.0f32.to_bits(),
+                3.0f32.to_bits(),
+                5.0f32.to_bits(),
+                7.0f32.to_bits()
+            ],
+            "matrix starts at byte 24 with an eight-byte column stride"
+        );
+        assert_eq!(words[10], 35, "the final struct member remains at byte 40");
+        at1HalComputePipelineRelease(pipeline);
+    }
+
+    unsafe fn shader_layout_validation(api_version: u32, inline_spirv: bool) {
+        let errors = AtomicUsize::new(0);
+        let capability_errors = AtomicUsize::new(0);
+        let entry = ash::Entry::load().expect("Vulkan loader is required");
+        let extensions = [
+            ash::ext::debug_utils::NAME,
+            ash::ext::validation_features::NAME,
+        ];
+        let names: Vec<_> = extensions.iter().map(|name| name.as_ptr()).collect();
+        let layers = [c"VK_LAYER_KHRONOS_validation".as_ptr()];
+        let features = [vk::ValidationFeatureEnableEXT::SYNCHRONIZATION_VALIDATION];
+        let mut validation =
+            vk::ValidationFeaturesEXT::default().enabled_validation_features(&features);
+        let mut debug = vk::DebugUtilsMessengerCreateInfoEXT::default()
+            .message_severity(vk::DebugUtilsMessageSeverityFlagsEXT::ERROR)
+            .message_type(
+                vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION
+                    | vk::DebugUtilsMessageTypeFlagsEXT::GENERAL,
+            )
+            .pfn_user_callback(Some(count_validation_errors))
+            .user_data((&errors as *const AtomicUsize).cast_mut().cast());
+        let app = vk::ApplicationInfo::default().api_version(api_version);
+        let raw = entry
+            .create_instance(
+                &vk::InstanceCreateInfo::default()
+                    .application_info(&app)
+                    .enabled_extension_names(&names)
+                    .enabled_layer_names(&layers)
+                    .push(&mut validation)
+                    .push(&mut debug),
+                None,
+            )
+            .expect("Vulkan 1.3 and Khronos validation are required");
+        let debug_loader = ash::ext::debug_utils::Instance::load(&entry, &raw);
+        let messenger = debug_loader
+            .create_debug_utils_messenger(&debug, None)
+            .unwrap();
+        let instance =
+            Instance::test_from_raw_with_api(entry, raw, extensions.to_vec(), api_version);
+        let mut adapter = instance
+            .raw
+            .enumerate_physical_devices()
+            .unwrap()
+            .into_iter()
+            .find_map(|physical| inspect_adapter(&instance, physical, None).ok())
+            .expect("a compatible Vulkan 1.3 adapter is required");
+        // Negotiate the production baseline even on a modern CI ICD.
+        // No extension is falsely advertised and no API version is forged.
+        let capabilities = Arc::get_mut(&mut adapter).unwrap();
+        if inline_spirv {
+            assert!(
+                capabilities.maintenance5,
+                "maintenance5 is required for the inline SPIR-V test"
+            );
+        } else {
+            capabilities.maintenance5 = false;
+        }
+        capabilities.swapchain_maintenance1 = false;
+        capabilities.vk_features.independent_blend = vk::FALSE;
+        let device = open_device(
+            adapter,
+            &At1HalDeviceDescriptor {
+                uncapturedErrorCallbackInfo: At1HalUncapturedErrorCallbackInfo {
+                    callback: Some(count_expected_capability_error),
+                    userdata1: (&capability_errors as *const AtomicUsize).cast_mut().cast(),
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let handle = arc_handle(device.clone());
+        baseline_shader_outputs(handle);
+        shared_storage_and_local_layout_readback(handle);
+        at1HalDeviceRelease(handle);
+        drop(device);
+        debug_loader.destroy_debug_utils_messenger(messenger, None);
+        drop(instance);
+        assert_eq!(
+            capability_errors.load(Ordering::Acquire),
+            1,
+            "one named unsupported MRT error"
+        );
+        assert_eq!(
+            errors.load(Ordering::Acquire),
+            0,
+            "baseline Vulkan validation errors"
+        );
+    }
+
     #[test]
     #[ignore = "requires Vulkan 1.3 and Khronos validation"]
     fn baseline_shader_modules_compute_and_graphics_readback() {
-        unsafe {
-            let errors = AtomicUsize::new(0);
-            let capability_errors = AtomicUsize::new(0);
-            let entry = ash::Entry::load().expect("Vulkan loader is required");
-            let extensions = [
-                ash::ext::debug_utils::NAME,
-                ash::ext::validation_features::NAME,
-            ];
-            let names: Vec<_> = extensions.iter().map(|name| name.as_ptr()).collect();
-            let layers = [c"VK_LAYER_KHRONOS_validation".as_ptr()];
-            let features = [vk::ValidationFeatureEnableEXT::SYNCHRONIZATION_VALIDATION];
-            let mut validation =
-                vk::ValidationFeaturesEXT::default().enabled_validation_features(&features);
-            let mut debug = vk::DebugUtilsMessengerCreateInfoEXT::default()
-                .message_severity(vk::DebugUtilsMessageSeverityFlagsEXT::ERROR)
-                .message_type(
-                    vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION
-                        | vk::DebugUtilsMessageTypeFlagsEXT::GENERAL,
-                )
-                .pfn_user_callback(Some(count_validation_errors))
-                .user_data((&errors as *const AtomicUsize).cast_mut().cast());
-            let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
-            let raw = entry
-                .create_instance(
-                    &vk::InstanceCreateInfo::default()
-                        .application_info(&app)
-                        .enabled_extension_names(&names)
-                        .enabled_layer_names(&layers)
-                        .push(&mut validation)
-                        .push(&mut debug),
-                    None,
-                )
-                .expect("Vulkan 1.3 and Khronos validation are required");
-            let debug_loader = ash::ext::debug_utils::Instance::load(&entry, &raw);
-            let messenger = debug_loader
-                .create_debug_utils_messenger(&debug, None)
-                .unwrap();
-            let instance = Instance::test_from_raw_with_api(
-                entry,
-                raw,
-                extensions.to_vec(),
-                vk::API_VERSION_1_3,
-            );
-            let mut adapter = instance
-                .raw
-                .enumerate_physical_devices()
-                .unwrap()
-                .into_iter()
-                .find_map(|physical| inspect_adapter(&instance, physical, None).ok())
-                .expect("a compatible Vulkan 1.3 adapter is required");
-            // Negotiate the production baseline even on a modern CI ICD.
-            // No extension is falsely advertised and no API version is forged.
-            let capabilities = Arc::get_mut(&mut adapter).unwrap();
-            capabilities.maintenance5 = false;
-            capabilities.swapchain_maintenance1 = false;
-            capabilities.vk_features.independent_blend = vk::FALSE;
-            let device = open_device(
-                adapter,
-                &At1HalDeviceDescriptor {
-                    uncapturedErrorCallbackInfo: At1HalUncapturedErrorCallbackInfo {
-                        callback: Some(count_expected_capability_error),
-                        userdata1: (&capability_errors as *const AtomicUsize).cast_mut().cast(),
-                    },
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-            let handle = arc_handle(device.clone());
-            baseline_shader_outputs(handle);
-            at1HalDeviceRelease(handle);
-            drop(device);
-            debug_loader.destroy_debug_utils_messenger(messenger, None);
-            drop(instance);
-            assert_eq!(
-                capability_errors.load(Ordering::Acquire),
-                1,
-                "one named unsupported MRT error"
-            );
-            assert_eq!(
-                errors.load(Ordering::Acquire),
-                0,
-                "baseline Vulkan validation errors"
-            );
-        }
+        unsafe { shader_layout_validation(vk::API_VERSION_1_3, false) }
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan 1.4 maintenance5 and Khronos validation"]
+    fn inline_spirv_compute_and_graphics_readback() {
+        unsafe { shader_layout_validation(vk::API_VERSION_1_4, true) }
     }
 }
