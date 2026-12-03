@@ -146,7 +146,6 @@ bool capture_source_pending();
 void suspend_presentation(); // drain completion, retire an unseen token; keep pixels for restore
 void reset_presentation();   // drain completion, invalidate source/field history
 bool present_again();
-double busy_ms();
 void stats();
 
 }

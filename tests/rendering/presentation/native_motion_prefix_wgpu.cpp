@@ -19,13 +19,15 @@ At1HalTexture watched_fork_source{};
 unsigned watched_fork_copies{};
 bool measure_scene_shadow{};
 unsigned scene_shadow_allocations{};
+unsigned scene_fork_allocations{};
+bool measure_scene_fork_allocations{};
 bool measure_seed_init{};
 unsigned seed_init_copies{},seed_init_clears{};
 bool measure_world{};
 bool pc_track_materials{};
 unsigned pc_material_draws{},pc_material_creations{};
 std::unordered_set<At1HalRenderPipeline> pc_material_pipelines;
-unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{};
+unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{},world_map_passes{};
 unsigned world_raster_draws{};
 unsigned world_indirect_calls{},world_indirect_capacity{};
 struct IndirectCall {
@@ -63,6 +65,7 @@ extern "C" At1HalRenderPass __wrap_at1HalEncoderBeginRenderPass(At1HalEncoder en
         const auto &label=desc->label;
         const auto name=label.length==AT1_HAL_STRLEN ? std::string_view(label.data) : std::string_view(label.data,label.length);
         world_passes+=name=="native resident world";
+        world_map_passes+=name=="native HiP ordered feedback";
         world_field_passes+=name=="native field gather" || name=="native ordered field resolve";
     }
     if (measure_seed_init && desc && desc->colorAttachmentCount==1 &&
@@ -138,6 +141,8 @@ extern "C" At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice d,const A
     seed_allocations+=measure_seed && desc->usage==(At1HalTextureUsage_CopySrc|At1HalTextureUsage_CopyDst);
     scene_shadow_allocations+=measure_scene_shadow && desc->format==At1HalTextureFormat_RGBA8Unorm &&
         desc->usage==(At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst);
+    scene_fork_allocations+=measure_scene_fork_allocations && desc->format==At1HalTextureFormat_RGBA8Unorm &&
+        (desc->usage&At1HalTextureUsage_RenderAttachment);
     return __real_at1HalDeviceCreateTexture(d,desc);
 }
 
@@ -1278,6 +1283,90 @@ void scene_fork_liveness_fixture() {
     std::puts("PASS SceneFork: full and clipped CT24 Screen preserve stored alpha, both Z planes, ordered readers, and held color");
 }
 
+void scene_fork_recycled_color_fixture() {
+    using namespace live;
+    constexpr unsigned width=3200,height=1800,logical_w=640,logical_h=448;
+    constexpr std::array<unsigned,4> colors{0x4f32a175,0xc84d12e9,0x8276df13,0x71abcde0};
+    scene_reset(true);
+    scene_extent(width,height,logical_w,logical_h);
+    SC.gen=make_gen(width,height,logical_w,logical_h);
+    need(SC.gen && SC.gen->depth_owner,"allocate QHD125 source attachments");
+    SC.gen->color_resource=fixture_color;
+    SC.valid=true;
+    const auto *const depth=SC.gen->depth_owner.get();
+    const auto write=[](At1HalTexture texture,unsigned color) {
+        auto dst=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
+        dst.texture=texture;
+        const At1HalTexelCopyBufferLayout layout{0,4,1};
+        const At1HalExtent3D pixel{1,1,1};
+        at1HalQueueWriteTexture(g_queue,&dst,&color,sizeof color,&layout,&pixel);
+    };
+    const auto submit=[](At1HalEncoder encoder) {
+        const auto command=at1HalEncoderFinish(encoder,nullptr);
+        need(command && at1HalSubmit(g_queue,1,&command),"submit recycled color fixture");
+        at1HalCommandBufferRelease(command);
+        at1HalEncoderRelease(encoder);
+        scene_submitted();
+    };
+    const auto fork=[&] {
+        const auto next=writable_scene(SC.gen.get(),SceneForkReason::world_color);
+        need(next && next->depth_owner.get()==depth,"fork shares the working depth owner");
+        return next->color;
+    };
+    const auto finish=[&] {
+        scene_prepare({});
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        if (const auto pass=scene_encode(encoder,~0u,nullptr,nullptr)) {
+            at1HalComputePassEnd(pass);
+            at1HalComputePassRelease(pass);
+        }
+        submit(encoder);
+    };
+
+    write(SC.gen->color,colors[0]);
+    const auto present=scene_read_color(fixture_color);
+    need(bool(present),"hold the first published color");
+    const auto second=fork();
+    need(second!=present.color,"preserve the first published color on fork");
+    finish();
+    write(second,colors[1]);
+    auto alias=scene_read_color(fixture_color);
+    need(bool(alias),"hold the second color as a readback alias");
+    const auto third=fork();
+    need(third!=present.color && third!=alias.color,"both leased colors stay independent");
+    finish();
+    write(third,colors[2]);
+    const auto delayed=scene_read_color(fixture_color);
+    alias={};
+    scene_fork_allocations=0;
+    measure_scene_fork_allocations=true;
+    const auto fourth=fork();
+    measure_scene_fork_allocations=false;
+    need(fourth==second && scene_fork_allocations==0,
+        "reuse only the released QHD125 color while the other lease is alive");
+    finish();
+    write(fourth,colors[3]);
+
+    const auto output=gpu::make_buffer(3*sizeof(unsigned),At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    const At1HalExtent3D pixel{1,1,1};
+    const std::array images{present.color,delayed.color,fourth};
+    for (unsigned i=0;i<images.size();++i) {
+        auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
+        src.texture=images[i];
+        auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
+        dst.buffer=output;
+        dst.layout={i*sizeof(unsigned),256,1};
+        at1HalEncoderCopyTextureToBuffer(encoder,&src,&dst,&pixel);
+    }
+    submit(encoder);
+    std::array<unsigned,3> result{};
+    need(read_replay_buffer(output,sizeof result,result.data()),"read retired and reused color bytes");
+    at1HalBufferRelease(output);
+    need(result==std::array{colors[0],colors[2],colors[3]},"reuse changed a still-leased color");
+    std::puts("PASS QHD125 SceneFork color recycle: released two-submit backing reused, both retained pictures exact.");
+}
+
 #include "portrait_dialogue_wgpu.inc"
 #include "native_display_resource_pixels.inc"
 #include "native_surface_feedback_pixels.inc"
@@ -1315,6 +1404,11 @@ int main(int argc,char **argv) try {
     need(init(Mode::primary) && g_pc_scene,"headless renderer initialization");
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-atlas-coverage") {
         hw::pc_material_test::atlas_framebuffer_only_coverage();
+        hw::pc_material_test::clipped_direct_field_coverage();
+        return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "native-map-interlock") {
+        hw::pc_material_test::map_ordered_feedback();
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-materials") {
@@ -1383,6 +1477,10 @@ int main(int argc,char **argv) try {
     }
     if (argc == 2 && std::string_view(argv[1]) == "retained-pointer-geometry") {
         hw::retained_pointer_geometry_pixels();
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="scene-fork-recycled-color") {
+        hw::scene_fork_recycled_color_fixture();
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="scene-fork-liveness") {

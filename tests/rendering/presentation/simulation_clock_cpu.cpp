@@ -122,20 +122,16 @@ static void verify_original_source_clock() {
 
     const auto pause=base+10s;
     assert(cap.original_deadline(pause,period,epoch)==pause);
-    assert(cap.begin_original(pause,period,epoch,pause));
-    assert(cap.original_deadline(pause+1ms,period,epoch)==pause+16'500'000ns);
-    assert(!cap.begin_original(pause+1ms,period,epoch,pause+1ms)); // no burst after a pause
-    assert(!cap.begin(pause+16'500'000ns)); // ordinary still owes the hard cap
-    assert(cap.begin(pause+period));
-    const auto ordinary_due=cap.deadline();
-    assert(cap.original_deadline(pause+2*measured,period,epoch)==ordinary_due);
-    assert(!cap.begin_original(pause+2*measured,period,epoch,ordinary_due-1ns));
-    assert(cap.begin_original(pause+2*measured,period,epoch,ordinary_due));
-    const auto next_stamp=ordinary_due+measured;
+    assert(cap.begin_original(pause,period,epoch,pause+12ms));
+    const auto next_stamp=pause+measured;
+    assert(!cap.begin(next_stamp)); // ordinary still owes the hard cap
     assert(cap.original_deadline(next_stamp,period,epoch)==next_stamp);
-    assert(cap.original_deadline(next_stamp,period,epoch+1)==cap.deadline());
-    cap.clear_original_admission();
-    assert(cap.original_deadline(next_stamp,period,epoch)==cap.deadline());
+    assert(cap.begin_original(next_stamp,period,epoch,next_stamp));
+    const auto ordinary_due=cap.deadline();
+    assert(cap.begin(ordinary_due));
+    const auto resumed_stamp=ordinary_due+1ms;
+    assert(cap.original_deadline(resumed_stamp,period,epoch+1)==resumed_stamp);
+    assert(cap.begin_original(resumed_stamp,period,epoch+1,resumed_stamp));
     cap.configure(240);
     assert(cap.begin(base+20s));
     const auto different_cap=cap.deadline();

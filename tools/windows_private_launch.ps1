@@ -126,7 +126,7 @@ public static class ArTonelicoPrivateLaunch {
         var values=new Dictionary<string,string>();
         foreach (string name in new string[] {
             "AT1_SOURCE_ACK_ROUTE","AT1_SOURCE_ACK_WINDOW","AT1_HOST_PRESENT_TAIL",
-            "AT1_GPU_LIVE_TRACE_MS","AT1_RENDER_TAIL_TRACE","AT1_NATIVE_IO_TRACE","AT1_MOTION_PRESENT_TRACE",
+            "AT1_GPU_LIVE_TRACE_MS","AT1_RENDER_TAIL_TRACE","AT1_HITCH_HISTORY_MS","AT1_NATIVE_IO_TRACE","AT1_MOTION_PRESENT_TRACE",
             "AT1_GPU_SUBMISSION_DEPTH_QA","AT1_HAL_PIPELINE_CACHE"
         }) {
             string value=Environment.GetEnvironmentVariable(name);
