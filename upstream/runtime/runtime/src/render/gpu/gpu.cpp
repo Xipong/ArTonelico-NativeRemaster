@@ -2180,6 +2180,20 @@ bool held(const RetainedPicture &picture, PresentationClock::time_point now) {
     return picture.motion_deadline!=PresentationClock::time_point{} && now<picture.motion_deadline && enabled() &&
            host_presentation::source_edge.motion_deadline(picture.frame)==picture.motion_deadline;
 }
+bool needs_inline_acquire(const RetainedPicture &picture) {
+    if (!enabled() || picture.motion_deadline==PresentationClock::time_point{} ||
+        host_presentation::source_edge.motion_deadline(picture.frame)!=picture.motion_deadline) return false;
+    const auto exact_picture=[&](const RetainedPicture &source) {
+        return source.frame==picture.frame && source.revision==picture.revision &&
+               source.motion_deadline==picture.motion_deadline;
+    };
+    const auto *held_source=held_world.find(picture.frame);
+    if ((left.binding() && exact_picture(left.picture)) || (right.binding() && exact_picture(right.picture)) ||
+        (held_source && exact_picture(*held_source))) return true;
+    return std::ranges::any_of(std::span(future).first(future_count),[&](const Certificate &pending) {
+        return pending.fence.epoch==g_live_submissions.epoch && exact_picture(pending.blit.picture);
+    });
+}
 // The immutable source lease and its indexed fence can wait independently of
 // the pair on screen. An early C cannot evict still-live A–B output slots.
 void stage() {
@@ -5672,12 +5686,17 @@ PictureAdmission present_retained(bool handoff_idle, const AcquiredDrawable *acq
                !g_present_capture.armed() && !g_overlay.on && !ps2::hitch::on() &&
                plain_acquire &&
                PresentationClock::now()>=source_cap) {
-        // Do not reserve the cap or remove the source's ticket yet. The
-        // active acquire excludes optional surface work until its result.
-        g_live_submissions.admit("retained",picture.frame);
-        if (retained_acquire.start(key,post::render_wake)) {
-            source_ledger.record("retained-acquire-worker",picture.frame,0,picture.motion_deadline);
-            return PictureAdmission::pending;
+        if (motion::needs_inline_acquire(picture)) {
+            // Complete the timeline source on this turn. A pending worker would
+            // hold its ACK and the next endpoint behind unrelated queue work.
+            source_ledger.record("retained-acquire-motion",picture.frame,0,picture.motion_deadline);
+        } else {
+            // Keep the cap and source ticket unclaimed until the drawable is ready.
+            g_live_submissions.admit("retained",picture.frame);
+            if (retained_acquire.start(key,post::render_wake)) {
+                source_ledger.record("retained-acquire-worker",picture.frame,0,picture.motion_deadline);
+                return PictureAdmission::pending;
+            }
         }
     }
     if (!begin_source_surface(picture,original)) {
