@@ -399,6 +399,7 @@ inline bool submit_room_segment(Cpu &c,unsigned depth) {
     }
     scene_source::WorldRoomView view;
     std::memcpy(view.billboard.data(),PS2_RAM+context+336,sizeof view.billboard);
+    view.visibility=segment.visibility;
     for(unsigned i=0;i<4;++i)view.rgba|=(ld32(0xc265d0+4*i)&255u)<<(8*i);
     view.authored_alpha=ld32(0xc265dc)==128;
     const auto ambient=ld32(0x58eba8);

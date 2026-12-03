@@ -4742,6 +4742,18 @@ std::array<std::uint32_t,2> scene_target_extent(const SceneBatch &b) {
     throw std::runtime_error("Native target has no source-owned surface");
 }
 
+std::optional<scene_source::RoomViewport> scene_room_viewport(std::uint64_t color,std::uint64_t depth,
+                                                              unsigned width,unsigned height) noexcept {
+    using namespace live;
+    // A room must still establish a target change. Only reject room geometry
+    // when the declared destination is already the live display chart.
+    if(!SC.on || !SC.valid || !SC.gen || !SC.gen->depth_owner || SC.selection || LV.motion_capture ||
+       SC.gen->color_resource!=color || SC.gen->depth_owner->resource!=depth ||
+       SC.logical_w!=width || SC.logical_h!=height || width!=scene_output.logical_w || height!=scene_output.logical_h ||
+       SC.x_scale!=scene_output.x_scale || SC.widescreen!=scene_output.widescreen)return {};
+    return scene_source::RoomViewport{width,height,SC.x_scale};
+}
+
 void scene_surface_bindings(const std::array<SceneSurfaceBinding,2> &bindings) {
     for(const auto &binding:bindings) {
         if(!binding.color)continue;

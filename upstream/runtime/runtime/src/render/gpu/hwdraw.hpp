@@ -158,6 +158,8 @@ void scene_audit_wide_refusal(WideRefusal stage, const char *reason, std::uint64
 
 void scene_batch(const SceneBatch &b, bool mipmapped);
 std::array<std::uint32_t,2> scene_target_extent(const SceneBatch &);
+std::optional<scene_source::RoomViewport> scene_room_viewport(std::uint64_t color,std::uint64_t depth,
+                                                              unsigned width,unsigned height) noexcept;
 void scene_display_target(const SceneBatch &);
 struct SceneColorRead;
 void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
