@@ -1283,13 +1283,23 @@ fn emit_stage(
     let module = if shader.device.maintenance5 {
         None
     } else {
-        let raw = unsafe {
+        trace_vulkan(format_args!(
+            "begin vkCreateShaderModule entry={} stage={:?} words={}",
+            entry.name,
+            entry.stage,
+            words.len()
+        ));
+        let result = unsafe {
             shader
                 .device
                 .raw
                 .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None)
-        }
-        .map_err(|error| format!("Vulkan shader module creation: {error}"))?;
+        };
+        trace_vulkan(format_args!(
+            "end vkCreateShaderModule entry={} result={:?}",
+            entry.name, result
+        ));
+        let raw = result.map_err(|error| format!("Vulkan shader module creation: {error}"))?;
         Some(NativeShaderModule {
             device: shader.device.clone(),
             raw,
@@ -1363,11 +1373,21 @@ pub unsafe extern "C" fn at1HalDeviceCreateComputePipeline(
                 .stage(stage)
                 .layout(layout.raw);
             let cache = device.pipeline_cache.lock();
+            if trace_vulkan_enabled() {
+                trace_vulkan(format_args!(
+                    "begin vkCreateComputePipelines label={:?} entry={:?} words={} inline={}",
+                    label_view(desc.label),
+                    entry,
+                    native.words.len(),
+                    device.maintenance5
+                ));
+            }
             let result = device.raw.create_compute_pipelines(
                 cache.as_ref().map_or(vk::PipelineCache::null(), |c| c.raw),
                 &[info],
                 None,
             );
+            trace_vulkan(format_args!("end vkCreateComputePipelines result={:?}", result));
             drop(cache);
             let raw = pipeline_result(&device, result)?;
             if let Some(label) = label_view(desc.label) {
@@ -1672,11 +1692,25 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                 info = info.color_blend_state(&blend);
             }
             let cache = device.pipeline_cache.lock();
+            if trace_vulkan_enabled() {
+                trace_vulkan(format_args!(
+                    "begin vkCreateGraphicsPipelines label={:?} vs={:?} fs={:?} words={}/{} inline={} colors={:?} depth={:?}",
+                    label_view(desc.label),
+                    vertex_name,
+                    fragment_name,
+                    native_vertex.words.len(),
+                    native_fragment.as_ref().map_or(0, |b| b.words.len()),
+                    device.maintenance5,
+                    color_formats,
+                    depth_format
+                ));
+            }
             let result = device.raw.create_graphics_pipelines(
                 cache.as_ref().map_or(vk::PipelineCache::null(), |c| c.raw),
                 &[info],
                 None,
             );
+            trace_vulkan(format_args!("end vkCreateGraphicsPipelines result={:?}", result));
             drop(cache);
             let raw = pipeline_result(&device, result)?;
             if let Some(label) = label_view(desc.label) {
