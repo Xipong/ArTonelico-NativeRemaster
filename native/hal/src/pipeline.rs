@@ -239,7 +239,10 @@ fn same_device(device: &Arc<Device>, other: &Arc<Device>) -> Result<(), String> 
 }
 fn naga_capabilities(device: &Device) -> naga::valid::Capabilities {
     use naga::valid::Capabilities as C;
-    let mut caps = C::default() | C::SHADER_FLOAT16_IN_FLOAT32;
+    let mut caps = C::SHADER_FLOAT16_IN_FLOAT32;
+    if device.vk_features.sample_rate_shading != 0 {
+        caps |= C::MULTISAMPLED_SHADING;
+    }
     if device.has_feature(At1HalFeatureName_DualSourceBlending) {
         caps |= C::DUAL_SOURCE_BLENDING;
     }
@@ -428,10 +431,51 @@ impl BindGroupLayout {
         }
     }
 }
+fn normalize_binding(entry: &mut At1HalBindGroupLayoutEntry) -> Result<(), String> {
+    let types = usize::from(entry.buffer.type_ != At1HalBufferBindingType_BindingNotUsed)
+        + usize::from(entry.sampler.type_ != At1HalSamplerBindingType_BindingNotUsed)
+        + usize::from(entry.texture.sampleType != At1HalTextureSampleType_BindingNotUsed)
+        + usize::from(entry.storageTexture.access != At1HalStorageTextureAccess_BindingNotUsed);
+    if types != 1 || entry.visibility == 0 || entry.visibility & !7 != 0 {
+        return Err(
+            "descriptor binding requires one resource type and valid stage visibility".into(),
+        );
+    }
+    if entry.buffer.type_ == At1HalBufferBindingType_Undefined {
+        entry.buffer.type_ = At1HalBufferBindingType_Uniform;
+    }
+    if entry.sampler.type_ == At1HalSamplerBindingType_Undefined {
+        entry.sampler.type_ = At1HalSamplerBindingType_Filtering;
+    }
+    if entry.texture.sampleType == At1HalTextureSampleType_Undefined {
+        entry.texture.sampleType = At1HalTextureSampleType_Float;
+    }
+    if entry.texture.sampleType != At1HalTextureSampleType_BindingNotUsed
+        && entry.texture.viewDimension == At1HalTextureViewDimension_Undefined
+    {
+        entry.texture.viewDimension = At1HalTextureViewDimension_2D;
+    }
+    if entry.storageTexture.access == At1HalStorageTextureAccess_Undefined {
+        entry.storageTexture.access = At1HalStorageTextureAccess_WriteOnly;
+    }
+    if entry.storageTexture.access != At1HalStorageTextureAccess_BindingNotUsed {
+        if convert::format(entry.storageTexture.format).is_none() {
+            return Err("unsupported storage image format".into());
+        }
+        if entry.storageTexture.viewDimension == At1HalTextureViewDimension_Undefined {
+            entry.storageTexture.viewDimension = At1HalTextureViewDimension_2D;
+        }
+    }
+    Ok(())
+}
+
 unsafe fn make_bgl(
     device: Arc<Device>,
     mut entries: Vec<At1HalBindGroupLayoutEntry>,
 ) -> Result<Arc<BindGroupLayout>, String> {
+    for entry in &mut entries {
+        normalize_binding(entry)?;
+    }
     entries.sort_unstable_by_key(|e| e.binding);
     if entries.windows(2).any(|p| p[0].binding == p[1].binding) {
         return Err("duplicate descriptor binding".into());
@@ -717,7 +761,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateBindGroup(
                                         .into(),
                                 );
                             }
-                            let sample = sample_type(view.format, view.range.aspect_mask);
+                            let sample = sample_type(&device, view.format, view.range.aspect_mask);
                             let expected = binding.texture.sampleType;
                             if sample != expected
                                 && !(sample == At1HalTextureSampleType_Float
@@ -788,7 +832,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateBindGroup(
         })(),
     )
 }
-fn sample_type(format: vk::Format, aspect: vk::ImageAspectFlags) -> u32 {
+fn sample_type(device: &Device, format: vk::Format, aspect: vk::ImageAspectFlags) -> u32 {
     if aspect.contains(vk::ImageAspectFlags::DEPTH) {
         return At1HalTextureSampleType_Depth;
     }
@@ -798,7 +842,23 @@ fn sample_type(format: vk::Format, aspect: vk::ImageAspectFlags) -> u32 {
         | vk::Format::R32_UINT
         | vk::Format::R32G32_UINT
         | vk::Format::R32G32B32A32_UINT => At1HalTextureSampleType_Uint,
-        _ => At1HalTextureSampleType_Float,
+        _ => {
+            let properties = unsafe {
+                device
+                    .adapter
+                    .instance
+                    .raw
+                    .get_physical_device_format_properties(device.adapter.raw, format)
+            };
+            if properties
+                .optimal_tiling_features
+                .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR)
+            {
+                At1HalTextureSampleType_Float
+            } else {
+                At1HalTextureSampleType_UnfilterableFloat
+            }
+        }
     }
 }
 
@@ -1475,7 +1535,10 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                     stencil_format = format;
                 }
                 depth_state = depth_state
-                    .depth_test_enable(depth.depthCompare != At1HalCompareFunction_Undefined)
+                    .depth_test_enable(
+                        depth.depthCompare != At1HalCompareFunction_Undefined
+                            || depth.depthWriteEnabled == At1HalOptionalBool_True,
+                    )
                     .depth_write_enable(depth.depthWriteEnabled == At1HalOptionalBool_True)
                     .depth_compare_op(convert::compare(depth.depthCompare))
                     .stencil_test_enable(
