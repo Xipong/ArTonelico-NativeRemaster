@@ -99,6 +99,10 @@ int recording_benchmark(int argc,char **argv) {
 } // namespace ps2::renderer::gpu::hw
 
 int main(int argc,char **argv) try {
+    // Keep teardown before process-exit destruction of Vulkan-layer globals.
+    struct RendererLifetime {
+        ~RendererLifetime() { ps2::renderer::gpu::shutdown(); }
+    } renderer_lifetime;
     return ps2::renderer::gpu::hw::pc_batching_test::recording_benchmark(argc,argv);
 } catch(const std::exception &error) {
     std::fprintf(stderr,"BENCH_FAILURE %s\n",error.what());

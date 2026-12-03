@@ -1419,6 +1419,12 @@ void scene_fork_recycled_color_fixture() {
 #endif
 
 int main(int argc,char **argv) try {
+    // Match the production host's explicit GPU lifetime, including early
+    // returns and exceptions. Lazy Vulkan-layer globals can be destroyed
+    // before an atexit callback, so GPU teardown must precede process exit.
+    struct RendererLifetime {
+        ~RendererLifetime() { ps2::renderer::gpu::shutdown(); }
+    } renderer_lifetime;
     using namespace ps2::renderer::gpu;
     if (argc==2) {
         const std::string_view fixture=argv[1];

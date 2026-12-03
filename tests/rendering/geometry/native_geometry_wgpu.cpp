@@ -370,5 +370,11 @@ int run(const char *folder) {
     return 0;
 }
 }}
-int main(int argc,char **argv)try {return argc==2?ps2::renderer::gpu::run(argv[1]):2;}
+int main(int argc,char **argv)try {
+    // Keep teardown before process-exit destruction of Vulkan-layer globals.
+    struct RendererLifetime {
+        ~RendererLifetime() { ps2::renderer::gpu::shutdown(); }
+    } renderer_lifetime;
+    return argc==2?ps2::renderer::gpu::run(argv[1]):2;
+}
 catch(const std::exception &e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}
