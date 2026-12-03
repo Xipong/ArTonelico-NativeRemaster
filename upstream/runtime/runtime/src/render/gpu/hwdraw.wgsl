@@ -476,10 +476,12 @@ fn world_vertex_alpha(index: u32) -> f32 {
 
 fn world_depth(clip: vec4f) -> u32 {
     let z=clip.z*model_reciprocal(clip.w);
-    if(world_has_model() || world_is_particle()) {
-        // HiP writes PACKED XYZF2: FTOI4 is followed by the source
-        // register's four-bit shift and unsigned 24-bit depth mask.
-        return (model_fixed(z,4u)>>4u)&16777215u;
+    let modeled=world_has_model();
+    if(modeled || world_is_particle()) {
+        // The HiP background guard can extend past the depth projection.
+        // Keep that geometry at the far end of the native depth range.
+        let depth=select(z,max(z,0.0),modeled);
+        return (model_fixed(depth,4u)>>4u)&16777215u;
     }
     return u32(clamp(z,0.0,16777215.0));
 }
@@ -758,12 +760,17 @@ fn indirect_load_pose(candidate: WorldIndirectCandidate) {
     world_camera=WorldCamera(indirect_camera_matrix(j),indirect_camera_matrix(j+16u),indirect_camera4(j+32u));
 }
 
+override INDIRECT_LOCAL_VERTEX_INDEX: bool = false;
+
 @vertex
 fn vs_world_indirect(v: WorldIndex,@location(1) candidate_id: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
     let candidate=indirect_input.candidates[candidate_id];
     indirect_load_pose(candidate);
     world_setup_base=candidate.offsets.z;
-    var out=world_vertex_output(v,candidate.geometry.z,vertex_index);
+    // DX12 uses a draw-local vertex ID for the indirect command signature.
+    // Recover the page index used by the shared primitive metadata lookup.
+    let index=vertex_index+select(0u,candidate.geometry.y,INDIRECT_LOCAL_VERTEX_INDEX);
+    var out=world_vertex_output(v,candidate.geometry.z,index);
     out.si|=WORLD_SETUP_WORDS|world_setup_base;
     return out;
 }

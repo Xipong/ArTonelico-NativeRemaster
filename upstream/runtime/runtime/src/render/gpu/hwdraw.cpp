@@ -1041,8 +1041,12 @@ At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     desc.layout=indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
     desc.vertex.module=module;desc.vertex.entryPoint=sv(indirect ? "vs_world_indirect" : "vs_world");
     desc.vertex.bufferCount=indirect ? 2 : 1;desc.vertex.buffers=vertices.data();
-    const At1HalConstantEntry world_path{sv("WORLD_PATH"),double(path)};
-    desc.vertex.constantCount=1;desc.vertex.constants=&world_path;
+    const At1HalConstantEntry vertex_constants[]{
+        {sv("WORLD_PATH"),double(path)},
+        {sv("INDIRECT_LOCAL_VERTEX_INDEX"),double(g_gpu.ctx->indirect_vertex_index_is_local)},
+    };
+    desc.vertex.constantCount=indirect ? std::size(vertex_constants) : 1;
+    desc.vertex.constants=vertex_constants;
     desc.primitive.topology=At1HalPrimitiveTopology_TriangleList;
     desc.primitive.cullMode=At1HalCullMode_None;desc.primitive.frontFace=At1HalFrontFace_CCW;
     desc.depthStencil=&depth;desc.fragment=&fragment;
@@ -1541,6 +1545,7 @@ struct WorldMaterialPlan {
 struct WorldMaterial {
     std::array<std::uint32_t,kHwSetup> setup{};
     Look look;
+    pc_material::AuthoredRaster authored;
     SceneBuffer buffer;
     std::uint32_t setup_words{};
     std::shared_ptr<DecodedTexture> texture;
@@ -5551,6 +5556,9 @@ void scene_world_draw(const SceneWorldDraw &draw) {
             parameters.material->native_image!=draw.native_image) {
             auto material=std::make_shared<WorldMaterial>();
             material->setup=words; material->look=look;
+            material->authored=pc_material::decode(words.data());
+            if (!material->authored.pose_dependent())
+                material->pc_plans[0].material=pc_material::compile(material->authored);
             material->native_image=draw.native_image;
             std::tie(material->buffer,material->setup_words)=resident_world_material(words);
             material->replacement=same_image ? parameters.material->replacement : resident_world_image(draw);
@@ -8620,22 +8628,28 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
     const bool source=&sample==&node.source && &state==&node.state && &program==&node.program_state;
     if (source && node.source_pc_proof) return *node.source_pc_proof;
     const auto &material=*node.material;
-    const auto texture=material.replacement ? material.replacement->texture : node.texture;
-    auto vertices=pc_material::AlphaRange{node.mesh->alpha_min,node.mesh->alpha_max,true};
-    if (state.floor_info[0]) vertices=pc_material::AlphaRange::constant(128);
-    else if (program.info[1]) {
-        if (program.info[0]==3 || program.info[0]==4)
-            vertices=pc_material::model_alpha(program.coefficients[0][3],program.coefficients[0][3]);
-        else vertices=pc_material::model_alpha(node.mesh->model_alpha_min,node.mesh->model_alpha_max,
-            program.info[0]==9 || program.info[0]==10 ? program.color[3] : 1.f);
+    const auto &raster=material.authored;
+    pc_material::Inputs inputs{.dual_source=g_gpu.pc_dual_source};
+    if (raster.needs_opacity()) {
+        auto vertices=pc_material::AlphaRange{node.mesh->alpha_min,node.mesh->alpha_max,true};
+        if (state.floor_info[0]) vertices=pc_material::AlphaRange::constant(128);
+        else if (program.info[1]) {
+            if (program.info[0]==3 || program.info[0]==4)
+                vertices=pc_material::model_alpha(program.coefficients[0][3],program.coefficients[0][3]);
+            else vertices=pc_material::model_alpha(node.mesh->model_alpha_min,node.mesh->model_alpha_max,
+                program.info[0]==9 || program.info[0]==10 ? program.color[3] : 1.f);
+        }
+        const auto texture=material.replacement ? material.replacement->texture : node.texture;
+        inputs.source_alpha=pc_material::shaded_alpha(raster,
+            texture ? texture->alpha : pc_material::AlphaRange{},vertices,sample.object.tint>>24);
     }
-    const auto alpha=pc_material::shaded_alpha(material.setup.data(),
-        texture ? texture->alpha : pc_material::AlphaRange{},vertices,sample.object.tint>>24);
-    const bool bounded_fog=(state.floor_info[0] || sample.object.program || node.mesh->byte_fog) &&
-        sample.object.fog>=0.f && sample.object.fog<=255.f;
-    const auto rgb=pc_material::shaded_rgb(material.setup.data(),state.floor_info[0] ? 128u : 255u,
-        sample.object.tint,bounded_fog);
-    const auto proof=pc_material::prove(material.setup.data(),{alpha,g_gpu.pc_dual_source,rgb});
+    if (raster.needs_rgb()) {
+        const bool bounded_fog=(state.floor_info[0] || sample.object.program || node.mesh->byte_fog) &&
+            sample.object.fog>=0.f && sample.object.fog<=255.f;
+        inputs.source_rgb=pc_material::shaded_rgb(raster,state.floor_info[0] ? 128u : 255u,
+            sample.object.tint,bounded_fog);
+    }
+    const auto proof=pc_material::prove(raster,inputs);
     if (source) node.source_pc_proof=proof;
     return proof;
 }
@@ -8643,13 +8657,14 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
 const WorldMaterialPlan &world_pc_material(const WorldInstance &node,
         const SceneWorldDraw &sample,const WorldDrawParameters &state,const WorldModelUniform &program) {
     auto &owner=*node.material;
+    if (!owner.authored.pose_dependent()) return owner.pc_plans[0];
     const auto proof=world_pc_proof(node,sample,state,program);
     auto &current=owner.pc_plans[owner.pc_current];
     if (current.proof==proof) return current;
     const auto alternate=1u-owner.pc_current;
     auto &other=owner.pc_plans[alternate];
     if (other.proof!=proof) {
-        const auto compiled=pc_material::compile_proven(owner.setup.data(),proof);
+        const auto compiled=pc_material::compile_proven(owner.authored,proof);
         if (current.material==compiled) {
             current.proof=proof;
             return current;
@@ -8739,8 +8754,8 @@ bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
 // on the source turn; recording an optional image must remain cache-only.
 bool prepare_world_coverage(const WorldInstance &node,const WorldInstance &right) {
     const auto &owner=*node.material;
-    const auto *setup=owner.setup.data();
-    if (!(setup[0]&64u) || (setup[7]&7u)<=1u) return true;
+    const auto &raster=owner.authored;
+    if (!raster.tests_opacity()) return true;
     const auto &a=node.source.object,&b=right.source.object;
     const bool tint_changes=a.tint!=b.tint;
     const bool program_changes=a.program && b.program && a.program!=b.program;
@@ -8751,7 +8766,7 @@ bool prepare_world_coverage(const WorldInstance &node,const WorldInstance &right
         pc_material::AlphaRange{node.mesh->alpha_min,node.mesh->alpha_max,true};
     if (a.floor_plane_count) vertex=pc_material::unite(vertex,pc_material::AlphaRange::constant(128));
     const auto shade=[&](unsigned tint) {
-        return pc_material::shaded_alpha(setup,texture ? texture->alpha : pc_material::AlphaRange{},vertex,tint);
+        return pc_material::shaded_alpha(raster,texture ? texture->alpha : pc_material::AlphaRange{},vertex,tint);
     };
     // Texture functions are monotone in nonnegative vertex opacity. Model
     // conversion can wrap a byte, so its immutable interval stays [0,255].
@@ -8761,7 +8776,7 @@ bool prepare_world_coverage(const WorldInstance &node,const WorldInstance &right
         // This is pipeline preparation, not admission. Byte RGB is the
         // capability domain shared by ordinary material layouts; the sampled
         // draw still proves its actual RGB/opacity before using any pipeline.
-        return pc_material::compile(setup,{alpha,g_gpu.pc_dual_source,pc_material::RgbRange::bytes});
+        return pc_material::compile(raster,{alpha,g_gpu.pc_dual_source,pc_material::RgbRange::bytes});
     };
     auto mixed=material(interval);
     if (mixed.effect==pc_material::Effect::extrapolated_blend) {
@@ -8784,7 +8799,7 @@ bool prepare_world_coverage(const WorldInstance &node,const WorldInstance &right
         !prepare(material(pc_material::AlphaRange::constant(interval.maximum)))) return false;
     // EQUAL/NOT_EQUAL can have the same outcome at both interval ends and
     // the opposite one at the reference. Include that interior outcome too.
-    const auto reference=setup[8]&255u;
+    const auto reference=raster.reference;
     return reference<=interval.minimum || reference>=interval.maximum ||
         prepare(material(pc_material::AlphaRange::constant(reference)));
 }

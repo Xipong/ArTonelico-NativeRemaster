@@ -264,6 +264,23 @@ void native_image_material() {
     const auto indexed=boundary::accepted;const auto old=palette[5];palette[5]=0x80776655;
     publish_palette();check(draw(s,v,p) && last().pixels[5]==0xff776655u,"native HUD palette revision did not update");
     check(indexed.images[0].pixels[5]==at1::hud_canvas::conventional_alpha(old),"retained HUD palette revision changed");
+
+    std::uint32_t setup[kSetupWords]{},mip[kMipWords]{};
+    make_setup(s,s.prim,setup);make_mip(s,s.prim,mip);
+    const auto select=[&] {
+        return bind_native_image(setup,mip,p.first.texture.image,p.first.texture.palette);
+    };
+    const auto held=select();
+    publish_palette();
+    check(select()==held,"identical palette upload replaced its selected view");
+    palette[5]=0x80224568;publish_palette();
+    const auto revised=select();
+    check(held!=revised && held->palette->entries[5]==0x80776655 && revised->palette->entries[5]==palette[5],
+          "palette update changed an existing lease or was hidden by a cached selection");
+    g_native_images.release({source,1,3});
+    bool refused=false;
+    try { (void)select(); } catch (const std::logic_error &) {refused=true;}
+    check(refused && revised->palette->entries[5]==palette[5],"retired palette admitted a new draw");
 }
 void atomicity() {
     begin("append refusal ordering and frame ownership");reset();upload_original();auto p=pair();const auto v=vertices(p);auto s=state();

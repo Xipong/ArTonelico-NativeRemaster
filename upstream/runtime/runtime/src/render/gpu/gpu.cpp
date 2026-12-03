@@ -3358,6 +3358,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         // The canvas uses the checked native canvas shader. A trusted
         // transfer module must never silently relax canvas runtime checks.
         hc.startup_canvas_module=trusted ? nullptr : module.get();
+        hc.indirect_vertex_index_is_local=std::strcmp(g_shader_backend,"dx12")==0;
         g_pc_scene = hw::scene_init(hc);
         if (!g_pc_scene) throw std::runtime_error("native PC scene initialization failed");
         const auto authored_ready=hw::authored_scene_init(g_device,g_queue);

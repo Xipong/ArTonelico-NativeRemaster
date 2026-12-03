@@ -21,7 +21,10 @@ namespace ps2::at1_qmap_atlas {
 template<class T> inline T word(const std::uint8_t *data) noexcept {
     T value;std::memcpy(&value,data,sizeof value);return value;
 }
-struct Cell {std::int32_t left{},top{},right{},bottom{};};
+struct Cell {
+    std::int32_t left{},top{},right{},bottom{};
+    bool operator==(const Cell &) const = default;
+};
 struct Source {
     const std::uint8_t *row;
     unsigned kind, handle;
@@ -91,6 +94,38 @@ inline std::shared_ptr<const scene_source::WorldGeometry> world_geometry(unsigne
             return true;
         },(0x51ull<<56)|(std::uint64_t(Kind)<<48)|record);
 }
+
+// A location's placement survives its individual source pictures. The RAM
+// resource owner retires it on room allocation release and timeline changes.
+// Published versions remain immutable while queued pictures use them.
+struct Placement {
+    mutable std::shared_ptr<const scene_source::WorldDraw> value;
+    mutable std::optional<Cell> atlas_input;
+};
+
+inline std::optional<std::array<std::int32_t,4>> atlas_bounds(
+    const scene_source::WorldGeometry &geometry,const Cell &cell,bool rectangle) {
+    for(unsigned i=0;i<geometry.count;++i) {
+        const auto &uv=geometry.vertices[i].uv;
+        const bool right=rectangle ? i!=0 : (i&1)!=0;
+        const bool bottom=rectangle ? i!=0 : (i&2)!=0;
+        if(uv[0]!=float(right ? cell.right+1 : cell.left) ||
+           uv[1]!=float(bottom ? cell.bottom+1 : cell.top))return {};
+    }
+    return std::array{cell.left,cell.top,cell.right,cell.bottom};
+}
+
+// A resumed list is a new producer scope. An authored callback can publish
+// another ordered message or yield, which closes the visited prefix.
+inline bool local_placement_run=false;
+struct LocalPlacementRun {
+    bool previous=std::exchange(local_placement_run,true);
+    ~LocalPlacementRun() {
+        local_placement_run=previous;
+        if(const auto finish=at1_geometry::finish_world_placements.load(std::memory_order_acquire))
+            finish();
+    }
+};
 
 struct WorldWriter {
     unsigned entry,light_return,callback_alternate,callback_base;
@@ -213,53 +248,76 @@ palette: {
     }
 submit: {
         const auto sp=r[29].w[0],data=r[16].w[0],context=r[context_reg].w[0];
-        const auto *camera=field_camera::resolve(context);
+        const auto *camera=field_camera::resolve_lease(context);
         if(!camera)throw std::runtime_error("Qmap source camera is not published");
-        scene_source::WorldDraw draw;
-        draw.resource=scene_source::field_qmap_resource|(std::uint64_t(Kind)<<48)|data;
-        const auto slot=ld32(sp);
-        draw.instance=(0x51ull<<56)|(std::uint64_t(context&0x1ffffffu)<<25)|(slot ? slot : data);
-        draw.geometry=world_geometry<Kind>(data);
-        // The descriptor alone does not certify atlas ownership: the
-        // old packet proof checked all authored UV corners. Do not clamp
-        // mirrored, offset or arbitrary UV charts to a guessed cell.
-        if(const auto owner=source(slot,data,rectangle,Kind==1 ? 0 : Kind))
-            if(const auto cell=source_cell(*owner); cell && draw.geometry) {
-                bool exact=true;
-                for (unsigned i=0;i<draw.geometry->count;++i) {
-                    const auto &uv=draw.geometry->vertices[i].uv;
-                    const bool right=rectangle ? i!=0 : (i&1)!=0;
-                    const bool bottom=rectangle ? i!=0 : (i&2)!=0;
-                    exact &= uv[0]==float(right ? cell->right+1 : cell->left) &&
-                             uv[1]==float(bottom ? cell->bottom+1 : cell->top);
-                }
-                if (exact) draw.atlas_cell=std::array{cell->left,cell->top,cell->right,cell->bottom};
-            }
-        draw.lifetime=at1_geometry::world_resources.lifetime(data);draw.frame=camera->sample;
-        draw.source.version=scene_source::qmap_version;
-        draw.source.kind=rectangle ? scene_source::qmap_rectangle : scene_source::qmap_quad;
-        draw.source.camera=*camera;
-        std::memcpy(draw.source.anchor.data(),PS2_RAM+(slot ? slot+16 : context+64),16);
-        std::memcpy(draw.source.billboard.data(),PS2_RAM+context+336,48);
-        draw.tint=0;
-        for(unsigned i=0;i<4;++i)draw.tint|=(ld32(sp+tint+4*i)&255u)<<(8*i);
-        draw.fog=float(ld8(sp+fog_color+3));
+        const auto geometry=world_geometry<Kind>(data);
+        if(!geometry)throw std::runtime_error("Invalid authored Qmap mesh");
+        const auto slot=ld32(sp),placement_id=slot ? slot : data;
+        const auto instance=(0x51ull<<56)|(std::uint64_t(context&0x1ffffffu)<<25)|placement_id;
+        const auto resource=scene_source::field_qmap_resource|(std::uint64_t(Kind)<<48)|data;
         const auto ctx=ld8(data+handle_at+3);
         if(ctx>1)throw std::runtime_error("Invalid Qmap material context");
-        draw.prim=unsigned((ld64(tag+16*ctx)>>47)&0x7ff);
-        if(surface())at1_capture_source::texture(draw,ld16(data+handle_at),ctx);
-        else {
+        const auto prim=unsigned((ld64(tag+16*ctx)>>47)&0x7ff);
+        scene_source::Vector anchor;
+        scene_source::Basis billboard;
+        std::memcpy(anchor.data(),PS2_RAM+(slot ? slot+16 : context+64),sizeof anchor);
+        std::memcpy(billboard.data(),PS2_RAM+context+336,sizeof billboard);
+        unsigned color=0;
+        for(unsigned i=0;i<4;++i)color|=(ld32(sp+tint+4*i)&255u)<<(8*i);
+        const auto fog=float(ld8(sp+fog_color+3));
+
+        std::optional<Cell> cell;
+        if(const auto owner=source(slot,data,rectangle,Kind==1 ? 0 : Kind))cell=source_cell(*owner);
+        const auto make_placement=[&](std::uint64_t lifetime) {
+            scene_source::WorldDraw draw;
+            draw.geometry=geometry;draw.resource=resource;draw.instance=instance;draw.lifetime=lifetime;
+            draw.source.version=scene_source::qmap_version;
+            draw.source.kind=rectangle ? scene_source::qmap_rectangle : scene_source::qmap_quad;
+            draw.source.anchor=anchor;draw.source.billboard=billboard;
+            draw.tint=color;draw.fog=fog;draw.prim=prim;
+            return draw;
+        };
+        if(surface()) {
+            // Bank selections and captured surfaces are ordered per draw. The
+            // location must never retain a capture after its source is retired.
+            auto draw=make_placement(at1_geometry::world_resources.lifetime(data));
+            if(cell)draw.atlas_cell=atlas_bounds(*geometry,*cell,rectangle);
+            draw.source.camera=**camera;draw.frame=(*camera)->sample;
+            at1_capture_source::texture(draw,ld16(data+handle_at),ctx);
+            const auto consumer=at1_geometry::world_submit.load(std::memory_order_acquire);
+            if(!consumer || !consumer(c,r[display_reg].w[0],draw))
+                throw std::runtime_error("Qmap native surface submission failed");
+        } else {
             const auto texture=table();
             if(std::int16_t(ld16(data+handle_at))<0 || !field_camera::span(texture,320))
                 throw std::runtime_error("Invalid Qmap texture descriptor");
-            draw.tex0=ld64(texture+32);
-            draw.image_source=at1_texture_manager::image_source(texture);
-            draw.palette_source=at1_texture_manager::palette_source(texture,*draw.tex0);
+            const auto tex0=ld64(texture+32);
+            const auto image=at1_texture_manager::image_source(texture);
+            const auto palette=at1_texture_manager::palette_source(texture,tex0);
+            // Keep one current version per authored placement/format. Camera is
+            // carried independently so camera motion never replaces this version.
+            const auto key=(std::uint64_t(Kind)<<56)|(instance&0x00ffffffffffffffull);
+            const auto [placement,lifetime]=at1_geometry::world_resources.get_attachment<Placement>(data,key);
+            if(!placement)throw std::runtime_error("Missing Qmap placement owner");
+            const auto &prior=placement->value;
+            const bool same_atlas=prior && geometry==prior->geometry && cell==placement->atlas_input;
+            if(!same_atlas || color!=prior->tint || fog!=prior->fog || prim!=prior->prim ||
+               tex0!=prior->tex0 || image!=prior->image_source || palette!=prior->palette_source ||
+               std::memcmp(anchor.data(),prior->source.anchor.data(),sizeof anchor) ||
+               std::memcmp(billboard.data(),prior->source.billboard.data(),sizeof billboard)) {
+                auto draw=make_placement(lifetime);
+                if(same_atlas)draw.atlas_cell=prior->atlas_cell;
+                else if(cell)draw.atlas_cell=atlas_bounds(*geometry,*cell,rectangle);
+                draw.tex0=tex0;draw.image_source=image;draw.palette_source=palette;
+                if(!scene_source::valid(draw,camera->get()))
+                    throw std::runtime_error("Invalid Qmap placement");
+                placement->value=std::make_shared<const scene_source::WorldDraw>(std::move(draw));
+                placement->atlas_input=cell;
+            }
+            const auto consumer=at1_geometry::world_placement_submit.load(std::memory_order_acquire);
+            if(!consumer || !consumer(c,r[display_reg].w[0],placement->value,*camera,local_placement_run))
+                throw std::runtime_error("Qmap native placement submission failed");
         }
-        const auto consumer=at1_geometry::world_submit.load(std::memory_order_acquire);
-        if(!consumer || !consumer(c,r[display_reg].w[0],draw))
-            throw std::runtime_error("Qmap native scene submission failed");
-
     }
 epilogue:
     r[16].d[0]=ld64(r[29].w[0]+saved);
@@ -418,10 +476,93 @@ inline void test_local_list_bounds(Cpu &c) { // 0x15F5C4
     ret();
 }
 
+// A stable off-screen prefix can be admitted once. Its last rejection runs
+// live to reproduce guest scratch registers. The recorded instruction cost
+// accounts for each earlier test and its roster step.
+struct LocalRejectedPrefix {
+    struct Page {
+        unsigned address{};
+        std::uint64_t revision{};
+    };
+    static constexpr unsigned record_bytes=48;
+    unsigned first{},last{},center_x{},center_y{};
+    int elapsed{};
+    std::uint64_t epoch{};
+    std::array<Page,8> pages{};
+    unsigned page_count{};
+
+    bool watch(unsigned address,unsigned bytes) {
+        if(!field_camera::span(address,bytes))return false;
+        constexpr unsigned page_size=1u<<ram_revision::page_shift;
+        for(auto page=address&~(page_size-1);page<address+bytes;page+=page_size) {
+            const auto used=std::span(pages).first(page_count);
+            if(std::ranges::any_of(used,[&](const auto &item){return item.address==page;}))continue;
+            if(page_count==pages.size())return false;
+            pages[page_count++]={page,ram_revision::stamp(page,1,true)};
+        }
+        return true;
+    }
+
+    bool current() const {
+        return std::ranges::all_of(std::span(pages).first(page_count),[](const auto &item) {
+            return ram_revision::stamp(item.address,1,false)==item.revision;
+        });
+    }
+};
+
+[[gnu::noinline]] inline void learn_local_rejected_prefix(LocalRejectedPrefix &prefix,int budget) {
+    // All reads are physical RAM. No author runs past the first admission,
+    // a sentinel or the point where the original scheduler can take over.
+    Cpu probe{};
+    set32(probe.r[4],prefix.center_x);
+    set32(probe.r[5],fp::cvt_w_s(prefix.center_y));
+    int elapsed=0;
+    prefix.elapsed=0;prefix.last=prefix.first;
+    for(auto record=prefix.first; prefix.watch(record,40) && ld32(record);
+        record+=LocalRejectedPrefix::record_bytes) {
+        if(!prefix.watch(ld32(record+36),20))break;
+        set32(probe.r[6],record);probe.budget=0;
+        test_local_list_bounds(probe);
+        if(probe.r[2].d[0])break;
+        prefix.last=record;prefix.elapsed=elapsed;
+        elapsed+=10-probe.budget; // list test setup, reject and next-slot check
+        if(elapsed>budget)break;
+    }
+    constexpr unsigned minimum_skip=4*LocalRejectedPrefix::record_bytes;
+    if(prefix.last<prefix.first+minimum_skip)prefix.elapsed=0;
+    if(!prefix.current())prefix.page_count=0;
+}
+
+[[gnu::noinline]] inline void skip_local_rejected_prefix(Cpu &c) {
+    static std::array<LocalRejectedPrefix,32> recent;
+    const auto first=c.r[16].w[0],x=c.f[0],y=c.f[20];
+    const auto epoch=scene_source::world_epoch.load(std::memory_order_acquire);
+    auto &prefix=recent[((first>>4)^(first>>12))%recent.size()];
+    if(prefix.first!=first || prefix.center_x!=x || prefix.center_y!=y || prefix.epoch!=epoch) {
+        // Learn on the next visit to the same point. Camera movement needs
+        // only this observation and the ordinary live walk.
+        prefix.first=first;prefix.center_x=x;prefix.center_y=y;
+        prefix.epoch=epoch;prefix.page_count=0;
+        return;
+    }
+    if(!prefix.page_count) {
+        learn_local_rejected_prefix(prefix,c.budget);
+        if(!prefix.page_count)return;
+    } else if(!prefix.current()) {
+        prefix.page_count=0;
+        return;
+    }
+    if(prefix.elapsed && c.budget>=prefix.elapsed) {
+        c.budget-=prefix.elapsed;
+        set32(c.r[16],prefix.last);
+    }
+}
+
 // Authenticated local Qmap roster, before any perspective projection. The
 // sentinel and slot reads occur after callbacks; the list is not immutable.
 template<UnitFn Unit>
 inline void route_local_list(Cpu &c,unsigned pc,unsigned depth) {
+    const LocalPlacementRun placements;
     auto &r=c.r;auto &f=c.f;auto &v=c.vu0;
     const auto call=[&](unsigned entry,unsigned target,unsigned resume) {
         r[31].sd[0]=static_cast<std::int32_t>(resume);
@@ -457,6 +598,7 @@ inline void route_local_list(Cpu &c,unsigned pc,unsigned depth) {
         c.budget-=39;f[20]=f[0]^fp::kSign;
         if(!r[15].d[0])goto done;
         f[0]=fp::cvt_w_s(f[21]);--c.budget;
+        if(depth<kMaxDepth && c.budget>0)skip_local_rejected_prefix(c);
         goto test;
     }
     case 0x15F6DC:test:

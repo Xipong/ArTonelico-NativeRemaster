@@ -39,6 +39,7 @@ struct Context {
     // Borrowed only for synchronous scene_init. The caller supplies the
     // already validated native canvas module.
     At1HalShaderModule startup_canvas_module{};
+    bool indirect_vertex_index_is_local = false;
 };
 bool try_motion_allocation(const std::function<bool()> &allocate);
 
