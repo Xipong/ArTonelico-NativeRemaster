@@ -17,6 +17,8 @@ def main():
                         help='check resident Qmap resources and camera sampling on Vulkan')
     parser.add_argument('--particle-motion-only', action='store_true',
                         help='check resident source particle transforms and dirty sampling on Vulkan')
+    parser.add_argument('--mirrored-particle-motion-only', action='store_true',
+                        help='check mirrored particle endpoint and midpoint pixels across unload')
     parser.add_argument('--dialogue-motion-only', action='store_true',
                         help='check held native dialogue with moving meshes and depth')
     parser.add_argument('--world-uv-only', action='store_true',
@@ -58,13 +60,15 @@ def main():
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj/'cache'), PS2_GPU_BACKEND='vulkan',
                AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0')
     cases = ['stock-stream', 'world-qmap-motion', 'world-uv-motion', 'particle-motion', 'complete-motion', 'actor-cel-motion', 'ordinary-actor-cel-motion']
-    cases += ['dialogue-motion', 'ordinary-dialogue-motion']
+    cases += ['mirrored-particle-motion', 'dialogue-motion', 'ordinary-dialogue-motion']
     if not args.complete_motion_only:
         cases += ['center-clip', 'alpha-edge', 'depth-layers', 'ordinary-discrete', 'ordinary-feedback']
     if args.world_motion_only:
         cases = ['world-qmap-motion']
     if args.particle_motion_only:
         cases = ['particle-motion']
+    if args.mirrored_particle_motion_only:
+        cases = ['mirrored-particle-motion']
     if args.world_uv_only:
         cases = ['world-uv-motion']
     if args.world_uv_history_only:
