@@ -40,6 +40,8 @@ python3 tools/install_stream_audio.py --validate /stage/STREAM.AFS
 
 Сначала нужны оригинальные файлы и свободные имена под `/stage`. Публичные фикстуры: [импорт](../../../tests/resources/test_component_data_import.py), [упаковка и перемещение](../../../tests/resources/test_component_data_package.py), [файловые чтения](../../../tests/resources/test_installed_file_io.py). Побайтовая проверка на retail требует частных `AT1_RPK_SOURCE` + `AT1_RPK_ELF` для [RPK](../../../tests/resources/test_installed_rpk_assets.py), `AT1_STREAM_AFS` для [ADX](../../../tests/audio/test_installed_stream_audio.py). Чтение архива не проверяет живое воспроизведение.
 
+Нативный запрос по имени использует один API для установленного `assets/RPK.BIN` и разложенных файлов `assets/rpk/`. Для первого варианта `Layout` проверяет хеши таблицы и строк из ELF при подключении каталога и хранит диапазоны у открытого дескриптора архива. Для второго диапазон принадлежит файлу члена. Оба варианта возвращают точные байты либо сначала сообщают размер. Повторное подключение убирает прежний каталог. [Проверки именованных чтений](../../../tests/resources/test_installed_rpk_assets.py).
+
 ## Атрибуция задержки на границе EE / mounted I/O / IPU
 
 На том же Vulkan QHD/125% маршруте задайте в окружении **Windows-процесса** `AT1_SOURCE_ACK_ROUTE=1` и `AT1_NATIVE_IO_TRACE=172:187,5469:5484,6512:6527,24073:24088`. В приватном запуске это поля `environment` конфигурации `windows_private_launch.ps1`; настройки PLAYER и установленные ресурсы не меняются. `AT1_NATIVE_IO_TRACE` принимает до четырёх возрастающих непересекающихся включительных окон, каждое до 16 EE-кадров. Пропуск окна, переполнение (`read_overflow=1`) или отсутствие терминальной строки означает неполное измерение.

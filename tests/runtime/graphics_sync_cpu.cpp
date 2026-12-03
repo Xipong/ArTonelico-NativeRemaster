@@ -175,12 +175,10 @@ void observe_write(unsigned address,unsigned bytes) {
 }
 void owned_source_writes() {
     hw::reset();
-    constexpr unsigned target=scene_registry_revision::base;
+    constexpr unsigned target=0xd11e20;
     constexpr unsigned page=target>>ram_write_pages::shift;
-    scene_registry_revision::configure(true);
     scene_registry_revision::watch_world_page(page,true);
     scene_source::world_write_observer=&observe_write;
-    const auto previous=scene_registry_revision::snapshot(0);
     const auto proof=ram_revision::stamp(target,32,true);
     for(unsigned i=0;i<16;++i) { g_spr[kScratchpadSize-16+i]=std::uint8_t(17+i);g_spr[i]=std::uint8_t(33+i); }
     std::memset(g_ram+target,0,32);
@@ -188,12 +186,10 @@ void owned_source_writes() {
     dmac::write(0x1000d080,kScratchpadSize-16);dmac::write(0x1000d000,0x100);
     for(unsigned i=0;i<32;++i)assert(g_ram[target+i]==17+i);
     assert((writes==std::vector<std::pair<unsigned,unsigned>>{{target,16},{target+16,16}}));
-    assert(scene_registry_revision::snapshot(0)!=previous);
     assert(ram_revision::stamp(target,32,false)>proof);
     assert(hw::read32(0x1000e010)&(1u<<8));
     scene_source::world_write_observer=nullptr;
     scene_registry_revision::watch_world_page(page,false);
-    scene_registry_revision::configure(false);
     dmac::write(0x1000d410,target);dmac::write(0x1000d420,2);
     dmac::write(0x1000d480,0x100);dmac::write(0x1000d400,0x101);
     assert(!std::memcmp(g_spr+0x100,g_ram+target,32));

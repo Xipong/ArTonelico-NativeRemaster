@@ -1,5 +1,7 @@
 #pragma once
 
+#include "at1_game_cadence.hpp"
+
 #include "at1_display_source.hpp"
 #include "at1_screen_source.hpp"
 #include "ps2/memory.hpp"
@@ -98,7 +100,7 @@ inline void begin_frame(Cpu &c,const Binding &binding) {
     require_source(binding);const auto object=source_object(c,16);
     // The timer is gameplay synchronization. The clear quad and its mutable
     // RAM envelope disappeared; publish reads clear policy from this object.
-    st32(0x10000000,0);
+    at1_game_cadence::begin_scene();
     c.r[4].d[0]=0xade670;
     c.budget-=ld32(object+80) ? 23:12;
 }

@@ -65,6 +65,7 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include "at1_host_input.hpp"
 #include "controller_button_state.hpp"
 #include "input_dispatcher.hpp"
+#include "input_response_qpc.hpp"
 #include "at1_cursor.hpp"
 #include "presentation.hpp"
 #include "ps2/at1_tail_trace.hpp"
@@ -1927,12 +1928,24 @@ void native_menu_action(const at1_host_input::RoutedAction &action) {
     }
 }
 
+#ifdef _WIN32
+// One SDL event is handled through the last synchronous dispatch in this loop.
+std::uint64_t input_qa_event{};
+#endif
 void drain_native_actions() {
     g_input_dispatcher.dispatch({
         native_menu_action,
         [](const desktop_input::PointerDispatch &command) {
-            return !ps2::native_input_replaying() &&
+            const bool accepted=!ps2::native_input_replaying() &&
                 desktop_input::pointer_bridge().submit(command,ps2::frames_run());
+#ifdef _WIN32
+            if (input_qa_event && command.command.action==desktop_input::PointerAction::activate) {
+                const auto &c=command.command;
+                at1_input_response::add(at1_input_response::dispatch,{input_qa_event,c.frame,c.presented_frame,
+                    c.generation,std::uint32_t(c.x),std::uint32_t(c.y),unsigned(accepted),c.world_left_frame});
+            }
+#endif
+            return accepted;
         },
         [](at1::input::Source source,unsigned port) { ps2::revoke_native_input(source,port); },
         [](const at1::input::Event &event) { ps2::submit_native_input(event); },
@@ -2183,9 +2196,23 @@ void poll() {
     take_key_card_answer();
     SDL_Event e;
     while (timed_poll_event(e)) {
+#ifdef _WIN32
+        const auto input_dequeue=e.type==SDL_MOUSEBUTTONDOWN && e.button.button==SDL_BUTTON_LEFT &&
+            at1_input_response::enabled() ? at1_input_response::qpc() : 0;
+        const auto input_frame=input_dequeue ? ps2::frames_run() : 0;
+#endif
         window_stage("handling a window event");
         const EventTimer event_timer{e.type};
         if ((desktop_input::desktop_event(e)||e.type==SDL_WINDOWEVENT) && !g_desktop.owns(e)) continue;
+#ifdef _WIN32
+        struct ResetInputQaEvent { ~ResetInputQaEvent() {input_qa_event=0;} } reset_input_qa_event;
+        if (input_dequeue && at1_input_response::includes(input_frame)) {
+            input_qa_event=input_dequeue;
+            at1_input_response::add(at1_input_response::mouse,{input_dequeue,input_frame,e.button.timestamp,
+                std::uint32_t(e.button.x),std::uint32_t(e.button.y),unsigned(g_desktop.focused()),
+                e.button.windowID,e.button.which});
+        }
+#endif
         if (e.type == SDL_WINDOWEVENT) {
             if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_RESIZED ||
                 e.window.event == SDL_WINDOWEVENT_MINIMIZED || e.window.event == SDL_WINDOWEVENT_HIDDEN ||
@@ -2363,14 +2390,14 @@ struct TimedSourcePost {
     std::uint64_t source, epoch;
     Clock::time_point &begin, &end;
 
-    void post(std::uint64_t target = 0, std::uint64_t frequency = 0) const {
+    void post(std::uint64_t target = 0, std::uint64_t frequency = 0, bool clock_only_wait = false) const {
         if (frequency) {
             const auto natural = host_simulation::observe_deadline(target, frequency,
                 SDL_GetPerformanceCounter, Clock::now);
             const auto nominal = std::chrono::ceil<Clock::duration>(std::chrono::seconds(1)) /
                                  host_simulation::Clock::source_hz(ps2::g_options.pal);
             const auto observed=host_presentation::source_edge.motion_hz()==360 ? Clock::now() : Clock::time_point{};
-            host_presentation::source_edge.time_motion_source(epoch, source, natural, nominal, observed);
+            host_presentation::source_edge.time_motion_source(epoch, source, natural, nominal, observed, clock_only_wait);
         }
         begin = Clock::now();
         {
@@ -2388,9 +2415,9 @@ void pace(const TimedSourcePost *staged = nullptr) {
     }
     const auto pacing=g_simulation_clock.pacing(g_audio.id()!=0, audio_paced(), g_pipe && g_pipe->full());
     using Pacing=host_simulation::Clock::Pacing;
-    const auto wait_clock = [&](std::uint64_t period, std::uint64_t frequency) {
+    const auto wait_clock = [&](std::uint64_t period, std::uint64_t frequency, bool clock_only_wait) {
         const auto target = g_simulation_clock.deadline(SDL_GetPerformanceCounter(), period);
-        if (staged) staged->post(target, frequency);
+        if (staged) staged->post(target, frequency, clock_only_wait);
         const ps2::hitch_history::Scope wait("clock-wait", "ee", staged ? staged->source : 0, target, frequency);
         wait_until(target);
     };
@@ -2398,8 +2425,10 @@ void pace(const TimedSourcePost *staged = nullptr) {
         g_pipe->frame(audio_seconds());
         const double started = audio_seconds();
         const auto frequency = SDL_GetPerformanceFrequency();
-        const auto period = host_simulation::Clock::steered_period(frequency, ps2::g_options.pal, g_pipe->queued_ms());
-        wait_clock(period, frequency);
+        const auto queued = g_pipe->queued_ms();
+        const auto period = host_simulation::Clock::steered_period(frequency, ps2::g_options.pal, queued);
+        // No additional producer work may extend this source's audio wait.
+        wait_clock(period, frequency, queued <= host_simulation::Clock::audio_ceiling_ms);
         // a device that takes far less than the game makes (or none at all) must still hold the game: the old wait, as a ceiling
         const double hold = audio_seconds();
         {
@@ -2439,7 +2468,7 @@ void pace(const TimedSourcePost *staged = nullptr) {
     // Use the same exact deadline wait without an audio device. SDL_Delay's
     // integer-ms floor previously returned early, left g_last in the future,
     // then unsigned now-g_last reset the phase on the next fast frame.
-    wait_clock(period, frequency);
+    wait_clock(period, frequency, !g_audio.id());
 }
 
 double process_cpu_seconds() {
@@ -3674,6 +3703,11 @@ int run_window(const std::function<int()> &emulate) {
     if(ps2::tail_trace::defer_slow_steps()) ps2::tail_trace::slow_journal().finish(stderr);
     ps2::hitch_history::write(stderr);
     host_presentation::finish_source_ack_route();
+#ifdef _WIN32
+    LARGE_INTEGER input_frequency{};
+    if (at1_input_response::enabled() && QueryPerformanceFrequency(&input_frequency))
+        at1_input_response::journal().dump(GetCurrentProcessId(),input_frequency.QuadPart);
+#endif
     if (ps2::g_options.on_exit) ps2::g_options.on_exit();  // the host's log copy hands over the last lines before the process ends
     g_frame_log.finish();  // _Exit bypasses the guard in threaded player builds.
     std::fflush(nullptr);

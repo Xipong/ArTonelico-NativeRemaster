@@ -13,9 +13,13 @@ struct Dialogue {
     std::array<std::uint32_t, 5> metadata;
     std::uint32_t text;
 };
+struct Stream {
+    std::uint32_t offset;
+    std::uint32_t words;
+};
 struct Script {
     std::vector<Dialogue> dialogue;
-    std::array<std::uint32_t, 2> streams{};
+    std::array<Stream, 2> streams{};
     std::vector<std::vector<std::uint32_t>> choices;
 };
 
@@ -24,20 +28,53 @@ Script parse(std::span<const std::uint8_t> bytes);
 inline constexpr std::uint32_t opcode_base = 0x7ffff000;
 inline constexpr std::uint32_t stream_end = opcode_base + 0x3f;
 inline constexpr std::uint32_t label_opcode = opcode_base + 0x57;
+inline constexpr std::uint32_t first_variable = 0x7ffffff0u;
+inline constexpr unsigned variable_slots = 16;
 inline constexpr unsigned opcode_width_entries = 0x1c8;
 inline constexpr unsigned label_slots = 50;
-inline constexpr std::int32_t minimum_label_budget = 363;
 
 struct LabelIndex {
     std::array<std::uint32_t, label_slots> entries;
-    std::uint32_t terminator_word;
-    std::uint32_t last_opcode_word;
-    std::uint32_t instruction_cost;
+    std::uint32_t words;
+    unsigned commands;
+    unsigned definitions;
+};
+struct VariableUse {
+    std::uint32_t word;
+    std::uint8_t slot;
+};
+struct VariableBindings {
+    std::uint32_t words;
+    std::vector<VariableUse> uses;
+};
+enum class CommandKind : std::uint8_t {
+    effect, marker, end, stop, clear_skip, branch, choice, choice_alternate,
+    dialogue, dialogue_alternate, wait,
+};
+struct Command {
+    std::uint32_t word;
+    std::array<std::uint32_t, 2> operands;
+    std::uint16_t opcode;
+    std::uint8_t width;
+    CommandKind kind;
+
+    bool ends_execution() const { return kind == CommandKind::end || kind == CommandKind::stop; }
+    bool stops_skip() const { return ends_execution() || kind == CommandKind::clear_skip; }
+};
+struct Program {
+    LabelIndex labels;
+    VariableBindings variables;
+    std::vector<Command> instructions;
+
+    std::size_t command_index(std::uint32_t word) const;
 };
 
-// Bounded little-endian words. Opcode widths are in words and label offsets
-// are relative to the program. Refusal leaves both inputs unchanged.
+// The same decoder accepts a file extent or an embedded program bounded by its
+// containing memory. It stops at the authored end command in either form.
 std::optional<LabelIndex> index_labels(std::span<const std::uint8_t> program,
-                                       std::span<const std::uint8_t> opcode_widths,
-                                       std::uint32_t budget);
+                                      std::span<const std::uint8_t> opcode_widths);
+std::optional<VariableBindings> bind_variables(std::span<const std::uint8_t> program);
+std::optional<Program> decode_embedded(std::span<const std::uint8_t> program,
+                                       std::span<const std::uint8_t> opcode_widths);
+Program decode(std::span<const std::uint8_t> program, std::span<const std::uint8_t> opcode_widths);
 } // namespace at1::event

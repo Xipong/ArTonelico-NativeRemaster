@@ -234,7 +234,7 @@ def event_readiness_slice(final, output):
     # Keep the real dispatch table/cases and contiguous generated bodies. Every
     # omitted fallthrough traps in place; only the original caller's successful
     # continuation at 196104 is a deliberately observed stopping point.
-    spans = ((0x194FD0, 0x195104), (0x195D28, 0x196030), (0x1960F8, 0x196104))
+    spans = ((0x194FD0, 0x195104), (0x195D4C, 0x196030), (0x1960F8, 0x196104))
     pieces = []
     for lo, hi in spans:
         body = source[source.index(f'\nL_{lo:08X}:\n'):source.index(f'\nL_{hi:08X}:\n')]
@@ -246,11 +246,6 @@ def event_readiness_slice(final, output):
                'std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));')
     assert body.count(desktop) == 1
     body = body.replace(desktop, '++desktop_boundaries;')  # No input/presentation state in this fixture.
-    # Observe entry into the retained original bodies without proxying the hooks.
-    for name, entry in (('substitute_variables', 0x194FD0), ('link_labels', 0x195040)):
-        branch = f'L_{entry:08X}:\n    if (ps2::at1_event_vm::{name}(c)) return;\n'
-        assert body.count(branch) == 1
-        body = body.replace(branch, branch + '    ++guest_vm_paths;\n')
     labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
     for label in sorted(set(re.findall(r'goto (L_[0-9A-F]+);', body)) - labels):
         body += f'\n{label}: throw std::runtime_error("omitted branch {label}");\n'
@@ -284,7 +279,7 @@ def test_composed_event_readiness_reaches_guest_continuations(composed, tmp_path
                     *map(str, sources), '-o', str(binary)], check=True, timeout=120)
     result = subprocess.run([str(binary), report['elf']], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
-    report['event_readiness'] = {'scope': ('generated slices and real dispatch; synthetic named media/formatter; '
+    report['event_readiness'] = {'scope': ('generated slices and real dispatch; synthetic named media; '
                                           'text and desktop boundary witnesses only'),
                                  'result': result.stdout.strip()}
     print(result.stdout, end='')
@@ -348,11 +343,10 @@ def test_fmv_stage_authenticates_and_preserves_the_complete_production_unit(comp
     # actual transformed candidate and preserves later source composition.
     for pc,(_,word) in fmv.SITES.items():
         assert receipts['fmv']['input']['elf']['words'][f'{pc:08X}'] == f'{word:08X}'
-    # Resource composition also owns the HiP plugin setup in this unit. Replay
-    # that complete authenticated source transform before comparing the FMV
-    # predecessor and the native HiP owner with the delivered unit.
+    # Replay both later HiP stages on the exact FMV predecessor.
     hip = modules['resource'].hip_textures
     expected = hip.instrument_unit(fmv_source, unit, Path(report['elf']).read_bytes())
+    expected = modules['authored_effect'].graph_unit(unit, expected)
     assert final == expected
     from native_header_delivery import check_resource_header
     for name in ('at1_fmv_hooks.hpp', 'at1_fmv_frame.hpp', 'at1_fmv_subtitles.hpp'):
@@ -371,7 +365,7 @@ def test_scene_list_boundary_preserves_original_unit(composed):
     assert wide.model_visibility_stage(predecessor, inverse=True) == fastboot.replace(
         movie, movie+wide.MOVIE_CALL, 1)
     with pytest.raises(ValueError, match='native scene owner inverse body drift'):
-        wide.model_visibility_stage(predecessor.replace('::project_model(c,', '::foreign(c,', 1), inverse=True)
+        wide.model_visibility_stage(predecessor.replace('::model_pass(c,', '::foreign(c,', 1), inverse=True)
 
 
 def test_fmv_stage_refuses_foreign_elf_unit_and_stage_order(composed, tmp_path):

@@ -20,7 +20,18 @@ struct Part {
     std::uint32_t offset{}, flags{}, size_flags{};
     std::uint16_t image{}, u{}, v{}, width{}, height{}, rotation{};
     std::int16_t x{}, y{}, x_scale{}, y_scale{};
+    bool operator==(const Part &) const=default;
 };
+
+inline Part decode_part(std::span<const std::uint8_t,28> bytes,unsigned position) {
+    const auto u16=[&](unsigned at) { return std::uint16_t(bytes[at]|unsigned(bytes[at+1])<<8); };
+    const auto s16=[&](unsigned at) { return static_cast<std::int16_t>(u16(at)); };
+    const auto u32=[&](unsigned at) { return std::uint32_t(u16(at))|(std::uint32_t(u16(at+2))<<16); };
+    const auto form=u32(8),flags=u32(20);
+    const auto square=static_cast<std::uint16_t>((form>>28)*8);
+    return {position,flags,form,0,u16(0),u16(2),square?square:u16(12),square?square:u16(14),
+            u16(16),s16(4),s16(6),s16(24),s16(26)};
+}
 
 struct Pose {
     unsigned cel_count{}, group{}, duration{};
@@ -28,41 +39,97 @@ struct Pose {
     std::vector<Part> parts;
 };
 
-// Mirrors the HSE parser at boot.elf:12ae30 and the source selection at
-// 12638c..1264d8, without producing GIF state or reading GS memory.
+struct AnimationLayout {
+    unsigned cels{}, groups{}, counts_at{}, parts_at{};
+
+    std::optional<unsigned> size(std::span<const std::uint8_t> counts) const {
+        if (counts.size() != groups) return {};
+        unsigned parts = 0;
+        for (auto count : counts) {
+            if (count > 127) return {};
+            parts += count;
+        }
+        return parts_at + 28 * parts;
+    }
+};
+
+inline std::optional<AnimationLayout> layout(std::span<const std::uint8_t> src) {
+    if (src.size()<12 || src.size()>(1u<<20) || src[0]!='H' || src[1]!='S' || src[2]!='E') return {};
+    const unsigned cels=src[3], groups=src[4], commands=unsigned(src[8])|(unsigned(src[9])<<8);
+    if (!cels || cels>commands || !groups || groups>127 || commands>128) return {};
+    const auto aligned=[](unsigned n) { return (n+3)&~3u; };
+    const unsigned counts_at=12+aligned(commands*10);
+    return AnimationLayout{cels, groups, counts_at, counts_at+aligned(groups)};
+}
+
+// Import all cels and part groups in source order. The part image is a slot
+// until a particular actor chooses its image table.
+class Animation {
+public:
+    struct Group {
+        unsigned offset{};
+        std::vector<Part> parts;
+    };
+
+    static std::optional<Animation> decode(std::span<const std::uint8_t> src) {
+        const auto shape=layout(src);
+        if (!shape || shape->parts_at>src.size()) return {};
+        const auto counts=src.subspan(shape->counts_at,shape->groups);
+        if (shape->size(counts)!=src.size()) return {};
+        const auto u16=[&](unsigned i) {
+            return std::uint16_t(unsigned(src[i])|(unsigned(src[i+1])<<8));
+        };
+        const auto s16=[&](unsigned i) { return static_cast<std::int16_t>(u16(i)); };
+
+        Animation out;
+        out.cels_.reserve(shape->cels);
+        for (unsigned cel=0;cel<shape->cels;++cel) {
+            const unsigned cmd=12+10*cel;
+            out.cels_.push_back({u16(cmd),u16(cmd+2),s16(cmd+6),s16(cmd+8)});
+        }
+        out.groups_.reserve(shape->groups);
+        unsigned at=shape->parts_at;
+        for (auto count:counts) {
+            auto &group=out.groups_.emplace_back(Group{at,{}});
+            group.parts.reserve(count);
+            for (unsigned i=0;i<count;++i,at+=28)
+                group.parts.push_back(decode_part(std::span<const std::uint8_t,28>(src.data()+at,28),at));
+        }
+        return out;
+    }
+
+    unsigned cel_count() const { return static_cast<unsigned>(cels_.size()); }
+    const std::vector<Group> &groups() const { return groups_; }
+
+    std::optional<Pose> select(unsigned ordinal, std::span<const std::int16_t> image_slots) const {
+        if (ordinal>=cels_.size()) return {};
+        const auto &cel=cels_[ordinal];
+        if (cel.group>=groups_.size()) return {};
+        const auto &source=groups_[cel.group].parts;
+        Pose result{cel_count(),cel.group,cel.duration,cel.x,cel.y,{}};
+        result.parts.reserve(source.size());
+        for (auto part:source) {
+            const unsigned slot=(part.flags>>14)&31;
+            if (slot>=image_slots.size() || image_slots[slot]<0) return {};
+            part.image=static_cast<std::uint16_t>(image_slots[slot]);
+            result.parts.push_back(part);
+        }
+        return result;
+    }
+
+private:
+    struct Cel {
+        std::uint16_t group{}, duration{};
+        std::int16_t x{}, y{};
+    };
+    std::vector<Cel> cels_;
+    std::vector<Group> groups_;
+};
+
 inline std::optional<Pose> pose(std::span<const std::uint8_t> src, unsigned cel,
                                std::span<const std::int16_t> image_slots) {
-    if (src.size()<12 || src.size()>(1u<<20) || src[0]!='H' || src[1]!='S' || src[2]!='E') return {};
-    const auto u16=[&](unsigned i) { return unsigned(src[i])|(unsigned(src[i+1])<<8); };
-    const auto u32=[&](unsigned i) { return std::uint32_t(u16(i))|(std::uint32_t(u16(i+2))<<16); };
-    const auto s16=[&](unsigned i) { return static_cast<std::int16_t>(u16(i)); };
-    const auto aligned=[](unsigned n) { return (n+3)&~3u; };
-    const unsigned cels=src[3], groups=src[4], commands=u16(8);
-    if (!cels || cels>commands || cel>=cels || !groups || groups>127 || commands>128) return {};
-    const unsigned counts_at=12+aligned(commands*10), parts_at=counts_at+aligned(groups);
-    if (parts_at>src.size()) return {};
-    const unsigned cmd=12+cel*10, wanted=u16(cmd);
-    if (wanted>=groups) return {};
-    unsigned first=0, total=0;
-    for (unsigned g=0;g<groups;++g) {
-        if (g==wanted) first=total;
-        if (src[counts_at+g]>127) return {};
-        total+=src[counts_at+g];
-    }
-    if (parts_at+28*total!=src.size()) return {};
-    Pose result{cels,wanted,u16(cmd+2),s16(cmd+6),s16(cmd+8),{}};
-    for (unsigned i=0;i<src[counts_at+wanted];++i) {
-        const unsigned at=parts_at+28*(first+i), flags=u32(at+20), form=u32(at+8);
-        const unsigned slot=(flags>>14)&31;
-        if (slot>=image_slots.size() || image_slots[slot]<0) return {};
-        const unsigned square=form>>28;
-        result.parts.push_back({at,flags,form,static_cast<std::uint16_t>(image_slots[slot]),
-            static_cast<std::uint16_t>(u16(at)),static_cast<std::uint16_t>(u16(at+2)),
-            static_cast<std::uint16_t>(square?square*8:u16(at+12)),
-            static_cast<std::uint16_t>(square?square*8:u16(at+14)),
-            static_cast<std::uint16_t>(u16(at+16)),s16(at+4),s16(at+6),s16(at+24),s16(at+26)});
-    }
-    return result;
+    auto animation=Animation::decode(src);
+    return animation ? animation->select(cel,image_slots) : std::nullopt;
 }
 
 // Narrow original TIM8 layout used by the HSE source. Preserve palette words

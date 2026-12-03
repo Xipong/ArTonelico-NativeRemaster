@@ -79,7 +79,7 @@ void check_prefix_retirement() {
 int main() {
     check_prefix_retirement();
     const auto *flag = std::getenv("AT1_VULKAN_SOURCE_ENCODE_BEFORE_FENCE_QA");
-    const bool late_admission = flag && std::strcmp(flag, "1") == 0;
+    const bool late_admission = !flag || !*flag || std::strcmp(flag, "1") == 0;
     auto descriptor = AT1_HAL_CONTEXT_DESCRIPTOR_INIT;
     descriptor.backends = At1HalInstanceBackend_Vulkan;
     descriptor.flags = At1HalInstanceFlag_Validation;

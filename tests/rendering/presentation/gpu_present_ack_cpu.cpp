@@ -470,6 +470,9 @@ int main(int argc, char **argv) {
             }
             if (std::string_view(argv[1]) == "source-history") { verify_source_history(src); return 0; }
             if (std::string_view(argv[1]) == "clocked-originals") { verify_clocked_originals(src); return 0; }
+            if (std::string_view(argv[1]) == "clocked-early-originals") {
+                verify_early_clocked_originals(src); return 0;
+            }
             if (std::string_view(argv[1]) == "clocked-originals-win32-vulkan") {
                 verify_clocked_originals(src,true); return 0;
             }

@@ -1,4 +1,5 @@
 #include "at1_event_script.hpp"
+#include "at1_event_vm.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/generated.hpp"
 
@@ -18,6 +19,9 @@ LOAD(8, std::uint8_t) LOAD(16, std::uint16_t) LOAD(32, std::uint32_t) LOAD(64, s
 STORE(8, std::uint8_t) STORE(16, std::uint16_t) STORE(32, std::uint32_t) STORE(64, std::uint64_t)
 #undef STORE
 bool preempt(Cpu &) { throw std::runtime_error("unexpected preemption"); }
+void at1_event_vm::publish_labels(std::uint32_t, const ::at1::event::LabelIndex &) {
+    throw std::runtime_error("unexpected event link during resource loading");
+}
 } // namespace ps2
 
 namespace {
@@ -27,6 +31,8 @@ constexpr unsigned capacity = 400, record_bytes = 24, descriptor_bytes = 818, fr
 constexpr unsigned guard = 16, return_pc = 0x195dd0, event_count = 976;
 std::string current_path;
 std::vector<std::uint8_t> payload;
+unsigned current_id{};
+std::uint64_t mount{};
 
 void check(bool result, const char *message) {
     if (!result) throw std::runtime_error(message);
@@ -43,8 +49,8 @@ Cpu prepare() {
     seed(records, capacity * record_bytes);
     seed(frame, frame_bytes);
     st32(descriptor + 4, records);
-    std::memcpy(g_ram + frame, current_path.c_str(), current_path.size() + 1);
     Cpu cpu{};
+    cpu.r[4].w[0] = current_id;
     cpu.r[16].w[0] = raw;
     cpu.r[18].w[0] = descriptor;
     cpu.r[29].w[0] = frame;
@@ -76,6 +82,7 @@ struct Counts {
 } counts;
 
 void compare_event(const std::filesystem::path &root, unsigned id) {
+    current_id = id;
     current_path = "Event/" + std::to_string(id) + ".evd";
     std::ifstream input(root / (std::to_string(id) + ".evd"), std::ios::binary);
     if (!input) throw std::runtime_error("missing installed event");
@@ -86,7 +93,7 @@ void compare_event(const std::filesystem::path &root, unsigned id) {
     query.pc = 0x195d4c;
     query.r[4].d[0] = id;
     query.r[31].w[0] = return_pc;
-    check(at1_event::size(query), "native size query returned fallback");
+    at1_event::size(query);
     check(query.r[2].d[0] == payload.size() && query.pc == return_pc, "native size/return ABI drift");
 
     auto original = prepare();
@@ -97,9 +104,10 @@ void compare_event(const std::filesystem::path &root, unsigned id) {
     check(original.r[17].w[0] == raw + payload.size(), "original parser did not consume the complete EVD");
 
     Snapshot bytes(raw, payload.size()), desc(descriptor, descriptor_bytes);
-    Snapshot lines(records, capacity * record_bytes), stack(frame, frame_bytes);
+    Snapshot lines(records, capacity * record_bytes);
     auto native = prepare();
-    check(at1_event::load(native), "native event path returned fallback");
+    Snapshot stack(frame, frame_bytes);
+    check(at1_event::load(native), "native event load failed");
     bytes.compare(raw, "raw source");
     desc.compare(descriptor, "descriptor");
     lines.compare(records, "dialogue record storage");
@@ -130,9 +138,11 @@ void compare_event(const std::filesystem::path &root, unsigned id) {
 
 void malformed_cases() {
     current_path = "Event/0.evd";
+    current_id = 0;
     for (const auto &bad : std::vector<std::vector<std::uint8_t>>{
              {0, 0, 0}, {0xff, 0xff, 0xff, 0xff}, std::vector<std::uint8_t>(17),
              {0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0}}) {
+        ++mount;
         payload = bad;
         auto cpu = prepare();
         Snapshot bytes(raw, payload.size()), desc(descriptor, descriptor_bytes);
@@ -146,7 +156,9 @@ void malformed_cases() {
         lines.compare(records, "malformed record storage");
         stack.compare(frame, "malformed caller stack");
     }
-    payload.assign(16, 0);
+    ++mount;
+    payload = {0, 0, 0, 0, 1, 0, 0, 0, 0x3f, 0xf0, 0xff, 0x7f,
+               1, 0, 0, 0, 0x3f, 0xf0, 0xff, 0x7f, 0, 0, 0, 0};
     auto cpu = prepare();
     Snapshot bytes(raw, payload.size()), desc(descriptor, descriptor_bytes);
     Snapshot lines(records, capacity * record_bytes), stack(frame, frame_bytes);
@@ -160,6 +172,8 @@ void malformed_cases() {
 
 } // namespace
 
+std::uint64_t ps2::disc::mount_revision() { return mount; }
+
 std::uint32_t ps2::disc::named_resource(std::string_view path, std::size_t limit,
                                         std::vector<std::uint8_t> *output) {
     if (path != current_path || payload.empty() || payload.size() > limit) return 0;
@@ -169,8 +183,12 @@ std::uint32_t ps2::disc::named_resource(std::string_view path, std::size_t limit
 
 int main(int argc, char **argv) {
     try {
-        check(argc == 2, "expected installed Event directory");
-        for (unsigned id = 0; id < event_count; ++id) compare_event(argv[1], id);
+        check(argc == 3, "expected retail ELF and installed Event directory");
+        std::ifstream input(argv[1], std::ios::binary);
+        const std::vector<std::uint8_t> elf(std::istreambuf_iterator<char>(input), {});
+        check(elf.size() == 9974324, "wrong ELF extent");
+        std::memcpy(g_ram + 0x100000, elf.data() + 0x1000, 9938616);
+        for (unsigned id = 0; id < event_count; ++id) compare_event(argv[2], id);
         malformed_cases();
         std::cout << "EVD differential PASS files=" << event_count << " bytes=" << counts.file_bytes
                   << " dialogues=" << counts.lines << " stream_words=" << counts.stream_words

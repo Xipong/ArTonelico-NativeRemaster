@@ -31,7 +31,6 @@ def test_event_vm_actual_source(tmp_path):
     for code, label in ((original, 'retail'), (instrumented, 'native')):
         for start, end, _, name, _, _ in hooks.EVENT_VM_BODIES:
             body = code[code.index(f'L_{start:08X}:\n'):code.index(f'L_{end:08X}:\n')]
-            body = body.replace('ps2::at1_event_vm::', 'instrumented_')
             generated += f'void {label}_{name}(Cpu &c) {{\n' + body + '}\n'
     (tmp_path / 'at1_event_vm_aot.inc').write_text(generated)
     fixture = tmp_path / 'event-vm'

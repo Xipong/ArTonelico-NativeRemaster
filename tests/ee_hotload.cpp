@@ -15,7 +15,7 @@ namespace fixture {
 extern bool fail_snapshot;
 extern bool text_cold_boot;
 extern unsigned snapshots;
-extern unsigned input_timeline_audio_resets, music_bindings_resets, music_loop_resets;
+extern unsigned input_timeline_audio_resets, archive_audio_resets;
 }
 namespace {
 int failed=0;
@@ -116,11 +116,13 @@ int main(int argc,char** argv) {
         write_quick(early);queue_input();
         const auto snapshots=fixture::snapshots;
         const auto audio=fixture::input_timeline_audio_resets;
+        const auto archive=fixture::archive_audio_resets;
         fixture::text_cold_boot=guarded;
         ps2::quick::load();
         fixture::text_cold_boot=false;
         expect_quick(4,"F8 reports admission refusal");
         check(fixture::snapshots==snapshots&&fixture::input_timeline_audio_resets==audio&&
+              fixture::archive_audio_resets==archive&&
               ps2::native_input_frame().down[0]==at1::input::bit(at1::input::Action::confirm),
               "refused F8 leaves backup, input and host owners untouched");
         ps2::reset_native_input();
@@ -128,15 +130,14 @@ int main(int argc,char** argv) {
     write_quick(state_b);
     queue_input();
     auto audio_resets = fixture::input_timeline_audio_resets;
-    auto bindings_resets = fixture::music_bindings_resets;
-    auto loop_resets = fixture::music_loop_resets;
+    auto archive_audio_resets = fixture::archive_audio_resets;
     ps2::quick::load();
     expect_quick(2, "F8 reports successful load", ps2::QuickKey::load, "Игра загружена (F8)");
     check_input_reset();
     check(run() == 2, "F8 restores executable image B");
     check(fixture::input_timeline_audio_resets == audio_resets + 1 &&
-          fixture::music_bindings_resets == bindings_resets + 1 &&
-          fixture::music_loop_resets == loop_resets + 1, "F8 revokes host PCM and native music bindings");
+          fixture::archive_audio_resets == archive_audio_resets + 1,
+          "F8 retires queued host PCM and archive audio sources");
 
     // Keep the magic, version and end marker and damage a section after RAM.
     auto bad_quick = state_a;
@@ -144,21 +145,26 @@ int main(int argc,char** argv) {
     write_quick(bad_quick);
     queue_input();
     audio_resets = fixture::input_timeline_audio_resets;
+    archive_audio_resets = fixture::archive_audio_resets;
     ps2::quick::load();
     expect_quick(4, "F8 reports late load failure after restoring live state");
     check_input_reset();
     check(!ps2::halted() && run() == 2, "F8 rollback restores image B and keeps running");
-    check(fixture::input_timeline_audio_resets == audio_resets + 2, "F8 retires PCM before failed load and rollback");
+    check(fixture::input_timeline_audio_resets == audio_resets + 2 &&
+          fixture::archive_audio_resets == archive_audio_resets + 2,
+          "F8 retires queued PCM and archive audio sources before failed load and rollback");
 
     write_quick(state_a);
     queue_input();
     audio_resets = fixture::input_timeline_audio_resets;
+    archive_audio_resets = fixture::archive_audio_resets;
     fixture::fail_snapshot = true;
     ps2::quick::load();
     fixture::fail_snapshot = false;
     expect_quick(4, "F8 reports snapshot failure without trying the load");
     check(!ps2::halted() && run() == 2, "F8 leaves image B running without a rollback snapshot");
     check(fixture::input_timeline_audio_resets == audio_resets &&
+          fixture::archive_audio_resets == archive_audio_resets &&
           ps2::native_input_frame().down[0] == at1::input::bit(at1::input::Action::confirm),
           "F8 leaves live audio/input intact when no load starts");
     ps2::reset_native_input();

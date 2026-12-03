@@ -25,14 +25,14 @@ unsigned retired_ranges{};
 void uv_history_intervals() {
     namespace hip=ps2::hip_scene;
     using Words=hip::UvWords;
-    hip::UvHistory history;
+    hip::UvBoundary history;
     history.reset(true);
     std::array<hip::UvWord,1024> expected{};
     unsigned sequence{};
     const auto write=[&](unsigned at,unsigned count) {
         auto values=std::make_shared<Words>();
         for(unsigned i=0;i<count;++i)values->push_back({++sequence,sequence^0xa5a5a5a5u});
-        history.words(at,values);
+        history.authored_words(at,count,values,0);
         for(unsigned i=0;i<count;++i)expected[(at+i)&1023u]=values->at(i);
         // The flat saved representation is independent of the interval
         // implementation and checks every untouched value after each write.
@@ -53,7 +53,7 @@ void uv_history_intervals() {
         write(at,1+(random>>14)%257);
     }
     ps2::state::Writer saved;history.state(saved);
-    hip::UvHistory restored;restored.reset(false);
+    hip::UvBoundary restored;restored.reset(false);
     ps2::state::Reader reader(saved.out.data(),saved.out.size());restored.state(reader);
     for(unsigned at=0;at<expected.size();++at)
         assert(restored.sample(at,17)->source->literal==expected[at]);
@@ -73,20 +73,21 @@ void uv_history_intervals() {
 void uv_history_outputs() {
     namespace hip=ps2::hip_scene;
     namespace source=ps2::scene_source;
-    hip::UvHistory history;history.reset(true);
+    hip::UvBoundary history;history.reset(true);
     auto geometry=std::make_shared<source::WorldGeometry>();
     std::weak_ptr<const source::WorldGeometry> geometry_lifetime=geometry;
     auto output=std::make_shared<hip::UvOutput>();
     output->vertex.geometry=geometry;output->vertex.resource=77;output->vertex.instance=88;
-    for(unsigned i=0;i<4;++i)output->headers[i]={i+1,i+5};
+    const std::array<hip::UvWord,4> headers{{{1,5},{2,6},{3,7},{4,8}}};
     std::weak_ptr<const hip::UvOutput> output_lifetime=output;
-    history.output(1018,output,4);
-    history.anchor(output);
-    assert(history.sample(1019,1)->source->literal==output->headers[1]);
+    history.words(1018,headers);
+    history.projected_words(1022,12,output,4,false);
+    history.projected_words(119,1,output,4,true);
+    assert(history.sample(1019,1)->source->literal==headers[1]);
     const auto earlier=history.sample(0,1);
     assert(earlier->source->kind==source::WorldUvExpression::Kind::position && earlier->source->vertex==0);
     auto overwrite=std::make_shared<const hip::UvWords>(5,hip::UvWord{123,456});
-    history.words(1021,overwrite); // splits both ranges of the wrapped output
+    history.authored_words(1021,5,overwrite,0); // splits both ranges of the wrapped output
     const auto later=history.sample(2,2);
     assert(later->source->kind==source::WorldUvExpression::Kind::color && later->source->vertex==1 &&
            later->source->geometry==geometry && later->source->resource==77 && later->source->instance==88);
@@ -94,20 +95,20 @@ void uv_history_outputs() {
     assert(anchor->source->kind==source::WorldUvExpression::Kind::anchor && anchor->source->vertex==0);
     output.reset();geometry.reset();
     assert(!output_lifetime.expired() && !geometry_lifetime.expired());
-    history.words(0,std::make_shared<const hip::UvWords>(1024,hip::UvWord{}));
+    history.authored_words(0,1024,std::make_shared<const hip::UvWords>(1024,hip::UvWord{}),0);
     assert(output_lifetime.expired() && !geometry_lifetime.expired());
     assert(earlier->source->kind==source::WorldUvExpression::Kind::position && earlier->source->geometry);
 }
 void uv_history_reuses_storage() {
     namespace hip=ps2::hip_scene;
-    hip::UvHistory history;history.reset(true);
+    hip::UvBoundary history;history.reset(true);
     const auto first=std::make_shared<const hip::UvWords>(8,hip::UvWord{1,2});
     const auto second=std::make_shared<const hip::UvWords>(8,hip::UvWord{3,4});
     const std::array<std::array<std::uint32_t,4>,2> dynamic{{{19,23,0,0},{29,31,0,0}}};
     const auto update=[&](unsigned frame) {
-        history.words(80,frame&1 ? first : second);
-        history.words(200,frame&1 ? second : first);
-        history.words(1018,first);
+        history.authored_words(80,8,frame&1 ? first : second,0);
+        history.authored_words(200,8,frame&1 ? second : first,0);
+        history.authored_words(1018,8,first,0);
         history.words(600,dynamic.data(),dynamic.size());
         history.literal(118,{frame,frame+1});
     };

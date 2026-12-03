@@ -1,11 +1,14 @@
 #pragma once
 #include <filesystem>
 #include <iosfwd>
+#include <memory>
 #include <string_view>
 namespace ps2::iop::native_music {
+class PcmSource;
+std::shared_ptr<PcmSource> game_lossless_source();
 // Call only while EE execution is stopped. Explicit opt-in manifest. Registers
 // a source provider, not another player/device/SIF server. Failure disables it.
-// Source-bound loops use the same provider and exact live source admission.
+// Archive playback pins the selected catalog and validates it against the cue.
 bool configure_game_lossless(std::string_view verified_boot_sha256,const std::filesystem::path &manifest);
 void disable_game_lossless();
 // Independent read-only catalog check, no game/device/provider state changes.

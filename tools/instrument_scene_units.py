@@ -1,10 +1,11 @@
 """Source-bound scene registry, actor capture and sprite AOT modules.
 
-The resource transform composes these modules, but scene seams can be inspected
-and instrumented independently. Native handlers retain their own runtime guards;
-these build-time transforms preserve every original fallthrough instruction.
+The resource transform composes these modules. Field membership handlers
+replace the owned actor table, while the remaining source callbacks keep
+their original ordered continuations.
 """
 import hashlib
+import re
 
 
 def sha(data):
@@ -105,6 +106,50 @@ SCENE_QUERIES = {
     0x1af14c: (0x1af194, 186, 145, 'e4f3c67ca2b40e8822f018e9f7395999556eae9e4c137f0c12535a672bab8fff',
                'c891d21e9f34d4854d28b8db2b4ec1d6f65aeb83e5c571e9c60594974b119caf'),
 }
+ACTOR_DEBUG_OWNER = 'unit_002A.cpp'
+ACTOR_MEMBERSHIP_SPANS = (
+    (ACTOR_DEBUG_OWNER, 0x1ab3ac, 0x1abb88,
+     'd7a3ab75a864bb0fa2ba34f9941a8de019d2d40dc858e40c747123792fcda4e4',
+     '9758231ee8e1405a1204389b1966e48bffb72df4341e98c9cb7bfa41a8346b10'),
+    (SCENE_OWNER, 0x1aed48, 0x1aed8c,
+     '97a59bd1642232ef11ab126ccc9b6cf5a91337e01c91fa06c584117fbb43e35d',
+     '1648fa2b8d37a457392399f481bac55b4bfb57091f6a01541ca1a540fe431f51'),
+    (SCENE_OWNER, 0x1aee1c, 0x1afba8,
+     'a8a1cc6421fb116792aca3aae2fb9004ef2d1600388a517327599e58b0f55a12',
+     '76e2da77e046d2b59920eb254d19286f4070aa5e96f90b43e789a8b0ac3e2160'),
+)
+# The only caller of 1AF0A8 starts with slot 1 and bounds the repeated JAL
+# by slot < 30. The indexed lookup no longer reads the adjacent room array.
+ACTOR_INDEX_CALLER = (
+    'unit_0031.cpp', 0x1c7934, 0x1c7c48,
+    '14a9aa93e1c7cd75868026fc513feb0789a0b4c9b38639c4f032c5c384df5b33',
+    '367f5d7898d91c6ec51f2e5e14f8db3ca5e9cd2e1e536cb5a4a98033d7ea1a76',
+)
+FIELD_INTERACTION_SPANS = (
+    ACTOR_INDEX_CALLER,
+    ('unit_0027.cpp', 0x19c714, 0x19c740,
+     '13d3c3833623547583d4a0f565a695db952f536257a64ca20776945fff241ddc',
+     '5baf415d4149b4b99e0daf88c55726f42ebe785fd45bf37b17e0b0ea4839c52d'),
+    ('unit_002D.cpp', 0x1b4ffc, 0x1b5034,
+     '962e35581e11846daf93da8af64886fc3c921fe380968ae00f700cdf28b39197',
+     '3c025d36061600af681353f2f4902bc19e7f084c77ae7cafd8d07d6193e79aa8'),
+    ('unit_0030.cpp', 0x1c1138, 0x1c11ac,
+     '4ec3e47166421f853c5e7ee163b5b76bea441e5cb0ae271efde5b6eac73c64ac',
+     '0725d027323249494a9f10dc0a63c86c7cd88efd602b161f40373be853230df5'),
+    ('unit_0031.cpp', 0x1c50c4, 0x1c50e4,
+     '380bb7f3c75a12bdcda51ed78f44be5f41e6a8bb008b154d7868dd9f77be880f',
+     '3fa7daa9e658deed74373b202743502e51e6dd93caa7dbfbd3e87e815c35306f'),
+    ('unit_0031.cpp', 0x1c7d64, 0x1c7fd0,
+     '80552f4eddf434a5633b26c8a24e1a4e60cf6775fdff611f2bf6878ee2eb7069',
+     'e8ff1e766579e2dd315c3ea574f69152a0ee0f583c11dd60f44b5ed1b26c9995'),
+    ('unit_00B2.cpp', 0x3cabc8, 0x3caf60,
+     '24d952e24cbbaa1f87b363e4c29a882102f9cde1f29ea313b49a2e285671c26c',
+     '7ab10c97f01f535229fe65d17988ca03d059c1121d4f167d891541e012d62ed3'),
+    ('unit_00B3.cpp', 0x3cd168, 0x3cd330,
+     '812424996a8b3cebad603b212065049f244585433a45325ffc90c4f50ee1426a',
+     'd028ddb693f8a52a549b18e98d01d792e0b896b49345878f3813a25850d1a689'),
+)
+FIELD_INTERACTION_DATA = (0xa78b6c, 0x28, '936adefbd5361c3e4af336143145ec98c8cdafd1be4346a5145af39b0e5a4221')
 
 
 CAPTURE_OWNER = 'unit_002C.cpp'
@@ -123,7 +168,6 @@ SPRITE_SPANS = (
 # The source path enters before local corner construction. Material callbacks
 # remain in their original order; publication resumes at a real source label.
 ACTOR_SCENE_HOOKS = {
-    0x127abc: '    ps2::at1_scene_capture::actor_scene::begin(c);\n',
     0x127ca4: ('    if (ps2::at1_scene_capture::actor_scene::publish_warm_pose(c)) {\n'
                 '        [[clang::musttail]] return unit_000A(c, 27u, depth);\n'
                 '    }\n'
@@ -202,25 +246,161 @@ def inverse_scene_capture(source):
     return source
 
 
-def instrument_scene_registry(source):
-    if 'at1_scene_registry' in source:
+def validate_actor_membership(files, image):
+    for owner, lo, hi, _, elf in ACTOR_MEMBERSHIP_SPANS:
+        if sha(image.read(lo, hi-lo)) != elf:
+            raise ValueError(f'field actor registry ELF drift at {lo:08X}')
+    for owner in (SCENE_OWNER, ACTOR_DEBUG_OWNER):
+        instrument_scene_registry(files[owner].decode(), owner)
+    owner, lo, hi, aot, elf = ACTOR_INDEX_CALLER
+    if (sha(block(files[owner].decode(), lo, hi).encode()) != aot or
+            sha(image.read(lo, hi-lo)) != elf):
+        raise ValueError(f'field actor indexed lookup caller drift at {lo:08X}')
+
+
+def remove_scene_body(source, lo, hi, replacement='', keep_entry=None):
+    original = block(source, lo, hi)
+    removed = [label for label in re.findall(r'^L_([0-9A-F]{8}):', original, re.M)
+               if int(label, 16) != keep_entry]
+    for label in removed:
+        source = re.sub(rf'^    case \d+u: goto L_{label};\n', '', source, flags=re.M)
+    return source.replace(original, replacement, 1)
+
+
+def validate_field_interaction(files, image):
+    for owner, lo, hi, aot, elf in FIELD_INTERACTION_SPANS:
+        if (sha(block(files[owner].decode(), lo, hi).encode()) != aot or
+                sha(image.read(lo, hi-lo)) != elf):
+            raise ValueError(f'field interaction source drift at {lo:08X}')
+    location, length, digest = FIELD_INTERACTION_DATA
+    if sha(image.read(location, length)) != digest:
+        raise ValueError('authored NPC interaction radius or angle drift')
+
+
+def instrument_field_interaction(source):
+    source = remove_scene_body(
+        source, 0x1c7934, 0x1c7c48,
+        'L_001C7934:\n    ps2::at1_field_interaction::confirm(c);\n    return;\n',
+        keep_entry=0x1c7934)
+    source = remove_scene_body(source, 0x1c7fb0, 0x1c7fd0)
+    return '#include "at1_field_interaction.hpp"\n' + source
+
+
+def instrument_scene_registry(source, owner=SCENE_OWNER):
+    namespace = 'ps2::at1_scene_registry'
+    include = '#include "at1_scene_registry.hpp"\n'
+    if namespace in source:
         raise ValueError('already native scene registry instrumented')
-    for pc, (end, key, entry, digest, _) in SCENE_QUERIES.items():
-        if (sha(block(source, pc, end).encode()) != digest or
-                source.count(f'case {entry}u: goto L_{pc:08X};') != 1):
-            raise ValueError('native scene registry complete AOT/entry drift')
-    for pc, (_, key, _, _, _) in SCENE_QUERIES.items():
+    for unit, lo, hi, aot, _ in ACTOR_MEMBERSHIP_SPANS:
+        if unit == owner and sha(block(source, lo, hi).encode()) != aot:
+            raise ValueError(f'field actor registry source drift at {lo:08X}')
+
+    def replace(word, value, count=1):
+        nonlocal source
+        if source.count(word) != count:
+            raise ValueError(f'field actor registry source use drift: {word}')
+        source = source.replace(word, value)
+
+    def alter(lo, hi, rewrite):
+        nonlocal source
+        original = block(source, lo, hi)
+        source = source.replace(original, rewrite(original), 1)
+
+    def hook(pc, call):
         label = f'L_{pc:08X}:\n'
-        source = source.replace(label, label +
-            f'    if (ps2::at1_scene_registry::query(c, {key}u)) return;\n', 1)
-    return '#include "at1_scene_registry.hpp"\n' + source
+        replace(label, label + f'    {call}\n')
 
+    def slot_reads(lo, hi, reg, count):
+        read = f'ld32((c.r[{reg}].w[0]))'
+        value = f'{namespace}::source_actor(c.r[{reg}].w[0])'
+        def rewrite(original):
+            if original.count(read) != count:
+                raise ValueError(f'field actor registry source input drift at {lo:08X}')
+            return original.replace(read, value)
+        alter(lo, hi, rewrite)
 
-def inverse_scene_registry(source):
-    source = source.removeprefix('#include "at1_scene_registry.hpp"\n')
-    for _, key, _, _, _ in SCENE_QUERIES.values():
-        source = source.replace(f'    if (ps2::at1_scene_registry::query(c, {key}u)) return;\n', '', 1)
-    return source
+    def skip(pc, reg, cost, free=False):
+        suffix = ', true' if free else ''
+        hook(pc, f'if ({namespace}::skip_slots(c, {reg}u, {cost}u, 0x{pc:08X}u{suffix})) return;')
+
+    if owner == ACTOR_DEBUG_OWNER:
+        slot_reads(0x1ab4b0, 0x1ab564, 15, 1)
+        skip(0x1ab4b0, 16, 7)
+        return include + source
+    if owner != SCENE_OWNER:
+        raise ValueError('unknown field actor registry unit')
+
+    reset_pc = 0x1aed60
+    after_reset = '    c.r[14].d[0] = 0ull + 0ull;\n'
+    def reset_block(original):
+        return (f'L_{reset_pc:08X}:\n    if ({namespace}::initialize(c)) return;\n'
+                + after_reset + original.split(after_reset, 1)[1])
+    alter(reset_pc, 0x1aed8c, reset_block)
+    alter(0x1aee1c, 0x1aee28, lambda _: f'L_001AEE1C:\n    {namespace}::publish_player(c);\n    return;\n')
+
+    # These are callback continuations. Keep the currently selected slot
+    # through allocation, construction, teardown and free, and publish at the
+    # same places where the source used to mutate the membership array.
+    slot_reads(0x1aee38, 0x1aee6c, 14, 1)
+    slot_reads(0x1aee88, 0x1aeedc, 16, 2)
+    slot_reads(0x1aef08, 0x1aef68, 16, 2)
+    skip(0x1aee38, 13, 9, free=True)
+    skip(0x1aee88, 14, 9)
+    skip(0x1aef08, 14, 7, free=True)
+    for lo, hi, before, after, count in (
+        (0x1aee38, 0x1aee6c, 'st32((c.r[14].w[0]), c.r[4].w[0])',
+         f'{namespace}::source_register(c.r[14].w[0], c.r[4].w[0])', 1),
+        (0x1aee88, 0x1aeedc, 'st32((c.r[16].w[0]), 0u)',
+         f'{namespace}::source_register(c.r[16].w[0], 0u)', 1),
+        (0x1aef08, 0x1aef68, 'st32((c.r[16].w[0]), c.r[2].w[0])',
+         f'{namespace}::source_register(c.r[16].w[0], c.r[2].w[0])', 1),
+        (0x1af194, 0x1af234, 'st32((c.r[16].w[0]), 0u)',
+         f'{namespace}::source_register(c.r[16].w[0], 0u)', 2),
+    ):
+        def publisher(original):
+            if original.count(before) != count:
+                raise ValueError(f'field actor registry publication drift at {lo:08X}')
+            return original.replace(before, after)
+        alter(lo, hi, publisher)
+    source = remove_scene_body(source, 0x1af0a8, 0x1af104)
+    slot_reads(0x1af194, 0x1af234, 14, 1)
+    slot_reads(0x1af194, 0x1af234, 16, 5)
+
+    for pc, (end, key, entry, digest, _) in SCENE_QUERIES.items():
+        resume = pc + 16
+        if (sha(block(source, pc, end).encode()) != digest or
+                source.count(f'case {entry}u: goto L_{pc:08X};') != 1 or
+                source.count(f'case {entry+1}u: goto L_{resume:08X};') != 1):
+            raise ValueError(f'field actor query dispatch drift at {pc:08X}')
+        alter(pc, end, lambda _: ''.join(
+            f'L_{address:08X}:\n    {namespace}::query(c, {key}u, 0x{resume:08X}u, {resumed});\n    return;\n'
+            for address, resumed in ((pc, 'false'), (resume, 'true'))))
+
+    # These are the consumers of occupied slots. Their script predicates and
+    # observable callback ordering remain in the original functions.
+    skip(0x1af2a4, 16, 21)
+    for start, stop, cursor, address, count in (
+        (0x1af250, 0x1af294, 4, 15, 1),
+        (0x1af2e8, 0x1af328, 16, 15, 1),
+        (0x1af348, 0x1af380, 16, 15, 1),
+        (0x1af3ac, 0x1af3ec, 16, 15, 1),
+        (0x1af40c, 0x1af444, 16, 15, 1),
+        (0x1af478, 0x1af514, 17, 16, 2),
+        (0x1af524, 0x1af59c, 17, 16, 2),
+        (0x1af5d8, 0x1af650, 17, 16, 2),
+        (0x1af694, 0x1af714, 17, 16, 2),
+        (0x1af748, 0x1af7c0, 17, 16, 2),
+        (0x1af804, 0x1af884, 17, 16, 2),
+        (0x1af8d0, 0x1af94c, 17, 16, 2),
+        (0x1af978, 0x1af9e8, 17, 16, 2),
+        (0x1afa08, 0x1afa44, 16, 15, 1),
+        (0x1afa80, 0x1afae0, 17, 16, 2),
+        (0x1afb00, 0x1afb4c, 16, 15, 1),
+        (0x1afb6c, 0x1afba8, 16, 15, 1),
+    ):
+        slot_reads(start, stop, address, count)
+        skip(start, cursor, 7)
+    return include + source
 
 
 def block(text, lo, hi):
@@ -298,10 +478,18 @@ def instrument_qmap_field_basis(source,image=None):
     call='    { c.r[31].sd[0] = static_cast<std::int32_t>(0x001B02D8u);'
     if body.count(call)!=1:raise ValueError('Qmap field-scene dispatch drift')
     owned=('L_001B0218:\n'
-           '    ps2::at1_qmap_atlas::prepare_field_scene_basis(c);\n'
            '    if (!ps2::at1_qmap_atlas::route_field_scene_item<unit_0017>(c,depth)) '
            f'{{ {projector}.end(); return; }}\n')
     source = source.replace(body,owned,1)
+    for pc in (0x1b01ec,0x1b02d8):
+        label=f'L_{pc:08X}:\n'
+        start=source.index(label)+len(label)
+        read='set32(c.r[15], ld32((c.r[16].w[0])));'
+        first=source.index(read,start)
+        if source.find('\nL_',start,first)!=-1:
+            raise ValueError('Qmap field roster cursor drift')
+        source=source[:first]+source[first:].replace(
+            read,'set32(c.r[15], ps2::at1_qmap_atlas::field_room_has_placement(c));',1)
     member, bounds = (block(source,lo,hi) for lo,hi,_,_ in (FIELD_REGISTRY_MEMBER, FIELD_REGISTRY_BOUNDS))
     for body,(lo,hi,aot,elf) in ((member, FIELD_REGISTRY_MEMBER), (bounds, FIELD_REGISTRY_BOUNDS)):
         if sha(body.encode())!=aot or (image is not None and sha(image.read(lo,hi-lo))!=elf):
@@ -330,8 +518,10 @@ def instrument_world_free(source,image=None):
     if sha(block(source,lo,hi).encode())!=aot or (image is not None and sha(image.read(lo,hi-lo))!=elf):
         raise ValueError('native scene allocation-free owner drift')
     label=f'L_{lo:08X}:\n'
-    hook='    ps2::at1_geometry::world_allocation_freed(c.r[16].w[0], std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n'
-    return '#include "at1_geometry.hpp"\n'+source.replace(label,label+hook,1)
+    hook=('    ps2::at1_room_objects_source::retire_allocation(c.r[16].w[0]);\n'
+          '    ps2::at1_scene_lists::stage_environment::retire_allocation(c.r[16].w[0]);\n'
+          '    ps2::at1_geometry::world_allocation_freed(c.r[16].w[0], std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n')
+    return '#include "at1_scene_lists.hpp"\n#include "at1_room_objects_source.hpp"\n'+source.replace(label,label+hook,1)
 
 
 QMAP_OWNER = 'unit_0017.cpp'

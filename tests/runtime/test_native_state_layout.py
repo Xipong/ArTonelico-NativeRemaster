@@ -44,13 +44,23 @@ def built_state_machine(tmp_path_factory):
     root = tmp_path_factory.mktemp('production-state-layout')
     sources = [P / 'tests/runtime/native_state_layout_fixture.cpp', *(P / 'native' / name for name in (
         'at1_native_resources.cpp', 'at1_resource_package.cpp', 'at1_resource_file.cpp',
-        'at1_native_lzr.cpp', 'at1_native_strings.cpp'))]
+        'at1_native_lzr.cpp', 'at1_native_strings.cpp', 'at1_card_service.cpp'))]
     inputs = [R / 'src/system.cpp', R / 'include/ps2/state.hpp', R / 'include/ps2/cpu.hpp',
               R / 'include/ps2/memory.hpp', R / 'include/at1_display_source.hpp',
-              R / 'include/at1_hip_textures.hpp', R / 'include/at1_model_depth_order.hpp', R / 'include/at1_tim2_transfer.hpp',
+              R / 'include/at1_hip_textures.hpp', R / 'include/at1_model_collection.hpp', R / 'include/at1_tim2_transfer.hpp',
+              R / 'include/at1_game_cadence.hpp', R / 'include/at1_frame_finish_source.hpp',
+              R / 'include/at1_field_rooms.hpp',
               R / 'include/source_memory_revision.hpp', *(P / 'native' / name for name in (
                   'at1_native_resources.hpp', 'at1_resource_file.hpp', 'at1_native_lzr.hpp',
-                  'at1_native_strings.hpp', 'at1_display_resources.hpp')), *sources]
+                  'at1_native_strings.hpp', 'at1_display_resources.hpp', 'at1_actor_projection.hpp',
+                  'at1_battle_targets.hpp', 'at1_battle_targets_source.hpp', 'at1_battle_initiative.hpp',
+                  'at1_battle_admission.hpp',
+                  'at1_room_tick.hpp',
+                  'at1_room_tick_source.hpp',
+                  'at1_field_collision.hpp', 'at1_field_grid.hpp', 'at1_geometry.hpp',
+                  'at1_hse_timeline.hpp', 'at1_room_objects.hpp', 'at1_room_objects_source.hpp',
+                  'at1_room_geometry.hpp', 'at1_room_volume_index.hpp',
+                  'at1_scene_registry.hpp', 'at1_card_service.hpp')), *sources]
     hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
     source = inputs[0].read_text()
     body = re.search(r'^void machine_state\(state::Stream &s\) \{.*?^\}', source, re.M | re.S)[0]
@@ -72,7 +82,7 @@ def built_state_machine(tmp_path_factory):
     compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
     assert compiler, 'a host C++20 compiler is required'
     run([*compiler, '-std=c++20', '-O1', '-g0', '-I'+str(root), '-I'+str(P/'native'),
-         '-I'+str(R/'include'), '-I'+str(R/'src'), *sources, '-o', exe])
+         '-I'+str(R/'include'), '-I'+str(R/'src'), '-I'+str(R.parent/'engine/include'), *sources, '-o', exe])
     yield root, exe, hashes, extracted, compiler
     assert {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs} == hashes
 
@@ -122,6 +132,7 @@ def test_actual_writer_offsets_and_both_diagnostic_consumers(production, tmp_pat
     observed = battle.inspect_state(source)
     assert observed['frame'] == expected['frame'] and observed['cpu_pc'] == hex(expected['pc'])
     assert observed['ram_offset'] == expected['ram_offset'] and observed['turn_id'] == 17
+    assert observed['initiative'] == [{'actor': 17, 'remaining': 15, 'actions': 0}]
     assert observed['actors'][0]['id'] == 77 and observed['actors'][0]['hp_base_44'] == 1234
     card = tmp_path / 'qa.ps2'; card.write_bytes(b'explicit QA fixture, not user card')
     run_dir = tmp_path / 'owned'; run_dir.mkdir()

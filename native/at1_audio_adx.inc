@@ -76,11 +76,6 @@ bool decode_adx_pair(Cpu &c) {
 // Stereo pair from the retail decoder selected by 0x3c06d8. The original tail
 // writes the second samples and owns the loop/preemption and block transitions.
 bool decode_adx_stereo_pair(Cpu &c) {
-    auto *const strict_owner=strict_adx_owner(c);
-    const auto refuse=[&] {
-        if(strict_owner)reject(*strict_owner,"selected music cue refused native ADX; scalar decoder disabled");
-        return false;
-    };
     static constexpr std::uint32_t code[]{0x91e30000u,0x24a1018u,0x726d2018u,0x91e60012u,0x31e00u,0x1a0502du,0x32f03u,0x63600u,0xb72818u,0x36603u,0x822021u,0x3182000fu,0x61f03u,0x63603u,0x42303u,0x746018u,0x3c0300a7u,0x852821u,0x21080u,0x246336c8u,0x435821u,0xb61021u,0x28a38000u,0x2a2102bu,0x24a8818u,0x25ef0001u,0x305202au,0x38630000u,0x10400004u,0x30c9000fu,0x304280bu,0x24028000u,0x43280bu,0x2502018u,0x1c0802du,0x726e1018u,0xa0682du,0x26d1818u,0x2503818u,0x1a0502du,0x441021u,0x21303u,0x711821u,0x4c2821u,0x33303u,0xb61821u,0x28a28000u,0x2a3182bu,0x305202au,0x10600004u,0x384c0000u,0x304280bu,0x24028000u,0x4c280bu,0x8d6c0000u,0xa0702du,0x26e1018u,0x3c0500a7u,0x1972018u,0x24a536c8u,0x91880u,0xa72d0000u,0x651821u,0x1c0802du,0x471021u,0xa50e0000u,0xc42821u,0x8c660000u,0x26303u,0xb61021u,0x28a38000u,0x2a2102bu,0x27390002u,0x25080002u,0xd43018u,0x305202au,0x10400004u,0x38630000u,0x304280bu,0x24028000u,0x43280bu,0xa0682du,0x1862821u,0xb61021u,0x28a38000u,0x2a2102bu,0x305202au,0x10400004u,0x38630000u,0x304280bu,0x24028000u,0x43280bu};
     static constexpr std::int32_t table[]{0,1,2,3,4,5,6,7,-8,-7,-6,-5,-4,-3,-2,-1};
     const auto input=c.r[15].d[0], left=c.r[25].d[0], right=c.r[8].d[0];
@@ -91,11 +86,11 @@ bool decode_adx_stereo_pair(Cpu &c) {
     if (input>kRamSize-19 || !destination(left) || !destination(right) ||
         c.r[21].d[0]!=65535 || c.r[22].d[0]!=32768 || c.r[24].d[0]!=32767 ||
         c.budget < -2147483556 ||
-        !adx_source_matches<source_memory_revision::Proof::adx_stereo_pair,0x3c04e8>(code)) return refuse();
+        !adx_source_matches<source_memory_revision::Proof::adx_stereo_pair,0x3c04e8>(code)) return false;
     for (unsigned r : {10u,13u,14u,16u,18u,19u})
-        if (c.r[r].sd[0]<-32768 || c.r[r].sd[0]>32767) return refuse();
+        if (c.r[r].sd[0]<-32768 || c.r[r].sd[0]>32767) return false;
     for (unsigned r : {20u,23u})
-        if (c.r[r].d[0]<1 || c.r[r].d[0]>32768) return refuse();
+        if (c.r[r].d[0]<1 || c.r[r].d[0]>32768) return false;
     const auto signed32=[](std::uint32_t v) { return std::bit_cast<std::int32_t>(v); };
     const auto sum=[&](std::int32_t a,std::int32_t b) {
         return signed32(std::uint32_t(a)+std::uint32_t(b));
@@ -145,7 +140,6 @@ bool decode_adx_stereo_pair(Cpu &c) {
     set(17,c2*lh1);
     set(25,std::uint32_t(left)+2);
     c.budget-=80+3*(int(clips(l1raw))+int(clips(r1raw))+int(clips(l2raw))+int(clips(r2raw)));
-    record_native_adx(strict_owner,false);
     return true;
 }
 
@@ -222,7 +216,6 @@ bool decode_adx_mono_block(Cpu &c) {
 // One two-channel block, admitted only when all original inner backedges have
 // nonnegative budget. The original outer loop still owns the next block.
 bool decode_adx_stereo_block(Cpu &c) {
-    auto *const strict_owner=strict_adx_owner(c);
     static constexpr std::uint32_t code[]{0x95e30000u,0x2406ff00u,0x91e40001u,0x31a00u,0x8fa50014u,0x661824u,0x832025u,0x51040u,0x42400u,0x42c03u,0x30a38000u,0x14600099u,0x8fa40014u,0x8fa20070u,0x8fa60010u,0x94430000u,0xc00013u,0x8fa6000cu,0x41040u,0x70662000u,0xa31826u,0x30631fffu,0x2405ff00u,0x24770001u,0x8fa30070u,0x30867fffu,0xa4660000u,0x95e30012u,0x91e40013u,0x31a00u,0x651824u,0x832025u,0x42400u,0x42c03u,0x30a38000u,0x14600081u,0x8fa30010u,0x25ef0002u,0x8fa40070u,0x34168000u,0x600013u,0x8fa3000cu,0x3415ffffu,0x24187fffu,0x70661000u,0xa61826u,0x30631fffu,0x241e001eu,0x24740001u,0x30427fffu,0xa4820000u,0x0u,0x91e30000u,0x24a1018u,0x726d2018u,0x91e60012u,0x31e00u,0x1a0502du,0x32f03u,0x63600u,0xb72818u,0x36603u,0x822021u,0x3182000fu,0x61f03u,0x63603u,0x42303u,0x746018u,0x3c0300a7u,0x852821u,0x21080u,0x246336c8u,0x435821u,0xb61021u,0x28a38000u,0x2a2102bu,0x24a8818u,0x25ef0001u,0x305202au,0x38630000u,0x10400004u,0x30c9000fu,0x304280bu,0x24028000u,0x43280bu,0x2502018u,0x1c0802du,0x726e1018u,0xa0682du,0x26d1818u,0x2503818u,0x1a0502du,0x441021u,0x21303u,0x711821u,0x4c2821u,0x33303u,0xb61821u,0x28a28000u,0x2a3182bu,0x305202au,0x10600004u,0x384c0000u,0x304280bu,0x24028000u,0x4c280bu,0x8d6c0000u,0xa0702du,0x26e1018u,0x3c0500a7u,0x1972018u,0x24a536c8u,0x91880u,0xa72d0000u,0x651821u,0x1c0802du,0x471021u,0xa50e0000u,0xc42821u,0x8c660000u,0x26303u,0xb61021u,0x28a38000u,0x2a2102bu,0x27390002u,0x25080002u,0xd43018u,0x305202au,0x10400004u,0x38630000u,0x304280bu,0x24028000u,0x43280bu,0xa0682du,0x1862821u,0xb61021u,0x28a38000u,0x2a2102bu,0x305202au,0x10400004u,0x38630000u,0x304280bu,0x24028000u,0x43280bu,0xa0702du,0x27defffeu,0xa72d0000u,0x27390002u,0xa50e0000u,0x7c1ff9eu,0x25080002u};
     const auto input=c.r[15].d[0], left=c.r[25].d[0], right=c.r[8].d[0], stack=c.r[29].d[0];
     const auto mutable_ram=[](std::uint64_t p,unsigned size) {
@@ -297,6 +290,5 @@ bool decode_adx_stereo_block(Cpu &c) {
     set(30,-2);
     // Original stereo header and pair costs remain adapter-owned.
     c.budget-=52+16*87+3*int(l.clipped_samples+r.clipped_samples);
-    record_native_adx(strict_owner,true);
     return true;
 }

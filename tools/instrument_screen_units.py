@@ -19,6 +19,8 @@ from instrument_screen_ui_units import instrument_unit as ui
 from instrument_screen_ui_leaf_units import instrument_unit as ui_leaf
 from instrument_screen_font_units import instrument_unit as font
 from instrument_screen_primitive_units import instrument_unit as primitive
+from instrument_hse_transform import instrument_unit as hse_transform
+from instrument_hse_pose import instrument_unit as hse_pose
 from instrument_screen_surface_geometry_units import instrument_unit as surface_geometry
 from instrument_screen_backdrop_units import instrument_unit as backdrop
 from instrument_screen_material_units import instrument_unit as material
@@ -38,6 +40,7 @@ MODULES=(
  'tools/instrument_texture_residency_units.py','upstream/runtime/runtime/include/at1_texture_manager.hpp',
  'upstream/runtime/runtime/include/at1_tim2_transfer.hpp',
  'tools/instrument_frame_finish_units.py','upstream/runtime/runtime/include/at1_frame_finish_source.hpp',
+ 'upstream/runtime/runtime/include/at1_game_cadence.hpp',
  'tools/instrument_animated_strip_units.py','upstream/runtime/runtime/include/at1_animated_strip_source.hpp',
  'tools/instrument_geometry_record_units.py','upstream/runtime/runtime/include/at1_geometry_record_source.hpp',
  'tools/instrument_screen_callback_units.py','upstream/runtime/runtime/include/at1_callback_screen_source.hpp',
@@ -59,6 +62,11 @@ MODULES=(
  'upstream/runtime/runtime/include/at1_effect_graph_state.hpp',
  'native/at1_surface_resources.hpp',
  'tools/instrument_screen_primitive_units.py','upstream/runtime/runtime/include/at1_primitive_source.hpp',
+ 'tools/instrument_hse_transform.py','native/at1_actor_projection.hpp',
+ 'tools/instrument_hse_pose.py','native/at1_hse_timeline.hpp',
+ 'upstream/runtime/engine/include/at1/hse_source.hpp','upstream/runtime/engine/include/at1/effect_hse_projected.hpp',
+ 'upstream/runtime/engine/include/at1/effect_trig.hpp',
+ 'upstream/runtime/runtime/include/at1_model_transform.hpp',
  'native/at1_art_trace.hpp','native/at1_battle_pointer.hpp',
  'tools/instrument_screen_ui_units.py','tools/instrument_screen_font_units.py','tools/instrument_screen_material_units.py',
  'upstream/runtime/runtime/include/at1_screen_source.hpp','upstream/runtime/runtime/include/at1_ui_screen.hpp',
@@ -115,6 +123,8 @@ def instrument(folder,output,elf):
         source=residency(name,source,data)
         source=sdk(name,source,data)
         source=vram_retirement(name,source,data)
+        source=hse_transform(name,source)
+        source=hse_pose(name,source)
         results[name]=source.encode('ascii')
     validate_sdk(results)
     validate_vram(results)

@@ -13,7 +13,7 @@
 #include <span>
 
 namespace ps2::at1_field_pointer {
-inline constexpr std::uint32_t actor=0xd0ad50, grid=0xd088a0, camera_slot=0xd10dd0;
+inline constexpr std::uint32_t actor=0xd0ad50, grid=::at1::field_grid::kActiveField, camera_slot=0xd10dd0;
 inline constexpr std::uint32_t begin_pc=0x1c0eb4, drive_pc=0x1c1548, sweep_pc=0x1c15a4,
     camera_pc=0x199758, draw_done_pc=0x198fe0;
 struct Site { std::uint32_t pc, word; };
@@ -24,17 +24,14 @@ using View=::at1::source_ui::SourceRamView;
 using Position=std::array<float,3>;
 using Matrix=std::array<float,16>;
 struct Area {
-    std::uint32_t cells{}, header{};
+    std::uint64_t generation{};
     bool operator==(const Area&)const=default;
-    explicit operator bool()const{return cells!=0;}
+    explicit operator bool()const{return generation!=0;}
 };
 inline Area area(Ram ram){
-    const View r(ram);
-    if(!r.range(grid,16)||!r.range(actor,1600))return {};
-    const auto header=r.u32(grid), cells=r.u32(grid+12);
-    const unsigned width=(header>>16)&255u,height=header>>24;
-    if((header&0xffffu)==0xffffu||!width||!height||!cells||!r.range(cells,8u*width*height))return {};
-    return {cells,header};
+    if(!View(ram).range(actor,1600))return {};
+    auto& owner=::at1::field_grid::collision_owner();
+    return owner.field(ram,grid) ? Area{owner.generation()} : Area{};
 }
 inline Position position(Ram ram,std::uint32_t p){
     const View r(ram);
@@ -158,10 +155,12 @@ public:
         };
         const auto* image=image_at(event_image);
         if(!image||last_<image->frame||last_-image->frame>3+image->playout_ticks)return false;
+        const auto* field=::at1::field_grid::collision_owner().field(ram,grid);
+        if(!field)return false;
         const auto p=position(ram,actor+96);
         const auto pick=[&](const Image& picture) {
             // Invert the chart captured with the picture's own projection.
-            return ::at1::field_grid::pick(ram,grid,picture.matrix,x,y,picture.x_scale,p);
+            return ::at1::field_grid::pick(*field,picture.matrix,x,y,picture.x_scale,p);
         };
         auto destination=pick(*image);
         if(world_left_frame) {

@@ -23,6 +23,7 @@ class NativeEventScript(unittest.TestCase):
         old = source[source.index("L_00195DD0:\n"):source.index("L_00196014:\n")]
         self.assertEqual(hashlib.sha256(old.encode()).hexdigest(), ORIGINAL_SLICE)
         event_dir = Path(event_dir).resolve(strict=True)
+        elf = Path(os.environ.get("AT1_ELF", PROJECT / "game-data/boot.elf"))
         self.assertEqual({p.name for p in event_dir.glob("*.evd")}, {f"{index}.evd" for index in range(976)})
 
         flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie"] \
@@ -40,7 +41,7 @@ class NativeEventScript(unittest.TestCase):
                             str(PROJECT / "upstream/runtime/engine/event.cpp"),
                             str(PROJECT / "native/at1_event_script.cpp"), str(fixture),
                             "-o", str(binary)], check=True, timeout=120)
-            subprocess.run([str(binary), str(event_dir)], check=True, timeout=90)
+            subprocess.run([str(binary), str(elf), str(event_dir)], check=True, timeout=90)
 
 
 if __name__ == "__main__":

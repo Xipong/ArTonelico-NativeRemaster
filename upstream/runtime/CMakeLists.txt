@@ -131,6 +131,7 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_hud_source.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_fmv_subtitles.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_scene_capture.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_actor_projection.hpp"
         runtime/src/at1_encounter_gauge.cpp
         "${AT1_NATIVE_SOURCE_DIR}/at1_fastboot.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_fastboot.hpp"
@@ -140,10 +141,15 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_native_resources.hpp"
         runtime/src/at1_native_effect_assets.cpp
         "${AT1_NATIVE_SOURCE_DIR}/at1_event_script.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_event_executor.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_event_script.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_event_vm.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_event_state.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_archive_io.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_archive_io.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_item_effects.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_scene_registry.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_field_interaction.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_display_resources.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_surface_resources.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_backdrop_layout.hpp"
@@ -165,9 +171,16 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_audio_codec.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_native_music.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_audio_contract.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_mono_audio.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_native_controller.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_native_controller.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_card_service.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_card_service.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_movie_file.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_movie_file.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_audio_trace.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_audio_loop_contract.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_hse_owner_epoch.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_timeline.hpp"
         runtime/src/iop/native_lossless_music.cpp
         runtime/src/iop/native_lossless_game.cpp
         "${AT1_NATIVE_SOURCE_DIR}/at1_pointer.cpp"
@@ -185,6 +198,12 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_items_target.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_shop_pointer.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_battle_pointer.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_targets.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_targets_source.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_initiative.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_initiative_source.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_admission.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_admission_source.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_pointer_runtime.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_crafting_pointer.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_dialogue_pointer.cpp"
@@ -207,6 +226,18 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_source_media.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_field_pointer.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_field_grid.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_field_collision.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_field_collision_source.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_field_support.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_room_objects.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_room_objects_source.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_room_volume_index.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_room_geometry.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_room_tick.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_room_tick_source.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_field_movement.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_field_movement_source.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_field_volumes.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_field_floor_picker.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_items_categories.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_items_target.cpp"
@@ -238,7 +269,13 @@ else()
         runtime/src/iop/hw.cpp
         runtime/src/iop/spu2.cpp
         runtime/src/iop/native_adx.cpp
+        runtime/src/iop/at1_mono_audio.cpp
+        runtime/src/iop/at1_ezmidi_bank.cpp
+        runtime/src/iop/at1_sequence_player.cpp
+        runtime/src/iop/at1_sequence_source.cpp
+        runtime/src/iop/at1_sound_control.cpp
         runtime/src/iop/sio2.cpp
+        runtime/src/iop/card_filesystem.cpp
         runtime/src/iop/io.cpp
         runtime/src/iop/cdvd.cpp
         runtime/src/iop/sif.cpp

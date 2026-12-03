@@ -21,7 +21,7 @@ MODES = ('flood', 'variants', 'clock', 'poll-pressure', 'reclaim', 'invalid', 'r
 POLL_PCS = {0x3A7A58, 0x3A7A74, 0x3A7DD8, 0x3A7E0C, 0x3A81A8, 0x3A81C4,
             0x3A9120, 0x3A913C, 0x3A93C0, 0x3A93DC}
 ELF_SHA = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-JSON_BOUND = 2048 * 4096 + 4096
+JSON_BOUND = 4 * 1024 * 1024
 
 
 def digest(data):
@@ -37,9 +37,9 @@ def consume(mode, raw):
     es = t['events']
     # This is the original defect's RED assertion, before new metadata checks.
     if mode == 'flood':
-        assert len(select(t, 0x3AA378)) == 2 and len(select(t, 0x3A7968)) == 1, \
-            'poll prefix hid subsequent Start/Stop from JSON consumer'
-    assert t['format'] == 'at1-adxt-passive-v1' and t['elf_sha256'] == ELF_SHA
+        assert len(select(t, 0x1482D0)) == 2 and len(select(t, 0x3A7968)) == 1, \
+            'poll prefix hid subsequent game play and CRI stop from JSON consumer'
+    assert t['format'] == 'at1-cri-passive-v2' and t['elf_sha256'] == ELF_SHA
     assert t['capacity'] == 2048 and len(es) == t['retained'] <= 2048
     assert len(raw) <= JSON_BOUND
     ordinals = [e['ordinal'] for e in es]
@@ -56,18 +56,23 @@ def consume(mode, raw):
     for e in es:
         clock = e['clock']
         assert clock['timeline_valid'] and clock['pipe_valid']
-        assert clock['adma']['valid'] and clock['adma']['epoch'] == 2
-        assert clock['adma']['accepted'] == [256,512] and clock['adma']['consumed'] == [32,32]
-        assert clock['adma']['queued'] == [224,480] and clock['adma']['padding'] == [0,0]
-        assert clock['adma']['sink_frames'] == 32
-        assert clock['ee_ticks'] % 6144 == 0
-        assert clock['accepted_frames'] - clock['played_frames'] == 200
-        assert clock['played_frames'] - clock['source_position_frames'] == 100
-        assert (clock['dropped_frames'], clock['silence_frames'], clock['dry_events']) == (7, 9, 3)
-        assert len(e['registers_u32']) == 32 and len(e['game_handles']) == 4
+        assert clock['adma']['valid']
+        if mode == 'max-json':
+            assert clock['ee_ticks'] == clock['adma']['epoch'] == 2**64 - 1
+            assert clock['adma']['accepted'] == [2**64 - 1] * 2
+        else:
+            assert clock['adma']['epoch'] == 2
+            assert clock['adma']['accepted'] == [256,512] and clock['adma']['consumed'] == [32,32]
+            assert clock['adma']['queued'] == [224,480] and clock['adma']['padding'] == [0,0]
+            assert clock['adma']['sink_frames'] == 32
+            assert clock['ee_ticks'] % 6144 == 0
+            assert clock['accepted_frames'] - clock['played_frames'] == 200
+            assert clock['played_frames'] - clock['source_position_frames'] == 100
+            assert (clock['dropped_frames'], clock['silence_frames'], clock['dry_events']) == (7, 9, 3)
+        assert len(e['registers_u32']) == 32
         assert len(e['time_outputs']) == 2
-        for h in e['game_handles'] + [e['argument_handle']]:
-            assert len(h['raw_hex']) == (400 if h['readable'] else 0)
+        handle = e['argument_handle']
+        assert len(handle['raw_hex']) == (400 if handle['readable'] else 0)
     if mode == 'dispatch':
         # The guarded instrumentation owns the hook inventory independently
         # of the C++ observer. Every hooked PC must reach the public trace.
@@ -81,19 +86,19 @@ def consume(mode, raw):
         for pc in hooks:
             assert len(select(t, pc)) == (1 if pc in POLL_PCS else 2)
     elif mode == 'flood':
-        expected = [0x3AA378, 0x3AA4A8, 0x3AA3AC] * 2
+        expected = [0x1482D0] * 2
         for a, b in [(0x3A96B0, 0x3A96D8), (0x3A8770, 0x3A8798), (0x3A9428, 0x3A9450)]:
             expected += [a, b] * 2
-        expected += [0x3A7968, 0x3A7984, 0x1482D0, 0x148348, 0x148628]
+        expected += [0x3A7968, 0x3A7984, 0x148348, 0x148628]
         assert [e['pc'] for e in es if e['pc'] not in POLL_PCS] == expected
-        assert [e['registers_u32'][6] for e in select(t, 0x3AA378)] == [17, 18]
+        assert [e['registers_u32'][5] for e in select(t, 0x1482D0)] == [17, 18]
         assert [e['registers_u32'][5] for e in select(t, 0x3A96B0)] == [1, 0]
         assert [e['registers_u32'][5] for e in select(t, 0x3A8770)] == [128, 256]
-        assert select(t, 0x3AA378)[0]['ordinal'] == 6000 * 2
+        assert select(t, 0x1482D0)[0]['ordinal'] == 6000 * 2
         assert len(select(t, 0x3A7A58)) == len(select(t, 0x3A7A74)) == 2
         assert loss['poll_coalesced'] == (6000 - 1) * 2 and t['dropped'] == loss['poll_coalesced']
         # r4 was deliberately clobbered; r16 is the source wrapper's handle.
-        for pc in (0x3AA4A8, 0x3AA3AC, 0x3A7984, 0x3A96D8, 0x3A8798, 0x3A9450, 0x3A7A74):
+        for pc in (0x3A7984, 0x3A96D8, 0x3A8798, 0x3A9450, 0x3A7A74):
             assert all(e['argument_handle']['address'] == 0x20000 for e in select(t, pc))
     elif mode == 'variants':
         assert [e['registers_u32'][2] for e in select(t, 0x3A7A74)] == [0, 3, 5, 3, 3]
@@ -112,9 +117,9 @@ def consume(mode, raw):
         assert loss['clock_sampled'] == 2 * (6000 - len(values))
         assert loss['poll_capacity_dropped'] == 0
     elif mode == 'poll-pressure':
-        assert len(es) == 512 + 5 and t['observed'] == 3000 + 5
+        assert len(es) == 512 + 3 and t['observed'] == 3000 + 3
         assert loss['poll_capacity_dropped'] == 3000 - 512
-        assert [e['pc'] for e in es[-5:]] == [0x3AA378, 0x3AA4A8, 0x3AA3AC, 0x3A7968, 0x3A7984]
+        assert [e['pc'] for e in es[-3:]] == [0x1482D0, 0x3A7968, 0x3A7984]
         assert not loss['control_capacity_dropped']
     elif mode == 'reclaim':
         assert len(es) == 2048 and {e['pc'] for e in es} == {0x148628}
@@ -174,7 +179,7 @@ def main():
                     report['last_capture'] = {'compiler': label, 'mode': mode,
                         'observed': json.loads(raw)['observed'],
                         'retained': len(json.loads(raw)['events']),
-                        'start_entries': len(select(json.loads(raw), 0x3AA378)),
+                        'game_play_entries': len(select(json.loads(raw), 0x1482D0)),
                         'stop_entries': len(select(json.loads(raw), 0x3A7968))}
                     report['results'][label+'/'+mode] = consume(mode, raw)
         if not args.only_clang:

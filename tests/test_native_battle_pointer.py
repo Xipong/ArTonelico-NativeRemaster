@@ -16,6 +16,7 @@ GENERATED = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENER
 
 HARNESS = r'''
 #include "at1_battle_pointer.hpp"
+#include "at1_battle_initiative.hpp"
 #include "at1_primitive_source.hpp"
 #include "ps2/generated.hpp"
 #include <algorithm>
@@ -59,7 +60,8 @@ int native_stage=-1,draw_x=-1,draw_y=-1;bool click_pending=false;
 bp::Action clicked;
 void fixture(int selected=1) {
  std::memset(g_ram+B,0,0x1b2ba0);bridge.reset();live={B,A,1,bp::Stage::command,true};env={11,7,true,true};
- st32(0x863dd0,B);st8(A+35817,1);st32(A+36,77);st32(B+0xcd224,77);
+ st32(0x863dd0,B);st8(A+35817,1);st32(A+36,77);at1_battle_initiative::encounter.clear();at1_battle_initiative::encounter.begin(B);
+ at1_battle_initiative::encounter.require(B+at1_battle_initiative::queue_offset).force(77);
  st16(W,0);st16(W+2,0);st16(W+8,100);st16(W+10,100);st8(W+12,128);st8(W+13,1);st16(W+1064,1);st16(W+1066,3);
  st16(W+1068,selected);st16(W+1070,0);st16(W+1076,0x700);st32(W+1440,3);
  st32(W+1104,360);st32(W+1108,220);st32(W+1516,128);
@@ -142,7 +144,7 @@ int main(int argc,char **argv){try{
  env.focused=false;refusal(event(bp::EventKind::primary_down));env.focused=true;env.exclusive=false;refusal(event(bp::EventKind::primary_down));env.exclusive=true;
  live.stage=bp::Stage::target;refusal(event(bp::EventKind::primary_down));live.stage=bp::Stage::command;live.generation=2;refusal(event(bp::EventKind::primary_down));live.generation=1;
  refusal(event(bp::EventKind::primary_down,350,190));
- st32(B+0xcd224,78);refusal(event(bp::EventKind::primary_down));
+ at1_battle_initiative::encounter.require(B+at1_battle_initiative::queue_offset).force(78);refusal(event(bp::EventKind::primary_down));
  fixture();draw();st16(W+1444,1);refusal(event(bp::EventKind::primary_down));
  fixture();draw();st8(A+578,0);refusal(event(bp::EventKind::primary_down));
  fixture();draw();st32(0xadea28,0x20);refusal(event(bp::EventKind::primary_down));check(ld16(W+1068)==1,"held gamepad wins before focus setter");
@@ -265,7 +267,7 @@ void unit_0037(Cpu &c,unsigned e,unsigned){if(e!=180)throw std::runtime_error("s
         harness=self.out/'battle-private.cpp';harness.write_text(HARNESS+headers+bodies)
         binary=self.out/'battle-private'
         self.run_checked([self.cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter','-Wno-misleading-indentation','-Wno-attributes',
-            '-I'+str(PROJECT/'native'),'-I'+str(RUNTIME/'runtime/include'),
+            '-I'+str(PROJECT/'native'),'-I'+str(RUNTIME/'runtime/include'),'-I'+str(RUNTIME/'engine/include'),
             PROJECT/'native/at1_battle_pointer.cpp',harness,'-o',binary])
         print(self.run_checked([binary,self.elf]),end='')
 

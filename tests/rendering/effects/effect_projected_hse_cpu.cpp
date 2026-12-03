@@ -18,7 +18,7 @@ using Matrix=at1::effect_projection::Matrix;
 constexpr unsigned actor_address=0x13000,descriptor=0x10000,asset=0x200000,groups=0x10080;
 constexpr unsigned context=0xd01850,writer=0xae0000-5696,sink=0x1800000,stack=0x1f00000,returned=0xdeadbeef;
 
-auto trig(void *,float radians) noexcept -> std::optional<geom::SinCos> {
+auto trig(void *clocks,float radians) noexcept -> std::optional<geom::SinCos> {
     Cpu c{};
     set32(c.r[29],stack-0x10000);
     c.budget=100000;
@@ -29,7 +29,9 @@ auto trig(void *,float radians) noexcept -> std::optional<geom::SinCos> {
         assert(c.pc==returned && c.r[29].w[0]==stack-0x10000);
         return std::bit_cast<float>(c.f[0]);
     };
-    return geom::SinCos{call(287),call(278)};
+    const geom::SinCos result{call(287),call(278)};
+    if(clocks)*static_cast<unsigned *>(clocks)=100000-c.budget;
+    return result;
 }
 
 struct Resources {
@@ -298,14 +300,17 @@ int main(int argc,char **argv) {
         std::uint32_t status{};
         const auto angle=std::bit_cast<float>(fp::ee::mul(status,fp::cvt_s_w(
             std::bit_cast<std::uint32_t>(units)),0x3ac90fd8));
-        const auto native=at1::effect_trig::sample(nullptr,angle),original=trig(nullptr,angle);
+        unsigned clocks{};
+        const auto native=at1::effect_trig::turn(angle);
+        const auto original=trig(&clocks,angle);
         assert(native && original);
-        if (std::bit_cast<std::uint32_t>(native->sin)!=std::bit_cast<std::uint32_t>(original->sin) ||
-            std::bit_cast<std::uint32_t>(native->cos)!=std::bit_cast<std::uint32_t>(original->cos)) {
+        if (std::bit_cast<std::uint32_t>(native->angle.sin)!=std::bit_cast<std::uint32_t>(original->sin) ||
+            std::bit_cast<std::uint32_t>(native->angle.cos)!=std::bit_cast<std::uint32_t>(original->cos) ||
+            native->clocks!=clocks) {
             std::cerr<<"trig mismatch units="<<units<<" native="<<std::hex
-                <<std::bit_cast<std::uint32_t>(native->sin)<<','<<std::bit_cast<std::uint32_t>(native->cos)
+                <<std::bit_cast<std::uint32_t>(native->angle.sin)<<','<<std::bit_cast<std::uint32_t>(native->angle.cos)
                 <<" source="<<std::bit_cast<std::uint32_t>(original->sin)<<','
-                <<std::bit_cast<std::uint32_t>(original->cos)<<'\n';
+                <<std::bit_cast<std::uint32_t>(original->cos)<<std::dec<<" clocks="<<native->clocks<<'/'<<clocks<<'\n';
             std::abort();
         }
     }

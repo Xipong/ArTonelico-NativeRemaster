@@ -34,12 +34,13 @@ def test_live_submission_depths(tmp_path):
     overlap_key = 'AT1_VULKAN_SOURCE_ENCODE_BEFORE_FENCE_QA'
     env.pop(key, None)
     env.pop(overlap_key, None)
-    cases = ((None, 2, False), ('2', 2, False), ('3', 3, False), ('4', 4, False),
-             ('4x', 2, False), ('5', 2, False), ('2', 2, True))
-    for value, depth, overlap in cases:
+    cases = ((None, 2, '0'), ('2', 2, '0'), ('3', 3, '0'), ('4', 4, '0'),
+             ('4x', 2, '0'), ('5', 2, '0'), ('2', 2, '1'), (None, 2, None))
+    for value, depth, overlap_setting in cases:
         case_env = env if value is None else env | {key: value}
-        if overlap:
-            case_env = case_env | {overlap_key: '1'}
+        if overlap_setting is not None:
+            case_env = case_env | {overlap_key: overlap_setting}
+        overlap = overlap_setting != '0'
         result = subprocess.run([binary], check=True, timeout=30, capture_output=True, text=True,
                                 env=case_env)
         print(result.stdout + result.stderr)

@@ -4,8 +4,12 @@
 #include <cstdint>
 #include <functional>
 #include <span>
+#include <vector>
 
 namespace ps2::iop::native_adx {
+// Decode an exact finite mono voice/effect member from its bounded file bytes.
+// Validation precedes publication of any PCM to the caller.
+std::uint32_t decode_mono(std::span<const std::uint8_t>, std::vector<std::int16_t> &);
 // A bounded immutable ADX member, NOT the whole AFS. Callback must fill exactly
 // the requested range or return false. Its owner must outlive Decoder.
 struct Source {
@@ -26,6 +30,7 @@ class Decoder {
 public:
     bool open(Source source);
     void reset();
+    bool seek_playback(std::uint64_t rendered_frames);
     void pause(bool value);
     void stop();
     void set_looping(bool value) { looping_ = value; }

@@ -17,7 +17,9 @@ int main(int argc,char**argv){assert(argc==2);std::filesystem::path p=argv[1];
  ps2::host::write_music_capture_new(p,"scalar metadata\n");
  try{ps2::host::write_music_capture_new(p,"overwrite");assert(false);}catch(const std::runtime_error&){}
  std::ifstream in(p);std::string text;std::getline(in,text);assert(text=="scalar metadata");
- try{ps2::host::write_music_capture_new(p.string()+".large",std::string(2*1024*1024+1,'x'));assert(false);}catch(const std::runtime_error&){}
+ ps2::host::write_music_capture_new(p.string()+".full",std::string(4*1024*1024,'x'));
+ assert(std::filesystem::file_size(p.string()+".full")==4*1024*1024);
+ try{ps2::host::write_music_capture_new(p.string()+".large",std::string(4*1024*1024+1,'x'));assert(false);}catch(const std::runtime_error&){}
  assert(!std::filesystem::exists(p.string()+".large"));
 #ifndef _WIN32
  std::filesystem::create_symlink(p,p.string()+".link");

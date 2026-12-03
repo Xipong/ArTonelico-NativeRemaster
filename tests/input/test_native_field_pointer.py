@@ -65,6 +65,153 @@ def test_field_retail_decoder(tmp_path):
     src.write_text(template.replace('@HEIGHT@',part(s,0x1a6320,0x1a64f4)).replace('@SHAPE@',shape))
     cpp_consumer(src,tmp_path,elf)
 
+
+def test_field_collision_retail_queries(tmp_path, monkeypatch):
+    elf, raw = private_inputs()
+    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
+    import instrument_resource_units as resources
+
+    original = (raw / resources.COLLISION_OWNER).read_text()
+    image = resources.profiles.validate_elf(elf.read_bytes(), resources.PROFILE)
+    resources.instrument_field_collision(original, image)
+    height = part((raw / 'unit_0029.cpp').read_text(), 0x1A6320, 0x1A64F4)
+    queries = part(original, 0x19F818, 0x19FBA8)
+    template = (ROOT / 'tests/input/field_collision_oracle.cpp.in').read_text()
+    src = tmp_path / 'field-collision-retail.cpp'
+    src.write_text(template.replace('@HEIGHT@', height).replace('@QUERIES@', queries))
+    cpp_consumer(src, tmp_path, elf)
+
+
+def test_field_collision_retail_support(tmp_path, monkeypatch):
+    elf, raw = private_inputs()
+    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
+    import instrument_resource_units as resources
+
+    original = (raw / resources.FIELD_SUPPORT_OWNER).read_text()
+    image = resources.profiles.validate_elf(elf.read_bytes(), resources.PROFILE)
+    resources.instrument_field_support(original, image)
+
+    source = ''.join(part(original, lo, hi) for lo, hi in (
+        (0x1A5E74, 0x1A6010), (0x1A6060, 0x1A64F4), (0x1A6668, 0x1A76BC),
+    ))
+    cases = ''.join(f'case 0x{label}: goto L_{label};\n'
+                    for label in re.findall(r'^L_([0-9A-F]{8}):', source, re.MULTILINE))
+    source, jumps = re.subn(r'^    \{ const std::uint32_t t = c\.r\[15\].w\[0\];.*entries_0029.*$',
+                           '    c.pc = c.r[15].w[0]; goto shape_dispatch;', source, flags=re.MULTILINE)
+    assert jumps > 2
+    source += 'shape_dispatch:\n    switch (c.pc) {\n' + cases + \
+        'default: throw std::runtime_error("unexpected source shape dispatch");\n}\n'
+    angle = part((raw / 'unit_00B2.cpp').read_text(), 0x3CB078, 0x3CB090)
+    math = (raw / 'unit_00B3.cpp').read_text()
+    trig = part(math, 0x3CCD58, 0x3CD168) + part(math, 0x3CE258, 0x3CE338)
+    src = tmp_path / 'field-support-retail.cpp'
+    template = (ROOT / 'tests/input/field_support_oracle.cpp.in').read_text()
+    src.write_text(template.replace('@FIELD_SOURCE@', source).replace('@ANGLE_WRAPPER@', angle)
+                   .replace('@TRIGONOMETRY@', trig))
+    cpp_consumer(src, tmp_path, elf, avx=True)
+
+def test_retail_room_object_membership(tmp_path, monkeypatch):
+    elf, raw = private_inputs()
+    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
+    import instrument_resource_units as resources
+
+    image = resources.profiles.validate_elf(elf.read_bytes(), resources.PROFILE)
+    units = resources.room_objects
+    native = {}
+    for name in units.SPANS:
+        native[name] = units.instrument_unit((raw / name).read_text(), name, image)
+
+    spans = ((0x1B16A8, 0x1B18DC), (0x1B1B74, 0x1B1FD8), (0x1B23E4, 0x1B2420),
+             (0x1B2DA8, 0x1B2DF8), (0x1B0B04, 0x1B0B40))
+    original = (raw / 'unit_002C.cpp').read_text()
+    template = (ROOT / 'tests/input/room_objects_oracle.cpp.in').read_text()
+    src = tmp_path / 'room-objects-retail.cpp'
+    room_unit = 'unit_002F.cpp'
+    stock_geometry = (raw / room_unit).read_text()
+    native_geometry = resources.room_geometry.instrument_unit(stock_geometry, room_unit)
+    leaves = ((0x1BCA88, 0x1BCF9C), (0x1BD1F8, 0x1BD6AC))
+    leaf = ''.join(part(stock_geometry, *span) for span in leaves)
+    native_leaf = ''.join(part(native_geometry, *span) for span in leaves).replace('L_', 'native_')
+    src.write_text(template.replace('@CELL_CONTACT@', leaf)
+                   .replace('@NATIVE_CELL_CONTACT@', native_leaf)
+                   .replace('@ORIGINAL@', ''.join(part(original, *span) for span in spans))
+                   .replace('@NATIVE@', ''.join(part(native['unit_002C.cpp'], *span) for span in spans)))
+    cpp_consumer(src, tmp_path, elf)
+
+
+def test_retail_field_movement(tmp_path, monkeypatch):
+    elf, raw = private_inputs()
+    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
+    import instrument_resource_units as resources
+
+    image = resources.profiles.validate_elf(elf.read_bytes(), resources.PROFILE)
+    movement = resources.field_movement
+    files = {name: (raw / name).read_bytes() for name in movement.SPANS}
+    rules = movement.validate(files, image)
+    for unit, encoded in files.items():
+        source = encoded.decode()
+        if unit in (resources.SCENE_OWNER, resources.ACTOR_DEBUG_OWNER):
+            source = resources.instrument_scene_registry(source, unit)
+        if unit == resources.FIELD_SUPPORT_OWNER:
+            source = resources.instrument_field_support(source, image)
+        if unit in resources.room_objects.SPANS:
+            source = resources.room_objects.instrument_unit(source, unit, image)
+        result = movement.instrument_unit(source, unit, rules)
+        for lo, _, adapter in movement.SPANS[unit]:
+            if adapter:
+                assert f'{movement.API}::{adapter}(c);' in result
+            else:
+                assert f'L_{lo:08X}:\n    set32' not in result
+
+    spans = {
+        '0028': [(0x1A3B4C, 0x1A4000)],
+        '0029': [(0x1A4000, 0x1A4954), (0x1A4CAC, 0x1A555C),
+                 (0x1A5D00, 0x1A6010), (0x1A6060, 0x1A6668),
+                 (0x1A69A8, 0x1A6F50), (0x1A720C, 0x1A7A84)],
+        '002B': [(0x1AF650, 0x1AF7C0)],
+        '002C': [(0x1B1238, 0x1B14DC), (0x1B2600, 0x1B26F4), (0x1B2DF8, 0x1B2E38)],
+        '002D': [(0x1B5F1C, 0x1B6840)],
+        '002F': [(0x1BC278, 0x1BCA88), (0x1BCF9C, 0x1BD1F8)],
+        '00B2': [(0x3CB078, 0x3CB090)],
+        '00B3': [(0x3CCD58, 0x3CD168), (0x3CE258, 0x3CE338)],
+    }
+
+    def replay_unit(unit, intervals):
+        source = (raw / f'unit_{unit}.cpp').read_text()
+        body = ''.join(movement.original_span(source, lo, hi) for lo, hi in intervals)
+        labels = set(re.findall(r'^L_[0-9A-F]{8}:', body, re.M))
+        cases = ''.join(line + '\n' for line in source.splitlines()
+                        if (match := re.fullmatch(r'    case \d+u: goto (L_[0-9A-F]{8});', line))
+                        and match[1] + ':' in labels)
+        jumped = re.sub(r'^    \{ const std::uint32_t t = c\.r\[15\]\.w\[0\];.*entries_0029.*$',
+                        '    c.pc = c.r[15].w[0]; goto shape_dispatch;', body, flags=re.M)
+        if jumped != body:
+            shape_cases = ''.join(f'case 0x{label[2:-1]}: goto {label[:-1]};\n' for label in sorted(labels))
+            jumped += 'shape_dispatch:\n    switch (c.pc) {\n' + shape_cases + 'default: invalid_entry(c);\n}\n'
+        return (f'void unit_{unit}(Cpu& c, unsigned entry, unsigned depth) {{\n'
+                f'    switch (entry) {{\n{cases}' +
+                ('    case 47u: c.pc = c.r[31].w[0]; return;\n' if unit == '002F' else '') +
+                '    default: invalid_entry(c);\n    }\n' + jumped + '}\n')
+
+    declarations = ''.join(f'void unit_{unit}(Cpu&, unsigned, unsigned);\n' for unit in spans)
+    original = ('namespace original {\nusing namespace ps2;\n' + declarations +
+        '[[noreturn]] void invalid_entry(Cpu& c) { throw std::runtime_error("unexpected retail movement entry "'
+        ' + std::to_string(c.pc)); }\n'
+        # Step probes fetch the active room. NPC evaluation only calls the
+        # obstacle dispatcher with mask 1, which selects the terrain owner.
+        'void unit_0026(Cpu& c, unsigned entry, unsigned) {\n'
+        '    if (entry == 324) { c.r[2].d[0] = 0xd088a0; c.pc = c.r[31].w[0]; return; }\n'
+        '    if (entry != 316 || c.r[4].d[0] != 1) invalid_entry(c);\n'
+        '    c.r[4].d[0] = 0xd088a0; ps2::at1_field_collision_source::obstacle(c);\n'
+        '}\n' +
+        ''.join(replay_unit(unit, intervals) for unit, intervals in spans.items()) + '}\n')
+    template = (ROOT / 'tests/input/field_movement_oracle.cpp.in').read_text()
+    src = tmp_path / 'field-motion-retail.cpp'
+    src.write_text(template.replace('@ORIGINAL_UNITS@', original)
+                   .replace('@RULES@', movement.native_rules_source(rules)))
+    cpp_consumer(src, tmp_path, elf, avx=True)
+
+
 def test_field_retail_projection(tmp_path):
     _,raw=private_inputs()
     data=(raw/'unit_0016.cpp').read_bytes()

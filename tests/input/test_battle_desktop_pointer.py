@@ -21,6 +21,7 @@ GENERATED = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENER
 ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 sys.path.insert(0, str(ROOT/'tools'))
 import instrument_battle_pointer_units as battle
+import instrument_battle_targets as targets
 
 
 def checked(args):
@@ -38,32 +39,10 @@ unsigned target_setters=0;
 namespace ps2 {
 void dispatch(Cpu &c,std::uint32_t,unsigned depth){
  ++dispatch_count;
- const bool target=c.pc==0x1e268c;const auto budget=c.budget;
  if(dispatch_mode==1){c.pc|=kUnwind;return;}
  if(dispatch_mode==2){++kernel::current()->wait_id;}
- if(dispatch_mode==3){c.budget-=(target?kernel::battle_target_pointer_setter_budget:kernel::battle_pointer_setter_budget)+1;c.pc=c.r[31].w[0];return;}
- if(dispatch_mode==4){st16(target?TARGET:W+1068,0);throw std::runtime_error("controlled partial dispatch");}
- if(target){
-  // Controlled dispatcher boundary, REAL original AOT entry319 and REAL kernel.
-  unit_0038(c,319,depth);++target_setters;
-  switch(dispatch_mode){
-   case 5:st32(0x863dd0,B+16);break;
-   case 6:st8(TARGET+43,ld8(TARGET+43)^1);break; // unused list bytes are still identity
-   case 7:st32(B+0xcd224,78);break;
-   case 8:c.cop0[12]^=0x10000;break;
-   case 9:c.r[29].w[0]+=16;break;
-   case 10:kernel::g_current=2;break;
-   case 11:kernel::g_reschedule=true;break;
-   case 12:c.budget=budget;break; // controlled faulty dispatcher: zero native charge
-   case 13:st16(TARGET+2,1);break;
-   case 14:pending_hw=1;break;
-   case 15:kernel::current()->wait=kernel::kWaitSleep;break;
-   case 16:st8(ENEMY2+35817,0);break;
-   case 17:st16(TARGET+104,1);break;
-   case 18:st32(SP-48+88,0);break;
-  }
-  return;
- }
+ if(dispatch_mode==3){c.budget-=kernel::battle_pointer_setter_budget+1;c.pc=c.r[31].w[0];return;}
+ if(dispatch_mode==4){st16(W+1068,0);throw std::runtime_error("controlled partial dispatch");}
  check(c.pc==0x2baa74,"only allowlisted original battle setter dispatched");setter_native(c,0,depth);
 }
 }
@@ -198,11 +177,26 @@ void battle_picture_retirement_proof(){
  if(!broken.empty())throw std::runtime_error("battle picture rejection poisoned newer source: "+broken);
  std::cout<<"battle picture retirement: open/sealed/pending preserved; invalid/stale ACKs refused PASS\n";
 }
+namespace tp=ps2::at1_battle_targets;
+auto &target_plan(){return tp::encounter.require(TARGET);}
+bool count_target_focus(Cpu &c,unsigned pc,unsigned address,int id){
+ if(!kernel::set_battle_target_pointer_focus(c,pc,address,id))return false;
+ ++target_setters;
+ return true;
+}
+void target_list(int count,bool reverse,int selected=0){
+ tp::encounter.clear();tp::begin(B);
+ st16(B+tp::combatant_count,count+1);
+ for(int i=0;i<count;++i){
+  const unsigned a=A+35904*(i+1), id=201+i;
+  st32(a+32,1);st32(a+36,id);st8(a+8,1);st8(a+35817,1);st8(a+35792,1);st8(a+35793,1);
+  st32(a+512,std::bit_cast<unsigned>(float(i)));st32(a+520,std::bit_cast<unsigned>(float(reverse?i:-i)));
+ }
+ tp::build(TARGET,0,A);target_plan().focus(201+selected);
+}
 void target_birth(){
  birth();st16(A+598,0);st16(A+606,0);st16(B+0x1a8000+6340,0);st16(B+0x1a8000+6342,0);
- for(unsigned a:{ENEMY1,ENEMY2}){st32(a+32,1);st32(a+36,a==ENEMY1?201:202);st8(a+8,1);st8(a+35817,1);st8(a+35792,1);st8(a+35793,1);}
- st16(TARGET+84,2);st16(TARGET+86,2);st16(TARGET+4,201);st16(TARGET+6,202);st16(TARGET+44,202);st16(TARGET+46,201);
- st16(TARGET,0);st16(TARGET+2,1);st16(TARGET+104,0);
+ target_list(2,true);
  Cpu c{};c.r[4].w[0]=B;c.r[16].w[0]=B;c.r[17].w[0]=6;c.r[31].w[0]=0x1cf830;c.r[29].w[0]=SP+48;st32(SP+88,0x1d12d8);
  bp::notify(c,bp::Seam::target_enter);check(!co.battle_binding().active,"target entry adopted without setup completion");
  c.r[18].w[0]=B;c.r[29].w[0]=SP;st32(SP+40,0x1cf830);bp::notify(c,bp::Seam::target_ready);
@@ -216,16 +210,25 @@ void target_part(int offset,bool scratch,unsigned triangles,unsigned actor){
  st32(s+296,0x127ab0);st32(s+352,0x1db93c);st32(s+384,0x1d582c);
  st8(actor+28080+119,128);st32(part+20,0);st32(p+44,0);
  const int xy[4][2]={{300,120},{360,120},{300,200},{360,200}};
+ at1_actor_projection::Part projection;
  for(int i=0;i<4;++i){
-  st32(s+128+16*i,(1728+xy[i][0]+offset)*16);st32(s+132+16*i,(1824+xy[i][1])*16);
-  st32(s+140+16*i,i>=2 && !(triangles&(1u<<(i-2))) ? 0x8000u : 0u);
+  projection.add({std::uint16_t((1728+xy[i][0]+offset)*16),std::uint16_t((1824+xy[i][1])*16),0,
+                  i>=2 && !(triangles&(1u<<(i-2)))});
  }
  constexpr unsigned image=23,descriptor=0xadeae0+320*image;
  st16(descriptor+16,4);st16(descriptor+304,2);st16(descriptor+306,2);
  st64(descriptor+32,0x20157c85ddb09d00ull);
  c.r[29].w[0]=s;c.r[20].w[0]=actor+28080;c.r[19].w[0]=part;c.r[21].w[0]=image;
+ c.r[30].w[0]=0xd01850;
  screen_source::submit.store(+[](Cpu&,const screen_source::Draw &){return true;});
+ at1_actor_projection::start(c,{},true);
+ auto *invocation=at1_actor_projection::active(c);
+ invocation->component=part;invocation->part=projection;
+ auto group=std::make_shared<at1_hse_timeline::Group>(1);
+ group->front().offset=part;group->front().width=32;group->front().height=32;
+ invocation->pose={group,0,0,0};
  at1_primitive_source::projected_hse(c,at1_primitive_source::HseShape::strip);
+ at1_actor_projection::finish(c);
 }
 void target_present(int offset=0,bool scratch=false,bool viewport_matches=true,bool source_matches=true,bool success=true,
                     unsigned playout_ticks=0,unsigned triangles=3,bool overlap=false){
@@ -242,35 +245,26 @@ void target_accept(unsigned pad=0,unsigned fault=0){
 }
 void target_kernel_fixture(int count=2,bool reverse=true){
  fixture();setup_cpu();st16(A+598,0);st16(A+606,0);
- for(int i=0;i<count;++i){const unsigned a=A+35904*(i+1);const int id=201+i;
-  st32(a+32,1);st32(a+36,id);st8(a+8,1);st8(a+35817,1);st8(a+35792,1);st8(a+35793,1);
-  st16(TARGET+4+2*i,id);st16(TARGET+44+2*i,reverse?201+count-1-i:id);
- }
- st16(TARGET+84,count);st16(TARGET+86,count);st16(TARGET,0);st16(TARGET+2,reverse?count-1:0);
+ target_list(count,reverse);
  g_cpu.r[4].sd[0]=TARGET;g_cpu.r[20].sd[0]=B;g_cpu.r[29].sd[0]=SP-48;g_cpu.r[31].sd[0]=0x1d14f8;
- g_cpu.pc=0x1d14bc;g_cpu.budget=kernel::battle_target_pointer_setter_budget;
+ g_cpu.pc=0x1d14bc;g_cpu.budget=0;
  kernel::current()->wait_id=47; // stale wait_id is legal, but must remain identical
  st32(SP-48+40,0x1cf874);st32(SP-48+88,0x1d12d8);
 }
 void target_kernel_proof(const std::vector<char>&elf){
- int min_charge=256,max_charge=0;
  for(int count:{1,2,8})for(bool reverse:{false,true})for(int i=0;i<count;++i){
   target_kernel_fixture(count,reverse);st32(0xadea28,0xffff0000u);auto saved=g_cpu;auto before=dispatch_count;
   auto bytes=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);
-  check(kernel::set_battle_target_pointer_focus(g_cpu,0x1e2704,TARGET,201+i),"production target setter refused real AOT");
-  const int charge=saved.budget-g_cpu.budget;min_charge=std::min(min_charge,charge);max_charge=std::max(max_charge,charge);
-  check(charge>0&&charge<=246&&dispatch_count==before+1,"target real native charge/dispatch");
-  saved.budget=g_cpu.budget;check(!std::memcmp(&saved,&g_cpu,sizeof saved),"target full CPU ABI restore");
-  check(ld16(TARGET)==i&&ld16(TARGET+2)==(reverse?count-1-i:i),"both actual target ordinals");
-  for(unsigned j=0;j<4;++j)bytes[TARGET+j]=g_ram[TARGET+j];
-  check(std::equal(bytes.begin(),bytes.end(),g_ram),"target leaf wrote beyond the two native ordinals");
+  check(kernel::set_battle_target_pointer_focus(g_cpu,0x1e2704,TARGET,201+i),"production target focus refused");
+  check(dispatch_count==before&&!std::memcmp(&saved,&g_cpu,sizeof saved),"target focus dispatched or changed CPU");
+  check(target_plan().ordinal(tp::Order::ascending_x)==i&&
+        target_plan().ordinal(tp::Order::descending_z)==(reverse?count-1-i:i),"both target ordinals");
+  check(std::equal(bytes.begin(),bytes.end(),g_ram),"target focus wrote guest RAM");
  }
- // Preflight refusal must not dispatch or mutate CPU/RAM; corruption covers the
- // END of the leaf, not merely its first opcode. Lists are actual ID permutations.
  for(int guard=0;guard<45;++guard){
   target_kernel_fixture();Cpu copy=g_cpu;Cpu*c=&g_cpu;unsigned pc=0x1e2704,target=TARGET;int id=202;
   switch(guard){
-   case 0:g_cpu.budget=255;break;case 1:c=&copy;break;case 2:kernel::g_ee_thread={};break;
+   case 0:tp::encounter.clear();break;case 1:c=&copy;break;case 2:kernel::g_ee_thread={};break;
    case 3:kernel::current()->status=kernel::kReady;break;case 4:kernel::current()->wait=kernel::kWaitSleep;break;
    case 5:kernel::g_guest_calls.push_back(0x1e268c);break;case 6:kernel::g_recipe_call=true;break;
    case 7:kernel::g_text_call=true;break;case 8:kernel::g_battle_call=true;break;case 9:kernel::g_in_handler=true;break;
@@ -281,38 +275,30 @@ void target_kernel_proof(const std::vector<char>&elf){
    case 20:g_cpu.r[31].w[0]+=4;break;case 21:g_cpu.r[28].w[0]=0;break;
    case 22:st32(SP-48+40,0);break;case 23:st32(SP-48+88,0);break;
    case 24:g_cpu.r[29].w[0]+=4;break;case 25:kernel::current()->stack_size=16;break;
-   case 26:st32(0x863dd0,B+16);break;case 27:st32(B+0xcd224,78);break;
+   case 26:st32(0x863dd0,B+16);break;case 27:at1_battle_initiative::encounter.require(B+at1_battle_initiative::queue_offset).force(78);break;
    case 28:st16(A+598,3);break;case 29:st16(B+0x1a8000+6340,1);break;
-   case 30:st16(B+0x1a8000+6342,1);break;case 31:st16(TARGET+104,1);break;
-   case 32:st16(TARGET+84,9);st16(TARGET+86,9);break;case 33:st16(TARGET+86,1);break;
-   case 34:st16(TARGET,2);break;case 35:st16(TARGET+2,0);break;
-   case 36:st16(TARGET+6,201);break;case 37:st16(TARGET+44,203);break;case 38:id=999;break;
+   case 30:st16(B+0x1a8000+6342,1);break;case 31:target_plan().append(201);break;
+   case 32:target_list(9,false);break;case 33:st8(ENEMY2+35817,0);break;
+   case 34:st32(ENEMY2+36,207);break;case 35:st32(A+32,1);break;
+   case 36:st8(ENEMY2+35815,1);break;case 37:st32(ENEMY2+32,0);break;case 38:id=999;break;
    case 39:st8(ENEMY2+35793,0);break;
    case 40:st8(A+35904*3+35817,1);st32(A+35904*3+36,202);break;
-   case 41:st8(0x1e2703,ld8(0x1e2703)^1);break;
+   case 41:st8(0x1e2704,ld8(0x1e2704)^1);break;
    case 42:st32(0xadea28,0x20);break;case 43:st32(0xadea30,0x2000);break;
    case 44:kernel::current()->id=2;break;
   }
   auto saved=*c;auto bytes=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);auto before=dispatch_count;
   if(kernel::set_battle_target_pointer_focus(*c,pc,target,id))throw std::runtime_error("target preflight admitted guard "+std::to_string(guard));
   check(before==dispatch_count&&!std::memcmp(&saved,c,sizeof saved)&&std::equal(bytes.begin(),bytes.end(),g_ram),"target preflight changed CPU/RAM");
-  if(guard==41)std::memcpy(g_ram+0x1e2703,elf.data()+0x1e2703-0xff000,1);
+  if(guard==41)std::memcpy(g_ram+0x1e2704,elf.data()+0x1e2704-0xff000,1);
  }
- // Faults AFTER actual native writes stay fatal with the guard latched. No CPU,
- // list, ordinal, input or budget rollback can pretend that this call completed.
- for(unsigned mode=1;mode<=18;++mode){
-  target_kernel_fixture();dispatch_mode=mode;bool fatal=false;
-  try{kernel::set_battle_target_pointer_focus(g_cpu,0x1e2704,TARGET,202);}catch(...){fatal=true;}
-  if(!fatal||!stopped||!kernel::g_battle_call)throw std::runtime_error("target partial call not fatal: "+std::to_string(mode));
-  if(mode>=5)check(ld16(TARGET)==1,"fatal target setter rolled back native RAM");
- }
- std::cout<<"target production kernel -> original unit_0038 entry319: native budget "<<min_charge<<".."<<max_charge<<" / reserve256; 45 preflight + 18 fatal guards PASS\n";
+ std::cout<<"target focus kept CPU and RAM unchanged and rejected invalid battle bindings PASS\n";
 }
 /* SDL BATTLE HOST */
 int main(int argc,char **argv){try{
  check(argc==2||argc==3,"ELF and optional source fault");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
- bp::set_hooks({observe,pressed,kernel::set_battle_target_pointer_focus,nullptr,nullptr,nullptr,battle_body_drawn,primitive_drawn});check(co.bind_cold_boot(bp::retail_sha256),"actual SHA binding");
+ bp::set_hooks({observe,pressed,count_target_focus,nullptr,nullptr,nullptr,battle_body_drawn,primitive_drawn});check(co.bind_cold_boot(bp::retail_sha256),"actual SHA binding");
 #ifdef AT1_BATTLE_SDL_HOST
  sdl_battle_host();co.cancel();return 0;
 #endif
@@ -446,22 +432,22 @@ int main(int argc,char **argv){try{
  // must commit enemy202 from T, never re-hit-test the latest draw.
  target_birth();st32(0xadea28,0xffff0000u);target_present();check(click(320,140).owned,"acknowledged target surface");target_present(100);
  auto target_before=target_setters;target_accept();
- check(target_setters==target_before+1&&ld16(TARGET+88)==202&&ld16(TARGET+104)==1&&!co.battle_binding().active,"coordinator target -> original commit");
+ check(target_setters==target_before+1&&target_plan().committed_at(0)==202&&target_plan().committed().size()==1&&!co.battle_binding().active,"coordinator target -> original commit");
  check(ld32(0xadea28)==0xffff0000u,"target commit changed native neutral encoding");
  // Same production coordinator -> transport -> original setter/commit with
  // projected seam bytes in SPR. Empty scratch forwarding would lose this hit.
  target_birth();target_present(0,true);check(click(320,140).owned,"target published after ACK with invalid SPR packet");
  target_before=target_setters;target_accept();
- check(target_setters==target_before+1&&ld16(TARGET+88)==202&&ld16(TARGET+104)==1,"SPR coordinator target -> original commit");
+ check(target_setters==target_before+1&&target_plan().committed_at(0)==202&&target_plan().committed().size()==1,"SPR coordinator target -> original commit");
  target_birth();target_present();click(320,140);target_before=target_setters;target_accept(0x2000);
- check(target_setters==target_before&&ld16(TARGET+88)==201,"native target keyboard/controller priority");
+ check(target_setters==target_before&&target_plan().committed_at(0)==201,"native target keyboard/controller priority");
  target_birth();target_present();click(320,140);target_before=target_setters;
  c={};c.r[4].w[0]=ENEMY2;bp::notify(c,bp::Seam::actor_reset); // same address/ID reused after native reset
- target_accept();check(target_setters==target_before&&!co.battle_binding().active&&ld16(TARGET+104)==0,"slot reuse resurrected ACK target");
+ target_accept();check(target_setters==target_before&&!co.battle_binding().active&&target_plan().committed().size()==0,"slot reuse resurrected ACK target");
  target_birth();target_present();click(320,140);tick+=3;target_before=target_setters;target_accept();
- check(target_setters==target_before&&ld16(TARGET+104)==0,"stale target ACK accepted");
+ check(target_setters==target_before&&target_plan().committed().size()==0,"stale target ACK accepted");
  target_birth();target_present(-380);click(43,140);target_before=target_setters;target_accept();
- check(target_setters==target_before&&ld16(TARGET+104)==0,"4:3 accepted an enemy outside its aperture");
+ check(target_setters==target_before&&target_plan().committed().size()==0,"4:3 accepted an enemy outside its aperture");
  // In widescreen, source x=[460,520] appears at display x=[425,470].
  // Click display x=430 (source x=466.67), outside the untransformed quad.
  transport.publish_environment({true,true,true,7});
@@ -474,37 +460,37 @@ int main(int argc,char **argv){try{
   target_birth();target_present(offset);
   check(click_wide(x).generation!=0,"visible widened body did not publish");
   target_before=target_setters;target_accept();
-  check(target_setters==target_before+1&&ld16(TARGET+88)==202&&ld16(TARGET+104)==1,
+  check(target_setters==target_before+1&&target_plan().committed_at(0)==202&&target_plan().committed().size()==1,
         "visible wide fringe or partial body did not commit enemy 202");
  }
  target_birth();target_present(-380,false,true,true,true,0,1);
  click_wide(61);target_before=target_setters;target_accept();
- check(target_setters==target_before&&ld16(TARGET+104)==0,"culled strip triangle produced a hit");
+ check(target_setters==target_before&&target_plan().committed().size()==0,"culled strip triangle produced a hit");
  click_wide(40);target_accept();
- check(target_setters==target_before+1&&ld16(TARGET+88)==202,"emitted half-strip did not commit its enemy");
+ check(target_setters==target_before+1&&target_plan().committed_at(0)==202,"emitted half-strip did not commit its enemy");
  target_birth();target_present(-380,false,true,true,true,0,3,true);
  click_wide(43);target_before=target_setters;target_accept();
- check(target_setters==target_before&&ld16(TARGET+104)==0,"overlap guessed an enemy from draw order");
+ check(target_setters==target_before&&target_plan().committed().size()==0,"overlap guessed an enemy from draw order");
  target_birth();target_present(160,true);
  check(click_wide(430).owned,"native wide ACK did not publish target");
  target_present(160,true,true,false);target_before=target_setters;target_accept();
- check(target_setters==target_before&&ld16(TARGET+104)==0&&click_wide(430).generation==0,
+ check(target_setters==target_before&&target_plan().committed().size()==0&&click_wide(430).generation==0,
        "unproved source admitted a target despite successful render ACK");
  target_birth();target_present(160,true);
  click_wide(495);target_before=target_setters;target_accept();
- check(target_setters==target_before&&ld16(TARGET+104)==0,"raw unprojected coordinate selected a wide target");
+ check(target_setters==target_before&&target_plan().committed().size()==0,"raw unprojected coordinate selected a wide target");
  check(click_wide(430).owned,"native wide ACK did not publish target");
  target_present(70,true);target_accept();
- check(target_setters==target_before+1&&ld16(TARGET+88)==202&&ld16(TARGET+104)==1,
+ check(target_setters==target_before+1&&target_plan().committed_at(0)==202&&target_plan().committed().size()==1,
        "wide exact historical image did not commit the clicked original target");
  transport.publish_environment({true,true,true,7,1280,720,2560,1440});
  target_birth();target_present(160,true);check(click_wide(430).generation!=0,"wide target before viewport mismatch");
  target_present(160,true,false);target_before=target_setters;target_accept();
- check(target_setters==target_before&&ld16(TARGET+104)==0,"viewport mismatch retained a queued wide target");
+ check(target_setters==target_before&&target_plan().committed().size()==0,"viewport mismatch retained a queued wide target");
  check(click_wide(430).generation==0,"viewport mismatch admitted target coordinates");
  check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"viewport mismatch revoked source keyboard");
  target_present(160,true);check(click_wide(430).generation!=0,"fresh native target was not published");
- target_accept();check(target_setters==target_before+1&&ld16(TARGET+88)==202,"fresh native ACK missed live target");
+ target_accept();check(target_setters==target_before+1&&target_plan().committed_at(0)==202,"fresh native ACK missed live target");
  transport.publish_environment({true,true,false,7});
  // Wide sword: current label is not Attack (ID3 selected). Exact original
  // uncolored strip at source x=[410,470] becomes display x=[387.5,432.5].
@@ -573,7 +559,7 @@ int main(int argc,char **argv){try{
  // to the older displayed geometry and its recorded delay.
  target_present(150);
  target_before=target_setters;target_accept();
- check(target_setters==target_before+1&&ld16(TARGET+88)==202&&ld16(TARGET+104)==1,
+ check(target_setters==target_before+1&&target_plan().committed_at(0)==202&&target_plan().committed().size()==1,
        "new picture removed the older enemy hit or its playout credit");
  transport.reset_scene_timeline(0);
  // Keyboard lease follows authenticated stage/actor/turn, not click age.
@@ -596,9 +582,11 @@ int main(int argc,char **argv){try{
   check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"battle actor reset retained lease");
  }
  transport.publish_environment({true,true,false,7});
- target_birth();target_present();click(320,140);bool target_fatal=false;
- try{target_accept(0,4);}catch(...){target_fatal=true;}
- check(target_fatal&&stopped&&kernel::g_battle_call,"coordinator swallowed fatal target call");
+ target_birth();target_present();click(320,140);
+ const auto dispatches=dispatch_count;
+ target_accept(0,4);
+ check(dispatch_count==dispatches&&!stopped&&!kernel::g_battle_call&&target_plan().committed_at(0)==202,
+       "target focus entered the retired guest setter");
  // revoke() retires the publisher/ACK history/pending operand, not the native
  // stage identity. A fatal kernel call must not emit the next mouse pulse.
  check(pressed(g_cpu,0)==0&&!click(320,140).owned,"fatal target call left pending mouse pulse/surface");
@@ -718,11 +706,11 @@ def run_battle_desktop(tmp_path, sdl=None, source_faults=False):
         ('sincos_native', matrix, 0x341f90, 0x342008), ('rotate_native', matrix, 0x342158, 0x342200),
     ]:
         bodies += wrap(name, part(text, lo, hi))
-    target_unit = transformed['unit_0038.cpp']
+    target_unit = targets.instrument(transformed['unit_0038.cpp'],'unit_0038.cpp')
     headers = headers.replace('void unit_0038(Cpu &c,unsigned e,unsigned)', 'void unit_0038(Cpu &c,unsigned e,unsigned d)')
-    headers = headers.replace('if(e!=304)throw', 'if(e==319){target_setter_native(c,0,d);return;}if(e==322){target_input_native(c,0,d);return;}if(e==272){target_query_native(c,0,d);return;}if(e==294){target_commit_native(c,0,d);return;}if(e!=304)throw')
+    headers = headers.replace('if(e!=304)throw', 'if(e==322){target_input_native(c,0,d);return;}if(e==272){target_query_native(c,0,d);return;}if(e==294){target_commit_native(c,0,d);return;}if(e!=304)throw')
     headers = headers.replace('if(e!=430)throw', 'if(e==429||e==447){c.pc=c.r[31].w[0];return;}if(e!=430)throw')
-    for name,lo,hi in [('target_setter_native',0x1e268c,0x1e2704),('target_input_native',0x1e2704,0x1e2988),
+    for name,lo,hi in [('target_input_native',0x1e2704,0x1e2988),
                        ('target_query_native',0x1e2214,0x1e2228),('target_commit_native',0x1e2448,0x1e2468),
                        ('target_accept_native',0x1d14bc,0x1d15e8)]:
         bodies += wrap(name,part(u34 if name=='target_accept_native' else target_unit,lo,hi))
@@ -733,7 +721,7 @@ def run_battle_desktop(tmp_path, sdl=None, source_faults=False):
     definitions = definitions.replace('bridge.reset();live={B,A,1,bp::Stage::command,true};env={11,7,true,true};', '')
     definitions = definitions.replace('click_pending=false;', '')
     decls = fixture.HARNESS[fixture.HARNESS.index('void setter_native'):fixture.HARNESS.index('int native_stage=')]
-    decls += '\nvoid target_setter_native(Cpu&,unsigned,unsigned);void target_input_native(Cpu&,unsigned,unsigned);void target_query_native(Cpu&,unsigned,unsigned);void target_commit_native(Cpu&,unsigned,unsigned);void target_accept_native(Cpu&,unsigned,unsigned);\n'
+    decls += '\nvoid target_input_native(Cpu&,unsigned,unsigned);void target_query_native(Cpu&,unsigned,unsigned);void target_commit_native(Cpu&,unsigned,unsigned);void target_accept_native(Cpu&,unsigned,unsigned);\n'
     decls += '\nvoid init_native(Cpu&,unsigned,unsigned);void dimensions_native(Cpu&,unsigned,unsigned);void clear_native(Cpu&,unsigned,unsigned);\nvoid identity_native(Cpu&,unsigned,unsigned);void sincos_native(Cpu&,unsigned,unsigned);void rotate_native(Cpu&,unsigned,unsigned);\n'
     source = tmp_path/'battle-desktop.cpp'
     sdl_headers = ('#include "at1_host_input.hpp"\n#include "input_dispatcher.hpp"\n#include "presentation.hpp"\n' if sdl else '')

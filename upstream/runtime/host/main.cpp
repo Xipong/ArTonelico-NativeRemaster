@@ -849,11 +849,10 @@ static int run_game(int argc, char **argv) {
         const auto resource_path = ps2::os::path(ps2::g_options.disc_path).parent_path() / "fonts.at1res";
         if (!ps2::at1_native_resources::session().configure(resource_path, verified_loaded_elf_sha256, text_error))
             std::fprintf(stderr, "[at1-resource] original fallback: %s\n", text_error.c_str());
-        // Explicit replacement pack, not a second audio player. Original decoder,
-        // queue/gain/pause/clock remain authoritative; unsupported tracks fall back.
+        // The archive owner admits the source per cue and owns its clock and gain.
         struct LosslessExit {
             ~LosslessExit() {
-                const auto stats=ps2::at1_native_music::replacement_stats();
+                const auto stats=ps2::at1_native_music::archive_replacement;
                 if(stats.enabled)std::fprintf(stderr, "[at1-music] replacement accepted headers=%llu blocks=%llu frames=%llu rejected=%llu\n",
                     static_cast<unsigned long long>(stats.headers),static_cast<unsigned long long>(stats.blocks),
                     static_cast<unsigned long long>(stats.frames),static_cast<unsigned long long>(stats.rejected));
@@ -879,9 +878,8 @@ static int run_game(int argc, char **argv) {
                 const auto s=ps2::at1_native_music::original_cue_witness_stats();
                 ps2::at1_native_music::disable_original_cue_witness();
                 if(s.require_native_adx)
-                    std::fprintf(stderr,"[at1-music-cue] native ADX blocks=%llu pairs=%llu; original control/transport retained\n",
-                        static_cast<unsigned long long>(s.native_adx_blocks),
-                        static_cast<unsigned long long>(s.native_adx_pairs));
+                    std::fprintf(stderr,"[at1-music-cue] consumed native ADX blocks=%llu\n",
+                        static_cast<unsigned long long>(s.native_adx_blocks));
                 std::fprintf(stderr,
                     "[at1-music-cue] archive=0 member=%u starts=%llu headers=%llu blocks=%llu frames=%llu "
                     "nonzero_frames=%llu stops=%llu rejected=%llu invalidated=%llu; original PCM only\n",
@@ -908,35 +906,6 @@ static int run_game(int argc, char **argv) {
                 return 2;
             }
             original_cue_exit.active=true;
-        }
-        // Capture original loop state only. No PCM, network, or per-event disk I/O.
-        struct MusicLoopExit {
-            std::filesystem::path path;
-            ~MusicLoopExit() {
-                ps2::at1_native_music::disable_loop_capture();
-                if(path.empty())return;
-                try {
-                    std::ostringstream json;
-                    ps2::at1_native_music::write_loop_capture_json(json);
-                    if(!json)throw std::runtime_error("cannot serialize loop capture");
-                    ps2::host::write_music_capture_new(path,json.str());
-                    std::fprintf(stderr,"[at1-music] loop metadata capture written: %s\n",path.string().c_str());
-                } catch(const std::exception &e) {
-                    std::fprintf(stderr,"[at1-music] loop capture export failed: %s\n",e.what());
-                }
-            }
-        } music_loop;
-        if(ps2::os::env("AT1_NATIVE_MUSIC_LOOP_CAPTURE")=="1") {
-            const auto dir=data_dir/"diagnostics";
-            const auto path=dir/"native-music-loop.json";
-            if(std::filesystem::is_symlink(dir)||std::filesystem::exists(path)||std::filesystem::is_symlink(path)) {
-                std::fprintf(stderr,"[at1-music] loop capture path exists/unsafe; move previous capture first\n");
-                return 2;
-            }
-            std::filesystem::create_directories(dir);
-            if(!ps2::at1_native_music::configure_loop_capture(verified_loaded_elf_sha256,true))return 2;
-            music_loop.path=path;
-            std::fprintf(stderr,"[at1-music] bounded loop metadata capture enabled; quit normally to export\n");
         }
         // Diagnostic opt-in, fixed owned userdata destination, never PCM routing.
         // Configure/export execute on this EE owner, outside run(), including
@@ -1087,8 +1056,9 @@ static int run_game(int argc, char **argv) {
                     !ps2::at1_widescreen::session().begin_frame(ps2::frame_count() + 1))
                     throw std::runtime_error("native widescreen frame ownership failed");
                 const int status = ps2::run();
-                if(strict_native_adx&&status==0&&!ps2::at1_native_music::original_cue_witness_stats().blocks)
-                    throw std::runtime_error("no completed job from the chosen native ADX cue was observed");
+                if(strict_native_adx&&status==0&&(!ps2::at1_native_music::original_cue_witness.native_adx_blocks ||
+                                                  ps2::at1_native_music::original_cue_witness.rejected))
+                    throw std::runtime_error("the chosen archive cue did not qualify as native ADX playback");
                 if (ps2::at1_text::requested()) ps2::at1_text::report();
                 if (skip_title_opening) {
                     std::fprintf(stderr, "[at1-fastboot] skip_requests=%u cleanups_seen=%u\n",

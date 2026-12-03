@@ -66,6 +66,25 @@ using WorldPlacementBatchSubmit=bool (*)(Cpu &,unsigned,
     const std::shared_ptr<const WorldPlacementRoster> &,
     const std::shared_ptr<const scene_source::Camera> &,std::uint64_t frame);
 inline std::atomic<WorldPlacementBatchSubmit> world_placement_batch_submit{};
+// Type-29 room order never changes while its material bindings can. Each
+// texture owns its draws in one immutable allocation; queued versions share
+// the authored order and untouched groups, not a copied pointer per tile.
+struct WorldRoomRoster {
+    struct Slot { unsigned binding, member; };
+    using Order=std::vector<Slot>;
+    using Group=std::vector<scene_source::WorldDraw>;
+    std::shared_ptr<const Order> order;
+    std::vector<std::shared_ptr<const Group>> bindings;
+
+    [[nodiscard]] std::size_t size() const noexcept {return order->size();}
+    [[nodiscard]] const scene_source::WorldDraw &operator[](std::size_t i) const noexcept {
+        const auto slot=(*order)[i];
+        return (*bindings[slot.binding])[slot.member];
+    }
+};
+using WorldRoomSubmit=bool (*)(Cpu &,const std::shared_ptr<const WorldRoomRoster> &,
+    const std::shared_ptr<const scene_source::Camera> &,unsigned,unsigned,const scene_source::WorldRoomView &);
+inline std::atomic<WorldRoomSubmit> world_room_submit{};
 using WorldActorSubmit=bool (*)(Cpu &,unsigned,const std::shared_ptr<const WorldPlacementRoster> &,
     const std::shared_ptr<const scene_source::Camera> &,std::uint64_t frame,const scene_source::WorldActorPose &);
 inline std::atomic<WorldActorSubmit> world_actor_submit{};
@@ -96,6 +115,7 @@ public:
     // The writer and all users of the revision belong to the EE owner.
     // Zero invalidates a lease when its allocation or RAM epoch ends.
     struct InputRevision { std::uint64_t value{1}; };
+    struct InputChange { bool pending{}; };
 private:
     // A source allocation can have distinct decoded types and input contexts.
     template<class T> inline static const unsigned char type_id_{};
@@ -121,6 +141,10 @@ private:
         void mark_dirty(unsigned first,unsigned last) noexcept {
             if(input_revision) {
                 if(input_revision->value)++input_revision->value;
+                std::erase_if(changes,[](const auto &subscriber) {
+                    if(auto input=subscriber.lock()) {input->pending=true;return false;}
+                    return true;
+                });
                 return;
             }
             if(dirty())first=std::min(first,dirty_first);
@@ -139,8 +163,11 @@ private:
         std::shared_ptr<const void> object;
         std::vector<std::pair<std::uint32_t,unsigned>> geometry_ranges;
         std::shared_ptr<InputRevision> input_revision;
+        std::vector<std::weak_ptr<InputChange>> changes;
         ~View() {
             if(input_revision)input_revision->value=0;
+            for(const auto &subscriber:changes)
+                if(auto input=subscriber.lock())input->pending=true;
         }
         using MaterialParent=std::weak_ptr<const scene_source::WorldMaterial>;
         std::vector<std::pair<MaterialParent,std::shared_ptr<const scene_source::WorldMaterial>>>
@@ -341,12 +368,14 @@ public:
     // write once, without the RAM writer visiting every dependent placement.
     template<class T>
     std::shared_ptr<const InputRevision> watch_input(std::uint32_t source,unsigned bytes,
-            std::initializer_list<std::pair<std::uint32_t,unsigned>> ranges={}) {
-        return watch_input<T>(source,bytes,std::span(ranges.begin(),ranges.end()));
+            std::initializer_list<std::pair<std::uint32_t,unsigned>> ranges={},
+            const std::shared_ptr<InputChange> &change={}) {
+        return watch_input<T>(source,bytes,std::span(ranges.begin(),ranges.end()),change);
     }
     template<class T>
     std::shared_ptr<const InputRevision> watch_input(std::uint32_t source,unsigned bytes,
-            std::span<const std::pair<std::uint32_t,unsigned>> ranges) {
+            std::span<const std::pair<std::uint32_t,unsigned>> ranges,
+            const std::shared_ptr<InputChange> &change={}) {
         const auto address=ram_address::offset(source);
         for(const auto &[first,count]:ranges)
             if(first<address || !count || std::uint64_t(first)+count>std::uint64_t(address)+bytes)return {};
@@ -358,7 +387,12 @@ public:
             view->mark_clean();
         } else if(!std::equal(ranges.begin(),ranges.end(),view->geometry_ranges.begin(),view->geometry_ranges.end())) {
             view->geometry_ranges.assign(ranges.begin(),ranges.end());
-            ++view->input_revision->value;
+            view->mark_dirty(0,bytes);
+        }
+        if(change) {
+            std::erase_if(view->changes,[](const auto &other){return other.expired();});
+            if(std::ranges::none_of(view->changes,[&](const auto &other){return other.lock()==change;}))
+                view->changes.push_back(change);
         }
         return view->input_revision;
     }
@@ -378,6 +412,16 @@ public:
         view->object=value;
         entry->views.emplace(at,id,std::move(view));
         return {std::move(value),entry->lifetime};
+    }
+    template<class T,class Visit> void visit_attachments(Visit &&visit) const {
+        const auto id=key<Attachment<T>>();
+        for(unsigned page=0;page<pages_.size();++page) {
+            for(const auto &[source,entry]:pages_[page].entries) {
+                if(page_at(source)!=page)continue;
+                if(const auto *view=entry->find(id))
+                    visit(source,*std::static_pointer_cast<const T>(view->object));
+            }
+        }
     }
     template<class T> std::shared_ptr<const T> find_object(std::uint32_t source,std::uint64_t context=0) {
         if(epoch_!=world_epoch.load(std::memory_order_acquire))clear();

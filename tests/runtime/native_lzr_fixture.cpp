@@ -67,6 +67,11 @@ namespace ps2 {
 Cpu g_cpu{};
 std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 
+// The LZR fixture owns no room or stage allocations. The shared SDK free
+// still reaches both typed retirement boundaries after instrumentation.
+namespace at1_room_objects_source { void retire_allocation(unsigned) {} }
+namespace at1_scene_lists::stage_environment { void retire_allocation(unsigned) {} }
+
 #define SLOW(T,N) T slow_ld##N(std::uint32_t address){return mapped_read<T>(address);} \
     void slow_st##N(std::uint32_t address,T value){mapped_write(address,value);}
 SLOW(std::uint8_t,8) SLOW(std::uint16_t,16) SLOW(std::uint32_t,32) SLOW(std::uint64_t,64)

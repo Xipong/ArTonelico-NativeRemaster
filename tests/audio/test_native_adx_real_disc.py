@@ -1,10 +1,48 @@
 """Optional real-disc source-bound ADX parity; never exports media or raw headers."""
 from pathlib import Path
+from functools import lru_cache
 import hashlib,json,os,struct,subprocess,sys,tempfile,unittest
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
 from test_adx_original_coefficients import original_coefficients
 from extract_native_audio_modules import PakReader,root_files,ELF_SHA256,ISO_BYTES,ISO_SHA256,SECTOR
+from install_stream_audio import ARCHIVE_BYTES, ARCHIVE_SHA256, exact, header_info
+
+
+@lru_cache(maxsize=1)
+def installed_stream_index(path):
+    with path.open('rb') as stream:
+        if path.stat().st_size != ARCHIVE_BYTES or hashlib.file_digest(stream, 'sha256').hexdigest() != ARCHIVE_SHA256:
+            raise ValueError('installed STREAM.AFS identity mismatch')
+        stream.seek(0)
+        return header_info(exact(stream, SECTOR))[0]
+
+
+def original_stream_member(boot, member):
+    if installed := os.environ.get('AT1_STREAM_AFS'):
+        path = Path(installed)
+        offset, size = installed_stream_index(path)[member]
+        with path.open('rb') as stream:
+            stream.seek(offset)
+            return exact(stream, size)
+    reader = PakReader(Path(os.environ['AT1_DISC_PAK']))
+    try:
+        if (reader.logical_bytes, reader.source_sha256) != (ISO_BYTES, ISO_SHA256):
+            raise ValueError('retail disc identity mismatch')
+        files = root_files(reader)
+        offset, size, is_dir = files['SLPS_256.04']
+        if is_dir or size != len(boot) or reader.read(offset, size) != boot:
+            raise ValueError('disc and boot ELF mismatch')
+        sound = subdirectory(reader, files['SOUND'])
+        stream = subdirectory(reader, sound['STREAM'])
+        base, length, is_dir = stream['STREAM.AFS']
+        if is_dir or length != ARCHIVE_BYTES:
+            raise ValueError('retail STREAM.AFS size mismatch')
+        rows, _, _ = header_info(reader.read(base, SECTOR))
+        offset, size = rows[member]
+        return reader.read(base + offset, size)
+    finally:
+        reader.close()
 
 def subdirectory(reader,extent):
  at,size,isdir=extent

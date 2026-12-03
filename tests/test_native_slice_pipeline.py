@@ -55,6 +55,8 @@ def native_record(stages, labels=False, runtime=R):
             'asset_instrumenter': build.file_binding(build.hook_script('effect_asset')),
             'glyph_instrumenter': build.file_binding(build.hook_script('glyph_cache')),
             'hse_screen_instrumenter': build.file_binding(ROOT/'tools/instrument_hse_screen_writers.py'),
+            'hse_timeline_instrumenter': build.file_binding(ROOT/'tools/instrument_hse_timeline.py'),
+            'hse_pose_instrumenter': build.file_binding(ROOT/'tools/instrument_hse_pose.py'),
             'raw_inputs': build.game_inputs(stages['audio'], R),
             'receipt': build.file_binding(final/authored.RESULT),
             'binding': {'path': str(binding), **build.file_binding(binding)}}
@@ -77,7 +79,7 @@ def native_record(stages, labels=False, runtime=R):
 
 
 SLICE_MEMBERS = ('native/at1_native_music.hpp', 'native/at1_audio_contract.hpp',
-                 'native/at1_audio_trace.hpp', 'native/at1_audio_loop_contract.hpp', 'native/at1_resource_identity.hpp',
+                 'native/at1_audio_trace.hpp', 'native/at1_resource_identity.hpp',
                  'native/at1_native_lzr.cpp', 'native/at1_native_lzr.hpp',
                  'native/at1_native_strings.cpp', 'native/at1_native_strings.hpp',
                  'native/at1_native_memory.cpp', 'native/at1_native_memory.hpp',

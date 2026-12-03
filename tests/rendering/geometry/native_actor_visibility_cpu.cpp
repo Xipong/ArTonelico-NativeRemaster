@@ -15,6 +15,8 @@
 #include <vector>
 
 namespace ps2 {
+int kernel_thread=1;
+namespace kernel { int current_thread() { return kernel_thread; } }
 alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 std::uint8_t slow_ld8(unsigned) { throw std::runtime_error("slow read8"); }
 std::uint16_t slow_ld16(unsigned) { throw std::runtime_error("slow read16"); }
@@ -27,6 +29,75 @@ void slow_st32(unsigned, std::uint32_t) { throw std::runtime_error("slow write32
 void slow_st64(unsigned, std::uint64_t) { throw std::runtime_error("slow write64"); }
 void slow_st128(unsigned, const Reg128&) { throw std::runtime_error("slow write128"); }
 bool preempt(Cpu&) { throw std::runtime_error("preempt"); }
+
+struct FieldReceipt {
+    at1_model_transform::Vector position{},anchor{};
+    at1_model_transform::Matrix clip{};
+    bool deferred{};
+    std::vector<unsigned> calls;
+};
+FieldReceipt field_receipt;
+bool field_roundtrip{};
+
+class FieldFixtureState final : public state::Stream {
+    std::vector<std::uint8_t> &data_;
+    std::size_t offset_{};
+public:
+    FieldFixtureState(bool saving,std::vector<std::uint8_t> &data) : state::Stream(saving),data_(data) {}
+    void bytes(void *p,std::size_t n) override {
+        if(saving()) {
+            const auto *first=static_cast<const std::uint8_t *>(p);
+            data_.insert(data_.end(),first,first+n);
+        } else {
+            if(offset_+n>data_.size())throw std::runtime_error("truncated field draw state");
+            std::memcpy(p,data_.data()+offset_,n);
+            offset_+=n;
+        }
+    }
+};
+
+void observe_field_turn(Cpu &c,unsigned address) {
+    using namespace at1_actor_projection;
+    field_receipt.calls.push_back(address);
+    if(address==0x127a88) {
+        const auto sprite=c.r[5].w[0],context=c.r[4].w[0],child_stack=c.r[29].w[0]-368;
+        field_receipt.position=at1_model_transform::read_aligned<at1_model_transform::Vector>(sprite+32);
+        Cpu child=c;
+        set32(child.r[20],sprite);set32(child.r[30],context);set32(child.r[29],child_stack);
+        st64(child_stack+296,0x127ab0);st64(child_stack+352,0x1b5294);
+        if(const auto *draw=field_presentation(child)) {
+            field_receipt.anchor=draw->anchor;
+            begin(child);
+            field_receipt.deferred=bool(active(child)->billboard_scale);
+            if(field_roundtrip) {
+                std::vector<std::uint8_t> data;
+                FieldFixtureState save(true,data);
+                source_state(save);
+                reset();
+                FieldFixtureState load(false,data);
+                source_state(load);
+            }
+            LocalPart local;
+            local.count=2;local.corners[0].w[3]=local.corners[1].w[3]=fp::kOne;
+            observe_projection(child,*active(child),sprite,local);
+            field_receipt.clip=active(child)->clip;
+            finish(child);
+        } else {
+            field_receipt.anchor=at1_model_transform::read_aligned<at1_model_transform::Vector>(context+64);
+            field_receipt.clip=at1_model_transform::read_aligned<Matrix>(context+208);
+            // The same retail return PC can represent a transformed actor
+            // without a native billboard owner.
+            begin(child);
+            if(!active(child) || active(child)->billboard_scale)
+                throw std::runtime_error("Non-billboard field draw lost its shared projection path");
+            finish(child);
+        }
+    }
+    c.pc=c.r[31].w[0];
+}
+
+void observe_private_billboard_turn(Cpu &,unsigned);
+
 unsigned material_calls{};
 bool pause_material{};
 std::vector<unsigned> boundaries;
@@ -82,10 +153,78 @@ void material_call(Cpu &c, unsigned address) {
 }
 #include "actor_visibility_aot.inc"
 
+namespace ps2 {
+struct PrivateBillboardReceipt {
+    std::vector<unsigned> calls;
+    at1_model_transform::Vector anchor{};
+    at1_model_transform::Matrix clip{};
+    unsigned tint{},flags{},blend{};
+};
+PrivateBillboardReceipt private_billboard;
+bool missing_private_animation{};
+
+void observe_private_billboard_turn(Cpu &c,unsigned address) {
+    using namespace at1_actor_projection;
+    private_billboard.calls.push_back(address);
+    switch(address) {
+        case 0x125c00:
+            std::memset(PS2_RAM+c.r[4].w[0],0,160);
+            break;
+        case 0x125d78:
+            st32(c.r[4].w[0]+8,c.r[5].w[0]);
+            break;
+        case 0x12890c:
+            st32(c.r[4].w[0],missing_private_animation ? -1u : 3u);st16(c.r[5].w[0],8);
+            break;
+        case 0x126278:
+            st16(c.r[4].w[0]+124,c.r[5].w[0]);
+            break;
+        case 0x127a88: {
+            const auto context=c.r[4].w[0],sprite=c.r[5].w[0];
+            const auto stack=c.r[29].w[0]-BillboardDraw::nested_bytes;
+            const auto caller=c.r[31].w[0];
+            private_billboard.tint=ld32(sprite+116);
+            private_billboard.flags=ld32(sprite+148);
+            private_billboard.blend=ld8(sprite+130);
+            if(!(private_billboard.tint>>24) || (ld16(sprite+124)&0x8000u))break;
+            Cpu child=c;
+            set32(child.r[20],sprite);set32(child.r[30],context);set32(child.r[29],stack);
+            st64(stack+296,0x127ab0);st64(stack+352,caller);
+            const auto source=billboard_source(child);
+            if(!source)throw std::runtime_error("unexpected private billboard owner");
+            if(const auto *draw=billboard_presentation(child,*source)) {
+                private_billboard.anchor=draw->anchor;
+                begin(child);
+                if(caller==0x180878) {
+                    std::vector<std::uint8_t> data;
+                    FieldFixtureState save(true,data);
+                    source_state(save);
+                    reset();
+                    FieldFixtureState load(false,data);
+                    source_state(load);
+                }
+                LocalPart local;
+                local.count=2;local.corners[0].w[3]=local.corners[1].w[3]=fp::kOne;
+                observe_projection(child,*active(child),sprite,local);
+                private_billboard.clip=active(child)->clip;
+                finish(child);
+            } else {
+                private_billboard.anchor=at1_model_transform::read_aligned<at1_model_transform::Vector>(context+64);
+                original_hse_transform::run(child);
+                std::memcpy(private_billboard.clip.data(),child.vu0.vf+20,sizeof private_billboard.clip);
+            }
+            break;
+        }
+        default: throw std::runtime_error("unexpected private billboard callback");
+    }
+    c.pc=c.r[31].w[0];
+}
+}
+
 namespace {
 using namespace ps2;
 constexpr unsigned sp=0x1e00000, actor=0x1a00000, component=0x1800000;
-constexpr unsigned context=0xd01850, table=0xd11e20, command=0x1700000;
+constexpr unsigned context=0xd01850, command=0x1700000;
 constexpr unsigned scratch=0x70000100;
 unsigned checks{};
 void check(bool ok, const char *why) { ++checks; if (!ok) throw std::runtime_error(why); }
@@ -95,12 +234,199 @@ std::uint64_t frame{};
 std::uint64_t motion_frame{};
 std::uint64_t motion_number() { return motion_frame; }
 
+void start_test_projection(const Cpu &c,bool authored=true) {
+    at1_actor_projection::Matrix matrix;
+    std::memcpy(matrix.data(),c.vu0.vf+20,sizeof matrix);
+    at1_actor_projection::start(c,matrix,authored);
+}
+
+void fixture_pose(Cpu &c) {
+    static std::shared_ptr<const at1_hse_timeline::Group> prior;
+    const auto first=c.r[19].w[0];
+    at1_hse_timeline::Group parts;
+    for(unsigned i=0;i<ld32(sp+196);++i) {
+        const auto address=first+28*i;
+        parts.push_back(::at1::hse_source::decode_part(std::span<const std::uint8_t,28>(PS2_RAM+address,28),address));
+    }
+    if(!prior || *prior!=parts)prior=std::make_shared<const at1_hse_timeline::Group>(std::move(parts));
+    at1_actor_projection::active(c)->pose={prior,static_cast<std::int16_t>(ld32(sp+200)),
+                                          static_cast<std::int16_t>(ld32(sp+204)),0};
+}
+
+void fixture_projection(Cpu &c) {
+    at1_actor_projection::LocalPart local;
+    local.count=c.r[6].w[0];local.rotated=c.r[31].w[0]==0x1284f8;
+    std::memcpy(local.corners.data(),PS2_RAM+sp+64,local.count*16);
+    at1_actor_projection::observe_projection(c,*at1_actor_projection::active(c),c.r[19].w[0],local);
+    c.pc=c.r[31].w[0];
+}
+
+void verify_normalized_pose() {
+    using namespace at1_actor_projection;
+    constexpr unsigned descriptor=0x1d00000,commands=descriptor+0x40,counts=descriptor+0x90,
+        parts=descriptor+0xa0,first=descriptor+0xc0,sprite=actor+0x400;
+    st8(descriptor,3);st8(descriptor+8,2);
+    st32(descriptor+4,commands);st32(descriptor+12,counts);st32(descriptor+16,parts);
+    st16(commands,0);st16(commands+6,3);st16(commands+8,0xfffb);
+    st32(sp+200,3);st32(sp+204,std::uint32_t(-5));
+    st16(commands+10,0);st16(commands+16,7);st16(commands+18,5);
+    st16(commands+20,1);
+    st8(counts,5);st8(counts+1,0);
+    st32(parts,first);st32(parts+4,first+140);
+    st32(sprite+8,descriptor);st16(sprite+124,0);st16(sprite+126,0);
+    st16(sprite+52,7);st16(sprite+54,0xffff);
+    st16(sprite+134,5);st16(sprite+136,0xfff7);
+    constexpr std::array<unsigned,5> angles{0,513,4095,32768,65535};
+    for(unsigned i=0;i<angles.size();++i) {
+        const auto address=first+28*i;
+        st16(address,250);st16(address+2,247);
+        st16(address+4,37+i);st16(address+6,71-i);
+        st32(address+8,i==1 ? 3u<<28 : 0);
+        st16(address+12,i==3 ? 0u : 37u);st16(address+14,21);
+        st16(address+16,angles[i]);st32(address+20,256u|(i==1 ? 1u<<14 : i%4));
+        st16(address+24,4096);st16(address+26,i&1 ? 0xf000 : 2048);
+    }
+    at1_hse_timeline::publish(descriptor);
+    const auto &clip=at1_hse_timeline::resolve(descriptor,0);
+    check(clip.size()==3 && clip.group(clip[0])==clip.group(clip[1]) && clip[1].x==7 &&
+          clip.group(clip[2])->empty(),"normalized descriptor lost its shared or empty group");
+    for(const bool sprites:{false,true})for(unsigned flips:{0u,2u,4u,6u})
+    for(const int turn:{-32768,-4097,-1,0,17,4095,32767}) {
+        st32(context+1156,sprites);
+        st32(sprite+148,flips);st16(sprite+132,static_cast<std::uint16_t>(turn));
+        Cpu native{};
+        set32(native.r[29],sp);set32(native.r[30],context);set32(native.r[20],sprite);
+        native.budget=100000;
+        start(native,at1_model_transform::identity,true);
+        check(select_pose(native),"typed source did not open a populated cel");
+        do {
+            auto old=native;
+            old.f[26]=ld32(0xa76e44);old.f[29]=ld32(0xa76e48);
+            old.f[28]=ld32(0xa76e4c);old.f[27]=ld32(0xa76e40);
+            original_pose::run(old);
+            std::array<Reg128,4> expected;
+            std::memcpy(expected.data(),g_ram+sp+64,64);
+            std::memset(g_ram+sp+64,0xa7,64);
+            const auto pc=project_source_part(native);
+            check(pc==old.pc && native.r[21].d[0]==old.r[21].d[0],"typed HSE part changed its image skip or shape");
+            if(pc) {
+                const auto &local=active(native)->local;
+                const bool equal=native.r[22].w[0]==old.r[22].w[0] && native.r[23].w[0]==old.r[23].w[0] &&
+                    local.count==old.r[6].w[0] && !std::memcmp(local.corners.data(),expected.data(),local.count*16);
+                const auto clocks=project(active(native)->clip,std::span(local.corners).first(local.count)).clocks;
+                if(!equal || native.budget+clocks!=old.budget) {
+                    std::cerr<<"shape="<<std::hex<<pc<<" turn="<<std::dec<<turn<<" flips="<<flips
+                             <<" part="<<ordinal(native)<<" clocks="<<native.budget+clocks<<'/'<<old.budget;
+                    for(unsigned vertex=0;vertex<local.count;++vertex)for(unsigned lane=0;lane<4;++lane)
+                        if(local.corners[vertex].w[lane]!=expected[vertex].w[lane])
+                            std::cerr<<" ["<<vertex<<','<<lane<<"] "<<std::hex<<local.corners[vertex].w[lane]
+                                     <<'/'<<expected[vertex].w[lane];
+                    std::cerr<<'\n';
+                }
+                check(equal,"typed HSE local corners differ from original AOT");
+                check(native.budget+clocks==old.budget,"typed HSE part changed source-time accounting");
+                check(std::all_of(g_ram+sp+64,g_ram+sp+128,[](auto x){return x==0xa7;}),
+                      "typed HSE part staged corners on the EE stack");
+            }
+        } while(advance_pose(native));
+        finish(native);
+    }
+    Cpu native{};
+    set32(native.r[29],sp);set32(native.r[30],context);set32(native.r[20],sprite);
+    start(native,at1_model_transform::identity,true);
+    check(select_pose(native) && current_source(native)->u==250,"published HSE cel missing");
+    st16(first,19);
+    st16(commands+6,113);
+    at1_hse_timeline::publish(descriptor);
+    check(current_source(native)->u==250 && current_pose(native)->x==3,"republication altered a suspended cel");
+    finish(native);
+    start(native,at1_model_transform::identity,true);
+    check(select_pose(native) && current_source(native)->u==19 && current_pose(native)->x==113,
+          "synthesized HSE publication did not replace its cel and parts");
+    finish(native);
+}
+
+void verify_source_transform() {
+    using namespace at1_actor_projection;
+    constexpr auto state_sp=sp-0x1000,state_context=context+0x1000,sprite=actor+0x1000;
+    const Matrix stored{{{bits(1.05f),bits(-0.2f),bits(0.1f),bits(0)},
+                         {bits(0.12f),bits(0.9f),bits(-0.1f),bits(-0.01f)},
+                         {bits(0.03f),bits(0.02f),bits(189),bits(0.03f)},
+                         {bits(1728),bits(1824),bits(100),bits(1)}}};
+    auto active_projection=stored;
+    active_projection[3][0]=bits(1724);
+    st32(0xa76e40,fp::kOne);
+    st8(sprite+130,37);
+    const auto model_at=state_context+336;
+    auto model=at1_model_transform::identity;
+    model[1][0]=bits(0.35f);model[3][1]=bits(-31.25f);model[3][2]=bits(2.5f);
+    std::memcpy(g_ram+state_context+144,stored.data(),sizeof stored);
+    std::memcpy(g_ram+model_at,model.data(),sizeof model);
+    Cpu original_basis{},native_basis{};
+    set32(original_basis.r[4],state_context);set32(original_basis.r[5],model_at-2000);
+    set32(original_basis.r[13],state_context+208);
+    original_hse_basis::publish(original_basis);
+    Matrix original_clip;
+    std::memcpy(original_clip.data(),original_basis.vu0.vf+20,sizeof original_clip);
+    std::memset(g_ram+state_context+208,0xa7,64);
+    publish_shared_basis(native_basis,state_context,state_context+144,model_at);
+    check(!std::memcmp(native_basis.vu0.vf+20,original_clip.data(),64) &&
+          !std::memcmp(g_ram+state_context+208,original_clip.data(),64),"shared HSE author changed its projection");
+    for(const auto caller:{0x127ab0u,0x127a58u}) {
+        // Effects read the matrix changed by an earlier call. A regular
+        // sprite owns the same scale locally without publishing it.
+        const auto install=[&](Cpu &cpu,const Matrix &base,const Matrix &active) {
+            set32(cpu.r[29],state_sp);set32(cpu.r[30],state_context);set32(cpu.r[5],sprite);set32(cpu.r[20],sprite);
+            st32(state_sp+296,caller);st32(state_sp+352,0x1db93c);
+            std::memcpy(g_ram+state_context+208,base.data(),sizeof base);
+            std::memcpy(cpu.vu0.vf+20,active.data(),sizeof active);
+            cpu.vu0.vf[0].w[3]=bits(1);
+            cpu.budget=1000;
+        };
+        auto base=stored;
+        auto basis=active_projection;
+        for(const auto &[x,y]:{std::pair{1.f,1.f},{1.f,.7f},{-1.25f,1.f},{0.f,-0.f},{1.f,1.f}}) {
+            st32(sprite+140,bits(x));st32(sprite+144,bits(y));
+            Cpu original{},native{};
+            install(original,base,basis);
+            original_hse_transform::run(original);
+            Matrix expected_transform,expected_context;
+            std::memcpy(expected_transform.data(),original.vu0.vf+20,sizeof expected_transform);
+            std::memcpy(expected_context.data(),g_ram+state_context+208,sizeof expected_context);
+            install(native,base,basis);
+            std::memset(g_ram+state_sp,0x85,64);
+            begin(native);
+            const auto *invocation=active(native);
+            check(invocation && invocation->clip==expected_transform,"native HSE scale differs from exact source");
+            check(native.budget==original.budget && native.r[5].w[0]==37,"HSE scale changed display ingress");
+            check(std::all_of(g_ram+state_sp,g_ram+state_sp+64,[](auto x){return x==0x85;}),
+                  "HSE scale wrote temporary matrix");
+            if(caller==0x127a58) {
+                check(!std::memcmp(g_ram+state_context+208,expected_context.data(),64),"effect scale lost persistent context");
+                base=expected_context;basis=expected_transform;
+            } else {
+                check(!std::memcmp(g_ram+state_context+208,base.data(),64),"normal HSE scale rewrote context");
+                check(!std::memcmp(native.vu0.vf+20,basis.data(),64),"normal HSE scale changed the VU0 chart");
+            }
+            finish(native);
+            check(!active(native),"completed HSE invocation kept its transform");
+        }
+    }
+    Cpu first{},second{};
+    set32(first.r[29],state_sp);set32(first.r[20],sprite);set32(first.r[30],state_context);
+    second=first;set32(second.r[29],state_sp-512);
+    start(first,stored,true,13);start(second,active_projection,true,14);
+    discard_thread(13);
+    check(!active(first) && active(second)->clip==active_projection,"terminating one HSE author retired another transform");
+    discard_thread(14);
+}
+
 Cpu projected(unsigned continuation, float x, float y, float width=32, float height=48,
               float w=1, unsigned mirror=0) {
     std::memcpy(g_ram, initial.data(), kRamSize);
     source_memory_revision::replace_ram(g_ram);
     std::memset(g_spr, 0x65, kScratchpadSize);
-    store(g_ram+table+4, actor);
+    at1_scene_registry::actors.set(1,actor);
     store(g_ram+sp+296, 0x1b5294u);
     store(g_ram+sp+192, 0u);
     store(g_ram+sp+196, 1u);
@@ -132,8 +458,14 @@ Cpu projected(unsigned continuation, float x, float y, float width=32, float hei
         store(g_ram+p,bits(x+(right?width:0)));store(g_ram+p+4,bits(y+(bottom?height:0)));
         store(g_ram+p+8,bits(0));store(g_ram+p+12,bits(1));
     }
-    original_projector::run(c);
-    check(c.pc==continuation,"original projector continuation");
+    auto projected_source=c;
+    original_projector::run(projected_source); // raw packet oracle
+    start_test_projection(c);
+    st16(component+12,32);st16(component+14,48);
+    fixture_pose(c);
+    fixture_projection(c);
+    check(c.pc==continuation && c.r[2].d[0]==projected_source.r[2].d[0],
+        "native projector continuation and classic admission");
     material_calls=0;
     return c;
 }
@@ -283,6 +615,7 @@ void verify_effect_sources() {
             if(projected) {
                 set32(c.r[20],object);set32(c.r[19],component);set32(c.r[30],context);
                 st64(sp+296,0x127a58);st64(sp+352+72,0x179a80);st32(sp+208,0);
+                start_test_projection(c);fixture_pose(c);
             }
             std::fill(g_spr,g_spr+1024,0xa5);st32(writer,scratch+16);pause_material=yielding;
             c.pc=projected ? 0x127ca4 : 0x126328;
@@ -388,8 +721,8 @@ void verify_motion() {
     at1_geometry::world_submit.store(world_submit);at1_geometry::world_retire.store(world_retire);
     std::memcpy(g_ram,initial.data(),kRamSize);
     std::memset(g_spr,0x65,kScratchpadSize);
-    for(unsigned i=0;i<30;++i)store(g_ram+table+4*i,0u);
-    store(g_ram+table+4,actor);
+    at1_scene_registry::actors.clear();
+    at1_scene_registry::actors.set(1,actor);
     store(g_ram+sp+296,std::uint64_t(0x127ab0));
     store(g_ram+sp+352,std::uint64_t(0x1b5294));
     store(g_ram+sp+192,0u);store(g_ram+sp+196,1u);store(g_ram+sp+208,0u);
@@ -418,21 +751,33 @@ void verify_motion() {
     std::memset(g_ram+sp+64,0xa5,128);
     const auto source_bytes=std::vector<std::uint8_t>(g_ram+sp+64,g_ram+sp+192);
     const auto scratch_bytes=std::vector<std::uint8_t>(g_spr,g_spr+kScratchpadSize);
+    std::memset(g_ram+context+64,0x7f,16);
+    std::memset(g_ram+at1_scene_capture::kOriginAddress,0,16);
+    std::memset(g_ram+actor+400,0,16);
+    scene_source::Vector field_anchor{80,96,100,1};
+    auto field_turn=[&] {
+        std::memcpy(g_ram+actor+96,field_anchor.data(),16);
+        Cpu producer{};
+        set32(producer.r[29],sp+368);set32(producer.r[18],context);set32(producer.r[19],actor);
+        check(at1_actor_projection::begin_field_turn(producer),"fixture did not author an ordinary field turn");
+    };
     auto run=[&](float x,bool yielding=false,bool restored=false) {
         ++motion_frame;world_draws.clear();boundaries.clear();material_calls=0;
-        const scene_source::Vector anchor{x,96,100,1};std::memcpy(g_ram+context+64,anchor.data(),16);
+        field_anchor[0]=x;
+        field_turn();
         // Old cursor values cannot affect native publication. Resource
         // readiness, including a real callback yield, still orders the draw.
         store(g_ram+command,scratch+16);store(g_ram+command+4,scratch);store(g_ram+command+48,1u);
         Cpu c{};c.pc=0x127ca4;c.budget=10000;c.r[29].w[0]=sp;c.r[30].w[0]=context;
         c.r[20].w[0]=actor+64;c.r[19].w[0]=component;
+        start_test_projection(c);fixture_pose(c);
         pause_material=yielding;motion_actor::run(c);
         if(yielding) {
             check(world_draws.empty() && c.pc==(0x10d954u|kUnwind),"a yielded image callback must not publish out of order");
             if(restored) {
                 scene_source::world_epoch.fetch_add(1);
                 at1_scene_capture::retire_for_guest_reset();
-                check(scene::active(c) && !scene::pending.stack,"saved guest phase must survive host scene reset");
+                check(scene::active(c) && !scene::pending.stack,"saved HSE phase must survive host scene reset");
             }
             c.pc=c.r[31].w[0];motion_actor::run(c);
         }
@@ -493,7 +838,7 @@ void verify_motion() {
         }
     }
     const auto prior=run(87);const auto retired_count=retired_actors.size();
-    st32(table+4,actor);const auto reused=run(88);
+    at1_scene_registry::actors.set(1,actor);const auto reused=run(88);
     check(prior.instance!=reused.instance && prior.geometry==reused.geometry,"registry reuse replaces instance identity, retaining immutable resource");
     check(retired_actors.size()==retired_count+1 && retired_actors.back()==std::pair<unsigned,unsigned>{actor,432},
           "registry reuse must retire the old GPU allocation");
@@ -537,13 +882,15 @@ void verify_motion() {
         ++motion_frame;material_calls=0;boundaries.clear();world_draws.clear();
         st32(sp+208,0);
         st64(sp+296,0x127ab0);
+        field_turn();
         Cpu c{};
         c.pc=0x127ca4;c.budget=10000;
         set32(c.r[29],sp);set32(c.r[30],context);
         set32(c.r[20],actor+64);set32(c.r[19],component);
+        start_test_projection(c);fixture_pose(c);
         const auto before=actor_rosters.size();
         warm_actor::run(c);
-        check(c.pc==0x127ab0 && c.r[29].w[0]==sp+352 && ld32(sp+208)==3,
+        check(c.pc==0x127ab0 && c.r[29].w[0]==sp+352,
               "actor must return through the original epilogue");
         check(!scene::active(c) && ld64(sp+216)==0,"whole actor left a pending part continuation");
         check(std::equal(scratch_bytes.begin(),scratch_bytes.end(),g_spr),"actor pose emitted retired geometry");
@@ -590,7 +937,7 @@ void verify_motion() {
     const scene_source::Vector moved_anchor{92.f,100.f,101.f,1.f};
     auto moved_billboard=warm_placement.billboard;
     moved_billboard[0][0]=-.5f;
-    std::memcpy(g_ram+context+64,moved_anchor.data(),sizeof moved_anchor);
+    field_anchor=moved_anchor;
     std::memcpy(g_ram+context+336,moved_billboard.data(),sizeof moved_billboard);
     constexpr std::uint32_t moved_color=0x60112233u;
     st32(actor+64+116,moved_color);
@@ -626,6 +973,7 @@ void verify_motion() {
         st32(sp+208,0);
         set32(c.r[29],sp);set32(c.r[30],context);
         set32(c.r[20],actor+64);set32(c.r[19],component);
+        start_test_projection(c);fixture_pose(c);
         const auto before=actor_rosters.size();
         check(!scene::publish_warm_pose(c) && actor_rosters.size()==before,
               "an exhausted guest slice must preserve the part preemption boundary");
@@ -637,18 +985,147 @@ void verify_motion() {
         st32(sp+208,0);
         set32(c.r[29],sp);set32(c.r[30],context);
         set32(c.r[20],actor+64);set32(c.r[19],component);
+        start_test_projection(c);fixture_pose(c);
         check(!scene::publish_warm_pose(c),"actor batching must invalidate its code witness after a source write");
     }
     st32(0x1b248c,source_instruction);
     run_actor(true);
-    st32(table+4,actor);
+    at1_scene_registry::actors.set(1,actor);
     run_actor(true);
     check(actor_rosters.back()!=advanced && actor_rosters.back()->front()->instance!=advanced->front()->instance,
           "same-value actor registration must begin a distinct pose lifetime");
     at1_geometry::world_actor_submit.store(nullptr);
     at1_tim2_transfer::submit.store(nullptr);
     at1_scene_capture::retire_for_guest_reset();check(!scene::pending.stack,"reset retires unfinished actor source state");
+    at1_actor_projection::reset();
     at1_geometry::world_submit.store(nullptr);at1_geometry::world_retire.store(nullptr);at1_scene_capture::configure(false);
+}
+
+void verify_field_billboard() {
+    using at1_model_transform::Vector;
+    using at1_model_transform::Matrix;
+    constexpr unsigned turn_stack=sp+368;
+    const Matrix view{{{bits(.8f),0,bits(.3f),0},{0,bits(1),0,0},{bits(-.3f),0,bits(.8f),0},
+                       {bits(-23.f),bits(11.f),bits(42.f),bits(1)}}};
+    const Matrix projection{{{bits(1.7f),0,0,0},{0,bits(-2.2f),0,0},{bits(.4f),bits(.1f),bits(1),0},
+                             {bits(2048.f),bits(2048.f),0,bits(1)}}};
+    const Matrix model{{{bits(.9f),bits(.12f),0,0},{bits(-.77f),bits(.5f),0,0},{0,0,bits(1),0},{}}};
+    const Vector origin{bits(44.25f),bits(-15.f),bits(3.75f),bits(99.f)};
+    const Vector world{bits(-12.125f),bits(20.f),bits(16.5f),bits(1)};
+    const Vector shake{bits(.117f),bits(-2.25f),bits(3.625f),bits(117.5f)};
+    const auto run=[&](bool native,unsigned special,bool material,bool scaled_part) {
+        at1_actor_projection::reset();field_receipt={};
+        std::memcpy(PS2_RAM+context+80,&view,sizeof view);
+        std::memcpy(PS2_RAM+context+144,&projection,sizeof projection);
+        std::memcpy(PS2_RAM+context+336,&model,sizeof model);
+        std::memcpy(PS2_RAM+at1_scene_capture::kOriginAddress,&origin,sizeof origin);
+        std::memcpy(PS2_RAM+actor+96,&world,sizeof world);
+        std::memcpy(PS2_RAM+actor+400,&shake,sizeof shake);
+        std::memset(PS2_RAM+context+64,0xa5,16);std::memset(PS2_RAM+context+208,0xa5,64);
+        std::memset(PS2_RAM+context+384,0xa5,16);std::memset(PS2_RAM+turn_stack,0xa6,48);
+        st32(actor+48,special==1);st32(actor+52,special==2);
+        st32(actor+64+140,scaled_part ? bits(.7f) : fp::kOne);
+        st32(actor+64+144,scaled_part ? bits(1.25f) : fp::kOne);
+        st8(actor+183,128);st32(context+656,material ? 17u : 0u);st32(context+660,0);
+        Cpu cpu{};
+        cpu.budget=10000;
+        set32(cpu.r[29],turn_stack+96);set32(cpu.r[31],0x12ff18);
+        set32(cpu.r[4],context);set32(cpu.r[5],actor);
+        cpu.vu0.vf[0].w[3]=fp::kOne;
+        if(native)native_field_billboard::run(cpu);
+        else original_field_billboard::run(cpu);
+        check(cpu.pc==0x12ff18 && cpu.r[29].w[0]==turn_stack+96 && at1_actor_projection::billboard_draws.empty(),
+              "field sprite failed to close its authored draw turn");
+        check(at1_model_transform::read_aligned<Vector>(actor+96)==world,
+              "field sprite changed simulation position after returning");
+        check(ld32(context+656)==0 && ld32(context+660)==0,"field sprite changed the ordered material reset");
+        if(native && !special) {
+            const auto untouched=[](unsigned first,unsigned bytes,std::uint8_t marker) {
+                return std::all_of(PS2_RAM+first,PS2_RAM+first+bytes,[marker](auto byte){return byte==marker;});
+            };
+            check(untouched(context+64,16,0xa5) && untouched(context+208,64,0xa5) &&
+                  untouched(context+384,16,0xa5) && untouched(turn_stack,48,0xa6),
+                  "ordinary native sprite wrote retired pose scratch");
+            check(field_receipt.position==world && field_receipt.deferred,"ordinary sprite changed live position or projected a retained pose");
+        }
+        return std::pair{cpu.budget,field_receipt};
+    };
+    for(unsigned special=0;special<=2;++special)for(bool material:{false,true}) {
+        const auto [legacy_budget,legacy]=run(false,special,material,false);
+        field_roundtrip=!special && material;
+        const auto [native_budget,native]=run(true,special,material,false);
+        field_roundtrip=false;
+        check(legacy_budget==native_budget && legacy.calls==native.calls,"native field turn changed the source draw or its scheduler budget");
+        if(!special) {
+            check(legacy.position!=world && legacy.anchor==native.anchor && legacy.clip==native.clip,
+                  "native field anchor or its on-demand clip projection differs from retail VU");
+        }
+    }
+    const auto base=run(false,0,false,false).second;
+    const auto scaled=run(true,0,false,true).second;
+    check(scaled.clip==at1_actor_projection::scaled(base.clip,bits(.7f),bits(1.25f)),
+          "native field turn lost anisotropic HSE scale at the projection boundary");
+}
+
+void verify_private_billboards() {
+    using namespace at1_actor_projection;
+    const Matrix view{{{bits(.8f),0,bits(.3f),0},{0,bits(1),0,0},{bits(-.3f),0,bits(.8f),0},
+                       {bits(-23.f),bits(11.f),bits(42.f),bits(1)}}};
+    const Matrix projection{{{bits(1.7f),0,0,0},{0,bits(-2.2f),0,0},{bits(.4f),bits(.1f),bits(1),0},
+                             {bits(2048.f),bits(2048.f),0,bits(1)}}};
+    const Matrix model{{{bits(.9f),bits(.12f),0,0},{bits(-.77f),bits(.5f),0,0},{0,0,bits(1),0},{}}};
+    const Vector world{bits(-12.125f),bits(20.f),bits(16.5f),bits(.875f)};
+    constexpr unsigned return_address=0x1304b4;
+    const auto run=[&](bool native,bool animated,bool scaled,bool visible,bool resource_present) {
+        reset();private_billboard={};
+        missing_private_animation=!resource_present;
+        std::memset(PS2_RAM+context+16,0xa5,64);
+        std::memcpy(PS2_RAM+context+80,&view,sizeof view);
+        std::memcpy(PS2_RAM+context+144,&projection,sizeof projection);
+        std::memcpy(PS2_RAM+context+336,&model,sizeof model);
+        std::memset(PS2_RAM+context+208,0xa5,64);std::memset(PS2_RAM+context+384,0xa5,16);
+        std::memcpy(PS2_RAM+actor+32,&world,sizeof world);
+        const auto sx=scaled ? bits(.7f) : fp::kOne,sy=scaled ? bits(1.25f) : fp::kOne;
+        st32(actor+140,sx);st32(actor+144,sy);
+        st16(actor+124,resource_present ? 3u : 0xffffu);
+        st32(actor+148,2);st8(actor+130,3);
+        st32(actor+116,(visible ? 0x60000000u : 0u)|0x00214788u);
+        for(unsigned i=0;i<4;++i)st32(sp+i*8,ld8(actor+116+i));
+        Cpu cpu{};
+        cpu.budget=10000;
+        cpu.vu0.vf[0].w[3]=fp::kOne;
+        set32(cpu.r[29],sp);set32(cpu.r[31],return_address);
+        set32(cpu.r[4],context);set32(cpu.r[5],actor);
+        set32(cpu.r[6],2137);set32(cpu.r[7],3);set32(cpu.r[8],7);
+        set32(cpu.r[9],static_cast<unsigned>(-31));set32(cpu.r[10],27);set32(cpu.r[11],-6u);
+        cpu.f[12]=sx;cpu.f[13]=sy;
+        if(animated) {
+            if(native)native_animation_effect::run(cpu);
+            else original_animation_effect::run(cpu);
+        } else {
+            if(native)native_attached_actor::run(cpu);
+            else original_attached_actor::run(cpu);
+        }
+        check(cpu.pc==return_address && cpu.r[29].w[0]==sp && billboard_draws.empty(),
+              "private billboard failed to finish its draw");
+        if(native) {
+            const auto untouched=[](unsigned first,unsigned bytes) {
+                return std::all_of(PS2_RAM+first,PS2_RAM+first+bytes,[](auto byte){return byte==0xa5;});
+            };
+            check(untouched(context+16,64) && untouched(context+208,64) && untouched(context+384,16),
+                  "private billboard touched retired camera scratch");
+            check(ld32(context+1156)==1,"private billboard lost the source sprite material flag");
+        }
+        return std::pair{cpu.budget,private_billboard};
+    };
+    for(bool animated:{false,true})for(bool scaled:{false,true})for(unsigned state=0;state<3;++state) {
+        const auto [legacy_budget,legacy]=run(false,animated,scaled,state!=1,state!=2);
+        const auto [native_budget,native]=run(true,animated,scaled,state!=1,state!=2);
+        check(legacy_budget==native_budget && legacy.calls==native.calls,"private billboard changed callback order or game clock");
+        check(legacy.anchor==native.anchor && legacy.clip==native.clip,"private billboard changed its visible projection");
+        check(legacy.tint==native.tint && legacy.flags==native.flags && legacy.blend==native.blend,
+              "private billboard changed tint, flip, or blending");
+    }
 }
 }
 
@@ -757,13 +1234,13 @@ int main(int argc,char **argv) { try {
         check(!decision(outward,pc),"stock acceptance overrides native aperture");
         auto c=projected(pc,-80,96);
         const auto valid=c;
-        c.r[12].w[0]=0;check(!decision(c,pc),"incomplete projection rescued");c=valid;
+        c.r[19].w[0]+=28;check(!decision(c,pc),"foreign part projection reused");c=valid;
         c.r[30].w[0]+=16;check(!decision(c,pc),"foreign camera accepted");c=valid;
         c.r[31].w[0]+=4;check(!decision(c,pc),"foreign continuation accepted");c=valid;
-        c.vu0.vf[20].w[0]^=1;check(!decision(c,pc),"camera matrix drift accepted");c=valid;
+        c.vu0.vf[20].w[0]^=1;check(decision(c,pc),"global VU0 change replaced the actor transform");c=valid;
         store(g_ram+sp+296,0x1db810u);check(!decision(c,pc),"battle/UI caller accepted");store(g_ram+sp+296,0x1b5294u);
-        store(g_ram+table+4,0u);check(!decision(c,pc),"unowned actor accepted");store(g_ram+table+4,actor);
-        store(g_ram+table+8,actor);check(!decision(c,pc),"duplicate actor accepted");store(g_ram+table+8,0u);
+        at1_scene_registry::actors.set(1,0);check(!decision(c,pc),"unowned actor accepted");at1_scene_registry::actors.set(1,actor);
+        at1_scene_registry::actors.set(2,actor);check(!decision(c,pc),"duplicate actor accepted");at1_scene_registry::actors.set(2,0);
         check(decision(c,pc),"tracked actor code rejected");
         for (unsigned address:{0x128f2cu,0x128144u}) {
             const auto word=ld8(address);
@@ -796,6 +1273,9 @@ int main(int argc,char **argv) { try {
         ++motion_frame;
         auto c=projected(pc,-80,96);
         set32(c.r[20],actor+battle::sprite_at);
+        start_test_projection(c);
+        fixture_pose(c);
+        fixture_projection(c);
         st32(0x863dd0,actor-battle::first);
         st8(actor+8,1);
         st8(actor+35817,1);
@@ -833,8 +1313,10 @@ int main(int argc,char **argv) { try {
         body_draws.clear();
         const auto finishes=battle_finishes;
         const auto continuation=c;
+        std::memset(g_ram+sp,0x85,64);
         resident_effect::run(c);
         check(material_calls==1 && world_draws.size()==1,"wide battle body part disappeared");
+        check(std::all_of(g_ram+sp,g_ram+sp+64,[](auto x){return x==0x85;}),"battle draw staged its model in EE RAM");
         check(body_draws.size()==1 && body_draws[0].stack==sp && body_draws[0].sprite==actor+battle::sprite_at &&
               body_draws[0].part==component && body_draws[0].vertices==(pc==0x127e40u?2u:4u) &&
               body_draws[0].triangles==3,"accepted wide body did not publish its projected picking shape");
@@ -849,6 +1331,7 @@ int main(int argc,char **argv) { try {
         const auto first_camera=draw.source.camera;
         ++motion_frame;
         c=continuation;
+        fixture_projection(c);
         resident_effect::run(c);
         check(battle_parts.back()==first && world_draws.back().frame==motion_frame &&
               world_draws.back().source.camera==first_camera,"unchanged battle pose rebuilt its placement");
@@ -856,6 +1339,7 @@ int main(int argc,char **argv) { try {
               "unchanged battle pose skipped the source picking or close");
         st16(image_descriptor+306,3);
         c=continuation;
+        fixture_projection(c);
         resident_effect::run(c);
         const auto changed=battle_parts.back();
         check(changed!=first && changed->geometry==first->geometry && changed->palette_source.image.bank==3 &&
@@ -863,6 +1347,7 @@ int main(int argc,char **argv) { try {
         retired_actors.clear();
         battle::retire(actor);
         c=continuation;
+        fixture_projection(c);
         resident_effect::run(c);
         check(retired_actors==std::vector{std::pair{actor,battle::stride}} &&
               battle_parts.back()->lifetime!=changed->lifetime && battle_parts.back()->instance==changed->instance,
@@ -874,9 +1359,13 @@ int main(int argc,char **argv) { try {
     at1_geometry::finish_world_placements.store(nullptr);
     at1_geometry::world_retire.store(nullptr);
     at1_scene_capture::configure(false);
+    verify_source_transform();
+    verify_normalized_pose();
     verify_battle_camera_fit();
     verify_effect_sources();
     verify_surface_sources();
+    verify_field_billboard();
+    verify_private_billboards();
     verify_motion();
     std::cout<<"PASS original actor projector/3 packet arms: "<<checks<<" checks; source coordinates and motion identity retained\n";
     return 0;

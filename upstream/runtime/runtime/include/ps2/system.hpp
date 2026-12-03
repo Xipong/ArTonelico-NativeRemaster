@@ -97,6 +97,7 @@ void set_budget(Cpu &c, std::int64_t cycles);
 void schedule(int event, std::uint64_t at, std::function<void()> action);
 std::uint64_t scheduled_at(int event);
 bool preempt(Cpu &c);
+bool advance_cadence_wait(Cpu &c);
 
 bool has_code(std::uint32_t pc);
 void raise_intc(unsigned cause);

@@ -1,10 +1,9 @@
-#include "at1_field_grid.hpp"
+#include "at1_field_collision.hpp"
 
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
-#include <limits>
 #include <stdexcept>
 
 namespace {
@@ -14,8 +13,8 @@ void check(bool result) {
     if (!result) throw std::runtime_error("field grid decoder contract mismatch");
 }
 
-void near(std::optional<float> actual, float expected) {
-    check(actual && std::abs(*actual - expected) < 0.005f);
+void near(float actual, float expected) {
+    check(std::abs(actual - expected) < 0.005f);
 }
 }
 
@@ -36,7 +35,6 @@ int main() {
         check(r.collision_category() == (tag / 32) % 4);
         if (kind >= footprints.size()) {
             check(p.count == 0);
-            check(!decode_height(r, 0, 0, {}));
             continue;
         }
         const auto *vertices = footprints[kind];
@@ -52,17 +50,16 @@ int main() {
             const Record desc{static_cast<std::uint8_t>(tag),
                               static_cast<std::uint8_t>(lo), static_cast<std::uint8_t>(hi)};
             const double t = kind == 17 ? 1-x : kind == 18 ? z : kind == 19 ? 1-z : kind == 20 ? x : 1;
-            near(decode_height(desc, 4, 5, {static_cast<float>((4+x) * kCellSize),
-                                             static_cast<float>((5+z) * kCellSize)}),
+            near(decode_surface(desc).height({source_cell_axis(4),source_cell_axis(5)},
+                 {static_cast<float>((4+x) * kCellSize), static_cast<float>((5+z) * kCellSize)}),
                  static_cast<float>(-kHeightUnit * ((1-t)*lo + t*hi)));
         }
     }
     // Retail clamps t >= 1 to the end, but extrapolates before t = 0;
     // resulting positive Y is capped at zero.
-    near(decode_height({20,3,9}, 0, 0, {2 * kCellSize, 0}), -9 * kHeightUnit);
-    near(decode_height({20,3,9}, 0, 0, {-kCellSize/4, 0}), -1.5f * kHeightUnit);
-    near(decode_height({20,3,9}, 0, 0, {-kCellSize, 0}), 0);
-    check(!decode_height({0,1,2}, 0, 0, {std::numeric_limits<float>::infinity(), 0}));
-    check(!decode_height({20,1,2}, 0, 0, {0, std::numeric_limits<float>::quiet_NaN()}));
+    const auto ramp = decode_surface({20,3,9});
+    near(ramp.height({}, {2 * kCellSize, 0}), -9 * kHeightUnit);
+    near(ramp.height({}, {-kCellSize/4, 0}), -1.5f * kHeightUnit);
+    near(ramp.height({}, {-kCellSize, 0}), 0);
     std::cout << "PASS field grid structure, footprint order and 67,200 native heights\n";
 }

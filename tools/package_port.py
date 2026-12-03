@@ -109,17 +109,23 @@ COMPONENT_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.GAME_DATA_NATIVE_SOURC
 COMPONENT_CONSUMERS = ('CMakeLists.txt', 'host/game_data_boot.hpp', 'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp')
 SLICE_OPTIONAL_GROUPS = (
     ('at1_item_effects.hpp',),
-    ('at1_event_vm.hpp',),
+    ('at1_event_vm.hpp', 'at1_event_executor.cpp', 'at1_event_state.hpp'),
     ('at1_event_script.hpp', 'at1_event_script.cpp'),
+    ('at1_field_grid.hpp', 'at1_field_collision.hpp', 'at1_field_collision_source.hpp', 'at1_field_support.hpp'),
+    ('at1_room_objects.hpp', 'at1_room_objects_source.hpp', 'at1_room_volume_index.hpp', 'at1_room_geometry.hpp'),
+    ('at1_room_tick.hpp', 'at1_room_tick_source.hpp'),
 )
 SLICE_OPTIONAL_FILES = {name for group in SLICE_OPTIONAL_GROUPS for name in group}
 SLICE_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.SLICE_NATIVE_SOURCES)
-SLICE_TOOLS = ('tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_audio_units.py', 'tools/instrument_effect_asset_units.py', 'tools/instrument_glyph_cache_units.py', 'tools/build_native_resources.py',
+SLICE_TOOLS = ('tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_event_waits.py', 'tools/instrument_room_objects.py', 'tools/instrument_room_geometry.py', 'tools/instrument_room_tick.py', 'tools/instrument_field_movement.py', 'tools/instrument_audio_units.py', 'tools/instrument_card_units.py', 'tools/instrument_controller_units.py', 'tools/instrument_effect_asset_units.py', 'tools/instrument_glyph_cache_units.py', 'tools/build_native_resources.py',
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/instrument_fastboot_units.py',
                'tools/instrument_text_units.py', 'tools/artonelico_resources.py',
                'tools/resource_profile.py', 'tools/asset_registry.py', 'tools/game_source_bindings.py',
                'config/native-resource-profile.json', 'tools/at1_tim2.py', 'tools/at1_lzr.py',
-               'tools/instrument_scene_units.py', 'tools/instrument_battle_pointer_units.py',
+               'tools/instrument_scene_units.py', 'tools/instrument_field_rooms.py',
+               'tools/instrument_battle_pointer_units.py', 'tools/instrument_battle_targets.py',
+               'tools/instrument_battle_initiative.py',
+               'tools/instrument_battle_admission.py',
                'tools/input_source_profiles.py', 'tools/at1_pak.py', 'tools/at1_iso_root.py')
 def edited_resource_tools(receipt):
     return ('tools/edit_native_resources.py', 'tools/asset_filesystem.py') if isinstance(receipt, dict) and receipt.get('format') == 'at1-native-resources-edited-v1' else ()
@@ -133,7 +139,18 @@ ADX_SOURCES = _NATIVE_SOURCES.ADX_SOURCES
 SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}
 RESOURCE_CURRENT_HOOK_PCS = frozenset({
     '00102298', '0010243C', '001037F0', '001AF104', '001AF14C',
+    '00103A4C',
+    '001AB3AC', '001AED48', '001AEE1C',
+    '001C7934',
     '00127ABC', '00127CA4', '00127EE0', '00127EFC', '00128728', '001B248C', '001B24B0',
+    '00160E74', '001AEDB8', '001AFBA8', '001AFC28', '001B03AC', '001B04CC',
+    '001B0590', '001B0B04', '001B0DCC', '001B2DA8', '001BAE6C',
+    '001B1D94', '001B1E0C', '001B1EA0', '001B1F34', '001BAC20', '001BAED8', '001BD878',
+    '001B8F18', '001C3710', '001C4010',
+    '001B16E0', '001B1794', '001B1884', '001BCA88', '001BD1F8',
+    '001DC27C', '001DCC88',
+    '001A3B4C', '001E1B5C', '001E7710', '001E7A84',
+    '0018B828', '0018C110', '001988BC',
     '003D5B7C', '003D5BB8', '003D5BDC', '003D5C18',
     '003D7064', '003D70DC', '003D7158', '003D7178', '003DBF5C',
     '0033EF60',
@@ -144,14 +161,19 @@ RESOURCE_OPTIONAL_HOOK_PCS = {
     'at1_qmap_atlas.hpp': {'0015C000', '0015C33C', '0015CAD0', '0015D184', '0015D848', '0015F730'},
     'at1_field_camera.hpp': {'001A1FA8', '001A271C', '001A2C98', '001A3024', '001A350C', '001A2964', '001A3134', '00342308'},
     'at1_item_effects.hpp': {'00184FF4', '0031ABE0', '00327DA0'},
-    'at1_event_script.hpp': {'00195D4C', '00195DA0'},
-    'at1_event_vm.hpp': {'00194FD0', '00195040'},
+    'at1_event_script.hpp': {'00195D4C', '00195D74'},
+    'at1_event_vm.hpp': {'00194FD0', '00195040', '00195104', '001951A0', '001953A4',
+                         '00190434', '00192488', '001925EC', '00194650', '001946A4', '0019475C',
+                         '00194D44', '00195B10', '00195BB8', '00196150'},
+    'at1_archive_io.hpp': {'00102610', '00102A70', '001028D0', '00102944'},
+    'at1_field_collision_source.hpp': {'0019E388', '0019F360', '0019F730', '0019F818', '0019F980', '0019FAC4'},
+    'at1_field_support.hpp': {'001A6668', '001A6F50'},
 }
 
 
 @cache
 def audio_hook_pcs() -> frozenset[str]:
-    """The local v8 producer owns the probe maps; its four ADX leaves are direct hooks."""
+    """Resolve the admitted audio owners and four direct ADX decoder hooks."""
     # Use the verifier's trusted tools, never code from an archive or --project.
     script = Path(__file__).resolve().with_name('instrument_audio_units.py')
     spec = importlib.util.spec_from_file_location('_at1_export_audio_profile', script)
@@ -163,8 +185,10 @@ def audio_hook_pcs() -> frozenset[str]:
         spec.loader.exec_module(producer)
     finally:
         sys.path.pop(0)
-    pcs = {*producer.HOOKS, *producer.REPLACEMENT_HOOKS, *producer.LOOP_HOOKS,
+    pcs = {*producer.HOOKS, *producer.MONO_HOOKS,
            0x003BFEB8, 0x003BFE58, 0x003C04E8, 0x003C0418}
+    pcs.update(begin for spans in producer.SEQUENCE_SPANS.values()
+               for begin, _, owner, _, _ in spans if owner)
     return frozenset(f'{pc:08X}' for pc in pcs)
 
 
@@ -1608,24 +1632,13 @@ def slice_hook_owners(bound, canonical):
 def archive_slice_adapters(mode, source_pins, tools, resource_inputs):
     """Resolve producer paths against independent source/tool pins, never its own receipt."""
     if mode == 'audio':
-        modules = ('at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp',
-                   'at1_audio_codec.hpp', 'at1_audio_trace.hpp', 'at1_audio_loop_contract.hpp',
-                   'at1_audio_guest_read.inc', 'at1_audio_trace.inc', 'at1_audio_replacement.inc',
-                   'at1_audio_loop.inc', 'at1_audio_adx.inc')
-        runtime_sources, inputs = (), ()
+        runtime_sources = tuple('upstream/runtime/' + name for name in _NATIVE_SOURCES.AUDIO_RUNTIME_ADAPTERS)
+        paths = (*('native/' + name for name in _NATIVE_SOURCES.AUDIO_PROJECT_ADAPTERS), *runtime_sources)
     elif mode == 'resource':
-        modules = (*SLICE_OPTIONAL_FILES, 'at1_scene_registry.hpp', 'at1_scene_capture.hpp',
-                   'at1_display_resources.hpp', 'at1_native_capture.hpp',
-                   'at1_surface_resources.hpp', 'at1_hse_owner_epoch.hpp',
-                   'at1_model_sha256.hpp',
-                   *(stem + ext for stem in ('at1_native_resources', 'at1_native_lzr',
-                                             'at1_native_strings', 'at1_native_memory')
-                     for ext in ('.hpp', '.cpp')))
-        runtime_sources = build_helper().resource_profile().RESOURCE_WORLD_ADAPTERS
-        inputs = resource_inputs
+        profile = build_helper().resource_profile()
+        paths = (*profile.RESOURCE_PROJECT_ADAPTERS, *profile.RESOURCE_RUNTIME_ADAPTERS, *resource_inputs)
     else:
         fail('unknown native slice: ' + mode)
-    paths = (*('native/' + name for name in modules), *runtime_sources, *inputs)
     return {name: source_pins[name] if name.startswith(('native/', 'upstream/runtime/'))
             else tools[name]['sha256'] for name in paths}
 
@@ -1718,6 +1731,7 @@ def verify_native_profile(archive, manifest, names, required):
                 for public, name in mappings.items() if public != name and name.endswith('.cpp')):
             fail('archive native CMake consumer missing')
         required.update('tools/instrument_' + mode + '_units.py' for mode, _ in builder.NATIVE_TRANSFORMS)
+        required.add('tools/instrument_hse_pose.py')
         required.update(screen_source_paths())
         return
     stages = provenance.get('native_pipeline')
@@ -2385,7 +2399,9 @@ def verify_archive(path: Path) -> dict:
                 resource_inputs = (*resource_helper.BUILD_INPUTS, *resource_helper.DISC_INPUTS,
                                    *edited_resource_tools(resource_manifest['package']), *selected)
                 slice_source_pins = {**canonical, **{name: bound[name.removeprefix('upstream/runtime/')]
-                                     for name in resource_helper.RESOURCE_WORLD_ADAPTERS}}
+                                     for name in resource_helper.RESOURCE_RUNTIME_ADAPTERS},
+                                     **{'upstream/runtime/' + name: bound[name]
+                                        for name in _NATIVE_SOURCES.AUDIO_RUNTIME_ADAPTERS}}
                 previous = None
                 for mode,filename in SLICE_RECEIPTS.items():
                     member = 'diagnostics/build/'+filename

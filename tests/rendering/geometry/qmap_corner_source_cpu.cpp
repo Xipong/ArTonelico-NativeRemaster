@@ -111,8 +111,11 @@ static void test_callee(Cpu &c,unsigned unit,unsigned entry) {
     material(c,target);
 }
 static std::vector<unsigned> roster_items;
+struct RosterMutation { unsigned trigger{},bound{},value{}; };
+static RosterMutation roster_mutation;
 static void admitted_local_item(Cpu &c) {
     roster_items.push_back(c.r[5].w[0]);
+    if(roster_mutation.trigger==c.r[5].w[0])st32(roster_mutation.bound,roster_mutation.value);
     c.pc=c.r[31].w[0];
 }
 #include "retail_qmap_world_oracle.inc"
@@ -200,10 +203,8 @@ static void exercise_active_light() {
     st8(light::slots+19,0);st8(light::slots+51,0);
 }
 
-static unsigned native_bounds_calls;
 static void native_roster_callee(Cpu &c,unsigned entry,unsigned) {
     if(entry==126) {
-        ++native_bounds_calls;
         at1_qmap_atlas::test_local_list_bounds(c);
     } else {
         check(entry==132,"unexpected Qmap roster callback");
@@ -234,13 +235,15 @@ static void exercise_local_roster() {
 
     const auto compare=[&](int budget,unsigned depth=0) {
         auto expected=seed,actual=seed;expected.budget=actual.budget=budget;
+        const auto previous_bound=roster_mutation.bound ? ld32(roster_mutation.bound) : 0u;
         roster_items.clear();roster_preemptions=0;
         retail_local_roster(expected,depth);
         const auto expected_items=roster_items;
         const auto expected_pauses=roster_preemptions;
         std::array<std::uint8_t,48> expected_frame;
         std::memcpy(expected_frame.data(),PS2_RAM+stack-48,48);
-        roster_items.clear();roster_preemptions=0;native_bounds_calls=0;
+        if(roster_mutation.bound)st32(roster_mutation.bound,previous_bound);
+        roster_items.clear();roster_preemptions=0;
         at1_qmap_atlas::route_local_list<native_roster_callee>(actual,0x15f63c,depth);
         check(!std::memcmp(&actual,&expected,sizeof actual) && roster_items==expected_items &&
               roster_preemptions==expected_pauses &&
@@ -248,9 +251,6 @@ static void exercise_local_roster() {
               "Qmap roster must preserve the retail state, items and scheduler boundary");
     };
     compare(10000);check(roster_items.empty(),"cold roster has no admitted items");
-    compare(10000);
-    compare(10000);check(roster_items.empty() && native_bounds_calls<count,
-        "unchanged rejected Qmap prefix should skip repeated bounds");
     pause_roster=true;
     compare(143);check(roster_preemptions==1,"warm roster must respect the first budget yield");
     pause_roster=false;
@@ -274,6 +274,10 @@ static void exercise_local_roster() {
     scene_source::world_epoch.fetch_add(1);
     compare(10000);check(roster_items==std::vector{roster+row_bytes*5},
         "replacement RAM exposes newly admitted records at the same address");
+    roster_mutation={roster+row_bytes*5,bounds+bound_bytes*9+12,bits(1024.f)};
+    compare(10000);check(roster_items==std::vector{roster+row_bytes*5,roster+row_bytes*9},
+        "an admitted callback can make a later room entry visible during the current update");
+    roster_mutation={};
 }
 
 static Cpu seed(unsigned kind,bool fog_callback=true) {
@@ -386,6 +390,223 @@ static void static_units17(Cpu &c,unsigned entry,unsigned depth) {
     }
 }
 
+static void check_room_visibility(const scene_source::RoomVisibility &bounds,
+                                  const at1_geometry::WorldRoomRoster &roster) {
+    using namespace scene_source;
+    constexpr Basis billboard{{{1,0,0,0},{0,1,0,0},{0,0,1,0}}};
+    constexpr Matrix view{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    constexpr Matrix chart{{{1280,0,0,0},{0,1280,0,0},{0,0,-1280,0},{2097152,2097152,0,1024}}};
+    constexpr std::array origin{1728u*16u,1824u*16u};
+    Camera camera{.identity=1,.generation=1,.sample=1,.view=view,.projection=chart};
+    const auto count=unsigned(roster.size());
+    unsigned excluded=0;
+    for(float scale:{1.f,.75f,.625f,.375f})for(int pan=-1700;pan<=900;pan+=11) {
+        camera.view[3][0]=float(pan)+.125f;
+        camera.view[3][1]=float(pan%480)-.125f;
+        const auto aperture=RoomAperture::make(camera,billboard,{640,448,scale},origin);
+        check(bool(aperture),"authored affine billboard admitted");
+        for(unsigned first=0;first<count;++first)for(unsigned end=first+1;end<=count;++end) {
+            RoomVisibility::Last terminal{RoomVisibility::absent,RoomVisibility::absent},observed=terminal;
+            std::vector<unsigned> visible;
+            const auto select=[&](unsigned index) {observed[(roster[index].prim>>9)&1u]=index;};
+            const auto emitted=bounds.consume(first,end-first,{aperture,aperture},[&](unsigned index) {
+                check(visible.empty() || visible.back()<index,"visibility preserves author order");
+                visible.push_back(index);
+                select(index);
+            },select);
+            check(emitted==visible.size(),"room returns only submitted geometry");
+            excluded+=end-first-emitted;
+            for(unsigned index=first;index<end;++index) {
+                const auto &member=roster[index];
+                terminal[(member.prim>>9)&1u]=index;
+                std::array<float,2> lo{INFINITY,INFINITY},hi{-INFINITY,-INFINITY};
+                for(unsigned i=0;i<member.geometry->count;++i) {
+                    const auto &vertex=member.geometry->vertices[i].local;
+                    for(unsigned axis=0;axis<2;++axis) {
+                        const auto gs=(vertex[axis]+member.source.anchor[axis]+camera.view[3][axis])*1.25f+2048.f;
+                        auto logical=(std::trunc(gs*16.f)-float(origin[axis]))/16.f;
+                        if(!axis)logical=std::fma(logical-320.f,scale,320.f);
+                        lo[axis]=std::min(lo[axis],logical);
+                        hi[axis]=std::max(hi[axis],logical);
+                    }
+                }
+                const auto retained=std::ranges::binary_search(visible,index);
+                if(hi[0]>=0.f && hi[1]>=0.f && lo[0]<=640.f && lo[1]<=448.f)
+                    check(retained,"room source clips no possibly visible original raster sample");
+            }
+            check(observed==terminal,"clipped suffix preserves the last source texture for each context");
+        }
+    }
+    check(excluded!=0,"authored world ranges outside the chart are omitted");
+    check(bounds.consume(0,count,{},[](unsigned){},[](unsigned){})==count,
+          "without a certified viewport all original draws remain available");
+    camera.projection[2][3]=1;
+    check(!RoomAperture::make(camera,billboard,{640,448,.75f},origin),"perspective path retains the complete room");
+}
+
+static void exercise_registered_room_qmap() {
+    constexpr unsigned owner=0x1740000,roster=0x1750000,meshes=0x1760000;
+    constexpr unsigned descriptors=0x1770000,rows=0x1780000,pixels=0x1790000;
+    constexpr unsigned count=15,texture=at1_texture_manager::descriptors+320*7,
+        cold=texture+320,multi=texture+640,linear=texture+960;
+    auto &rooms=at1_field_rooms::rooms;
+    rooms.clear();
+    fill_ram(roster,0,48*(count+1));
+    fill_ram(owner,0,44);
+    st32(owner+4,29);st16(owner+16,count);st32(owner+20,roster);st32(owner+40,256);
+    for(unsigned i=0;i<count;++i) {
+        const auto kind=i%5,entry=roster+48*i,mesh=meshes+128*i;
+        seed(kind,false);
+        std::memcpy(PS2_RAM+mesh,PS2_RAM+data,128);
+        const auto layout=at1_qmap_atlas::world_records[kind];
+        st8(mesh+layout.fog+3,255);st8(mesh+layout.fog+7,255);
+        st8(mesh+layout.handle+3,i&1u);
+        st32(entry,descriptors+16*i);st8(entry+32,kind);st32(entry+36,mesh);
+        st32(entry+16,std::bit_cast<unsigned>(float(100*i)));
+        st32(entry+28,std::bit_cast<unsigned>(1.f));
+        st32(descriptors+16*i,rows+20*i);
+        st32(descriptors+16*i+12,i<5 || i>=10 ? 50 : 51);
+        std::memcpy(PS2_RAM+rows+20*i,PS2_RAM+row,20);
+        if(i==10)st16(mesh+layout.handle,2);
+        if(i==11)st16(mesh+layout.handle,9);
+        if(i==12)st16(rows+20*i+14,256);
+        if(i==13)st16(mesh+layout.handle,10);
+        if(i==5) {
+            st16(mesh+layout.handle,8);
+            st16(rows+20*i,8);
+        }
+    }
+    st8(0xd10de0+19,0);st8(0xd10de0+51,0);
+    st32(context+656,1);st32(context+660,1);
+    st16(texture+82,1);st16(texture+16,0);st64(texture+32,0);
+    st16(cold+82,1);st16(cold+16,0);st16(cold+8,0x13);
+    st16(cold+22,4);st16(cold+24,4);st32(cold+96,pixels);st64(cold+32,0);
+    st16(multi+82,1);st16(multi+16,2);
+    st16(linear+82,1);st16(linear+16,1);st64(linear+32,1ull<<55);
+    at1_tim2_transfer::invalidate(cold);
+    publish(texture,false);
+    rooms.publish(owner);
+
+    static std::shared_ptr<const at1_geometry::WorldRoomRoster> held;
+    static scene_source::WorldRoomView room_view;
+    static unsigned first_seen,count_seen;
+    static std::uint64_t sample_seen;
+    at1_geometry::world_room_submit.store(+[](Cpu &,
+        const std::shared_ptr<const at1_geometry::WorldRoomRoster> &placements,
+        const std::shared_ptr<const scene_source::Camera> &camera,unsigned first,unsigned size,
+        const scene_source::WorldRoomView &view) {
+        held=placements;room_view=view;first_seen=first;count_seen=size;sample_seen=camera->sample;
+        for(unsigned i=first;i<first+size;++i) {
+            const auto &item=(*placements)[i];
+            check(item.image_source && scene_source::valid(item,camera.get()),"bound material receipt");
+        }
+        return true;
+    });
+    screen_source::submit_material.store(+[](Cpu &,const scene_source::WorldMaterial &){return true;});
+    const auto run=[&](unsigned index,int budget=10000,unsigned room_index=0) {
+        Cpu c{};
+        c.budget=budget;
+        set32(c.r[16],roster+48*index);set32(c.r[17],room_index);set32(c.r[22],context);set32(c.r[29],stack);
+        check(at1_qmap_atlas::submit_room_segment(c,0) && c.pc==0x1b02d8 &&
+              c.r[16].w[0]==roster+48*(index+count_seen-1),"native room range resumes at its visited endpoint");
+        return c;
+    };
+    run(0,0);check(count_seen==1 && first_seen==0 && !at1_texture_manager::image_ready(cold),
+          "the source budget permits one member and does not upload a later texture");
+    run(0);check(count_seen==5 && first_seen==0 && !at1_texture_manager::image_ready(cold),
+          "the first unbound resource splits its source order");
+    run(5);check(count_seen==5 && first_seen==5 && at1_texture_manager::image_ready(cold),
+          "the resource is prepared when its placement is actually visited");
+    const auto stable=held;
+    for(unsigned i=0;i<10;++i) {
+        const auto &member=(*stable)[i];
+        const auto &mesh=*member.geometry;
+        check(mesh.count==(i%5==1 || i%5==3 ? 4u : 2u) &&
+              mesh.vertices[0].local==scene_source::Vector{12,16,2,1} &&
+              mesh.vertices[0].uv==std::array{8.f,12.f},"all five room formats publish authored XYZ and UV");
+        check(bool(member.atlas_cell)==(i<5),"only matching Type 50 charts own an atlas cell");
+    }
+    check(bool(room_view.visibility),"the room import owns its visibility intervals");
+    check_room_visibility(*room_view.visibility,*stable);
+    const auto first_pair=sample_seen;
+    st32(context+128,std::bit_cast<unsigned>(4.f));st32(0xc265d0,111);
+    st32(context+336,std::bit_cast<unsigned>(2.f));
+    run(0);
+    check(held==stable && first_pair!=sample_seen && count_seen==10 &&
+          room_view.billboard[0][0]==2.f && (room_view.rgba&255u)==111 &&
+          room_view.authored_alpha && (((*held)[4].tint>>24)==91),
+          "camera, tint and billboard use a new view of the same room and preserve compact alpha");
+    for(unsigned i=10;i<14;++i) {
+        Cpu c{};
+        set32(c.r[16],roster+48*i);
+        check(!at1_qmap_atlas::submit_room_segment(c,0) && c.r[16].w[0]==roster+48*i,
+              "the special author still owns its position in the room order");
+    }
+    run(14);check(first_seen==0 && count_seen==1,"one placement after the material boundary is native");
+
+    Cpu effect{};
+    set32(effect.r[4],roster+48+16);
+    set32(effect.r[5],173);
+    effect.f[12]=std::bit_cast<unsigned>(1.f);
+    rooms.approach(effect);
+    run(0);check(count_seen==1,"the spatial effect creates an appearance boundary");
+    run(1);check(count_seen==1 && room_view.fog==173 && held==stable,
+          "proximity changes only the effected placement's appearance");
+
+    st32(0x58eba8,callback);
+    run(0);check(count_seen==1 && room_view.fog==197 && held==stable && calls.back()[0]==callback,
+          "the live ambient fog author remains ordered without recreating the placement");
+    st32(0x58eba8,0);
+    st32(at1_qmap_atlas::field_light::anchor_slot,context);
+    fill_ram(at1_qmap_atlas::field_light::slots,0,32);
+    st8(at1_qmap_atlas::field_light::slots+16,137);
+    st8(at1_qmap_atlas::field_light::slots+18,1);
+    st8(at1_qmap_atlas::field_light::slots+19,1);
+    run(0);check(count_seen==1 && room_view.fog==137 && held==stable,
+          "an active field light preserves the retail shared-anchor attenuation");
+    st8(at1_qmap_atlas::field_light::slots+19,0);
+    st32(at1_qmap_atlas::field_light::anchor_slot,0);
+
+    publish(multi,false);
+    at1_tim2_transfer::invalidate(multi);
+    run(0);check(held==stable,"an unrelated texture retirement leaves the room lease alone");
+    at1_tim2_transfer::invalidate(texture);
+    st64(texture+32,1ull<<34);
+    publish(texture,false);
+    run(0);
+    check(held!=stable && (*held)[0].tex0==1ull<<34 && (*stable)[0].tex0==0 &&
+          &(*held)[5]==&(*stable)[5] && (*held)[0].geometry==(*stable)[0].geometry,
+          "texture replacement changes only its own material bindings and retains queued versions");
+
+    const auto old_lifetime=(*stable)[0].lifetime;
+    rooms.retire(0);
+    check(!rooms.at(0) && (*stable)[0].geometry->vertices[0].uv==std::array{8.f,12.f},
+          "room release leaves queued immutable leases valid");
+    rooms.publish(owner);
+    run(0,10000,1);
+    check((*held)[0].lifetime!=old_lifetime,
+          "reusing the same source address starts a new room lifetime");
+    rooms.clear();
+    // A cold binding in two different flag words must split the range at its
+    // first use. Admitting it once unblocks both placements, not just that word.
+    constexpr unsigned long_count=130;
+    st16(owner+16,long_count);
+    for(unsigned i=1;i<long_count;++i) {
+        std::memcpy(PS2_RAM+roster+48*i,PS2_RAM+roster,48);
+        if(i==64 || i==128)st32(roster+48*i+36,meshes+128*5);
+    }
+    at1_tim2_transfer::invalidate(cold);
+    rooms.publish(owner);
+    run(0,100000);check(count_seen==64 && !at1_texture_manager::image_ready(cold),
+          "room stops at the first unpublished material after slot 63");
+    run(64,100000);check(count_seen==66 && (*held)[64].image_source==(*held)[128].image_source,
+          "one material publication completes both cold runs in order");
+    rooms.clear();
+    at1_geometry::world_room_submit.store(nullptr);
+    screen_source::submit_material.store(nullptr);
+    held.reset();
+}
+
 template<unsigned Kind>
 static void exercise_inactive_light() {
     constexpr unsigned flags=data+(Kind==0 ? 36 : 68);
@@ -422,7 +643,7 @@ static void exercise_inactive_light() {
           "active light still calls its source owner");
 }
 
-static void exercise_static_qmap_section(unsigned kind) {
+static void exercise_static_qmap_section(unsigned kind,bool mixed=false) {
     constexpr unsigned roster=0x18b0000, records=0x18c0000, asset=0x18d0000;
     constexpr unsigned rows=0x18e0000, setup=0x18f0000, count=8;
     constexpr unsigned handle=11,texture=0xadeae0+320*handle;
@@ -439,14 +660,15 @@ static void exercise_static_qmap_section(unsigned kind) {
     st16(rows,handle);st16(rows+14,0);
     for(unsigned i=0;i<count;++i) {
         const auto placement=roster+48*i, mesh=records+96*i;
-        st32(placement,asset+16*(i&1));st8(placement+32,std::uint8_t(kind));st32(placement+36,mesh);
+        const auto record_kind=mixed ? (kind+i)%5 : kind;
+        st32(placement,asset+16*(i&1));st8(placement+32,std::uint8_t(record_kind));st32(placement+36,mesh);
         st32(placement+16,std::bit_cast<unsigned>(float(i)));
         st32(placement+28,std::bit_cast<unsigned>(1.f));
         constexpr std::array texture_words{32u,64u,20u,40u,20u};
         constexpr std::array fog_words{40u,72u,34u,54u,47u};
-        const auto texture_word=texture_words[kind],fog_alpha=fog_words[kind];
+        const auto texture_word=texture_words[record_kind],fog_alpha=fog_words[record_kind];
         st16(mesh+texture_word,handle);st8(mesh+texture_word+3,1);st8(mesh+fog_alpha,255);
-        if(kind==4)st8(mesh+25,std::uint8_t(i+30));
+        if(record_kind==4)st8(mesh+25,std::uint8_t(i+30));
     }
     st32(roster+48*count,0);
     st16(texture+16,0);st64(texture+32,0);
@@ -473,9 +695,13 @@ static void exercise_static_qmap_section(unsigned kind) {
             throw std::runtime_error("unexpected Qmap section for kind "+std::to_string(kind)+" at step "+std::to_string(step)+
                 " (expected "+std::to_string(batch)+", observed "+std::to_string(static_batches)+")");
         check(static_callbacks==(batch ? 1u : expected_callbacks),"live Qmap callbacks after section submission");
-        check(std::memcmp(&actual,&expected,sizeof actual)==0,"static section preserves EE register state and budget");
-        check(!std::memcmp(expected_frame.data(),PS2_RAM+stack-expected_frame.size(),expected_frame.size()),
-              "static section preserves the source call frame");
+        check(actual.budget==expected.budget && actual.r[29].w[0]==expected.r[29].w[0],
+              "static section preserves the time charge and returns control to its caller");
+        if(!mixed) {
+            check(std::memcmp(&actual,&expected,sizeof actual)==0,"static section preserves EE register state");
+            check(!std::memcmp(expected_frame.data(),PS2_RAM+stack-expected_frame.size(),expected_frame.size()),
+                  "static section preserves the source call frame");
+        }
         check(draws.size()==expected_draws.size(),"static section preserves draw count");
         for(unsigned i=0;i<draws.size();++i) {
             check(draws[i].instance==expected_draws[i].instance &&
@@ -801,6 +1027,8 @@ int main(int argc,char **argv) {try {
     exercise_local_roster();
     exercise_inactive_light<0>();exercise_inactive_light<1>();
     for(unsigned kind:{0u,1u,2u,3u,4u})exercise_static_qmap_section(kind);
+    exercise_static_qmap_section(0,true);
+    exercise_registered_room_qmap();
     exercise<0>();exercise<1>();exercise<2>();exercise<3>();exercise<4>();
     std::puts("persistent Qmap: five source formats, callbacks, checkpoints, 20 capture policies, 40 display aliases, camera reuse, dirty geometry and allocation lifetimes passed");
     return 0;

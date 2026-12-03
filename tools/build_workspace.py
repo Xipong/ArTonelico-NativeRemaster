@@ -350,14 +350,14 @@ class TransformCache:
 
     def _dependencies_match(self, mode, receipt):
         # All C++ inputs to these producers are recorded with their digest. The
-        # resource producer alone accepts a separately staged runtime checkout.
+        # These adapters also accept a separately staged runtime.
         observed = {}
         for field in ('module', 'module_sources', 'adapter_sources'):
             for name, digest in receipt.get(field, {}).items():
                 if field == 'module':
                     name = 'native/' + name
                 root = self.project
-                if mode == 'resource' and name.startswith('upstream/runtime/'):
+                if mode in ('resource', 'controller', 'card', 'movie_file') and name.startswith('upstream/runtime/'):
                     root = self.runtime
                     name = name.removeprefix('upstream/runtime/')
                 path = root / name

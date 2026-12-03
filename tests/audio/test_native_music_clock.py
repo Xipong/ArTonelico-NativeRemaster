@@ -1,5 +1,6 @@
 """Portable passive clock/command contract tests; no retail assets or device."""
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
@@ -42,12 +43,24 @@ class MusicClock(unittest.TestCase):
     def test_local_summary(self):
         spec=importlib.util.spec_from_file_location('summary',P/'tools/summarize_music_trace.py')
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-        result=module.summarize({'format':'at1-adxt-passive-v1','events':[],
-            'observed':0,'retained':0,'loss':{},'elf_sha256':module.ELF_SHA256})
-        self.assertEqual(len(result['missing_hooks']),10)
-        self.assertEqual(result['pipe_snapshots'],0)
-        self.assertNotIn('raw_hex',str(result))
-        with self.assertRaises(ValueError): module.summarize({'format':'other'})
+        events = [
+            {'ordinal': 7, 'pc': 0x1482D0, 'clock': {'timeline_valid': True, 'pipe_valid': False}},
+            {'ordinal': 10, 'pc': 0x3A7E0C, 'argument_handle': {'raw_hex': '1234'},
+             'clock': {'timeline_valid': True, 'pipe_valid': True, 'ee_ticks': 2048}},
+        ]
+        trace = {'format': 'at1-cri-passive-v2', 'events': events, 'observed': 11,
+                 'retained': 2, 'loss': {'poll_coalesced': 9}, 'elf_sha256': module.ELF_SHA256}
+        result = module.summarize(trace)
+        self.assertEqual(result['hook_counts']['game_play'], 1)
+        self.assertEqual(result['hook_counts']['time'], 1)
+        self.assertEqual(result['hook_counts']['volume'], 0)
+        self.assertEqual(result['pipe_snapshots'], 1)
+        self.assertEqual(result['last_clock']['ee_ticks'], 2048)
+        self.assertNotIn('raw_hex', json.dumps(result))
+        with self.assertRaises(ValueError):
+            module.summarize({**trace, 'events': events[::-1]})
+        with self.assertRaises(ValueError):
+            module.summarize({**trace, 'format': 'at1-adxt-passive-v1'})
 
     def test_production_binding(self):
         main=(P/'upstream/runtime/host/main.cpp').read_text()

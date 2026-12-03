@@ -37,6 +37,22 @@ def runtime_identity(modified_sources=None):
 
 
 def install(test, port, project, put, json_put):
+    original_modules = sys.modules.copy()
+    fixture_project = test.project.resolve()
+
+    def restore_project_imports():
+        for name, module in tuple(sys.modules.items()):
+            path = getattr(module, '__file__', None)
+            if not path or not Path(path).is_relative_to(fixture_project):
+                continue
+            if name in original_modules:
+                sys.modules[name] = original_modules[name]
+            else:
+                del sys.modules[name]
+
+    # The fixture's package helpers import their own source modules. Remove
+    # those bindings before another test opens a real ELF and project profile.
+    test.addCleanup(restore_project_imports)
     build = port.build_helper()
     runtime = project / 'upstream/runtime'
     mappings = {**build.native_profile_sources(), **build.POINTER_NATIVE_SOURCES,
@@ -79,7 +95,7 @@ def install(test, port, project, put, json_put):
                  port.PC_SETTINGS_TEXT_GUIDE, 'localization/README.md'):
         put(test.project, name, (project / name).read_bytes())
     resource_tools = build.resource_profile(test.project)
-    resource_adapters = (name.removeprefix('upstream/runtime/') for name in resource_tools.RESOURCE_WORLD_ADAPTERS)
+    resource_adapters = (name.removeprefix('upstream/runtime/') for name in resource_tools.RESOURCE_RUNTIME_ADAPTERS)
     for name in (*build.ADX_SOURCES, *build.FMV_PRODUCER_HEADERS, *port.COMPONENT_CONSUMERS, *resource_adapters,
                  'runtime/include/ps2/battle_pointer_setter.hpp',
                  'runtime/include/ps2/recipe_pointer_setter.hpp',
@@ -149,9 +165,12 @@ def install(test, port, project, put, json_put):
             adapters = (resource_tools.adapter_sources(test.project, test.runtime) if mode == 'resource' else
                         {'native/' + n: canonical['native/' + n] for n in
                          ('at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp',
-                          'at1_audio_codec.hpp', 'at1_audio_trace.hpp', 'at1_audio_loop_contract.hpp',
-                          'at1_audio_guest_read.inc', 'at1_audio_trace.inc', 'at1_audio_replacement.inc',
-                          'at1_audio_loop.inc', 'at1_audio_adx.inc')})
+                          'at1_audio_codec.hpp', 'at1_audio_trace.hpp',
+                          'at1_audio_guest_read.inc', 'at1_audio_trace.inc',
+                          'at1_audio_adx.inc', 'at1_mono_audio.hpp')})
+            if mode == 'audio':
+                adapters.update({'upstream/runtime/' + name: port.digest(test.runtime / name)
+                                 for name in port._NATIVE_SOURCES.AUDIO_RUNTIME_ADAPTERS})
             pcs = (set(port.RESOURCE_CURRENT_HOOK_PCS).union(*port.RESOURCE_OPTIONAL_HOOK_PCS.values())
                    if mode == 'resource' else port.audio_hook_pcs())
             record.update(format=build.SLICE_FORMATS[mode], adapter_sources=adapters,
@@ -166,6 +185,8 @@ def install(test, port, project, put, json_put):
             hooks['asset_instrumenter'] = port.binding(test.project / 'tools/instrument_effect_asset_units.py')
             hooks['glyph_instrumenter'] = port.binding(test.project / 'tools/instrument_glyph_cache_units.py')
             hooks['hse_screen_instrumenter'] = port.binding(test.project / 'tools/instrument_hse_screen_writers.py')
+            hooks['hse_timeline_instrumenter'] = port.binding(test.project / 'tools/instrument_hse_timeline.py')
+            hooks['hse_pose_instrumenter'] = port.binding(test.project / 'tools/instrument_hse_pose.py')
             hooks['binding'] = {'path': authored_binding, **port.binding(json_put(test.root, authored_binding, record))}
         elif mode == 'screen':
             import importlib.util

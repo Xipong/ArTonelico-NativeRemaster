@@ -186,7 +186,7 @@ jobs:
               tests/ui/test_native_text_bootstrap.py
               tests/rendering/geometry/test_native_geometry_contract.py
               tests/ui/test_window_ui.py
-              tests/audio/test_native_music_loop.py
+              tests/audio/test_native_lossless_music.py
               tests/ui/test_native_settings_schema.py
               tests/audio/test_audio_trace_modules.py
               tests/input/test_native_action_queue.py
@@ -613,7 +613,7 @@ jobs:
             --suite tests/runtime/test_graphics_sync.py \
             --suite tests/runtime/test_static_dispatch.py \
             --suite tests/runtime/test_state_stream.py \
-            --suite tests/audio/test_native_music_loop.py \
+            --suite tests/audio/test_native_lossless_music.py \
             --suite tests/input/test_native_action_queue.py \
             --suite tests/ui/test_native_settings_schema.py \
             --output "$RUNNER_TEMP/at1-native-boundaries-smoke"

@@ -1,0 +1,230 @@
+#include "at1_archive_io.hpp"
+#include "ps2/cpu.hpp"
+#include "ps2/disc.hpp"
+#include "ps2/memory.hpp"
+#include "ps2/state.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <future>
+#include <mutex>
+#include <optional>
+#include <stdexcept>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace ps2::at1_archive_io {
+namespace {
+constexpr std::uint32_t archive_rows = 0x3e6d88, archive_count = 2805;
+constexpr std::uint32_t cache_rows = 0xacd688, cache_count = 2900, cache_base = 0xacd664;
+constexpr std::uint32_t ready_bit = 0x10000;
+using Bytes = std::vector<std::uint8_t>;
+
+bool guest_span(std::uint32_t address, std::uint32_t bytes) {
+    return address >= 0x100000 && address < kRamSize && bytes <= kRamSize - address;
+}
+
+std::string_view guest_name(std::uint32_t address) {
+    if (!guest_span(address, 1)) return {};
+    const auto *name = reinterpret_cast<const char *>(PS2_RAM + address);
+    const auto available = std::min<std::uint32_t>(64, kRamSize - address);
+    const auto *end = static_cast<const char *>(std::memchr(name, 0, available));
+    return end ? std::string_view(name, end) : std::string_view{};
+}
+
+struct CacheTarget {
+    disc::ArchiveMember member;
+    std::uint32_t slot;
+};
+
+struct Borrow {
+    std::uint32_t row, address;
+};
+
+std::optional<Borrow> live_borrow(CacheTarget target) {
+    if (target.slot >= cache_count) return {};
+    const auto row = cache_rows + 24 * target.slot;
+    const auto sector = static_cast<std::int16_t>(ld16(row + 10));
+    const auto bytes = ld32(row + 20);
+    if (sector < 0 || bytes != target.member.bytes ||
+        std::uint32_t(ld16(row + 12)) * 2048 < bytes || (ld32(row + 12) & ready_bit)) return {};
+    const auto identity = disc::archive_member(guest_name(ld32(row)));
+    if (!identity || identity->ordinal != target.member.ordinal || identity->bytes != bytes) return {};
+    const auto base = ld32(cache_base);
+    if (!guest_span(base, 1)) return {};
+    const auto address = base + std::uint32_t(sector) * 2048;
+    if (!guest_span(address, bytes)) return {};
+    return Borrow{row, address};
+}
+
+Bytes read(const disc::NativeRead &source, std::uint32_t size) {
+    if (!source.read) throw std::runtime_error("named archive source unavailable");
+    Bytes bytes(size);
+    source.read(bytes.data());
+    return bytes;
+}
+
+// The worker owns only the mounted-file lease and transient bytes. A canceled
+// job cannot publish, and a taken result is released immediately after copy.
+class Worker {
+    struct Job {
+        disc::NativeRead source;
+        std::uint32_t bytes;
+        std::promise<Bytes> result;
+    };
+public:
+    ~Worker() {
+        if (!thread_.joinable()) return;
+        {
+            const std::lock_guard lock(mutex_);
+            stopping_ = true;
+        }
+        ready_.notify_one();
+        thread_.join();
+    }
+
+    std::future<Bytes> submit(disc::NativeRead source, std::uint32_t bytes) {
+        const std::lock_guard lock(mutex_);
+        Job job{std::move(source), bytes, {}};
+        auto result = job.result.get_future();
+        if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
+        // The only previous queued job can belong to a canceled timeline.
+        next_.emplace(std::move(job));
+        ready_.notify_one();
+        return result;
+    }
+
+    void cancel_queued() {
+        const std::lock_guard lock(mutex_);
+        next_.reset();
+    }
+
+private:
+    void run() {
+        std::unique_lock lock(mutex_);
+        for (;;) {
+            ready_.wait(lock, [&] { return stopping_ || next_.has_value(); });
+            if (stopping_) return;
+            auto job = std::move(*next_);
+            next_.reset();
+            lock.unlock();
+            try { job.result.set_value(read(job.source, job.bytes)); }
+            catch (...) { job.result.set_exception(std::current_exception()); }
+            lock.lock();
+        }
+    }
+
+    std::mutex mutex_;
+    std::condition_variable ready_;
+    std::optional<Job> next_;
+    std::thread thread_;
+    bool stopping_{};
+};
+
+struct Pending {
+    CacheTarget target;
+    std::uint64_t mount;
+    std::future<Bytes> result;
+};
+Worker worker;
+std::optional<Pending> pending;
+
+void start(CacheTarget target, disc::NativeRead source) {
+    if (!source.read || pending)
+        throw std::runtime_error("cannot admit named archive prefetch");
+    const auto mount = source.mount;
+    pending.emplace(Pending{target, mount, worker.submit(std::move(source), target.member.bytes)});
+}
+
+void publish(Borrow target, const Bytes &bytes) {
+    copy_to_ram(target.address, bytes.data(), bytes.size());
+    if (target.row) st32(target.row + 12, ld32(target.row + 12) | ready_bit);
+}
+
+bool finish(bool block) {
+    if (!pending) return false;
+    if (!disc::native_read_current(pending->mount)) {
+        reset();
+        return false;
+    }
+    const auto destination = live_borrow(pending->target);
+    if (!destination) {
+        reset();
+        return false;
+    }
+    if (!block && pending->result.wait_for(std::chrono::seconds::zero()) != std::future_status::ready)
+        return true;
+
+    auto result = std::move(pending->result);
+    pending.reset();
+    publish(*destination, result.get());
+    return false;
+}
+}
+
+void lookup(Cpu &cpu) {
+    const auto record = disc::archive_member(guest_name(cpu.r[4].w[0]));
+    if (record && record->ordinal >= archive_count) throw std::runtime_error("invalid mounted archive ordinal");
+    cpu.r[2].d[0] = record ? archive_rows + 12 * record->ordinal : 0u;
+    cpu.pc = cpu.r[31].w[0];
+}
+
+void transfer(Cpu &cpu) {
+    // At 0x102A70 the real cache allocator has supplied the destination.
+    const auto end = cpu.r[19].w[0];
+    const auto size = ld32(cpu.r[18].w[0]);
+    const auto descriptor = cpu.r[17].w[0];
+    const auto name = guest_name(cpu.r[20].w[0]);
+    const auto member = disc::archive_member(name);
+    if (!member || descriptor != archive_rows + 12 * member->ordinal || member->bytes != size ||
+        !guest_span(end, size))
+        throw std::runtime_error("invalid named archive cache allocation");
+
+    wait();
+    auto source = disc::prepare_archive_read(*member);
+    // The guest cache index returned by 0x1054D0 is negative for standalone
+    // allocations, which have no pending borrower to validate on completion.
+    const auto slot = cpu.r[2].w[0];
+    auto destination = live_borrow({*member, slot});
+    if (slot < cache_count && (!destination || destination->address != end))
+        throw std::runtime_error("named archive cache identity changed during allocation");
+    if (cpu.r[21].d[0] && destination) {
+        start({*member, slot}, std::move(source));
+    } else {
+        publish(destination.value_or(Borrow{0, end}), read(source, size));
+    }
+    cpu.r[14].d[0] = end;
+}
+
+bool busy() { return pending.has_value(); }
+bool poll() { return finish(false); }
+void wait() { finish(true); }
+
+void reset() {
+    pending.reset();
+    worker.cancel_queued();
+}
+
+void source_state(state::Stream &stream) {
+    stream.tag("rpk-read");
+    bool active = busy();
+    stream.pod(active);
+    if (!active) {
+        if (stream.loading()) reset();
+        return;
+    }
+    auto target = stream.saving() ? pending->target : CacheTarget{};
+    stream.pod(target.member.ordinal);
+    stream.pod(target.member.bytes);
+    stream.pod(target.slot);
+    if (stream.loading()) {
+        reset();
+        if (target.member.ordinal >= archive_count || !target.member.bytes || !live_borrow(target))
+            throw std::runtime_error("invalid pending archive checkpoint");
+        start(target, disc::prepare_archive_read(target.member));
+    }
+}
+}

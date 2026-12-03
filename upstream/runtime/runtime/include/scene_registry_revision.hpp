@@ -6,12 +6,11 @@
 #include <cstddef>
 #include <atomic>
 #include <cstdint>
-#include <limits>
 
 
 namespace ps2::ram_write_pages {
 inline constexpr unsigned shift=12, count=ram_address::kSize>>shift;
-inline constexpr std::uint8_t world=1, registry=2, source=4, proof=8;
+inline constexpr std::uint8_t world=1, source=4, proof=8;
 struct Page {
     alignas(std::atomic_ref<std::uint8_t>::required_alignment) std::uint8_t flags{};
 };
@@ -104,27 +103,9 @@ struct Proof {
 }
 
 namespace ps2::scene_registry_revision {
-// EE-thread-owned registry-write history, not a guest allocation-generation ID.
-// Tracks even same-value writes: remove/reinsert must never become continuity.
-constexpr std::uint32_t base=0xd11e20,slots=30;
-struct Snapshot {std::uint64_t epoch{},revision{};bool operator==(const Snapshot&)const=default;};
-inline std::atomic<bool> enabled{false};
-inline std::array<std::uint64_t,slots> revisions{};
-inline std::uint64_t epoch=1;
-inline bool exhausted=false;
-constexpr unsigned registry_index=base>>ram_write_pages::shift;
-static_assert(registry_index==(base+slots*4-1)>>ram_write_pages::shift);
+// Store/DMA routing for remaining authored source and geometry inputs.
 inline void watch_world_page(unsigned page,bool on) noexcept {
     ram_write_pages::set(page,ram_write_pages::world,on);
-}
-inline void configure(bool on) {
-    enabled.store(false,std::memory_order_relaxed);
-    if(epoch==std::numeric_limits<std::uint64_t>::max())exhausted=true;
-    else ++epoch;
-    revisions.fill(1);
-    on=on&&!exhausted;
-    ram_write_pages::set(registry_index,ram_write_pages::registry,on);
-    enabled.store(on,std::memory_order_relaxed);
 }
 [[gnu::noinline]] inline void notify(std::uint32_t a,unsigned bytes,std::uint8_t flags) {
     // RAM backing has final-store padding. It never aliases RAM at 0.
@@ -134,21 +115,6 @@ inline void configure(bool on) {
     if(flags&ram_write_pages::world)
         if(const auto observer=scene_source::world_write_observer.load(std::memory_order_relaxed))
             observer(a,bytes);
-    if(!(flags&ram_write_pages::registry))return;
-
-    const auto end=std::uint64_t(a)+bytes;
-    if(a>=base+slots*4||end<=base)return;
-    const auto first=(std::max(a,base)-base)/4;
-    const auto last=(std::min(end,std::uint64_t(base+slots*4))-base+3)/4;
-    for(auto i=first;i<last;++i) {
-        if(revisions[i]==std::numeric_limits<std::uint64_t>::max()){
-            exhausted=true;
-            ram_write_pages::set(registry_index,ram_write_pages::registry,false);
-            enabled.store(false,std::memory_order_relaxed);
-            return;
-        }
-        ++revisions[i];
-    }
 }
 inline void written_ram(std::uint32_t a,unsigned bytes) {
     if(!bytes || a>=ram_address::kSize)return;
@@ -169,9 +135,5 @@ inline void written_ram(std::uint32_t a,unsigned bytes) {
 inline void written(std::uint32_t address,unsigned bytes) {
     // Normalize every alias using the same mapping as the EE store.
     written_ram(ram_address::offset(address),bytes);
-}
-inline Snapshot snapshot(unsigned slot) {
-    if(!enabled.load(std::memory_order_relaxed)||exhausted||slot>=slots)return {};
-    return {epoch,revisions[slot]};
 }
 }

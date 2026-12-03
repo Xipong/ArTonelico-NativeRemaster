@@ -22,7 +22,7 @@ enum class Proof : unsigned {
     ui_mirrored_texture, ui_stretched_texture, ui_tiled_texture, ui_burst_texture, texture_upload, display_texture,
     ui_quad_texture, glyph_upload, glyph_text, glyph_record, backdrop_source, movie_source, ui_record_texture,
     font_numbers, font_rectangle, ui_bar, screen_material, ui_border, ui_strip, ui_stq, graphics_boot, field_material, speaker_name, projected_source,
-    effect_surface, surface_geometry, texture_construction, capture_surface, screen_record, ui_leaf, ribbon_source, callback_screen, graphics_sdk, effect_mesh, texture_lifecycle, result_captions, charge_captions, camp_footer, count,
+    effect_surface, surface_geometry, texture_construction, capture_surface, screen_record, ui_leaf, ribbon_source, callback_screen, graphics_sdk, effect_mesh, texture_lifecycle, result_captions, charge_captions, camp_footer, model_bounds, count,
 };
 static_assert(static_cast<unsigned>(Proof::count) <= 64);
 struct BoundRange {
@@ -41,6 +41,11 @@ constexpr Range envelope(const BoundRange (&ranges)[N]) noexcept {
     return result;
 }
 inline constexpr BoundRange code_ranges[] = {
+    {{0x12e070,0x12e1f8},Proof::model_bounds},
+    {{0x14f4bc,0x14f7c4},Proof::model_bounds},
+    {{0x14fccc,0x14fd2c},Proof::model_bounds},
+    {{0x151898,0x151a3c},Proof::model_bounds},
+    {{0x341ec0,0x342200},Proof::model_bounds},
     {{0x118c44,0x118c48},Proof::result_captions},
     {{0x180048,0x18004c},Proof::result_captions},
     {{0x18042c,0x180430},Proof::result_captions},
@@ -62,8 +67,16 @@ inline constexpr BoundRange code_ranges[] = {
     {{0x183d30,0x183d38},Proof::resource_lifecycle},
     {{0x2ce754,0x2ce78c},Proof::resource_lifecycle},
     {{0x2cecc8,0x2cecd0},Proof::resource_lifecycle},
-    {{0x106a0c,0x106b50},Proof::frame_finish},
+    {{0x106778,0x1067a0},Proof::frame_finish},
+    {{0x10681c,0x10682c},Proof::frame_finish},
+    {{0x106a0c,0x106b6c},Proof::frame_finish},
     {{0x106b6c,0x106c68},Proof::frame_finish},
+    {{0x13a124,0x13a178},Proof::frame_finish},
+    {{0x14eea0,0x14eebc},Proof::frame_finish},
+    {{0x183dc4,0x183dd4},Proof::frame_finish},
+    {{0x33dc68,0x33dd00},Proof::frame_finish},
+    {{0x343450,0x343480},Proof::frame_finish},
+    {{0x343570,0x3436a8},Proof::frame_finish},
     {{0x110080,0x1102f4},Proof::callback_screen},
     {{0x1115e8,0x111788},Proof::callback_screen},
     {{0x2f2944,0x2f3844},Proof::ribbon_source},
@@ -207,6 +220,9 @@ inline constexpr bool covers_code(Proof proof, unsigned address, unsigned bytes)
 // Exact immutable data bytes used by a native owner. Keep mutable font fields,
 // scales, audio histories and output buffers out of these subscriptions.
 inline constexpr BoundRange data_ranges[] = {
+    {{0x592da0,0x592db8},Proof::model_bounds},
+    {{0x8c8940,0x8c8950},Proof::model_bounds},
+    {{0xa76ef8,0xa76f04},Proof::model_bounds},
     {{0x418560,0x418568}, Proof::camp_footer},
     {{0x418590,0x418598}, Proof::camp_footer},
     {{0x4185c0,0x4185c8}, Proof::camp_footer},
@@ -225,6 +241,7 @@ inline constexpr BoundRange data_ranges[] = {
     {{0x9929c0, 0x9929e0}, Proof::field_material},
     {{0x9929e0, 0x992a00}, Proof::field_material},
     {{0x992a00, 0x992a20}, Proof::field_material},
+    {{0x992a9c, 0x992aa4}, Proof::field_material},
     {{0x40ff80, 0x410c64}, Proof::speaker_name},
     {{0x410cf0, 0x410d2c}, Proof::speaker_name},
     {{0x968110, 0x968114}, Proof::speaker_name},
