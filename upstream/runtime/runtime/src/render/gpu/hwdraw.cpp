@@ -698,6 +698,7 @@ struct Gpu {
     std::array<At1HalRenderPipeline,3> field_pipelines{};
     bool field_pipeline_attempted{},field_dynamic_meta{};
     std::uint32_t field_storage_alignment{};
+    std::uint32_t raster_view_alignment{};
     At1HalBindGroupLayout field_read_layout{};
     At1HalPipelineLayout field_write_pl{};
     At1HalComputePipeline field_resolve{};
@@ -2001,7 +2002,8 @@ struct Gen {
     std::shared_ptr<SceneDepth> depth_owner;
     At1HalTexture source_snapshot = nullptr;
     At1HalTextureView source_snapshot_view = nullptr;
-    At1HalBuffer view_buf = nullptr;
+    std::array<float,4> raster_view{};
+    std::uint64_t raster_view_offset{}; // byte offset in the current prepared scene upload
     At1HalBindGroup ordered_feedback{};
     std::array<At1HalTextureView,2> ordered_feedback_views{};
     At1HalBindGroup bind_ordered_feedback() {
@@ -2032,7 +2034,6 @@ struct Gen {
     ~Gen() {
         if (ordered_feedback) memlog::del_group(ordered_feedback);
         release_source_snapshot();
-        if (view_buf) memlog::del_buffer(view_buf);
         if (color_view) at1HalTextureViewRelease(color_view);
         if (color) memlog::del_texture(color);
     }
@@ -2157,6 +2158,9 @@ struct SceneWork {
     std::array<std::unique_ptr<Gen>,4> recycled;
     std::vector<Vtx> vertices;
     std::vector<std::uint32_t> setups;
+    std::uint64_t raster_setup_bytes{};
+    struct RasterView { std::array<float,4> values;std::uint64_t offset; };
+    std::vector<RasterView> raster_views;
     using MaterialSource=std::variant<std::monostate,native_image::TextureLease,std::shared_ptr<const ::at1::hd::Image>>;
     std::vector<MaterialSource> material_sources;
     std::vector<Run> runs;
@@ -3194,6 +3198,8 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
     static std::uint64_t ids = 0;
     g->w = w, g->h = h, g->id = ++ids;
     g->logical_w = logical_w; g->logical_h = logical_h; g->scale = c.scale;
+    g->raster_view={static_cast<float>(logical_w ? logical_w : w), static_cast<float>(logical_h ? logical_h : h),
+                    logical_w ? static_cast<float>(h) : 0.0f, logical_w ? static_cast<float>(c.scale * c.scale) : 0.0f};
     // The pool contains only generations whose commands were encoded and
     // handed off. Even then, a detached plane may still supply source imports
     // or texture aliases through the bridge (including after a readback).
@@ -3205,7 +3211,6 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
         auto spare = std::move(entry);
         g->color = std::exchange(spare->color, nullptr);
         g->color_view = std::exchange(spare->color_view, nullptr);
-        g->view_buf = std::exchange(spare->view_buf, nullptr);
         if (depth && spare->depth_owner && spare->depth_owner.use_count() == 1) {
             g->depth_owner = std::move(spare->depth_owner);
             g->depth = g->depth_owner->texture;
@@ -3214,8 +3219,7 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
         break;
     }
     if(trace_source) {
-        const unsigned recycled=unsigned(bool(g->color)) | (unsigned(bool(g->depth_owner))<<1) |
-                                (unsigned(bool(g->view_buf))<<2);
+        const unsigned recycled=unsigned(bool(g->color)) | (unsigned(bool(g->depth_owner))<<1);
         hitch_history::mark("display-bank-recycle-mask","window",trace_source,g->id,recycled);
     }
     At1HalTextureDescriptor td = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
@@ -3235,21 +3239,7 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
         if (!g->color_view) return false;
         if (depth && !g->depth_owner) make_depth(*g,true,trace_source);
         if (depth && (!g->depth || !g->depth_view)) return false;
-        if (!g->view_buf) {
-            {
-                const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-view-uniform" : nullptr,
-                                                   "window",trace_source,w,h,std::chrono::microseconds(250));
-                g->view_buf = make_buffer(c, 16, At1HalBufferUsage_Uniform | At1HalBufferUsage_CopyDst);
-            }
-            if (g->view_buf) {
-                const hitch_history::Scope upload(trace_source ? "display-bank-write-view-uniform" : nullptr,
-                                                 "window",trace_source,w,h,std::chrono::microseconds(250));
-                const float wh[4] = {static_cast<float>(logical_w ? logical_w : w), static_cast<float>(logical_h ? logical_h : h),
-                                     logical_w ? static_cast<float>(h) : 0.0f, logical_w ? static_cast<float>(c.scale * c.scale) : 0.0f};
-                at1HalQueueWriteBuffer(c.queue, g->view_buf, 0, wh, sizeof wh);
-            }
-        }
-        return g->view_buf != nullptr;
+        return true;
     };
     if (optional_color) {
         const bool ready = create();
@@ -3271,7 +3261,7 @@ Gen *writable_scene(Gen *old, SceneForkReason reason,std::uint64_t trace_source=
     LV.retired.reserve(LV.retired.size()+1);
     LV.ops.reserve(LV.ops.size()+1);
     auto next = make_gen(old->w,old->h,old->logical_w,old->logical_h,false,true,trace_source);
-    if (!next || !next->color || !next->color_view || !next->view_buf) return nullptr;
+    if (!next || !next->color || !next->color_view) return nullptr;
     // Source presentation never samples depth. Sharing this still-working
     // plane preserves partial writes without another full-frame transfer.
     next->depth = old->depth;
@@ -4053,6 +4043,11 @@ static void prepare_scene_pipelines(bool parallel) {
 static bool init_scene(Context &ctx) {
     using namespace live;
     if (SC.on) return LV.ctx.device == ctx.device;
+    auto limits=AT1_HAL_LIMITS_INIT;
+    if (at1HalDeviceGetLimits(ctx.device,&limits)!=At1HalStatus_Success ||
+        !limits.minUniformBufferOffsetAlignment || limits.minUniformBufferOffsetAlignment==AT1_HAL_LIMIT_U32_UNDEFINED)
+        return false;
+    g_gpu.raster_view_alignment=std::max(4u,limits.minUniformBufferOffsetAlignment);
     LV.last_shadow=nullptr;
     LV.shadows.clear();
     release_idle_source_snapshots();
@@ -7301,15 +7296,44 @@ void scene_prepare(std::span<ScenePartyParam> params) {
         buf = make_buffer(c, cap, usage);
         return true;
     };
-    bool changed = grow(LV.vbuf, LV.vcap, LV.vertices.size() * sizeof(Vtx), At1HalBufferUsage_Vertex | At1HalBufferUsage_CopyDst);
-    changed |= grow(LV.sbuf, LV.scap, LV.setups.size() * 4, At1HalBufferUsage_Storage | At1HalBufferUsage_CopyDst);
+    const auto setup_words=LV.setups.size();
+    const std::uint64_t vb=LV.vertices.size()*sizeof(Vtx);
+    bool changed=grow(LV.vbuf,LV.vcap,vb,At1HalBufferUsage_Vertex | At1HalBufferUsage_CopyDst);
+    LV.raster_setup_bytes=setup_words*sizeof(std::uint32_t);
+    if (vb || setup_words || scene_pending()) {
+        scene_portrait_close(true);
+        scene_commit_party(true,params);
+    }
+    // Setup rows and the exact immutable viewport share one upload. A bank
+    // made for clears/copies without raster runs owns no viewport buffer.
+    struct RestoreSetupRows {
+        std::size_t count;
+        ~RestoreSetupRows() { LV.setups.resize(count); }
+    } restore{setup_words};
+    LV.raster_views.clear();
+    const auto alignment=g_gpu.raster_view_alignment;
+    for (const auto &op:LV.ops) {
+        if (op.kind!=LOp::Draw || !op.run_count) continue;
+        auto &gen=*op.g;
+        const auto existing=std::ranges::find(LV.raster_views,gen.raster_view,&SceneWork::RasterView::values);
+        if (existing!=LV.raster_views.end()) {
+            gen.raster_view_offset=existing->offset;
+            continue;
+        }
+        const auto bytes=LV.setups.size()*sizeof(std::uint32_t);
+        const auto offset=(bytes+alignment-1)/alignment*alignment;
+        const auto words=std::bit_cast<std::array<std::uint32_t,4>>(gen.raster_view);
+        LV.setups.resize(offset/sizeof(std::uint32_t));
+        LV.setups.insert(LV.setups.end(),words.begin(),words.end());
+        LV.raster_views.push_back({gen.raster_view,offset});
+        gen.raster_view_offset=offset;
+    }
+    const std::uint64_t sb=LV.setups.size()*sizeof(std::uint32_t);
+    changed|=grow(LV.sbuf,LV.scap,sb,At1HalBufferUsage_Storage | At1HalBufferUsage_Uniform | At1HalBufferUsage_CopyDst);
     if (changed) ++LV.render_gen;
-    const std::uint64_t vb = LV.vertices.size() * sizeof(Vtx), sb = LV.setups.size() * 4;
-    if (vb || sb || scene_pending()) scene_portrait_close(true);
-    if (vb || sb || scene_pending()) scene_commit_party(true,params);
     if (g_memlog) memlog::S.upload_bytes += vb + sb, memlog::S.sub_upload += vb + sb;
-    if (vb) at1HalQueueWriteBuffer(c.queue, LV.vbuf, 0, LV.vertices.data(), vb);
-    if (sb) at1HalQueueWriteBuffer(c.queue, LV.sbuf, 0, LV.setups.data(), sb);
+    if (vb) at1HalQueueWriteBuffer(c.queue,LV.vbuf,0,LV.vertices.data(),vb);
+    if (sb) at1HalQueueWriteBuffer(c.queue,LV.sbuf,0,LV.setups.data(),sb);
 }
 
 namespace {
@@ -7514,6 +7538,7 @@ struct SceneBindingKey {
     At1HalBuffer program{};
     At1HalBuffer uv_left{},uv_right{};
     std::uint64_t setup_offset{},setup_size{AT1_HAL_WHOLE_SIZE};
+    std::uint64_t view_offset{};
     bool operator==(const SceneBindingKey &) const = default;
 };
 
@@ -7537,6 +7562,7 @@ struct SceneBindingKeyHash {
         h = mix(h, reinterpret_cast<std::uintptr_t>(k.uv_right));
         h = mix(h,k.setup_offset);
         h = mix(h,k.setup_size);
+        h = mix(h,k.view_offset);
         return h;
     }
 };
@@ -7660,7 +7686,8 @@ At1HalBindGroup create_scene_material_group(const SceneBindingKey &key) {
     }
     entries[0].buffer=key.setup; entries[1].buffer=key.arena; entries[2].buffer=key.view;
     entries[0].offset=key.setup_offset;entries[0].size=key.setup_size;
-    if(key.world) entries[2].size=sizeof(WorldUniform);
+    entries[2].offset=key.view_offset;
+    entries[2].size=key.world ? sizeof(WorldUniform) : 4*sizeof(float);
     entries[3].textureView=key.image; entries[4].sampler=key.sampler;
     entries[5].textureView=key.source; entries[6].textureView=key.destination; entries[7].textureView=key.depth;
     entries[8].buffer=key.program;entries[8].size=sizeof(WorldModelUniform);
@@ -7672,11 +7699,11 @@ At1HalBindGroup create_scene_material_group(const SceneBindingKey &key) {
     return memlog::new_group(g_gpu.ctx->device,&desc);
 }
 
-At1HalBindGroup create_fork_alpha_group(At1HalBuffer view,At1HalTextureView retained) {
+At1HalBindGroup create_fork_alpha_group(std::uint64_t view_offset,At1HalTextureView retained) {
     auto setup=AT1_HAL_BIND_GROUP_ENTRY_INIT;
-    setup.binding=0;setup.buffer=LV.sbuf;setup.size=AT1_HAL_WHOLE_SIZE;
+    setup.binding=0;setup.buffer=LV.sbuf;setup.size=LV.raster_setup_bytes;
     auto viewport=AT1_HAL_BIND_GROUP_ENTRY_INIT;
-    viewport.binding=2;viewport.buffer=view;viewport.size=AT1_HAL_WHOLE_SIZE;
+    viewport.binding=2;viewport.buffer=LV.sbuf;viewport.offset=view_offset;viewport.size=4*sizeof(float);
     auto alpha=AT1_HAL_BIND_GROUP_ENTRY_INIT;
     alpha.binding=7;alpha.textureView=retained;
     const At1HalBindGroupEntry entries[]{setup,viewport,alpha};
@@ -11044,7 +11071,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 const auto look=fork_alpha_look();
                 if (op.src->color!=op.g->color && pipeline_for(look,false,false)) {
                     const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::material_bind);
-                    fork_alpha_group.reset(create_fork_alpha_group(op.g->view_buf,op.src->color_view));
+                    fork_alpha_group.reset(create_fork_alpha_group(op.g->raster_view_offset,op.src->color_view));
                 }
                 if (fork_alpha_group) initialize->reads_fork_alpha=true;
                 else initialize=nullptr;
@@ -11240,10 +11267,12 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     if (destination_read && !shadow) throw std::runtime_error("Native destination snapshot unavailable");
                     if (LV.motion_capture) binding.motion_texture=texture;
                     bool hit=false;
-                    const SceneBindingKey key{LV.sbuf,LV.dummy_buf,g.view_buf,
+                    SceneBindingKey key{LV.sbuf,LV.dummy_buf,LV.sbuf,
                         texture ? texture->view : LV.dummy_view,
                         native_texture_decoder.sampler(texture ? setup : nullptr),source ? source : LV.dummy_view,shadow ? shadow->view : LV.dummy_view,
                         live_exact_depth ? g.depth_owner->integer_view : g.depth_owner->snapshot_view};
+                    key.setup_size=LV.raster_setup_bytes;
+                    key.view_offset=g.raster_view_offset;
                     const auto create=[&] {
                         const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::material_bind);
                         return create_scene_material_group(key);
@@ -11617,6 +11646,10 @@ void scene_submitted() {
     for (const auto &spare:LV.recycled) if (spare) pooled_bytes+=bytes(*spare);
     for (auto &retired:LV.retired) {
         if (!retired || retired->obsolete_extent) continue;
+        // Ordered feedback groups pin both images. Commands retain their own
+        // references after handoff; spare backing must not retain old groups.
+        if (retired->ordered_feedback) memlog::del_group(std::exchange(retired->ordered_feedback,nullptr));
+        retired->ordered_feedback_views={};
         // A color fork shares the working Z plane. Keep only the detached
         // color backing so each retired color does not consume another Z
         // plane's worth of the spare budget.
