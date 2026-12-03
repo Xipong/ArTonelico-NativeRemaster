@@ -12096,11 +12096,13 @@ void scene_submitted() {
     LV.retired.clear();
 }
 
-void scene_shutdown() noexcept {
+void scene_shutdown(bool descriptor_caches_alive) noexcept {
     using namespace live;
     // Function-local descriptor caches are constructed after Vulkan startup;
     // their exit destructors run first. Do not enter those caches here. Only
     // namespace-owned scenes and allocations need this earlier retirement.
+    // The host's explicit shutdown still owns the live descriptor caches.
+    if (descriptor_caches_alive) reset_scene_binding_caches();
     const auto release=[](auto &handle,auto destroy) {
         if (handle) destroy(std::exchange(handle,nullptr));
     };

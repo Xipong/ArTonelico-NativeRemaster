@@ -2582,6 +2582,7 @@ void attrs(std::uint32_t *rec, int n, const Vertex &v, bool fst, const Vertex *c
 Mode g_current_mode = Mode::off;
 
 static bool prepare_surface(const SurfaceTarget &target);
+static void shutdown_native(bool process_exit) noexcept;
 static bool build_surface_pipelines();
 static bool rebuild_overlay_pipeline();
 static At1HalPresentMode choose_surface_mode(const At1HalSurfaceCapabilities &, int request, bool allow_auto);
@@ -2771,7 +2772,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     // Namespace-owned scenes predate the dynamically loaded Vulkan layers.
     // Retire their resources before those layers' process-exit destructors.
     static const bool shutdown_registered=[] {
-        return std::atexit(shutdown)==0;
+        return std::atexit([] { shutdown_native(true); })==0;
     }();
     if (!shutdown_registered) throw std::runtime_error("Cannot register native GPU shutdown");
     if (target && (!target->width || !target->height)) {
@@ -5770,7 +5771,7 @@ bool display(const DisplaySource &src,std::vector<std::uint32_t> &rgba,std::uint
     rgba.clear();width=height=0;return false;
 }
 
-void shutdown() noexcept {
+static void shutdown_native(bool process_exit) noexcept {
     if (!g_device) return;
     post::drain();
     retained_acquire.stop();
@@ -5793,7 +5794,7 @@ void shutdown() noexcept {
     if (g_present_capture.pending()) g_present_capture.complete(g_device,false);
     g_present_capture.discard_all("renderer stopped");
     hw::authored_scene_device_reset();
-    hw::scene_shutdown();
+    hw::scene_shutdown(!process_exit);
     reset_native_images();
 
     const auto release=[](auto &handle,auto destroy) {
@@ -5821,6 +5822,8 @@ void shutdown() noexcept {
     g_pc_scene=false;
     g_mode=g_current_mode=Mode::off;
 }
+
+void shutdown() noexcept { shutdown_native(false); }
 
 
 }

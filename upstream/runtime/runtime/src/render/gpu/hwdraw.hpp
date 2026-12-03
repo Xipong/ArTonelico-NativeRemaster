@@ -136,7 +136,7 @@ std::vector<SceneSurfaceBinding> scene_surface_bindings();
 // Sole raster owner for display and offscreen native resources.
 bool scene_init(Context &ctx);
 // Retire namespace-owned resources while the native Vulkan loader is alive.
-void scene_shutdown() noexcept;
+void scene_shutdown(bool descriptor_caches_alive) noexcept;
 // Keep source capability separate from the requested centered X projection.
 // The standard overload selects the exact 4:3 and 16:9 charts.
 void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h,
