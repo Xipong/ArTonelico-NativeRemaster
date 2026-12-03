@@ -85,7 +85,7 @@ from instrument_scene_units import (
     WORLD_FREE_OWNER, WORLD_FREE_SPAN, instrument_world_free,
     FIELD_CAMERA_OWNER, FIELD_CAMERA_SPANS, FIELD_CAMERA_HOOKS, LOOK_AT_CAMERA_OWNER,
     instrument_field_camera, instrument_look_at_camera, validate_field_camera,
-    SCENE_OWNER, SCENE_QUERIES, ACTOR_DEBUG_OWNER, ACTOR_MEMBERSHIP_SPANS,
+    SCENE_OWNER, SCENE_QUERIES, ACTOR_DEBUG_OWNER, ACTOR_INDEX_CALLER, ACTOR_MEMBERSHIP_SPANS,
     CAPTURE_OWNER, CAPTURE_SPANS, SPRITE_SPANS,
     block, sprite_block, instrument_sprite_capture, inverse_sprite_capture,
     instrument_scene_capture, inverse_scene_capture,
@@ -601,7 +601,7 @@ def validate(files, elf):
         hip_textures={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code}
                       for _,lo,_,aot,code in hip_textures.SPANS},
         scene_registry={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': elf}
-                        for _, lo, _, aot, elf in ACTOR_MEMBERSHIP_SPANS},
+                        for _, lo, _, aot, elf in (*ACTOR_MEMBERSHIP_SPANS, ACTOR_INDEX_CALLER)},
         event_vm={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code}
                   for lo, _, _, _, aot, code in EVENT_VM_BODIES + EVENT_EXECUTION_BODIES},
         archive={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code} for lo, _, aot, code in ARCHIVE_SPANS},

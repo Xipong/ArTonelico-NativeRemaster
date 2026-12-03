@@ -16,8 +16,14 @@ def test_native_scene_registry_actual_aot(tmp_path):
     sys.path.insert(0,str(ROOT/'tools'))
     import instrument_resource_units as hooks
     from game_source_bindings import ElfImage
-    files = {name: (Path(generated)/name).read_bytes() for name in (hooks.SCENE_OWNER, hooks.ACTOR_DEBUG_OWNER)}
-    hooks.validate_actor_membership(files, ElfImage(elf.read_bytes()))
+    caller = hooks.ACTOR_INDEX_CALLER[0]
+    files = {name: (Path(generated)/name).read_bytes() for name in (hooks.SCENE_OWNER, hooks.ACTOR_DEBUG_OWNER, caller)}
+    image = ElfImage(elf.read_bytes())
+    hooks.validate_actor_membership(files, image)
+    bad_caller = files[caller].replace(b'L_001C7BC8:\n', b'L_001C7BC8:\n    c.budget -= 1;\n', 1)
+    import pytest
+    with pytest.raises(ValueError, match='indexed lookup caller drift'):
+        hooks.validate_actor_membership({**files, caller: bad_caller}, image)
     source = files[hooks.SCENE_OWNER].decode()
     transformed=hooks.instrument_scene_registry(source)
     for bad in (transformed,source.replace('L_001AF104:\n','L_001AF104:\n    c.budget -= 1;\n')):

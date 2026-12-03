@@ -117,6 +117,13 @@ ACTOR_MEMBERSHIP_SPANS = (
      'a8a1cc6421fb116792aca3aae2fb9004ef2d1600388a517327599e58b0f55a12',
      '76e2da77e046d2b59920eb254d19286f4070aa5e96f90b43e789a8b0ac3e2160'),
 )
+# The only caller of 1AF0A8 starts with slot 1 and bounds the repeated JAL
+# by slot < 30. The indexed lookup no longer reads the adjacent room array.
+ACTOR_INDEX_CALLER = (
+    'unit_0031.cpp', 0x1c7934, 0x1c7c48,
+    '14a9aa93e1c7cd75868026fc513feb0789a0b4c9b38639c4f032c5c384df5b33',
+    '367f5d7898d91c6ec51f2e5e14f8db3ca5e9cd2e1e536cb5a4a98033d7ea1a76',
+)
 
 
 CAPTURE_OWNER = 'unit_002C.cpp'
@@ -220,6 +227,10 @@ def validate_actor_membership(files, image):
             raise ValueError(f'field actor registry ELF drift at {lo:08X}')
     for owner in (SCENE_OWNER, ACTOR_DEBUG_OWNER):
         instrument_scene_registry(files[owner].decode(), owner)
+    owner, lo, hi, aot, elf = ACTOR_INDEX_CALLER
+    if (sha(block(files[owner].decode(), lo, hi).encode()) != aot or
+            sha(image.read(lo, hi-lo)) != elf):
+        raise ValueError(f'field actor indexed lookup caller drift at {lo:08X}')
 
 
 def instrument_scene_registry(source, owner=SCENE_OWNER):
@@ -246,9 +257,9 @@ def instrument_scene_registry(source, owner=SCENE_OWNER):
         label = f'L_{pc:08X}:\n'
         replace(label, label + f'    {call}\n')
 
-    def slot_reads(lo, hi, reg, count, getter='source_actor'):
+    def slot_reads(lo, hi, reg, count):
         read = f'ld32((c.r[{reg}].w[0]))'
-        value = f'{namespace}::{getter}(c.r[{reg}].w[0])'
+        value = f'{namespace}::source_actor(c.r[{reg}].w[0])'
         def rewrite(original):
             if original.count(read) != count:
                 raise ValueError(f'field actor registry source input drift at {lo:08X}')
@@ -298,7 +309,7 @@ def instrument_scene_registry(source, owner=SCENE_OWNER):
                 raise ValueError(f'field actor registry publication drift at {lo:08X}')
             return original.replace(before, after)
         alter(lo, hi, publisher)
-    slot_reads(0x1af0a8, 0x1af104, 14, 1, 'checked_player_candidate')
+    slot_reads(0x1af0a8, 0x1af104, 14, 1)
     slot_reads(0x1af194, 0x1af234, 14, 1)
     slot_reads(0x1af194, 0x1af234, 16, 5)
 

@@ -113,13 +113,6 @@ inline void source_register(std::uint32_t address, std::uint32_t actor) {
     actors.set(source_slot(address), actor);
 }
 
-inline std::uint32_t checked_player_candidate(std::uint32_t address) {
-    const unsigned slot = source_slot(address);
-    // The source clamps to the inclusive boundary 30. Its validation callback
-    // receives that first adjacent room-registry pointer on this route.
-    return slot == slot_count ? ld32(original_base + 4 * slot_count) : actor_at(slot);
-}
-
 // Skip vacant slots (or occupied slots while allocating), preserving the
 // scheduler boundary of the still-recompiled caller if reached. A yield can
 // change membership before the next accepted slot is selected.
