@@ -25,6 +25,11 @@ class WorldMeshCache {
     }
 
 public:
+    bool contains_geometry(const Geometry &geometry) const {
+        const auto found=by_geometry_.find(&geometry);
+        return found!=by_geometry_.end() && !found->second.expired();
+    }
+
     template<class Create>
     std::shared_ptr<const Mesh> get(const Key &key, const std::shared_ptr<const Geometry> &geometry, Create create) {
         auto [entry, inserted] = entries_.try_emplace(key);

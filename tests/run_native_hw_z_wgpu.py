@@ -81,6 +81,16 @@ def main():
                     print(f'{seed}/{route} {line}', flush=True)
             results.append(image.read_bytes())
         assert results[0] == results[1], f'{seed}: paired attachment and reconciled authored depth differ'
+    meshes = []
+    for route in ('paired', 'sync'):
+        image = out / f'cold-world-{route}'
+        result = subprocess.run([binary, image, route, 'mesh-only'], env=env,
+                                capture_output=True, text=True, timeout=120)
+        if result.returncode or 'Validation Error' in result.stderr or 'on Vulkan' not in result.stdout + result.stderr:
+            raise RuntimeError(f'cold World/{route} exit {result.returncode}\n{result.stdout}{result.stderr}')
+        print(result.stdout, end='', flush=True)
+        meshes.append(image.read_bytes())
+    assert meshes[0] == meshes[1], 'batched and first-use meshes must render identical RGBA8/R32Uint/Depth32Float'
     for layout in ('32', '16s'):
         results = []
         for authored in ('snapshot', 'in-place'):

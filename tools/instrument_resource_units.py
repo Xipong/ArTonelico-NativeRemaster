@@ -79,6 +79,7 @@ def instrument_memset(text):
 
 from instrument_scene_units import (
     QMAP_OWNER, QMAP_SPANS, instrument_qmap_atlas, QMAP_FIELD_BASIS, instrument_qmap_field_basis,
+    validate_qmap_field_projection,
     WORLD_FREE_OWNER, WORLD_FREE_SPAN, instrument_world_free,
     FIELD_CAMERA_OWNER, FIELD_CAMERA_SPANS, FIELD_CAMERA_HOOKS, LOOK_AT_CAMERA_OWNER,
     instrument_field_camera, instrument_look_at_camera, validate_field_camera,
@@ -251,6 +252,7 @@ def validate(files, elf):
     instrument_qmap_atlas(files[QMAP_OWNER].decode(), image)
     instrument_world_free(files[WORLD_FREE_OWNER].decode(),image)
     validate_field_camera(files,image)
+    validate_qmap_field_projection(files[SCENE_OWNER].decode(),image)
     instrument_qmap_field_basis(files[CAPTURE_OWNER].decode(),image)
     for owner, lo, hi, aot_hash, elf_hash in CAPTURE_SPANS:
         if sha(block(files[owner].decode(),lo,hi).encode())!=aot_hash or sha(image.read(lo,hi-lo))!=elf_hash:
@@ -441,7 +443,7 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                **{f'{pc:08X}':'native live scene actor registry query; original lifecycle and resumed loops retained' for pc in SCENE_QUERIES},
                '00128728':'source actor part completion and serialized submission advance',
                '00127ABC':'serialized source actor phase initialization before the original prologue',
-               '00127CA4':'source-owned actor geometry and pose before projection',
+               '00127CA4':'retained field HSE actor pose or ordered texture continuation before projection',
                '00127EE0':'ordered resident actor submission after original material callbacks',
                '00127EFC':'serialized actor submission continuation after material publication',
                '0015C000':'native Qmap sprite continuation owner; no projected scratch or packet geometry',

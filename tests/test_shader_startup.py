@@ -112,9 +112,29 @@ bool submit_battle_numbers(const ::at1::battle_numbers::Draw &draw) {
 bool submit_world_geometry(Cpu &cpu,unsigned depth,const scene_source::WorldDraw &draw) {
     fake::action("world");fake::check(cpu.pc==0x1234 && depth==7 && draw.resource==71,"world source changed");return true;
 }
+bool submit_world_batch(Cpu &,unsigned,std::vector<scene_source::WorldDraw> &&) {
+    throw std::runtime_error("startup must register, not execute, the World batch callback");
+}
+bool submit_world_retained(Cpu &,unsigned,const std::shared_ptr<const at1_geometry::WorldBatchLease> &,
+                           const scene_source::Camera &,std::uint64_t) {
+    throw std::runtime_error("startup must register, not execute, the retained World callback");
+}
 bool submit_world_placement(Cpu &,unsigned,const std::shared_ptr<const scene_source::WorldDraw> &,
                             const std::shared_ptr<const scene_source::Camera> &,bool) {
     throw std::runtime_error("startup must register, not execute, the field placement callback");
+}
+bool submit_world_placement_batch(Cpu &,unsigned,const std::shared_ptr<const at1_geometry::WorldPlacementRoster> &,
+                                  const std::shared_ptr<const scene_source::Camera> &,std::uint64_t) {
+    throw std::runtime_error("startup must register, not execute, the placement batch callback");
+}
+bool submit_world_actor(Cpu &,unsigned,const std::shared_ptr<const at1_geometry::WorldPlacementRoster> &,
+                        const std::shared_ptr<const scene_source::Camera> &,std::uint64_t,
+                        const scene_source::WorldActorPose &) {
+    throw std::runtime_error("startup must register, not execute, the actor pose callback");
+}
+bool submit_world_ordered_part(Cpu &,unsigned,const std::shared_ptr<const scene_source::WorldDraw> &,
+                               const std::shared_ptr<const scene_source::Camera> &,std::uint64_t) {
+    throw std::runtime_error("startup must register, not execute, the ordered actor part callback");
 }
 void finish_field_placements() {
     throw std::runtime_error("startup must register, not execute, the field placement finish callback");
@@ -135,6 +155,9 @@ bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue
 }
 bool prepare_world_geometry(const scene_source::WorldMeshResource &mesh) {
     fake::action("mesh");return mesh.resource==71 && mesh.lifetime==23;
+}
+bool prepare_world_geometry_batch(at1_geometry::WorldMeshBatch &&meshes) {
+    fake::action("mesh-batch");return meshes.size()==2 && meshes[0].resource==71 && meshes[1].lifetime==23;
 }
 
 namespace gpu {
@@ -222,8 +245,13 @@ int main(int argc, char **argv) {
         const bool native_ink = !refused;
         namespace world = ps2::at1_geometry;
         check(bool(world::world_submit.load())==native_ink && bool(world::world_material.load())==native_ink &&
+              bool(world::world_batch_submit.load())==native_ink && bool(world::world_placement_batch_submit.load())==native_ink &&
+              bool(world::world_retained_submit.load())==native_ink &&
+              bool(world::world_actor_submit.load())==native_ink &&
+              bool(world::world_ordered_part_submit.load())==native_ink &&
               bool(world::world_retire.load())==native_ink && bool(world::world_uv_prepare.load())==native_ink &&
               bool(world::world_uv_resolve.load())==native_ink && bool(world::world_mesh_prepare.load())==native_ink &&
+              bool(world::world_mesh_prepare_batch.load())==native_ink &&
               bool(ps2::at1_tim2_transfer::submit.load())==native_ink &&
               bool(ps2::at1_tim2_transfer::retire.load())==native_ink &&
               bool(ps2::at1_backdrop_source::surface_submit.load())==native_ink &&
@@ -249,6 +277,7 @@ int main(int argc, char **argv) {
             check(world::world_uv_resolve.load()(inputs,outputs) && outputs[0]==std::array<std::uint32_t,2>{13,29},"UV result lost");
             ps2::scene_source::WorldMeshResource mesh;mesh.resource=71;mesh.lifetime=23;
             check(world::world_mesh_prepare.load()(mesh),"registered mesh preparation failed");
+            check(world::world_mesh_prepare_batch.load()({mesh,mesh}),"registered mesh batch preparation failed");
             ::at1::native_ui::Canvas canvas;canvas.x=17;canvas.width=canvas.height=1;canvas.rgba={0x81234567};
             check(::at1::native_ui::submitter.load()(std::move(canvas)),"registered canvas submission failed");
             ::at1::native_ui::Glyph glyph;
@@ -257,7 +286,7 @@ int main(int argc, char **argv) {
             check(::at1::window_ui::submitter.load()(std::move(window)),"registered window submission failed");
             ::at1::battle_numbers::Draw number;number.frame=97;number.texture.image.object=19;
             check(::at1::battle_numbers::submitter.load()(number),"registered battle number submission failed");
-            check(fake::events==std::vector<std::string>{"world","material","retire","uv-prepare","uv-resolve","mesh","canvas","glyph","window","battle"},
+            check(fake::events==std::vector<std::string>{"world","material","retire","uv-prepare","uv-resolve","mesh","mesh-batch","canvas","glyph","window","battle"},
                   "requested startup actions were dropped, reordered or duplicated");
         } else check(fake::events.empty(),"refused startup executed renderer actions");
         check(::at1::hud_source::source_frame() == (native_ink ? 78 : 0),

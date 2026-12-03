@@ -701,36 +701,16 @@ void verify_retained_visibility(const ps2::renderer::gpu::DisplaySource &src, co
     advance(16ms);
     fake::poll_completed_index=oldest;
 
-    if (post::enabled()) {
-        std::lock_guard lock(fake::mutex);
-        fake::block=true;
-        fake::release=false;
-    }
+    fake::PresentGate gate(post::enabled());
     const auto presents=fake::presents;
     const auto waits=fake::waited.size();
-    try {
-        const auto result=present_scheduled_picture(true,false);
-        check(result==(post::enabled()?PictureAdmission::pending:PictureAdmission::completed),
-              "idle repeat did not resume after the oldest GPU work completed");
-        if (post::enabled()) {
-            std::unique_lock lock(fake::mutex);
-            check(fake::cv.wait_until(lock,system_clock::now()+seconds(3),[]{return fake::inside_present;}),
-                  "admitted repeat did not reach native present");
-            lock.unlock();
-            check(present_scheduled_picture(true,false)==PictureAdmission::pending && fake::acquisitions==acquired+4,
-                  "in-flight native repeat allowed a second drawable");
-        }
-    } catch (...) {
-        std::lock_guard lock(fake::mutex);
-        fake::release=true;
-        fake::cv.notify_all();
-        throw;
-    }
-    {
-        std::lock_guard lock(fake::mutex);
-        fake::release=true;
-        fake::cv.notify_all();
-    }
+    const auto result=present_scheduled_picture(true,false);
+    check(result==(post::enabled()?PictureAdmission::pending:PictureAdmission::completed),
+          "idle repeat did not resume after the oldest GPU work completed");
+    gate.inspect_and_release("admitted repeat did not reach native present",[&] {
+        check(present_scheduled_picture(true,false)==PictureAdmission::pending && fake::acquisitions==acquired+4,
+              "in-flight native repeat allowed a second drawable");
+    });
     post::drain();
     check(fake::presents==presents+1 && fake::acquisitions==acquired+4 &&
           fake::waited.size()==waits && fake::events().size()==1 && fake::seal_calls==seals,
@@ -1294,12 +1274,18 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
     g_shader_backend="vulkan";
     const bool scheduled_rate=scenario.starts_with("hz");
     const bool phase_offset=scenario=="hz360-phase-offset";
+    const bool vulkan_fifo=scenario=="hz240-vulkan-fifo";
     const bool cross_source=scenario=="acquire-cross-source";
     const bool cross_capped=scenario=="acquire-cross-capped";
     const auto hz=scheduled_rate ? std::atoi(scenario.data()+2) : 240;
     hp::set_interpolation_hz(hz);
     at1::window_ui::publish_display({1280,720,1280,720,1});
-    set_scheduled_presentation(true);
+    static std::atomic<unsigned> acquire_wakes{};
+    if (vulkan_fifo) {
+        g_present_mode=At1HalPresentMode_Fifo;
+        g_surface_target.kind=SurfaceTarget::Win32;
+    }
+    set_scheduled_presentation(true,vulkan_fifo ? +[] { ++acquire_wakes; } : nullptr);
     set_scheduled_surface_visible(true);
     hp::boundary.configure(hz);
     edge.configure_motion(hp::boundary.effective_motion_rate(hz));
@@ -1529,6 +1515,26 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
     }
     fake::expect_ack(2,pending,true);
     check(!g_pending_present_source && !fake::outstanding_image,"canonical source or drawable remained owned");
+    if (vulkan_fifo) {
+        check(acquire_wakes==0 && fake::presents==3 && fake::acquisitions==3 && motion::shown==1,
+              "motion endpoints and the interior lost their surface turns");
+        const auto untracked_frame=right_frame+1;
+        fake::no_motion_source=untracked_frame;
+        const auto next=last+scheduled_interval;
+        submit(untracked_frame,last+1ms,next,60,right_epoch,ee_a+2*ee_span);
+        advance(next);
+        check(present_scheduled_picture(false,false)==PictureAdmission::pending,
+              "source without a motion certificate did not use independent acquire");
+        const auto until=std::chrono::high_resolution_clock::now()+3s;
+        while ((!acquire_wakes.load() || !scheduled_picture_available()) &&
+               std::chrono::high_resolution_clock::now()<until) std::this_thread::yield();
+        check(acquire_wakes==1 && present_scheduled_picture(false,false)==PictureAdmission::completed,
+              "independent acquire did not release its own source turn");
+        fake::expect_ack(3,ps2::native_pointer_source(right_epoch,untracked_frame),true);
+        check(fake::presents==4 && fake::acquisitions==4 && fake::texture_releases==4 && !fake::outstanding_image,
+              "independent acquire consumed an extra drawable");
+        set_scheduled_presentation(false);
+    }
     finish_motion_output();
     std::printf("native runtime motion %.*s: PASS\n",int(scenario.size()),scenario.data());
 }

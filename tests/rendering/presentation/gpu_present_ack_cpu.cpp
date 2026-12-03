@@ -19,8 +19,11 @@ ps2::renderer::gpu::hw::SceneMotionFrame take_scene(std::uint64_t,std::uint64_t)
 #include <stdexcept>
 
 namespace fake {
-int checks = 0;
-void check(bool ok, const char *why) { ++checks; if (!ok) throw std::runtime_error(why); }
+std::atomic<int> checks{};
+void check(bool ok, const char *why) {
+    checks.fetch_add(1,std::memory_order_relaxed);
+    if (!ok) throw std::runtime_error(why);
+}
 struct Ack {
     std::uint64_t frame;
     bool success;
@@ -39,7 +42,42 @@ template<class Handle> void release_overlay(Handle handle) {
     check(reinterpret_cast<std::uintptr_t>(handle)>1000,"released an invalid overlay resource");
     ++overlay_released;
 }
-bool block = false, inside_present = false, release = false;
+bool inside_present{};
+std::thread::id present_gate_owner;
+class PresentGate {
+public:
+    explicit PresentGate(bool enabled=true):armed_(enabled) {
+        if (!armed_) return;
+        std::lock_guard lock(mutex);
+        present_gate_owner=std::this_thread::get_id();
+    }
+    PresentGate(const PresentGate &)=delete;
+    PresentGate &operator=(const PresentGate &)=delete;
+    ~PresentGate() {
+        if (!armed_) return;
+        std::lock_guard lock(mutex);
+        open();
+    }
+
+    void inspect_and_release(const char *failure,auto inspect) {
+        if (!armed_) return;
+        std::unique_lock lock(mutex);
+        // The fixture can freeze steady_clock to control rendering deadlines.
+        const auto until=std::chrono::system_clock::now()+std::chrono::seconds(3);
+        check(cv.wait_until(lock,until,[]{return inside_present;}),failure);
+        lock.unlock();
+        inspect();
+        lock.lock();
+        open();
+    }
+private:
+    void open() {
+        present_gate_owner={};
+        armed_=false;
+        cv.notify_all();
+    }
+    bool armed_;
+};
 int presents = 0, texture_releases = 0, view_releases = 0, acquisitions = 0, submissions = 0;
 unsigned surface_configures = 0;
 std::vector<At1HalCommandBuffer> submitted_commands;
@@ -65,6 +103,12 @@ struct NativeFinish {
     At1HalEncoder encoder{};
     bool entered{},released{};
 } native_finish;
+struct NativeAcquire {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool block{},entered{},release{};
+} native_acquire;
+bool discard_for_resize{};
 std::size_t world_pending_draws{};
 std::uintptr_t encoder_id=20000;
 bool queue_empty = true;
@@ -164,6 +208,15 @@ void native_pointer_presented(std::uint64_t frame,bool success,bool source_viewp
 
 extern "C" {
 void at1HalSurfaceGetCurrentTexture(At1HalSurface, At1HalBool, At1HalSurfaceTexture *out) {
+    {
+        auto &gate=fake::native_acquire;
+        std::unique_lock lock(gate.mutex);
+        if (gate.block) {
+            gate.entered=true;
+            gate.cv.notify_all();
+            if (!gate.cv.wait_for(lock,std::chrono::seconds(3),[&] { return gate.release; })) std::abort();
+        }
+    }
     fake::check(!fake::outstanding_image, "next acquire while previous image is outstanding");
     ++fake::acquisitions;
     out->status = fake::acquire;
@@ -185,9 +238,15 @@ At1HalTextureView at1HalTextureCreateView(At1HalTexture texture, const At1HalTex
 }
 At1HalStatus at1HalSurfacePresent(At1HalSurface) {
     std::unique_lock lock(fake::mutex);
-    fake::inside_present = true;
-    fake::cv.notify_all();
-    if (fake::block) fake::cv.wait(lock, [] { return fake::release; });
+    if (fake::present_gate_owner==std::this_thread::get_id())
+        throw std::runtime_error("blocked surface present reached the render owner");
+    fake::inside_present=true;
+    if (fake::present_gate_owner!=std::thread::id{}) {
+        fake::cv.notify_all();
+        const auto until=std::chrono::system_clock::now()+std::chrono::seconds(5);
+        if (!fake::cv.wait_until(lock,until,[]{return fake::present_gate_owner==std::thread::id{};}))
+            throw std::runtime_error("test did not release the blocked surface present");
+    }
     fake::check(fake::outstanding_image, "present without an admitted acquired image");
     fake::outstanding_image = false;
     ++fake::presents;
@@ -197,7 +256,10 @@ At1HalStatus at1HalSurfacePresent(At1HalSurface) {
         ps2::renderer::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
     return fake::present_status;
 }
-void at1HalSurfaceConfigure(At1HalSurface, const At1HalSurfaceConfiguration *) { ++fake::surface_configures; }
+void at1HalSurfaceConfigure(At1HalSurface, const At1HalSurfaceConfiguration *) {
+    fake::check(!fake::outstanding_image,"reconfigured before retiring an acquired texture");
+    ++fake::surface_configures;
+}
 void at1HalTextureViewRelease(At1HalTextureView) { ++fake::view_releases; }
 void at1HalBindGroupAddRef(At1HalBindGroup) {}
 void at1HalBindGroupRelease(At1HalBindGroup handle) { if (reinterpret_cast<std::uintptr_t>(handle)>1000) fake::release_overlay(handle); }
@@ -212,7 +274,8 @@ void at1HalTextureRelease(At1HalTexture texture) {
     fake::check(!fake::lose_on_view && fake::present_status!=At1HalStatus_Error, "invalid post-error discard crossed the C ABI");
     // A failed view is an explicit discard in this fixture; a successful view
     // must reach native present, not be abandoned by a late cap veto.
-    fake::check(!fake::outstanding_image || fake::missing_view, "acquired image released without present/discard");
+    fake::check(!fake::outstanding_image || fake::missing_view || fake::discard_for_resize,
+                "acquired image released without present/discard");
     fake::outstanding_image = false;
     ++fake::texture_releases;
     if (fake::trace_present_completion) fake::present_completion_steps.push_back("release");
@@ -550,6 +613,116 @@ int main(int argc, char **argv) {
             }
             if (std::string_view(argv[1]) == "source-history") { verify_source_history(src); return 0; }
             if (std::string_view(argv[1]) == "clocked-originals") { verify_clocked_originals(src); return 0; }
+            if (const std::string_view scenario=argv[1]; scenario.starts_with("vulkan-fifo-acquire")) {
+                using namespace std::chrono_literals;
+                constexpr std::uint64_t frame=140;
+                static std::atomic<unsigned> wakes{};
+                auto &edge=host_presentation::source_edge;
+                const bool resized=scenario=="vulkan-fifo-acquire-resize";
+                const bool older=scenario=="vulkan-fifo-acquire-older";
+                const bool reset=scenario=="vulkan-fifo-acquire-reset";
+                const bool device_lost=scenario=="vulkan-fifo-acquire-device-lost";
+                constexpr auto period=16'666'666ns;
+                const auto first=PresentationClock::time_point(10s);
+                g_shader_backend="vulkan";
+                g_present_mode=At1HalPresentMode_Fifo;
+                g_surface_target.kind=SurfaceTarget::Win32;
+                check(post::mode()==0,"fixture must exercise the independent acquire owner");
+                set_scheduled_presentation(true,+[] { ++wakes; });
+                set_scheduled_surface_visible(true);
+                host_presentation::boundary.configure(older ? 60 : 0);
+                if (older) {
+                    fake::slow_fixture=true;
+                    fake::time_ns=first.time_since_epoch().count();
+                    edge.configure_motion(0,1,true);
+                }
+                const auto stamp=[&](std::uint64_t source,PresentationClock::time_point at) {
+                    edge.defer(source);
+                    if (older) edge.time_motion_source(edge.timing_epoch(),source,at,period);
+                    check(present(src,published_frame(source)),"source was not sealed");
+                    check(edge.release(source),"source turn was not eligible");
+                };
+                stamp(frame,first);
+                if (older) {
+                    fake::time_ns=(first+period-500us).time_since_epoch().count();
+                    stamp(frame+1,first+period);
+                    fake::time_ns=(first+period+100us).time_since_epoch().count();
+                    check(pending_original_frame()==frame && g_picture.frame==frame+1,
+                          "fixture did not create an older retained original");
+                }
+                auto &gate=fake::native_acquire;
+                gate.block=true;
+                fake::lose_on_acquire=device_lost;
+                check(present_scheduled_picture(false,false)==PictureAdmission::pending,
+                      "driver acquire parked the render owner");
+                {
+                    std::unique_lock lock(gate.mutex);
+                    check(gate.cv.wait_for(lock,std::chrono::seconds(3),[&] { return gate.entered; }),
+                          "worker did not enter acquire");
+                }
+                if (older) fake::time_ns=(first+period*4).time_since_epoch().count();
+                check(!prepared_original().token && hold_for_canonical_present() &&
+                          pending_original_frame()==frame && !scheduled_picture_available(),
+                      "pending acquire did not preserve the exact original for its drawable");
+                const auto before=fake::submissions;
+                submit(); // same queue remains available to non-surface native work
+                check(fake::submissions==before+1 && fake::events().empty(),
+                      "queue credit or ACK crossed the unresolved surface call");
+                {
+                    std::lock_guard lock(gate.mutex);
+                    gate.release=true;
+                    gate.block=false;
+                    gate.cv.notify_all();
+                }
+                if (resized) {
+                    fake::discard_for_resize=true;
+                    resize_surface(1024,768);
+                    fake::discard_for_resize=false;
+                    check(fake::surface_configures==1 && fake::texture_releases==1 &&
+                              !fake::outstanding_image && pending_original_frame()==frame &&
+                              fake::events().empty(),
+                          "resize lost the pending source or kept the obsolete drawable");
+                    check(present_scheduled_picture(false,false)==PictureAdmission::pending,
+                          "source on new surface could not retry its exact acquire");
+                }
+                if (reset) {
+                    fake::discard_for_resize=true;
+                    reset_presentation();
+                    fake::discard_for_resize=false;
+                    fake::expect_ack(1,frame,false);
+                    check(!fake::outstanding_image && !hold_for_canonical_present(),
+                          "reset left an obsolete drawable or held original");
+                    stamp(frame+1,first+period);
+                    wakes.store(0);
+                    check(present_scheduled_picture(false,false)==PictureAdmission::pending && fake::surface_configures==1,
+                          "first source after reset attempted to reuse the abandoned swapchain");
+                }
+                const auto until=std::chrono::high_resolution_clock::now()+std::chrono::seconds(3);
+                const auto wake_count=unsigned(resized ? 2 : 1);
+                while ((!scheduled_picture_available() || wakes<wake_count) &&
+                       std::chrono::high_resolution_clock::now()<until) std::this_thread::yield();
+                check(wakes>=wake_count &&
+                          present_scheduled_picture(false,false)==PictureAdmission::completed,
+                      "ready drawable did not wake and complete its exact presentation");
+                fake::expect_ack(1+unsigned(reset),frame+unsigned(reset),true);
+                if (older) {
+                    fake::time_ns=(first+period*5).time_since_epoch().count();
+                    check(scheduled_picture_available() && pending_original_frame()==frame+1 &&
+                              present_scheduled_picture(false,false)==PictureAdmission::pending,
+                          "old acquire did not leave the successor its own turn");
+                    while ((!scheduled_picture_available() || wakes<2) &&
+                           std::chrono::high_resolution_clock::now()<until) std::this_thread::yield();
+                    check(present_scheduled_picture(false,false)==PictureAdmission::completed,
+                          "successor needed a second surface turn");
+                    fake::expect_ack(2,frame+1,true);
+                }
+                check(fake::presents==1+int(older) && fake::acquisitions==1+int(resized || older || reset) &&
+                          fake::texture_releases==fake::acquisitions && !hold_for_canonical_present(),
+                      "surface acquire leaked or used an extra present turn");
+                set_scheduled_presentation(false);
+                std::puts("Vulkan FIFO canonical acquire: independent queue, exact ACK and drawable retirement PASS");
+                return 0;
+            }
             if (std::string_view(argv[1]) == "canonical-worker-turn") {
                 constexpr std::uint64_t frame = 140;
                 static std::atomic<unsigned> wakes{};
@@ -721,20 +894,15 @@ int main(int argc, char **argv) {
             // Surface present is blocked after handover, while the EE advances.
             constexpr std::uint64_t frame_a = (std::uint64_t{1} << 40) + 100;
             constexpr std::uint64_t frame_b = frame_a + 1;
-            { std::lock_guard lock(fake::mutex); fake::block = true; fake::release = false; }
+            fake::PresentGate gate;
             fake::latest_ee_frame = frame_a;
             check(present(src, published_frame(frame_a)), "async GPU present must preserve handled=true");
-            {
-                std::unique_lock lock(fake::mutex);
-                check(fake::cv.wait_for(lock, std::chrono::seconds(3), [] { return fake::inside_present; }), "submit worker did not reach surface present");
-                check(fake::acks.empty(), "async submission is not presentation");
+            gate.inspect_and_release("submit worker did not reach surface present",[&] {
+                check(fake::events().empty(), "async submission is not presentation");
                 fake::latest_ee_frame = frame_b; // callback must not read this newer clock
-                fake::release = true;
-                fake::cv.notify_all();
-            }
+            });
             post::drain();
             fake::expect_ack(++expected, frame_a, true);
-            { std::lock_guard lock(fake::mutex); fake::block = false; }
             check(present(src, published_frame(frame_b)), "second async frame rejected");
             post::drain();
             fake::expect_ack(++expected, frame_b, true);
@@ -863,9 +1031,7 @@ int main(int argc, char **argv) {
             fake::scene_wide=promoted;
             fake::expected_window_frame=frame;fake::expected_window_receipt=true;
             const auto display_count = fake::seal_calls;
-            if(post::enabled()) {
-                std::lock_guard lock(fake::mutex);fake::block=true;fake::release=false;
-            }
+            fake::PresentGate gate(post::enabled());
             check(present(src, published_frame(frame),1),"wide-source native presentation not handled");
             check(fake::seal_calls == display_count + 1,
                   "native picture must seal exactly once");
@@ -873,17 +1039,13 @@ int main(int argc, char **argv) {
                   "native chart lost its exact source geometry");
             check(g_picture.blit[5]==(promoted?1280u:960u) && g_picture.blit[6]==720,
                   "native chart used a different aspect");
-            if(post::enabled()) {
-                std::unique_lock lock(fake::mutex);
-                check(fake::cv.wait_for(lock,std::chrono::seconds(3),[]{return fake::inside_present;}),
-                      "wide-source async present did not reach worker");
+            gate.inspect_and_release("wide-source async present did not reach worker",[&] {
                 check(!promoted || (ui::presented(1000,9,77) && ui::presented(1000,9,77,ui::Layer::hud) &&
                           !ui::presented(1001,9,77)), "queued successor retired displayed layers before native completion");
                 // A later mutable picture cannot change the submitted job's
                 // geometry verdict. The worker owns its immutable bool/receipt.
                 g_picture.source_viewport_matches=!promoted;
-                fake::release=true;fake::cv.notify_all();
-            }
+            });
             post::drain();g_picture.source_viewport_matches=promoted;
             fake::expect_ack(++expected,frame,true,promoted);
             check(fake::window_ack_valid && ui::presented(frame,9,77),
@@ -894,7 +1056,6 @@ int main(int argc, char **argv) {
                   fake::encoded_draws[1].scissor==fake::encoded_draws[0].viewport &&
                   fake::encoded_draws[2].scissor==std::array<unsigned,4>{0,0,1280,720},
                   "canonical compositor lost scene -> fitted HUD -> full-window modal order");
-            {std::lock_guard lock(fake::mutex);fake::block=false;}
         }
         fake::expected_window_frame=0;
         fake::scene_wide.reset();
@@ -1074,20 +1235,14 @@ int main(int argc, char **argv) {
             return value;
         };
         const auto geometry_a=pointer_receipt(1080),geometry_b=pointer_receipt(1081),foreign_geometry=pointer_receipt(1090);
-        const auto block_pointer_completion=[] {
-            if(post::enabled()) {std::lock_guard lock(fake::mutex);fake::block=true;fake::release=false;}
-        };
         const auto complete_pointer=[&](const desktop_input::GeometryReceipt &geometry) {
-            if(post::enabled()) {
-                std::unique_lock lock(fake::mutex);
-                check(fake::cv.wait_for(lock,std::chrono::seconds(3),[]{return fake::inside_present;}),
-                      "retained pointer job did not reach delayed native present");
+            fake::PresentGate gate(post::enabled());
+            scheduled(false);
+            gate.inspect_and_release("retained pointer job did not reach delayed native present",[&] {
                 g_picture.pointer_geometry=foreign_geometry;
-                fake::release=true;fake::cv.notify_all();
-            }
+            });
             post::drain();
             check(fake::events().back().geometry==geometry,"completed ACK read newer mutable picture geometry");
-            {std::lock_guard lock(fake::mutex);fake::block=false;}
         };
         auto &edge=host_presentation::source_edge;
         edge.configure_motion(240);
@@ -1157,8 +1312,6 @@ int main(int argc, char **argv) {
         fake::expected_window_frame=1080;fake::expected_window_layer=ui::Layer::hud;
         const auto overlay=g_overlay;
         g_overlay.on=true;g_overlay.group=reinterpret_cast<At1HalBindGroup>(87);g_overlay.width=g_overlay.height=16;
-        block_pointer_completion();
-        scheduled(false);
         complete_pointer(geometry_a);g_picture.pointer_geometry=geometry_b;
         g_overlay=overlay;
         fake::expect_ack(++expected,1080,true);
@@ -1172,8 +1325,6 @@ int main(int argc, char **argv) {
               "older source HUD clipped the independent window overlay");
         check(g_pending_present_source.load()==1081 && !scheduled_picture_available(),"A's present stole the held B token");
         check(edge.release(1081),"B's natural edge was modified by presentation");
-        block_pointer_completion();
-        scheduled(false);
         complete_pointer(geometry_b);g_picture.pointer_geometry=geometry_b;
         fake::expect_ack(++expected,1081,true);
         check(!ui::presented(1080,10,77,ui::Layer::hud) &&
@@ -1255,7 +1406,7 @@ int main(int argc, char **argv) {
             check(fake::submitted_commands.size()==before+turns,"lost or repeated GPU command");
         }
         check(fake::texture_releases >= fake::view_releases, "surface texture ownership mismatch");
-        std::printf("GPU presentation acknowledgement CPU: PASS (mode=%d; %d assertions; %zu acks)\n", post::mode(), fake::checks, expected);
+        std::printf("GPU presentation acknowledgement CPU: PASS (mode=%d; %d assertions; %zu acks)\n", post::mode(), fake::checks.load(std::memory_order_relaxed), expected);
         return 0;
     } catch (const std::exception &e) {
         std::fprintf(stderr, "GPU presentation acknowledgement CPU: FAIL: %s\n", e.what());

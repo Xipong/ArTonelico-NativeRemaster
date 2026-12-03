@@ -869,6 +869,241 @@ void overlapping_coverage_pixels() {
     std::puts("PASS PC coverage: fragmented and joined FB_ONLY/ZB_ONLY/RGB_ONLY geometry preserve ordered RGBA and strict D32.");
 }
 
+void additive_depth_only_rejection() {
+    // At full RGB weight, the forward/reverse blend is byte exact. A rejected
+    // texel contributes no RGB but holds back the later tied surface.
+    for (const auto blend:{Blend::add,Blend::reverse}) {
+        initialize(PSMCT24);
+        Layer base;base.z=120;base.color=0x9a628460u;
+        Layer mixed;
+        mixed.blend=blend;mixed.alpha_test=true;mixed.alpha_fail=2;mixed.compare=3;mixed.z=200;
+        mixed.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5432ull;
+        mixed.texels={0x80204030u,0x38204030u,0x38206028u,0x80206028u};
+        Layer tied;tied.z=200;tied.compare=3;tied.color=0x40e020c0u;
+        const std::array layers{base,mixed,tied};
+        std::vector<Recipe> recipes;
+        for (unsigned i=0;i<layers.size();++i) recipes.push_back(recipe(layers[i],PSMCT24,i+1));
+        const auto indirect=std::exchange(g_gpu.world_indirect,false);
+        const auto tracking=std::exchange(pc_track_materials,true);
+        const auto begin=pc_material_draws;
+        const auto actual=render(recipes);
+        g_gpu.world_indirect=indirect;
+        pc_track_materials=tracking;
+        oracle(actual,layers,PSMCT24,"additive/subtractive ZB_ONLY zero-contribution RGB",0);
+        const auto draws=pc_material_draws-begin;
+        need(draws==layers.size(),"each RGB-only ZB_ONLY material uses one native draw");
+        std::cout<<"PASS RGB-preserving ZB_ONLY "<<(blend==Blend::add?"additive":"subtractive")
+                 <<" ordered RGBA and D32; "<<draws<<" native draws.\n";
+    }
+}
+
+void atlas_framebuffer_only_coverage() {
+    // The full decoded image mixes alpha. The first, second, and third charts
+    // respectively have only accepted samples, only rejected samples, and a
+    // rejected bilinear neighbor just outside the author-supplied V rows.
+    constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x50434d4154ull;
+    constexpr auto palette=image+1;
+    constexpr unsigned texture_width=32,texture_height=16;
+    constexpr unsigned opaque=0x80684828u,fringe=0x20684828u;
+    std::array<std::uint8_t,texture_width*texture_height> indices{};
+    for (unsigned y=0;y<texture_height;++y) for (unsigned x=0;x<texture_width;++x)
+        indices[y*texture_width+x]=x<8 || (x>=16 && x<24 && y<8) ? 1u : 2u;
+    std::array<unsigned,256> entries{};
+    entries[1]=opaque;entries[2]=fringe;
+    constexpr unsigned depth_format=0x3au; // Z16S, as in the field source.
+    for (const unsigned format:{0x13u,0x1bu}) for (unsigned block=0;block<3;++block) {
+        initialize(PSMCT24,width,height,depth_format);
+        gpu::publish_image({{image,0,0},texture_width,texture_height,format,indices});
+        gpu::publish_image({{palette,0,0},256,1,PSMCT32,
+            {reinterpret_cast<const std::uint8_t *>(entries.data()),sizeof entries}});
+
+        Layer leaf;
+        leaf.z=200;leaf.color=0x80808080u;leaf.blend=Blend::over;
+        leaf.alpha_test=true;leaf.alpha_fail=1;leaf.reference=96;
+        const auto top=0u,bottom=block==2 ? 7u : 15u;
+        const auto left=block*8;
+        auto draw=recipe(leaf,PSMCT24,1,depth_format);
+        auto geometry=std::make_shared<scene_source::WorldGeometry>(*draw.source.geometry);
+        geometry->topology=scene_source::WorldTopology::strip;
+        geometry->vertices[3]=geometry->vertices[4];
+        geometry->vertices.resize(4);
+        geometry->count=4;
+        for (auto &vertex:geometry->vertices) {
+            vertex.uv[0]=format==0x13u ? left+vertex.uv[0]*8 : left+1+vertex.uv[0]*6;
+            vertex.uv[1]=top+vertex.uv[1]*(bottom+1);
+        }
+        draw.source.geometry=std::move(geometry);
+        if (format==0x13u) draw.source.atlas_cell=std::array{int(left),int(top),int(left+7),int(bottom)};
+        // Use the authored kind 3 quad to isolate atlas coverage from the kind 1 partition.
+        else draw.source.resource=scene_source::field_qmap_resource|0x0003000000110020ull;
+        draw.source.prim|=16u|256u;
+        draw.source.image_source={image,0,0};
+        draw.source.palette_source={{palette,0,0},0,256,0,0,scene_source::PaletteSource::Order::linear};
+        draw.state.prim=draw.source.prim;
+        auto &context=draw.state.ctx[0];
+        context.clamp=1u|(1u<<2);
+        if (format==0x13u) context.clamp=2u|(1u<<2)|(std::uint64_t(left)<<4)|(std::uint64_t(left+7)<<14);
+        context.tex0=(1ull<<14)|(std::uint64_t(format)<<20)|(5ull<<26)|(4ull<<30)|(1ull<<34);
+        context.tex1=(1u<<5)|(1u<<6);
+
+        const auto indirect=std::exchange(g_gpu.world_indirect,false);
+        const auto tracking=std::exchange(pc_track_materials,true);
+        const auto begin=pc_material_draws;
+        const auto actual=render({draw});
+        const auto draws=pc_material_draws-begin;
+
+        // Feed the same sampler and texels through a source without the Qmap
+        // coverage proof. That route keeps both outcomes for exact comparison.
+        draw.source.resource=1001;draw.source.instance=1001;draw.source.atlas_cell.reset();
+        const auto baseline_begin=pc_material_draws;
+        const auto baseline=render({draw});
+        const auto baseline_draws=pc_material_draws-baseline_begin;
+        g_gpu.world_indirect=indirect;
+        pc_track_materials=tracking;
+        need(actual.color==baseline.color && actual.depth==baseline.depth,
+             "single-coverage atlas output must exactly match dual coverage for RGBA8 and D32");
+        if (block<2) {
+            leaf.color=block==0 ? opaque : fringe;
+            oracle(actual,std::span(&leaf,1),PSMCT24,"sealed atlas FB_ONLY retains exact color and depth",0);
+        } else {
+            const auto upper=5*width+10,lower=43*width+10;
+            need(actual.color[upper]==compose(background,opaque,Blend::over,PSMCT24) &&
+                 actual.depth[upper]==200*depth_unit,"atlas bright interior writes exact color and depth");
+            // v=7.9; the neighboring row has alpha 32. The original filter
+            // rounds 128*.6+32*.4 to 90, which fails the authored alpha test.
+            const auto edge=(90u<<24)|(fringe&0xffffffu);
+            const auto expected=compose(background,edge,Blend::over,PSMCT24);
+            const auto channels=std::array{0u,8u,16u};
+            need(actual.depth[lower]==0.f && (actual.color[lower]>>24)==(background>>24) &&
+                 std::all_of(channels.begin(),channels.end(),[&](unsigned shift) {
+                     const auto a=int((actual.color[lower]>>shift)&255u),b=int((expected>>shift)&255u);
+                     return std::abs(a-b)<=1;
+                 }),"outside bilinear atlas row still affects the original RGB and depth gate");
+        }
+        if (!(block<2 ? draws==1 && baseline_draws>draws : draws==baseline_draws)) {
+            std::cerr<<"atlas coverage format="<<format<<" block="<<block
+                     <<" draws="<<baseline_draws<<"->"<<draws<<'\n';
+            throw std::runtime_error("only proven atlas coverage eliminates the second draw");
+        }
+        std::cout<<"PASS atlas FB_ONLY format="<<format<<" block="<<block
+                 <<" RGBA/D32 exact draws="<<baseline_draws<<"->"<<draws<<"\n";
+    }
+}
+
+void qmap_quad_coverage_pixels() {
+    enum class Shape { regular,mirror,tilted,folded,viewport_edge,near_edge,rounded_diagonal };
+    constexpr unsigned depth_format=0x3au; // Viola field Z16S
+    constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x50434d5131ull;
+    Layer leaf;
+    leaf.x=12;leaf.y=8;leaf.w=32;leaf.h=32;leaf.z=200;
+    leaf.image=image;leaf.texels={0x80486820u,0x20803090u,0x80a04040u,0x20985070u};
+    leaf.blend=Blend::over;leaf.alpha_test=true;leaf.alpha_fail=1;
+    const auto kind_one=scene_source::field_qmap_resource|(1ull<<48);
+    const auto source=[&](Shape shape,bool qmap) {
+        auto draw=recipe(leaf,PSMCT24,1,depth_format);
+        if (qmap) draw.source.resource=kind_one|0x12000u;
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*draw.source.geometry);
+        mesh->topology=scene_source::WorldTopology::strip;
+        mesh->vertices[3]=mesh->vertices[4];
+        mesh->vertices.resize(4);mesh->count=4;
+        if (shape==Shape::folded) mesh->vertices[3].local={22.f,17.f,240.f,1.f};
+        if (shape==Shape::rounded_diagonal) mesh->vertices[3].local={28.015625f,24.015625f,200.f,1.f};
+        // render_world<1> supplies local strip corners, a billboard basis
+        // from the field context and an independent anchor from the room.
+        for (auto &vertex:mesh->vertices) {
+            vertex.local[0]-=2.f;vertex.local[1]-=1.f;
+        }
+        draw.source.space=scene_source::WorldSpace::billboard;
+        draw.source.source.anchor={2.f,1.f,0.f,1.f};
+        draw.source.source.billboard={identity[0],identity[1],identity[2]};
+        if (shape==Shape::tilted) draw.source.source.billboard[1][0]=.125f;
+        draw.source.geometry=std::move(mesh);
+        auto &camera=draw.source.source.camera;
+        if (shape==Shape::mirror) {
+            camera.projection[0][0]=-1.f;
+            camera.projection[3][0]=width;
+        }
+        if (shape==Shape::viewport_edge) camera.view[3][0]=-18.f;
+        if (shape==Shape::near_edge) {
+            camera.projection[0][3]=.03125f;
+            camera.projection[3][3]=-.5f;
+        }
+        return draw;
+    };
+    struct Drawn {Pixels pixels;unsigned calls{};};
+    const auto original=[&](Shape shape,bool qmap) {
+        initialize(PSMCT24,width,height,depth_format);
+        const auto start=pc_material_draws;
+        auto result=render({source(shape,qmap)});
+        return Drawn{std::move(result),pc_material_draws-start};
+    };
+    const auto compare=[](const Drawn &wanted,const Drawn &actual,unsigned expected,const char *label) {
+        if (wanted.pixels.color!=actual.pixels.color || wanted.pixels.depth!=actual.pixels.depth ||
+            wanted.calls!=3 || actual.calls!=expected) {
+            std::cerr<<label<<" HAL draws "<<wanted.calls<<" -> "<<actual.calls<<'\n';
+            throw std::runtime_error("Qmap quad coverage changed authored RGBA, depth, or gate ordering");
+        }
+    };
+    const auto indirect=std::exchange(g_gpu.world_indirect,false);
+    const auto tracking=std::exchange(pc_track_materials,true);
+    for (const auto shape:{Shape::regular,Shape::mirror,Shape::tilted,Shape::folded,Shape::viewport_edge,
+                           Shape::near_edge,Shape::rounded_diagonal}) {
+        const auto wanted=original(shape,false),actual=original(shape,true);
+        const bool disjoint=shape==Shape::regular || shape==Shape::mirror || shape==Shape::tilted;
+        compare(wanted,actual,disjoint ? 2 : 3,"source quad");
+        if (shape==Shape::regular) {
+            oracle(actual.pixels,std::span(&leaf,1),PSMCT24,"shared strip diagonal and nonzero FB_ONLY",1);
+            const auto failed=12u*width+32u;
+            need(actual.pixels.color[failed]!=background && actual.pixels.depth[failed]==0.f,
+                 "FB_ONLY fixture needs real color contribution without depth");
+        }
+    }
+
+    const auto sample=[&](float eye,bool qmap,bool move_anchor=false) {
+        initialize(PSMCT24,width,height,depth_format);
+        hw::scene_motion_capture(true);
+        auto draw=source(Shape::regular,qmap);
+        const auto left=queue(draw);
+        submit(encode());
+        need(left->prepared_native && left->prepared_native->ready,"Qmap retained source preparation");
+        draw.source.frame=2;draw.source.source.camera.sample=2;
+        auto &camera=draw.source.source.camera;
+        camera.eye={eye,0,0,1};camera.view=scene_camera::view_from_pose(camera.axes,camera.eye,camera.bias_zoom);
+        if (move_anchor) draw.source.source.anchor[0]+=4.f;
+        const auto right=queue(draw);
+        submit(encode());
+        auto staging=make_gen(width,height,width,height);
+        LOp opening{};opening.picture_layout=0x514d4150;
+        opening.motion_clear=std::array<std::uint8_t,4>{background&255u,(background>>8)&255u,
+            (background>>16)&255u,background>>24};
+        motion_begin_native(*staging,opening);
+        auto &frame=*staging->motion->native;
+        frame.picture=1;
+        const OrderedSceneFrame::WorldKey key{draw.source.lifetime,draw.source.instance};
+        frame.world_nodes.emplace(key,left);
+        frame.actions.emplace_back(left);
+        auto next=frame;next.identity=std::make_shared<const unsigned>(0);next.picture=2;
+        next.world_nodes.at(key)=right;
+        const auto output=::at1::wgpu_scene::HeldSceneTarget::retain({0x514d4150,width,height},
+            0x514d4150,staging->color,staging->depth,65535u);
+        need(bool(output),"retain Qmap sample target");
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        need(frame.prepare_pair(next,encoder),"prepare Qmap quad camera pair");
+        const auto before=pc_material_draws;
+        need(frame.record_sample(next,{1,2},encoder,*output),"sample Qmap quad camera pair");
+        auto result=read(encoder,output->color(),output->depth());
+        return Drawn{std::move(result),pc_material_draws-before};
+    };
+    compare(sample(-6.f,false),sample(-6.f,true),2,"sampled interior quad");
+    compare(sample(28.f,false),sample(28.f,true),3,"sampled quad crossing viewport edge");
+    compare(sample(-6.f,false,true),sample(-6.f,true,true),3,"sampled GPU anchor");
+
+    hw::scene_motion_capture(false);
+    pc_track_materials=tracking;
+    g_gpu.world_indirect=indirect;
+    std::puts("PASS Qmap quad partitions preserve exact RGBA8 and D32 in source and sampled frames.");
+}
+
 void textured_alpha_comparisons() {
     using A=AlphaTest;
     constexpr unsigned reference=64,fail_modes=4;
@@ -947,6 +1182,9 @@ void pixels() {
         run(accumulation,format,"eight transparent layers",8);
     }
     overlapping_coverage_pixels();
+    additive_depth_only_rejection();
+    atlas_framebuffer_only_coverage();
+    qmap_quad_coverage_pixels();
     textured_alpha_comparisons();
     model_pixels();
     std::puts("PASS PC materials: CT24/CT32 blends, cutouts, zero-alpha depth, crossing depths and accumulated layers.");

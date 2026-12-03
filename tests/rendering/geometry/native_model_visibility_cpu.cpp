@@ -321,6 +321,9 @@ void check_inventory_model(const char *path) {
     check(std::equal(expected.begin(),expected.end(),g_ram+native),"normalization changed emitted model data");
     check(hip_scene::next_record(native+part_offset)==native+bytes,"model part crosses its allocation");
     const auto prepared=publish(native);
+    auto &materials=hip_scene::part_materials(*prepared,shape_state);
+    check(prepared->sections.size()==1 && !materials.get(0,prepared->sections.front().address),
+          "retail Inventory Shape must inherit the active material with no section texture selector");
     unsigned vertices=0;
     for(const auto &mesh:prepared->meshes) {
         check(mesh.geometry&&mesh.geometry->topology==scene_source::WorldTopology::triangles,
@@ -330,6 +333,7 @@ void check_inventory_model(const char *path) {
     check(vertices==234,"native Inventory model lost source vertices");
 }
 
+std::vector<std::pair<std::size_t,std::shared_ptr<scene_source::WorldUvValue>>> uv_preparations;
 void long_mixed_model_sections() {
     (void)model_source(4,{3});
     at1_geometry::world_resources.clear();
@@ -338,13 +342,23 @@ void long_mixed_model_sections() {
     // continuation wrap without inventing a smaller SDK capacity.
     constexpr unsigned sections=1031;
     constexpr std::array<unsigned,7> counts{4,4,5,6,5,5,4};
+    struct SectionCoefficients { unsigned first_descriptor,source,count; };
+    std::vector<SectionCoefficients> section_coefficients;
     std::vector<std::pair<unsigned,bool>> descriptors;
     auto cursor=authored_section;
     for(unsigned section=0;section<sections;++section) {
         const auto meshes=section && section%3==0 ? 2u : 1u;
-        std::memset(g_ram+cursor,0,48);
+        const auto coefficient_count=section%5;
+        std::memset(g_ram+cursor,0,48+16*coefficient_count);
         store(g_ram+cursor+4,meshes);
-        cursor+=48;
+        store(g_ram+cursor+28,coefficient_count);
+        const auto coefficient_source=cursor+48;
+        cursor=coefficient_source+16*coefficient_count;
+        section_coefficients.push_back({cursor,coefficient_source,coefficient_count});
+        for(unsigned slot=0;slot<coefficient_count;++slot) {
+            const scene_source::Vector value{float(section),float(slot),.5f,-.5f};
+            std::memcpy(g_ram+coefficient_source+16*slot,value.data(),16);
+        }
         for(unsigned mesh=0;mesh<meshes;++mesh) {
             const auto kind=section ? (section+mesh)%7 : 4u;
             const auto count=section ? counts[kind] : 4200u;
@@ -427,18 +441,40 @@ void long_mixed_model_sections() {
     word(8,{1,0x20000000});word(9,{0,0x30000000});
     st32(program_table,hip_scene::programs[8]);hip_scene::bind_micro(micro_state);
     at1_geometry::world_submit.store(collect_resident);
+    at1_geometry::world_batch_submit.store(collect_model_group);
+    at1_geometry::world_retained_submit.store(collect_model_roster);
     at1_geometry::world_uv_prepare.store(+[](Cpu&,unsigned,const std::shared_ptr<scene_source::WorldUvValue> &value) {
+        uv_preparations.emplace_back(resident_draws.size(),value);
         return value&&value->source;
     });
     resident_draws.clear();
+    uv_preparations.clear();
     hip_scene::draw(c,shape_state);
     check(resident_draws.size()==source_batches_seen.size(),"long bank8 source draw extent");
     std::array<bool,4> consumed{};
     unsigned phase=~0u,base=0,output_offset=0;bool side=false;
     ExpectedUv sampled;
+    auto next_section=section_coefficients.begin();
+    auto next_preparation=uv_preparations.begin();
+    std::array<scene_source::Vector,4> expected_coefficients{};
+    std::memcpy(expected_coefficients.data(),g_ram+common_source+128,sizeof(expected_coefficients));
     for(unsigned m=0;m<source_batches_seen.size();++m) {
         const auto &original=source_batches_seen[m];
+        if(next_section!=section_coefficients.end() && original.descriptor==next_section->first_descriptor) {
+            for(unsigned slot=0;slot<next_section->count;++slot) {
+                const auto address=next_section->source+16*slot;
+                word(24+slot,{ld32(address),ld32(address+4)});
+                std::memcpy(expected_coefficients[slot].data(),g_ram+address,16);
+            }
+            ++next_section;
+        }
+        check(resident_draws[m].program->coefficients==expected_coefficients,
+              "native Shape lost a section coefficient or its inherited suffix");
         if(original.phase!=phase) {
+            check(next_preparation!=uv_preparations.end() && next_preparation->first==m &&
+                  next_preparation->second==resident_draws[m].program->uv,
+                  "HiP group crossed an ordered UV preparation");
+            ++next_preparation;
             phase=original.phase;base=side?572:120;side=!side;output_offset=0;
             auto input=base;
             for(unsigned j=m;j<source_batches_seen.size()&&source_batches_seen[j].phase==phase;++j) {
@@ -478,6 +514,7 @@ void long_mixed_model_sections() {
             expected[(out+4+3*i+component)&1023u]={kinds[component],{},m,i};
         output_offset+=4+3*original.count;
     }
+    check(next_preparation==uv_preparations.end(),"unexpected extra source UV preparation");
     check(std::all_of(consumed.begin(),consumed.end(),[](bool value){return value;}),
           "long bank8 did not consume raw, STQ, color and projected source values");
     for(unsigned at=0;at<expected.size();++at) {
@@ -503,9 +540,28 @@ void long_mixed_model_sections() {
         check(value->source->kind==UvKind::constant&&value->source->literal==numeric,
               "long bank8 checkpoint lost a resolved word");
     }
+    // The same large part with no sampled dependencies still keeps
+    // renderer credit bounded and preserves the identity of every draw.
+    st32(program_table,hip_scene::programs[0]);
+    hip_scene::bind_micro(micro_state);
+    auto animated_draws=std::move(resident_draws);
+    resident_draws.clear();
+    resident_publications=0;
+    hip_scene::draw(c,shape_state);
+    check(resident_draws.size()==animated_draws.size() &&
+          resident_publications>1 && resident_publications<resident_draws.size(),
+          "large HiP part failed to publish in bounded groups");
+    for(unsigned m=0;m<resident_draws.size();++m)
+        check(resident_draws[m].instance==animated_draws[m].instance &&
+              resident_draws[m].resource==animated_draws[m].resource &&
+              resident_draws[m].geometry==animated_draws[m].geometry,
+              "HiP group changed the authored order or source lease");
     at1_geometry::world_uv_resolve.store(previous_resolve);
     at1_geometry::world_submit.store(nullptr);at1_geometry::world_material.store(nullptr);
+    at1_geometry::world_batch_submit.store(nullptr);
+    at1_geometry::world_retained_submit.store(nullptr);
     at1_geometry::world_uv_prepare.store(nullptr);
+    uv_preparations.clear();
 }
 }
 

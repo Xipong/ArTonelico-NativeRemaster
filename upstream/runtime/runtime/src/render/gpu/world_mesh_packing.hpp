@@ -1,0 +1,235 @@
+#pragma once
+
+#include "at1_scene_source.hpp"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <bit>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <span>
+#include <system_error>
+#include <thread>
+
+namespace ps2::renderer::gpu::hw {
+
+struct WorldMeshTraits {
+    bool unit_w=true;
+    std::uint32_t arity=3;
+    std::uint32_t metadata_words{};
+    bool normal_prefix{};
+    bool byte_fog=true;
+    unsigned alpha_min=255,alpha_max=0;
+    float model_alpha_min=std::numeric_limits<float>::max();
+    float model_alpha_max=std::numeric_limits<float>::lowest();
+    std::array<scene_source::Vector,2> bounds{};
+    bool operator==(const WorldMeshTraits &) const = default;
+};
+
+// Validated immutable input, one nonoverlapping output range. Preparing a
+// job writes the shader layout without allocating or using the GPU owner.
+class WorldMeshPack {
+    using Topology=scene_source::WorldTopology;
+    unsigned local_count_,primitive_count_;
+    std::span<std::uint32_t> words_,vertices_;
+
+public:
+    const scene_source::WorldGeometry &geometry;
+    WorldMeshTraits traits;
+
+    explicit WorldMeshPack(const scene_source::WorldGeometry &source)
+        :local_count_(std::max(3u,source.count+source.guard_count)),geometry(source) {
+        assert(scene_source::valid_lease(geometry));
+        const auto topology=geometry.topology;
+        switch(topology) {
+        case Topology::points: primitive_count_=geometry.count;break;
+        case Topology::rectangle: case Topology::lines: primitive_count_=geometry.count/2;break;
+        case Topology::line_strip: primitive_count_=geometry.count-1;break;
+        case Topology::triangles: primitive_count_=geometry.count/3;break;
+        default: primitive_count_=geometry.count-2;break;
+        }
+        if(topology==Topology::points || topology==Topology::rectangle ||
+           topology==Topology::lines || topology==Topology::line_strip) traits.arity=6;
+        traits.normal_prefix=std::ranges::any_of(std::span(geometry.vertices).first(geometry.count),
+            [](const auto &vertex) {
+                return vertex.normal_residual!=1.f || vertex.normal_prefix!=scene_source::Vector{};
+            });
+        traits.metadata_words=local_count_*(traits.normal_prefix ? 23u : 18u);
+    }
+
+    std::size_t size() const noexcept {
+        return traits.metadata_words+(6u+traits.arity)*primitive_count_;
+    }
+    void assign(std::span<std::uint32_t> storage) noexcept {
+        words_=storage.first(traits.metadata_words+6u*primitive_count_);
+        vertices_=storage.subspan(words_.size(),traits.arity*primitive_count_);
+    }
+    std::span<const std::uint32_t> words() const noexcept {return words_;}
+    std::span<const std::uint32_t> vertices() const noexcept {return vertices_;}
+
+    void pack() noexcept {
+        const auto local_count=local_count_;
+        const auto count=geometry.count;
+        traits.bounds.fill(geometry.vertices.front().local);
+        const auto write_vector=[&](unsigned at,const scene_source::Vector &value) {
+            const auto bits=std::bit_cast<std::array<std::uint32_t,4>>(value);
+            std::ranges::copy(bits,words_.begin()+at);
+        };
+        for(unsigned i=0;i<count;++i) {
+            const auto &vertex=geometry.vertices[i];
+            traits.unit_w &= vertex.local[3]==1.f;
+            traits.byte_fog &= vertex.fog>=0.f && vertex.fog<=255.f;
+            for(unsigned axis=0;axis<3;++axis) {
+                traits.bounds[0][axis]=std::min(traits.bounds[0][axis],vertex.local[axis]);
+                traits.bounds[1][axis]=std::max(traits.bounds[1][axis],vertex.local[axis]);
+            }
+            const auto alpha=vertex.rgba>>24;
+            traits.alpha_min=std::min(traits.alpha_min,alpha);
+            traits.alpha_max=std::max(traits.alpha_max,alpha);
+            traits.model_alpha_min=std::min(traits.model_alpha_min,vertex.extra[3]);
+            traits.model_alpha_max=std::max(traits.model_alpha_max,vertex.extra[3]);
+            write_vector(i*4,vertex.local);
+            write_vector((local_count+i)*4,vertex.normal);
+            write_vector((2*local_count+i)*4,vertex.extra);
+            write_vector((3*local_count+i)*4,{vertex.uv[0],vertex.uv[1],vertex.q,vertex.uv_w});
+            words_[local_count*16+i]=vertex.rgba;
+            words_[local_count*17+i]=std::bit_cast<std::uint32_t>(vertex.fog);
+            if(traits.normal_prefix) {
+                words_[local_count*18+i]=std::bit_cast<std::uint32_t>(vertex.normal_residual);
+                write_vector(local_count*19+i*4,vertex.normal_prefix);
+            }
+        }
+        for(unsigned i=count;i<local_count;++i) {
+            const auto guard=i-count;
+            write_vector(i*4,guard<geometry.guard_count ? geometry.guard_previous[guard] : scene_source::Vector{});
+            write_vector((local_count+i)*4,{});
+            write_vector((2*local_count+i)*4,{});
+            write_vector((3*local_count+i)*4,{});
+            words_[local_count*16+i]=words_[local_count*17+i]=0;
+            if(traits.normal_prefix) {
+                words_[local_count*18+i]=0;
+                write_vector(local_count*19+i*4,{});
+            }
+        }
+        unsigned ordinal=0;
+        const auto topology=geometry.topology;
+        const auto primitive=[&](unsigned a,unsigned b,unsigned c) {
+            const auto previous=[&](unsigned distance) {
+                if(c>=distance)return c-distance;
+                const auto index=distance-c-1;
+                return index<geometry.guard_count ? count+index : c;
+            };
+            const auto parity=topology==Topology::strip && (ordinal&1u) ? 256u : 0u;
+            const std::array payload{a,b,c,previous(1),previous(2),unsigned(topology)|parity};
+            std::ranges::copy(payload,words_.begin()+traits.metadata_words+ordinal*6);
+            const auto first=vertices_.begin()+ordinal*traits.arity;
+            if(traits.arity==6)std::ranges::copy(std::array{0u,1u,2u,1u,3u,2u},first);
+            else std::ranges::copy(std::array{a,b,c},first);
+            ++ordinal;
+        };
+        switch(topology) {
+        case Topology::points:
+            for(unsigned i=0;i<count;++i)primitive(i,i,i);
+            break;
+        case Topology::rectangle: case Topology::lines:
+            for(unsigned i=0;i+1<count;i+=2)primitive(i,i+1,i+1);
+            break;
+        case Topology::line_strip:
+            for(unsigned i=0;i+1<count;++i)primitive(i,i+1,i+1);
+            break;
+        case Topology::triangles:
+            for(unsigned i=0;i+2<count;i+=3)primitive(i,i+1,i+2);
+            break;
+        default:
+            for(unsigned i=2;i<count;++i)primitive(topology==Topology::fan ? 0u : i-2,i-1,i);
+            break;
+        }
+    }
+};
+
+// A single parked helper joins the render owner for a large cold batch.
+// It sees the immutable source and its own word ranges in one renderer-owned
+// arena. The render owner waits once before uploading anything to the GPU.
+class WorldMeshPacking {
+    enum : std::uint32_t { idle,queued,packing,stop };
+    static constexpr std::size_t grain=16;
+    std::span<WorldMeshPack> pending_{};
+    std::atomic<std::size_t> cursor_{};
+    std::atomic<std::uint32_t> state_{idle};
+    bool tried_{};
+    std::thread worker_;
+
+    static void pack(std::span<WorldMeshPack> jobs) noexcept {
+        for(auto &job:jobs)job.pack();
+    }
+
+    void pack_claimed_ranges() noexcept {
+        const auto jobs=pending_;
+        for(auto first=cursor_.fetch_add(grain,std::memory_order_relaxed);first<jobs.size();
+            first=cursor_.fetch_add(grain,std::memory_order_relaxed))
+            pack(jobs.subspan(first,std::min(grain,jobs.size()-first)));
+    }
+
+    bool start() {
+        if(!tried_) {
+            tried_=true;
+            if(std::thread::hardware_concurrency()>=4) try {
+                worker_=std::thread([this] {
+                    for(;;) {
+                        state_.wait(idle,std::memory_order_acquire);
+                        std::uint32_t expected=queued;
+                        if(!state_.compare_exchange_strong(expected,packing,std::memory_order_acquire)) {
+                            if(expected==stop)return;
+                            continue;
+                        }
+                        pack_claimed_ranges();
+                        state_.store(idle,std::memory_order_release);
+                        state_.notify_one();
+                    }
+                });
+            } catch(const std::system_error &) {
+                // Thread admission may fail under system resource pressure.
+            }
+        }
+        return worker_.joinable();
+    }
+
+public:
+    static constexpr unsigned minimum_vertices=10240,maximum_vertices=16384;
+
+    ~WorldMeshPacking() {
+        if(worker_.joinable()) {
+            state_.store(stop,std::memory_order_release);
+            state_.notify_one();
+            worker_.join();
+        }
+    }
+
+    void prepare(std::span<WorldMeshPack> jobs,std::span<std::uint32_t> words) {
+        std::uint64_t total=0;
+        for(auto &job:jobs) {
+            job.assign(words.first(job.size()));
+            words=words.subspan(job.size());
+            total+=job.geometry.count;
+        }
+        if(total<minimum_vertices || jobs.size()<2*grain || !start()) {
+            pack(jobs);
+            return;
+        }
+        pending_=jobs;
+        cursor_.store(0,std::memory_order_relaxed);
+        state_.store(queued,std::memory_order_release);
+        state_.notify_one();
+        pack_claimed_ranges();
+        // A runnable renderer never waits for a helper that the host has
+        // yet to schedule. The helper owns the tail only after claiming it.
+        std::uint32_t expected=queued;
+        if(!state_.compare_exchange_strong(expected,idle,std::memory_order_acquire) && expected==packing)
+            state_.wait(packing,std::memory_order_acquire);
+    }
+};
+
+} // namespace ps2::renderer::gpu::hw

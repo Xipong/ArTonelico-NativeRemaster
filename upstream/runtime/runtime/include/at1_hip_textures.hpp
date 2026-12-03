@@ -134,6 +134,9 @@ struct Captured {
 inline Captured capture(const Samples &source);
 inline std::map<unsigned,std::shared_ptr<Asset>> assets;
 inline std::map<unsigned,MaterialOwner> materials;
+// Bindings can change when a source asset attaches or retires even when no
+// authored descriptor bytes change. The EE owner publishes both together.
+inline std::uint64_t material_binding_revision=1;
 struct Pending {
     std::shared_ptr<Asset> asset;
     bool retire{};
@@ -246,6 +249,7 @@ inline void install(std::shared_ptr<Asset> value) {
         if (record.material) materials[record.material]={value->lifetime,record.binding};
     }
     assets.emplace(value->handle,std::move(value));
+    ++material_binding_revision;
 }
 
 inline void prepare_embedded(Cpu &c) {
@@ -447,7 +451,8 @@ inline void release(Cpu &c,unsigned handle) {
         request.frozen=std::move(frozen);
     }
     value->retired=true;
-    std::erase_if(materials,[&](const auto &item){return item.second.lifetime==value->lifetime;});
+    if (std::erase_if(materials,[&](const auto &item){return item.second.lifetime==value->lifetime;}))
+        ++material_binding_revision;
     pending.push_back({value,true,{}});assets.erase(found);c.r[2].d[0]=0;
 }
 inline Captured capture(const Samples &source) {
@@ -530,7 +535,7 @@ inline void flush(Cpu &c) {
     for(const auto &request:pending)request.asset->queued=false;
     pending.clear();
 }
-inline void reset() { assets.clear();materials.clear();pending.clear(); }
+inline void reset() { assets.clear();materials.clear();pending.clear();++material_binding_revision; }
 
 inline void source_state(state::Stream &s) {
     s.tag("hiptex");
@@ -654,6 +659,7 @@ inline void source_state(state::Stream &s) {
         for (auto &a:saved)
             if (!a->retired && !restored.emplace(a->handle,a).second) unsupported("duplicate active HiP source lifetime in state");
         assets.swap(restored);materials.swap(restored_materials);pending.swap(restored_pending);
+        ++material_binding_revision;
         for(const auto &request:pending)if(!request.retire)request.asset->queued=true;
         serial=restored_serial;
     }

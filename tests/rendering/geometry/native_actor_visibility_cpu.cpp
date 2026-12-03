@@ -31,6 +31,19 @@ unsigned material_calls{};
 bool pause_material{};
 std::vector<unsigned> boundaries;
 std::vector<scene_source::WorldDraw> world_draws;
+std::vector<std::shared_ptr<const at1_geometry::WorldPlacementRoster>> actor_rosters;
+std::vector<scene_source::WorldActorPose> actor_placements;
+std::shared_ptr<const scene_source::Camera> actor_camera;
+std::uint64_t actor_frame{};
+bool world_actor_pose(Cpu &,unsigned,
+                      const std::shared_ptr<const at1_geometry::WorldPlacementRoster> &roster,
+                      const std::shared_ptr<const scene_source::Camera> &camera,std::uint64_t frame,
+                      const scene_source::WorldActorPose &pose) {
+    boundaries.push_back(0x128740);
+    actor_rosters.push_back(roster);actor_placements.push_back(pose);actor_camera=camera;actor_frame=frame;
+    return true;
+}
+bool accept_upload(Cpu &,unsigned,const at1_tim2_transfer::Upload &) { return true; }
 std::vector<scene_source::WorldMaterial> material_tails;
 bool world_material(Cpu &,unsigned,const scene_source::WorldMaterial &tail) {
     boundaries.push_back(0x10000000u);material_tails.push_back(tail);return true;
@@ -43,6 +56,17 @@ void dispatch(Cpu &,std::uint32_t,std::uint32_t) {
 bool world_submit(Cpu &,unsigned,const scene_source::WorldDraw &draw) {
     boundaries.push_back(0x127ee0);world_draws.push_back(draw);return true;
 }
+std::vector<std::shared_ptr<const scene_source::WorldDraw>> battle_parts;
+unsigned battle_finishes{};
+bool battle_part_submit(Cpu &cpu,unsigned owner,const std::shared_ptr<const scene_source::WorldDraw> &part,
+                        const std::shared_ptr<const scene_source::Camera> &camera,std::uint64_t frame) {
+    if(std::uint32_t(part->instance)!=owner)throw std::runtime_error("battle part lost its actor identity");
+    battle_parts.push_back(part);
+    auto active=*part;
+    active.source.camera=*camera;active.frame=frame;
+    return world_submit(cpu,owner,active);
+}
+void battle_finish() {++battle_finishes;}
 void material_call(Cpu &c, unsigned address) {
     if (address!=0x10d954 && address!=0x10cbd4 && address!=0x10cd80 && address!=0x10e194 && address!=0x10ecdc && address!=0x33d6e0)
         throw std::runtime_error("unexpected material boundary");
@@ -471,6 +495,151 @@ void verify_motion() {
           "saved material continuation must republish source into the restored scene lifetime");
     check(restored.source.anchor[0]==89 && restored.model==reused.model,
           "restored material continuation must retain exact source transforms");
+    // Execute the authenticated multi-part owner and its real epilogue.
+    // The movie/effect and paused cold-resource paths above use the original
+    // part continuation. Warm actors submit their whole authored order.
+    at1_geometry::world_actor_submit.store(world_actor_pose);
+    at1_tim2_transfer::submit.store(accept_upload);
+    constexpr unsigned part_size=28, other=image_descriptor+320;
+    st32(sp+196,3u);
+    st16(actor+64+54,static_cast<std::uint16_t>(-1));
+    st16(actor+64+56,image_slot+1);
+    st8(actor+64+131,0); // Keep the material-restore callback in the epilogue.
+    st16(actor+64+132,0);
+    st32(actor+64+148,0);
+    for(unsigned i=1;i<3;++i) {
+        std::memcpy(g_ram+component+i*part_size,g_ram+component,part_size);
+        st16(component+i*part_size,11u+i);
+        st32(component+i*part_size+20,(i<<14)|256u);
+    }
+    std::memset(g_ram+other,0,320);
+    st64(other+32,0x20357c85ddb09d00ull);
+    st16(other+16,4);st16(other+304,3);st16(other+306,3);
+    const auto publish_textures=[](unsigned descriptor,unsigned bank) {
+        const std::array<std::uint8_t,4> image{};
+        const std::array<std::uint8_t,1024> palette{};
+        Cpu cpu{};
+        check(at1_tim2_transfer::publish(cpu,command,{{descriptor,0,0},1,1,0,image}),
+              "actor image publication failed");
+        check(at1_tim2_transfer::publish(cpu,command,{{descriptor,1,bank},16,16,0,palette}),
+              "actor palette publication failed");
+    };
+    publish_textures(image_descriptor,2);
+    publish_textures(other,3);
+    auto run_actor=[&](bool warm,std::vector<unsigned> expected_cold={}) {
+        ++motion_frame;material_calls=0;boundaries.clear();world_draws.clear();
+        st32(sp+208,0);
+        st64(sp+296,0x127ab0);
+        Cpu c{};
+        c.pc=0x127ca4;c.budget=10000;
+        set32(c.r[29],sp);set32(c.r[30],context);
+        set32(c.r[20],actor+64);set32(c.r[19],component);
+        const auto before=actor_rosters.size();
+        warm_actor::run(c);
+        check(c.pc==0x127ab0 && c.r[29].w[0]==sp+352 && ld32(sp+208)==3,
+              "actor must return through the original epilogue");
+        check(!scene::active(c) && ld64(sp+216)==0,"whole actor left a pending part continuation");
+        check(std::equal(scratch_bytes.begin(),scratch_bytes.end(),g_spr),"actor pose emitted retired geometry");
+        if(warm) {
+            check(actor_rosters.size()==before+1 && world_draws.empty(),"warm actor published individual parts");
+            check(material_calls==1 && boundaries==std::vector<unsigned>{0x128740,0x10ecdc},
+                  "warm actor changed the material restore order");
+            check(actor_frame==motion_frame && actor_camera,"actor must carry the game frame and independent camera");
+        } else {
+            check(actor_rosters.size()==before && world_draws.size()==2,
+                  "uncommitted actor texture was included in a batch");
+            check(boundaries==expected_cold,"cold actor changed image, palette or restore ordering");
+        }
+        return c.budget;
+    };
+    at1_geometry::world_actor_submit.store(nullptr);
+    const auto unbatched_budget=run_actor(false,{0x127ee0,0x127ee0,0x10ecdc});
+    const auto unbatched_pose=world_draws;
+    at1_geometry::world_actor_submit.store(world_actor_pose);
+    check(run_actor(true)==unbatched_budget,"actor batching changed the authored guest instruction charge");
+    const auto warm_pose=actor_rosters.back();
+    const auto warm_placement=actor_placements.back();
+    const auto warm_camera=actor_camera;
+    check(warm_pose->size()==2 && warm_pose->at(0)->uv_transform[2]==11 &&
+          warm_pose->at(1)->uv_transform[2]==13 && warm_pose->at(0)->image_source.object==image_descriptor &&
+          warm_pose->at(1)->image_source.object==other && warm_pose->at(1)->actor_opacity==96,
+          "warm actor reordered parts or changed their authored state");
+    for(unsigned i=0;i<warm_pose->size();++i) {
+        auto batched=*warm_pose->at(i);
+        scene_source::apply_actor_pose(batched,warm_placement);
+        const auto &unbatched=unbatched_pose[i];
+        check(batched.instance==unbatched.instance && batched.resource==unbatched.resource &&
+              batched.geometry==unbatched.geometry && batched.model==unbatched.model &&
+              batched.source.anchor==unbatched.source.anchor && batched.source.billboard==unbatched.source.billboard &&
+              batched.tint==unbatched.tint && batched.tex0==unbatched.tex0 &&
+              batched.palette_source==unbatched.palette_source,
+              "native pose publication differs from the original per-part native output");
+    }
+    ++field_camera::cameras[0].camera.sample;
+    run_actor(true);
+    check(actor_rosters.back()==warm_pose && actor_camera!=warm_camera &&
+          actor_camera->sample==warm_camera->sample+1 && actor_frame!=actor_camera->sample,
+          "camera-only movement must reuse the complete immutable pose");
+    const scene_source::Vector moved_anchor{92.f,100.f,101.f,1.f};
+    auto moved_billboard=warm_placement.billboard;
+    moved_billboard[0][0]=-.5f;
+    std::memcpy(g_ram+context+64,moved_anchor.data(),sizeof moved_anchor);
+    std::memcpy(g_ram+context+336,moved_billboard.data(),sizeof moved_billboard);
+    constexpr std::uint32_t moved_color=0x60112233u;
+    st32(actor+64+116,moved_color);
+    run_actor(true);
+    const auto moved_placement=actor_placements.back();
+    check(actor_rosters.back()==warm_pose && moved_placement.anchor==moved_anchor &&
+          moved_placement.billboard==moved_billboard && moved_placement.rgba==moved_color &&
+          warm_placement.anchor!=moved_anchor && warm_placement.rgba!=moved_color,
+          "movement, orientation and tint must be one pose update on the same roster");
+    auto moved_front=*warm_pose->at(0),moved_back=*warm_pose->at(1);
+    scene_source::apply_actor_pose(moved_front,moved_placement);
+    scene_source::apply_actor_pose(moved_back,moved_placement);
+    check(moved_front.tint==moved_color && moved_back.tint==0x48112233u &&
+          moved_front.source.anchor==moved_anchor && moved_back.source.billboard==moved_billboard,
+          "actor-level tint and body basis changed part opacity or orientation");
+    st16(component+2*part_size,15);
+    run_actor(true);
+    const auto advanced=actor_rosters.back();
+    check(advanced!=warm_pose && advanced->at(0)==warm_pose->at(0) && advanced->at(1)!=warm_pose->at(1) &&
+          advanced->at(1)->uv_transform[2]==15 && warm_pose->at(1)->uv_transform[2]==13 &&
+          advanced->at(1)->instance==warm_pose->at(1)->instance,
+          "changing one cel must replace only the changed part and keep its identity");
+    st16(other+304,4);
+    run_actor(false,{0x127ee0,0x10cd80,0x127ee0,0x10ecdc});
+    st16(other+304,3);
+    at1_tim2_transfer::invalidate(other,0);
+    run_actor(false,{0x127ee0,0x10cbd4,0x127ee0,0x10ecdc});
+    publish_textures(other,3);
+    run_actor(true);
+    check(actor_rosters.back()==advanced,"restored palette selects the same authored pose");
+    {
+        Cpu c{};
+        st32(sp+208,0);
+        set32(c.r[29],sp);set32(c.r[30],context);
+        set32(c.r[20],actor+64);set32(c.r[19],component);
+        const auto before=actor_rosters.size();
+        check(!scene::publish_warm_pose(c) && actor_rosters.size()==before,
+              "an exhausted guest slice must preserve the part preemption boundary");
+    }
+    const auto source_instruction=ld32(0x1b248c);
+    st32(0x1b248c,source_instruction^1);
+    {
+        Cpu c{};
+        st32(sp+208,0);
+        set32(c.r[29],sp);set32(c.r[30],context);
+        set32(c.r[20],actor+64);set32(c.r[19],component);
+        check(!scene::publish_warm_pose(c),"actor batching must invalidate its code witness after a source write");
+    }
+    st32(0x1b248c,source_instruction);
+    run_actor(true);
+    st32(table+4,actor);
+    run_actor(true);
+    check(actor_rosters.back()!=advanced && actor_rosters.back()->front()->instance!=advanced->front()->instance,
+          "same-value actor registration must begin a distinct pose lifetime");
+    at1_geometry::world_actor_submit.store(nullptr);
+    at1_tim2_transfer::submit.store(nullptr);
     at1_scene_capture::retire_for_guest_reset();check(!scene::pending.stack,"reset retires unfinished actor source state");
     at1_geometry::world_submit.store(nullptr);at1_geometry::world_retire.store(nullptr);at1_scene_capture::configure(false);
 }
@@ -609,7 +778,9 @@ int main(int argc,char **argv) { try {
     // chart while it is still visible in the wider viewport. Keep that part
     // in the actual body writer, including each retail projection branch.
     at1_scene_capture::configure(false,motion_number);
-    at1_geometry::world_submit.store(world_submit);
+    at1_geometry::world_ordered_part_submit.store(battle_part_submit);
+    at1_geometry::finish_world_placements.store(battle_finish);
+    at1_geometry::world_retire.store(world_retire);
     static std::vector<at1_battle_pointer::BodyDraw> body_draws;
     at1_battle_pointer::body_draw_observer=+[](const at1_battle_pointer::BodyDraw &draw) { body_draws.push_back(draw); };
     for (const auto pc:{0x127e40u,0x128144u,0x1284f8u}) {
@@ -651,7 +822,10 @@ int main(int argc,char **argv) { try {
         st16(image_descriptor+304,2);st16(image_descriptor+306,2);
         st64(image_descriptor+32,0x20157c85ddb09d00ull);
         world_draws.clear();
+        battle_parts.clear();
         body_draws.clear();
+        const auto finishes=battle_finishes;
+        const auto continuation=c;
         resident_effect::run(c);
         check(material_calls==1 && world_draws.size()==1,"wide battle body part disappeared");
         check(body_draws.size()==1 && body_draws[0].stack==sp && body_draws[0].sprite==actor+battle::sprite_at &&
@@ -662,11 +836,36 @@ int main(int argc,char **argv) { try {
               draw.geometry->vertices[0].uv==std::array{9.f,17.f} && draw.tint==0x80808080 &&
               draw.image_source==scene_source::ImageSource{image_descriptor,0,0},
               "restored part changed its position or material");
+        check(draw.frame==motion_frame && battle_finishes==finishes+1,"battle part lost its source frame or close");
         check(ld32(command)==scratch,"restored part entered the retired packet writer");
+        const auto first=battle_parts.back();
+        const auto first_camera=draw.source.camera;
+        ++motion_frame;
+        c=continuation;
+        resident_effect::run(c);
+        check(battle_parts.back()==first && world_draws.back().frame==motion_frame &&
+              world_draws.back().source.camera==first_camera,"unchanged battle pose rebuilt its placement");
+        check(body_draws.size()==2 && body_draws.back().part==component && battle_finishes==finishes+2,
+              "unchanged battle pose skipped the source picking or close");
+        st16(image_descriptor+306,3);
+        c=continuation;
+        resident_effect::run(c);
+        const auto changed=battle_parts.back();
+        check(changed!=first && changed->geometry==first->geometry && changed->palette_source.image.bank==3 &&
+              first->palette_source.image.bank==2,"battle palette update replaced geometry or an earlier placement");
+        retired_actors.clear();
+        battle::retire(actor);
+        c=continuation;
+        resident_effect::run(c);
+        check(retired_actors==std::vector{std::pair{actor,battle::stride}} &&
+              battle_parts.back()->lifetime!=changed->lifetime && battle_parts.back()->instance==changed->instance,
+              "reused battle actor allocation kept the old scene lifetime");
         wide.finish_frame(frame);
     }
     at1_battle_pointer::body_draw_observer=nullptr;
-    at1_geometry::world_submit.store(nullptr);
+    at1_geometry::world_ordered_part_submit.store(nullptr);
+    at1_geometry::finish_world_placements.store(nullptr);
+    at1_geometry::world_retire.store(nullptr);
     at1_scene_capture::configure(false);
     verify_battle_camera_fit();
     verify_effect_sources();

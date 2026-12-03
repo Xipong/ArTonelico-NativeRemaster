@@ -63,6 +63,29 @@ def test_persistent_qmap_sources(tmp_path):
     roster=roster.replace('unit_0017(c, 126u, depth + 1u)','retail_local_bounds(c,depth+1)')
     roster=roster.replace('unit_0017(c, 132u, depth + 1u)','admitted_local_item(c)')
     oracle+=wrap('retail_local_roster',roster)
+    setup=scene.block((raw/'unit_0016.cpp').read_text(),0x159e0c,0x159fb4)
+    start=setup.index('    { const std::uint32_t t = c.r[15].w[0];')
+    end=setup.index('\n',start)
+    setup=setup[:start]+'''    if(c.r[15].w[0]!=0x159f38u)throw std::runtime_error("Qmap static mode target");
+    c.pc=c.r[15].w[0]; goto L_00159F38;'''+setup[end:]
+    oracle+=wrap('retail_static_mode',setup)
+    oracle+=wrap('retail_static_descriptor_tail',
+                 scene.block((raw/'unit_0018.cpp').read_text(),0x160ccc,0x160d38))
+    setup=scene.block(old,0x15f840,0x15f8a0).replace(
+        '[[clang::musttail]] return unit_0018(c, 47u, depth);',
+        'throw std::runtime_error("Qmap static descriptor type");')
+    start=setup.index('    { const std::uint32_t t = c.r[15].w[0];')
+    setup=setup[:start]+'''    if(c.r[15].w[0]!=0x160cccu)throw std::runtime_error("Qmap static descriptor target");
+    c.pc=c.r[15].w[0]; return retail_static_descriptor_tail(c,depth);
+'''
+    oracle+=wrap('retail_static_descriptor',setup)
+    light=(raw/'unit_0027.cpp').read_text()
+    probe=(raw/'unit_0030.cpp').read_text()
+    oracle+=wrap('retail_light_probe',scene.block(probe,0x1c26e8,0x1c26f0))
+    oracle+=wrap('retail_rectangle_light',scene.block(light,0x19de6c,0x19df70))
+    quad=scene.block(light,0x19df70,0x19e0c8).replace(
+        'unit_0030(c, 233u, depth + 1u)','retail_light_probe(c,depth+1)')
+    oracle+=wrap('retail_quad_light',quad)
     (tmp_path/'retail_qmap_world_oracle.inc').write_text(oracle)
     exe=tmp_path/'qmap-world'
     command=shlex.split(os.environ.get('CXX','clang++'))+[
@@ -71,3 +94,49 @@ def test_persistent_qmap_sources(tmp_path):
         str(Path(__file__).with_name('qmap_corner_source_cpu.cpp')),'-o',str(exe)]
     subprocess.run(command,check=True,timeout=120)
     subprocess.run([str(exe),str(elf)],check=True,timeout=45)
+
+
+def test_qmap_field_registry_projection_matches_retail(tmp_path):
+    raw=Path(os.environ.get('AT1_QMAP_AOT',os.environ.get('AT1_GENERATED','')))
+    elf=Path(os.environ.get('AT1_QMAP_ELF',os.environ.get('AT1_ELF',str(ROOT/'game-data/boot.elf'))))
+    if not (raw/'unit_002B.cpp').is_file() or not (raw/'unit_002C.cpp').is_file() or not elf.is_file():
+        pytest.skip('requires exact retail ELF and raw AOT')
+    sys.path.insert(0,str(ROOT/'tools'))
+    import resource_profile as profile
+    import instrument_scene_units as scene
+
+    image=profile.validate_elf(elf.read_bytes(),profile.load_profile())
+    projector=(raw/'unit_002B.cpp').read_text()
+    caller=(raw/'unit_002C.cpp').read_text()
+    scene.validate_qmap_field_projection(projector,image)
+    owned=scene.instrument_qmap_field_basis(caller,image)
+
+    lo,hi,entry,_,_=scene.QMAP_FIELD_PROJECTION
+    first,last,_,_=scene.QMAP_FIELD_PROJECTION_CALL
+    projection=scene.block(projector,lo,hi)
+    with pytest.raises(ValueError,match='projector source drift'):
+        scene.validate_qmap_field_projection(projector.replace(
+            projection,projection.replace('c.budget -= 20;','c.budget -= 19;',1),1),image)
+
+    def rom_bytes(name,start,end):
+        values=','.join(str(i) for i in image.read(start,end-start))
+        return f'constexpr std::array<std::uint8_t,{end-start}> {name}{{{values}}};\n'
+
+    fixture=(rom_bytes('caller_code',first,last)+rom_bytes('projector_code',lo,hi)+
+             'void unit_002B(Cpu &c,unsigned entry,unsigned) {\n'
+             f'    check(entry=={entry},"unexpected field projection entry");\n'
+             '    ++projections;\n'+projection+'}\n')
+    for name,source in (('retail_call',caller),('native_call',owned)):
+        body=scene.block(source,first,last)
+        fixture+=f'void {name}(Cpu &c,unsigned depth) {{\n'+body+'}\n'
+    fixture+='void native_begin(Cpu &c) {\n'+scene.block(owned,0x1b0088,0x1b0090)+'}\n'
+    (tmp_path/'retail_field_registry_projection.inc').write_text(fixture)
+
+    exe=tmp_path/'field-registry-projector'
+    command=shlex.split(os.environ.get('CXX','clang++'))+[
+        '-std=c++20','-mavx2','-O1','-g','-ffp-contract=off',
+        '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+        '-I'+str(RT/'include'),'-I'+str(ROOT/'upstream/runtime/engine/include'),'-I'+str(ROOT/'native'),
+        '-I'+str(tmp_path),str(Path(__file__).with_name('field_registry_projection_cpu.cpp')),'-o',str(exe)]
+    subprocess.run(command,check=True,timeout=120)
+    subprocess.run([str(exe)],check=True,timeout=30)

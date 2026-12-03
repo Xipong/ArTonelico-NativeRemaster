@@ -15,6 +15,7 @@
 #include <initializer_list>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -27,10 +28,47 @@ namespace ps2::at1_geometry {
 // returning; immutable geometry remains shared across source frames.
 using WorldSubmit=bool (*)(Cpu &,unsigned,const scene_source::WorldDraw &);
 inline std::atomic<WorldSubmit> world_submit{};
+// A batch contains consecutive draws with no ordered source operation
+// between them. The renderer takes ownership of that ordered interval.
+using WorldBatchSubmit=bool (*)(Cpu &,unsigned,std::vector<scene_source::WorldDraw> &&);
+inline std::atomic<WorldBatchSubmit> world_batch_submit{};
+// Unlike a field roster, an ordered World batch can inherit the previous
+// material binding or contain material-only rows.
+class WorldBatchLease {
+public:
+    using Draws=std::vector<std::shared_ptr<const scene_source::WorldDraw>>;
+    explicit WorldBatchLease(Draws draws) : draws_(std::move(draws)) {
+        if(draws_.empty() || !std::ranges::all_of(draws_,[](const auto &draw) {
+            return draw && scene_source::valid(*draw);
+        }))throw std::invalid_argument("invalid retained World batch");
+    }
+    const Draws &draws() const noexcept {return draws_;}
+private:
+    Draws draws_;
+};
+using WorldRetainedSubmit=bool (*)(Cpu &,unsigned,const std::shared_ptr<const WorldBatchLease> &,
+                                   const scene_source::Camera &,std::uint64_t frame);
+inline std::atomic<WorldRetainedSubmit> world_retained_submit{};
 using WorldPlacementSubmit=bool (*)(Cpu &,unsigned,
     const std::shared_ptr<const scene_source::WorldDraw> &,
     const std::shared_ptr<const scene_source::Camera> &,bool coalesce);
 inline std::atomic<WorldPlacementSubmit> world_placement_submit{};
+// A battle actor can append validated, consecutive parts to its current
+// ordered marker. Source frame and actor identity are independent of camera.
+using WorldOrderedPartSubmit=bool (*)(Cpu &,unsigned actor,
+    const std::shared_ptr<const scene_source::WorldDraw> &,
+    const std::shared_ptr<const scene_source::Camera> &,std::uint64_t frame);
+inline std::atomic<WorldOrderedPartSubmit> world_ordered_part_submit{};
+// A retained roster contains validated, complete placements. The producer
+// can publish a different camera without rebuilding or copying the roster.
+using WorldPlacementRoster=std::vector<std::shared_ptr<const scene_source::WorldDraw>>;
+using WorldPlacementBatchSubmit=bool (*)(Cpu &,unsigned,
+    const std::shared_ptr<const WorldPlacementRoster> &,
+    const std::shared_ptr<const scene_source::Camera> &,std::uint64_t frame);
+inline std::atomic<WorldPlacementBatchSubmit> world_placement_batch_submit{};
+using WorldActorSubmit=bool (*)(Cpu &,unsigned,const std::shared_ptr<const WorldPlacementRoster> &,
+    const std::shared_ptr<const scene_source::Camera> &,std::uint64_t frame,const scene_source::WorldActorPose &);
+inline std::atomic<WorldActorSubmit> world_actor_submit{};
 using FinishWorldPlacements=void (*)();
 inline std::atomic<FinishWorldPlacements> finish_world_placements{};
 using WorldMaterial=bool (*)(Cpu &,unsigned,const scene_source::WorldMaterial &);
@@ -44,6 +82,10 @@ inline std::atomic<WorldUvPrepare> world_uv_prepare{};
 inline std::atomic<WorldUvResolve> world_uv_resolve{};
 using WorldMeshPrepare=bool (*)(const scene_source::WorldMeshResource &);
 inline std::atomic<WorldMeshPrepare> world_mesh_prepare{};
+using WorldMeshBatch=std::vector<scene_source::WorldMeshResource>;
+using WorldMeshBatchPrepare=bool (*)(WorldMeshBatch &&);
+inline std::atomic<WorldMeshBatchPrepare> world_mesh_prepare_batch{};
+inline constexpr std::size_t world_mesh_batch_limit=256;
 inline auto &world_epoch=scene_source::world_epoch;
 
 // CPU ownership of immutable authored meshes. Revisions follow writes to the
@@ -300,15 +342,23 @@ public:
     template<class T>
     std::shared_ptr<const InputRevision> watch_input(std::uint32_t source,unsigned bytes,
             std::initializer_list<std::pair<std::uint32_t,unsigned>> ranges={}) {
+        return watch_input<T>(source,bytes,std::span(ranges.begin(),ranges.end()));
+    }
+    template<class T>
+    std::shared_ptr<const InputRevision> watch_input(std::uint32_t source,unsigned bytes,
+            std::span<const std::pair<std::uint32_t,unsigned>> ranges) {
         const auto address=ram_address::offset(source);
         for(const auto &[first,count]:ranges)
             if(first<address || !count || std::uint64_t(first)+count>std::uint64_t(address)+bytes)return {};
         const auto [view,_]=source_view(address,bytes,key<ObservedInput<T>>(bytes));
         if(!view)return {};
         if(!view->input_revision) {
-            view->geometry_ranges.assign(ranges);
+            view->geometry_ranges.assign(ranges.begin(),ranges.end());
             view->input_revision=std::make_shared<InputRevision>();
             view->mark_clean();
+        } else if(!std::equal(ranges.begin(),ranges.end(),view->geometry_ranges.begin(),view->geometry_ranges.end())) {
+            view->geometry_ranges.assign(ranges.begin(),ranges.end());
+            ++view->input_revision->value;
         }
         return view->input_revision;
     }
@@ -507,6 +557,7 @@ inline void world_allocation_freed(std::uint32_t allocation,std::span<const std:
     if(address==ram_address::kSize || address<8 || address>ram.size() || ram.size()-address<4)return;
     std::uint32_t bytes;std::memcpy(&bytes,ram.data()+address-4,4);bytes&=~1u;
     if(bytes<8 || bytes>ram.size()-(address-8))return;
+    ram_revision::written(address-8,bytes);
     world_resources.release(address-8,bytes);
 }
 } // namespace ps2::at1_geometry

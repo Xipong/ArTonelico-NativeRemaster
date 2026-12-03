@@ -17,6 +17,8 @@ std::vector<SourceBatch> source_batches_seen;
 unsigned source_phase{};
 bool collecting_source{};
 std::vector<scene_source::WorldDraw> resident_draws;
+std::size_t resident_publications{};
+std::vector<std::shared_ptr<const at1_geometry::WorldBatchLease>> resident_rosters;
 std::vector<scene_source::WorldMeshResource> prepared_meshes;
 }
 
@@ -211,7 +213,35 @@ void compare_batches(unsigned kind,const std::vector<unsigned> &counts) {
     }
     for(unsigned i=0;i<100;++i)check(hip_scene::prepare_part(shape_state,0)==prepared,"unchanged model read its vertex resource again");
 }
-bool collect_resident(Cpu&,unsigned,const scene_source::WorldDraw &draw) {resident_draws.push_back(draw);return true;}
+bool collect_resident(Cpu&,unsigned,const scene_source::WorldDraw &draw) {
+    check(scene_source::valid(draw),"invalid source draw reached the renderer");
+    ++resident_publications;
+    resident_draws.push_back(draw);
+    return true;
+}
+bool collect_model_group(Cpu&,unsigned,std::vector<scene_source::WorldDraw> &&group) {
+    check(!group.empty(),"empty HiP group reached the renderer");
+    ++resident_publications;
+    for(auto &draw:group) {
+        check(scene_source::valid(draw),"invalid grouped source draw reached the renderer");
+        resident_draws.push_back(std::move(draw));
+    }
+    return true;
+}
+bool collect_model_roster(Cpu&,unsigned,const std::shared_ptr<const at1_geometry::WorldBatchLease> &lease,
+                          const scene_source::Camera &camera,std::uint64_t frame) {
+    check(bool(lease) && frame==camera.sample,"HiP retained group lost its source frame");
+    resident_rosters.push_back(lease);
+    ++resident_publications;
+    for(const auto &row:lease->draws()) {
+        auto draw=*row;
+        draw.source.camera=camera;
+        draw.frame=frame;
+        check(scene_source::valid(draw),"invalid retained model draw reached the renderer");
+        resident_draws.push_back(std::move(draw));
+    }
+    return true;
+}
 bool collect_uv(Cpu&,unsigned,const std::shared_ptr<scene_source::WorldUvValue>&) {return true;}
 bool resolve_uv_contract(std::span<const std::shared_ptr<scene_source::WorldUvValue>> values,
         std::span<std::array<std::uint32_t,2>> result) {
@@ -314,14 +344,102 @@ void conditional_uv_history() {
     check(anchor->kind==UvKind::anchor&&anchor->program->program==1,
           "marker-only program replaced the previous program's anchor");
 }
+void retained_model_hierarchy() {
+    (void)model_source(4,{3},true);
+    constexpr unsigned first=0x1b10000,second=first+144,header=first-16;
+    std::memcpy(g_ram+second,g_ram+first,144);
+    st32(header+12,2);
+    st32(shape_indices+4,~0u);
+    st32(second+16+48,bits(8));
+    hip_scene::bind_micro(micro_state);
+    Cpu c{};c.budget=10000000;
+    const auto draw_shape=[&] {
+        resident_draws.clear();
+        hip_scene::draw(c,shape_state);
+    };
+    draw_shape();
+    check(resident_draws.size()==2 && resident_draws[0].model[3][0]==0 &&
+          resident_draws[1].model[3][0]==8,"Clip hierarchy lost the live pose of one record");
+    const auto first_program=resident_draws[0].program,second_program=resident_draws[1].program;
+    draw_shape();
+    check(resident_draws.size()==2 && resident_draws[0].program==first_program &&
+          resident_draws[1].program==second_program,"unchanged records republished shader parameters");
+    st32(second+84,0x80000000u);
+    draw_shape();
+    check(resident_draws.size()==2 && resident_draws[0].program==first_program &&
+          resident_draws[1].program!=second_program &&
+          bits(resident_draws[1].program->normal[0][1])==0x80000000u &&
+          bits(second_program->normal[0][1])==0,
+          "dirty record lost an authored float word or replaced a clean sibling");
+    const auto changed_program=resident_draws[1].program;
+    st32(first+8,1);
+    draw_shape();
+    check(resident_draws.size()==1 && resident_draws[0].program==changed_program,
+          "persistent hierarchy ignored live Clip visibility");
+    st32(first+8,0);
+    st32(second+12,~0u);
+    draw_shape();
+    check(resident_draws.size()==1 && resident_draws[0].program==first_program,
+          "persistent hierarchy ignored the live Shape selector");
+    st32(second+12,0);
+    st32(header+12,~0u);
+    draw_shape();
+    check(resident_draws.empty(),"negative retail Clip count emitted a model");
+    st32(header+12,2);
+    draw_shape();
+    check(resident_draws.size()==2 && resident_draws[0].program!=first_program,
+          "Clip table resize retained an expired hierarchy");
+    const auto rebuilt=resident_draws[0].program;
+    at1_geometry::world_resources.release(header,16+2*144);
+    draw_shape();
+    check(resident_draws.size()==2 && resident_draws[0].program!=rebuilt,
+          "Clip allocation reuse retained expired instance parameters");
+}
+void retained_model_roster() {
+    // The first short triangle list authors only material. Its successor
+    // inherits that state and must remain the same raster row on material edits.
+    (void)model_source(3,{1,3},true);
+    hip_scene::bind_micro(micro_state);
+    Cpu c{};c.budget=10000000;
+    const auto draw_shape=[&] {
+        resident_draws.clear();
+        resident_rosters.clear();
+        hip_scene::draw(c,shape_state);
+        check(resident_draws.size()==2 && resident_draws[0].material_only &&
+              resident_draws[0].material && resident_draws[1].geometry && !resident_draws[1].material,
+              "HiP roster lost a material write or changed its order");
+    };
+    draw_shape();
+    check(resident_rosters.empty(),"unsampled model pose entered a retained roster");
+    draw_shape();
+    check(resident_rosters.size()==1,"settled model did not publish its ordered roster");
+    const auto original=resident_rosters.front();
+    draw_shape();
+    check(resident_rosters.size()==1 && resident_rosters.front()==original,
+          "unchanged model rebuilt its retained draw rows");
+    st64(0x1c04010,0x40023456);
+    draw_shape();
+    check(resident_rosters.size()==1 && resident_rosters.front()!=original &&
+          resident_rosters.front()->draws()[0]!=original->draws()[0] &&
+          resident_rosters.front()->draws()[1]==original->draws()[1] &&
+          resident_draws[0].material->values.contexts[0].texture_value==0x40000000,
+          "a material edit replaced the unchanged successor or kept a stale row");
+    st32(0x1b10000+16+48,bits(8));
+    draw_shape();
+    check(resident_rosters.empty() && resident_draws[1].model[3][0]==8,
+          "moving model replayed a settled pose");
+    resident_rosters.clear();
+}
 void resident_models() {
     for(unsigned kind=0;kind<=6;++kind)
         for(const auto count:{3u,16u,49u,50u,97u,129u})compare_batches(kind,{5,count,48});
     prepared_meshes.clear();
-    at1_geometry::world_mesh_prepare.store(+[](const scene_source::WorldMeshResource &mesh) {
-        check(mesh.resource&&mesh.lifetime&&mesh.geometry&&scene_source::valid_lease(*mesh.geometry),
-              "load preparation lost its render resource");
-        prepared_meshes.push_back(mesh);return true;
+    at1_geometry::world_mesh_prepare_batch.store(+[](at1_geometry::WorldMeshBatch &&meshes) {
+        for(const auto &mesh:meshes) {
+            check(scene_source::valid(mesh),"load preparation lost its render resource");
+            prepared_meshes.push_back(mesh);
+        }
+        return true;
     });
     const auto descriptors=model_source(4,{129,49,49},true);
     const auto original=hip_scene::prepare_part(shape_state,0);
@@ -336,14 +454,19 @@ void resident_models() {
     }
     const auto load_meshes=prepared_meshes.size();
     at1_geometry::world_submit.store(collect_resident);
+    at1_geometry::world_batch_submit.store(collect_model_group);
+    at1_geometry::world_retained_submit.store(collect_model_roster);
     at1_geometry::world_uv_prepare.store(collect_uv);at1_geometry::world_uv_resolve.store(resolve_uv_contract);
     hip_scene::bind_micro(micro_state);
     resident_draws.clear();
+    resident_publications=0;
     store(g_ram+0xa83740,0xdeadbeefu);
     Cpu c{};c.budget=10000000;c.r[29].w[0]=sp;c.r[31].w[0]=0x14f410;
     c.r[4].w[0]=shape_node;c.r[5].w[0]=3;resident_callback::run(c);
     check(c.pc==0x14f410&&c.r[29].w[0]==sp&&c.r[2].w[0]==0,"persistent Shape callback ABI");
     check(resident_draws.size()==original->meshes.size()&&resident_draws[0].geometry==first,"persistent Shape source geometry");
+    check(resident_draws.size()>1 && resident_publications==1,
+          "one ordered Shape instance published separately for each mesh");
     for(unsigned i=0;i<resident_draws.size();++i) {
         check(std::uint32_t(resident_draws[i].instance)==i+1,"source mesh placements share an instance identity");
         check(resident_draws[i].resource==prepared_meshes[i].resource &&
@@ -464,9 +587,13 @@ void resident_models() {
           scene_source::valid(resident_draws[0]),"empty section lost its source material");
     retained_parameters();
     conditional_uv_history();
+    retained_model_hierarchy();
+    retained_model_roster();
     at1_geometry::world_submit.store(nullptr);at1_geometry::world_material.store(nullptr);
+    at1_geometry::world_batch_submit.store(nullptr);
+    at1_geometry::world_retained_submit.store(nullptr);
     at1_geometry::world_uv_prepare.store(nullptr);at1_geometry::world_uv_resolve.store(nullptr);
-    at1_geometry::world_mesh_prepare.store(nullptr);prepared_meshes.clear();
+    at1_geometry::world_mesh_prepare_batch.store(nullptr);prepared_meshes.clear();
 }
 }
 

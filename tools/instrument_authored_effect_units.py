@@ -274,6 +274,9 @@ def replace_actor_projector(text):
     return '#include "at1_scene_lists.hpp"\n'+prefix+target+suffix
 
 
+BATTLE_BODY_FINISH = "    ps2::at1_scene_capture::battle_body::finish(c);\n"
+
+
 def instrument_battle_body(name, text):
     # Original image/palette callbacks have finished at both ingresses.
     # Publication goes straight to the same ordered native queue.
@@ -283,6 +286,8 @@ def instrument_battle_body(name, text):
     elif name == "unit_000A.cpp":
         arms = ((0x1281e4, 0x128200, "strip"), (0x128598, 0x1285b4, "rotated_strip"))
         accepted = "goto L_00128728;"
+        end = "\nL_00128740:\n"
+        text = exact(text, end, end + BATTLE_BODY_FINISH)
     else:
         return text
     owner = "ps2::at1_scene_capture::battle_body"
