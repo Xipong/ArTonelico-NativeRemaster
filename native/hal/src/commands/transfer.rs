@@ -739,16 +739,10 @@ pub(super) unsafe fn record_buffer_upload(
     staging
         .flush(source, data.len() as u64)
         .map_err(|e| format!("Flush upload: {e}"))?;
-    // Host writes finish before vkQueueSubmit2. This barrier expresses that
-    // dependency without changing the prior GPU state of a reused upload page.
+    // Host writes/flush finish before vkQueueSubmit2, which makes them available
+    // to the copy. Upload pages retire before reuse; no HOST->COPY barrier is
+    // needed for each write. Destination GPU hazards remain explicitly tracked.
     let state = queue.pending.as_mut().unwrap();
-    buffer_barrier(
-        &device.raw,
-        state.command(),
-        &staging,
-        host_write(),
-        copy_source(),
-    );
     state.keep(Keep::Upload(staging.clone()));
     state.use_buffer(
         buffer,
@@ -818,13 +812,8 @@ unsafe fn record_image_upload(
         .map_err(|e| format!("Flush texture upload: {e}"))?;
     region.region.buffer_offset = offset;
     let state = queue.pending.as_mut().unwrap();
-    buffer_barrier(
-        &device.raw,
-        state.command(),
-        &staging,
-        host_write(),
-        copy_source(),
-    );
+    // The queued upload's flushed host writes precede submission. Only the
+    // destination image's layout and GPU dependencies need explicit barriers.
     state.keep(Keep::Upload(staging.clone()));
     state.use_texture(
         &region.texture,

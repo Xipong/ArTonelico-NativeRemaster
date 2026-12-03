@@ -11,7 +11,10 @@ pub(super) unsafe fn initialize_image(
     let texture = &use_.texture;
     let range = image_range(texture, use_.mip, use_.layer);
     let (bw, bh, block) = convert::block_info(texture.format);
-    if bw == 1 && texture.sample_count == 1 && !texture.is_surface() {
+    if bw == 1
+        && texture.sample_count == 1
+        && (!texture.is_surface() || texture.usage & At1HalTextureUsage_CopyDst != 0)
+    {
         return Ok(clear_image(
             &device.raw,
             command,
@@ -42,16 +45,8 @@ pub(super) unsafe fn initialize_image(
             vk::ImageLayout::TRANSFER_DST_OPTIMAL,
         );
         texture_barrier(&device.raw, command, texture, range, from, to);
-        buffer_barrier(
-            &device.raw,
-            command,
-            &staging,
-            host_write(),
-            buffer_access(
-                vk::PipelineStageFlags2::COPY,
-                vk::AccessFlags2::TRANSFER_READ,
-            ),
-        );
+        // Submission makes these flushed host writes available to the copy.
+        // The staging allocation stays alive until this submission completes.
         let copy = vk::BufferImageCopy::default()
             .image_subresource(
                 vk::ImageSubresourceLayers::default()
@@ -71,8 +66,8 @@ pub(super) unsafe fn initialize_image(
         native.keep.push(Keep::Upload(staging));
         return Ok(to);
     }
-    // Swapchain and multisampled images are cleared as attachments: WSI need
-    // not support TRANSFER_DST, and clear-image requires one sample.
+    // WSI without TRANSFER_DST and multisampled images clear as attachments;
+    // transfer-only swapchains must take the clear-image path above.
     let depth = aspects.intersects(vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL);
     let to = if depth {
         image_access(
@@ -207,16 +202,8 @@ unsafe fn prepare(device: &Arc<Device>, recorded: &mut Recorded) -> Result<(), S
             *state = clear;
         }
         buffer_barrier(&device.raw, native.prepare, buffer, *state, copy);
-        buffer_barrier(
-            &device.raw,
-            native.prepare,
-            &prefix.staging.buffer,
-            host_write(),
-            buffer_access(
-                vk::PipelineStageFlags2::COPY,
-                vk::AccessFlags2::TRANSFER_READ,
-            ),
-        );
+        // Seal flushed the reserved bytes before submission. The submission's
+        // host-write dependency covers this staging source without a barrier.
         device.raw.cmd_copy_buffer(
             native.prepare,
             prefix.staging.buffer.raw,
