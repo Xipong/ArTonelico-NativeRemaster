@@ -172,7 +172,7 @@ def audio_hook_pcs() -> frozenset[str]:
         spec.loader.exec_module(producer)
     finally:
         sys.path.pop(0)
-    pcs = {*producer.HOOKS, *producer.REPLACEMENT_HOOKS, *producer.LOOP_HOOKS, *producer.MONO_HOOKS,
+    pcs = {*producer.HOOKS, *producer.LOOP_HOOKS, *producer.MONO_HOOKS,
            0x003BFEB8, 0x003BFE58, 0x003C04E8, 0x003C0418}
     return frozenset(f'{pc:08X}' for pc in pcs)
 

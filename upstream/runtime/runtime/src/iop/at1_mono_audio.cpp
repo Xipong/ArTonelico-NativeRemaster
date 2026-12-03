@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -170,12 +171,14 @@ private:
 
 using iop::native_adx::Decoder;
 using iop::native_music::PcmSource;
+enum class MusicSource : std::uint8_t { selecting, original, lossless };
 
 struct MusicStream {
     struct Chunk {
         std::atomic<bool> ready{false};
         std::array<std::int16_t, stream_frames * 2> pcm;
         std::size_t frames{};
+        MusicSource source{MusicSource::selecting};
         bool last{};
     };
 
@@ -200,6 +203,7 @@ struct MusicStream {
                 terminal_ = true;
             }
             chunk.last = terminal_;
+            chunk.source = replacement ? MusicSource::lossless : MusicSource::original;
             chunk.ready.store(true, std::memory_order_release);
             write_chunk_ = (write_chunk_ + 1) % chunks.size();
         }
@@ -253,8 +257,14 @@ private:
             const auto count = h.has_loop ? stream_frames : std::min<std::uint64_t>(stream_frames, h.samples - produced);
             if (!count) return 0;
             std::array<std::int16_t, stream_frames> left, right;
-            if (replacement->replace({0, member->member}, produced,
-                                     std::span(left).first(count), std::span(right).first(count))) {
+            bool read = false;
+            try {
+                read = replacement->replace({0, member->member}, produced,
+                                            std::span(left).first(count), std::span(right).first(count));
+            } catch (const std::exception &) {
+                // The selected file can disappear or become unreadable.
+            }
+            if (read) {
                 for (std::size_t i = 0; i < count; ++i) {
                     out[i * 2] = left[i];
                     out[i * 2 + 1] = right[i];
@@ -296,6 +306,7 @@ struct MusicSlot {
     std::uint32_t member{UINT32_MAX};
     std::size_t chunk_pos{};
     unsigned read_chunk{};
+    MusicSource source{MusicSource::selecting};
     std::int16_t attenuation{};
     std::int32_t gain{255};
     bool paused{};
@@ -393,7 +404,8 @@ void fetch_music(unsigned index, bool immediate = false) {
     if (!member) return;
     slot.stream = std::make_shared<MusicStream>();
     slot.stream->member = std::move(member);
-    slot.stream->replacement = iop::native_music::game_lossless_source();
+    if (slot.source != MusicSource::original)
+        slot.stream->replacement = iop::native_music::game_lossless_source();
     slot.stream->produced = slot.played;
     slot.read_chunk = 0;
     slot.chunk_pos = 0;
@@ -421,6 +433,7 @@ bool mix_music(std::int32_t (*bus)[2], std::size_t frames) {
                 bus[pos + i][1] += slot.gain == 255 ? chunk.pcm[at + 1] : (chunk.pcm[at + 1] * slot.gain) >> 8;
             }
             slot.played += count;
+            if (count) slot.source = chunk.source;
             slot.chunk_pos += count;
             pos += count;
             if (slot.chunk_pos != chunk.frames) continue;
@@ -525,6 +538,7 @@ bool start(Cpu &cpu) {
         stop_music(index);
         slot.member = member;
         slot.played = 0;
+        slot.source = MusicSource::selecting;
         slot.paused = false;
         fetch_music(index);
         return returned(cpu);
@@ -646,12 +660,14 @@ void source_state(state::Stream &s) {
         s.pod(live);
         s.pod(slot.member);
         s.pod(slot.played);
+        s.pod(slot.source);
         s.pod(slot.attenuation);
         s.pod(slot.paused);
         if (s.saving()) continue;
         slot.gain = stream_gain(slot.attenuation);
         if (!live) continue;
-        if (!active || slot.member >= 121) throw std::runtime_error("invalid music cue state");
+        if (!active || slot.member >= 121 || slot.source > MusicSource::lossless)
+            throw std::runtime_error("invalid music cue state");
         fetch_music(index, true);
         if (!slot.stream || !slot.stream->chunks[0].frames)
             throw std::runtime_error("unable to restore active music cue");

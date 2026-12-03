@@ -161,17 +161,18 @@ SLICE_NATIVE_SOURCES = {
     'at1_battle_targets.hpp', 'at1_battle_targets_source.hpp',
 )}
 
-AUDIO_RUNTIME_ADAPTERS = ('runtime/src/iop/at1_mono_audio.cpp', 'runtime/src/iop/native_adx.cpp',
-                          'runtime/src/iop/spu2.cpp', 'runtime/src/disc.cpp')
-ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp', 'runtime/include/ps2/native_lossless_game.hpp', 'runtime/src/iop/native_adx.hpp',
+AUDIO_RUNTIME_ADAPTERS = ('runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_lossless_game.hpp',
+                          'runtime/src/iop/at1_mono_audio.cpp', 'runtime/src/iop/native_adx.cpp',
+                          'runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_lossless_game.cpp',
+                          'runtime/src/iop/spu2.cpp', 'runtime/src/iop/spu2.hpp', 'runtime/src/disc.cpp')
+ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp',
                *AUDIO_RUNTIME_ADAPTERS,
                'runtime/src/iop/native_lossless_music.hpp', 'runtime/src/iop/native_lossless_music.cpp',
                'runtime/src/iop/native_lossless_reader.inc',
                'runtime/src/iop/native_lossless_manifest.inc',
                'runtime/src/iop/native_music_source.hpp',
                'runtime/src/iop/native_music_source_block.hpp',
-               'runtime/src/iop/native_music_replacement.hpp',
-               'runtime/src/iop/native_lossless_game.cpp', 'runtime/src/iop/vendor/dr_flac.h')
+               'runtime/src/iop/native_music_replacement.hpp', 'runtime/src/iop/vendor/dr_flac.h')
 GAME_DATA_NATIVE_SOURCES = {
     'native/at1_installed_rpk.hpp': 'native/at1_installed_rpk.hpp',
     'native/at1_installed_stream.hpp': 'native/at1_installed_stream.hpp',
