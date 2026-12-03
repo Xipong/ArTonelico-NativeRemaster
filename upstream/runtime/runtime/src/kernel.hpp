@@ -22,6 +22,9 @@ bool must_unwind();
 bool in_handler();
 bool interruptible();
 int current_thread();
+enum class GameAudioEvent { cinematic_device_ready, voice_transfer_complete };
+void wait_for_game_audio(Cpu &c, GameAudioEvent event);
+void wake_game_audio(GameAudioEvent event);
 // Host-only incarnation; does not serialize or reuse guest thread slots.
 struct Incarnation { std::uint64_t machine{}, thread{}; };
 Incarnation current_incarnation() noexcept;

@@ -268,6 +268,65 @@ void qv_reverb() {
             "returning to Studio Large retained another effect's work area");
 }
 
+void cinematic_mixer_lifecycle() {
+    constexpr unsigned base = 0x1f900000;
+    const auto reg = [=](unsigned offset) { return spu2::read(base + offset, 2); };
+    const auto write = [=](unsigned offset, unsigned value) { spu2::write(base + offset, value, 2); };
+    spu2::reset();
+    write(0x7c0, 0xc13a);
+    write(0x7c6, 0x9902);
+    write(0x7c8, 0);
+    spu2::configure_game_mixer(true);
+    require(reg(0x7c0) == 0xc032 && reg(0x7c6) == 0x0900 && reg(0x7c8) == 0x0200,
+            "authored analogue output routing");
+    for (unsigned core = 0; core < 2; ++core) {
+        const auto banks = core * 0x400;
+        const auto volumes = core * 0x28;
+        require(reg(0x33c + banks) == (core == 0 ? 8u : 0u), "authored game reverb end");
+        require(reg(0x2e0 + banks) == (core == 0 ? 8u : 0u) &&
+                reg(0x2e2 + banks) == 0xfff8, "off mode work address");
+        require((reg(0x19a + banks) & 0x80) != 0, "game enables both effect mixers");
+        for (auto off : {0x2ee, 0x2f2, 0x30e, 0x312})
+            require(reg(off + banks) == 4, "authored off mode tap");
+        for (auto off : {0x760, 0x762, 0x764, 0x766})
+            require(reg(off + volumes) == 0x3fff, "authored game mixer level");
+        spu2::set_sequence_studio_reverb(core);
+    }
+
+    write(0x764, 7680);
+    write(0x766, 7424);
+    write(0x78c, 10240);
+    write(0x78e, 9984);
+    auto *const ram = spu2::ram();
+    constexpr unsigned first_room = 0x8c810, second_room = 0xc810;
+    ram[first_room - 1] = ram[second_room - 1] = 17;
+    ram[first_room] = ram[second_room] = 258;
+    ram[0x90000] = ram[0x10000] = 35;
+    spu2::begin_cinematic_audio();
+    require(!(reg(0x19a) & 0x80) && !(reg(0x59a) & 0x80), "movie disables both effect mixers");
+    require(!reg(0x764) && !reg(0x766) && !reg(0x78c) && !reg(0x78e), "movie mutes both wet paths");
+    write(0x790, 0x289a);
+
+    ps2::state::Writer checkpoint;
+    spu2::state(checkpoint);
+    spu2::reset();
+    ps2::state::Reader restore(checkpoint.out.data(), checkpoint.out.size());
+    spu2::state(restore);
+    spu2::end_cinematic_audio(true);
+    require(spu2::sequence_studio_reverb(0) && !spu2::sequence_studio_reverb(1),
+            "only core 0 recovers the original cinematic snapshot");
+    require(reg(0x764) == 7680 && reg(0x766) == 7424, "saved stereo wet depth restored");
+    require(reg(0x78c) == 0x3fff && reg(0x78e) == 0x3fff, "core 1 keeps the game defaults");
+    require(reg(0x790) == 0x289a, "cinematic audio leaves independent input routing alone");
+    require(!ram[first_room] && !ram[second_room], "movie restore clears both reverb work areas");
+
+    ram[first_room] = ram[second_room] = 258;
+    spu2::clear_game_reverb_work();
+    require(!ram[first_room] && !ram[second_room], "stage clear resets both Studio Large areas");
+    require(ram[first_room - 1] == 17 && ram[second_room - 1] == 17 &&
+            ram[0x90000] == 35 && ram[0x10000] == 35, "stage clear preserves adjacent sound RAM");
+}
+
 void release_slot_fifo() {
     seq::Banks banks;
     seq::ActiveVoices voices;
@@ -406,6 +465,7 @@ int main(int argc, char **argv) try {
     compare("QV_CHIKAKU", baseline(seq::bank_assets[0], qv_start, 224), native(0, 0, 64, false, 75));
     qv_lifecycle();
     qv_reverb();
+    cinematic_mixer_lifecycle();
     release_slot_fifo();
     const auto [direct_expected, direct_actual] = direct_note();
     compare("ENV direct note", direct_expected, direct_actual);

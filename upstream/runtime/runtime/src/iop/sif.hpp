@@ -21,6 +21,7 @@ int dma_stat(std::uint32_t id);
 void packet_processed();
 void pump();
 void dump();
+bool cinematic_audio_ready();
 // How many SIF commands with this id came from the EE with no IOP handler for them this run (dropped, as the console does).
 std::uint64_t unhandled_commands(std::uint32_t cid);
 
