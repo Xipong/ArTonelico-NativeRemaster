@@ -9,6 +9,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -40,6 +41,10 @@ inline constexpr bool matches_component(std::string_view path, std::uint64_t off
 struct FileInfo {
     std::uint64_t size, device, inode, write_time, change_time;
     bool operator==(const FileInfo &) const = default;
+};
+
+struct MemberInfo {
+    std::uint32_t ordinal, bytes;
 };
 
 [[noreturn]] inline void fail(const char *why) {
@@ -101,8 +106,9 @@ public:
             const auto *name = reinterpret_cast<const char *>(names.data() + name_at);
             const auto *nul = static_cast<const char *>(std::memchr(name, 0, names.size() - name_at));
             if (!nul || nul == name) fail("invalid ELF member name");
-            if (!result.members_.emplace(std::string(name, nul), Member{static_cast<std::uint32_t>(offset), size}).second)
+            if (!result.named_.emplace(std::string(name, nul), static_cast<std::uint32_t>(result.members_.size())).second)
                 fail("duplicate ELF member name");
+            result.members_.push_back({static_cast<std::uint32_t>(offset), size});
             end = static_cast<std::uint32_t>(offset) + size;
         }
         return result;
@@ -110,16 +116,29 @@ public:
 
     template<class Read>
     std::uint32_t named(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output, Read &&read) const {
-        const auto found = members_.find(name);
-        if (found == members_.end()) return 0;
-        const auto &member = found->second;
-        return read_named(member.bytes, limit, output, [&](char *out, std::size_t size) {
-            read(member.offset, out, size);
+        const auto member = find(name);
+        if (!member) return 0;
+        return read_named(member->bytes, limit, output, [&](char *out, std::size_t size) {
+            read_member(member->ordinal, out, size, read);
         });
+    }
+
+    std::optional<MemberInfo> find(std::string_view name) const {
+        const auto found = named_.find(name);
+        if (found == named_.end()) return {};
+        return MemberInfo{found->second, members_[found->second].bytes};
+    }
+
+    template<class Read>
+    void read_member(std::uint32_t ordinal, char *out, std::size_t size, Read &&read) const {
+        if (ordinal >= members_.size() || size != members_[ordinal].bytes || !out)
+            fail("wrong named archive member extent");
+        read(members_[ordinal].offset, out, size);
     }
 private:
     struct Member { std::uint32_t offset, bytes; };
-    std::map<std::string, Member, std::less<>> members_;
+    std::vector<Member> members_;
+    std::map<std::string, std::uint32_t, std::less<>> named_;
 };
 
 // The mount supplies an owning, persistent no-follow opening capability for
@@ -182,12 +201,24 @@ public:
     }
 
     std::uint32_t named(std::string_view path, std::size_t limit, std::vector<std::uint8_t> *output) const {
-        const auto found = named_.find(path);
-        if (found == named_.end()) return 0;
-        const auto &member = members_[found->second];
-        return read_named(member.end - member.offset, limit, output, [&](char *out, std::size_t size) {
-            read_member(member, 0, out, size);
+        const auto member = find(path);
+        if (!member) return 0;
+        return read_named(member->bytes, limit, output, [&](char *out, std::size_t size) {
+            read_member(member->ordinal, out, size);
         });
+    }
+
+    std::optional<MemberInfo> find(std::string_view path) const {
+        const auto found = named_.find(path);
+        if (found == named_.end()) return {};
+        const auto &member = members_[found->second];
+        return MemberInfo{static_cast<std::uint32_t>(found->second), member.end - member.offset};
+    }
+
+    void read_member(std::uint32_t ordinal, char *out, std::size_t size) const {
+        if (ordinal >= members_.size() || size != members_[ordinal].end - members_[ordinal].offset || !out)
+            fail("wrong named archive member extent");
+        read_member(members_[ordinal], 0, out, size);
     }
 
     std::size_t read(std::uint64_t offset, void *out, std::size_t bytes) const {

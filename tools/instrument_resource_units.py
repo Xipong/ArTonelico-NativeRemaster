@@ -259,9 +259,9 @@ def validate_event_vm(files, image):
         raise ValueError('native event context ABI or opcode table drift')
 
 
-def replace_event_span(text, lo, hi, replacement, public_entry):
+def replace_bound_span(text, unit, lo, hi, replacement, *public_entries):
     original = block(text, lo, hi)
-    retired = set(re.findall(r'^(L_[0-9A-F]{8}):', original, re.M)) - {f'L_{public_entry:08X}'}
+    retired = set(re.findall(r'^(L_[0-9A-F]{8}):', original, re.M)) - {f'L_{pc:08X}' for pc in public_entries}
     text = text.replace(original, replacement, 1)
     retired_entries = set()
 
@@ -273,13 +273,13 @@ def replace_event_span(text, lo, hi, replacement, public_entry):
 
     text = re.sub(r'^    case (\d+)u: goto (L_[0-9A-F]{8});\n', remove_case, text, flags=re.M)
     if retired.intersection(re.findall(r'goto (L_[0-9A-F]{8});', text)):
-        raise ValueError('native event migration leaves a caller to a retired label')
-    table = re.search(r'(const std::uint16_t entries_0025\[4096\] = \{)(.*?)(\n\};)', text, re.S)
+        raise ValueError('native migration leaves a caller to a retired label')
+    table = re.search(r'(const std::uint16_t entries_'+unit+r'\[4096\] = \{)(.*?)(\n\};)', text, re.S)
     if not table:
-        raise ValueError('native event dispatch table missing')
+        raise ValueError('native owner dispatch table missing')
     values = re.findall(r'\b\d+\b', table[2])
     if len(values) != 4096 or not retired_entries.issubset(values):
-        raise ValueError('native event continuation table drift')
+        raise ValueError('native owner continuation table drift')
     updated = re.sub(r'\b\d+\b', lambda match: '0' if match[0] in retired_entries else match[0], table[2])
     return text[:table.start(2)] + updated + text[table.end(2):]
 
@@ -289,12 +289,12 @@ def instrument_event_vm(text):
         raise ValueError('duplicate native Event VM instrumentation')
     for pc, end, _, name, _, _ in EVENT_VM_BODIES:
         replacement = f'L_{pc:08X}:\n    ps2::at1_event_vm::{name}(c);\n    return;\n'
-        text = replace_event_span(text, pc, end, replacement, pc)
+        text = replace_bound_span(text, '0025', pc, end, replacement, pc)
     return '#include "at1_event_vm.hpp"\n' + text
 
 
 def instrument_event_loader(text):
-    text = replace_event_span(text, 0x195D28, 0x195D74,
+    text = replace_bound_span(text, '0025', 0x195D28, 0x195D74,
                               'L_00195D4C:\n    ps2::at1_event::size(c);\n    return;\n', 0x195D4C)
     original = block(text, 0x195D74, 0x196014)
     # Text and pointer ownership observe the dispatch entry and the successful
@@ -307,7 +307,7 @@ def instrument_event_loader(text):
         '    if (ps2::at1_event::load(c)) goto L_00196014;\n'
         '    set32(c.r[2], 0u);\n'
         '    goto L_at1_event_return;\n')
-    text = replace_event_span(text, 0x195D74, 0x196014, prologue + native, 0x195D74)
+    text = replace_bound_span(text, '0025', 0x195D74, 0x196014, prologue + native, 0x195D74)
     tail_start = text.index('L_00196014:\n')
     tail = text[tail_start:]
     success = '    set32(c.r[2], 0u + 1u);\n'
@@ -316,6 +316,78 @@ def instrument_event_loader(text):
         raise ValueError('native event loader epilogue drift')
     return '#include "at1_event_script.hpp"\n' + text[:tail_start] + tail.replace(
         success, success + 'L_at1_event_return:\n', 1)
+
+
+ARCHIVE_SPANS = (
+    (0x102610, 0x102684, '9fa65b4c747ffac396d080a293c711054dcaff661dd6f6bac5b8d5b402e5c2b4',
+     '1eef4ef65d4d913a787284fbd0558746442d1e55b1da1c2340a4c48024c9e536'),
+    (0x1027C8, 0x1028B8, '6d0a5141d793dc44fa647daaff9e2c4f4ef19c28d4b5f98c5ba6b4e07ae54270',
+     'ee4f04cd0d3d2ea5071362c2d4c01f2ec5329b9fe88abb9d87f7e9152e93a266'),
+    (0x1028B8, 0x102944, '0769ba2b104fde25e8658c6d5786ec21f2f2898b94d4bb5d2a6861aa73cd0cf8',
+     '1590aad1093fe5e25282acf59b385cfafb9018b1caf50162006fdf1ecaf4492c'),
+    (0x102944, 0x102978, 'aa0d3f0537feaf206f02e3c02df4f16204e4c00849b929904ae826b42fed0fc9',
+     '35328446e6aca19296e813b321da5ebb932f1c4214f320f0e4202e4b99a238d7'),
+    (0x102978, 0x1029F0, '99f9f04564cf0b0f981d88c518c3e52a925070b7b8c1380313ae2e4979893877',
+     'ff80a7d2c0dc5451bedab7d9cc11f569ae78abd44800ee8527f8926a629b6f42'),
+    (0x1029F0, 0x102A1C, '3450ad41b18ebaf3fcda83138e21770b037df43c4fec1e30408f509f77e030dc',
+     '4fd85fa2899ee7716545fc0acdc5c52ed7afacb020c648607e558c094a3e254e'),
+    (0x102A1C, 0x102C0C, '8afbb813236a884d28a1f63aa0fc351dfd7fad42cdb15262e3dfdae68bd539b8',
+     '8142e4012a890af15107243d185c96430d8495ea2512090b6d4571830dca202f'),
+)
+
+
+def validate_archive(text, image):
+    for lo, hi, source_sha, code_sha in ARCHIVE_SPANS:
+        if sha(block(text, lo, hi).encode()) != source_sha or sha(image.read(lo, hi-lo)) != code_sha:
+            raise ValueError(f'native archive source drift at {lo:08X}')
+    for pc, word in ((0x102584, 0x0c040a87), (0x102a68, 0x0c0413ed),
+                     (0x106aa0, 0x0c040a2e), (0x2b8a80, 0x0c040a2e), (0x2cec04, 0x0c040a2e),
+                     (0x105048, 0x0c040a7c), (0x105ae0, 0x0c040a7c)):
+        if image.u32(pc) != word:
+            raise ValueError(f'native archive caller drift at {pc:08X}')
+
+
+def instrument_archive(text):
+    owner = 'ps2::at1_archive_io'
+    text = replace_bound_span(text, '0000', 0x102610, 0x102684,
+                             f'L_00102610:\n    {owner}::lookup(c);\n    return;\n', 0x102610)
+    # Keep the actual 0x104FB4 allocation and only ask the guest cache index
+    # for its row when the cache reported a miss requiring publication.
+    transfer = f'''L_00102A70:
+    c.r[19].d[0] = c.r[2].d[0];
+    if (!c.r[19].w[0]) goto L_00102BD0;
+    c.r[14].d[0] = c.r[19].d[0];
+    if (!ld32(c.r[29].w[0] + 48u)) goto L_00102BE4;
+    c.r[4].d[0] = c.r[20].d[0];
+    c.budget -= 2;
+    {{ c.r[31].sd[0] = 0x00102A88u; if (depth < kMaxDepth) unit_0001(c, 135u, depth + 1u); else {{ c.pc = 0x001054D0u; return; }} if (c.pc != 0x00102A88u) [[unlikely]] return; }}
+L_00102A88:
+    {owner}::transfer(c);
+    goto L_00102BE4;
+'''
+    text = replace_bound_span(text, '0000', 0x102A70, 0x102BD0, transfer, 0x102A70, 0x102A88)
+
+    # Existing queue policy and the other DVD/FILEIO users retain their own
+    # busy state. A named job is observed at the same pump or wait boundaries.
+    def insert(pc, code):
+        nonlocal text
+        label = f'L_{pc:08X}:\n'
+        if text.count(label) != 1:
+            raise ValueError(f'native archive completion label drift at {pc:08X}')
+        text = text.replace(label, label + code, 1)
+
+    insert(0x1028D0, f'    if ({owner}::poll()) {{ set32(c.r[2], 1u); goto L_00102930; }}\n')
+    insert(0x102944, f'    {owner}::wait();\n')
+    insert(0x1029F0, f'    {owner}::wait();\n')
+    insert(0x102978, f'    {owner}::wait();\n')
+    insert(0x1029BC, f'    {owner}::wait();\n')
+    src = block(text, 0x1027C8, 0x1028B8)
+    busy = r'set32\(c.r\[15\], ld32\(\(c.r\[\d+\].w\[0\] - 17124u\)\)\);'
+    dst, count = re.subn(busy, f'set32(c.r[15], {owner}::busy() ? 1u : ld32(0x40bd1cu));', src)
+    if count != 2:
+        raise ValueError('native archive queue admission drift')
+    text = text.replace(src, dst, 1)
+    return '#include "at1_archive_io.hpp"\n' + text
 
 
 FADE_OWNER = 'unit_000C.cpp'
@@ -360,6 +432,7 @@ def validate(files, elf):
         raise ValueError('already resource-instrumented')
     validate_item_effects(files, image)
     validate_event_vm(files, image)
+    validate_archive(files[OWNER].decode(), image)
     instrument_field_collision(files[COLLISION_OWNER].decode(), image)
     display_source.validate(files, data)
     hip_textures.validate(files, data)
@@ -457,6 +530,7 @@ def validate(files, elf):
         scene_registry={f'{pc:08X}': {'aot_sha256': v[3], 'elf_sha256': v[4]} for pc, v in SCENE_QUERIES.items()},
         event_vm={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code}
                   for lo, _, _, _, aot, code in EVENT_VM_BODIES},
+        archive={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code} for lo, _, aot, code in ARCHIVE_SPANS},
         item_effects={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code}
                       for _, lo, _, aot, code in ITEM_EFFECT_BODIES},
         resource_profile_sha256=sha(profiles.DEFAULT_PROFILE.read_bytes()))
@@ -523,7 +597,7 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
             '    }\n')
     text = text[:decoder_start] + native_lzr + text[diagnostic:token_tail] + text[complete:]
     transformed=dict(files)
-    transformed[OWNER]=('#include "at1_native_resources.hpp"\n#include "at1_native_lzr.hpp"\n'+text).encode()
+    transformed[OWNER]=instrument_archive('#include "at1_native_resources.hpp"\n#include "at1_native_lzr.hpp"\n'+text).encode()
     strings=files[STRINGS_OWNER].decode('utf-8')
     strings=instrument_strlen(strings)
     strings=instrument_memset(strings)
@@ -559,6 +633,10 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
                f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
                '00195D4C':'named PC event file size for the original campaign allocator',
                '00195D74':'publish native dialogue, choices and commands from the installed EVD catalog',
+               '00102610':'lookup installed archive members by name',
+               '00102A70':'publish the native whole-member read into the admitted retail borrower',
+               '001028D0':'observe named archive completion at the game update point',
+               '00102944':'finish named archive jobs at the blocking game boundary',
                '001037F0':'native LZR token engine and serialized partial-run continuations; original diagnostic/epilogue retained',
                '00103A4C':'LZR allocation failure returns without writing output',
                '0033EF60':'source-owned color/depth surfaces and explicit draw/present bank; complete display MMIO and GIF publisher retired',

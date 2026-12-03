@@ -126,7 +126,7 @@ class NativeResourcesTests(unittest.TestCase):
         cls.binaries=[]
         sources=[P/'tests/native_resources_fixture.cpp', *(P/'native'/name for name in (
             'at1_native_resources.cpp','at1_resource_package.cpp','at1_resource_file.cpp',
-            'at1_native_lzr.cpp','at1_native_strings.cpp'))]
+            'at1_native_lzr.cpp','at1_native_strings.cpp','at1_archive_io.cpp'))]
         compiler=os.environ.get('CXX') or shutil.which('clang++')
         if not compiler:
             raise RuntimeError('existing Clang C++20 compiler required')

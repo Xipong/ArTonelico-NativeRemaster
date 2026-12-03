@@ -403,6 +403,7 @@ def adapter_sources(project, runtime=None):
     sources = validate_manifest(project)
     for name in (*build_inputs(project), 'native/at1_native_resources.hpp', 'native/at1_native_resources.cpp',
                  'native/at1_event_script.hpp', 'native/at1_event_script.cpp',
+                 'native/at1_archive_io.hpp', 'native/at1_archive_io.cpp',
                  'native/at1_native_lzr.hpp', 'native/at1_native_lzr.cpp',
                  'native/at1_native_strings.hpp', 'native/at1_native_strings.cpp',
                  'native/at1_native_memory.hpp', 'native/at1_native_memory.cpp',

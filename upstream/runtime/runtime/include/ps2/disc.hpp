@@ -41,6 +41,11 @@ struct NativeRead {
     std::uint64_t mount{};
     std::function<void(void *)> read;
 };
+// Archive ordinals are stable across raw and split installs of the admitted
+// retail layout. Work owns the mount while the caller owns publication.
+struct ArchiveMember { std::uint32_t ordinal, bytes; };
+std::optional<ArchiveMember> archive_member(std::string_view name);
+NativeRead prepare_archive_read(ArchiveMember member);
 NativeRead prepare_native_read(std::uint64_t offset, std::size_t size);
 // Use the installed EE movie mapping for full named-file ranges. Mixed
 // movie/layout ranges keep their existing synchronous publication path.

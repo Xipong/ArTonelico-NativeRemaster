@@ -228,6 +228,20 @@ bool native_read_current(std::uint64_t mount) {
     return g_native_layout && mount == g_mount;
 }
 
+std::optional<ArchiveMember> archive_member(std::string_view name) {
+    if (!g_native_layout) return {};
+    const auto member = g_native_layout->archive_member(name);
+    if (!member) return {};
+    return ArchiveMember{member->ordinal, member->bytes};
+}
+
+NativeRead prepare_archive_read(ArchiveMember member) {
+    if (!g_native_layout || !member.bytes) return {};
+    return {g_mount, [layout = g_native_layout, member](void *out) {
+        layout->read_archive_member({member.ordinal, member.bytes}, out);
+    }};
+}
+
 std::uint32_t named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output) {
     if (!g_native_layout) return 0;
     if (!output) return g_native_layout->named_resource(name, limit, nullptr);

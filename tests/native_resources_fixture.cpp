@@ -3,6 +3,7 @@
 #include "at1_native_resources.hpp"
 #include "at1_native_lzr.hpp"
 #include "at1_native_strings.hpp"
+#include "archive_metadata_fixture.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/state.hpp"
 #include "units.hpp"

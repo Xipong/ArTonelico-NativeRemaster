@@ -589,6 +589,41 @@ std::uint32_t Layout::named_resource(std::string_view name, std::size_t limit, s
     return 0;
 }
 
+std::optional<Layout::ArchiveMember> Layout::archive_member(std::string_view name) const {
+    const std::shared_lock lock(mutex_);
+#if defined(_WIN32) || defined(__linux__)
+    std::optional<installed_rpk::MemberInfo> member;
+    if (state_ && state_->named_bank) member = state_->named_bank->find(name);
+    else if (state_ && state_->raw_rpk_index) member = state_->raw_rpk_index->find(name);
+    if (member) return ArchiveMember{member->ordinal, member->bytes};
+#else
+    (void)name;
+#endif
+    return {};
+}
+
+void Layout::read_archive_member(ArchiveMember member, void *out) const {
+    const std::shared_lock lock(mutex_);
+#if defined(_WIN32) || defined(__linux__)
+    if (state_ && state_->named_bank) {
+        state_->named_bank->read_member(member.ordinal, static_cast<char *>(out), member.bytes);
+        return;
+    }
+    if (state_ && state_->raw_rpk_index) {
+        const auto &archive = state_->extents[state_->raw_rpk_extent];
+        state_->raw_rpk_index->read_member(member.ordinal, static_cast<char *>(out), member.bytes,
+            [&](std::uint64_t offset, char *bytes, std::size_t size) {
+                read_file(archive.file, offset, bytes, size);
+            });
+        return;
+    }
+#else
+    (void)member;
+    (void)out;
+#endif
+    throw std::runtime_error("named RPK member requires the pinned mounted layout");
+}
+
 void Layout::read_component(std::size_t ordinal, std::uint64_t offset, void *out, std::size_t size) {
     const std::shared_lock lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)

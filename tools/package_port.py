@@ -147,6 +147,7 @@ RESOURCE_OPTIONAL_HOOK_PCS = {
     'at1_item_effects.hpp': {'00184FF4', '0031ABE0', '00327DA0'},
     'at1_event_script.hpp': {'00195D4C', '00195D74'},
     'at1_event_vm.hpp': {'00194FD0', '00195040'},
+    'at1_archive_io.hpp': {'00102610', '00102A70', '001028D0', '00102944'},
     'at1_field_collision_source.hpp': {'0019E388', '0019F360', '0019F730', '0019F818', '0019F980', '0019FAC4'},
 }
 
@@ -1619,7 +1620,7 @@ def archive_slice_adapters(mode, source_pins, tools, resource_inputs):
         modules = (*SLICE_OPTIONAL_FILES, 'at1_scene_registry.hpp', 'at1_scene_capture.hpp',
                    'at1_display_resources.hpp', 'at1_native_capture.hpp',
                    'at1_surface_resources.hpp', 'at1_hse_owner_epoch.hpp',
-                   'at1_model_sha256.hpp',
+                   'at1_model_sha256.hpp', 'at1_archive_io.hpp', 'at1_archive_io.cpp',
                    *(stem + ext for stem in ('at1_native_resources', 'at1_native_lzr',
                                              'at1_native_strings', 'at1_native_memory')
                      for ext in ('.hpp', '.cpp')))

@@ -70,6 +70,11 @@ void installed_events(const std::filesystem::path &path, const std::filesystem::
         check(layout.named_resource(key, 1u << 20, nullptr) == expected.size(), "named event size mismatch");
         check(layout.named_resource(key, expected.size(), &actual) == expected.size() && actual == expected,
               "named event bytes differ from the original");
+        const auto member = layout.archive_member(key);
+        check(member && member->bytes == expected.size(), "archive member handle has the wrong extent");
+        actual.assign(member->bytes, 0x5a);
+        layout.read_archive_member(*member, actual.data());
+        check(actual == expected, "held archive ordinal differs from the original event");
     }
     check(!layout.open(path / "missing.at1layout", why), "invalid remount accepted");
     std::vector<std::uint8_t> output{123};

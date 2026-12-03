@@ -6,6 +6,7 @@
 #include "at1_actor_projection.hpp"
 #include "at1_field_collision.hpp"
 #include "at1_model_collection.hpp"
+#include "at1_archive_io.hpp"
 #include "dmac.hpp"
 #include "graphics_sync.hpp"
 #include "vif.hpp"
@@ -667,6 +668,7 @@ void preflight_state_load(const std::uint8_t *data, std::size_t size) {
 // Only admitted transitions reach this boundary. A later partial restore and
 // its rollback each retire a host generation; guest time never identifies it.
 void retire_native_timeline(bool replacing_elf) {
+    at1_archive_io::reset();
     ::at1::field_grid::collision_owner().reset();
     at1_effect_graph_cut::cancel();
     at1_actor_projection::reset();
@@ -737,6 +739,7 @@ void machine_state(state::Stream &s) {
     graphics_sync::state(s);
     iop::state(s);
     sif::state(s);
+    at1_archive_io::source_state(s);
     auto effect=s.saving() ? at1_effect_graph_cut::snapshot(g_cpu) : at1_effect_graph_cut::Snapshot{};
     s.tag("effect-continuation");
     s.pod(effect.active);s.pod(effect.root_sp);s.pod(effect.owner);s.pod(effect.caller);s.pod(effect.guest);

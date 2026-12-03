@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <string>
 #include <string_view>
@@ -33,6 +34,9 @@ public:
     std::vector<Component> components() const;
     void read_component(std::size_t ordinal, std::uint64_t offset, void *out, std::size_t size);
     std::uint32_t named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output) const;
+    struct ArchiveMember { std::uint32_t ordinal, bytes; };
+    std::optional<ArchiveMember> archive_member(std::string_view name) const;
+    void read_archive_member(ArchiveMember member, void *out) const;
     // Exact logical read or exception. Failure may have filled part of out.
     std::size_t read(std::uint64_t offset, void *out, std::size_t size);
 
