@@ -558,7 +558,8 @@ inline void model_pass(Cpu &c,unsigned pc,unsigned depth) {
         fpu_compare(c,fp::key(pass->far_depth)==fp::key(pass->near_depth)); c.budget-=7;
         if(c.fcr31&kFpuCondition) { pass->depth_scale=0; --c.budget; }
         else {
-            const auto span=fp::ee::sub(c.fcr31,pass->far_depth,pass->near_depth);
+            // The first depth key belongs to the farthest visible model.
+            const auto span=fp::ee::sub(c.fcr31,pass->near_depth,pass->far_depth);
             pass->depth_scale=fp::ee::div(c.fcr31,ld32(0xa77af4),span);
             c.budget-=9;
         }
@@ -572,7 +573,7 @@ inline void model_pass(Cpu &c,unsigned pc,unsigned depth) {
             const auto type=object.type();
             c.budget-=13;
             if(type && type!=5 && object.visible() && object.enabled()) {
-                const auto offset=fp::ee::sub(c.fcr31,object.projected_depth(),pass->near_depth);
+                const auto offset=fp::ee::sub(c.fcr31,object.projected_depth(),pass->far_depth);
                 const auto scaled=fp::ee::mul(c.fcr31,offset,pass->depth_scale);
                 const auto key=std::clamp(std::bit_cast<std::int32_t>(fp::cvt_w_s(scaled)),0,int(depth_count-1));
                 pass->entries.push_back({pass->ordinal,unsigned(key)});
