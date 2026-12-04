@@ -1869,11 +1869,31 @@ struct OwnedScene final : ::at1::wgpu_scene::VisualScene {
         std::shared_ptr<const HeldCanvasInk> ink;
         scene_snapshot_batch::Rect bounds;
     };
-    using World=std::shared_ptr<const WorldInstance>;
+    struct WorldResourceEvent {
+        std::shared_ptr<const WorldInstance> value;
+        std::int64_t activation_ns{};
+        std::shared_ptr<const WorldResourceEvent> previous;
+    };
+    struct World {
+        std::shared_ptr<const WorldInstance> object;
+        std::shared_ptr<const WorldResourceEvent> resources;
+        std::int64_t born_ns{},retired_ns{INT64_MAX};
+        World(std::shared_ptr<const WorldInstance> value) :object(std::move(value)) {}
+        const WorldInstance *operator->() const {return object.get();}
+        const WorldInstance &operator*() const {return *object;}
+        bool visible(std::int64_t time_ns) const {return time_ns>=born_ns && time_ns<retired_ns;}
+        const WorldInstance &resource_at(std::int64_t time_ns) const {
+            auto event=resources.get();
+            while(event && time_ns<event->activation_ns && event->previous)event=event->previous.get();
+            return event ? *event->value : *object;
+        }
+    };
     using Action=std::variant<Draw,Copy,Authored,Canvas,World>;
     At1HalDevice device{}; // render owner's device; reset retires this tape first
     std::uint64_t continuity{}, picture{};
     std::int64_t source_time_ns{};
+    bool events_published{};
+    void publish_events(std::int64_t);
     bool trace{};
     std::uint32_t width{},height{},logical_w{},logical_h{},scale{};
     float projection{};
@@ -2238,6 +2258,13 @@ struct SceneWork {
     // Epoch changes retire a replaced world or device, never an output frame.
     std::vector<std::shared_ptr<OwnedScene>> visual_compositions;
     std::vector<std::weak_ptr<const OwnedScene::Geometry>> visual_geometry;
+    struct VisualRosterEntry {
+        OwnedScene::World world;
+        std::size_t ordinal{};
+        std::uint64_t seen{};
+    };
+    std::map<std::pair<std::uint64_t,std::uint64_t>,VisualRosterEntry> visual_roster;
+    std::uint64_t visual_roster_revision{},visual_roster_layout{};
     std::uint64_t motion_epoch{1}, motion_audit{};
     std::optional<VisualPublication> sealed_motion;
     struct ReplayScratch {
@@ -2771,6 +2798,7 @@ void reset_motion_proof() noexcept {
     for (auto *bank:retained_scenes()) if (bank->gen) reset(*bank->gen);
     for (auto &old:LV.retired) reset(*old);
     LV.visual_geometry.clear();LV.visual_compositions.clear();
+    LV.visual_roster.clear();LV.visual_roster_revision=LV.visual_roster_layout=0;
 }
 
 // Advance the actual shared physical Z plane. A later draw or seal cannot
@@ -2825,7 +2853,7 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     native->actions.clear();native->held_vertices.clear();native->held_setups.clear();
     native->topology.clear();native->geometry_current=false;native->seed.reset();
     native->texture_keys.clear();native->bytes=native->texture_bytes=native->canvas_bytes=0;
-    native->has_source_copy=false;native->source_time_ns=0;native->continuity=native->picture=0;
+    native->has_source_copy=false;native->source_time_ns=0;native->events_published=false;native->continuity=native->picture=0;
     native->last_time_ns=-1;native->last_camera.reset();native->last_content_key=0;
     native->device=LV.ctx.device;
     native->width=g.w; native->height=g.h;
@@ -2975,7 +3003,7 @@ bool maybe_motion_draw(const Gen &gen,const LOp &seal) noexcept {
     return (op.kind==LOp::Draw || op.kind==LOp::Authored || op.kind==LOp::World) && op.motion_marked;
 }
 
-void publish_visual_scene(At1HalEncoder encoder,const LOp &op) {
+void publish_visual_scene(At1HalEncoder,const LOp &op) {
     namespace scene=::at1::wgpu_scene;
     LV.sealed_motion.reset();
     if (!op.g || !op.picture || !op.picture_layout || !op.motion_epoch) return;
@@ -2988,7 +3016,6 @@ void publish_visual_scene(At1HalEncoder encoder,const LOp &op) {
         auto &current=*update->native;
         current.continuity=LV.motion_epoch;current.picture=op.picture;
         current.trace=LV.motion_audit==op.picture;
-        if (!current.prepare_source(encoder)) throw std::runtime_error("Visual scene preparation failed");
         publication=std::move(update->native);
         surface.published_scene=publication;
     }
@@ -6958,9 +6985,13 @@ void scene_visual_reset() noexcept { live::reset_motion_proof(); }
 
 void scene_visual_audit(std::uint64_t picture) noexcept { live::LV.motion_audit=picture; }
 
-std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout) noexcept {
+std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout,std::int64_t game_ns) {
     auto &sealed=live::LV.sealed_motion;
     if (!sealed || !picture || !layout || sealed->picture!=picture || sealed->layout!=layout) return {};
+    // Admission has sole mutation authority until this first publication.
+    // Repeated selection of an already published owner never rewrites it.
+    auto &scene=const_cast<live::OwnedScene &>(static_cast<const live::OwnedScene &>(*sealed->scene));
+    if(!scene.events_published)scene.publish_events(game_ns>=0 ? game_ns : scene.source_time_ns);
     return std::exchange(sealed,std::nullopt);
 }
 
@@ -9737,6 +9768,63 @@ OwnedScene::Buffer upload_scene_range(At1HalDevice device,At1HalEncoder encoder,
     return buffer;
 }
 
+void OwnedScene::publish_events(std::int64_t game_ns) {
+    if(game_ns<0)throw std::runtime_error("Visual owner publication has no game time");
+    source_time_ns=game_ns;events_published=true;
+    // Chart changes retire the roster. Resource changes within a chart are
+    // exact-time owner events and retain the resources needed by the clock.
+    if(LV.visual_roster_layout!=continuity) {
+        LV.visual_roster.clear();LV.visual_roster_layout=continuity;
+    }
+    const auto revision=++LV.visual_roster_revision;
+    const auto same_resource=[](const WorldInstance &a,const WorldInstance &b) {
+        const auto &x=a.source.object;const auto &y=b.source.object;
+        return a.mesh==b.mesh && a.material==b.material && x.prim==y.prim && x.space==y.space &&
+            ((!x.program && !y.program) || (x.program && y.program && x.program->program==y.program->program));
+    };
+    constexpr std::int64_t history_ns=2*visual_state::tick_ns;
+    for(std::size_t i=0;i<actions.size();++i) if(auto *world=std::get_if<World>(&actions[i])) {
+        const auto &object=world->object->source.object;
+        const std::pair key{object.lifetime,object.instance};
+        const auto prior=LV.visual_roster.find(key);
+        if(prior==LV.visual_roster.end() || prior->second.world.retired_ns<=game_ns) {
+            world->born_ns=game_ns;
+            world->resources=std::make_shared<const WorldResourceEvent>(WorldResourceEvent{world->object,game_ns,{}});
+        } else {
+            const auto &previous=prior->second.world;
+            world->born_ns=previous.born_ns;
+            world->resources=previous.resources;
+            if(!world->resources || !same_resource(*world->object,*world->resources->value)) {
+                // Copy only the short resource event chain. Each event owns
+                // immutable mesh/material allocations, not an earlier scene.
+                std::vector<const WorldResourceEvent *> retained;
+                for(auto event=world->resources.get();event;event=event->previous.get()) {
+                    retained.push_back(event);
+                    if(event->activation_ns<=game_ns-history_ns)break;
+                }
+                std::shared_ptr<const WorldResourceEvent> history;
+                for(auto it=retained.rbegin();it!=retained.rend();++it)
+                    history=std::make_shared<const WorldResourceEvent>(WorldResourceEvent{(*it)->value,(*it)->activation_ns,std::move(history)});
+                world->resources=std::make_shared<const WorldResourceEvent>(WorldResourceEvent{world->object,game_ns,std::move(history)});
+            }
+        }
+        LV.visual_roster.insert_or_assign(key,SceneWork::VisualRosterEntry{*world,i,revision});
+    }
+    std::vector<std::pair<std::size_t,World>> retiring;
+    for(auto at=LV.visual_roster.begin();at!=LV.visual_roster.end();) {
+        auto &entry=at->second;
+        if(entry.seen!=revision) {
+            if(entry.world.retired_ns==INT64_MAX)entry.world.retired_ns=game_ns;
+            if(entry.world.retired_ns<game_ns-history_ns) {at=LV.visual_roster.erase(at);continue;}
+            retiring.emplace_back(entry.ordinal,entry.world);
+        }
+        ++at;
+    }
+    std::ranges::sort(retiring,{},[](const auto &entry){return entry.first;});
+    for(auto &entry:retiring)actions.insert(actions.begin()+std::min(entry.first,actions.size()),std::move(entry.second));
+    geometry_current=false;
+}
+
 bool OwnedScene::prepare_source(At1HalEncoder encoder) const noexcept try {
     if(!encoder || device!=LV.ctx.device)return false;
     if(geometry_current)return true;
@@ -9936,7 +10024,7 @@ bool record_motion_seed(At1HalEncoder encoder,const OwnedScene::Seed &seed,
 bool OwnedScene::record_at(std::int64_t game_time_ns,At1HalEncoder encoder,
         const ::at1::wgpu_scene::VisualTarget &output) const try {
     if (!encoder || game_time_ns<0 || device!=LV.ctx.device ||
-        output.layout().width!=width || output.layout().height!=height || output.views().x_scale!=projection || !geometry) return false;
+        output.layout().width!=width || output.layout().height!=height || output.views().x_scale!=projection || !prepare_source(encoder)) return false;
     const auto draw_frame=draw_trace::open("visual",picture,0,game_time_ns,0);
     const draw_trace::Current draw_scope(draw_frame);
     draw_trace::watch(encoder);
@@ -10173,9 +10261,18 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1HalEncoder encoder,
         }
         if (const auto world=std::get_if<World>(&action)) {
             finish_pass(); cached_depth={};
-            const auto &node=**world;
+            if(!world->visible(game_time_ns))continue;
+            const auto &node=world->resource_at(game_time_ns);
             auto pose=node.source;
-            pose.object=visual_state::evaluate(node.source.object,game_time_ns);
+            pose.object=visual_state::evaluate(world->object->source.object,game_time_ns);
+            // Numeric channels use the current owner's trajectory while the
+            // mesh, atlas and material obey their own activation event.
+            pose.object.geometry=node.source.object.geometry;
+            pose.object.prim=node.source.object.prim;pose.object.space=node.source.object.space;
+            pose.object.source.local=node.source.object.source.local;
+            if(bool(pose.object.program)!=bool(node.source.object.program) ||
+               (pose.object.program && pose.object.program->program!=node.source.object.program->program))
+                pose.object.program=node.source.object.program;
             const auto program=world_model_uniform(pose.object);
             const auto &object=pose.object;
             content.add(object.resource);content.add(object.lifetime);content.add(object.instance);
