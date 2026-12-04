@@ -730,6 +730,38 @@ void exercise_sprite_identity(At1HalDevice device,At1HalQueue queue) {
     duplicate->parts.back().offset=duplicate->parts.front().offset;
     assert(!prepare(duplicate,6)); // an authored identity names one owner
     verify(*reborn,birth+6*tick_ns,{{4,indexed_blue},{6,indexed_green}});
+
+    author::Group projected;
+    projected.owner=0xf01d;projected.lifetime=73;projected.generation=1;projected.visual_epoch=2;
+    projected.surfaces.push_back({{0,0,side,side}});
+    projected.images={{8,author::Image::Indexed{red_atlas},1},{9,author::Image::Indexed{green_atlas},1}};
+    const auto part=[&](unsigned image,unsigned offset,float first) {
+        author::ImageQuad draw;draw.image=image;
+        draw.motion_part=(0x485345ull<<32)|offset;draw.motion_lifetime=17;
+        auto &state=draw.source.emplace();state.x={first+1,1,0,0};state.y={4,0,4,0};state.uv16={0,0,32,128};
+        for(unsigned i=0;i<4;++i)state.model[i][i]=state.view[i][i]=state.projection[i][i]=1;
+        state.projection[3][2]=100;state.authored_clip=state.projection;
+        return draw;
+    };
+    auto projected_red=part(8,84,0),projected_green=part(9,28,4);
+    projected.passes={projected_red,projected_green};projected.time_ns=0;
+    const auto projected_start=renderer.prepare(projected,target,{0,255,255});assert(projected_start);
+    projected_red.source->model[3][0]=2;(*projected_red.source->authored_clip)[3][0]=2;
+    projected_green.source->model[3][0]=-2;(*projected_green.source->authored_clip)[3][0]=-2;
+    projected.passes={projected_green,projected_red};projected.time_ns=tick_ns;
+    const auto projected_move=renderer.prepare(projected,target,{0,255,255});assert(projected_move);
+    verify(*projected_move,tick_ns/2,{{1,indexed_red},{3,indexed_green}});
+    projected_red.source->model[3][0]=4;(*projected_red.source->authored_clip)[3][0]=4;
+    projected.passes={projected_red};projected.time_ns=2*tick_ns;
+    const auto projected_cut=renderer.prepare(projected,target,{0,255,255});assert(projected_cut);
+    verify(*projected_cut,tick_ns+tick_ns/2,{{2,indexed_green},{3,indexed_red}});
+    verify(*projected_cut,2*tick_ns,{{4,indexed_red}});
+    projected_red.motion_lifetime=18;
+    projected_red.source->model[3][0]=6;(*projected_red.source->authored_clip)[3][0]=6;
+    projected.passes={projected_red};projected.time_ns=3*tick_ns;
+    const auto projected_reset=renderer.prepare(projected,target,{0,255,255});assert(projected_reset);
+    verify(*projected_reset,2*tick_ns+tick_ns/2,{{4,indexed_red}});
+    verify(*projected_reset,3*tick_ns,{{6,indexed_red}});
     std::cout<<"sprite owner events: exact birth, retirement, reordering and atlas activation pixels\n";
 }
 

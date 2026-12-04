@@ -12,7 +12,8 @@ namespace at1::wgpu_scene {
 class EffectRenderer {
     struct SpriteKey {
         std::uint64_t owner{},lifetime{};
-        std::uint32_t author{},part{};
+        std::uint32_t author{};
+        std::uint64_t part{},incarnation{};
         auto operator<=>(const SpriteKey &) const = default;
     };
     struct Resources;

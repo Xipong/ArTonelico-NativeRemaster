@@ -171,7 +171,7 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
     if (!plan) return {};
     std::vector<SpriteKey> identities;identities.reserve(plan->sprites.size());
     for(const auto &sprite:plan->sprites)
-        identities.push_back({sprite.owner,sprite.lifetime,sprite.author,sprite.part});
+        identities.push_back({sprite.owner,sprite.lifetime,sprite.author,sprite.part,sprite.incarnation});
     std::ranges::sort(identities);
     // An authored part offset identifies one state owner. Ambiguous source
     // identities cannot silently select another part's transform.
@@ -237,14 +237,14 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
     if(const auto prior=s.resource_events.find(source.owner);prior!=s.resource_events.end() &&
         !prior->second.empty() && prior->second.back().time_ns<=source.time_ns) {
         for(const auto &sprite:prior->second.back().value->sprites_) {
-            const SpriteKey key{sprite.owner,sprite.lifetime,sprite.author,sprite.part};
+            const SpriteKey key{sprite.owner,sprite.lifetime,sprite.author,sprite.part,sprite.incarnation};
             if(std::binary_search(identities.begin(),identities.end(),key))continue;
             if(const auto channels=s.visual_states.find(key);channels!=s.visual_states.end())
                 channels->second.retire(source.time_ns);
         }
     }
     for(const auto &sprite:out->sprites_) {
-        auto &owner=s.visual_states[{sprite.owner,sprite.lifetime,sprite.author,sprite.part}];
+        auto &owner=s.visual_states[{sprite.owner,sprite.lifetime,sprite.author,sprite.part,sprite.incarnation}];
         owner.publish(sprite.state,source.visual_epoch,source.generation,source.time_ns);
     }
     auto recording=std::unique_ptr<Recording>(new Recording);
@@ -269,7 +269,7 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
         recording->supports_paired_depth_&=resource.supports_paired_depth_;
         recording->main_scene_load_only_&=resource.main_scene_load_only_;
         for(const auto &sprite:resource.sprites_) {
-            const SpriteKey key{sprite.owner,sprite.lifetime,sprite.author,sprite.part};
+            const SpriteKey key{sprite.owner,sprite.lifetime,sprite.author,sprite.part,sprite.incarnation};
             if(recording->visual_states_.contains(key))continue;
             if(const auto owner=s.visual_states.find(key);owner!=s.visual_states.end())
                 recording->visual_states_.emplace(key,owner->second);
@@ -346,7 +346,7 @@ bool EffectRenderer::record_at(At1HalEncoder encoder,const Recording &recording,
         VisualContent content;content.add(resource.resource_content_key_);
         for (std::size_t i=0;i<resource.sprites_.size();++i) {
             const auto &sprite=resource.sprites_[i];
-            const auto channels=recording.visual_states_.find({sprite.owner,sprite.lifetime,sprite.author,sprite.part});
+            const auto channels=recording.visual_states_.find({sprite.owner,sprite.lifetime,sprite.author,sprite.part,sprite.incarnation});
             if(channels==recording.visual_states_.end())return false;
             const auto state=channels->second.evaluate(game_time_ns);
             content.add(state);
