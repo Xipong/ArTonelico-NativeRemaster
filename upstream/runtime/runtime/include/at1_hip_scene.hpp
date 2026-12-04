@@ -111,7 +111,7 @@ inline void material_field(scene_source::WorldMaterial &material,unsigned field,
         auto &c=v.contexts[index];c.fields|=bit;c.*target=value;
     };
     switch(field) {
-    case 0x00:global(V::primitive,v.primitive_value);break;
+    case 0x00:v.second_context=(value&(1u<<9))!=0;break;
     case 0x06:case 0x07:case 0x16:case 0x17: {
         const bool full=field<0x10;
         auto &c=v.contexts[field&1u];

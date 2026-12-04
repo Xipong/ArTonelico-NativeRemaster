@@ -548,7 +548,7 @@ void menu_backdrop_art(ps2::at1_widescreen::Patch &patch,unsigned frame) {
          edge.material.contexts[0].fields==context.fields &&
          edge.material.contexts[0].blend_value==context.blend_value &&
          edge.material.contexts[0].test_value==context.test_value &&
-         edge.material.primitive_value==original.material.primitive_value,
+         edge.material.second_context==original.material.second_context,
          "extension changed the texture owner, retired state, or pointer evidence");
    const auto &start=draw.vertices[0],&end=draw.vertices[1];
    const auto u=side?end.u-16:start.u;

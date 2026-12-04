@@ -53,7 +53,7 @@ std::optional<::at1::display_resources::Turn> published,restored;
 std::optional<::at1::surface_resources::Turn> surface;
 scene_source::WorldDraw drawn;
 std::vector<scene_source::WorldDraw> actor_draws;
-State raster;
+MaterialState raster;
 scene_source::PaletteSource selected;
 DisplaySource scanned{};
 scene_source::Frame presented_source;
@@ -79,7 +79,7 @@ bool select_palette(const scene_source::PaletteSource &palette) {
     ++source_palettes;selected=palette;return allow_palette;
 }
 void retire_images(std::uint64_t){}
-void draw_world_geometry(const State &state,const scene_source::WorldDraw &draw,const scene_source::Camera *camera,
+void draw_world_geometry(const MaterialState &state,const scene_source::WorldDraw &draw,const scene_source::Camera *camera,
                          std::optional<std::uint64_t> frame,const scene_source::WorldActorPose *actor,
                          const scene_source::WorldRoomView *room) {
     if(room) std::abort();
@@ -371,6 +371,22 @@ void materials() {
     retire(0);
     draw(0);assert(!gpu::drawn.image_source);
     draw(1);assert(!gpu::drawn.image_source);
+
+    // A context-only publication selects where a later resource-only update lands.
+    scene_source::WorldMaterial selection;
+    selection.values.second_context=true;
+    publish(selection);
+    scene_source::WorldMaterial inherited;
+    inherited.image_source=image_b;
+    publish(inherited);
+    draw(1);assert(gpu::drawn.image_source==image_b);
+    draw(0);assert(!gpu::drawn.image_source);
+    selection.values.second_context=false;
+    publish(selection);
+    inherited.image_source=image_a;
+    publish(inherited);
+    draw(0);assert(gpu::drawn.image_source==image_a);
+    draw(1);assert(gpu::drawn.image_source==image_b);
 
     const scene_source::ImageSource native{at1_tim2_transfer::kNativeSourceBit|0x101ull,0,0};
     std::array<scene_source::ImageSource,6> mips{};

@@ -52,11 +52,8 @@ inline screen_source::Vertex small_position(int x,int y,int z,unsigned rgba) {
         (std::uint64_t(std::int64_t(y)+1824)<<20)|(std::uint64_t(std::int64_t(z))<<32);
     return vertex(unsigned(value),unsigned(value>>16),unsigned(value>>32),rgba);
 }
-inline void material(screen_source::Draw &draw,unsigned primitive) {
-    draw.material.fields=scene_source::WorldMaterialValues::primitive;
-    draw.material.primitive_value=primitive;
-}
 inline void publish(Cpu &c,screen_source::Draw &draw) {
+    draw.material.second_context=draw.context!=0;
     draw.frame=::at1::hud_source::source_frame();
     const auto consume=screen_source::submit.load(std::memory_order_acquire);
     require(consume && consume(c,draw),"Native primitive publication failed");
@@ -96,7 +93,7 @@ inline void border(Cpu &c) {
     const std::array corners{small_position(x0,y0,z,rgba),small_position(x1,y0,z,rgba),
         small_position(x1,y1,z,rgba),small_position(x0,y1,z,rgba)};
     screen_source::Draw draw;draw.topology=scene_source::WorldTopology::lines;
-    draw.fixed_uv=false;draw.blend=true;draw.count=4;material(draw,0x41);
+    draw.fixed_uv=false;draw.blend=true;draw.count=4;
     for(unsigned i=0;i<4;i+=2) {
         draw.vertices={corners[i],corners[(i+1)&3],corners[(i+1)&3],corners[(i+2)&3]};
         publish(c,draw);
@@ -112,7 +109,7 @@ inline void strip(Cpu &c) {
     for(unsigned i=0;i<4;++i)draw.vertices[i]=small_position(
         std::int16_t(ld16(source+4+6*i)),std::int16_t(ld16(source+6+6*i)),
         std::int16_t(ld16(source+8+6*i)),rgba);
-    material(draw,0x44);publish(c,draw);c.budget-=108;c.pc=c.r[31].w[0];
+    publish(c,draw);c.budget-=108;c.pc=c.r[31].w[0];
 }
 
 // 1120B8 enters here after all original image/palette callbacks. The source
@@ -134,7 +131,6 @@ inline void stq(Cpu &c) {
         v.s=c.vu0.vf[4].f[0];v.t=c.vu0.vf[4].f[1];v.q=c.vu0.vf[4].f[2];
         emit[i]=!(ld32(position+12)&0x8000u);
     }
-    material(draw,0x54);
     if(publish_projected(c,draw,emit) && ld32(c.r[29].w[0]+32)==0x12d134)
         pointer(c.r[29].w[0]+48,record-64,draw);
     c.budget-=134;
@@ -172,7 +168,6 @@ inline void fog_strip(Cpu &c) {
         v.s=c.vu0.vf[4].f[0];v.t=c.vu0.vf[4].f[1];v.q=c.vu0.vf[4].f[2];v.fog=std::uint8_t(fog);
         emit[i]=!(fog&0x800u);
     }
-    material(draw,0x7c);
     if (image==18 && (emit[2] || emit[3]) && at1_texture_labels::projected_save_caption &&
         at1_texture_labels::startup_binding)
         at1_texture_labels::projected_save_caption(c,*at1_texture_labels::startup_binding,draw);
@@ -208,7 +203,6 @@ inline void projected_hse(Cpu &c,HseShape shape) {
         draw.vertices[i]=vertex(point.x16,point.y16,override_depth?override_depth:point.depth,rgba,
             corner&1?u1:u0,corner&2?v1:v0);emit[i]=!point.masked;
     }
-    material(draw,rectangle?0x156:0x154);
     const bool complete=publish_projected(c,draw,emit);
     const unsigned triangles=rectangle ? (complete ? 3u : 0u) : unsigned(emit[2])|(unsigned(emit[3])<<1);
     if(triangles)at1_battle_pointer::observe_body_draw({stack,sprite,part->offset,draw.count,triangles,projected->pick_points(),alpha});

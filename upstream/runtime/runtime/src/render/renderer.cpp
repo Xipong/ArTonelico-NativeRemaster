@@ -65,7 +65,7 @@ namespace ps2::renderer {
 std::uint64_t g_render_frame = 0;
 static thread_local std::uint64_t last_draw_seal;
 
-State g_state;
+MaterialState g_state;
 std::uint32_t g_setup_generation = 0;
 
 void serve_state(const void *payload);
@@ -84,6 +84,7 @@ struct WorldMaterialBinding {
     std::uint64_t surface{};
     std::shared_ptr<const void> surface_lease;
 };
+bool g_second_material_context{};
 std::array<WorldMaterialBinding,2> g_world_material_bindings{}; // render owner
 std::uint64_t g_primitives = 0;
 
@@ -1046,7 +1047,7 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
         ++g_primitives;
         return;
     }
-    State state=g_state;
+    State state{g_state};
     state.prim=std::uint64_t(draw.topology) | (draw.smooth?8u:0u) | (draw.textured?16u:0u) |
         (draw.fog?32u:0u) | (draw.blend?64u:0u) | (draw.antialias?128u:0u) |
         (draw.fixed_uv?256u:0u) | (draw.context<<9);
@@ -1197,7 +1198,7 @@ void apply_world_material(const scene_source::WorldMaterial &material) {
     using C=scene_source::WorldMaterialContext;
     auto &s=g_state;
     const auto &v=material.values;
-    if(v.fields&V::primitive)s.prim=v.primitive_value;
+    if(v.second_context.has_value())g_second_material_context=*v.second_context;
     if(v.fields&V::scan_mask)s.scanmsk=v.scan_mask_value;
     if(v.fields&V::texture_alpha)s.texa=v.texture_alpha_value;
     if(v.fields&V::fog_color)s.fogcol=v.fog_color_value;
@@ -1237,7 +1238,7 @@ void apply_world_material(const scene_source::WorldMaterial &material) {
         if(from.fields&C::second_mips)std::copy_n(material.mip_sources.begin()+3,3,binding.mips.begin()+3);
     }
     if(!selected_binding) {
-        auto &binding=g_world_material_bindings[(s.prim>>9)&1u];
+        auto &binding=g_world_material_bindings[g_second_material_context];
         if(material.image_source) {binding.image=material.image_source;binding.mips=material.mip_sources;binding.surface=0;binding.surface_lease.reset();}
         else if(std::any_of(material.mip_sources.begin(),material.mip_sources.end(),
             [](const auto &mip){return bool(mip);}))binding.mips=material.mip_sources;
@@ -1306,7 +1307,7 @@ void render_reset() {
 
     init();
     g_state={};
-    g_world_material_bindings={};
+    g_world_material_bindings={};g_second_material_context=false;
     g_native_display_render.reset();g_native_surface.reset();
     if(gpu_on())gpu::restore_display(nullptr);
     ++g_setup_generation;
@@ -1317,7 +1318,7 @@ void render_reset() {
 void soft_reset() {
 
     g_state={};
-    g_world_material_bindings={};
+    g_world_material_bindings={};g_second_material_context=false;
     g_native_display_render.reset();g_native_surface.reset();
     if(gpu_on())gpu::restore_display(nullptr);
     ++g_setup_generation;
@@ -1909,6 +1910,10 @@ void render_state(ps2::state::Stream &s) {
         last_draw_seal=g_render_frame;
         draw_trace::source_frame.reset();
     }
+    // Schema 54 stored the active context in bit 9 of the first raster word.
+    std::uint64_t context=std::uint64_t(g_second_material_context)<<9;
+    s.pod(context);
+    if(s.loading())g_second_material_context=(context&(1u<<9))!=0;
     s.pod(g_state);
     world_material_state(s);
     native_display_state(s);

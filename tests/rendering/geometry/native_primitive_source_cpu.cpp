@@ -115,7 +115,7 @@ void compare(const Expected &expected,bool textured,bool fixed_uv) {
         for(unsigned j=0;j<wanted[i].size();++j)equal(actual[i][j],wanted[i][j]);
     }
     const auto &material=draws.back().material;
-    check(material.primitive_value==expected.primitive,"primitive differs");
+    check(material.second_context==bool(expected.primitive&(1u<<9)),"material context differs");
 }
 void complete_calls(std::vector<unsigned> expected) {
     std::erase(expected,0x10694c);check(calls==expected,"source resource/material callback order differs");

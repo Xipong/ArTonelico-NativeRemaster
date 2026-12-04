@@ -48,9 +48,7 @@ inline void finish(Cpu &cpu) {
     for(unsigned i=0;i<draw.count;++i) {
         auto &v=draw.vertices[i];v.x&=65535u;v.y&=65535u;v.u&=16383u;v.v&=16383u;v.rgba=rgba;
     }
-    using V=scene_source::WorldMaterialValues;
-    draw.material.fields=V::primitive;
-    draw.material.primitive_value=draw.count==2?0x176u:0x174u;
+    draw.material.second_context=draw.context!=0;
     const auto send=screen_source::submit.load(std::memory_order_acquire);
     const auto publish=[&](const screen_source::Draw &shape) {
         if(!send || !send(cpu,shape))throw std::runtime_error("source HSE publication failed");

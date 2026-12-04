@@ -1404,7 +1404,7 @@ void Patch::submit_screen(Cpu &c,screen_source::Draw &draw) {
            ld32(sp+40)!=descriptors[ordinal+unsigned(count==2 && ordinal==1)] ||
            !prepared_encounter_pair(sp,sprite,at1_ui_screen::xyz(draw.vertices[0]),at1_ui_screen::xyz(draw.vertices[1])))
             throw std::runtime_error("Native encounter member changed");
-        at1_ui_screen::material(draw);
+        draw.material.second_context=draw.context!=0;
         pending.draws[pending.count++]=std::move(draw);++native_encounter_draws_;
         return;
     }

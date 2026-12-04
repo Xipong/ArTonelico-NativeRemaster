@@ -325,8 +325,7 @@ bool observe(Cpu &c,std::uint32_t pc,SourceIdentity identity) {
     require(consume,"Native prompt consumer is not installed");
     screen_source::Draw draw;
     draw.count=2;draw.blend=true;draw.frame=::at1::hud_source::source_frame();
-    draw.material.fields=scene_source::WorldMaterialValues::primitive;
-    draw.material.primitive_value=0x146;
+    draw.material.second_context=draw.context!=0;
     for(int row=0;row<22;++row)for(int column=0;column<raster_width;) {
         if(!ink[row][column]){++column;continue;}
         const auto first=column;

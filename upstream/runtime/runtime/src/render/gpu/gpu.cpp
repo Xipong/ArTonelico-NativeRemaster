@@ -1692,7 +1692,7 @@ static std::uint32_t scissor_pair(std::uint64_t pair) {
     return static_cast<std::uint32_t>(pair)&0x07ff07ffu;
 }
 
-std::uint32_t make_setup(const State &st, std::uint64_t attr, std::uint32_t *w, const Context *material = nullptr) {
+std::uint32_t make_setup(const MaterialState &st, std::uint64_t attr, std::uint32_t *w, const Context *material = nullptr) {
     const Context &c = material ? *material : st.ctx[(attr >> 9) & 1u];
     std::uint32_t flags = 0;
     if (attr & 0x8u) flags |= 1u;
@@ -1750,7 +1750,7 @@ std::uint32_t make_setup(const State &st, std::uint64_t attr, std::uint32_t *w, 
 }
 
 // Mipmap sampling policy; all level images have explicit immutable source owners.
-std::uint32_t make_mip(const State &st, std::uint64_t attr, std::uint32_t *m, const Context *material = nullptr) {
+std::uint32_t make_mip(const MaterialState &st, std::uint64_t attr, std::uint32_t *m, const Context *material = nullptr) {
     std::fill(m, m + kMipWords, 0u);
     if (!(attr & 0x10u)) return 0;
     const Context &c = material ? *material : st.ctx[(attr >> 9) & 1u];
@@ -2730,7 +2730,7 @@ std::optional<scene_source::RoomViewport> room_viewport(const Context &context) 
     return hw::scene_room_viewport(context.native_color,context.native_depth,context.native_width,context.native_height);
 }
 
-void draw_world_geometry(const State &state,const scene_source::WorldDraw &source,const scene_source::Camera *camera,
+void draw_world_geometry(const MaterialState &state,const scene_source::WorldDraw &source,const scene_source::Camera *camera,
                          std::optional<std::uint64_t> frame,const scene_source::WorldActorPose *actor,
                          const scene_source::WorldRoomView *room) {
     if (!g_pc_scene || !scene_source::valid(source,camera))

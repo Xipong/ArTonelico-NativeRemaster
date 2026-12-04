@@ -38,12 +38,16 @@ struct Context {
     std::uint32_t native_width{}, native_height{};
 };
 
-struct State {
-    std::uint64_t prim, scanmsk, texa, fogcol, dimx, dthe, colclamp, pabe;
+struct MaterialState {
+    std::uint64_t scanmsk, texa, fogcol, dimx, dthe, colclamp, pabe;
     Context ctx[2];
 };
 
-extern State g_state;
+struct State : MaterialState {
+    std::uint64_t prim{};
+};
+
+extern MaterialState g_state;
 extern std::uint32_t g_setup_generation;
 
 void init();
