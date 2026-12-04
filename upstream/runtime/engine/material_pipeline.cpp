@@ -110,27 +110,6 @@ fn compose_coverage(in: VertexOut, coverage: f32) -> vec4f {
     return compose_coverage(in, select(0.0, 1.0, any(texel != vec4f(0.0))));
 }
 )";
-// Opt-in vertex entry point only. Share the unchanged material shaders and
-// strip the motion bits before they see the packed alpha/weight policy.
-constexpr std::string_view motion_vertex = R"(
-fn interpolate_axis(a: f32, b: f32, t: f32) -> f32 {
-    // Avoid overflowing the subtraction for wide, opposite-signed endpoints.
-    if ((a < 0.0) != (b < 0.0)) {
-        return a * (1.0 - t) + b * t;
-    }
-    return clamp(fma(b - a, t, a), min(a, b), max(a, b));
-}
-@vertex fn vs_interpolated(@location(0) xyz: vec3f, @location(1) uv: vec2f,
-                           @location(2) tint: vec4f, @location(3) w: f32,
-                           @location(4) previous: vec3f, @location(5) previous_w: f32,
-                           @builtin(instance_index) packed: u32) -> VertexOut {
-    let t = f32(packed >> 20u) / 4096.0;
-    let position = vec3f(interpolate_axis(previous.x, xyz.x, t),
-                         interpolate_axis(previous.y, xyz.y, t),
-                         interpolate_axis(previous.z, xyz.z, t));
-    return VertexOut(vec4f(position, interpolate_axis(previous_w, w, t)), uv, tint, packed & 0xfffffu);
-}
-)";
 // A single immutable unit quad serves every HSE instance. Only these source
 // coefficients change. Integer alignment and EE truncating additions preserve
 // the authored half-pixel/atlas conventions before the target chart is applied.
@@ -297,7 +276,7 @@ constexpr At1HalBlendComponent blend(At1HalBlendFactor src, At1HalBlendFactor ds
 
 At1HalRenderPipeline pipeline(At1HalDevice device, At1HalShaderModule module,
                             At1HalPipelineLayout layout, Paint paint, NearDepth near_depth, bool depth_write,
-                            bool interpolate,bool sprite=false,bool paired_depth=false) {
+                            bool sprite=false,bool paired_depth=false) {
     const bool solid = paint == Paint::solid;
     const bool coverage = reads_backdrop(paint);
     const bool rgb_only = samples_straight(paint) || coverage;
@@ -342,20 +321,11 @@ At1HalRenderPipeline pipeline(At1HalDevice device, At1HalShaderModule module,
     vertices[0].arrayStride = sizeof(Vertex);
     vertices[0].attributeCount = formats.size();
     vertices[0].attributes = attributes;
-    At1HalVertexAttribute endpoint[]{attributes[0], attributes[3]};
-    if (interpolate) {
-        // Same immutable layout; only clip position is read from the previous pose.
-        endpoint[0].shaderLocation = 4;
-        endpoint[1].shaderLocation = 5;
-        vertices[1] = vertices[0];
-        vertices[1].attributeCount = 2;
-        vertices[1].attributes = endpoint;
-    }
     auto desc = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
     desc.layout = layout;
     desc.vertex.module = module;
-    desc.vertex.entryPoint = name(sprite ? "vs_sprite" : interpolate ? "vs_interpolated" : "vs");
-    desc.vertex.bufferCount = interpolate ? 2 : 1;
+    desc.vertex.entryPoint = name(sprite ? "vs_sprite" : "vs");
+    desc.vertex.bufferCount = 1;
     desc.vertex.buffers = vertices;
     desc.primitive.topology = At1HalPrimitiveTopology_TriangleList;
     desc.primitive.cullMode = At1HalCullMode_None;
@@ -385,7 +355,7 @@ std::optional<ResolvedMaterial> resolve_material(const effect_author::Material &
 MaterialPipeline::~MaterialPipeline() { reset(); }
 
 void MaterialPipeline::reset() {
-    for (auto *set : {&pipelines_, &interpolated_, &sprite_pipelines_}) for (auto &variants : *set) for (auto &p : variants) {
+    for (auto *set : {&pipelines_, &sprite_pipelines_}) for (auto &variants : *set) for (auto &p : variants) {
         if (p) at1HalRenderPipelineRelease(p);
         p = nullptr;
     }
@@ -403,10 +373,9 @@ void MaterialPipeline::reset() {
     sprites_=nullptr;
 }
 
-bool MaterialPipeline::init(At1HalDevice device, NearDepth depth, Interpolation interpolation) {
+bool MaterialPipeline::init(At1HalDevice device, NearDepth depth) {
     reset();
-    if (!device || (depth!=NearDepth::small && depth!=NearDepth::large) ||
-        (interpolation!=Interpolation::disabled && interpolation!=Interpolation::enabled)) return false;
+    if (!device || (depth!=NearDepth::small && depth!=NearDepth::large)) return false;
     depth_ = depth;
     At1HalBindGroupLayoutEntry entries[] = {AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT, AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
     entries[0].visibility = entries[1].visibility = At1HalShaderStage_Fragment;
@@ -460,7 +429,7 @@ bool MaterialPipeline::init(At1HalDevice device, NearDepth depth, Interpolation 
         reset();
         return false;
     }
-    const auto create = [&](Pipelines &set, std::string_view code, bool interpolate,bool sprite=false) {
+    const auto create = [&](Pipelines &set, std::string_view code, bool sprite=false) {
         auto module_desc = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
         module_desc.code = name(code);
         const auto module = at1HalCompileShader(device, &module_desc);
@@ -472,15 +441,15 @@ bool MaterialPipeline::init(At1HalDevice device, NearDepth depth, Interpolation 
                     const auto paint=static_cast<Paint>(i);
                     const auto bindings=reads_backdrop(paint)
                         ? (sprite ? sprite_coverage_layout : coverage_layout) : (sprite ? sprite_layout : layout);
-                    variant=pipeline(device,module,bindings,paint,depth_,write!=0,interpolate,sprite);
+                    variant=pipeline(device,module,bindings,paint,depth_,write!=0,sprite);
                     ready = variant != nullptr;
                 }
             }
-            if (ready && !interpolate && depth_==NearDepth::large) {
+            if (ready && depth_==NearDepth::large) {
                 for (unsigned write=0;ready && write<2;++write) {
                     auto &p=paired_source_over_[sprite][write];
                     p=pipeline(device,module,sprite ? sprite_layout : layout,Paint::source_over,depth_,
-                        write!=0,false,sprite,true);
+                        write!=0,sprite,true);
                     ready=p!=nullptr;
                 }
             }
@@ -489,12 +458,7 @@ bool MaterialPipeline::init(At1HalDevice device, NearDepth depth, Interpolation 
         return ready;
     };
     bool ready = create(pipelines_, shader, false);
-    if (ready && interpolation == Interpolation::enabled) {
-        std::string motion(shader);
-        motion.append(motion_vertex);
-        ready = create(interpolated_, motion, true);
-    }
-    if(ready) { std::string code(shader);code.append(sprite_vertex);ready=create(sprite_pipelines_,code,false,true); }
+    if(ready) { std::string code(shader);code.append(sprite_vertex);ready=create(sprite_pipelines_,code,true); }
     release_layouts();
     if (!ready) reset();
     return ready;
@@ -521,11 +485,11 @@ At1HalBindGroup MaterialPipeline::create_sprite(At1HalDevice device,At1HalBuffer
 }
 
 At1HalRenderPipeline MaterialPipeline::select(Paint paint, const MaterialPolicy &policy,
-                                            bool interpolated,bool sprite,bool paired_depth) const noexcept {
+                                            bool sprite,bool paired_depth) const noexcept {
     if (paint >= Paint::count || !policy.valid()) return nullptr;
-    if (paired_depth) return !interpolated && paint==Paint::source_over ?
+    if (paired_depth) return paint==Paint::source_over ?
         paired_source_over_[sprite][policy.writes_depth(paint)] : nullptr;
-    const auto &set = sprite ? sprite_pipelines_ : interpolated ? interpolated_ : pipelines_;
+    const auto &set = sprite ? sprite_pipelines_ : pipelines_;
     return set[static_cast<unsigned>(paint)][policy.writes_depth(paint)];
 }
 

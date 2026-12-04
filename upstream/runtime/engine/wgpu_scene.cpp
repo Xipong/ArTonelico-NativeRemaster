@@ -10,8 +10,6 @@
 
 namespace at1::wgpu_scene {
 namespace {
-constexpr unsigned fraction_shift = 20; // low 11 bits: alpha test; next 9 bits: RGB weight
-constexpr unsigned fraction_scale = 1u << (32 - fraction_shift);
 constexpr unsigned triangles[]{0,1,2,1,3,2};
 
 bool valid_tint_depth(const PlaneTransform &plane, std::array<float,4> tint) noexcept {
@@ -40,8 +38,8 @@ Painter::~Painter() = default;
 
 void Painter::reset() { materials_.reset(); }
 
-bool Painter::init(At1HalDevice device, NearDepth depth, Interpolation interpolation) {
-    return materials_.init(device, depth, interpolation);
+bool Painter::init(At1HalDevice device, NearDepth depth) {
+    return materials_.init(device, depth);
 }
 
 At1HalBindGroup Painter::create_material(At1HalDevice device, At1HalTextureView texture, bool linear) const {
@@ -57,48 +55,6 @@ bool Painter::encode(At1HalEncoder encoder, const Pass &pass, At1HalBuffer verti
 bool Painter::encode_ordered(At1HalEncoder encoder, At1HalBuffer vertices,
                              std::uint32_t vertex_count, std::span<const ScenePass> passes) const {
     return encode_passes(encoder, {vertices}, vertex_count, passes);
-}
-
-bool Painter::encode_interpolated(At1HalEncoder encoder, const Pass &pass, Streams streams,
-                                  std::uint32_t vertex_count, double fraction,
-                                  std::span<const Draw> draws, std::span<const Clip> clips) const {
-    if (!streams.previous || !streams.vertices || !(fraction > 0 && fraction < 1)) return false;
-    // Twelve bits of unsigned Q0.12: ordinary roundoff <= 1/8192. Clamp
-    // near the endpoints to strictly interior fractions; error < 1/4096.
-    // Real endpoints always go through the unquantized single-stream path.
-    const auto step = std::clamp(static_cast<unsigned>(fraction * fraction_scale + 0.5),
-                                 1u, fraction_scale - 1);
-    // Only ScenePlayback can supply these inputs. Its source tickets own the
-    // two complete vertex ranges, ordered materials and resolved scissors.
-    // Revalidating immutable streams and draw ranges at every interior slot
-    // would redo both WebGPU buffer queries and a full CPU walk of the scene.
-    const auto render=begin_pass(encoder,pass);
-    if (!render) return false;
-    DrawState state;
-    streams.fraction_bits=step << fraction_shift;
-    record_draws(render,streams,std::uint64_t{vertex_count}*sizeof(Vertex),draws,state,clips);
-    at1HalRenderPassEnd(render);
-    at1HalRenderPassRelease(render);
-    return true;
-}
-
-bool Painter::encode_clipped(At1HalEncoder encoder, const Pass &pass, Streams streams,
-                             std::uint32_t vertex_count, std::span<const Draw> draws,
-                             std::span<const Clip> clips) const {
-    const ScenePass entry{pass,draws};
-    if (clips.empty()) return encode_passes(encoder,streams,vertex_count,std::span(&entry,1));
-    // Only trusted authored plans use this path: every rect has already been
-    // resolved against the exact attachment extent, including the full rect.
-    if (!encoder || !materials_.ready() || clips.size()!=draws.size() ||
-        !std::ranges::all_of(clips,[](const auto &rect) { return rect[2] && rect[3]; }) ||
-        !valid_passes(streams,vertex_count,std::span(&entry,1))) return false;
-    const auto render=begin_pass(encoder,pass);
-    if (!render) return false;
-    DrawState state;
-    record_draws(render,streams,std::uint64_t{vertex_count}*sizeof(Vertex),draws,state,clips);
-    at1HalRenderPassEnd(render);
-    at1HalRenderPassRelease(render);
-    return true;
 }
 
 bool Painter::encode_passes(At1HalEncoder encoder, Streams streams,
@@ -131,7 +87,6 @@ bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::spa
         return offset<=available && size<=available-offset &&
             (at1HalBufferGetUsage(buffer)&At1HalBufferUsage_Vertex);
     };
-    if (streams.previous && !has_vertex_range(streams.previous,streams.previous_offset)) return false;
     bool has_draws=false;
     for (const auto &entry:passes) {
         const auto &target=entry.target;
@@ -184,7 +139,7 @@ bool Painter::encode_recordings(At1HalEncoder encoder,std::span<const RecordingV
             const auto &clip=target.scissor;
             at1HalRenderPassSetScissorRect(render,clip[0],clip[1],clip[2],clip[3]);
         }
-        record_draws(render,r.streams,std::uint64_t{r.vertex_count}*sizeof(Vertex),entry.draws,state,{},
+        record_draws(render,r.streams,std::uint64_t{r.vertex_count}*sizeof(Vertex),entry.draws,state,
                      exact!=nullptr,r.substitutions);
         previous=target;
         previous_samples=entry.samples_surface;
@@ -220,39 +175,31 @@ At1HalRenderPass Painter::begin_pass(At1HalEncoder encoder,const Pass &pass,At1H
 
 void Painter::record_draws(At1HalRenderPass render, Streams streams, std::uint64_t size,
                            std::span<const Draw> ordered_draws, DrawState &state,
-                           std::span<const Clip> clips,bool paired_depth,
+                           bool paired_depth,
                            const DrawSubstitutions *substitutions) const {
     if (ordered_draws.empty()) return;
     const auto material_for=[&](const Draw &draw) {
         return substitutions && draw.material==substitutions->source_material
             ? substitutions->sampled_material : draw.material;
     };
-    const auto bind=[&](unsigned slot,At1HalBuffer buffer,std::uint64_t offset,std::uint64_t bytes) {
+    const auto bind=[&](At1HalBuffer buffer,std::uint64_t offset,std::uint64_t bytes) {
         const DrawState::VertexRange range{buffer,offset,bytes};
-        if (state.streams[slot]==range) return;
-        at1HalRenderPassSetVertexBuffer(render,slot,buffer,offset,bytes);
-        state.streams[slot]=range;
+        if (state.stream==range) return;
+        at1HalRenderPassSetVertexBuffer(render,0,buffer,offset,bytes);
+        state.stream=range;
     };
     // State is reset by the pass owner; never carry bindings across passes.
     // A streaming page alone is not identity: its immutable ranges differ.
-    Clip active{};
     for (std::size_t i=0;i<ordered_draws.size();++i) {
         const auto &draw=ordered_draws[i];
-        if (!clips.empty() && clips[i]!=active) {
-            active=clips[i];
-            at1HalRenderPassSetScissorRect(render,active[0],active[1],active[2],active[3]);
-        }
         const auto *sprite=draw.sprite.get();
         if (sprite && substitutions && draw.sprite_index<substitutions->sprites.size()) {
             if (const auto &sample=substitutions->sprites[draw.sprite_index]) sprite=sample.get();
         }
         const bool resident=sprite!=nullptr;
-        if(resident)bind(0,sprite->vertices,0,6*sizeof(Vertex));
-        else {
-            bind(0,streams.vertices,streams.vertex_offset,size);
-            if(streams.previous)bind(1,streams.previous,streams.previous_offset,size);
-        }
-        const auto p = materials_.select(draw.paint,draw.policy,!resident && streams.previous!=nullptr,resident,paired_depth);
+        if(resident)bind(sprite->vertices,0,6*sizeof(Vertex));
+        else bind(streams.vertices,streams.vertex_offset,size);
+        const auto p = materials_.select(draw.paint,draw.policy,resident,paired_depth);
         if (state.pipeline != p) at1HalRenderPassSetPipeline(render, state.pipeline = p);
         const auto material=material_for(draw);
         if (state.material!=material) at1HalRenderPassSetBindGroup(render,0,state.material=material,0,nullptr);
@@ -273,14 +220,13 @@ void Painter::record_draws(At1HalRenderPass render, Streams streams, std::uint64
         while (!resident && i + 1 < ordered_draws.size()) {
             const auto &next = ordered_draws[i + 1];
             if (next.sprite || next.first != end || material_for(next)!=material || next.paint != draw.paint ||
-                next.policy != draw.policy || next.backdrop != draw.backdrop ||
-                (!clips.empty() && clips[i + 1] != active)) break;
+                next.policy != draw.policy || next.backdrop != draw.backdrop) break;
             end += next.count;
             ++i;
         }
         ::at1::wgpu_draw_calls::record();
         at1HalRenderPassDraw(render, end - draw.first, draw.instances ? draw.instances : 1, draw.first,
-            draw.instances ? 0u : alpha_test | (resident ? 0u : streams.fraction_bits));
+            draw.instances ? 0u : alpha_test);
     }
 }
 

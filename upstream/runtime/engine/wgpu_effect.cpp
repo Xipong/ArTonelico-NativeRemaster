@@ -19,7 +19,6 @@ struct EffectRenderer::Storage {
     At1HalDevice device{};
     At1HalQueue queue{};
     NearDepth depth{};
-    Interpolation interpolation{};
     std::unique_ptr<TextureResourceManager> textures;
     mutable SceneRenderer geometry;
     struct SpriteKey {
@@ -62,19 +61,17 @@ EffectRenderer::Recording::~Recording() {
     if (vertices_) at1HalBufferRelease(vertices_);
 }
 
-bool EffectRenderer::init(At1HalDevice device,At1HalQueue queue,NearDepth depth,Interpolation interpolation) {
+bool EffectRenderer::init(At1HalDevice device,At1HalQueue queue,NearDepth depth) {
     if (!device || !queue) return false;
-    if (storage_ && storage_->device==device && storage_->queue==queue && storage_->depth==depth &&
-        storage_->interpolation==interpolation) return true;
+    if (storage_ && storage_->device==device && storage_->queue==queue && storage_->depth==depth) return true;
     auto next=std::make_shared<Storage>(device,queue);
     if (at1HalDeviceGetLimits(device,&next->limits)!=At1HalStatus_Success) return false;
-    if (!next->painter.init(device,depth,interpolation)) return false;
+    if (!next->painter.init(device,depth)) return false;
     next->textures=std::make_unique<TextureResourceManager>(next->painter.materials(),device,queue);
     if (!next->textures->ready()) return false;
     next->device=device;
     next->queue=queue;
     next->depth=depth;
-    next->interpolation=interpolation;
     storage_=std::move(next);
     return true;
 }

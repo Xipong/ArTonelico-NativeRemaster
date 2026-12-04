@@ -75,9 +75,7 @@ public:
     Painter() = default;
     Painter(const Painter &) = delete;
     Painter &operator=(const Painter &) = delete;
-    // Ordinary passes always use the original single-stream pipelines.
-    bool init(At1HalDevice device, NearDepth depth = NearDepth::small,
-              Interpolation interpolation = Interpolation::disabled);
+    bool init(At1HalDevice device, NearDepth depth = NearDepth::small);
     void reset();
     At1HalBindGroup create_material(At1HalDevice device,At1HalTextureView texture,bool linear) const;
     bool encode(At1HalEncoder encoder, const Pass &pass, At1HalBuffer vertices,
@@ -94,11 +92,9 @@ public:
 
 private:
     friend class EffectRenderer;
-    friend class ScenePlayback;
     struct Streams {
-        At1HalBuffer vertices{}, previous{}; // current supplies XYZ and all shading attributes
-        std::uint32_t fraction_bits{};
-        std::uint64_t vertex_offset{}, previous_offset{}; // two immutable ranges
+        At1HalBuffer vertices{};
+        std::uint64_t vertex_offset{};
     };
     struct DrawSubstitutions {
         At1HalBindGroup source_material{},sampled_material{};
@@ -117,21 +113,12 @@ private:
             std::uint64_t offset{},size{};
             bool operator==(const VertexRange &) const = default;
         };
-        std::array<VertexRange,2> streams{};
+        VertexRange stream{};
         At1HalRenderPipeline pipeline{};
         At1HalBindGroup material{};
         At1HalBindGroup backdrop{},sprite{};
         std::uint32_t sprite_offset{};
     };
-    bool supports_interpolation() const noexcept { return materials_.supports_interpolation(); }
-    using Clip = std::array<std::uint32_t,4>;
-    // ScenePlayback has already validated the owned source streams and the
-    // exact output pass. Unlike encode_clipped, this is not a general encoder.
-    bool encode_interpolated(At1HalEncoder, const Pass &, Streams,
-                             std::uint32_t vertex_count, double fraction, std::span<const Draw>,
-                             std::span<const Clip>) const;
-    bool encode_clipped(At1HalEncoder, const Pass &, Streams, std::uint32_t vertex_count,
-                        std::span<const Draw>, std::span<const Clip>) const;
     bool encode_passes(At1HalEncoder, Streams, std::uint32_t vertex_count,
                        std::span<const ScenePass>) const;
     // An owning Recording may use this only after valid_passes succeeds
@@ -145,7 +132,7 @@ private:
     bool valid_passes(Streams, std::uint32_t vertex_count, std::span<const ScenePass>) const;
     At1HalRenderPass begin_pass(At1HalEncoder,const Pass &,At1HalTextureView exact_depth={}) const;
     void record_draws(At1HalRenderPass, Streams, std::uint64_t vertex_bytes,
-                      std::span<const Draw>,DrawState &,std::span<const Clip> = {},bool paired_depth=false,
+                      std::span<const Draw>,DrawState &,bool paired_depth=false,
                       const DrawSubstitutions *substitutions=nullptr) const;
     MaterialPipeline materials_;
 };
