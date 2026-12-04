@@ -20,8 +20,12 @@ def build_cpu_hud(source_root, binary, headers=None):
     gpu = runtime / 'src/render/gpu'
     includes = [headers or source_root / 'native', gpu, runtime / 'src', runtime / 'include',
                 runtime.parent / 'engine/include', source_root / 'native/hal/include']
-    command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-DPS2_GPU',
-               '-O1', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections',
+    compiler = shlex.split(os.environ.get('CXX', 'g++'))
+    macros = subprocess.check_output([*compiler, '-dM', '-E', '-x', 'c++', '-'], input=b'')
+    # GCC's ASan globals table otherwise retains unused Vulkan entry points.
+    sanitizer_flags = ['--param=asan-globals=0'] if b'__GNUC__' in macros and b'__clang__' not in macros else []
+    command = [*compiler, '-std=c++20', '-DPS2_GPU', *sanitizer_flags,
+               '-O0', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections',
                '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
                '-pthread', '-Wl,--gc-sections,-z,start-stop-gc',
                *('-I' + str(path) for path in includes),
