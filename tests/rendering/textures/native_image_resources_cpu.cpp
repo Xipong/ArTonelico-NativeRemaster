@@ -1,5 +1,4 @@
-#include "native_texture_cache.hpp"
-#include <chrono>
+#include "native_image_resources.hpp"
 #include <cstdlib>
 #include <iostream>
 #include <string_view>
@@ -259,168 +258,6 @@ static void invalidity() {
     equals(decode(*image, palette.get(), 0, false, 1, 1), {0xff123456}, "palette reset invalidated a retained frame");
 }
 
-// Run the production decoder with observable Vulkan texture storage.
-struct At1VkDeviceImpl {};
-struct At1VkSamplerImpl {};
-struct At1VkTextureImpl {
-    std::vector<std::vector<std::uint32_t>> mips;
-    std::uint64_t bytes{};
-    unsigned refs=1;
-};
-static unsigned allocations;
-static std::uint64_t live_texture_bytes,peak_texture_bytes;
-
-At1VkBool at1VkDeviceHasFeature(At1VkDevice,At1VkFeatureName) { return false; }
-At1VkSampler at1VkDeviceCreateSampler(At1VkDevice,const At1VkSamplerDescriptor *) {
-    return new At1VkSamplerImpl;
-}
-void at1VkSamplerRelease(At1VkSampler sampler) { delete sampler; }
-At1VkTexture at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *desc) {
-    check(desc->format==At1VkTextureFormat_RGBA8Unorm,"native decode allocated a different format");
-    auto texture=std::make_unique<At1VkTextureImpl>();
-    texture->mips.resize(desc->mipLevelCount);
-    for(unsigned i=0;i<desc->mipLevelCount;++i) {
-        const auto width=std::max(1u,desc->size.width>>i);
-        const auto height=std::max(1u,desc->size.height>>i);
-        auto &mip=texture->mips[i];
-        mip.resize(std::size_t(width)*height);
-        texture->bytes+=mip.size()*sizeof(mip.front());
-    }
-    ++allocations;
-    live_texture_bytes+=texture->bytes;
-    peak_texture_bytes=std::max(peak_texture_bytes,live_texture_bytes);
-    return texture.release();
-}
-At1VkTexture at1VkTextureAddRef(At1VkTexture texture) { ++texture->refs; return texture; }
-void at1VkTextureRelease(At1VkTexture texture) {
-    if(!--texture->refs) {
-        live_texture_bytes-=texture->bytes;
-        delete texture;
-    }
-}
-
-At1VkBool at1VkUploadRgba8MipChain(At1VkDevice,At1VkTexture texture,
-        std::uint32_t count,const At1VkRgba8MipData *mips) {
-    check(count==texture->mips.size(),"native upload did not cover the mip chain");
-    for(unsigned i=0;i<count;++i) {
-        auto &target=texture->mips[i];
-        check(mips[i].wordCount==target.size(),"native upload did not cover the sampled image");
-        std::copy_n(mips[i].pixels,mips[i].wordCount,target.begin());
-    }
-    return true;
-}
-
-static void decoder_reuse() {
-    At1VkDeviceImpl device;
-    ps2::renderer::gpu::hw::TextureDecoder decoder;
-    check(decoder.init(&device), "decoder init failed");
-    Registry owner;
-    std::array<std::uint8_t,1> indices{0};
-    std::array<std::uint8_t,4> colors{7,0,0,128};
-    const auto indexed=owner.upload({1,0,0},{1,1,0x13},indices);
-    const auto make=[&] {
-        auto image=owner.upload({2,0,0},{1,1,0},colors);
-        Texture view;
-        view.width=view.height=1;
-        view.images[0]=indexed;
-        view.palette=owner.load_palette({},*image,{0,1,0,0,PaletteOrder::linear});
-        return decoder.acquire(view);
-    };
-    const auto first=make();
-    const auto allocated=allocations;
-    check(make()==first && allocations==allocated, "unchanged palette triggered decode/upload after view was released");
-    colors[0]=9;
-    const auto changed=make();
-    check(changed!=first && allocations>allocated, "changed palette reused stale pixels");
-    check(first->texture->mips.front().front()==0x80000007u &&
-          changed->texture->mips.front().front()==0x80000009u,
-          "changing the palette mutated a recorded image or decoded the wrong pixels");
-    colors[0]=7;
-    check(make()==first, "repeated palette contents did not reuse the original decode");
-}
-
-// A movie/texture revision can be replaced while its old draw remains alive.
-// Exercise both directly uploadable rows and shapes that must be repacked.
-static void direct_upload() {
-    At1VkDeviceImpl device;
-    ps2::renderer::gpu::hw::TextureDecoder decoder;
-    check(decoder.init(&device),"decoder init failed");
-    for(auto format:{0u,0x30u}) {
-        Registry owner;
-        const std::array<std::uint32_t,9> texels{
-            0x018a2301,0x10203040,0x7fabcdef,0xb0ffffff,0x80000000,0xdeddbbcc,
-            0x00010203,0xfffffffa,0x10203141};
-        // Misaligned transfer start plus trailing DMA padding.
-        auto payload=words(texels);
-        payload.insert(payload.begin(),0xf3);payload.push_back(0xf4);
-        const auto src=std::span(payload).subspan(1);
-        Texture t;
-        t.images[0]=owner.upload({7},{3,3,format},src);
-        t.width=3;t.height=2;
-        const auto old=decoder.acquire(t);
-        const auto &mip=old->texture->mips.front();
-        check(std::equal(mip.begin(),mip.end(),texels.begin(),texels.begin()+6) &&
-              old->alpha.minimum==1 && old->alpha.maximum==0xde,"direct prefix used padding or hidden rows");
-        // Padded level 0 and unpadded level 1 in the same submission.
-        t.levels=2;t.width=t.height=3;
-        const std::array<std::uint32_t,4> lower{0x0f244887,0x11223344,0x104172bc,0xc0ad23f4};
-        t.images[1]=owner.upload({8},{2,2,format},words(lower));
-        const auto whole=decoder.acquire(t);
-        const std::vector<std::uint32_t> padded{
-            texels[0],texels[1],texels[2],texels[2],texels[3],texels[4],texels[5],texels[5],
-            texels[6],texels[7],texels[8],texels[8],texels[6],texels[7],texels[8],texels[8]};
-        check(whole->texture->mips[0]==padded && std::ranges::equal(whole->texture->mips[1],lower),
-              "mixed mip chain lost padding or crossed a backing allocation");
-        t.levels=1;t.width=2;t.height=3;
-        const auto crop=decoder.acquire(t);
-        check(crop->texture->mips[0]==std::vector<std::uint32_t>{
-              texels[0],texels[1],texels[3],texels[4],texels[6],texels[7]},"horizontal crop lost its source stride");
-        const auto before=owner.snapshot();
-        t.levels=1;t.width=3;t.height=2;
-        payload[1]^=0xff;
-        t.images[0]=owner.upload({7},{3,3,format},src);
-        check(decoder.acquire(t)->texture->mips[0][0]==(texels[0]^0xffu) && mip.front()==texels[0],
-              "published draw changed when the source was replaced");
-        owner.restore(before);
-        t.images[0]=owner.find({7});
-        check(decoder.acquire(t)->texture->mips[0]==mip,"restored source bytes differ from held draw");
-    }
-}
-
-static void decoder_eviction() {
-    At1VkDeviceImpl device;
-    ps2::renderer::gpu::hw::TextureDecoder decoder;
-    check(decoder.init(&device), "decoder init failed");
-    constexpr unsigned size=1024;
-    Registry owner;
-    std::vector<std::uint8_t> indices(size*size,0);
-    const auto indexed=owner.upload({1,0,0},{size,size,0x13},indices);
-    const auto view=[&](unsigned color) {
-        Texture t;
-        t.images[0]=indexed;t.width=t.height=size;
-        std::array<std::uint32_t,512> entries{};
-        entries[0]=color;
-        std::bitset<512> covered;covered.set(0);
-        t.palette=owner.intern_palette(entries,covered);
-        return decoder.acquire(t);
-    };
-    const auto first=view(0);
-    constexpr std::uint64_t budget=96ull<<20;
-    const auto capacity=budget/first->bytes;
-    for(unsigned n=1;n<capacity;++n)view(n);
-    check(view(0)==first,"warming the oldest still-cached texture missed");
-    const auto before=decoder.cache_usage();
-    peak_texture_bytes=live_texture_bytes;
-    view(capacity);
-    check(peak_texture_bytes<=budget,"idle victim still allocated at replacement allocation");
-    check(decoder.cache_usage().budget_evictions>before.budget_evictions,
-          "additional sampled image did not release an unused cached texture");
-    check(view(0)==first,"recent use did not protect the texture from eviction");
-    const auto count=allocations;
-    view(1);
-    check(allocations>count,"least-recently-used texture remained cached");
-}
-
 static void ordered_upload() {
     Registry owner;
     constexpr SourceKey key{1,0,0};
@@ -453,46 +290,16 @@ static void ordered_upload() {
           "empty filtered retirement closed an ordered draw batch");
 }
 
-// Optional component timing, not a gameplay test. The sink above performs
-// an actual host copy but does not measure Vulkan/driver/GPU execution.
-static void benchmark_changed_ct32() {
-    using namespace std::chrono;
-    constexpr unsigned w=1024,h=512,warm=16,count=96;
-    Registry owner;At1VkDeviceImpl device;
-    ps2::renderer::gpu::hw::TextureDecoder decoder;
-    check(decoder.init(&device),"decoder init failed");
-    std::vector<std::uint8_t> data(4*w*h);
-    for(unsigned i=0;i<data.size();++i)data[i]=static_cast<std::uint8_t>((i*1664525u+1013904223u)>>17);
-    std::uint64_t checksum=0;std::array<double,count> times;
-    for(unsigned frame=0;frame<warm+count;++frame) {
-        data[0]=static_cast<std::uint8_t>(frame);
-        const auto start=steady_clock::now();
-        Texture view;view.width=w;view.height=h;view.images[0]=owner.upload({42},{w,h,0},data);
-        auto value=decoder.acquire(view);
-        const auto stop=steady_clock::now();
-        if(frame>=warm)times[frame-warm]=duration<double,std::micro>(stop-start).count();
-        checksum+=value->texture->mips.front().front();checksum+=value->texture->mips.front().back();
-        checksum+=value->alpha.minimum+value->alpha.maximum;
-    }
-    std::sort(times.begin(),times.end());
-    std::cout<<"1024x512 CT32 publish+acquire (CPU sink) median_us="<<times[count/2]
-             <<" p95_us="<<times[count*95/100]<<" checksum="<<checksum<<'\n';
-}
-
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     const std::string_view test = argv[1];
-    if (test == "bench-changed-ct32") benchmark_changed_ct32();
-    else if (test == "lifetime") lifetime();
+    if (test == "lifetime") lifetime();
     else if (test == "padding") padding();
     else if (test == "direct-colors") direct_colors();
     else if (test == "palette-inheritance") palette_inheritance();
     else if (test == "indexed-colors") indexed_colors();
     else if (test == "invalidity") invalidity();
-    else if (test == "direct-upload") direct_upload();
-    else if (test == "decoder-reuse") decoder_reuse();
     else if (test == "ordered-upload") ordered_upload();
-    else if (test == "decoder-eviction") decoder_eviction();
     else return 2;
     std::cout << "PASS " << test << '\n';
 }

@@ -24,7 +24,7 @@ def native_images(tmp_path_factory):
 
 
 @pytest.mark.parametrize("case", ["lifetime", "padding", "direct-colors", "palette-inheritance", "indexed-colors", "invalidity",
-                                  "direct-upload", "decoder-reuse", "ordered-upload", "decoder-eviction"])
+                                  "ordered-upload"])
 def test_native_image_result(native_images, case):
     result = subprocess.run([native_images, case], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0 and f"PASS {case}" in result.stdout, result.stdout + result.stderr

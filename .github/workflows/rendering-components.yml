@@ -114,7 +114,6 @@ jobs:
             tests/rendering/geometry/test_native_scene_cull.py
             tests/rendering/geometry/test_world_mesh_cache.py
             tests/rendering/textures/test_native_image_resources.py
-            tests/rendering/textures/test_native_texture_cache.py
             tests/rendering/materials/test_native_pc_material.py
             tests/rendering/textures/test_native_dds_codec.py
           )
