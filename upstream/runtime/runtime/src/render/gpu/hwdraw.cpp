@@ -1982,7 +1982,6 @@ struct OwnedScene final : ::at1::wgpu_scene::VisualScene {
 
     std::unordered_set<const DecodedTexture *> texture_keys;
     std::size_t bytes{}, texture_bytes{};
-    std::uint64_t canvas_bytes{};
     bool has_source_copy{};
     bool has_parts() const noexcept {return !actions.empty();}
     mutable std::uint64_t last_content_key{};
@@ -2313,15 +2312,15 @@ struct SceneWork {
         std::array<Slot,8> slots;
         At1HalDevice device{};
     } motion_seeds;
-    struct MotionCanvases {
+    struct CanvasStorage {
         struct Slot {
             std::shared_ptr<HeldCanvasInk> ink;
             bool handed_off{};
             bool reusable() const { return handed_off && ink.use_count()==1; }
         };
-        std::array<Slot,24> slots;
+        std::vector<Slot> slots;
         std::uint64_t epoch{};
-    } motion_canvases;
+    } canvas_storage;
     std::vector<std::shared_ptr<const void>> sealed_colors;
     std::size_t cursor = 0;
     std::uint32_t at = 0;
@@ -2876,7 +2875,7 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     // output/readback leases expire; world mesh/material storage stays resident.
     native->actions.clear();native->held_vertices.clear();native->held_setups.clear();
     native->topology.clear();native->geometry_current=false;native->seed.reset();
-    native->texture_keys.clear();native->bytes=native->texture_bytes=native->canvas_bytes=0;
+    native->texture_keys.clear();native->bytes=native->texture_bytes=0;
     native->has_source_copy=false;native->source_time_ns=0;native->events_published=false;native->continuity=native->picture=0;
     native->last_time_ns=-1;native->last_camera.reset();native->last_content_key=0;
     native->device=LV.ctx.device;
@@ -4500,16 +4499,13 @@ LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32
 // leases. A recycled tile's preceding encoders have all been handed off to
 // the same queue before the new capture can overwrite its contents.
 std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::uint64_t epoch) {
-    constexpr std::uint64_t pool_budget=48ull<<20;
-    auto &pool=LV.motion_canvases;
+    auto &pool=LV.canvas_storage;
     if (pool.epoch!=epoch) {
         pool={};
         pool.epoch=epoch;
     }
-    SceneWork::MotionCanvases::Slot *available=nullptr,*best=nullptr;
-    std::uint64_t allocated=0;
+    SceneWork::CanvasStorage::Slot *available=nullptr,*best=nullptr;
     for (auto &slot:pool.slots) {
-        if (slot.ink) allocated+=slot.ink->bytes();
         if (!slot.ink || slot.reusable()) {
             if (!available || (!available->ink && slot.ink) ||
                 (slot.ink && slot.ink->bytes()>available->ink->bytes())) available=&slot;
@@ -4521,26 +4517,15 @@ std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::ui
         best->handed_off=false;
         return best->ink;
     }
-    if (!available) return {};
+    if (!available) available=&pool.slots.emplace_back();
     const auto capacity=[](unsigned size) {
         const auto quantum=std::max(64u,std::bit_floor(size)/4u);
         return (size+quantum-1u)&~(quantum-1u);
     };
     const auto w=capacity(width),h=capacity(height);
-    const auto bytes=std::uint64_t(w)*h*4;
-    if (!w || !h || bytes>pool_budget) return {};
-    if (available->ink) allocated-=available->ink->bytes();
-    if (bytes>pool_budget-allocated) {
-        for (auto &slot:pool.slots) {
-            if (&slot==available || !slot.reusable()) continue;
-            allocated-=slot.ink->bytes();
-            slot={};
-            if (bytes<=pool_budget-allocated) break;
-        }
-        if (bytes>pool_budget-allocated) return {};
-    }
-    // Cold growth is optional, including WGPU error handles during allocation.
-    // Steady-state source frames reuse handed-off textures and bind groups.
+    if (!w || !h) throw std::runtime_error("invalid native canvas extent");
+    // A live scene owns every admitted canvas. Grow only when all suitable
+    // resources are leased; completed storage is reused on the same queue.
     auto next=std::make_shared<HeldCanvasInk>();
     next->width=w;next->height=h;
     auto desc=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
@@ -4561,39 +4546,25 @@ std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::ui
         binding.layout=g_gpu.canvas_capture_layout;binding.entryCount=std::size(entries);binding.entries=entries;
         next->capture=memlog::new_group(ctx.device,&binding);
     }
-    if (!next->capture) return {};
+    if (!next->capture) throw std::runtime_error("cannot allocate native canvas storage");
     *available={next,false};
     return next;
 }
 
-At1HalBindGroup retain_motion_canvas(const LOp &op,bool spare) try {
+At1HalBindGroup retain_scene_canvas(const LOp &op) {
     auto &gen=*op.g;
     if (!gen.motion) return nullptr;
-    const auto fail=[&](const char *reason) {
-        gen.motion_refusal=reason;
-        gen.motion.reset();
-        return nullptr;
-    };
     auto *tape=gen.motion->native.get();
     if (!op.ui_canvas || !tape || op.motion_epoch!=LV.motion_epoch || gen.motion->epoch!=op.motion_epoch ||
         !g_gpu.canvas_capture || !g_gpu.canvas_replay || !op.rect[2] || !op.rect[3])
-        return fail("unretained-canvas");
-    constexpr std::uint64_t frame_budget=12ull<<20;
-    const auto bytes=std::uint64_t(op.rect[2])*op.rect[3]*4;
-    if (!spare || tape->actions.size()>=2048 || bytes>frame_budget-tape->canvas_bytes)
-        return fail("canvas-motion-budget");
+        throw std::runtime_error("native canvas has no valid scene owner");
     auto ink=canvas_ink(op.rect[2],op.rect[3],op.motion_epoch);
-    if (!ink) return fail("canvas-motion-storage");
     ink->content_key=op.canvas_content_key;
     const auto group=ink->capture;
     if(!op.canvas_owner)throw std::runtime_error("native visual canvas has no author identity");
     tape->actions.emplace_back(OwnedScene::Canvas{std::move(ink),{op.rect[0],op.rect[1],op.rect[2],op.rect[3]},op.canvas_owner,{}});
-    tape->canvas_bytes+=bytes;
+    tape->geometry_current=false;
     return group;
-} catch (const std::bad_alloc &) {
-    op.g->motion_refusal="canvas-motion-storage";
-    op.g->motion.reset();
-    return nullptr;
 }
 
 } // namespace live
@@ -11191,7 +11162,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
         }
         case LOp::SceneCanvas: {
             close();
-            const auto capture=retain_motion_canvas(op,true);
+            const auto capture=retain_scene_canvas(op);
             open();
             at1HalComputePassSetPipeline(cp, capture ? g_gpu.canvas_capture : g_gpu.scene_canvas);
             at1HalComputePassSetBindGroup(cp, 0, scene_data, 1, &op.param);
@@ -11826,7 +11797,7 @@ void scene_submitted() {
     // scene is still leased. Once the pool is sole owner, a later overwrite
     // is therefore ordered after all earlier GPU uses, without a GPU wait.
     for (auto &slot:LV.motion_seeds.slots) if (slot.storage) slot.handed_off=true;
-    for (auto &slot:LV.motion_canvases.slots) if (slot.ink) slot.handed_off=true;
+    for (auto &slot:LV.canvas_storage.slots) if (slot.ink) slot.handed_off=true;
     LV.prepared = false;
     scene_portrait_discard(PortraitDiscard::All);
     ++scene_portraits.recording;
@@ -11935,7 +11906,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     LV.sealed_motion.reset();
     LV.world_states.clear(); LV.world_resources.clear(); LV.world_images.clear();
     LV.world_sample_pose_pages={}; LV.world_indirect_input_pages={};
-    LV.motion_seeds={}; LV.motion_canvases={}; LV.replay_scratch={};
+    LV.motion_seeds={}; LV.canvas_storage={}; LV.replay_scratch={};
     LV.retired.clear(); LV.recycled={}; LV.material_sources.clear();
     LV.shadows.clear();
     for (auto &slot:LV.free_sources) slot.storage.reset();
