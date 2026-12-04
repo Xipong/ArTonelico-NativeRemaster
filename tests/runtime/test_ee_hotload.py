@@ -6,13 +6,12 @@ import shutil
 import subprocess
 
 
-def test_ee_hotload(tmp_path):
+def build_state_fixture(exe, fixture_sources):
     project = Path(__file__).resolve().parents[2]
     runtime = Path(os.environ.get('AT1_RUNTIME', project / 'upstream/runtime'))
     compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
     assert compiler
-    exe = tmp_path / 'ee-hotload'
-    sources = [project / 'tests/ee_hotload.cpp', project / 'tests/ee_hotload_stubs.cpp']
+    sources = [*fixture_sources, project / 'tests/ee_hotload_stubs.cpp']
     sources += [runtime / ('runtime/src/' + n + '.cpp') for n in ('hw', 'kernel', 'system', 'dispatch', 'os', 'graphics_sync')]
     sources += [runtime / 'runtime/src/render/queue.cpp']
     seam = project / 'tests/ee_pending_gcc.hpp'
@@ -25,6 +24,13 @@ def test_ee_hotload(tmp_path):
     env = {k:v for k,v in os.environ.items() if not k.startswith('PS2_')}
     build = subprocess.run(command, env=env, capture_output=True, text=True, timeout=360)
     assert build.returncode == 0, build.stdout + build.stderr
+    return env
+
+
+def test_ee_hotload(tmp_path):
+    project = Path(__file__).resolve().parents[2]
+    exe = tmp_path / 'ee-hotload'
+    env = build_state_fixture(exe, [project / 'tests/ee_hotload.cpp'])
     result = subprocess.run([str(exe), str(tmp_path / 'synthetic.state')], env=env,
                             capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr

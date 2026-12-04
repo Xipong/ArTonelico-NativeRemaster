@@ -37,7 +37,6 @@ void set_reg(std::uint32_t, std::uint32_t) { std::abort(); }
 
 // Unrelated optional native subsystems/device state are disabled in this
 // synthetic machine; real EE RAM/CPU, kernel and hardware sections are kept.
-#include "at1_native_resources.hpp"
 #include "at1_native_effect_assets.hpp"
 #include "at1_desktop_pointer.hpp"
 #include "desktop_pointer.hpp"
@@ -48,17 +47,9 @@ void set_reg(std::uint32_t, std::uint32_t) { std::abort(); }
 #include "iop/sio2.hpp"
 namespace fixture {
 bool fail_snapshot{};
-bool text_cold_boot{};
+bool text_cold_boot{}, labels_cold_boot{};
 unsigned snapshots{};
 unsigned input_timeline_audio_resets{}, archive_audio_resets{};
-}
-namespace ps2::at1_native_resources {
-Session& session(){static Session s;return s;}
-void Session::state(ps2::state::Stream& s,bool){
-    if(s.saving())++fixture::snapshots;
-    if (s.saving() && fixture::fail_snapshot) throw std::runtime_error("fixture: cannot snapshot");
-    s.tag("fixture-resource");
-}
 }
 namespace ps2::at1_native_effect_assets {
 // Public load_state retires renderer-only leases; this fixture admits none.
@@ -77,7 +68,7 @@ void SkipOpening::cancel() noexcept {}
 }
 namespace ps2::at1_widescreen {Patch& session() noexcept {static Patch s;return s;}}
 namespace ps2::at1_text {bool state_requires_cold_boot(){return fixture::text_cold_boot;}}
-namespace ps2::at1_texture_labels {bool state_requires_cold_boot(){return false;}}
+namespace ps2::at1_texture_labels {bool state_requires_cold_boot(){return fixture::labels_cold_boot;}}
 namespace ps2::renderer::external {bool selected(){return false;}}
 namespace ps2::renderer {
 std::uint32_t reset_source_timeline(std::uint64_t){static std::uint32_t generation{};return ++generation;}

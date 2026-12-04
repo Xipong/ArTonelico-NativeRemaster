@@ -1,5 +1,6 @@
 // Public save_state/load_state + production native-module dispatch. No game data.
 #include "ps2/generated.hpp"
+#include "at1_native_resources.hpp"
 #include "ps2/system.hpp"
 #include "hw.hpp"
 #include "at1_hip_scene.hpp"
@@ -16,6 +17,14 @@ extern bool fail_snapshot;
 extern bool text_cold_boot;
 extern unsigned snapshots;
 extern unsigned input_timeline_audio_resets, archive_audio_resets;
+}
+namespace ps2::at1_native_resources {
+Session& session(){static Session s;return s;}
+void Session::state(ps2::state::Stream& s,bool){
+    if(s.saving())++fixture::snapshots;
+    if (s.saving() && fixture::fail_snapshot) throw std::runtime_error("fixture: cannot snapshot");
+    s.tag("fixture-resource");
+}
 }
 namespace {
 int failed=0;
