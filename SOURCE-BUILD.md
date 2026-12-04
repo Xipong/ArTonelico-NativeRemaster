@@ -70,11 +70,11 @@ python3 tools/build_windows.py \
 `--cmd PATH` или `AT1_WINDOWS_CMD`. Иначе builder ищет `cmd.exe` в PATH;
 расположение Windows-тома не зашито в проект.
 
-## Прямой HAL
+## Сборка Vulkan renderer
 
 Рендерер использует Rust + `ash`, Naga → SPIR-V и `gpu-allocator` из
 [`upstream/runtime/engine/vulkan/Cargo.lock`](upstream/runtime/engine/vulkan/Cargo.lock). Игровой C++ обращается к
-нативным командам Vulkan через внутренний C ABI версии 3 в
+нативным командам Vulkan через внутренний интерфейс C++/Rust в
 [`upstream/runtime/engine/vulkan/include/at1/vulkan.h`](upstream/runtime/engine/vulkan/include/at1/vulkan.h).
 Loader и устройство должны поддерживать Vulkan 1.3 или новее. Используются
 synchronization2, timeline semaphores, dynamic rendering и maintenance4.
@@ -111,7 +111,7 @@ headers рядом с llvm-mingw. Настройте `LIBCLANG_PATH` и при �
 обычной сборке самостоятельно вызывает Cargo. Драйверы с постоянным кэшем
 передают уже собранный архив.
 
-Для пиксельных проверок на Windows передайте собранный Windows-архив HAL,
+Для пиксельных проверок на Windows передайте собранный Windows-библиотеку рендерера,
 llvm-mingw в `tests/rendering/hal/run_hal_pipeline.py`.
 Параметр `--backend` принимает только `vulkan`.
 
@@ -146,7 +146,7 @@ translator=$(python3 tools/build_local_translator.py) || exit 1
 
 Первая сборка в новом workspace всё ещё компилирует весь код. Сырые результаты перевода ELF сохраняются в одном проверяемом снимке workspace: при совпадении байтов eerecomp, ELF, bootstrap entries, аргументов и настроек codegen повторный перевод не запускается. Повреждённый или несовместимый снимок пересоздаётся. После первого прогона WSL и CI сохраняют файлы, изменённые каждым native-преобразованием, его отчёт и входную привязку. Следующая сборка сверяет ELF, Python, инструменты, профили, полный состав входного каталога и исходники адаптеров из отчёта. При совпадении сборщик восстанавливает отдельное дерево и проверяет SHA-256 каждого файла. Изменение кода рендера вне этих зависимостей позволяет переиспользовать все этапы. Несовместимый или повреждённый этап выполняется заново. В отчёте WSL список попаданий находится в `native_stage_cache_hits`, в CI — в `build_cache.native_stage_hits`. Флаг `--no-build-cache` отключает это переиспользование.
 
-Windows HAL использует единый `at1-hal-target/shared-v1` в SDK-кэше WSL вместо отдельной компиляции зависимостей Rust для каждого checkout. Перед Cargo исходники crate синхронизируются под блокировкой в стабильное место, неизменившиеся файлы сохраняют mtime; байты исходников сверяются до и после сборки. Старые каталоги HAL можно удалить после остановки сборок.
+Windows renderer использует единый `at1-hal-target/shared-v1` в SDK-кэше WSL вместо отдельной компиляции зависимостей Rust для каждого checkout. Перед Cargo исходники crate синхронизируются под блокировкой в стабильное место, неизменившиеся файлы сохраняют mtime; байты исходников сверяются до и после сборки.
 
 Управление скоростью и кэшем:
 
@@ -216,7 +216,7 @@ Snapshot подтверждает конкретное дерево; стару�
 
 
 Для прямых Windows GPU fixtures явно задайте `AT1_WINDOWS_CXX` на
-Windows-компилятор и `AT1_VULKAN_ROOT` на подходящий HAL SDK. Общий helper
+Windows-компилятор и `AT1_VULKAN_ROOT` на SDK рендерера. Общий helper
 `tests/vulkan_test_support.py` разрешает эти пути; он не доказывает наличие
 драйвера или доступность физического GPU. Linux fixtures используют
 отдельный `AT1_LINUX_VULKAN_ROOT`.

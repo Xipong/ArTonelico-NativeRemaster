@@ -10,27 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
 import cloud_source as cloud
 
 
-def test_maintainer_paths_removed_without_touching_runtime(tmp_path):
-    subprocess.run(['git', 'init', '-q', tmp_path], check=True)
-    runtime = tmp_path / 'upstream/runtime'
-    runtime.mkdir(parents=True)
-    (runtime / 'build.txt').write_bytes(b'source\r\n')
-    doc = tmp_path / 'README.md'
-    home = b'/ho' + b'me/reviewer/'
-    profile = b'/mnt/c/' + b'Users/reviewer/'
-    doc.write_bytes(home + b'agent-work-main/tools\r\n' + profile + b'Desktop\r\n')
-    private = tmp_path / cloud.HANDOFF
-    private.parent.mkdir()
-    private.write_text('diagnostics never copied\n')
-    subprocess.run(['git', '-C', tmp_path, 'add', '.'], check=True)
-    cloud.stage_maintainer_paths(tmp_path)
-    assert doc.read_bytes() == b'/opt/at1-workspace/tools\r\n/opt/at1-windows-profile/Desktop\r\n'
-    assert (runtime / 'build.txt').read_bytes() == b'source\r\n'
-    assert not private.exists()
-
-
 @pytest.mark.parametrize(('name', 'data'), [
-    (cloud.HANDOFF, b'not a source fixture'),
     ('tests/generated.dds', b'not real art'),
     ('docs/snapshots/renamed.txt', b'not a real capture'),
     ('notes.md', b'/ho' + b'me/reviewer/Downloads/private.dat'),

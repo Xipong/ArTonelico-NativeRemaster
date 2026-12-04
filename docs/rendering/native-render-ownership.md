@@ -27,7 +27,7 @@
 | Захват перехода | `at1_native_capture_source.hpp`, `native_surface_capture.inc` | Исходный выбор SurfaceId для каждого тайла, линейный RGB, immutable color lease и независимость от packed VRAM |
 | Смена размера поверхностей | `native_surface_resample.hpp` | Перенос нативного цвета, глубины и состояния отложенного integer-экспорта с сохранением проекции |
 
-## Нативный Vulkan HAL
+## Исполнение Vulkan
 
 Rust-слой в [`upstream/runtime/engine/vulkan`](../../upstream/runtime/engine/vulkan/) выполняет команды через `ash` и
 Vulkan 1.3+. Игровые идентификаторы и материалы остаются у владельцев сцены;
@@ -69,7 +69,7 @@ reflection проверяет его при создании и сохраняе
 
 [Контракт команд и WSI](presentation/presentation-timing.md#команды-vulkan-и-владение-swapchain)
 разделяет GPU completion, владение presentation resources и физический показ.
-Единственный нативный C-контракт находится в [`hal.h`](../../upstream/runtime/engine/vulkan/include/at1/vulkan.h);
+Единственный нативный C-контракт находится в [`vulkan.h`](../../upstream/runtime/engine/vulkan/include/at1/vulkan.h);
 SDK и все потребители собираются из одной ревизии. Зависимости закреплены в
 [`Cargo.lock`](../../upstream/runtime/engine/vulkan/Cargo.lock).
 
