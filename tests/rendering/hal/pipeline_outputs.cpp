@@ -831,6 +831,8 @@ fn read_color(p: vec2i) -> vec4f { return textureLoad(color_input, p, 0); }
     auto encoder = at1HalBeginEncoding(device, nullptr);
     color_pass(encoder, input_view, At1HalLoadOp_Clear, At1HalStoreOp_Store, {0, 1, 0, 1});
     color_pass(encoder, second_view, At1HalLoadOp_Clear, At1HalStoreOp_Store, {0, 0, 1, 1});
+    const At1HalTextureView sampled[] = {input_view, second_view};
+    at1HalEncoderPrepareReads(encoder, 0, nullptr, std::size(sampled), sampled);
     auto color = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     color.view = target_view;
     color.loadOp = At1HalLoadOp_Clear;
