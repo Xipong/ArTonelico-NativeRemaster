@@ -1,4 +1,4 @@
-#include "at1/visual_scene.hpp"
+#include "visual_scene_output.hpp"
 #include "at1/vulkan_hse.hpp"
 #include "at1/vulkan_wave.hpp"
 #include <at1/vulkan.h>
@@ -153,6 +153,87 @@ void target_leases(At1HalDevice device) {
     assert(retained==first);
     at1HalBufferRelease(vb);
     std::cout<<"PASS visual targets: exact pixels, retained resource lifetime, independent outputs and alias rejection.\n";
+}
+
+void repeated_visual_output(At1HalDevice device) {
+    struct TimedClear : gpu::VisualScene {
+        bool record_at(std::int64_t time, At1HalEncoder encoder, const gpu::VisualTarget &output) const override {
+            auto color=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+            color.view=output.views().color;
+            color.loadOp=At1HalLoadOp_Clear;
+            color.storeOp=At1HalStoreOp_Store;
+            color.clearValue={time==1 ? 1. : 0.,time==2 ? 1. : 0.,time==3 ? 1. : 0.,1.};
+            auto pass_info=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
+            pass_info.colorAttachmentCount=1;
+            pass_info.colorAttachments=&color;
+            auto pass=at1HalEncoderBeginRenderPass(encoder,&pass_info);
+            if (!pass) return false;
+            at1HalRenderPassEnd(pass);
+            at1HalRenderPassRelease(pass);
+            return true;
+        }
+    };
+    using Output=ps2::renderer::gpu::VisualSceneOutput;
+    Output output(device,2);
+    Texture source(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment);
+    auto source_target=gpu::VisualTarget::retain_source({1,width,height},1,source.image,0xffffff);
+    output.publish(std::make_shared<TimedClear>(),source_target);
+
+    auto binding=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+    binding.visibility=At1HalShaderStage_Fragment;
+    binding.kind=At1VkBinding_FloatImage;
+    auto layout_info=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+    layout_info.entryCount=1;
+    layout_info.entries=&binding;
+    auto layout=at1HalDeviceCreateDescriptorSetLayout(device,&layout_info);
+    assert(layout);
+    unsigned created=0;
+    const auto group=[&](At1HalTextureView view) {
+        ++created;
+        auto entry=AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;
+        entry.textureView=view;
+        auto desc=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+        desc.layout=layout;
+        desc.entryCount=1;
+        desc.entries=&entry;
+        return at1HalDeviceCreateDescriptorSet(device,&desc);
+    };
+    const auto render=[&](Output::Slot &slot, int time) {
+        auto encoder=at1HalBeginEncoding(device);
+        assert(encoder && output.scene()->record_at(time,encoder,*slot.target));
+        auto commands=at1HalEncoderFinish(encoder);
+        assert(commands);
+        auto index=at1HalSubmit(device,1,&commands);
+        assert(index);
+        slot.submitted={7,index};
+        at1HalCommandBufferRelease(commands);
+        at1HalEncoderRelease(encoder);
+        return index;
+    };
+    // Keep the observed completion prefix fixed until both images are in flight.
+    auto first=output.prepare({7,0},group);
+    assert(first && created==1 && first->target->disjoint(*source_target));
+    auto first_index=render(*first,1);
+    auto second=output.prepare({7,0},group);
+    assert(second && created==2 && second->target->disjoint(*first->target));
+    render(*second,2);
+    assert(!output.prepare({7,0},group));
+    const auto pixels=[&](const Output::Slot &slot, Color expected) {
+        auto image=readback(device,slot.target->color(),[](At1HalEncoder){});
+        assert(std::ranges::all_of(image,[expected](Color value){return value==expected;}));
+    };
+    pixels(*first,red);
+    pixels(*second,green);
+    assert(at1HalDevicePoll(device,true,&first_index));
+    auto reused=output.prepare({7,first_index},group);
+    assert(reused==first && created==2);
+    render(*reused,3);
+    pixels(*reused,blue);
+    pixels(*second,green);
+    output.reset();
+    assert(!output.scene() && !output.prepare({7,first_index},group));
+    at1HalDescriptorSetLayoutRelease(layout);
+    std::cout<<"PASS visual output: bounded in-flight images, completion reuse and exact colors at three times.\n";
 }
 
 // Data from the installed archive, not a captured framebuffer. The camera
@@ -336,6 +417,7 @@ int main(int argc,char **argv) {
     };
     const auto device=at1HalCreateDevice(instance,&descriptor);assert(device);
     target_leases(device);
+    repeated_visual_output(device);
     if(argc==7)retail_effect(device,argv+1);
     at1HalDevicePoll(device,true,nullptr);assert(!errors.load());
     at1HalDeviceRelease(device);

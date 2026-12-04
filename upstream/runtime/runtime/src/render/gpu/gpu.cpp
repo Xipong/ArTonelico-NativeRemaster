@@ -1436,29 +1436,24 @@ namespace visual {
 std::unique_ptr<VisualSceneOutput> output;
 host_presentation::VisualClock clock;
 std::uint64_t request{}, layout{}, rendered{}, shown{};
-::at1::vulkan_scene::VisualTarget::Lease source_target;
 using Fence=::at1::vulkan_scene::VisualFence;
 Fence completed() { return {g_live_submissions.epoch,g_live_submissions.completed}; }
 void reset() {
     if (output) output->reset();
-    source_target.reset();
     clock.reset();
     request=0;
 }
 void publish() {
     if (const auto frame=std::exchange(request,0)) {
         if (auto publication=hw::take_visual_scene(frame,layout,g_picture.publication.time_ns)) {
-            if (!output) output=std::make_unique<VisualSceneOutput>(g_device,std::max(3u,LiveSubmissions::limit));
-            source_target=publication->target;
-            if (!output->publish(std::move(publication->scene),publication->target))
-                throw std::runtime_error("invalid visual scene publication");
+            if (!output) output=std::make_unique<VisualSceneOutput>(g_device,LiveSubmissions::limit);
+            output->publish(std::move(publication->scene),std::move(publication->target));
         } else {
             if (g_scene_texture.texture.requires_visual_scene)
                 throw std::runtime_error("native world surface has no visual owner publication");
             // A discrete image can replace a world in the very same native
             // surface. Classification comes from its owner, never color identity.
             if (output) output->reset();
-            source_target.reset();
         }
     }
 }
@@ -3887,6 +3882,17 @@ PictureAdmission present_visual(bool exact_time) {
     // All frames have the same ordinary submission budget. Complete only
     // the oldest necessary GPU work before acquiring an output image.
     g_live_submissions.admit("visual",g_picture.frame);
+    auto scene=visual::output ? visual::output->scene() : nullptr;
+    VisualSceneOutput::Slot *slot=nullptr;
+    if (scene) {
+        if (!visual::clock.available()) return PictureAdmission::pending;
+        slot=visual::output->prepare(visual::completed(),make_blit_group);
+        if (!slot) {
+            g_live_submissions.poll();
+            slot=visual::output->prepare(visual::completed(),make_blit_group);
+            if (!slot) return PictureAdmission::pending;
+        }
+    }
     At1HalSurfaceTexture drawable=AT1_HAL_SURFACE_TEXTURE_INIT;
     const auto acquire_begin=PresentationClock::now();
     {
@@ -3919,41 +3925,36 @@ PictureAdmission present_visual(bool exact_time) {
     // the camera/pose older before recording starts. There is one sampled
     // game time for the complete image, including all skeleton joints.
     const auto sample=visual::clock.sample(PresentationClock::now(),!exact_time);
-    VisualSceneOutput::Recording recording;
-    At1HalDescriptorSet group=g_scene_texture.group;
     const auto encode_begin=PresentationClock::now();
-    if (visual::output && visual::output->available()) {
-        visual::output->ensure_banks(visual::completed(),[](At1HalTextureView texture) {
-            return make_blit_group(texture);
-        });
-        recording=visual::output->record_at(sample.time_ns,visual::completed());
-        if (!recording) throw std::runtime_error("visual scene recording failed");
-        group=visual::output->group(recording.target);
-    }
-    VisualSceneOutput::Encoder image_encoder(recording ? recording.encoder.release() : at1HalBeginEncoding(g_device));
-    if (!image_encoder || !group) throw std::runtime_error("visual presentation has no owned image");
+    using Encoder=std::unique_ptr<std::remove_pointer_t<At1HalEncoder>,void(*)(At1HalEncoder)>;
+    Encoder image_encoder(at1HalBeginEncoding(g_device),draw_trace::release);
+    if (!image_encoder) throw std::runtime_error("cannot start visual command recording");
+    const auto group=slot ? slot->group : g_scene_texture.group;
+    if (!group) throw std::runtime_error("visual presentation has no sampled image");
+    if (slot && !scene->record_at(sample.time_ns,image_encoder.get(),*slot->target))
+        throw std::runtime_error("visual scene rejected its render target or scene data");
     std::uint32_t words[8];
     retained_blit_words(g_picture,words);
     post::write_picture_uniform(words);
-    if (recording.target) {
-        const auto color=recording.target->views().color;
+    if (slot) {
+        const auto color=slot->target->views().color;
         // The display samples the scene just rendered in this command
         // buffer. Publish the attachment-to-sampled dependency before the
         // swapchain scope opens; Vulkan cannot insert it inside that scope.
         at1HalEncoderPrepareReads(image_encoder.get(),0,nullptr,1,&color);
     }
-    auto content=recording.scene ? recording.scene->content_key() : 0;
+    auto content=scene ? scene->content_key() : 0;
     g_encoded_window_receipts=encode_picture(image_encoder.get(),drawable.texture,view,g_picture,words,group,content);
     const auto pending=g_pending_present_source.exchange(0);
     const auto frame=std::uint64_t(native_pointer_source_frame(pending));
     desktop_input::VisualCamera camera;
-    if (recording.scene) if (const auto sampled=recording.scene->camera_at(sample.time_ns))
+    if (scene) if (const auto sampled=scene->camera_at(sample.time_ns))
         camera={sampled->identity,sampled->generation,sampled->source_sample,sampled->world_to_screen,sampled->x_scale};
     start_present(pending,g_picture.pointer_source,camera);
     const auto cmd=draw_trace::finish(image_encoder.get());
     require_live_device();
     const auto index=g_live_submissions.submit(cmd,"visual",g_picture.frame);
-    if (recording.target) visual::output->consumed(recording.target,{g_live_submissions.epoch,index});
+    if (slot) slot->submitted={g_live_submissions.epoch,index};
     at1HalCommandBufferRelease(cmd);
     image_encoder.reset();
     const auto submitted_at=PresentationClock::now();
