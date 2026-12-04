@@ -137,6 +137,10 @@ def disc(tmp_path, monkeypatch, request):
     monkeypatch.setattr(cd, 'ISO_BYTES', len(data))
     monkeypatch.setattr(cd, 'ISO_SHA256', digest(data))
     monkeypatch.setattr(cd, 'ELF_SHA256', digest(elf))
+    rows = cd._disc_plan(lambda at,n: bytes(data[at:at+n]), len(data))
+    index = ('AT1LAY01\n' + f'{len(data)}\t{digest(data)}\n' +
+             ''.join(f'{r.offset}\t{r.size}\t{digest(data[r.offset:r.offset+r.size])}\t{r.path}\n' for r in rows))
+    monkeypatch.setattr(cd, 'SOURCE_INDEX_SHA256', digest(index.encode('ascii')))
     # Cross chunk boundaries without a large fixture.
     monkeypatch.setattr(cd, 'CHUNK', 16 << 10)
     return path, data, sources
@@ -240,14 +244,16 @@ def test_streamed_build_is_deterministic_exact_and_offline(disc, tmp_path, monke
     gaps = []
     for row in rows:
         offset, size, sha, name = row.split('\t')
-        payload = (out / name).read_bytes()
-        if name not in sources:
-            gaps.append(name)
-        assert int(offset) == cursor and int(size) == len(payload) and sha == digest(payload)
-        assert payload == data[cursor:cursor+len(payload)]
+        payload = data[cursor:cursor+int(size)]
+        assert int(offset) == cursor and sha == digest(payload)
+        if name in sources or cursor % S:
+            assert (out / name).read_bytes() == payload
+            if name not in sources:
+                gaps.append(name)
+        else:
+            assert not (out / name).exists()
         cursor += len(payload)
     assert cursor == len(data)
-    assert gaps == [f'_disc/gap-{index}.bin' for index in range(len(gaps))]
     assert set(p['path'] for p in result['files']) == {*sources, *gaps, 'disc.at1layout', 'manifest.json'}
     assert not (out / 'disc.at1pak').exists() and not (out / 'disc.iso').exists()
     assert str(tmp_path).encode() not in (out / 'manifest.json').read_bytes()
@@ -363,8 +369,8 @@ def test_refuses_bad_source_or_publication_without_leaking_stage(disc, tmp_path,
 
 @pytest.mark.parametrize(('kind', 'message'), [
     ('extra', 'roster'), ('symlink', 'regular'), ('boolean-size', 'manifest'),
-    ('duplicate-json', 'duplicate'), ('relabel', 'ISO9660'), ('layout-gap', 'coverage'),
-    ('tamper-rebound', 'logical SHA'),
+    ('duplicate-json', 'duplicate'), ('relabel', 'pinned retail file catalog'), ('layout-gap', 'coverage'),
+    ('tamper-rebound', 'pinned retail file catalog'),
 ])
 def test_offline_validator_rejects_noncanonical_or_tampered_tree(disc, tmp_path, kind, message):
     source, _, _ = disc

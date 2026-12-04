@@ -7,7 +7,6 @@ logical disc is preserved as named files plus exact gap bytes, not a shadow ISO.
 from __future__ import annotations
 
 import argparse
-from bisect import bisect_right
 from contextlib import contextmanager
 import hashlib
 import json
@@ -20,7 +19,7 @@ import stat
 from typing import NamedTuple
 
 from asset_filesystem import directory_fd, parent_fd, regular_at, rename_new, sync_directory, write_new
-from at1_iso_root import BOOT_PROGRAM, ELF_SHA256, ISO_BYTES, ISO_SHA256, SECTOR, read_exact
+from at1_iso_root import BOOT_PROGRAM, ELF_SHA256, ISO_BYTES, ISO_SHA256, SOURCE_INDEX_SHA256, SECTOR, read_exact
 import install_rpk_assets as rpk
 import install_stream_audio as streams
 
@@ -306,7 +305,7 @@ def _read_layout(raw):
     return extents, inventory
 
 
-def _verify_roster(root, tree):
+def _verify_roster(root, tree, unused_sources=()):
     problems = []
     remaining = 0
 
@@ -324,6 +323,8 @@ def _verify_roster(root, tree):
             for entry in entries:
                 path = '/'.join((*parent, entry.name))
                 kind = entry.stat(follow_symlinks=False).st_mode
+                if path in unused_sources and stat.S_ISREG(kind):
+                    continue
                 if parent == ('assets',) and entry.name == 'loose-resources':
                     if not stat.S_ISDIR(kind):
                         report(f'loose resource adjunct must be a real directory: {path!r}')
@@ -397,7 +398,13 @@ def _validate(root):
 
     raw_layout = metadata(LAYOUT, MAX_INDEX)
     layout, inventory = _read_layout(raw_layout)
+    if _hash(raw_layout) != SOURCE_INDEX_SHA256:
+        raise ValueError('installed source index differs from the pinned retail file catalog')
+    # The source index authenticates every named file. A gap can contribute
+    # the exact tail of a file's final CDVD sector. Aligned gaps have no reader.
+    gaps = {row.path for row in layout if row.path.startswith('_disc/') and not row.offset % SECTOR}
     inventory.append(_inventory_row(LAYOUT, len(raw_layout), _hash(raw_layout)))
+
     stream_extent = next((row for row, rec in zip(layout, inventory)
                           if streams.matches_component(row.path, row.offset, row.size, rec['sha256'])), None)
     rpk_extent = next((row for row, rec in zip(layout, inventory)
@@ -409,11 +416,11 @@ def _validate(root):
         sidecar = f'{streams.COMPONENT_PATH}/{streams.COMPAT_FILE}'
         banks[stream_extent] = streams.COMPONENT_PATH, streams.InstalledStream(metadata(sidecar, streams.COMPAT_BYTES))
     virtual_paths = {row.path for row in banks}
-    paths = [r['path'] for r in inventory if r['path'] not in virtual_paths]
+    paths = [r['path'] for r in inventory if r['path'] not in virtual_paths and r['path'] not in gaps]
     for prefix, bank in banks.values():
         paths.extend(f'{prefix}/{name}' for name in bank.files)
     tree = _tree([*paths, MANIFEST])
-    _verify_roster(root, tree)
+    _verify_roster(root, tree, gaps)
     raw_manifest = metadata(MANIFEST, MAX_MANIFEST)
     try:
         manifest = json.loads(raw_manifest.decode('utf-8'), object_pairs_hook=_unique_object)
@@ -429,41 +436,18 @@ def _validate(root):
                 for row, expected in zip(rows, inventory))):
         raise ValueError('component manifest inventory differs from layout')
 
-    starts = [row.offset for row in layout]
-
     @contextmanager
     def open_child(prefix, name, size):
         with file(f'{prefix}/{name}', size) as (stream, _):
             yield stream
 
-    def read(offset, count):
-        if not 0 <= offset <= ISO_BYTES or not 0 <= count <= min(CHUNK, ISO_BYTES-offset):
-            raise ValueError('component logical read outside bounds')
-        result = bytearray()
-        i = bisect_right(starts, offset) - 1
-        while count:
-            row = layout[i]
-            size = min(count, row.offset+row.size-offset)
-            if row in banks:
-                raise ValueError('ISO directory metadata overlaps a game resource')
-            with file(row.path, row.size) as (stream, _):
-                stream.seek(offset-row.offset)
-                result.extend(read_exact(stream, size))
-            offset += size
-            count -= size
-            i += 1
-        return bytes(result)
-
-    # A self-consistent index and manifest alone must not be able to rename,
-    # merge or split the canonical mapping of the exact same logical bytes.
-    if _disc_plan(read, ISO_BYTES) != layout:
-        raise ValueError('component layout is not the canonical ISO9660 projection')
-    logical_hash = hashlib.sha256()
     physical = []
     for row, record in zip(layout, inventory):
+        if row.path in gaps:
+            continue
         if row in banks:
             prefix, bank = banks[row]
-            receipt = bank.verify(lambda name, n: open_child(prefix, name, n), logical_hash)
+            receipt = bank.verify(lambda name, n: open_child(prefix, name, n))
             physical.extend(_inventory_row(f'{prefix}/{r["path"]}', r['size'], r['sha256']) for r in receipt['files'])
             continue
         physical.append(record)
@@ -472,19 +456,17 @@ def _validate(root):
             for cursor in range(0, row.size, CHUNK):
                 data = read_exact(stream, min(CHUNK, row.size-cursor))
                 digest.update(data)
-                logical_hash.update(data)
         actual = digest.hexdigest()
         if actual != record['sha256']:
             raise ValueError(f'component SHA-256 differs from index: {row.path}')
         if row.path == 'boot.elf' and actual != ELF_SHA256:
             raise ValueError('unsupported/prototype actual boot ELF')
-    if logical_hash.hexdigest() != ISO_SHA256:
-        raise ValueError('full logical SHA-256 differs from pinned retail disc')
-    _verify_roster(root, tree)
+    _verify_roster(root, tree, gaps)
     for path in stamps:
         with file(path):
             pass
-    physical.extend((inventory[-1], _inventory_row(MANIFEST, len(raw_manifest), _hash(raw_manifest))))
+    physical.extend(inventory[len(layout):])
+    physical.append(_inventory_row(MANIFEST, len(raw_manifest), _hash(raw_manifest)))
     return {'schema': 2, 'logical_bytes': ISO_BYTES, 'files': physical}
 
 
@@ -530,7 +512,14 @@ def _write_components(stage, extents, read):
     for row in extents:
         def read_member(offset, count):
             return read(row.offset + offset, count)
-        if (row.path, row.offset, row.size) == (rpk.COMPONENT_PATH, rpk.COMPONENT_OFFSET, rpk.ARCHIVE_BYTES):
+        if row.path.startswith('_disc/') and not row.offset % SECTOR:
+            digest = hashlib.sha256()
+            for cursor in range(0, row.size, CHUNK):
+                data = read_member(cursor, min(CHUNK, row.size - cursor))
+                digest.update(data)
+                logical_hash.update(data)
+            sha = digest.hexdigest()
+        elif (row.path, row.offset, row.size) == (rpk.COMPONENT_PATH, rpk.COMPONENT_OFFSET, rpk.ARCHIVE_BYTES):
             boot = next(extent for extent in extents if extent.path == 'boot.elf')
             if boot.size != rpk.ELF_BYTES:
                 raise ValueError('unsupported RPK boot ELF size')

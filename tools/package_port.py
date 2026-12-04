@@ -918,7 +918,7 @@ def installed_rpk_helper():
 
 def component_disc_identity():
     disc = _installed_format_helper('tools/at1_iso_root.py')
-    return disc.ISO_BYTES, disc.ISO_SHA256
+    return disc.ISO_BYTES, disc.ISO_SHA256, disc.SOURCE_INDEX_SHA256
 
 
 LOOSE_PREFIX = 'game-data/assets/loose-resources/'
@@ -1622,6 +1622,9 @@ def verify_component_game_data(archive, manifest, record, data_names, launcher):
     if (magic != 'AT1LAY01' or not sep or not SHA.fullmatch(source_sha)
             or logical > COMPONENT_MAX_LOGICAL or geometry != str(logical)):
         fail('component game-data layout identity/geometry mismatch')
+    source_size, original_sha, index_sha = component_disc_identity()
+    if (logical, source_sha) != (source_size, original_sha) or hashlib.sha256(raw).hexdigest() != index_sha:
+        fail('component game-data archive differs from the pinned retail file catalog')
     cursor, extents, rows = 0, {}, []
     # Track directory aliases too: differently cased parents and file/dir
     # collisions cannot be reproduced by an ordinary Windows ZIP extraction.
@@ -1648,6 +1651,9 @@ def verify_component_game_data(archive, manifest, record, data_names, launcher):
             paths[key] = (path, is_dir)
         member = 'game-data/' + name
         expected = {'size': size, 'sha256': sha}
+        if name.startswith('_disc/') and not int(start) % 2048:
+            rows.append({'path': name, **expected})
+            continue
         if member in split_formats:
             label, helper, bank_type, tool, reader, physical_path = split_formats[member]
             prefix = 'game-data/' + physical_path + '/'
@@ -1691,8 +1697,6 @@ def verify_component_game_data(archive, manifest, record, data_names, launcher):
     if rpk_member in banks:
         if boot != {'size': rpk.ELF_BYTES, 'sha256': rpk.ELF_SHA256}:
             fail('component game-data archive split RPK.BIN boot ELF binding mismatch')
-        if (logical, source_sha) != component_disc_identity():
-            fail('component game-data archive split RPK.BIN logical source binding mismatch')
     disk_names = {*extents, layout, imported_manifest}
     for member, (prefix, bank) in banks.items():
         folded_prefix = prefix.casefold()
@@ -1714,7 +1718,7 @@ def verify_component_game_data(archive, manifest, record, data_names, launcher):
             or not isinstance(original['files'], list) or original['files'] != rows
             or any(type(row['size']) is not int for row in original['files'])):
         fail('component game-data imported manifest/layout mismatch')
-    return extents, source_sha, banks
+    return banks
 
 
 def verify_archive(path: Path) -> dict:
@@ -1790,7 +1794,7 @@ def verify_archive(path: Path) -> dict:
                            for name in ('runtime/src/render/gpu/at1_dds.hpp', 'runtime/src/render/gpu/at1_dds_file.hpp'))
                     or {name for name in names if Path(name).suffix.casefold() == '.exe'} != {'ArTonelico.exe'}):
                 fail('embedded Windows startup archive inventory mismatch')
-        component_extents, source_sha, split_components = {}, None, {}
+        split_components = {}
         if component_data and 'game-data' in folded:
             fail('component game-data archive root is not a directory')
         data_names = {n for n in names if n.casefold().startswith('game-data/')}
@@ -1835,7 +1839,7 @@ def verify_archive(path: Path) -> dict:
                     fail('game-data archive source binding mismatch: ' + name)
             if game_record['files']['game-data/boot.elf']['sha256'] != manifest['provenance'].get('accepted_elf_sha256'):
                 fail('game-data archive boot ELF/runtime mismatch')
-            component_extents, source_sha, split_components = verify_component_game_data(archive, manifest, game_record, data_names, launcher)
+            split_components = verify_component_game_data(archive, manifest, game_record, data_names, launcher)
         font_tools = build_helper().font_profile_tools()
         if (font_tools.CATALOG not in names or archive.getinfo(font_tools.CATALOG).file_size > font_tools.MAX_BYTES):
             fail('missing or oversized font profile catalog')
@@ -2213,16 +2217,13 @@ def verify_archive(path: Path) -> dict:
         # ZipExtFile verifies the stored CRC on EOF. The manifest was read in
         # full above; the loop below drains every other member. A separate
         # testzip() would inflate the entire multi-gigabyte install a second time.
-        logical_hash = hashlib.sha256()
-        # ZIP order is unrelated to disc order. Hash extents first in layout
-        # order, reconstructing the logical hash without materializing the ISO.
         children = {prefix + child for prefix, bank in split_components.values() for child in bank.files}
-        for name in dict.fromkeys((*component_extents, *manifest['files'])):
+        for name in (*split_components, *manifest['files']):
             if name in children:
                 continue  # consumed during the virtual extent's single pass below
             if name in split_components:
                 prefix, bank = split_components[name]
-                receipt = bank.verify(lambda child, _: archive.open(prefix + child), logical_hash)
+                receipt = bank.verify(lambda child, _: archive.open(prefix + child))
                 for row in receipt['files']:
                     child = prefix + row['path']
                     if manifest['files'][child] != {'size': row['size'], 'sha256': row['sha256']}:
@@ -2233,12 +2234,8 @@ def verify_archive(path: Path) -> dict:
             with archive.open(name) as stream:
                 for chunk in iter(lambda: stream.read(4 << 20), b''):
                     h.update(chunk)
-                    if name in component_extents:
-                        logical_hash.update(chunk)
             if {'size': archive.getinfo(name).file_size, 'sha256': h.hexdigest()} != expected:
                 fail('archive content hash mismatch: ' + name)
-        if source_sha is not None and logical_hash.hexdigest() != source_sha:
-            fail('component game-data archive logical SHA-256 mismatch')
     return {'kind': manifest['kind'], 'files': len(names), 'sha256': digest(path), 'size': path.stat().st_size,
             'membership_crc_sha256_verified': True, 'provenance': manifest['provenance']}
 

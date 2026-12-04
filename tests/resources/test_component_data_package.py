@@ -45,6 +45,7 @@ def component(disc, monkeypatch):
                 # same synthetic identity as the in-process producer fixture.
                 identity = {'ISO_BYTES': len(logical_bytes),
                             'ISO_SHA256': hashlib.sha256(logical_bytes).hexdigest(),
+                            'SOURCE_INDEX_SHA256': importer_fixture.cd.SOURCE_INDEX_SHA256,
                             'ELF_SHA256': hashlib.sha256(sources['boot.elf'][1]).hexdigest()}
                 for key, value in identity.items():
                     source, count = re.subn(rf'^{key} = .+$', f'{key} = {value!r}', source, flags=re.M)
@@ -77,6 +78,8 @@ def component(disc, monkeypatch):
         # All policy and hash checks stay live; only the exact retail identity
         # is replaced at this component-format seam with the invented input.
         monkeypatch.setattr(port, 'RESOURCE_ELF_SHA', elf)
+        monkeypatch.setattr(port, 'component_disc_identity', lambda: (importer_fixture.cd.ISO_BYTES,
+            importer_fixture.cd.ISO_SHA256, importer_fixture.cd.SOURCE_INDEX_SHA256))
         monkeypatch.setattr(case, 'call', lambda *a, **kw: component_call(case, *a, **kw))
         yield case, input_dir, {'game-data/' + row['path']: {'size': row['size'], 'sha256': row['sha256']}
                                 for row in produced['files']}
@@ -273,7 +276,7 @@ def test_archive_rehash_of_all_file_bindings_does_not_bypass_logical_sha(compone
         for name in changes:
             manifest['provenance']['game_data']['files'][name] = manifest['files'][name]
 
-    with pytest.raises(ValueError, match='logical SHA-256 mismatch'):
+    with pytest.raises(ValueError, match='pinned retail file catalog'):
         port.verify_archive(case.rewrite_archive(changes, rebind))
 
 
@@ -347,7 +350,6 @@ def test_player_exports_both_virtual_extents_and_verifies_rpk(component, disc, m
     streams, rpk = cd.streams, cd.rpk
     monkeypatch.setattr(port, 'installed_stream_helper', lambda: streams)
     monkeypatch.setattr(port, 'installed_rpk_helper', lambda: rpk)
-    monkeypatch.setattr(port, 'component_disc_identity', lambda: (cd.ISO_BYTES, cd.ISO_SHA256))
     _, raw, members, _ = importer_fixture.invented_rpk(disc[2]['boot.elf'][1][:96])
     original_rpk = 'game-data/' + rpk.COMPONENT_PATH
     prefix = 'game-data/' + rpk.PHYSICAL_PATH + '/'
@@ -405,7 +407,7 @@ def test_player_exports_both_virtual_extents_and_verifies_rpk(component, disc, m
         ({prefix + 'foreign.bin': b'extra'}, 'split RPK.BIN inventory mismatch'),
         ({first: b'!' + expected[first][1:]}, 'do not reconstruct the retail archive digest'),
         ({'game-data/disc.at1layout': (data / 'disc.at1layout').read_bytes().replace(cd.ISO_SHA256.encode(), b'1' * 64)},
-         'split RPK.BIN logical source binding mismatch'),
+         'pinned retail file catalog'),
     ):
         with pytest.raises(ValueError, match=message):
             port.verify_archive(case.rewrite_archive(changes, rebind))
