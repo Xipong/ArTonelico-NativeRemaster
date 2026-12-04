@@ -1062,9 +1062,6 @@ static int run_game(int argc, char **argv) {
         const auto run_session = [&]() -> int {
             struct DiagnosticExit {~DiagnosticExit(){ps2::at1_desktop_pointer::finish_diagnostics();}} diagnostic_exit;
             try {
-                if (window && ps2::at1_widescreen::session().enabled() &&
-                    !ps2::at1_widescreen::session().begin_frame(ps2::frame_count() + 1))
-                    throw std::runtime_error("native widescreen frame ownership failed");
                 const int status = ps2::run();
                 if(strict_native_adx&&status==0&&(!ps2::at1_native_music::original_cue_witness.native_adx_blocks ||
                                                   ps2::at1_native_music::original_cue_witness.rejected))
