@@ -644,17 +644,7 @@ unsafe fn create_texture(
         return Err("texture dimensions/mip levels exceed limits".into());
     }
     let samples = sample_flags(d.sampleCount).ok_or("invalid texture sample count")?;
-    let scratch = d.usage & At1HalTextureUsage_ScratchWriteBeforeRead != 0;
-    let usage = d.usage & !At1HalTextureUsage_ScratchWriteBeforeRead;
-    if scratch
-        && (usage != (At1HalTextureUsage_StorageBinding | At1HalTextureUsage_CopySrc)
-            || format != vk::Format::R8G8B8A8_UNORM
-            || d.sampleCount != 1
-            || d.mipLevelCount != 1
-            || size.depth != 1)
-    {
-        return Err("invalid write-before-read scratch texture".into());
-    }
+    let usage = d.usage;
     let aspects = convert::aspects(format);
     let depth = aspects.intersects(vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL);
     let mut vk_usage = convert::texture_usage(usage);
