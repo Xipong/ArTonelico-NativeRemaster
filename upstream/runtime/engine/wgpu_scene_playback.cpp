@@ -22,13 +22,12 @@ At1HalBuffer upload_vertices(At1HalDevice device, std::span<const Vertex> vertic
     auto desc = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
     desc.size = vertices.size_bytes();
     desc.usage = At1HalBufferUsage_Vertex;
-    desc.mappedAtCreation = true;
+    desc.memory = At1HalMemory_Upload;
     const auto buffer = at1HalDeviceCreateBuffer(device, &desc);
     if (!buffer) return nullptr;
-    auto *dst = static_cast<std::byte *>(at1HalBufferGetMappedRange(buffer, 0, vertices.size_bytes()));
-    if (!dst) { at1HalBufferRelease(buffer); return nullptr; }
+    auto *dst = static_cast<std::byte *>(at1HalBufferHostPointer(buffer));
     std::memcpy(dst, vertices.data(), vertices.size_bytes());
-    at1HalBufferUnmap(buffer);
+    at1HalBufferFlush(buffer, 0, vertices.size_bytes());
     return buffer;
 }
 

@@ -18,16 +18,15 @@ namespace {
 thread_local bool measuring{};
 thread_local std::uint64_t writes{}, uploaded{}, buffers{};
 }
-extern "C" void __real_at1HalQueueWriteBuffer(At1HalDevice,At1HalBuffer,std::uint64_t,const void *,std::size_t);
-extern "C" void __wrap_at1HalQueueWriteBuffer(At1HalDevice q,At1HalBuffer b,std::uint64_t offset,const void *data,std::size_t size) {
+extern "C" At1HalBool __real_at1HalBufferFlush(At1HalBuffer,std::uint64_t,std::uint64_t);
+extern "C" At1HalBool __wrap_at1HalBufferFlush(At1HalBuffer b,std::uint64_t offset,std::uint64_t size) {
     if (measuring) { ++writes; uploaded+=size; }
-    __real_at1HalQueueWriteBuffer(q,b,offset,data,size);
+    return __real_at1HalBufferFlush(b,offset,size);
 }
 extern "C" At1HalBuffer __real_at1HalDeviceCreateBuffer(At1HalDevice,const At1HalBufferDescriptor *);
 extern "C" At1HalBuffer __wrap_at1HalDeviceCreateBuffer(At1HalDevice d,const At1HalBufferDescriptor *desc) {
     if (measuring && (desc->usage&At1HalBufferUsage_Vertex)) {
         ++buffers;
-        if (desc->mappedAtCreation) { ++writes; uploaded+=desc->size; }
     }
     return __real_at1HalDeviceCreateBuffer(d,desc);
 }
@@ -80,7 +79,7 @@ author::Group group() {
 std::vector<Color> readback(At1HalDevice device,At1HalDevice queue,const Texture &target,
                           const std::function<void(At1HalEncoder)> &record) {
     auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
-    bd.size=pitch*height; bd.usage=At1HalBufferUsage_CopyDst|At1HalBufferUsage_MapRead;
+    bd.size=pitch*height; bd.usage=At1HalBufferUsage_CopyDst; bd.memory=At1HalMemory_Readback;
     const auto rb=at1HalDeviceCreateBuffer(device,&bd); assert(rb);
     const auto enc=at1HalBeginEncoding(device,nullptr); assert(enc);
     record(enc);
@@ -90,19 +89,12 @@ std::vector<Color> readback(At1HalDevice device,At1HalDevice queue,const Texture
     const At1HalExtent3D extent{width,height,1};
     at1HalEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
     const auto cmd=at1HalEncoderFinish(enc,nullptr); assert(cmd);
-    at1HalSubmit(queue,1,&cmd);
-    std::atomic_int mapped{};
-    auto callback=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-    callback.userdata1=&mapped;
-    callback.callback=[](At1HalMapAsyncStatus status,At1HalStringView,void *p) {
-        *static_cast<std::atomic_int *>(p)=status==At1HalMapAsyncStatus_Success?1:-1;
-    };
-    at1HalBufferMapAsync(rb,At1HalMapMode_Read,0,bd.size,callback);
-    while (!mapped.load()) at1HalDevicePoll(device,true,nullptr);
-    assert(mapped.load()==1);
-    const auto *pixels=static_cast<const Color *>(at1HalBufferGetConstMappedRange(rb,0,bd.size)); assert(pixels);
+    const auto submission=at1HalSubmit(queue,1,&cmd);
+    assert(submission && at1HalDevicePoll(device,true,&submission));
+    assert(at1HalBufferInvalidate(rb,0,bd.size));
+    const auto *pixels=static_cast<const Color *>(at1HalBufferHostPointer(rb)); assert(pixels);
     std::vector<Color> result(pixels,pixels+width*height);
-    at1HalBufferUnmap(rb); at1HalBufferRelease(rb);
+    at1HalBufferRelease(rb);
     at1HalCommandBufferRelease(cmd); at1HalEncoderRelease(enc);
     return result;
 }

@@ -196,7 +196,7 @@ void read_pixels(At1HalDevice device,At1HalDevice queue,const Texture &color,At1
 void exercise_image_ordinals(At1HalDevice device,At1HalDevice queue) {
     gpu::Painter painter;assert(painter.init(device,gpu::NearDepth::large));
     gpu::TextureResourceManager resources(painter.materials(),device,queue);
-    gpu::SceneRenderer renderer(device,queue);
+    gpu::SceneRenderer renderer(device);
     const Texture color(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
     const Texture depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
     const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};

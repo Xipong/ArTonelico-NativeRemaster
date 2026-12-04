@@ -40,7 +40,7 @@ bool matching_sprites(std::span<const EffectPlan::Sprite> left,std::span<const s
 } // namespace
 
 struct EffectRenderer::Storage {
-    Storage(At1HalDevice device, At1HalDevice queue) : geometry(device,queue) {}
+    Storage(At1HalDevice device, At1HalDevice) : geometry(device) {}
     Painter painter;
     At1HalDevice device{};
     At1HalDevice queue{};

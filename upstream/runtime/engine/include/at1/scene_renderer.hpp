@@ -54,10 +54,10 @@ struct EffectPlan {
 // already validated bindings and policies here.
 class SceneRenderer {
 public:
-    // The device/queue are borrowed for this generation. Resetting the outer
+    // The device is borrowed for this generation. Resetting the outer
     // render session destroys this owner; published recordings keep their own
     // references to the immutable ranges they already received.
-    SceneRenderer(At1HalDevice device,At1HalDevice queue) noexcept;
+    explicit SceneRenderer(At1HalDevice device) noexcept;
     ~SceneRenderer();
     SceneRenderer(const SceneRenderer &) = delete;
     SceneRenderer &operator=(const SceneRenderer &) = delete;
@@ -110,7 +110,7 @@ private:
     SpriteBatch sprite_batch(const MaterialPipeline &materials) { return {*this,materials}; }
     std::shared_ptr<const SpriteParameters> sprite(const MaterialPipeline &,const EffectPlan::Sprite &,
                                                  bool sampled,SpriteBatch &);
-    static constexpr std::uint32_t sprite_stride=512,sprite_page_bytes=256*1024;
+    static constexpr std::uint32_t sprite_page_bytes=256*1024;
     static constexpr std::size_t vertex_cache_slots=8;
     struct CachedVertices {
         std::vector<Vertex> data;
@@ -140,9 +140,9 @@ private:
     At1HalBindGroup sprite_group_{};
     std::uint32_t sprite_tail_{};
     std::uint64_t sprite_epoch_{};
-    std::vector<std::byte> sprite_upload_; // reused staging for one immutable page span
     At1HalDevice device_{};
-    At1HalDevice queue_{};
+    std::uint64_t upload_alignment_{4};
+    std::uint32_t sprite_stride_{};
     At1HalBuffer vertex_page{};
     std::uint64_t vertex_tail{};
     std::array<CachedVertices,vertex_cache_slots> vertex_cache;

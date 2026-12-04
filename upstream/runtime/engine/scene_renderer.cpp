@@ -21,7 +21,7 @@ constexpr std::uint64_t vertex_page_bytes=64*1024, small_recording_bytes=8*1024;
 // buffer). The eight entries cost at most 512 KiB each of CPU and GPU storage;
 // old Recordings independently retain whatever they still need.
 constexpr std::size_t vertex_cache_entry_bytes=64*1024;
-static_assert(sizeof(Vertex)%4==0); // required for queue writes and vertex binding offsets
+static_assert(sizeof(Vertex)%4==0);
 constexpr unsigned triangles[]{0,1,2,1,3,2};
 using Rect = std::array<std::uint32_t,4>;
 bool valid_scissor(const std::optional<Scissor> &s) noexcept {
@@ -102,7 +102,13 @@ bool append_mesh(EffectPlan &plan,const MeshDraw &draw,const EffectTarget &targe
 }
 } // namespace
 
-SceneRenderer::SceneRenderer(At1HalDevice device,At1HalDevice queue) noexcept : device_(device),queue_(queue) {}
+SceneRenderer::SceneRenderer(At1HalDevice device) noexcept : device_(device) {
+    auto limits=AT1_HAL_LIMITS_INIT;
+    at1HalDeviceGetLimits(device,&limits);
+    upload_alignment_=std::max<std::uint64_t>(4,limits.nonCoherentAtomSize);
+    const auto alignment=std::max<std::uint64_t>(upload_alignment_,limits.minUniformBufferOffsetAlignment);
+    sprite_stride_=static_cast<std::uint32_t>((sizeof(SpriteState)+alignment-1)&~(alignment-1));
+}
 
 SceneRenderer::~SceneRenderer() {
     for (auto &entry:vertex_cache) if (entry.buffer) at1HalBufferRelease(entry.buffer);
@@ -122,15 +128,15 @@ std::shared_ptr<const SpriteParameters> SceneRenderer::SpriteBatch::prepare(cons
 }
 
 void SceneRenderer::SpriteBatch::write(std::uint32_t offset,const SpriteState &state) {
-    if (owner_.sprite_upload_.empty()) owner_.sprite_upload_.resize(sprite_page_bytes);
     if (!bytes_) first_=offset;
-    std::memcpy(owner_.sprite_upload_.data()+offset-first_,&state,sizeof state);
+    auto *mapped=static_cast<std::byte *>(at1HalBufferHostPointer(owner_.sprite_page_));
+    std::memcpy(mapped+offset,&state,sizeof state);
     bytes_=offset-first_+sizeof state;
 }
 
 void SceneRenderer::SpriteBatch::flush() {
     if (!bytes_) return;
-    at1HalQueueWriteBuffer(owner_.queue_,owner_.sprite_page_,first_,owner_.sprite_upload_.data(),bytes_);
+    at1HalBufferFlush(owner_.sprite_page_,first_,bytes_);
     bytes_=0;
 }
 
@@ -160,22 +166,20 @@ std::shared_ptr<const SpriteParameters> SceneRenderer::sprite(const MaterialPipe
     }
     if(!unit_quad_) {
         auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;desc.size=6*sizeof(Vertex);
-        desc.usage=At1HalBufferUsage_Vertex;desc.mappedAtCreation=true;
+        desc.usage=At1HalBufferUsage_Vertex;desc.memory=At1HalMemory_Upload;
         unit_quad_=at1HalDeviceCreateBuffer(device_,&desc);if(!unit_quad_)return {};
-        auto *out=static_cast<Vertex *>(at1HalBufferGetMappedRange(unit_quad_,0,desc.size));
-        if(!out) { at1HalBufferRelease(unit_quad_);unit_quad_=nullptr;return {}; }
+        auto *out=static_cast<Vertex *>(at1HalBufferHostPointer(unit_quad_));
         for(unsigned i=0;i<6;++i) {
             const auto n=triangles[i];out[i]={n&1 ? 1.f : -1.f,n&2 ? 1.f : -1.f,0,
                 n&1 ? 1.f : 0.f,n&2 ? 1.f : 0.f,1,1,1,1};
         }
-        at1HalBufferUnmap(unit_quad_);
+        at1HalBufferFlush(unit_quad_,0,desc.size);
     }
     // Each state occupies one immutable aligned range. Old recordings retain
     // the exact lease; advancing animation never overwrites an in-flight pose.
-    static_assert(sizeof(SpriteState)<=sprite_stride);
-    if(!sprite_page_ || sprite_tail_>sprite_page_bytes-sprite_stride) {
+    if(!sprite_page_ || sprite_tail_>sprite_page_bytes-sprite_stride_) {
         auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;desc.size=sprite_page_bytes;
-        desc.usage=At1HalBufferUsage_Uniform|At1HalBufferUsage_CopyDst;
+        desc.usage=At1HalBufferUsage_Uniform;desc.memory=At1HalMemory_Upload;
         const auto page=at1HalDeviceCreateBuffer(device_,&desc);if(!page)return {};
         const auto group=materials.create_sprite(device_,page,sizeof(SpriteState));
         if(!group){at1HalBufferRelease(page);return {};}
@@ -190,7 +194,7 @@ std::shared_ptr<const SpriteParameters> SceneRenderer::sprite(const MaterialPipe
     lease->group=sprite_group_;at1HalBindGroupAddRef(sprite_group_);
     lease->offset=sprite_tail_;
     batch.write(lease->offset,state);
-    sprite_tail_+=sprite_stride;
+    sprite_tail_+=sprite_stride_;
     // A visual sample owns its transient parameters. Preserve the source
     // state's lease so an unchanged next original frame stays zero-write.
     if(!sampled)sprites_[key]={source.state,source.lifetime,source.authored_clip,lease};
@@ -275,25 +279,27 @@ At1HalBuffer SceneRenderer::stream(std::span<const Vertex> vertices, std::uint64
                                  std::uint64_t &offset) {
     const auto size=vertices.size_bytes();
     if (size>small_recording_bytes || max_buffer_size<vertex_page_bytes) return {};
-    if (!vertex_page || size>vertex_page_bytes-vertex_tail) {
+    auto next_offset=(vertex_tail+upload_alignment_-1)&~(upload_alignment_-1);
+    if (!vertex_page || size>vertex_page_bytes-next_offset) {
         auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
         desc.size=vertex_page_bytes;
-        desc.usage=At1HalBufferUsage_Vertex|At1HalBufferUsage_CopyDst;
+        desc.usage=At1HalBufferUsage_Vertex;desc.memory=At1HalMemory_Upload;
         const auto next=at1HalDeviceCreateBuffer(device_,&desc);
         if (!next) return {};
         if (vertex_page) at1HalBufferRelease(vertex_page);
         vertex_page=next;
-        vertex_tail=0;
+        next_offset=0;
     }
     // Only the prepare owner appends. Earlier ranges are immutable even
     // after their Recordings die: an encoder/submission may still read
     // them. Never rewind or destroy a page; release our reference when
-    // full, and let Recordings and WGPU retain the exact buffer they use.
-    // A write is enqueued before its Recording is published. A racing
-    // submit may pick it up early, but cannot overlap any earlier range.
-    offset=vertex_tail;
-    vertex_tail+=size;
-    at1HalQueueWriteBuffer(queue_,vertex_page,offset,vertices.data(),size);
+    // full, and let recordings and command buffers retain their exact buffer.
+    // Atom-aligned ranges isolate cache flushes from previous GPU readers.
+    offset=next_offset;
+    vertex_tail=offset+size;
+    auto *mapped=static_cast<std::byte *>(at1HalBufferHostPointer(vertex_page));
+    std::memcpy(mapped+offset,vertices.data(),size);
+    at1HalBufferFlush(vertex_page,offset,size);
     at1HalBufferAddRef(vertex_page);
     return vertex_page;
 }
@@ -310,15 +316,11 @@ At1HalBuffer SceneRenderer::upload(std::vector<Vertex> &vertices,std::uint64_t m
         auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
         desc.size=vertices.size()*sizeof(Vertex);
         desc.usage=At1HalBufferUsage_Vertex;
-        desc.mappedAtCreation=true;
+        desc.memory=At1HalMemory_Upload;
         buffer=at1HalDeviceCreateBuffer(device_,&desc);
         if (!buffer) return {};
-        const auto dst=at1HalBufferGetMappedRange(buffer,0,desc.size);
-        if (dst) std::memcpy(dst,vertices.data(),desc.size);
-        at1HalBufferUnmap(buffer);
-        // Upload owns the provisional buffer until publication, including
-        // the failure to obtain its mapped range.
-        if (!dst) { at1HalBufferRelease(buffer); return {}; }
+        std::memcpy(at1HalBufferHostPointer(buffer),vertices.data(),desc.size);
+        at1HalBufferFlush(buffer,0,desc.size);
     }
     if (probe && !reused) remember(vertices,hash,buffer,offset);
     return buffer;

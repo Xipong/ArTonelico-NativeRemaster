@@ -1466,7 +1466,7 @@ void retail_effect(At1HalDevice device,At1HalDevice queue,char **paths) {
         group.passes.emplace_back(wave);
         auto prepared=gpu::SceneRenderer::compile(group,targets,images,trig);
         assert(prepared);
-        gpu::SceneRenderer resident(device,queue);
+        gpu::SceneRenderer resident(device);
         assert(resident.prepare_instances(*prepared,p.materials()));
         const gpu::ScenePass clear{{screen.view,depth.view,At1HalLoadOp_Clear,{0,0,0,0}}, {}};
         const auto from_group=render_scene(device,queue,p,screen,prepared->vertices,std::span(&clear,1),&*prepared);
