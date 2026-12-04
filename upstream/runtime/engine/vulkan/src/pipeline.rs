@@ -7,7 +7,6 @@ use naga::back::{spv, PipelineConstants};
 use std::{collections::BTreeMap, ffi::CString, ptr, sync::OnceLock};
 
 type ShaderBindings = Vec<(u32, At1VkDescriptorSetLayoutEntry)>;
-type UsedBindings = Vec<(usize, Vec<usize>)>;
 type StageConstants = Vec<(String, u64)>;
 struct ShaderEntry {
     name: String,
@@ -81,36 +80,9 @@ pub(crate) struct DescriptorSet {
     pub dynamic: Vec<(u64, u64, u64, u64)>,
 }
 enum BindingResource {
-    Buffer(Arc<Buffer>, vk::PipelineStageFlags2, vk::AccessFlags2),
-    Texture(Arc<Texture>, vk::PipelineStageFlags2, vk::AccessFlags2, vk::ImageLayout),
+    Buffer(Arc<Buffer>),
+    Texture(Arc<Texture>),
     Sampler(Arc<Sampler>),
-}
-pub(crate) enum BindingResourceRef<'a> {
-    Buffer(&'a Arc<Buffer>, vk::PipelineStageFlags2, vk::AccessFlags2),
-    Texture(
-        &'a Arc<Texture>,
-        vk::PipelineStageFlags2,
-        vk::AccessFlags2,
-        vk::ImageLayout,
-    ),
-}
-impl DescriptorSet {
-    pub fn dependencies<'a>(
-        &'a self,
-        positions: &'a [usize],
-    ) -> impl Iterator<Item = BindingResourceRef<'a>> + 'a {
-        positions
-            .iter()
-            .filter_map(|&position| match &self.resources[position] {
-                BindingResource::Buffer(buffer, stage, access) => {
-                    Some(BindingResourceRef::Buffer(buffer, *stage, *access))
-                }
-                BindingResource::Texture(view, stage, access, layout) => {
-                    Some(BindingResourceRef::Texture(view, *stage, *access, *layout))
-                }
-                BindingResource::Sampler(_) => None,
-            })
-    }
 }
 pub(crate) struct ComputePipeline {
     pub device: Arc<Device>,
@@ -122,7 +94,6 @@ pub(crate) struct RenderProgram {
     pub device: Arc<Device>,
     pub raw: vk::Pipeline,
     pub layout: Arc<PipelineLayout>,
-    pub used_bindings: UsedBindings,
     pub used_sets: u64,
     pub used_vertex_slots: u32,
     pub color_formats: Vec<vk::Format>,
@@ -647,7 +618,6 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
                     return Err("descriptor binding numbers differ from layout".into());
                 }
                 let ty = convert::descriptor_type(binding)?;
-                let stage = convert::pipeline_stages(binding.visibility);
                 let (is_buffer, index) = match ty {
                     vk::DescriptorType::UNIFORM_BUFFER
                     | vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC
@@ -710,14 +680,6 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
                         if binding.hasDynamicOffset != 0 {
                             dynamic.push((input.offset, size, buffer.size, alignment));
                         }
-                        let access = if uniform {
-                            vk::AccessFlags2::UNIFORM_READ
-                        } else if binding.kind == At1VkBinding_ReadOnlyStorageBuffer {
-                            vk::AccessFlags2::SHADER_STORAGE_READ
-                        } else {
-                            vk::AccessFlags2::SHADER_STORAGE_READ
-                                | vk::AccessFlags2::SHADER_STORAGE_WRITE
-                        };
                         let index = buffer_infos.len();
                         buffer_infos.push(
                             vk::DescriptorBufferInfo::default()
@@ -725,7 +687,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
                                 .offset(input.offset)
                                 .range(size),
                         );
-                        resources.push(BindingResource::Buffer(buffer, stage, access));
+                        resources.push(BindingResource::Buffer(buffer));
                         (true, index)
                     }
                     vk::DescriptorType::SAMPLER => {
@@ -746,7 +708,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
                         let view = clone_handle::<Texture, _>(input.textureView);
                         same_device(&device, &view.device)?;
                         let storage = ty == vk::DescriptorType::STORAGE_IMAGE;
-                        let (dimension, access, image_layout) = if storage {
+                        let (dimension, image_layout) = if storage {
                             if view.usage & At1VkTextureUsage_StorageBinding == 0
                                 || Some(view.format)
                                     != convert::format(binding.storageFormat)
@@ -755,21 +717,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
                                     "storage image format or usage differs from layout".into()
                                 );
                             }
-                            let access = match binding.kind {
-                                At1VkBinding_ReadOnlyStorageImage => {
-                                    vk::AccessFlags2::SHADER_STORAGE_READ
-                                }
-                                At1VkBinding_ReadWriteStorageImage => {
-                                    vk::AccessFlags2::SHADER_STORAGE_READ
-                                        | vk::AccessFlags2::SHADER_STORAGE_WRITE
-                                }
-                                _ => vk::AccessFlags2::SHADER_STORAGE_WRITE,
-                            };
-                            (
-                                binding.viewDimension,
-                                access,
-                                vk::ImageLayout::GENERAL,
-                            )
+                            (binding.viewDimension, vk::ImageLayout::GENERAL)
                         } else {
                             if view.usage & At1VkTextureUsage_TextureBinding == 0
                             {
@@ -788,7 +736,6 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
                             }
                             (
                                 binding.viewDimension,
-                                vk::AccessFlags2::SHADER_SAMPLED_READ,
                                 if view.usage & At1VkTextureUsage_StorageBinding != 0 {
                                     vk::ImageLayout::GENERAL
                                 } else { vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL },
@@ -803,7 +750,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
                                 .image_view(view.image_view())
                                 .image_layout(image_layout),
                         );
-                        resources.push(BindingResource::Texture(view, stage, access, image_layout));
+                        resources.push(BindingResource::Texture(view));
                         (false, index)
                     }
                     _ => return Err("unsupported native descriptor type".into()),
@@ -1035,7 +982,7 @@ unsafe fn pipeline_layout(
     device: Arc<Device>,
     explicit: At1VkPipelineLayout,
     stages: &[(&ShaderModule, usize)],
-) -> Result<(Arc<PipelineLayout>, UsedBindings), String> {
+) -> Result<(Arc<PipelineLayout>, u64), String> {
     let mut entries = BTreeMap::<(u32, u32), At1VkDescriptorSetLayoutEntry>::new();
     for &(shader, index) in stages {
         for &(group, next) in shader.entries[index]
@@ -1066,7 +1013,7 @@ unsafe fn pipeline_layout(
     }
     let layout = clone_handle::<PipelineLayout, _>(explicit);
     same_device(&device, &layout.device)?;
-    let mut used = UsedBindings::new();
+    let mut used = 0;
     for ((group, binding), required) in entries {
         let group = group as usize;
         let actual = layout
@@ -1076,20 +1023,17 @@ unsafe fn pipeline_layout(
                 g.entries
                     .binary_search_by_key(&binding, |e| e.binding)
                     .ok()
-                    .map(|i| (i, &g.entries[i]))
+                    .map(|i| &g.entries[i])
             })
             .ok_or_else(|| format!("pipeline layout missing binding {group}:{binding}"))?;
-        if actual.1.visibility & required.visibility != required.visibility
-            || !binding_compatible(actual.1, &required)
+        if actual.visibility & required.visibility != required.visibility
+            || !binding_compatible(actual, &required)
         {
             return Err(format!(
                 "pipeline layout binding {group}:{binding} differs from shader"
             ));
         }
-        if used.last().is_none_or(|(index, _)| *index != group) {
-            used.push((group, Vec::new()));
-        }
-        used.last_mut().unwrap().1.push(actual.0);
+        used |= 1u64 << group;
     }
     Ok((layout, used))
 }
@@ -1302,7 +1246,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateComputePipeline(
                 &str_view(desc.compute.entryPoint),
                 naga::ShaderStage::Compute,
             )?;
-            let (layout, used_bindings) =
+            let (layout, used_sets) =
                 pipeline_layout(device.clone(), desc.layout, &[(shader, index)])?;
             let native = emit_stage(
                 shader,
@@ -1353,9 +1297,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateComputePipeline(
                 device: device.clone(),
                 raw,
                 layout,
-                used_sets: used_bindings
-                    .iter()
-                    .fold(0, |mask, (index, _)| mask | 1 << index),
+                used_sets,
             }))
         })(),
     )
@@ -1401,7 +1343,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
             if let Some((_, shader, index)) = fragment {
                 selected.push((shader, index));
             }
-            let (layout, used_bindings) = pipeline_layout(device.clone(), desc.layout, &selected)?;
+            let (layout, used_sets) = pipeline_layout(device.clone(), desc.layout, &selected)?;
             let native_vertex = emit_stage(
                 vertex,
                 vertex_index,
@@ -1685,10 +1627,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                     used_vertex_slots,
                     color_formats,
                     depth_format,
-                    used_sets: used_bindings
-                        .iter()
-                        .fold(0, |mask, (index, _)| mask | 1 << index),
-                    used_bindings,
+                    used_sets,
                 }),
             }))
         })(),

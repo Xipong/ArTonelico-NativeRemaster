@@ -91,9 +91,6 @@ fn image_access(
         layout,
     }
 }
-fn subresource(texture: &Texture, mip: u32, layer: u32) -> usize {
-    (mip * texture.layers() + layer) as usize
-}
 fn image_range(texture: &Texture, mip: u32, layer: u32) -> vk::ImageSubresourceRange {
     vk::ImageSubresourceRange::default()
         .aspect_mask(convert::aspects(texture.format))
@@ -109,17 +106,15 @@ fn same_device(device: &Device, other: &Device) -> bool {
 struct BufferUse {
     buffer: Arc<Buffer>,
     last: BufferState,
-    render_scope: u64,
+    pending: bool,
 }
 struct TextureUse {
     texture: Arc<Texture>,
-    mip: u32,
-    layer: u32,
-    first_stage: vk::PipelineStageFlags2,
     last: TextureState,
-    render_scope: u64,
+    pending: bool,
 }
 enum Keep {
+    Image(Arc<Texture>),
     Group(Arc<DescriptorSet>),
     Compute(Arc<ComputePipeline>),
     Render(Arc<RenderPipeline>),
@@ -137,7 +132,8 @@ pub(crate) struct PooledEncoder {
     keep: Vec<Keep>,
     uploads: Vec<UploadLease>,
     compute: compute::ComputeBindings,
-    resources: PassResources,
+    updated_buffers: Vec<usize>,
+    updated_images: Vec<(usize, u32, u32)>,
     buffer_barriers: Vec<vk::BufferMemoryBarrier2<'static>>,
     image_barriers: Vec<vk::ImageMemoryBarrier2<'static>>,
 }
@@ -178,7 +174,8 @@ impl Drop for Recorded {
             native.keep.clear();
             native.uploads.clear();
             native.compute.reset();
-            native.resources.clear();
+            native.updated_buffers.clear();
+            native.updated_images.clear();
             native.buffer_barriers.clear();
             native.image_barriers.clear();
             self.recycle.lock().push(native);
@@ -190,7 +187,6 @@ struct EncoderState {
     recycle: EncoderPool,
     raw: ash::Device,
     failed: bool,
-    render_scope: u64,
 }
 /// A recorder has one CPU owner, transferred only at the engine handoff.
 /// Like VkCommandPool, its mutation is externally synchronized.
@@ -272,56 +268,6 @@ impl QueueState {
         if let Some(mut timing) = self.timing.take() {
             unsafe {
                 timing.destroy(device);
-            }
-        }
-    }
-}
-
-/// Scratch for the shader inputs of a graphics draw.
-#[derive(Default)]
-struct PassResources {
-    buffers: Vec<(*const Buffer, BufferState)>,
-    textures: Vec<(*const Texture, TextureState)>,
-}
-impl PassResources {
-    fn clear(&mut self) {
-        self.buffers.clear();
-        self.textures.clear();
-    }
-    fn add_buffer(&mut self, buffer: &Buffer, usage: BufferState) {
-        let buffer = buffer as *const Buffer;
-        if let Some((_, old)) = self
-            .buffers
-            .iter_mut()
-            .find(|(b, _)| *b == buffer)
-        {
-            old.stage |= usage.stage;
-            old.access |= usage.access;
-        } else {
-            self.buffers.push((buffer, usage));
-        }
-    }
-    fn add_set(&mut self, group: &DescriptorSet, positions: &[usize]) {
-        for resource in group.dependencies(positions) {
-            match resource {
-                BindingResourceRef::Buffer(buffer, stage, access) => {
-                    self.add_buffer(buffer, buffer_access(stage, access))
-                }
-                BindingResourceRef::Texture(view, stage, access, layout) => {
-                    let view = Arc::as_ptr(view);
-                    if let Some((_, old)) =
-                        self.textures.iter_mut().find(|(v, _)| *v == view)
-                    {
-                        old.stage |= stage;
-                        old.access |= access;
-                        if old.layout != layout {
-                            old.layout = vk::ImageLayout::GENERAL;
-                        }
-                    } else {
-                        self.textures
-                            .push((view, image_access(stage, access, layout)));
-                    }
-                }
             }
         }
     }

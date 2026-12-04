@@ -32,7 +32,7 @@ impl ComputeBindings {
             match update_set(&mut self.sets, index as u32, set.set,
                 slice(set.offsets, set.offsetCount)) {
                 Some(change) => {
-                    if change != DescriptorChange::Unchanged { dirty |= 1 << index; }
+                    if change { dirty |= 1 << index; }
                 }
                 None => {
                     encoder.failed = true;

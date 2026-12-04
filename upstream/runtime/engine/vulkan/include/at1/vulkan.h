@@ -1033,6 +1033,10 @@ typedef struct At1VkRenderPassDescriptor {
     size_t colorAttachmentCount;
     At1VkRenderPassColorAttachment const * colorAttachments;
     At1VkRenderPassDepthStencilAttachment const * depthStencilAttachment;
+    /* Field gather writes its sample buffer. Ordered map paints update their
+     * color and exact depth images under fragment interlock. */
+    At1VkBuffer fieldSamples;
+    At1VkTexture orderedColor, orderedDepth;
 } At1VkRenderPassDescriptor;
 
 #define AT1_VK_RENDER_PASS_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkRenderPassDescriptor, { \
@@ -1040,6 +1044,7 @@ typedef struct At1VkRenderPassDescriptor {
     0 AT1_VK_COMMA \
     NULL AT1_VK_COMMA \
     NULL AT1_VK_COMMA \
+    NULL AT1_VK_COMMA NULL AT1_VK_COMMA NULL AT1_VK_COMMA \
 })
 
 typedef struct At1VkVertexState {

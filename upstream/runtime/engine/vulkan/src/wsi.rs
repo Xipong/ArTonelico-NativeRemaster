@@ -154,6 +154,10 @@ pub(crate) struct SurfaceFrame {
     reacquired_present: bool,
 }
 
+// The window is an attachment and a capture/copy target. Shader inputs and
+// storage outputs belong to offscreen scene images with stable read layouts.
+const WINDOW_USAGE: u32 = At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_CopySrc | At1VkTextureUsage_CopyDst;
+
 impl SurfaceFrame {
     pub fn needs_initial_layout(&self) -> bool { !self.reacquired_present }
 
@@ -547,7 +551,7 @@ impl SwapchainGeneration {
         let alpha = alpha_mode(config.alphaMode, caps.supported_composite_alpha)
             .ok_or("requested composite alpha mode is not supported")?;
         let usage = vk::ImageUsageFlags::from_raw(config.usage);
-        if usage.is_empty() || config.usage & !caps.supported_usage_flags.as_raw() != 0 {
+        if usage.is_empty() || config.usage & !(caps.supported_usage_flags.as_raw() & WINDOW_USAGE) != 0 {
             return Err("surface image usage is not supported".into());
         }
         let extent = if caps.current_extent.width == u32::MAX {
@@ -1112,7 +1116,7 @@ pub unsafe extern "C" fn at1VkSurfaceGetCapabilities(
     if formats.is_empty() || modes.is_empty() || alpha.is_empty() {
         return At1VkStatus_Error;
     }
-    out.usages = caps.supported_usage_flags.as_raw();
+    out.usages = caps.supported_usage_flags.as_raw() & WINDOW_USAGE;
     out.formatCount = formats.len();
     out.formats = Box::into_raw(formats).cast();
     out.presentModeCount = modes.len();

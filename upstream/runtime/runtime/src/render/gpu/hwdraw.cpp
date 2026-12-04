@@ -7095,6 +7095,7 @@ void record_field_gather(At1VkEncoder enc,At1VkRenderPassDescriptor rd,At1VkDesc
                          std::uint32_t metadata_offset,At1VkBuffer vertices,unsigned count,At at) {
     const auto *offset=g_gpu.field_dynamic_meta ? &metadata_offset : nullptr;
     rd.label=sv("native field gather");
+    rd.fieldSamples=g_gpu.field_samples;
     rd.colorAttachmentCount=1;
     rd.depthStencilAttachment=nullptr;
     const auto pass=memlog::begin_render(enc,&rd);
@@ -8572,7 +8573,8 @@ public:
         commands_.reset(pass_);
         return pass_;
     }
-    bool record_map_ordered(At1VkEncoder encoder,At1VkTexture depth_view,At1VkDescriptorSet targets,
+    bool record_map_ordered(At1VkEncoder encoder,At1VkTexture depth_view,At1VkTexture color,At1VkTexture exact,
+                            At1VkDescriptorSet targets,
                             const WorldPaint &run) {
         if (ordered_targets_!=targets || pass_encoder_!=encoder || views_[2]!=depth_view ||
             !pending_.empty()) {
@@ -8586,6 +8588,8 @@ public:
             depth.depthStoreOp=At1VkStoreOp_Store;
             auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
             desc.label=sv("native HiP ordered feedback");
+            desc.orderedColor=color;
+            desc.orderedDepth=exact;
             desc.depthStencilAttachment=&depth;
             pass_=memlog::begin_render(encoder,&desc);
             if (!pass_) return false;
@@ -9148,7 +9152,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         paint.pipelines[0]=g_gpu.map_ordered_pipeline;
         paint.writes=scene_snapshot_batch::color | scene_snapshot_batch::depth;
         world_pass.audit_object(node,depth,pc,&paint,draw_count,1,"map_ordered_interlock");
-        if (!world_pass.record_map_ordered(encoder,depth_view,ordered_targets,paint)) return false;
+        if (!world_pass.record_map_ordered(encoder,depth_view,color,depth.integer,ordered_targets,paint)) return false;
         depth.native_write(true,depth_mask);
         return true;
     }

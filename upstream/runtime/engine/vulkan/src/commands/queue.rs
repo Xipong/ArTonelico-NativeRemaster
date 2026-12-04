@@ -22,7 +22,7 @@ pub(super) unsafe fn submit(
     if device.lost.load(Ordering::Acquire) {
         return 0;
     }
-    let mut surfaces = Vec::<(Arc<Texture>, vk::PipelineStageFlags2)>::new();
+    let mut surfaces = Vec::<Arc<Texture>>::new();
     // Validate the one-shot command and acquired image ownership before moving
     // any lists. Queue ownership also serializes presentation retirement.
     let preflight = (|| -> Result<(), &'static str> {
@@ -33,11 +33,8 @@ pub(super) unsafe fn submit(
                 if frame.retired.load(Ordering::Acquire) || frame.submitted() != 0 {
                     return Err("Swapchain acquisition already retired or submitted");
                 }
-                if let Some((_, stages)) = surfaces.iter_mut()
-                    .find(|(old, _)| Arc::ptr_eq(old, &use_.texture)) {
-                    *stages |= use_.first_stage;
-                } else {
-                    surfaces.push((use_.texture.clone(), use_.first_stage));
+                if !surfaces.iter().any(|image| Arc::ptr_eq(image, &use_.texture)) {
+                    surfaces.push(use_.texture.clone());
                 }
             }
             Ok(())
@@ -126,7 +123,7 @@ pub(super) unsafe fn submit(
     // A freshly created swapchain image has no PRESENT layout yet.
     // Establish it once, before all independently recorded lists. Reacquired
     // images already have that layout and need no extra command buffer.
-    let initialize_surface = surfaces.iter().any(|(texture, _)|
+    let initialize_surface = surfaces.iter().any(|texture|
         texture.surface_frame().unwrap().needs_initial_layout());
     if timing_pair.is_some() || initialize_surface {
         match new_state(device) {
@@ -138,7 +135,7 @@ pub(super) unsafe fn submit(
                     device.raw.cmd_write_timestamp2(tail.as_ref().unwrap().command(),
                         vk::PipelineStageFlags2::BOTTOM_OF_PIPE, pool, query + 1);
                 }
-                for (texture, _) in &surfaces {
+                for texture in &surfaces {
                     if !texture.surface_frame().unwrap().needs_initial_layout() { continue; }
                     let boundary = texture.boundary();
                     let from = TextureState { stage: boundary.stage, ..TextureState::NEW };
@@ -194,13 +191,13 @@ pub(super) unsafe fn submit(
     let mut signals = std::mem::take(&mut queue.submit_signals);
     waits.clear();
     signals.clear();
-    for (texture, first_stages) in &surfaces {
+    for texture in &surfaces {
         let frame = texture.surface_frame().unwrap();
         if let Some(semaphore) = frame.acquire_wait() {
             waits.push(
                 vk::SemaphoreSubmitInfo::default()
                     .semaphore(semaphore)
-                    .stage_mask(*first_stages),
+                    .stage_mask(texture.boundary().stage),
             );
         }
         signals.push(
@@ -234,7 +231,7 @@ pub(super) unsafe fn submit(
     queue.submit_waits = waits;
     queue.submit_signals = signals;
     if let Err(error) = result {
-        for (texture, _) in &surfaces {
+        for texture in &surfaces {
             texture.surface_frame().unwrap().mark_submission_failed();
         }
         let notify = device.mark_lost();
@@ -255,7 +252,7 @@ pub(super) unsafe fn submit(
         return 0;
     }
     queue.last = index;
-    for (texture, _) in &surfaces {
+    for texture in &surfaces {
         texture.surface_frame().unwrap().mark_submitted(index);
     }
     for page in &mut queue.uploads {

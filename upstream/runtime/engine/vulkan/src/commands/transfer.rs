@@ -450,13 +450,7 @@ pub(crate) unsafe fn initialize_texture(device: &Arc<Device>, texture: &Arc<Text
         .aspect_mask(convert::aspects(texture.format)).base_mip_level(0)
         .level_count(texture.mip_count).base_array_layer(0).layer_count(texture.layers());
     texture_barrier(&device.raw, native.command, texture, range, TextureState::NEW, boundary);
-    for mip in 0..texture.mip_count {
-        for layer in 0..texture.layers() {
-            native.textures.insert((Arc::as_ptr(texture) as usize, mip, layer), TextureUse {
-                texture: texture.clone(), mip, layer, first_stage: boundary.stage, last: boundary, render_scope: 0,
-            });
-        }
-    }
+    native.keep.push(Keep::Image(texture.clone()));
     Ok(())
 }
 

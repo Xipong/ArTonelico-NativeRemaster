@@ -200,20 +200,6 @@ pub(crate) fn vertex_format(value: u32) -> Option<vk::Format> {
         _ => return None,
     })
 }
-pub(crate) fn pipeline_stages(value: u32) -> vk::PipelineStageFlags2 {
-    let mut result = vk::PipelineStageFlags2::empty();
-    if value & ffi::At1VkShaderStage_Vertex != 0 {
-        result |= vk::PipelineStageFlags2::VERTEX_SHADER;
-    }
-    if value & ffi::At1VkShaderStage_Fragment != 0 {
-        result |= vk::PipelineStageFlags2::FRAGMENT_SHADER;
-    }
-    if value & ffi::At1VkShaderStage_Compute != 0 {
-        result |= vk::PipelineStageFlags2::COMPUTE_SHADER;
-    }
-    result
-}
-
 pub(crate) fn descriptor_type(
     entry: &ffi::At1VkDescriptorSetLayoutEntry,
 ) -> Result<vk::DescriptorType, String> {

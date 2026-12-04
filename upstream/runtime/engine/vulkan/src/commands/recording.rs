@@ -77,27 +77,34 @@ impl EncoderState {
     ) {
         let native = self.native.as_mut().unwrap();
         let key = buffer as *const Buffer as usize;
-        if let Some(old) = native.buffers.get_mut(&key) {
-            if writes(old.last.access) && !writes(next.access) {
-                let boundary = buffer.boundary();
-                next.stage |= boundary.stage;
-                next.access |= boundary.access;
-            }
-            if buffer_hazard(old.last, next) {
-                buffer_barrier(&self.raw, native.command, buffer, old.last, next);
-            } else {
-                next.stage |= old.last.stage;
-                next.access |= old.last.access;
-            }
-            old.last = next;
-        } else {
-            // Earlier lists published their writes to the declared read scopes.
-            // Only a new writer needs to order those outstanding readers here.
-            if writes(next.access) {
-                buffer_barrier(&self.raw, native.command, buffer, buffer.boundary(), next);
-            }
-            native.buffers.insert(key, BufferUse { buffer: retain(buffer), last: next, render_scope: 0 });
+        let boundary = buffer.boundary();
+        let old = native.buffers.entry(key).or_insert_with(|| BufferUse {
+            buffer: retain(buffer), last: boundary, pending: false,
+        });
+        // Any graphics draw can consume a published allocation through an
+        // immutable descriptor or vertex stream. Its next writer orders all
+        // declared readers, including ones in a previously recorded list.
+        if !writes(next.access) {
+            next.stage |= boundary.stage;
+            next.access |= boundary.access;
         }
+        if buffer_hazard(old.last, next) {
+            buffer_barrier(&self.raw, native.command, buffer, old.last, next);
+        } else {
+            next.stage |= old.last.stage;
+            next.access |= old.last.access;
+        }
+        old.last = next;
+        if writes(next.access) && !old.pending {
+            old.pending = true;
+            native.updated_buffers.push(key);
+        }
+    }
+    pub(super) unsafe fn retain_input(&mut self, buffer: &Buffer) {
+        self.native.as_mut().unwrap().buffers.entry(buffer as *const Buffer as usize)
+            .or_insert_with(|| BufferUse {
+                buffer: retain(buffer), last: buffer.boundary(), pending: false,
+            });
     }
     pub(super) unsafe fn use_texture(
         &mut self,
@@ -113,19 +120,15 @@ impl EncoderState {
                     std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                     std::collections::hash_map::Entry::Vacant(slot) => {
                         let entry = texture.boundary();
-                        let first_stage = if texture.is_surface() {
+                        if texture.is_surface() {
                             native.acquired_images.push(key.0);
-                            // The acquisition wait must cover the common
-                            // entry transition as well as the first access.
-                            entry.stage
-                        } else { next.stage };
-                        slot.insert(TextureUse { texture: retain(texture), mip, layer,
-                            first_stage, last: entry, render_scope: 0 })
+                        }
+                        slot.insert(TextureUse { texture: retain(texture), last: entry, pending: false })
                     }
                 };
                 let mut next = next;
-                if writes(old.last.access) && !writes(next.access) {
-                    let boundary = texture.boundary();
+                let boundary = texture.boundary();
+                if !writes(next.access) && (writes(old.last.access) || next.layout == boundary.layout) {
                     next.stage |= boundary.stage;
                     next.access |= boundary.access;
                 }
@@ -137,19 +140,21 @@ impl EncoderState {
                     next.access |= old.last.access;
                 }
                 old.last = next;
+                if image_hazard(next, boundary) && !old.pending {
+                    old.pending = true;
+                    native.updated_images.push(key);
+                }
             }
         }
     }
-    pub(super) unsafe fn finish(mut self) -> Result<Recorded, vk::Result> {
-        if self.failed {
-            return Err(vk::Result::ERROR_VALIDATION_FAILED_EXT);
-        }
-        let mut native = self.native.take().unwrap();
-        // Publish writes once, to the resource owner's declared consumers.
-        // Vulkan entry/exit states make lists independently recordable without
-        // a reconciliation command buffer or speculative global state.
+    /// Return producer outputs to their declared readers in a single barrier.
+    /// A following pass moves its own attachments directly to the next use.
+    pub(super) unsafe fn publish(&mut self, pass: Option<&render::RenderState>) {
+        let native = self.native.as_mut().unwrap();
         native.buffer_barriers.clear();
-        for use_ in native.buffers.values() {
+        native.updated_buffers.retain(|key| {
+            if pass.is_some_and(|p| p.writes_buffer(*key)) { return true; }
+            let use_ = native.buffers.get_mut(key).unwrap();
             if writes(use_.last.access) {
                 let boundary = use_.buffer.boundary();
                 native.buffer_barriers.push(vk::BufferMemoryBarrier2::default()
@@ -159,9 +164,14 @@ impl EncoderState {
                     .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                     .buffer(use_.buffer.raw).offset(0).size(vk::WHOLE_SIZE));
             }
-        }
+            use_.last = use_.buffer.boundary();
+            use_.pending = false;
+            false
+        });
         native.image_barriers.clear();
-        for use_ in native.textures.values() {
+        native.updated_images.retain(|key| {
+            if pass.is_some_and(|p| p.writes_image(key.0)) { return true; }
+            let use_ = native.textures.get_mut(key).unwrap();
             let boundary = use_.texture.boundary();
             if image_hazard(use_.last, boundary) {
                 native.image_barriers.push(vk::ImageMemoryBarrier2::default()
@@ -171,14 +181,22 @@ impl EncoderState {
                     .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                     .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                     .image(use_.texture.raw)
-                    .subresource_range(image_range(&use_.texture, use_.mip, use_.layer)));
+                    .subresource_range(image_range(&use_.texture, key.1, key.2)));
             }
-        }
+            use_.last = boundary;
+            use_.pending = false;
+            false
+        });
         if !native.buffer_barriers.is_empty() || !native.image_barriers.is_empty() {
             self.raw.cmd_pipeline_barrier2(native.command,
                 &vk::DependencyInfo::default().buffer_memory_barriers(&native.buffer_barriers)
                     .image_memory_barriers(&native.image_barriers));
         }
+    }
+    pub(super) unsafe fn finish(mut self) -> Result<Recorded, vk::Result> {
+        if self.failed { return Err(vk::Result::ERROR_VALIDATION_FAILED_EXT); }
+        self.publish(None);
+        let native = self.native.take().unwrap();
         if let Err(error) = self.raw.end_command_buffer(native.command) {
             self.native = Some(native);
             return Err(error);
@@ -226,7 +244,8 @@ pub(super) unsafe fn new_state(device: &Device) -> Result<EncoderState, vk::Resu
                 keep: Vec::new(),
                 uploads: Vec::new(),
                 compute: compute::ComputeBindings::default(),
-                resources: PassResources::default(),
+                updated_buffers: Vec::new(),
+                updated_images: Vec::new(),
                 buffer_barriers: Vec::new(),
                 image_barriers: Vec::new(),
             }
@@ -237,7 +256,6 @@ pub(super) unsafe fn new_state(device: &Device) -> Result<EncoderState, vk::Resu
         recycle: device.encoder_pool.clone(),
         raw: device.raw.clone(),
         failed: false,
-        render_scope: 0,
     };
     if let Err(error) = device.raw.begin_command_buffer(
         state.command(),
@@ -298,7 +316,6 @@ pub unsafe extern "C" fn at1VkEncoderFinish(
         recycle: locked.recycle.clone(),
         raw: locked.raw.clone(),
         failed: false,
-        render_scope: 0,
     };
     match state.finish() {
         Ok(recorded) => arc_handle(Arc::new(CommandBuffer {
@@ -359,48 +376,31 @@ pub(super) fn validate_set(
     }
     true
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum DescriptorChange {
-    Unchanged,
-    Offsets,
-    Resources,
-}
 pub(super) unsafe fn update_set(
     sets: &mut [Option<BoundDescriptorSet>],
     index: u32,
     handle: At1VkDescriptorSet,
     offsets: &[u32],
-) -> Option<DescriptorChange> {
+) -> Option<bool> {
     let slot = sets.get_mut(index as usize)?;
-    let change = if handle.is_null() {
-        if slot.take().is_some() {
-            DescriptorChange::Resources
-        } else {
-            DescriptorChange::Unchanged
-        }
-    } else if let Some(old) = slot {
-        let changed = Arc::as_ptr(&old.set) != handle.cast();
-        if !changed && old.offsets == offsets {
-            return Some(DescriptorChange::Unchanged);
-        }
-        if changed {
+    if handle.is_null() {
+        return Some(slot.take().is_some());
+    }
+    if let Some(old) = slot {
+        if Arc::as_ptr(&old.set) != handle.cast() {
             old.set = clone_handle::<DescriptorSet, _>(handle);
             old.retained = false;
+        } else if old.offsets == offsets {
+            return Some(false);
         }
         old.offsets.clear();
         old.offsets.extend_from_slice(offsets);
-        if changed {
-            DescriptorChange::Resources
-        } else {
-            DescriptorChange::Offsets
-        }
     } else {
         *slot = Some(BoundDescriptorSet {
             set: clone_handle::<DescriptorSet, _>(handle),
             offsets: offsets.to_vec(),
             retained: false,
         });
-        DescriptorChange::Resources
-    };
-    Some(change)
+    }
+    Some(true)
 }
