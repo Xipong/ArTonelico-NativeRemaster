@@ -1639,7 +1639,6 @@ struct WorldUniform {
     // Active planes, source corners, clipped vec4 offset or first vertex,
     // and the immutable geometry's local word offset in its shared page.
     std::array<std::uint32_t,4> floor_info{};
-    scene_source::Vector translation_end{}; // w is 1 for an affine endpoint and 0 for a source pose
     bool operator==(const WorldUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
 };
 static_assert(sizeof(WorldUniform)==kWorldUniformBytes);
@@ -1647,10 +1646,9 @@ NativeParameterArena<sizeof(WorldUniform)/sizeof(std::uint32_t),At1HalBufferUsag
     world_parameters{"world pose parameters"};
 struct WorldCameraUniform {
     scene_source::Matrix view{},projection{};
-    scene_source::Vector phase{}; // x: interpolation fraction for GPU-sampled world poses
     bool operator==(const WorldCameraUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
 };
-static_assert(sizeof(WorldCameraUniform)==144);
+static_assert(sizeof(WorldCameraUniform)==128);
 struct WorldDrawParameters : WorldUniform {
     WorldCameraUniform particle_camera;
     std::array<scene_source::Vector,scene_source::floor_clip_capacity> floor_planes{};
@@ -1729,9 +1727,6 @@ struct WorldUvResident final : scene_source::WorldUvLease {
     WorldParameters value;
     std::shared_ptr<const WorldUvNumber> number;
     std::shared_ptr<const scene_source::WorldUvExpression> sampled_source;
-    mutable std::weak_ptr<const WorldUvResident> sampled_right;
-    mutable double sampled_alpha{};
-    mutable std::shared_ptr<const WorldUvResident> sampled_result;
 };
 struct WorldUvCalculation {
     std::shared_ptr<const scene_source::WorldGeometry> geometry;
@@ -5250,9 +5245,9 @@ live::WorldParameters upload_world_parameters(const live::WorldDrawParameters &s
 
 // Both encoders hold immutable slices. The bounded render-owner cache also
 // reuses small sets of interleaved cameras across successive submissions.
-const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera &camera,float phase=0.f) {
+const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera &camera) {
     using namespace live;
-    const WorldCameraUniform state{camera.view,camera.projection,{phase,0,0,0}};
+    const WorldCameraUniform state{camera.view,camera.projection};
     for (const auto &lease:world_camera_leases)
         if(lease.group && lease.state==state)return &lease;
     using Words=std::array<std::uint32_t,sizeof(state)/sizeof(std::uint32_t)>;
@@ -8920,13 +8915,6 @@ public:
     }
 };
 
-struct WorldPhaseCamera {
-    bool sampled{},valid{};
-    float alpha{};
-    scene_source::Camera camera;
-    WorldCameraLease binding;
-};
-
 // Freeze the source's native raster contract once. Interpolated cameras and
 // affine translations change only two parameter slices; they do not change
 // material proofs, pipeline selection or immutable geometry/texture bindings.
@@ -9071,9 +9059,9 @@ void apply_qmap_support(WorldPaint &paint,const WorldMaterial &owner,const pc_ma
 bool record_prepared_world(At1HalEncoder encoder,SceneRenderPass &world_pass,
         const WorldInstance &node,WorldPreparedNative &prepared,Gen &target,
         At1HalTexture color,At1HalTextureView color_view,At1HalTextureView depth_view,
-        WorldPhaseCamera *phase_camera,const WorldParameters *linear_pose) {
+        const scene_source::Camera &sample_camera) {
     auto paint=prepared.paint;
-    const auto &uniform=linear_pose ? linear_pose->slice : node.uniform.slice;
+    const auto &uniform=node.uniform.slice;
     paint.material_offsets[0]=static_cast<std::uint32_t>(uniform.offset);
     if(paint.indirect) paint.pose_page=uniform.buffer;
     if(paint.indirect || world_pass.audits_draws()) {
@@ -9093,21 +9081,12 @@ bool record_prepared_world(At1HalEncoder encoder,SceneRenderPass &world_pass,
         paint.material=prepared.sample_group;
     }
     world_pass.binding_audit.record(hit);
-    const auto *camera=&prepared.camera;
-    if(phase_camera) {
-        if(!phase_camera->binding.group) {
-            const auto sampled=world_camera_parameters(phase_camera->camera,phase_camera->alpha);
-            if(!sampled)return false;
-            phase_camera->binding=*sampled;
-        }
-        camera=&phase_camera->binding;
-    }
+    const auto *camera=world_camera_parameters(sample_camera);
+    if(!camera)return false;
     paint.camera=camera->group.get();
     paint.camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
     if(paint.indirect)paint.camera_page=camera->slice.buffer;
-    if(!linear_pose)
-        apply_qmap_support(paint,*node.material,prepared.material,node.source,node.state,
-                           phase_camera ? phase_camera->camera : node.source.object.source.camera);
+    apply_qmap_support(paint,*node.material,prepared.material,node.source,node.state,sample_camera);
     world_pass.audit_object(node,*target.depth_owner,prepared.material,&paint,prepared.vertices,prepared.instances,"prepared");
     const WorldAttachments attachments{color,nullptr,nullptr,nullptr,color_view,nullptr,depth_view,nullptr,nullptr};
     const auto first=paint.first;
@@ -9259,8 +9238,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         const WorldInstance &node,
         const SceneWorldDraw &sample,Gen &target,At1HalTexture color,At1HalTextureView color_view,
         At1HalTextureView depth_view,bool exact_attachment_compare,const WorldModelUniform *sampled_program=nullptr,
-        const std::shared_ptr<const WorldUvResident> &sampled_uv={},ReplayWorldUploads *replay=nullptr,
-        WorldPhaseCamera *phase_camera=nullptr,const WorldParameters *linear_pose=nullptr) {
+        const std::shared_ptr<const WorldUvResident> &sampled_uv={},ReplayWorldUploads *replay=nullptr) {
     if (draw_trace::current) [[unlikely]] {
         if (replay) ++draw_trace::current->source_objects;
         world_pass.begin_object();
@@ -9274,10 +9252,10 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
        world_uses_pc_material(node.prepared_native->material,*target.depth_owner,node.material->setup[23])) {
         ++replay->prepared_worlds;
         return record_prepared_world(encoder,world_pass,node,*node.prepared_native,target,color,color_view,depth_view,
-            phase_camera,linear_pose);
+            sample.object.source.camera);
     }
-    const auto &state=phase_camera || held ? node.state : evaluated.emplace(world_uniform(sample,target,*node.mesh));
-    const auto &sample_camera=phase_camera ? phase_camera->camera : sample.object.source.camera;
+    const auto &state=held ? node.state : evaluated.emplace(world_uniform(sample,target,*node.mesh));
+    const auto &sample_camera=sample.object.source.camera;
 #ifdef _WIN32
     const auto observe_player=[&](bool writes_rgb) {
         // The ordinary field player has entered RGB recording for this color.
@@ -9393,7 +9371,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         return true;
     }
     const NativeBufferSlice *floor_corners=nullptr;
-    auto uniform=linear_pose ? linear_pose->slice : node.uniform.slice;
+    auto uniform=node.uniform.slice;
     auto draw_count=node.mesh->count;
     if (clipped) {
         auto &floor=world_floor_clip(*node.mesh,state,replay!=nullptr);
@@ -9441,13 +9419,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
             program_uniform=node.sampled_program_uniform.slice;
         }
     }
-    const WorldCameraLease *camera=nullptr;
-    if (!phase_camera || !phase_camera->binding.group) {
-        camera=world_camera_parameters(sample_camera,phase_camera ? phase_camera->alpha : 0.f);
-        if (!camera) return false;
-        if (phase_camera) phase_camera->binding=*camera;
-    }
-    if (phase_camera) camera=&phase_camera->binding;
+    const auto *camera=world_camera_parameters(sample_camera);
     if(!camera)return false;
     const auto camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
     const auto *shadow=replay ? LV.replay_scratch.shadow.get() : scene_shadow(target,snapshot_color);
@@ -9539,7 +9511,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
             if(!node.prepared_native)node.prepared_native=std::make_shared<WorldPreparedNative>();
             node.prepared_native->prepare(paint,pc,key,*camera,draw_count,instances);
         }
-        if(!linear_pose)apply_qmap_support(paint,*node.material,pc,sample,state,sample_camera);
+        apply_qmap_support(paint,*node.material,pc,sample,state,sample_camera);
         world_pass.audit_object(node,depth,pc,&paint,draw_count,instances,
             raster_depth ? "native_direct_raster_depth" : indirect ? "indirect" : "native_direct");
         for(paint.instance=0;paint.instance<instances;++paint.instance)

@@ -45,14 +45,12 @@ struct WorldView {
     parameters: vec3f,
     metadata_words: u32,
     floor_info: vec4u,
-    translation_end: vec4f,
 }
 @group(0) @binding(2) var<uniform> world_view_uniform: WorldView;
 var<private> world_view: WorldView;
 struct WorldCamera {
     view: mat4x4f,
     projection: mat4x4f,
-    phase: vec4f,
 }
 @group(1) @binding(2) var<uniform> world_camera_uniform: WorldCamera;
 var<private> world_camera: WorldCamera;
@@ -334,28 +332,16 @@ fn world_is_particle() -> bool {
     return (WORLD_PATH&2u)!=0u;
 }
 
-fn world_translation(source: vec4f) -> vec4f {
-    let alpha=world_camera.phase.x;
-    let end=world_view.translation_end;
-    if (alpha<=0.0) {return source;}
-    if (alpha>=1.0) {return end;}
-    let position=source.xyz+(end.xyz-source.xyz)*alpha;
-    return vec4f(select(source.xyz,position,source.xyz!=end.xyz),source.w);
-}
-
 fn world_clip(local: vec4f) -> vec4f {
     if(world_is_particle()) {return particle_clip(local);}
-    let translate=WORLD_PATH==0u && world_view.translation_end.w!=0.0;
     if ((u32(world_view.xy_kind.z)&1u)==0u) {
         var anchor=world_view.billboard[3];
-        if (translate) {anchor=world_translation(anchor);}
         let camera_anchor=model_product(world_camera.view,anchor);
         let basis=mat4x4f(world_view.billboard[0],world_view.billboard[1],world_view.billboard[2],camera_anchor);
         let chart=model_compose(world_camera.projection,basis);
         return model_product(chart,model_product(world_view.model,local));
     }
     var model=world_view.model;
-    if (translate) {model[3]=world_translation(model[3]);}
     if (world_view.floor_info.y!=0u) {
         // The source floor transforms by model before clipping/projecting.
         return model_product(model_compose(world_camera.projection,world_camera.view),model_product(model,local));
@@ -768,9 +754,9 @@ fn indirect_load_pose(candidate: WorldIndirectCandidate) {
     world_view=WorldView(indirect_pose4(i),indirect_pose_matrix(i+4u),indirect_pose_matrix(i+20u),
         indirect_pose4(i+36u),indirect_pose4(i+40u),indirect_pose4(i+44u),
         indirect_pose4(i+48u).xyz,indirect_poses[i+51u],
-        bitcast<vec4u>(indirect_pose4(i+52u)),indirect_pose4(i+56u));
+        bitcast<vec4u>(indirect_pose4(i+52u)));
     let j=candidate.offsets.y;
-    world_camera=WorldCamera(indirect_camera_matrix(j),indirect_camera_matrix(j+16u),indirect_camera4(j+32u));
+    world_camera=WorldCamera(indirect_camera_matrix(j),indirect_camera_matrix(j+16u));
 }
 
 @vertex
@@ -801,15 +787,6 @@ fn indirect_visible(candidate: WorldIndirectCandidate) -> bool {
     var basis=world_view.billboard;
     var magnitude_basis=indirect_abs_matrix(basis);
     let billboard=(u32(world_view.xy_kind.z)&1u)==0u;
-    if (world_view.translation_end.w!=0.0) {
-        if (billboard) {
-            magnitude_basis[3]+=abs(world_view.translation_end);
-            basis[3]=world_translation(basis[3]);
-        } else {
-            magnitude_model[3]+=abs(world_view.translation_end);
-            model[3]=world_translation(model[3]);
-        }
-    }
     let magnitude_view=indirect_abs_matrix(world_camera.view);
     let magnitude_projection=indirect_abs_matrix(world_camera.projection);
     var chart=model_compose(world_camera.projection,world_camera.view);

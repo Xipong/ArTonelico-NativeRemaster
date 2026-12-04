@@ -41,7 +41,7 @@ struct Context {
 };
 bool try_motion_allocation(const std::function<bool()> &allocate);
 
-inline constexpr unsigned kWorldUniformBytes = 240;
+inline constexpr unsigned kWorldUniformBytes = 224;
 inline constexpr unsigned kScenePortraitLimit = at1::hud_source::capacity / 2;
 struct ScenePortrait {
     std::uint32_t primitive; // original shape ordinal, never a compacted index
