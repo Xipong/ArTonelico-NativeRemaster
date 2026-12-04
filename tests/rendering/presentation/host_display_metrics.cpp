@@ -1,6 +1,5 @@
-// Actual SDL client events, State publication and production window resize
-// callback. Only drawable-size acquisition is controlled to model DPI changes
-// that SDL's dummy display cannot generate on its own.
+// Observe real SDL input and resize notifications. The dummy display has a
+// controlled backing size so the window can cross a DPI boundary.
 #include <SDL.h>
 #include <array>
 #include <cassert>
@@ -10,23 +9,11 @@
 #include <vector>
 
 std::array<int,2> drawable{1600,900};
-void measured_drawable_size(SDL_Window *,int *width,int *height) {
+extern "C" void __wrap_SDL_GetWindowSizeInPixels(SDL_Window *,int *width,int *height) {
     *width=drawable[0];*height=drawable[1];
 }
-#define SDL_GetWindowSizeInPixels measured_drawable_size
 #include "desktop_input.hpp"
-#undef SDL_GetWindowSizeInPixels
 #include "input_dispatcher.hpp"
-
-bool g_gpu_present=true;
-namespace ps2 {
-std::vector<std::array<unsigned,2>> resized;
-std::vector<at1::ui_coordinates::DisplayMetrics> before_resize;
-void resize_window(std::uint32_t width,std::uint32_t height) {
-    resized.push_back({width,height});
-    before_resize.push_back(at1::window_ui::display());
-}
-}
 
 int main() {
     using namespace desktop_input;
@@ -35,7 +22,12 @@ int main() {
     auto *window=SDL_CreateWindow("NO GAME display metrics",0,0,1280,720,0);
     assert(window);
     State state;state.bind(window);state.set_focus(true);
-    /*RESIZE_WIRING*/
+    std::vector<std::array<unsigned,2>> resized;
+    std::vector<at1::ui_coordinates::DisplayMetrics> before_resize;
+    state.set_resize_sink([&](int width,int height) {
+        resized.push_back({static_cast<unsigned>(width),static_cast<unsigned>(height)});
+        before_resize.push_back(at1::window_ui::display());
+    });
     const auto before_initial=at1::window_ui::display();
     state.publish_environment(false,true);
     auto &bridge=pointer_bridge();
@@ -46,10 +38,10 @@ int main() {
     assert(metrics.client_width==1280 && metrics.client_height==720 && metrics.drawable_width==1600 && metrics.drawable_height==900);
     assert(metrics.revision==first.viewport_revision);
     assert(at1::window_ui::space().width==1920 && at1::window_ui::space().height==1080);
-    assert(ps2::resized.size()==1 && ps2::resized.back()==(std::array<unsigned,2>{1600,900}));
-    assert(ps2::before_resize.back()==before_initial); // resize precedes geometry publication
+    assert(resized.size()==1 && resized.back()==(std::array<unsigned,2>{1600,900}));
+    assert(before_resize.back()==before_initial); // resize precedes geometry publication
     state.publish_environment(false,true);
-    assert(bridge.environment().viewport_revision==first.viewport_revision && ps2::resized.size()==1);
+    assert(bridge.environment().viewport_revision==first.viewport_revision && resized.size()==1);
 
     constexpr std::uint64_t frame=10,generation=77;
     Surface surface{SurfaceKind::menu,generation,frame,true,true,true};
@@ -95,8 +87,8 @@ int main() {
     const auto dpi=bridge.environment();metrics=at1::window_ui::display();
     assert(dpi.viewport_revision==first.viewport_revision+1 && dpi.client_width==1280 && dpi.client_height==720);
     assert(metrics.revision==dpi.viewport_revision && metrics.drawable_width==2560 && metrics.drawable_height==1440);
-    assert(ps2::resized.size()==2 && ps2::resized.back()==(std::array<unsigned,2>{2560,1440}));
-    assert(ps2::before_resize.back().revision==first.viewport_revision);
+    assert(resized.size()==2 && resized.back()==(std::array<unsigned,2>{2560,1440}));
+    assert(before_resize.back().revision==first.viewport_revision);
     drain(false);assert(!bridge.take(frame,generation,command));
     mouse(SDL_MOUSEBUTTONUP,50,360);bridge.publish(surface);
     mouse(SDL_MOUSEBUTTONDOWN,50,360);mouse(SDL_MOUSEBUTTONUP,50,360);drain();
@@ -107,12 +99,12 @@ int main() {
     SDL_SetWindowSize(window,1281,721);state.publish_environment(false,true);
     const auto client=bridge.environment();
     assert(client.viewport_revision==dpi.viewport_revision+1 && client.client_width==1281 && client.client_height==721);
-    assert(ps2::resized.size()==2 && at1::window_ui::space().width==1920);
+    assert(resized.size()==2 && at1::window_ui::space().width==1920);
     drawable={2561,1441};state.publish_environment(false,true);
     const auto odd=at1::window_ui::space();
     assert(std::abs(odd.width-1080.0*2561/1441)<1e-12);
     assert(odd.display.client_width==1281 && odd.display.client_height==721);
-    assert(odd.display.revision==bridge.environment().viewport_revision && ps2::resized.size()==3);
+    assert(odd.display.revision==bridge.environment().viewport_revision && resized.size()==3);
 
     // Loss+gain and host-menu suppression are observable even if the EE never
     // sampled the intermediate unavailable state. Both publications share the
@@ -152,7 +144,7 @@ int main() {
     state.set_focus(false);state.publish_environment(false,true);
     assert(!bridge.environment().focused && at1::ui_coordinates::valid(at1::window_ui::space()));
     drawable={0,0};state.publish_environment(false,true);
-    assert(!at1::ui_coordinates::valid(at1::window_ui::space()) && ps2::resized.size()==3);
+    assert(!at1::ui_coordinates::valid(at1::window_ui::space()) && resized.size()==3);
     bridge.set_event_sink({});SDL_DestroyWindow(window);SDL_Quit();
     std::puts("host display metrics PASS: real SDL events, whole-window canvas, source bars, DPI resize, focus/menu revocation and shared epochs");
 }

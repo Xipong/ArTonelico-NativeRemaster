@@ -37,6 +37,32 @@ def oracle(a, w, h):
     return area_axis(area_axis(a[:,:,:3], w, 1), h, 0)
 
 
+def reconstruction_axis(source, n, axis):
+    """Average linear samples at evenly spaced points in each output interval."""
+    source = np.moveaxis(source, axis, 0)
+    ratio = len(source) / n
+    grid = min(6, max(2, int(np.ceil(ratio)) + 1))
+    result = np.zeros((n, *source.shape[1:]), dtype=np.float64)
+    # Process a strip at a time to bound temporary memory on full UHD captures.
+    for first in range(0, n, 128):
+        strip = result[first:first + 128]
+        pixels = np.arange(first, first + len(strip))
+        for subpixel in range(grid):
+            position = (pixels + (subpixel + 0.5) / grid) * ratio - 0.5
+            left = np.floor(position).astype(int)
+            weight = (position - left).reshape((-1,) + (1,) * (source.ndim - 1))
+            low = source[left.clip(0, len(source) - 1)]
+            high = source[(left + 1).clip(0, len(source) - 1)]
+            strip += low * (1 - weight) + high * weight
+        strip /= grid
+    return np.moveaxis(result, 0, axis)
+
+
+def reconstruction(source, w, h):
+    colors = reconstruction_axis(reconstruction_axis(source, w, 1), h, 0)
+    return np.rint(colors).clip(0, 255).astype(np.uint8)
+
+
 def fixture(w,h,names):
     y,x=np.indices((h,w), dtype=np.uint32)
     a=np.empty((h,w,4),np.uint8)
@@ -59,7 +85,7 @@ class HalBlit:
     Params = ctypes.c_uint32 * 8
     Scissor = ctypes.c_uint32 * 4
 
-    def __init__(self, out, shader, reference_shader):
+    def __init__(self, out, shader):
         hal = library_path()
         fixture_library = out / 'native-blit.so'
         source = ROOT / 'tests/native_blit_hal.cpp'
@@ -70,7 +96,7 @@ class HalBlit:
             '-o', str(fixture_library),
         ], check=True, timeout=90)
         lib = ctypes.CDLL(str(fixture_library))
-        lib.blit_open.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+        lib.blit_open.argtypes = [ctypes.c_char_p]
         lib.blit_open.restype = ctypes.c_void_p
         lib.blit_close.argtypes = [ctypes.c_void_p]
         lib.blit_close.restype = None
@@ -78,10 +104,10 @@ class HalBlit:
         lib.blit_adapter.restype = ctypes.c_char_p
         lib.blit_error.restype = ctypes.c_char_p
         lib.blit_read.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(self.Params),
-                                  ctypes.c_int, ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
+                                  ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
         lib.blit_read.restype = ctypes.c_int
         self.lib = lib
-        self.handle = lib.blit_open(shader.encode(), reference_shader.encode())
+        self.handle = lib.blit_open(shader.encode())
         if not self.handle:
             raise RuntimeError(lib.blit_error().decode())
         self.adapter = {'device': lib.blit_adapter(self.handle).decode(), 'backend_type': 'Vulkan'}
@@ -89,12 +115,12 @@ class HalBlit:
     def close(self):
         self.lib.blit_close(self.handle)
 
-    def __call__(self, a, w, h, reference=False, scissor=None):
+    def __call__(self, a, w, h, scissor=None):
         sh, sw, _ = a.shape
         params = self.Params(sw, sh, 0, 0, 0, w, h, 0)
         crop = self.Scissor(*scissor) if scissor else None
         pixels = np.empty((h, w, 4), dtype=np.uint8)
-        if not self.lib.blit_read(self.handle, a.ctypes.data, ctypes.byref(params), int(reference), crop,
+        if not self.lib.blit_read(self.handle, a.ctypes.data, ctypes.byref(params), crop,
                                   pixels.ctypes.data):
             raise RuntimeError(self.lib.blit_error().decode())
         return pixels
@@ -110,7 +136,7 @@ def check_pixels(render, args):
         assert err.max()<=1.001,(w,h,err.max())
         assert np.all(got[:,:,3]==255)
         records.append({'output':[w,h],'max_error_lsb':float(err.max())})
-        reference=render(a,w,h,reference=True)
+        reference=reconstruction(a,w,h)
         reference_error=np.abs(reference[:,:,:3].astype(float)-expected)
         assert reference_error.max()>10
         records[-1]['non_area_reference_max_error_lsb']=float(reference_error.max())
@@ -128,7 +154,7 @@ def check_pixels(render, args):
         a=rng.integers(0,256,(sh,sw,4),dtype=np.uint8);a[:,:,3]=255
         got=render(a,w,h)
         if area: assert np.max(np.abs(got[:,:,:3]-oracle(a,w,h)))<=1.001
-        else: assert np.array_equal(got,render(a,w,h,reference=True))
+        else: assert np.array_equal(got,reconstruction(a,w,h))
         crop=render(a,w,h,scissor=(1,1,w-2,h-2));assert np.array_equal(crop[1:-1,1:-1],got[1:-1,1:-1]);assert np.all(crop[0]==0) and np.all(crop[-1]==0)
         records.append({'source':[sw,sh],'output':[w,h],'area':area,'scissor':'PASS'})
     return records
@@ -142,13 +168,11 @@ def main():
     args.out = args.out.resolve()
     args.out.mkdir(parents=True, exist_ok=True)
     shader = (ROOT / 'upstream/runtime/runtime/src/render/gpu/blit.wgsl').read_text()
-    start = shader.index('    if (all(footprint >=')
-    end = shader.index('    let n = vec2<i32>', start)
-    render = HalBlit(args.out, shader, shader[:start] + shader[end:])
+    render = HalBlit(args.out, shader)
     try:
         records = check_pixels(render, args)
     finally:
         render.close()
-    report={'adapter':render.adapter,'graphics':'native-vulkan','shader_sha256':hashlib.sha256(shader.encode()).hexdigest(),'comparison':'production shader with the exact-area branch removed','private_names':bool(args.names),'results':records,'native_texture':'all cases read the independent source texture','scope':'Offscreen production vertex and fragment shaders'}
+    report={'adapter':render.adapter,'graphics':'native-vulkan','shader_sha256':hashlib.sha256(shader.encode()).hexdigest(),'comparison':'independent area integration and bounded bilinear reconstruction','private_names':bool(args.names),'results':records,'native_texture':'all cases read the independent source texture','scope':'Offscreen production vertex and fragment shaders'}
     (args.out/'report.json').write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2))
 if __name__=='__main__':main()

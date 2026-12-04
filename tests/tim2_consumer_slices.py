@@ -1,5 +1,4 @@
 """Exact source excerpts; every unselected control-flow edge traps."""
-import hashlib
 import re
 
 def slices(folder,out):
@@ -17,14 +16,13 @@ def slices(folder,out):
         '0090':[(0x343bb0,0x343bc0)],'0093':[(0x34c108,0x34c170)],
     }
     parts=['#include "units.hpp"\nnamespace gen {\nusing namespace ps2;\n']
-    refs=set();bindings={};bases={}
+    refs=set();bases={}
     for unit,spans in ranges.items():
         source=(folder/f'unit_{unit}.cpp').read_text();body=''
         for lo,hi in spans:
             start=source.index(f'L_{lo:08X}:')
             end=source.index(f'L_{hi:08X}:') if hi else source.index('\n}',start)
             raw=source[start:end]
-            bindings[f'{unit}:{lo:08x}-{hi or 0:08x}']=hashlib.sha256(raw.encode()).hexdigest()
             body+=raw
         for pc in (0x100388,0x1003c0,0x10CAD0,0x10D520,0x10D7D0):
             body=body.replace(f'L_{pc:08X}:\n',f'L_{pc:08X}:\n    witness(c,0x{pc:x});\n')
@@ -45,5 +43,4 @@ def slices(folder,out):
         parts.append(f'case 0x{base:x}: gen::unit_{unit}(c,gen::entries_{unit}[(c.pc-0x{base:x})>>2],depth);return;\n')
     parts +=['default:throw std::runtime_error("unexecuted sliced PC "+std::to_string(c.pc));}}\n']
     out.write_text(''.join(parts))
-    return bindings
 

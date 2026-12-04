@@ -1709,7 +1709,7 @@ class LauncherTests(LauncherFixture):
         data = relocated / 'own data данные'
         env = self.winenv.copy()
         hostile = {'PS2_NO_LIMIT': '1', 'PS2_VU_CXX': 'C:\\unbundled-sdk\\clang++.exe', 'PS2_PAD_SCRIPT': 'fake',
-                   'PS2_PC_DEFAULT_CARD': '1',
+                   'PS2_PC_DEFAULT_CARD': '1', 'PS2_PRESENT_MODE': 'mailbox', 'PS2_FRAME_LATENCY': '8',
                    'PS2_EE_LIVE': 'sdk-enabled', 'PS2_GS_BACKEND': 'wrong', 'SDL_AUDIODRIVER': 'dummy',
                    'PS2_PCSX2_GS_SNAPSHOT': 'C:\\unowned.ppm', 'PS2_WINDOW_TITLE': 'hostile', 'DOD_TEST': '1', 'SDL_VIDEODRIVER': 'dummy',
                    'SteamAppId': 'synthetic-boundary-only', 'SDL_GAMECONTROLLERCONFIG': 'synthetic-preserve'}
@@ -1736,6 +1736,8 @@ class LauncherTests(LauncherFixture):
         self.assertEqual(child_env['PS2_PC_DEFAULT_CARD'], '1')
         for key in ('PS2_VU_CXX', 'PS2_PAD_SCRIPT', 'PS2_PCSX2_GS_SNAPSHOT', 'DOD_TEST', 'SDL_AUDIODRIVER', 'SDL_VIDEODRIVER'):
             self.assertEqual(child_env[key], '')
+        self.assertEqual(child_env['PS2_PRESENT_MODE'], '')
+        self.assertEqual(child_env['PS2_FRAME_LATENCY'], '')
         self.assertEqual(child_env['PS2_WINDOW_TITLE'], 'Ar tonelico')
         self.assertEqual(child_env['SteamAppId'], hostile['SteamAppId'])
         self.assertEqual(child_env['SDL_GAMECONTROLLERCONFIG'], hostile['SDL_GAMECONTROLLERCONFIG'])
@@ -1743,6 +1745,15 @@ class LauncherTests(LauncherFixture):
         self.assertFalse((self.fixture / 'own data данные').exists())
         # No writes outside explicitly selected data in relocated payload.
         self.assertEqual({p.relative_to(relocated).as_posix() for p in relocated.rglob('*') if p.is_file() and p.parts[-1] == 'callback-marker.txt'}, {'own data данные/callback-marker.txt'})
+
+        result, payload = native_json(relocated / self.exe.name,
+            '--user-data', 'own data данные', '--profile', 'steam-deck',
+            '--present-mode', 'fifo', '--frame-latency', '1', env=env, cwd=self.root)
+        self.assertEqual(result.returncode, 37, payload)
+        log = data / 'logs' / Path(payload['log'].replace('\\', '/')).name
+        child_env = json.loads(log.read_text(encoding='utf-8'))['environment']
+        self.assertEqual(child_env['PS2_PRESENT_MODE'], 'fifo')
+        self.assertEqual(child_env['PS2_FRAME_LATENCY'], '1')
 
     def test_real_component_source_readonly_guard_once(self):
         real_game_data = getattr(OPTIONS, 'real_game_data', None)

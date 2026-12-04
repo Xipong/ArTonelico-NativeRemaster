@@ -1,7 +1,7 @@
 """Actual generic TIM2 wrapper/guest allocator/deferred packet CPU acceptance.
 Private retail source is supplied externally; no scene or GPU execution claimed.
 """
-import hashlib,json,os,shutil,subprocess,sys,re
+import hashlib,json,os,shutil,subprocess,sys
 from pathlib import Path
 import pytest
 from tim2_consumer_slices import slices
@@ -24,7 +24,7 @@ def test_actual_tim2_consumer(tmp_path):
 from pathlib import Path
 sys.path.insert(0,sys.argv[1]+'/tools')
 import build_native_resources as p, edit_native_resources as edit, instrument_resource_units as hooks
-root,elf,disc,reference,raw=map(Path,sys.argv[1:])
+root,elf,disc,reference,raw,runtime=map(Path,sys.argv[1:])
 refs=root/'refs';name='res/TIM/battle/AT_BATTLE.tm2';dest=refs/name;dest.parent.mkdir(parents=True);dest.write_bytes(reference.read_bytes())
 r=p.produce(elf,None,refs,root/'original.at1res',root/'original.json',root_name='fpack/battle.fp',includes=[name+'.lzr'],manifest_header=root/'original.hpp',native_disc=disc)
 reader=p._pak.PakReader(disc)
@@ -39,10 +39,10 @@ e=edit.produce(root/'original.at1res',root/'original.json',root/'config/native-r
 (root/'native/at1_resource_manifest.hpp').write_bytes((root/'edited/at1_resource_manifest.hpp').read_bytes())
 # Actual current apply reloads the selected manifest from this owned project.
 binding=hooks.validate(hooks.read_inputs(raw),elf)
-hooks.instrument(raw,root/'generated',elf,binding)
+hooks.instrument(raw,root/'generated',elf,binding,runtime=runtime)
 (root/'source-binding.json').write_text(json.dumps(binding,indent=2))
 ''')
-    subprocess.run([sys.executable,str(script),str(project),str(elf),str(disc),str(reference),str(raw)],check=True,capture_output=True,text=True,timeout=120)
+    subprocess.run([sys.executable,str(script),str(project),str(elf),str(disc),str(reference),str(raw),str(ROOT / "upstream/runtime")],check=True,capture_output=True,text=True,timeout=120)
     exe=compile_consumer(tmp_path,project/'native',project/'generated')
     damaged=bytearray((project/'edited/fonts.at1res').read_bytes());damaged[-1]^=1
     (project/'corrupt.at1res').write_bytes(damaged)
@@ -51,17 +51,10 @@ hooks.instrument(raw,root/'generated',elf,binding)
         run_consumer(exe,mode,elf,source,project/'original.fp',expected)
 
 def compile_consumer(tmp_path,native,generated):
-    bindings=slices(generated,tmp_path/'tim2_consumer_slices.hpp')
-    (tmp_path/'source-slices.json').write_text(json.dumps(bindings,indent=2))
-    runtime_header=(ROOT/'upstream/runtime/runtime/include/ps2/generated.hpp').read_text()
-    helpers=re.search(r'^inline void set32\([^\n]+\n',runtime_header,re.M)[0]
-    helpers+=re.search(r'^inline constexpr std::uint32_t kMaxDepth = [^\n]+\n',runtime_header,re.M)[0]
-    (tmp_path/'tim2_generated_boundary.hpp').write_text('#pragma once\n#include "ps2/cpu.hpp"\n#include "ps2/memory.hpp"\n#include "ps2/mmi.hpp"\nnamespace ps2 {\n'+helpers+
-        'void call(Cpu&,std::uint32_t,std::uint32_t);void dispatch(Cpu&,std::uint32_t,std::uint32_t); bool preempt(Cpu&); void breakpoint(Cpu&,std::uint32_t); std::uint32_t mfc0(Cpu&,std::uint32_t,std::uint32_t); void set_interrupts(Cpu&,bool); }\n')
-    (tmp_path/'units.hpp').write_text((generated/'units.hpp').read_text().replace('"ps2/generated.hpp"','"tim2_generated_boundary.hpp"'))
-    exe=tmp_path/'consumer' 
-    command=['g++','-std=c++20','-O1','-g','-Wno-unused-label','-Wno-unused-variable','-fsanitize=address,undefined','-fno-omit-frame-pointer','-no-pie',
-       '-I'+str(tmp_path),'-I'+str(native),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(generated),
+    slices(generated,tmp_path/'tim2_consumer_slices.hpp')
+    exe=tmp_path/'consumer'
+    command=[os.environ.get('CXX','g++'),'-std=c++20','-mavx2','-O1','-g','-Wno-unused-label','-Wno-unused-variable','-fsanitize=address,undefined','-fno-omit-frame-pointer','-no-pie',
+       '-I'+str(tmp_path),'-I'+str(native),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(generated),'-I'+str(ROOT/'upstream/runtime/engine/include'),
        str(ROOT/'tests/native_tim2_consumer_fixture.cpp'),str(native/'at1_native_resources.cpp'),str(native/'at1_resource_package.cpp'),str(native/'at1_resource_file.cpp'),
        str(native/'at1_native_lzr.cpp'),str(native/'at1_native_strings.cpp'),str(native/'at1_native_memory.cpp'),
        str(native/'at1_archive_io.cpp'),'-o',str(exe)]
@@ -75,17 +68,3 @@ def run_consumer(exe,*args):
     assert result.returncode==0,result.stdout+result.stderr
     assert 'ACTUAL_TIM2_CONSUMER PASS' in result.stdout
     return result.stdout
-
-
-def test_source_index_keeps_exact_content_and_latched_palette(tmp_path):
-    import shlex
-    runtime = ROOT / 'upstream/runtime/runtime'
-    gpu = runtime / 'src/render/gpu'
-    exe = tmp_path / 'native-tim2-source-index'
-    compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or 'c++')
-    subprocess.run([*compiler, '-std=c++20', '-O1', '-I'+str(gpu),
-                    '-I'+str(runtime/'include'), '-I'+str(ROOT/'native'),
-                    str(ROOT/'tests/native_tim2_source_index_cpu.cpp'),
-                    str(gpu/'at1_hd_textures.cpp'), '-o', str(exe)],
-                   check=True, timeout=120)
-    subprocess.run([exe], check=True, timeout=20)

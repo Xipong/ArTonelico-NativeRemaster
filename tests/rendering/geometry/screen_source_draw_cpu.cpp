@@ -124,13 +124,15 @@ void check_screen_source() {
     draw.textured=false;draw.context=2;assert(!submit(draw));
     draw.context=0;draw.vertices[0].q=INFINITY;assert(!submit(draw));
 
-    // Material-only calls use the same source draw ordering and take an owned
-    // snapshot. They update artistic state without assembling any geometry.
+    // A material-only update changes subsequent draws without producing vertices.
     scene_source::WorldMaterial update;
     update.values.contexts[0].fields=ContextValues::blend|ContextValues::test;
     update.values.contexts[0].blend_value=0x8000000044ull;
     update.values.contexts[0].test_value=0x7100b;
     assert(screen_source::submit_material.load()(cpu,update));
     assert(g_state.ctx[0].alpha==0x8000000044ull && g_state.ctx[0].test==0x7100b);
+    assert(gpu::rendered.size()==4);
+    gpu::g_current_mode=gpu::Mode::off;
+    assert(!submit(corner) && !screen_source::submit_material.load()(cpu,update));
     assert(gpu::rendered.size()==4);
 }

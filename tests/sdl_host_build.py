@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'upstream/runtime'
 
 
-def build(exe, fixture, *extra, wraps=(), sanitize=False):
+def sdl_flags():
     include = os.environ.get('AT1_SDL_INCLUDE') or os.environ.get('SDL2_INCLUDE_DIR')
     library = os.environ.get('AT1_SDL_LIBRARY') or os.environ.get('SDL2_LIBRARY')
     if include:
@@ -24,6 +24,11 @@ def build(exe, fixture, *extra, wraps=(), sanitize=False):
         libs = shlex.split(subprocess.check_output([config, '--libs'], text=True))
     else:
         pytest.skip('SDL2 development files required for the window host')
+    return cflags, libs
+
+
+def build(exe, fixture, *extra, wraps=(), sanitize=False):
+    cflags, libs = sdl_flags()
     host = RUNTIME / 'host'
     runtime = RUNTIME / 'runtime'
     compiler = shlex.split(os.environ.get('CXX') or 'c++')

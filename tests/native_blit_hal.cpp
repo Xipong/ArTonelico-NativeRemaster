@@ -30,52 +30,44 @@ At1HalStringView text(std::string_view value) {
 struct BlitProbe {
     Owned<At1HalInstance, at1HalInstanceRelease> context;
     Owned<At1HalDevice, at1HalDeviceRelease> device;
-    std::array<Owned<At1HalRenderPipeline, at1HalRenderPipelineRelease>, 2> pipelines;
-    std::array<std::unique_ptr<hal_test::NativePipelineLayout>,2> layouts;
+    std::unique_ptr<hal_test::NativePipelineLayout> layout;
+    Owned<At1HalRenderPipeline, at1HalRenderPipelineRelease> pipeline;
     std::string name;
 
-    explicit BlitProbe(const char *shader, const char *prior) {
+    explicit BlitProbe(const char *shader) {
         context.reset(at1HalCreateInstance(nullptr));
         require(bool(context), "cannot initialize Vulkan");
         auto desc = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
         desc.preference = At1HalDevicePreference_LowPower;
         device.reset(at1HalCreateDevice(context.get(), &desc));
         require(bool(device), "create Vulkan device");
-        auto limits = AT1_HAL_LIMITS_INIT;
-        require(at1HalDeviceGetLimits(device.get(), &limits) == At1HalStatus_Success &&
-                limits.maxStorageBufferBindingSize >= (128ull << 20) && limits.maxBufferSize >= (128ull << 20),
-                "device does not support the source buffer size");
         auto info = AT1_HAL_DEVICE_INFO_INIT;
         require(at1HalDeviceGetInfo(device.get(), &info) == At1HalStatus_Success, "device identity");
         name.assign(info.device.data, info.device.length);
 
-        const std::array shaders{shader, prior};
-        for (std::size_t i = 0; i < shaders.size(); ++i) {
-            auto module_desc = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
-            module_desc.code = text(shaders[i]);
-            Owned<At1HalShaderModule, at1HalShaderModuleRelease> module(
-                at1HalCompileShader(device.get(), &module_desc));
-            require(bool(module), "blit shader compilation failed");
-            auto color = AT1_HAL_COLOR_TARGET_STATE_INIT;
-            color.format = At1HalTextureFormat_RGBA8Unorm;
-            auto fragment = AT1_HAL_FRAGMENT_STATE_INIT;
-            fragment.module = module.get();
-            fragment.entryPoint = text("fs");
-            fragment.targetCount = 1;
-            fragment.targets = &color;
-            auto pipeline = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
-            pipeline.vertex.module = module.get();
-            pipeline.vertex.entryPoint = text("vs");
-            pipeline.fragment = &fragment;
-            pipeline.primitive.topology = At1HalPrimitiveTopology_TriangleList;
-            layouts[i].reset(new hal_test::NativePipelineLayout(device.get(),{{
-                hal_test::buffer_binding(1,At1HalBufferBindingType_Uniform),
-                hal_test::image_binding(2,At1HalTextureSampleType_UnfilterableFloat)}}));
-            pipeline.layout=layouts[i]->value;
-            auto &slot = pipelines[i];
-            slot.reset(at1HalDeviceCreateRenderPipeline(device.get(), &pipeline));
-            require(bool(slot), "blit pipeline creation failed");
-        }
+        auto module_desc = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+        module_desc.code = text(shader);
+        Owned<At1HalShaderModule, at1HalShaderModuleRelease> module(
+            at1HalCompileShader(device.get(), &module_desc));
+        require(bool(module), "blit shader compilation failed");
+        auto color = AT1_HAL_COLOR_TARGET_STATE_INIT;
+        color.format = At1HalTextureFormat_RGBA8Unorm;
+        auto fragment = AT1_HAL_FRAGMENT_STATE_INIT;
+        fragment.module = module.get();
+        fragment.entryPoint = text("fs");
+        fragment.targetCount = 1;
+        fragment.targets = &color;
+        auto pipeline_desc = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        pipeline_desc.vertex.module = module.get();
+        pipeline_desc.vertex.entryPoint = text("vs");
+        pipeline_desc.fragment = &fragment;
+        pipeline_desc.primitive.topology = At1HalPrimitiveTopology_TriangleList;
+        layout.reset(new hal_test::NativePipelineLayout(device.get(),{{
+            hal_test::buffer_binding(1,At1HalBufferBindingType_Uniform),
+            hal_test::image_binding(2,At1HalTextureSampleType_UnfilterableFloat)}}));
+        pipeline_desc.layout=layout->value;
+        pipeline.reset(at1HalDeviceCreateRenderPipeline(device.get(), &pipeline_desc));
+        require(bool(pipeline), "blit pipeline creation failed");
     }
 
     Owned<At1HalTexture, at1HalTextureRelease> texture(At1HalExtent3D size, At1HalTextureUsage usage) {
@@ -105,14 +97,13 @@ struct BlitProbe {
         return handle;
     }
 
-    void render(const void *fields, const std::uint32_t (&params)[8], bool prior,
+    void render(const void *fields, const std::uint32_t (&params)[8],
                 const std::uint32_t *scissor, std::uint8_t *out) {
         const auto sw = params[0], sh = params[1];
         const auto w=params[5],h=params[6];
         const std::size_t field_bytes = std::size_t(sw) * sh * 4;
         const At1HalExtent3D size{w, h, 1};
         auto params_gpu = buffer(sizeof params, At1HalBufferUsage_Uniform, params);
-        const auto pipeline = pipelines[prior].get();
         const At1HalExtent3D source_size{sw,sh,1};
         auto uploaded=texture(source_size,At1HalTextureUsage_CopyDst|At1HalTextureUsage_TextureBinding);
         auto destination=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
@@ -125,7 +116,7 @@ struct BlitProbe {
         entries[0].binding=1;entries[0].buffer=params_gpu.get();
         entries[1].binding=2;entries[1].textureView=source_view.get();
         auto group_desc = AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-        group_desc.layout = layouts[prior]->groups[0];
+        group_desc.layout = layout->groups[0];
         group_desc.entryCount = entries.size();
         group_desc.entries = entries.data();
         Owned<At1HalDescriptorSet, at1HalDescriptorSetRelease> group(
@@ -148,7 +139,7 @@ struct BlitProbe {
             Owned<At1HalRenderPass, at1HalRenderPassRelease> pass(
                 at1HalEncoderBeginRenderPass(encoder.get(), &desc));
             require(bool(pass), "begin blit pass");
-            at1HalRenderPassSetPipeline(pass.get(), pipeline);
+            at1HalRenderPassSetPipeline(pass.get(), pipeline.get());
             at1HalRenderPassSetDescriptorSet(pass.get(), 0, group.get(), 0, nullptr);
             if (scissor)
                 at1HalRenderPassSetScissorRect(pass.get(), scissor[0], scissor[1], scissor[2], scissor[3]);
@@ -184,16 +175,16 @@ std::string error;
 }
 
 extern "C" {
-BlitProbe *blit_open(const char *shader, const char *prior) {
-    try { return new BlitProbe(shader, prior); }
+BlitProbe *blit_open(const char *shader) {
+    try { return new BlitProbe(shader); }
     catch (const std::exception &e) { error = e.what(); return nullptr; }
 }
 void blit_close(BlitProbe *probe) { delete probe; }
 const char *blit_adapter(BlitProbe *probe) { return probe->name.c_str(); }
 const char *blit_error() { return error.c_str(); }
 int blit_read(BlitProbe *probe, const void *fields, const std::uint32_t (*params)[8],
-              int prior, const std::uint32_t *scissor, std::uint8_t *out) {
-    try { probe->render(fields, *params, prior != 0, scissor, out); return 1; }
+              const std::uint32_t *scissor, std::uint8_t *out) {
+    try { probe->render(fields, *params, scissor, out); return 1; }
     catch (const std::exception &e) { error = e.what(); return 0; }
 }
 }
