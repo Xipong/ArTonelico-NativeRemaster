@@ -1317,7 +1317,7 @@ void init() { init_for_window(nullptr); }
 void render_reset() {
 
     init();
-    std::memset(&g_state, 0, sizeof g_state);
+    g_state={};
     g_world_material_bindings={};
     g_native_display_render.reset();g_native_surface.reset();
     if(gpu_on())gpu::restore_display(nullptr);
@@ -1328,7 +1328,7 @@ void render_reset() {
 // A source reset discards material and surface ownership.
 void soft_reset() {
 
-    std::memset(&g_state, 0, sizeof g_state);
+    g_state={};
     g_world_material_bindings={};
     g_native_display_render.reset();g_native_surface.reset();
     if(gpu_on())gpu::restore_display(nullptr);
