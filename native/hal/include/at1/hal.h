@@ -36,7 +36,6 @@ struct At1HalColor;
 struct At1HalColorTargetState;
 struct At1HalCommandBufferDescriptor;
 struct At1HalCommandEncoderDescriptor;
-struct At1HalComputePassDescriptor;
 struct At1HalComputePipelineDescriptor;
 struct At1HalComputeState;
 struct At1HalConstantEntry;
@@ -120,8 +119,6 @@ typedef struct At1HalBufferImpl* At1HalBuffer;
 typedef struct At1HalCommandBufferImpl* At1HalCommandBuffer;
 
 typedef struct At1HalEncoderImpl* At1HalEncoder;
-
-typedef struct At1HalComputePassImpl* At1HalComputePass;
 
 typedef struct At1HalComputePipelineImpl* At1HalComputePipeline;
 
@@ -950,16 +947,6 @@ typedef struct At1HalBlendState {
     AT1_HAL_BLEND_COMPONENT_INIT AT1_HAL_COMMA \
 })
 
-typedef struct At1HalComputePassDescriptor {
-    At1HalStringView label;
-    At1HalPassTimestampWrites const * timestampWrites;
-} At1HalComputePassDescriptor;
-
-#define AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalComputePassDescriptor, { \
-    AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
-})
-
 typedef struct At1HalComputeState {
     At1HalShaderModule module;
     At1HalStringView entryPoint;
@@ -1338,6 +1325,19 @@ typedef struct At1HalRenderDrawBinding {
     uint32_t offsetCount;
 } At1HalRenderDrawBinding;
 
+/* A native compute dispatch declares every descriptor set it uses. Dynamic
+ * offsets are borrowed only for this call; recording copies the needed values. */
+typedef struct At1HalComputeBinding {
+    At1HalBindGroup set;
+    size_t offsetCount;
+    uint32_t const * offsets;
+} At1HalComputeBinding;
+
+typedef struct At1HalComputeDispatch {
+    At1HalComputePipeline pipeline;
+    At1HalComputeBinding sets[8];
+} At1HalComputeDispatch;
+
 typedef struct At1HalRenderDrawStream {
     At1HalBuffer buffer;
     uint64_t offset, size;
@@ -1373,7 +1373,8 @@ At1HalBool at1HalBufferInvalidate(At1HalBuffer buffer, uint64_t offset, uint64_t
 void at1HalBufferAddRef(At1HalBuffer buffer);
 void at1HalBufferRelease(At1HalBuffer buffer);
 void at1HalCommandBufferRelease(At1HalCommandBuffer commandBuffer);
-At1HalComputePass at1HalEncoderBeginComputePass(At1HalEncoder commandEncoder, At1HalComputePassDescriptor const * descriptor);
+void at1HalEncoderDispatch(At1HalEncoder encoder, At1HalComputeDispatch const * dispatch, uint32_t x, uint32_t y, uint32_t z);
+void at1HalEncoderInsertDebugMarker(At1HalEncoder encoder, At1HalStringView label);
 At1HalRenderPass at1HalEncoderBeginRenderPass(At1HalEncoder commandEncoder, At1HalRenderPassDescriptor const * descriptor);
 void at1HalEncoderClearBuffer(At1HalEncoder commandEncoder, At1HalBuffer buffer, uint64_t offset, uint64_t size);
 /* A native Upload page has one recording/submission owner. Reservation returns
@@ -1393,12 +1394,6 @@ At1HalCommandBuffer at1HalEncoderFinish(At1HalEncoder commandEncoder, At1HalComm
 void at1HalEncoderResolveQuerySet(At1HalEncoder commandEncoder, At1HalQuerySet querySet, uint32_t firstQuery, uint32_t queryCount, At1HalBuffer destination, uint64_t destinationOffset);
 void at1HalEncoderWriteTimestamp(At1HalEncoder commandEncoder, At1HalQuerySet querySet, uint32_t queryIndex);
 void at1HalEncoderRelease(At1HalEncoder commandEncoder);
-void at1HalComputePassDispatchWorkgroups(At1HalComputePass computePassEncoder, uint32_t workgroupCountX, uint32_t workgroupCountY, uint32_t workgroupCountZ);
-void at1HalComputePassEnd(At1HalComputePass computePassEncoder);
-void at1HalComputePassInsertDebugMarker(At1HalComputePass computePassEncoder, At1HalStringView markerLabel);
-void at1HalComputePassSetBindGroup(At1HalComputePass computePassEncoder, uint32_t groupIndex, At1HalBindGroup group, size_t dynamicOffsetCount, uint32_t const * dynamicOffsets);
-void at1HalComputePassSetPipeline(At1HalComputePass computePassEncoder, At1HalComputePipeline pipeline);
-void at1HalComputePassRelease(At1HalComputePass computePassEncoder);
 At1HalBindGroupLayout at1HalComputePipelineGetBindGroupLayout(At1HalComputePipeline computePipeline, uint32_t groupIndex);
 void at1HalComputePipelineAddRef(At1HalComputePipeline computePipeline);
 void at1HalComputePipelineRelease(At1HalComputePipeline computePipeline);

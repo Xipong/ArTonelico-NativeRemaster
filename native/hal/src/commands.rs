@@ -135,6 +135,7 @@ pub(crate) struct PooledEncoder {
     textures: FastMap<(usize, u32, u32), TextureUse>,
     keep: Vec<Keep>,
     uploads: Vec<UploadLease>,
+    compute: compute::ComputeBindings,
 }
 pub(crate) unsafe fn destroy_pool(pool: &EncoderPool, device: &Device) {
     for native in pool.lock().drain(..) {
@@ -171,6 +172,7 @@ impl Drop for Recorded {
             native.textures.clear();
             native.keep.clear();
             native.uploads.clear();
+            native.compute.reset();
             self.recycle.lock().push(native);
         }
     }

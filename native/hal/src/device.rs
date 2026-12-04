@@ -1149,21 +1149,8 @@ mod tests {
             device: At1HalDevice,
             desc: *const At1HalCommandEncoderDescriptor,
         ) -> At1HalEncoder;
-        fn at1HalEncoderBeginComputePass(
-            encoder: At1HalEncoder,
-            desc: *const At1HalComputePassDescriptor,
-        ) -> At1HalComputePass;
-        fn at1HalComputePassSetPipeline(pass: At1HalComputePass, pipeline: At1HalComputePipeline);
-        fn at1HalComputePassSetBindGroup(
-            pass: At1HalComputePass,
-            index: u32,
-            group: At1HalBindGroup,
-            count: usize,
-            offsets: *const u32,
-        );
-        fn at1HalComputePassDispatchWorkgroups(pass: At1HalComputePass, x: u32, y: u32, z: u32);
-        fn at1HalComputePassEnd(pass: At1HalComputePass);
-        fn at1HalComputePassRelease(pass: At1HalComputePass);
+        fn at1HalEncoderDispatch(encoder: At1HalEncoder, dispatch: *const At1HalComputeDispatch,
+                                 x: u32, y: u32, z: u32);
         fn at1HalEncoderBeginRenderPass(
             encoder: At1HalEncoder,
             desc: *const At1HalRenderPassDescriptor,
@@ -1305,13 +1292,9 @@ mod tests {
         );
         assert!(!group.is_null());
         let encoder = at1HalBeginEncoding(device, ptr::null());
-        let pass = at1HalEncoderBeginComputePass(encoder, ptr::null());
-        assert!(!encoder.is_null() && !pass.is_null());
-        at1HalComputePassSetPipeline(pass, pipeline);
-        at1HalComputePassSetBindGroup(pass, 0, group, 0, ptr::null());
-        at1HalComputePassDispatchWorkgroups(pass, 1, 1, 1);
-        at1HalComputePassEnd(pass);
-        at1HalComputePassRelease(pass);
+        let mut dispatch = At1HalComputeDispatch { pipeline, ..Default::default() };
+        dispatch.sets[0].set = group;
+        at1HalEncoderDispatch(encoder, &dispatch, 1, 1, 1);
         at1HalEncoderCopyBufferToBuffer(encoder, output, 0, readback, 0, bytes as u64);
         submit_test_encoder(device, encoder);
         let result = test_readback(device, readback, bytes);

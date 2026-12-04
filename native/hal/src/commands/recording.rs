@@ -218,6 +218,7 @@ pub(super) unsafe fn new_state(device: &Device) -> Result<EncoderState, vk::Resu
                 textures: FastMap::default(),
                 keep: Vec::new(),
                 uploads: Vec::new(),
+                compute: compute::ComputeBindings::default(),
             }
         }
     };
