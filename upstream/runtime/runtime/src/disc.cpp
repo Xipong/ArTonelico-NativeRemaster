@@ -165,12 +165,9 @@ void require_installed_game() {
 }
 std::uint64_t mount_revision() { return g_mount; }
 
-NativeRead prepare_native_read(std::uint64_t offset, std::size_t size) {
-    if (!size || !g_native_layout || offset > g_native_layout->logical_bytes() || size > g_native_layout->logical_bytes() - offset) return {};
-    return {g_mount, [layout=g_native_layout, offset, size](void *out) {
-        const hitch_history::Scope read("disc-staged", "native-io", 0, offset, size, std::chrono::milliseconds(1));
-        layout->read_file_sectors(offset, out, size);
-    }};
+NativeRead prepare_sector_read(std::uint32_t sector, std::uint32_t count) {
+    if (!g_native_layout) return {};
+    return {g_mount, g_native_layout->prepare_file_sectors(sector, count)};
 }
 bool native_read_current(std::uint64_t mount) {
     return g_native_layout && mount == g_mount;
@@ -242,22 +239,22 @@ AssetBytes named_resource(std::string_view name, std::size_t limit) {
     return bytes;
 }
 
-void read_native_bytes(std::uint64_t offset, std::size_t size, const ByteSink &sink) {
-    if (!g_native_layout) throw std::runtime_error("[disc] no installed data for sector transfer");
+void read_sectors(std::uint32_t sector, std::uint32_t count, const ByteSink &sink) {
+    if (!g_native_layout) throw std::runtime_error("[disc] no installation for sector transfer");
+    if (!count) return;
+    auto source = g_native_layout->prepare_file_sectors(sector, count);
+    if (!source || !sink) throw std::runtime_error("[disc] sector transfer outside installed file or missing sink");
+    const auto offset = std::uint64_t{sector} * kSector;
+    const auto size = std::size_t{count} * kSector;
     const cost::Timer time_it(cost::kDisc);
     if (cost::g_on) cost::g_disc_bytes += size;
     const auto started = hitch::on() ? hitch::Clock::now() : hitch::Clock::time_point{};
-    // Stage the request before publishing any bytes to the guest.
-    if (offset > g_native_layout->logical_bytes() || size > g_native_layout->logical_bytes() - offset || (size && !sink))
-        throw std::runtime_error("[disc] span read outside logical disc or missing sink");
-    if (size) {
-        StagedRead bytes(size);
-        {
-            const at1_io_tail::ReadScope trace("disc-layout", offset, size);
-            g_native_layout->read_file_sectors(offset, bytes.get(), size);
-        }
-        sink(0, bytes.get(), size);
+    StagedRead bytes(size);
+    {
+        const at1_io_tail::ReadScope trace("disc-layout", offset, size);
+        source(bytes.get());
     }
+    sink(0, bytes.get(), size);
     if (hitch::on()) {
         const double ms = hitch::ms_since(started);
         if (ms > hitch::threshold_ms() / 3)

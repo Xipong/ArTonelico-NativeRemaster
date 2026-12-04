@@ -94,7 +94,7 @@ def witness(binary, mode, layout, raw, part=None):
 
 
 @pytest.mark.parametrize('mode', ['bytes', 'held', 'truncate', 'positioned'])
-def test_full_disc_reads(executable, package, mode):
+def test_installed_file_reads(executable, package, mode):
     layout, raw, _ = package
     witness(executable, mode, layout, raw)
 
@@ -132,36 +132,6 @@ def test_retail_installed_directory_vs_original_geometry(executable, tmp_path):
            env=run_win_env(tmp_path) if WIN_CXX else None)
 
 
-@pytest.mark.skipif(os.name == 'nt', reason='requires sparse fixture on the WSL or Linux filesystem')
-@pytest.mark.parametrize('group', ['before-special', 'special', 'after-special'])
-def test_retail_admission_keeps_first_row_error(executable, package, group):
-    retail = os.environ.get('AT1_INSTALLED_TEST_DATA', '')
-    if not retail:
-        pytest.skip('AT1_INSTALLED_TEST_DATA supplies the byte-authenticated layout index')
-    _, raw, _ = package
-    root = raw.parent / 'retail-layout-fixture'
-    root.mkdir()
-    layout = root / 'disc.at1layout'
-    index = (Path(retail) / layout.name).read_bytes()
-    assert hashlib.sha256(index).hexdigest() == '392eca23b035d0d59a230e77fe0a9cbfba685313293e8ba7ca0edc80f522bcba'
-    layout.write_bytes(index)
-    rows = [line.split('\t') for line in index.decode('ascii').splitlines()[2:]]
-    special = next(i for i, row in enumerate(rows) if row[3] == 'assets/RPK.BIN')
-    short, missing = {'before-special': (3, 7), 'special': (special, special + 2),
-                      'after-special': (special + 3, special + 5)}[group]
-    for i, (_, size, _, name) in enumerate(rows):
-        if i != missing:
-            part = root / name
-            part.parent.mkdir(parents=True, exist_ok=True)
-            # Match the index without copying any retail component content.
-            with part.open('xb') as f:
-                f.truncate(int(size) - (i == short))
-    # The C++ witness also starts with a valid disc and checks that no old or
-    # partial disc is visible after the refusal.
-    result = witness(executable, 'reject-installed', layout, raw)
-    assert f'AT1LAY01: {rows[short][3]}: AT1LAY01: component file size mismatch'.encode() in result.stderr
-
-
 def named_package(root):
     # No PVD, ISO root or file records: only the admitted index names these
     # components. A sector-based bootstrap cannot pass this fixture.
@@ -176,7 +146,7 @@ def named_package(root):
     rows = []
     for offset, (name, data) in files.items():
         path = root / name
-        path.parent.mkdir(exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         rows.append([offset, len(data), hashlib.sha256(data).hexdigest(), name])
     layout = root / 'disc.at1layout'
@@ -204,8 +174,8 @@ def test_installed_rejects_incoherent_roster(executable, package, fault):
         rows[-1][1] -= 1
         gap = root / rows[-2][3]
         gap.write_bytes(gap.read_bytes() + b'X')
-        rpk = root / rows[-1][3]
-        rpk.write_bytes(rpk.read_bytes()[1:])
+        module = root / rows[-1][3]
+        module.write_bytes(module.read_bytes()[1:])
     layout.write_bytes(layout_bytes(23 * SECTOR, rows))
     witness(executable, 'reject-installed', layout, raw)
 

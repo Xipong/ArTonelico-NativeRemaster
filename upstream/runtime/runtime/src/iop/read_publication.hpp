@@ -33,9 +33,8 @@ inline void publish_read(std::uint32_t dst, const std::uint8_t *data, std::size_
 
 // Both fast and watched destinations receive the same staged installed bytes.
 inline void read_disc_to_iop(std::uint32_t sector, std::uint32_t count, std::uint32_t dst) {
-    const auto bytes = static_cast<std::size_t>(count) * disc::kSector;
-    if (!bytes) return;
-    disc::read_native_bytes(std::uint64_t{sector} * disc::kSector, bytes,
+    if (!count) return;
+    disc::read_sectors(sector, count,
         [dst](std::size_t at, const std::uint8_t *data, std::size_t size) {
             publish_read(dst + static_cast<std::uint32_t>(at), data, size);
         });

@@ -29,10 +29,10 @@ int main(int argc, char **argv) {
     ps2::ipu::reset(); // Actual EE owner attaches tracing here.
     const auto read = [] {
         bool published = false;
-        ps2::disc::read_native_bytes(31 * ps2::disc::kSector, 16,
+        ps2::disc::read_sectors(31, 1,
             [&](std::size_t at, const std::uint8_t *bytes, std::size_t size) {
-                assert(at == 0 && size == 16 && !published);
-                for (std::size_t i = 0; i < size; ++i) assert(bytes[i] == (i * 13 & 255));
+                assert(at == 0 && size == ps2::disc::kSector && !published);
+                for (std::size_t i = 0; i < size; ++i) assert(bytes[i] == ((i * 13 + i / 257) & 255));
                 published = true;
             });
         assert(published);

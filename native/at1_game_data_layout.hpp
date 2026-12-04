@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -14,10 +15,8 @@
 
 namespace ps2::at1::data {
 
-// AT1LAY01 maps original ISO byte ranges to component files starting at file
-// offset zero. Mount retains the validated file handles, not just their names.
-// SHA-256 fields are checked for wire syntax; full verification belongs to the
-// offline producer/exporter. A mount is not a hash or a snapshot of file content.
+// Owns the open installed files. The historical sector coordinates identify
+// the file backing a CDVD request. Import and export authenticate its content.
 class Layout {
 public:
     struct Component {
@@ -28,7 +27,6 @@ public:
     Layout();
     ~Layout();
     bool open(const std::filesystem::path &path, std::string &why);
-    std::uint64_t logical_bytes() const;
     // Actual index-byte identity, not the self-declared logical/payload hashes.
     bool matches_retail_index() const;
     // Ordinals select the validated held files, without crossing extents.
@@ -46,11 +44,11 @@ public:
     std::uint32_t stream_member_size(std::uint32_t ordinal) const;
     void read_stream_member(std::uint32_t ordinal, std::uint64_t offset, void *out, std::size_t size) const;
     // The IOP can request the last full sector of a source file.
-    void read_file_sectors(std::uint64_t offset, void *out, std::size_t size) const;
+    std::function<void(void *)> prepare_file_sectors(std::uint32_t sector, std::uint32_t count) const;
 
 private:
     struct State;
-    std::unique_ptr<State> state_;
+    std::shared_ptr<const State> state_;
     // Admission/reopen is exclusive. Each exact read holds the accepted
     // state alive, but readers have independent positioned backing I/O.
     mutable std::shared_mutex mutex_;

@@ -335,7 +335,6 @@ std::string path_key(std::string_view name) {
 #endif
 
 struct Layout::State {
-    std::uint64_t logical = 0;
     bool retail_index = false;
 #if defined(_WIN32) || defined(__linux__)
     struct File {
@@ -381,8 +380,8 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
         std::string_view text = storage;
         if (line(text) != "AT1LAY01") fail("unknown layout header");
         const auto [logical, digest] = fields<2>(line(text));
-        auto candidate = std::make_unique<State>();
-        candidate->logical = decimal(logical);
+        auto candidate = std::make_shared<State>();
+        const auto source_bytes = decimal(logical);
         // The directory catalog is specific to one admitted SLPS-25604 import.
         // Hash the index bytes already in memory, never a claimed digest field.
         constexpr ::at1::identity::Hash retail_index_sha{
@@ -391,7 +390,7 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
         candidate->retail_index = storage.size() == 12989 && ::at1::identity::sha256(
             {reinterpret_cast<const std::uint8_t *>(storage.data()), storage.size()}) == retail_index_sha;
         check_sha(digest);
-        if (!candidate->logical || candidate->logical > max_logical_bytes || candidate->logical % sector_bytes)
+        if (!source_bytes || source_bytes > max_logical_bytes || source_bytes % sector_bytes)
             fail("logical disc size outside limits");
 
         // Validate the complete index before opening component files. Store
@@ -403,13 +402,13 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
             if (rows.size() == max_extents) fail("too many layout extents");
             const auto [offset, length, sha, name] = fields<4>(line(text));
             const auto size = decimal(length);
-            if (decimal(offset) != end || !size || size > candidate->logical - end)
+            if (decimal(offset) != end || !size || size > source_bytes - end)
                 fail("unordered, noncontiguous or out-of-bounds extent");
             check_sha(sha);
             end += size;
             rows.push_back({end, name, sha, path_key(name)});
         }
-        if (end != candidate->logical) fail("extents do not cover logical disc");
+        if (end != source_bytes) fail("extents do not cover logical disc");
         struct Node { std::string_view spelling; bool directory; };
         std::map<std::string_view, Node> nodes;
         for (const auto &row : rows) {
@@ -542,11 +541,6 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
 #endif
 }
 
-std::uint64_t Layout::logical_bytes() const {
-    const std::shared_lock lock(mutex_);
-    return state_ ? state_->logical : 0;
-}
-
 bool Layout::matches_retail_index() const {
     const std::shared_lock lock(mutex_);
     return state_ && state_->retail_index;
@@ -651,30 +645,33 @@ void Layout::read_component(std::size_t ordinal, std::uint64_t offset, void *out
 #endif
 }
 
-void Layout::read_file_sectors(std::uint64_t offset, void *out, std::size_t size) const {
+std::function<void(void *)> Layout::prepare_file_sectors(std::uint32_t sector, std::uint32_t count) const {
     const std::shared_lock lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)
-    if (!state_ || offset > state_->logical || size > state_->logical - offset || (size && !out))
-        fail("file sector request outside installed source coordinates");
-    if (!size) return;
+    if (!state_ || !count) return {};
+    const auto offset = std::uint64_t{sector} * sector_bytes;
+    const auto size = std::uint64_t{count} * sector_bytes;
     const auto &files = state_->files;
     const auto next = std::upper_bound(files.begin(), files.end(), offset,
         [](std::uint64_t at, const State::File &file) { return at < file.start; });
-    if (next == files.begin()) fail("sector request does not select an installed file");
+    if (next == files.begin()) return {};
     const auto &file = *std::prev(next);
     const auto relative = offset - file.start;
-    if (!file.file || relative >= file.size) fail("sector request does not select an installed file");
-    const auto payload = std::min<std::uint64_t>(size, file.size - relative);
+    if (relative >= file.size) return {};
+    const auto payload = std::min(size, file.size - relative);
     const auto tail = size - payload;
-    if (tail > file.last_sector.size()) fail("sector request crosses the selected file");
-    auto *dest = static_cast<char *>(out);
-    file.read(relative, dest, payload);
-    if (tail) std::memcpy(dest + payload, file.last_sector.data(), tail);
+    if (tail > file.last_sector.size()) return {};
+    // The shared mount owns file, its open handle and the exact final sector.
+    return [file = std::shared_ptr<const State::File>(state_, &file), relative, payload, tail](void *out) {
+        if (!out) fail("missing destination for installed sector read");
+        auto *dest = static_cast<char *>(out);
+        file->read(relative, dest, static_cast<std::size_t>(payload));
+        if (tail) std::memcpy(dest + payload, file->last_sector.data(), static_cast<std::size_t>(tail));
+    };
 #else
-    (void)offset;
-    (void)out;
-    (void)size;
-    throw std::runtime_error("AT1LAY01 requires Windows or Linux");
+    (void)sector;
+    (void)count;
+    return {};
 #endif
 }
 

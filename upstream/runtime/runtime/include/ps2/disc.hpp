@@ -55,13 +55,13 @@ struct ArchiveRead {
 };
 std::optional<ArchiveMember> archive_member(std::string_view name);
 ArchiveRead prepare_archive_read(ArchiveMember member);
-NativeRead prepare_native_read(std::uint64_t offset, std::size_t size);
+NativeRead prepare_sector_read(std::uint32_t sector, std::uint32_t count);
 bool native_read_current(std::uint64_t mount);
 using ByteSink = std::function<void(std::size_t offset, const std::uint8_t *data, std::size_t size)>;
-// Stage the exact logical range. Closed mount, source and allocation
+// Stage complete sectors of a single installed file. Closed mount, source and allocation
 // errors throw before the first callback. The sink
 // owns publication policy and may use each pointer only during this call.
-void read_native_bytes(std::uint64_t offset, std::size_t size, const ByteSink &sink);
+void read_sectors(std::uint32_t sector, std::uint32_t count, const ByteSink &sink);
 // The CRI device-control ABI may request the original location as metadata.
 std::optional<std::uint32_t> native_movie_sector(const std::string &name);
 // File-relative reads select a single held component, not the LBA reader.

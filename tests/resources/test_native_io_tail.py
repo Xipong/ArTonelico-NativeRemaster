@@ -36,7 +36,7 @@ def test_selection_and_exact_boundaries(native_io_tail, payload):
     read_lines = [line for line in lines if line.startswith('kind=disc-layout')]
     assert len(read_lines) == 2
     for expected_frame, line in zip((179, 5476), read_lines, strict=True):
-        row = re.fullmatch(r'kind=disc-layout ee=(\d+) disc_byte=63488 bytes=16 begin=(\d+) end=(\d+) member=', line)
+        row = re.fullmatch(r'kind=disc-layout ee=(\d+) disc_byte=63488 bytes=2048 begin=(\d+) end=(\d+) member=', line)
         assert row is not None
         assert int(row[1]) == expected_frame and int(row[2]) <= int(row[3])
     decode, = [line for line in lines if line.startswith('kind=ipu-command')]

@@ -156,23 +156,23 @@ void staged_read(const char *image) {
     const auto oracle = ps2::os::utf8(ps2::os::path(image).parent_path() / "source.iso");
     const auto data = bytes(oracle.c_str());
     check(disc::open(image), "open installed exact-read fixture");
-    std::array<std::uint8_t, 32> out{};
-    disc::prepare_native_read(65535, out.size()).read(out.data());
-    check(std::equal(out.begin(), out.end(), data.begin() + 65535), "exact unaligned installed bytes");
-    check(!disc::prepare_native_read(data.size(), 1).read, "EOF overrun");
-    check(!disc::prepare_native_read(std::numeric_limits<std::uint64_t>::max(), 2).read, "offset overflow");
-    check(!disc::prepare_native_read(1, std::numeric_limits<std::size_t>::max()).read, "size overflow");
+    std::array<std::uint8_t, disc::kSector> out{};
+    disc::prepare_sector_read(32, 1).read(out.data());
+    check(std::equal(out.begin(), out.end(), data.begin() + 32 * disc::kSector), "installed sector bytes");
+    check(!disc::prepare_sector_read(data.size() / disc::kSector, 1).read, "EOF overrun");
+    check(!disc::prepare_sector_read(UINT32_MAX, 2).read, "unsupported sector");
+    check(!disc::prepare_sector_read(31, UINT32_MAX).read, "size overflow");
     const auto file = *disc::find(member);
     std::filesystem::resize_file(ps2::os::path(image).parent_path() / "system/MODULES/FIXTURE.IRX", 4);
     out.fill(0xa5);
-    throws([&] { disc::prepare_native_read(std::uint64_t(file.sector) * disc::kSector, out.size()).read(out.data()); },
+    throws([&] { disc::prepare_sector_read(file.sector, 1).read(out.data()); },
            "truncated installed bytes are rejected");
     check(std::all_of(out.begin() + 4, out.end(), [](auto v) { return v == 0xa5; }), "exact API does not synthesize zeroes");
     std::vector<std::uint8_t> whole{0xa5};
     throws([&] { disc::read_file(member, file.size, whole); }, "whole-file read propagates truncation");
     check(whole.empty(), "whole-file failure publishes no padded buffer");
     disc::close();
-    check(!disc::prepare_native_read(0, 1).read, "closed reader");
+    check(!disc::prepare_sector_read(0, 1).read, "closed reader");
     throws([&] { disc::read_native_file(file, 0, out.data(), 1); }, "retired descriptor has no fallback");
     check(!disc::open(oracle), "raw byte oracle is not a runtime source");
     check(!disc::is_open() && !disc::find(member), "refused source leaves mount empty");

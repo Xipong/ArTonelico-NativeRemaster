@@ -108,12 +108,16 @@ std::uint64_t rtc_seconds() { return 0; }
 }
 namespace ps2::disc {
 // The controlled installed reader publishes only after the entire read.
-void read_native_bytes(std::uint64_t offset, std::size_t n, const ByteSink &sink) {
+void read_sectors(std::uint32_t sector, std::uint32_t count, const ByteSink &sink) {
+    const auto offset = std::uint64_t{sector} * kSector;
+    const auto n = std::size_t{count} * kSector;
     std::vector<std::uint8_t> bytes(n);
     fixture::stage(offset, bytes.data(), n);
     sink(0, bytes.data(), n);
 }
-NativeRead prepare_native_read(std::uint64_t offset, std::size_t n) {
+NativeRead prepare_sector_read(std::uint32_t sector, std::uint32_t count) {
+    const auto offset = std::uint64_t{sector} * kSector;
+    const auto n = std::size_t{count} * kSector;
     auto &a=fixture::async_read;
     if (!a.enabled) return {};
     return {a.mount, [offset,n](void *out) {
