@@ -594,9 +594,7 @@ void dynamic_binding_lifetime() {
     assert(module);
     auto binding = AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     binding.visibility = At1VkShaderStage_Fragment;
-    binding.kind = At1VkBinding_UniformBuffer;
-    binding.hasDynamicOffset = true;
-    binding.minBindingSize = 4 * sizeof(float);
+    binding.type = At1VkDescriptor_DynamicUniformBuffer;
     auto bindings_desc = AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     bindings_desc.entryCount = 1;
     bindings_desc.entries = &binding;
@@ -725,8 +723,7 @@ fn read_color(p: vec2i) -> vec4f { return textureLoad(color_input, p, 0); }
     for (unsigned i = 0; i < slots.size(); ++i) {
         slots[i].binding = i;
         slots[i].visibility = At1VkShaderStage_Fragment;
-        slots[i].kind = At1VkBinding_FloatImage;
-        slots[i].viewDimension = At1VkTextureViewDimension_2D;
+        slots[i].type = At1VkDescriptor_SampledImage;
     }
     auto bindings_desc = AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     bindings_desc.entryCount = slots.size();
@@ -834,7 +831,7 @@ int main(int argc, char **argv){
     desc.uncapturedErrorCallbackInfo.callback=[](At1VkDevice ,At1VkErrorType,At1VkStringView message,void*){++errors;std::fprintf(stderr,"Vulkan error: %.*s\n",int(message.length),message.data);};
     device = at1VkCreateDevice(instance,&desc);assert(device);
     tint_layout.reset(new vulkan_test::NativePipelineLayout(device,{{
-        vulkan_test::buffer_binding(3,At1VkBinding_UniformBuffer,At1VkShaderStage_Fragment)}}));
+        vulkan_test::binding(3,At1VkDescriptor_UniformBuffer,At1VkShaderStage_Fragment)}}));
     auto info = AT1_VK_DEVICE_INFO_INIT;
     assert(at1VkDeviceGetInfo(device, &info) == At1VkStatus_Success);
     if (cache_probe) assert(info.deviceType == At1VkDeviceType_CPU);

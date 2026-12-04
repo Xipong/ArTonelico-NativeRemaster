@@ -172,8 +172,8 @@ struct ApronDepthProbe {
     At1VkComputePipeline pipeline{};
     vulkan_test::NativePipelineLayout layout;
     ApronDepthProbe() : layout(g_device,{{
-        vulkan_test::image_binding(0,At1VkBinding_DepthImage),
-        vulkan_test::buffer_binding(1,At1VkBinding_StorageBuffer)}}) {
+        vulkan_test::binding(0,At1VkDescriptor_SampledImage),
+        vulkan_test::binding(1,At1VkDescriptor_StorageBuffer)}}) {
         constexpr char code[]=R"(
 @group(0) @binding(0) var depth: texture_depth_2d;
 @group(0) @binding(1) var<storage,read_write> words: array<u32>;

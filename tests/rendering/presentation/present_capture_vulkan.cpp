@@ -91,8 +91,8 @@ int main(int argc, char **argv) {
         auto fs = AT1_VK_FRAGMENT_STATE_INIT; fs.module = module; fs.entryPoint = text("fs"); fs.targets = &target; fs.targetCount = 1;
         auto pd = AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT; pd.vertex.module = module; pd.vertex.entryPoint = text("vs"); pd.fragment = &fs;
         const vulkan_test::NativePipelineLayout native_layout(device,{{
-            vulkan_test::buffer_binding(1,At1VkBinding_UniformBuffer),
-            vulkan_test::image_binding(2,At1VkBinding_UnfilterableFloatImage)}});
+            vulkan_test::binding(1,At1VkDescriptor_UniformBuffer),
+            vulkan_test::binding(2,At1VkDescriptor_SampledImage)}});
         pd.layout=native_layout.value;
         auto pipeline = at1VkDeviceCreateRenderPipeline(device, &pd);
         require(pipeline, "blit pipeline");

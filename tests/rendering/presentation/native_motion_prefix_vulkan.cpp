@@ -539,9 +539,9 @@ void partial_replay_snapshot_pixels() {
     auto desc=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
     desc.compute.module=module;desc.compute.entryPoint={"sample",6};
     const vulkan_test::NativePipelineLayout owner(g_device,{{
-        vulkan_test::image_binding(0,At1VkBinding_UnfilterableFloatImage),
-        vulkan_test::image_binding(1,At1VkBinding_UintImage),
-        vulkan_test::buffer_binding(2,At1VkBinding_StorageBuffer)}});
+        vulkan_test::binding(0,At1VkDescriptor_SampledImage),
+        vulkan_test::binding(1,At1VkDescriptor_SampledImage),
+        vulkan_test::binding(2,At1VkDescriptor_StorageBuffer)}});
     desc.layout=owner.value;
     const auto pipeline=at1VkDeviceCreateComputePipeline(g_device,&desc);
     need(module && pipeline,"compile the replay pixel reader");
@@ -673,10 +673,10 @@ fn pack(x: vec4f) -> u32 {
     auto pipeline_desc=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
     pipeline_desc.compute.module=module;pipeline_desc.compute.entryPoint={"recycle_check",13};
     const vulkan_test::NativePipelineLayout owner(g_device,{{
-        vulkan_test::image_binding(0,At1VkBinding_UnfilterableFloatImage),
-        vulkan_test::image_binding(1,At1VkBinding_UnfilterableFloatImage),
-        vulkan_test::image_binding(2,At1VkBinding_UintImage),
-        vulkan_test::buffer_binding(3,At1VkBinding_StorageBuffer)}});
+        vulkan_test::binding(0,At1VkDescriptor_SampledImage),
+        vulkan_test::binding(1,At1VkDescriptor_SampledImage),
+        vulkan_test::binding(2,At1VkDescriptor_SampledImage),
+        vulkan_test::binding(3,At1VkDescriptor_StorageBuffer)}});
     pipeline_desc.layout=owner.value;
     const auto pipeline=at1VkDeviceCreateComputePipeline(g_device,&pipeline_desc);
     const auto layout=owner.groups[0];

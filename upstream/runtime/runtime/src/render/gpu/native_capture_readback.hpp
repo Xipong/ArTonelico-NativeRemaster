@@ -88,10 +88,9 @@ public:
                 bindings[i]=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
                 bindings[i].binding=i;bindings[i].visibility=At1VkShaderStage_Compute;
             }
-            bindings[0].kind=At1VkBinding_FloatImage;
-            bindings[0].viewDimension=At1VkTextureViewDimension_2D;
-            bindings[1].kind=At1VkBinding_ReadOnlyStorageBuffer;
-            bindings[2].kind=At1VkBinding_StorageBuffer;
+            bindings[0].type=At1VkDescriptor_SampledImage;
+            bindings[1].type=At1VkDescriptor_StorageBuffer;
+            bindings[2].type=At1VkDescriptor_StorageBuffer;
             auto group_descriptor=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
             group_descriptor.entryCount=bindings.size();group_descriptor.entries=bindings.data();
             layout_=at1VkDeviceCreateDescriptorSetLayout(device_,&group_descriptor);

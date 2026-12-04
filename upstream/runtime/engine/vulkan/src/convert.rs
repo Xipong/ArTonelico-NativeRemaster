@@ -200,19 +200,3 @@ pub(crate) fn vertex_format(value: u32) -> Option<vk::Format> {
         _ => return None,
     })
 }
-pub(crate) fn descriptor_type(
-    entry: &ffi::At1VkDescriptorSetLayoutEntry,
-) -> Result<vk::DescriptorType, String> {
-    use ffi::*;
-    Ok(match entry.kind {
-        At1VkBinding_UniformBuffer if entry.hasDynamicOffset != 0 => vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC,
-        At1VkBinding_UniformBuffer => vk::DescriptorType::UNIFORM_BUFFER,
-        At1VkBinding_StorageBuffer | At1VkBinding_ReadOnlyStorageBuffer if entry.hasDynamicOffset != 0 => vk::DescriptorType::STORAGE_BUFFER_DYNAMIC,
-        At1VkBinding_StorageBuffer | At1VkBinding_ReadOnlyStorageBuffer => vk::DescriptorType::STORAGE_BUFFER,
-        At1VkBinding_FilteringSampler | At1VkBinding_NonFilteringSampler | At1VkBinding_ComparisonSampler => vk::DescriptorType::SAMPLER,
-        At1VkBinding_FloatImage | At1VkBinding_UnfilterableFloatImage | At1VkBinding_DepthImage |
-            At1VkBinding_UintImage | At1VkBinding_SintImage => vk::DescriptorType::SAMPLED_IMAGE,
-        At1VkBinding_ReadOnlyStorageImage | At1VkBinding_WriteOnlyStorageImage | At1VkBinding_ReadWriteStorageImage => vk::DescriptorType::STORAGE_IMAGE,
-        _ => return Err(format!("binding {} has no resource kind", entry.binding)),
-    })
-}

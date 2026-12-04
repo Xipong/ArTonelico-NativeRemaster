@@ -5,21 +5,9 @@
 #include <vector>
 
 namespace vulkan_test {
-inline At1VkDescriptorSetLayoutEntry buffer_binding(unsigned binding,At1VkBindingKind type,
-        At1VkShaderStage stages=At1VkShaderStage_Vertex|At1VkShaderStage_Fragment|At1VkShaderStage_Compute) {
-    auto entry=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-    entry.binding=binding;entry.visibility=stages;entry.kind=type;return entry;
-}
-inline At1VkDescriptorSetLayoutEntry image_binding(unsigned binding,At1VkBindingKind type,
-        At1VkShaderStage stages=At1VkShaderStage_Fragment|At1VkShaderStage_Compute) {
-    auto entry=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-    entry.binding=binding;entry.visibility=stages;
-    entry.kind=type;entry.viewDimension=At1VkTextureViewDimension_2D;return entry;
-}
-inline At1VkDescriptorSetLayoutEntry sampler_binding(unsigned binding) {
-    auto entry=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;entry.binding=binding;
-    entry.visibility=At1VkShaderStage_Fragment|At1VkShaderStage_Compute;
-    entry.kind=At1VkBinding_FilteringSampler;return entry;
+inline At1VkDescriptorSetLayoutEntry binding(unsigned number, At1VkDescriptorType type,
+        At1VkShaderStage stages = At1VkShaderStage_Vertex | At1VkShaderStage_Fragment | At1VkShaderStage_Compute) {
+    return {number, stages, type};
 }
 // Fixtures declare the interface exercised by the test. The shader never
 // manufactures a descriptor layout or decides its owner's resource contract.

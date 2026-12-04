@@ -2015,8 +2015,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     constexpr unsigned binding[]{2,3,6};
     for(unsigned i=0;i<3;++i) {
         le[i].binding=binding[i];le[i].visibility=At1VkShaderStage_Compute;
-        le[i].kind=i ? At1VkBinding_ReadOnlyStorageBuffer : At1VkBinding_UniformBuffer;
-        le[i].hasDynamicOffset=i==0;le[i].minBindingSize=i==0 ? kParamStride : 0;
+        le[i].type=i ? At1VkDescriptor_StorageBuffer : At1VkDescriptor_DynamicUniformBuffer;
     }
     At1VkDescriptorSetLayoutDescriptor ld=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     ld.entryCount=3;ld.entries=le;g_layout=at1VkDeviceCreateDescriptorSetLayout(g_device,&ld);
@@ -2265,9 +2264,8 @@ bool prepare_window_ui_programs(std::span<SurfacePrograms> programs) {
     for(unsigned i=0;i<3;++i) {
         entries[i].binding=i;
         entries[i].visibility=i==2?At1VkShaderStage_Fragment:At1VkShaderStage_Vertex|At1VkShaderStage_Fragment;
-        entries[i].kind=i?At1VkBinding_ReadOnlyStorageBuffer:At1VkBinding_UniformBuffer;
+        entries[i].type=i?At1VkDescriptor_StorageBuffer:At1VkDescriptor_UniformBuffer;
     }
-    entries[0].minBindingSize=16;
     auto descriptor=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     descriptor.entryCount=std::size(entries);descriptor.entries=entries;
     g_window_layout=at1VkDeviceCreateDescriptorSetLayout(g_device,&descriptor);
@@ -3714,15 +3712,14 @@ static bool prepare_surface_programs(std::span<const At1VkTextureFormat> formats
         if(std::ranges::find(g_surface_programs,format,&SurfacePrograms::format)==g_surface_programs.end())
             g_surface_programs.push_back({format});
     At1VkDescriptorSetLayoutEntry blit[2]={AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
-    blit[0].binding=1;blit[0].visibility=At1VkShaderStage_Fragment;blit[0].kind=At1VkBinding_UniformBuffer;
+    blit[0].binding=1;blit[0].visibility=At1VkShaderStage_Fragment;blit[0].type=At1VkDescriptor_UniformBuffer;
     blit[1].binding=2;blit[1].visibility=At1VkShaderStage_Fragment;
-    blit[1].kind=At1VkBinding_UnfilterableFloatImage;
-    blit[1].viewDimension=At1VkTextureViewDimension_2D;
+    blit[1].type=At1VkDescriptor_SampledImage;
     auto layout=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;layout.entryCount=std::size(blit);layout.entries=blit;
     g_blit_layout=at1VkDeviceCreateDescriptorSetLayout(g_device,&layout);
     At1VkDescriptorSetLayoutEntry overlay[2]={AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
-    overlay[0].binding=0;overlay[0].visibility=At1VkShaderStage_Fragment;overlay[0].kind=At1VkBinding_ReadOnlyStorageBuffer;
-    overlay[1].binding=1;overlay[1].visibility=At1VkShaderStage_Fragment;overlay[1].kind=At1VkBinding_UniformBuffer;
+    overlay[0].binding=0;overlay[0].visibility=At1VkShaderStage_Fragment;overlay[0].type=At1VkDescriptor_StorageBuffer;
+    overlay[1].binding=1;overlay[1].visibility=At1VkShaderStage_Fragment;overlay[1].type=At1VkDescriptor_UniformBuffer;
     layout.entryCount=std::size(overlay);layout.entries=overlay;
     g_overlay.layout=at1VkDeviceCreateDescriptorSetLayout(g_device,&layout);
     if(!g_blit_layout || !g_overlay.layout)return false;

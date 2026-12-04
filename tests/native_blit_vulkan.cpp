@@ -63,8 +63,8 @@ struct BlitProbe {
         pipeline_desc.fragment = &fragment;
         pipeline_desc.primitive.topology = At1VkPrimitiveTopology_TriangleList;
         layout.reset(new vulkan_test::NativePipelineLayout(device.get(),{{
-            vulkan_test::buffer_binding(1,At1VkBinding_UniformBuffer),
-            vulkan_test::image_binding(2,At1VkBinding_UnfilterableFloatImage)}}));
+            vulkan_test::binding(1,At1VkDescriptor_UniformBuffer),
+            vulkan_test::binding(2,At1VkDescriptor_SampledImage)}}));
         pipeline_desc.layout=layout->value;
         pipeline.reset(at1VkDeviceCreateRenderPipeline(device.get(), &pipeline_desc));
         require(bool(pipeline), "blit pipeline creation failed");

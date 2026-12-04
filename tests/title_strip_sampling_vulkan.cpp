@@ -89,14 +89,13 @@ struct Probe {
             bindings[i].binding=numbers[i];bindings[i].visibility=At1VkShaderStage_Fragment;
         }
         bindings[0].visibility=At1VkShaderStage_Vertex|At1VkShaderStage_Fragment;
-        bindings[0].kind=At1VkBinding_ReadOnlyStorageBuffer;
+        bindings[0].type=At1VkDescriptor_StorageBuffer;
         bindings[1].visibility=At1VkShaderStage_Vertex|At1VkShaderStage_Fragment;
-        bindings[1].kind=At1VkBinding_UniformBuffer;
+        bindings[1].type=At1VkDescriptor_UniformBuffer;
         for(unsigned i : {2u,4u,5u,6u}) {
-            bindings[i].kind=i==6 ? At1VkBinding_UintImage : At1VkBinding_FloatImage;
-            bindings[i].viewDimension=At1VkTextureViewDimension_2D;
+            bindings[i].type=At1VkDescriptor_SampledImage;
         }
-        bindings[3].kind=At1VkBinding_FilteringSampler;
+        bindings[3].type=At1VkDescriptor_Sampler;
         auto group_descriptor=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
         group_descriptor.entryCount=bindings.size();group_descriptor.entries=bindings.data();
         layout.reset(at1VkDeviceCreateDescriptorSetLayout(gpu.device.get(),&group_descriptor));

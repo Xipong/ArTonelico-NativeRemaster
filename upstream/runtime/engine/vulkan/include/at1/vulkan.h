@@ -173,23 +173,16 @@ typedef enum At1VkBlendOperation {
 
 } At1VkBlendOperation;
 
-typedef enum At1VkBindingKind {
-    At1VkBinding_Unspecified = 0,
-    At1VkBinding_UniformBuffer,
-    At1VkBinding_StorageBuffer,
-    At1VkBinding_ReadOnlyStorageBuffer,
-    At1VkBinding_FilteringSampler,
-    At1VkBinding_NonFilteringSampler,
-    At1VkBinding_ComparisonSampler,
-    At1VkBinding_FloatImage,
-    At1VkBinding_UnfilterableFloatImage,
-    At1VkBinding_DepthImage,
-    At1VkBinding_UintImage,
-    At1VkBinding_SintImage,
-    At1VkBinding_ReadOnlyStorageImage,
-    At1VkBinding_WriteOnlyStorageImage,
-    At1VkBinding_ReadWriteStorageImage,
-} At1VkBindingKind;
+/* VkDescriptorType values accepted by the game's shader layouts. */
+typedef enum At1VkDescriptorType {
+    At1VkDescriptor_Sampler = 0,
+    At1VkDescriptor_SampledImage = 2,
+    At1VkDescriptor_StorageImage = 3,
+    At1VkDescriptor_UniformBuffer = 6,
+    At1VkDescriptor_StorageBuffer = 7,
+    At1VkDescriptor_DynamicUniformBuffer = 8,
+    At1VkDescriptor_DynamicStorageBuffer = 9,
+} At1VkDescriptorType;
 
 typedef enum At1VkCompareFunction {
     At1VkCompareFunction_Undefined = 0x00000000,
@@ -378,12 +371,6 @@ typedef enum At1VkTextureFormat {
 
 
 
-typedef enum At1VkTextureViewDimension {
-    At1VkTextureViewDimension_Undefined = 0x00000000,
-    At1VkTextureViewDimension_2D = 0x00000002,
-    At1VkTextureViewDimension_2DArray = 0x00000003,
-
-} At1VkTextureViewDimension;
 
 typedef enum At1VkVertexFormat {
     At1VkVertexFormat_Float32 = 0x0000001C,
@@ -776,20 +763,13 @@ typedef struct At1VkDescriptorSetEntry {
 typedef struct At1VkDescriptorSetLayoutEntry {
     uint32_t binding;
     At1VkShaderStage visibility;
-    At1VkBindingKind kind;
-    At1VkBool hasDynamicOffset;
-    uint64_t minBindingSize;
-    At1VkTextureViewDimension viewDimension;
-    At1VkTextureFormat storageFormat;
+    At1VkDescriptorType type;
 } At1VkDescriptorSetLayoutEntry;
 
 #define AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkDescriptorSetLayoutEntry, { \
     0 AT1_VK_COMMA \
     At1VkShaderStage_None AT1_VK_COMMA \
-    At1VkBinding_Unspecified AT1_VK_COMMA \
-    0 AT1_VK_COMMA 0 AT1_VK_COMMA \
-    At1VkTextureViewDimension_Undefined AT1_VK_COMMA \
-    At1VkTextureFormat_Undefined AT1_VK_COMMA \
+    At1VkDescriptor_Sampler AT1_VK_COMMA \
 })
 
 typedef struct At1VkBlendState {

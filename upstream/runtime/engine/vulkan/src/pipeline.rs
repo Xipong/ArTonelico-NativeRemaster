@@ -6,7 +6,7 @@ use ash::vk::{self, TaggedStructure};
 use naga::back::{spv, PipelineConstants};
 use std::{collections::BTreeMap, ffi::CString, ptr, sync::OnceLock};
 
-type ShaderBindings = Vec<(u32, At1VkDescriptorSetLayoutEntry)>;
+type ShaderBindings = Vec<(naga::ResourceBinding, vk::DescriptorType)>;
 type StageConstants = Vec<(String, u64)>;
 struct ShaderEntry {
     name: String,
@@ -308,7 +308,7 @@ unsafe fn create_shader(
         .map(|(index, entry)| ShaderEntry {
             name: entry.name.clone(),
             stage: entry.stage,
-            bindings: reflect(&module, info.get_entry_point(index), entry.stage),
+            bindings: shader_bindings(&module, info.get_entry_point(index)),
             spirv: Mutex::new(BTreeMap::new()),
         })
         .collect();
@@ -355,10 +355,9 @@ pub unsafe extern "C" fn at1VkCompileOrderedFragmentShader(
             let name = str_view(entry);
             let (ordered, index) =
                 interlock::Shader::parse(&source, &name, naga_capabilities(&device))?;
-            let bindings = reflect(
+            let bindings = shader_bindings(
                 &ordered.module,
                 ordered.info.get_entry_point(index),
-                naga::ShaderStage::Fragment,
             );
             device
                 .counters
@@ -402,7 +401,7 @@ impl DescriptorSetLayout {
         let mut counts = BTreeMap::<i32, u32>::new();
         for entry in &self.entries {
             *counts
-                .entry(convert::descriptor_type(entry)?.as_raw())
+                .entry(entry.type_ as i32)
                 .or_default() += SETS;
         }
         let sizes: Vec<_> = counts
@@ -443,13 +442,10 @@ unsafe fn make_bgl(
     device: Arc<Device>,
     mut entries: Vec<At1VkDescriptorSetLayoutEntry>,
 ) -> Result<Arc<DescriptorSetLayout>, String> {
-    for entry in &mut entries {
+    for entry in &entries {
         let stages = At1VkShaderStage_Vertex | At1VkShaderStage_Fragment | At1VkShaderStage_Compute;
         if entry.visibility == 0 || entry.visibility & !stages != 0 {
             return Err("invalid descriptor stage visibility".into());
-        }
-        if entry.viewDimension == At1VkTextureViewDimension_Undefined {
-            entry.viewDimension = At1VkTextureViewDimension_2D;
         }
     }
     entries.sort_unstable_by_key(|e| e.binding);
@@ -462,13 +458,13 @@ unsafe fn make_bgl(
     let bindings = entries
         .iter()
         .map(|e| {
-            Ok(vk::DescriptorSetLayoutBinding::default()
+            vk::DescriptorSetLayoutBinding::default()
                 .binding(e.binding)
-                .descriptor_type(convert::descriptor_type(e)?)
+                .descriptor_type(vk::DescriptorType::from_raw(e.type_ as i32))
                 .descriptor_count(1)
-                .stage_flags(vk::ShaderStageFlags::from_raw(e.visibility)))
+                .stage_flags(vk::ShaderStageFlags::from_raw(e.visibility))
         })
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Vec<_>>();
     let raw = device
         .raw
         .create_descriptor_set_layout(
@@ -617,7 +613,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
                 if input.binding != binding.binding {
                     return Err("descriptor binding numbers differ from layout".into());
                 }
-                let ty = convert::descriptor_type(binding)?;
+                let ty = vk::DescriptorType::from_raw(binding.type_ as i32);
                 let (is_buffer, index) = match ty {
                     vk::DescriptorType::UNIFORM_BUFFER
                     | vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC
@@ -644,9 +640,6 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
                                 .is_none()
                         {
                             return Err("buffer descriptor exceeds its resource".into());
-                        }
-                        if size < binding.minBindingSize {
-                            return Err("buffer descriptor smaller than layout minimum".into());
                         }
                         let uniform = matches!(
                             ty,
@@ -677,7 +670,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
                                 "buffer descriptor usage, alignment or range limit mismatch".into(),
                             );
                         }
-                        if binding.hasDynamicOffset != 0 {
+                        if matches!(ty, vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC | vk::DescriptorType::STORAGE_BUFFER_DYNAMIC) {
                             dynamic.push((input.offset, size, buffer.size, alignment));
                         }
                         let index = buffer_infos.len();
@@ -707,43 +700,15 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
                         }
                         let view = clone_handle::<Texture, _>(input.textureView);
                         same_device(&device, &view.device)?;
-                        let storage = ty == vk::DescriptorType::STORAGE_IMAGE;
-                        let (dimension, image_layout) = if storage {
-                            if view.usage & At1VkTextureUsage_StorageBinding == 0
-                                || Some(view.format)
-                                    != convert::format(binding.storageFormat)
-                            {
-                                return Err(
-                                    "storage image format or usage differs from layout".into()
-                                );
-                            }
-                            (binding.viewDimension, vk::ImageLayout::GENERAL)
+                        let required = if ty == vk::DescriptorType::STORAGE_IMAGE {
+                            At1VkTextureUsage_StorageBinding
                         } else {
-                            if view.usage & At1VkTextureUsage_TextureBinding == 0
-                            {
-                                return Err(
-                                    "sampled image usage or sample count differs from layout"
-                                        .into(),
-                                );
-                            }
-                            let sample = sample_type(&device, view.format, view.range().aspect_mask);
-                            let expected = binding.kind;
-                            if sample != expected
-                                && !(sample == At1VkBinding_FloatImage
-                                    && expected == At1VkBinding_UnfilterableFloatImage)
-                            {
-                                return Err("sampled image numeric type differs from layout".into());
-                            }
-                            (
-                                binding.viewDimension,
-                                if view.usage & At1VkTextureUsage_StorageBinding != 0 {
-                                    vk::ImageLayout::GENERAL
-                                } else { vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL },
-                            )
+                            At1VkTextureUsage_TextureBinding
                         };
-                        if view.dimension() != dimension {
-                            return Err("image view dimension differs from layout".into());
+                        if view.usage & required == 0 {
+                            return Err("image usage does not permit the requested descriptor".into());
                         }
+                        let image_layout = view.boundary().layout;
                         let index = image_infos.len();
                         image_infos.push(
                             vk::DescriptorImageInfo::default()
@@ -785,36 +750,6 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
         })(),
     )
 }
-fn sample_type(device: &Device, format: vk::Format, aspect: vk::ImageAspectFlags) -> u32 {
-    if aspect.contains(vk::ImageAspectFlags::DEPTH) {
-        return At1VkBinding_DepthImage;
-    }
-    match format {
-        vk::Format::R8_UINT
-        | vk::Format::R16_UINT
-        | vk::Format::R32_UINT
-        | vk::Format::R32G32_UINT
-        | vk::Format::R32G32B32A32_UINT => At1VkBinding_UintImage,
-        _ => {
-            let properties = unsafe {
-                device
-                    .adapter
-                    .instance
-                    .raw
-                    .get_physical_device_format_properties(device.adapter.raw, format)
-            };
-            if properties
-                .optimal_tiling_features
-                .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR)
-            {
-                At1VkBinding_FloatImage
-            } else {
-                At1VkBinding_UnfilterableFloatImage
-            }
-        }
-    }
-}
-
 fn entry_point(
     shader: &ShaderModule,
     requested: &str,
@@ -834,206 +769,67 @@ fn entry_point(
     }
     Ok(selected)
 }
-fn reflected_dimension(dimension: naga::ImageDimension, arrayed: bool) -> Result<u32, String> {
-    match (dimension, arrayed) {
-        (naga::ImageDimension::D2, false) => Ok(At1VkTextureViewDimension_2D),
-        (naga::ImageDimension::D2, true) => Ok(At1VkTextureViewDimension_2DArray),
-        _ => Err("unsupported shader image dimension".into()),
-    }
-}
-fn storage_format(format: naga::StorageFormat) -> Result<u32, String> {
-    use naga::StorageFormat as N;
-    Ok(match format {
-        N::R8Unorm => At1VkTextureFormat_R8Unorm,
-        N::R8Uint => At1VkTextureFormat_R8Uint,
-        N::R16Uint => At1VkTextureFormat_R16Uint,
-        N::R16Float => At1VkTextureFormat_R16Float,
-        N::Rg8Unorm => At1VkTextureFormat_RG8Unorm,
-        N::R32Uint => At1VkTextureFormat_R32Uint,
-        N::Rgba8Unorm => At1VkTextureFormat_RGBA8Unorm,
-        N::Bgra8Unorm => At1VkTextureFormat_BGRA8Unorm,
-        N::Rg32Float => At1VkTextureFormat_RG32Float,
-        N::Rg32Uint => At1VkTextureFormat_RG32Uint,
-        N::Rgba16Float => At1VkTextureFormat_RGBA16Float,
-        N::Rgba32Float => At1VkTextureFormat_RGBA32Float,
-        N::Rgba32Uint => At1VkTextureFormat_RGBA32Uint,
-        _ => return Err(format!("unsupported shader storage format {format:?}")),
-    })
-}
-/// Reflect only globals reachable from the selected entry point. Other helpers
-/// in the same source may use completely different descriptor sets.
-fn reflect(
+/// Only bindings reachable from this entry need a descriptor set or SPIR-V decoration.
+fn shader_bindings(
     module: &naga::Module,
     info: &naga::valid::FunctionInfo,
-    stage: naga::ShaderStage,
 ) -> Result<ShaderBindings, String> {
-    let visibility = match stage {
-        naga::ShaderStage::Vertex => At1VkShaderStage_Vertex,
-        naga::ShaderStage::Fragment => At1VkShaderStage_Fragment,
-        naga::ShaderStage::Compute => At1VkShaderStage_Compute,
-        _ => return Err("unsupported programmable stage".into()),
-    };
     let mut bindings = Vec::new();
     for (handle, variable) in module.global_variables.iter() {
-        if info[handle].is_empty() {
-            continue;
-        }
-        let Some(binding) = &variable.binding else {
-            continue;
-        };
-        let mut entry = At1VkDescriptorSetLayoutEntry {
-            binding: binding.binding,
-            visibility,
-            ..Default::default()
-        };
-        match variable.space {
-            naga::AddressSpace::Uniform => entry.kind = At1VkBinding_UniformBuffer,
-            naga::AddressSpace::Storage { access } => {
-                entry.kind = if access.contains(naga::StorageAccess::STORE) {
-                    At1VkBinding_StorageBuffer
-                } else {
-                    At1VkBinding_ReadOnlyStorageBuffer
-                };
-            }
+        let Some(binding) = variable.binding else { continue };
+        if info[handle].is_empty() { continue; }
+        let ty = match variable.space {
+            naga::AddressSpace::Uniform => vk::DescriptorType::UNIFORM_BUFFER,
+            naga::AddressSpace::Storage { .. } => vk::DescriptorType::STORAGE_BUFFER,
             naga::AddressSpace::Handle => match module.types[variable.ty].inner {
-                naga::TypeInner::Sampler { comparison } => {
-                    entry.kind = if comparison {
-                        At1VkBinding_ComparisonSampler
-                    } else {
-                        At1VkBinding_FilteringSampler
-                    }
-                }
-                naga::TypeInner::Image {
-                    dim,
-                    arrayed,
-                    class,
-                } => {
-                    let dimension = reflected_dimension(dim, arrayed)?;
-                    match class {
-                        naga::ImageClass::Sampled { kind, multi } => {
-                            entry.kind = match kind {
-                                naga::ScalarKind::Float => {
-                                    if info.sampling_set.iter().any(|p| p.image == handle) {
-                                        At1VkBinding_FloatImage
-                                    } else {
-                                        At1VkBinding_UnfilterableFloatImage
-                                    }
-                                }
-                                naga::ScalarKind::Sint => At1VkBinding_SintImage,
-                                naga::ScalarKind::Uint => At1VkBinding_UintImage,
-                                _ => return Err("unsupported image scalar type".into()),
-                            };
-                            entry.viewDimension = dimension;
-                            if multi { return Err("multisampled image input is unsupported".into()); }
-                        }
-                        naga::ImageClass::Depth { multi } => {
-                            entry.kind = At1VkBinding_DepthImage;
-                            entry.viewDimension = dimension;
-                            if multi { return Err("multisampled image input is unsupported".into()); }
-                        }
-                        naga::ImageClass::Storage { format, access } => {
-                            if access.contains(naga::StorageAccess::ATOMIC) {
-                                return Err(
-                                    "atomic image binding is not part of this renderer ABI".into(),
-                                );
-                            }
-                            entry.kind = if access
-                                .contains(naga::StorageAccess::LOAD | naga::StorageAccess::STORE)
-                            {
-                                At1VkBinding_ReadWriteStorageImage
-                            } else if access.contains(naga::StorageAccess::STORE) {
-                                At1VkBinding_WriteOnlyStorageImage
-                            } else {
-                                At1VkBinding_ReadOnlyStorageImage
-                            };
-                            entry.storageFormat = storage_format(format)?;
-                            entry.viewDimension = dimension;
-                        }
-                        _ => return Err("unsupported shader image class".into()),
-                    }
-                }
-                _ => return Err("unsupported shader handle binding".into()),
+                naga::TypeInner::Sampler { .. } => vk::DescriptorType::SAMPLER,
+                naga::TypeInner::Image { class: naga::ImageClass::Storage { .. }, .. } =>
+                    vk::DescriptorType::STORAGE_IMAGE,
+                naga::TypeInner::Image { .. } => vk::DescriptorType::SAMPLED_IMAGE,
+                _ => return Err("unsupported shader descriptor".into()),
             },
-            _ => return Err("unsupported shader resource address space".into()),
-        }
-        bindings.push((binding.group, entry));
+            _ => return Err("unsupported shader binding address space".into()),
+        };
+        bindings.push((binding, ty));
     }
     Ok(bindings)
 }
-fn binding_compatible(
-    layout: &At1VkDescriptorSetLayoutEntry,
-    shader: &At1VkDescriptorSetLayoutEntry,
-) -> bool {
-    let compatible_kind = layout.kind == shader.kind || matches!(
-        (layout.kind, shader.kind),
-        (At1VkBinding_NonFilteringSampler, At1VkBinding_FilteringSampler) |
-        (At1VkBinding_FloatImage, At1VkBinding_UnfilterableFloatImage)
-    );
-    compatible_kind && match shader.kind {
-        At1VkBinding_ReadOnlyStorageImage | At1VkBinding_WriteOnlyStorageImage | At1VkBinding_ReadWriteStorageImage =>
-            layout.storageFormat == shader.storageFormat && layout.viewDimension == shader.viewDimension,
-        At1VkBinding_FloatImage | At1VkBinding_UnfilterableFloatImage | At1VkBinding_DepthImage |
-                At1VkBinding_UintImage | At1VkBinding_SintImage =>
-            layout.viewDimension == shader.viewDimension,
-        _ => true,
-    }
-}
+
 unsafe fn pipeline_layout(
     device: Arc<Device>,
     explicit: At1VkPipelineLayout,
     stages: &[(&ShaderModule, usize)],
 ) -> Result<(Arc<PipelineLayout>, u64), String> {
-    let mut entries = BTreeMap::<(u32, u32), At1VkDescriptorSetLayoutEntry>::new();
-    for &(shader, index) in stages {
-        for &(group, next) in shader.entries[index]
-            .bindings
-            .as_ref()
-            .map_err(Clone::clone)?
-        {
-            match entries.entry((group, next.binding)) {
-                std::collections::btree_map::Entry::Vacant(slot) => {
-                    slot.insert(next);
-                }
-                std::collections::btree_map::Entry::Occupied(mut slot) => {
-                    let current = slot.get_mut();
-                    if !binding_compatible(current, &next) {
-                        if binding_compatible(&next, current) {
-                            current.kind = next.kind;
-                        } else {
-                            return Err("shader stages disagree on a descriptor binding".into());
-                        }
-                    }
-                    current.visibility |= next.visibility;
-                }
-            }
-        }
-    }
     if explicit.is_null() {
         return Err("native pipeline requires its owner's explicit layout".into());
     }
     let layout = clone_handle::<PipelineLayout, _>(explicit);
     same_device(&device, &layout.device)?;
     let mut used = 0;
-    for ((group, binding), required) in entries {
-        let group = group as usize;
-        let actual = layout
-            .sets
-            .get(group)
-            .and_then(|g| {
-                g.entries
-                    .binary_search_by_key(&binding, |e| e.binding)
-                    .ok()
-                    .map(|i| &g.entries[i])
-            })
-            .ok_or_else(|| format!("pipeline layout missing binding {group}:{binding}"))?;
-        if actual.visibility & required.visibility != required.visibility
-            || !binding_compatible(actual, &required)
-        {
-            return Err(format!(
-                "pipeline layout binding {group}:{binding} differs from shader"
-            ));
+    for &(shader, index) in stages {
+        let entry = &shader.entries[index];
+        let stage = match entry.stage {
+            naga::ShaderStage::Vertex => At1VkShaderStage_Vertex,
+            naga::ShaderStage::Fragment => At1VkShaderStage_Fragment,
+            naga::ShaderStage::Compute => At1VkShaderStage_Compute,
+            _ => return Err("unsupported shader stage".into()),
+        };
+        for &(binding, required) in entry.bindings.as_ref().map_err(Clone::clone)? {
+            let group = binding.group as usize;
+            let actual = layout.sets.get(group).and_then(|set| {
+                set.entries.binary_search_by_key(&binding.binding, |e| e.binding)
+                    .ok().map(|i| &set.entries[i])
+            }).ok_or_else(|| format!("pipeline layout missing binding {group}:{}", binding.binding))?;
+            let ty = match vk::DescriptorType::from_raw(actual.type_ as i32) {
+                vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC => vk::DescriptorType::UNIFORM_BUFFER,
+                vk::DescriptorType::STORAGE_BUFFER_DYNAMIC => vk::DescriptorType::STORAGE_BUFFER,
+                ty => ty,
+            };
+            if actual.visibility & stage == 0 || ty != required {
+                return Err(format!("pipeline layout binding {group}:{} differs from shader", binding.binding));
+            }
+            used |= 1u64 << group;
         }
-        used |= 1u64 << group;
     }
     Ok((layout, used))
 }
@@ -1082,14 +878,11 @@ fn compile_stage(
     // Vulkan descriptors use the shader's group/binding numbers without remapping.
     // The pipeline layout is validated before reaching this point; extra unused
     // bindings, blending, attachment formats and depth state cannot change code.
-    for (group, binding) in entry.bindings.as_ref().map_err(Clone::clone)? {
+    for &(binding, _) in entry.bindings.as_ref().map_err(Clone::clone)? {
         binding_map.insert(
-            naga::ResourceBinding {
-                group: *group,
-                binding: binding.binding,
-            },
+            binding,
             spv::BindingInfo {
-                descriptor_set: *group,
+                descriptor_set: binding.group,
                 binding: binding.binding,
                 binding_array_size: None,
             },

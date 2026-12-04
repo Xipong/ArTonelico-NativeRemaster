@@ -379,10 +379,9 @@ bool MaterialPipeline::init(At1VkDevice device, NearDepth depth) {
     depth_ = depth;
     At1VkDescriptorSetLayoutEntry entries[] = {AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT, AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
     entries[0].visibility = entries[1].visibility = At1VkShaderStage_Fragment;
-    entries[0].kind = At1VkBinding_FloatImage;
-    entries[0].viewDimension = At1VkTextureViewDimension_2D;
+    entries[0].type = At1VkDescriptor_SampledImage;
     entries[1].binding = 1;
-    entries[1].kind = At1VkBinding_FilteringSampler;
+    entries[1].type = At1VkDescriptor_Sampler;
     auto material_desc = AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     material_desc.entryCount = 2;
     material_desc.entries = entries;
@@ -395,8 +394,7 @@ bool MaterialPipeline::init(At1VkDevice device, NearDepth depth) {
         if (!samplers_[i]) { reset(); return false; }
     }
     auto sprite_entry=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-    sprite_entry.visibility=At1VkShaderStage_Vertex;sprite_entry.kind=At1VkBinding_UniformBuffer;
-    sprite_entry.hasDynamicOffset=true;sprite_entry.minBindingSize=sizeof(SpriteState);
+    sprite_entry.visibility=At1VkShaderStage_Vertex;sprite_entry.type=At1VkDescriptor_DynamicUniformBuffer;
     auto sprite_desc=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     sprite_desc.entryCount=1;sprite_desc.entries=&sprite_entry;
     sprites_=at1VkDeviceCreateDescriptorSetLayout(device,&sprite_desc);

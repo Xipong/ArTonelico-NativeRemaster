@@ -165,10 +165,9 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
         for(auto &entry:entries)entry.visibility=At1VkShaderStage_Fragment;
         const bool capture=&pipeline==&capture_pipeline_;
         if(capture) {
-            entries[0].binding=1;entries[0].kind=At1VkBinding_UnfilterableFloatImage;
-            entries[0].viewDimension=At1VkTextureViewDimension_2D;
-            entries[1].binding=2;entries[1].kind=At1VkBinding_UniformBuffer;
-        } else entries[0].kind=At1VkBinding_ReadOnlyStorageBuffer;
+            entries[0].binding=1;entries[0].type=At1VkDescriptor_SampledImage;
+            entries[1].binding=2;entries[1].type=At1VkDescriptor_UniformBuffer;
+        } else entries[0].type=At1VkDescriptor_StorageBuffer;
         pipeline=create_pipeline(descriptor,std::span(entries).first(capture?2:1),layout);
 
     }
@@ -194,11 +193,10 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
             entries[i]=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
             entries[i].binding=i;entries[i].visibility=At1VkShaderStage_Fragment;
         }
-        entries[0].kind=At1VkBinding_UnfilterableFloatImage;
-        entries[1].kind=At1VkBinding_UintImage;
-        entries[2].kind=At1VkBinding_DepthImage;
-        for(unsigned i=0;i<3;++i)entries[i].viewDimension=At1VkTextureViewDimension_2D;
-        entries[3].kind=At1VkBinding_UniformBuffer;
+        entries[0].type=At1VkDescriptor_SampledImage;
+        entries[1].type=At1VkDescriptor_SampledImage;
+        entries[2].type=At1VkDescriptor_SampledImage;
+        entries[3].type=At1VkDescriptor_UniformBuffer;
         pipeline_=create_pipeline(descriptor,entries,layout_);
         at1VkShaderModuleRelease(module);
 
@@ -225,7 +223,7 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
         depth.format=At1VkTextureFormat_Depth32Float;depth.depthWriteEnabled=AT1_VK_TRUE;
         depth.depthCompare=At1VkCompareFunction_Always;descriptor.depthStencil=&depth;
         auto entry=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-        entry.visibility=At1VkShaderStage_Fragment;entry.kind=At1VkBinding_ReadOnlyStorageBuffer;
+        entry.visibility=At1VkShaderStage_Fragment;entry.type=At1VkDescriptor_StorageBuffer;
         restore_pipeline_=create_pipeline(descriptor,std::span(&entry,1),restore_layout_);
         at1VkShaderModuleRelease(module);
 

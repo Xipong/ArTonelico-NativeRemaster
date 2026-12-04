@@ -77,9 +77,8 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
 )WGSL";
         At1VkDescriptorSetLayoutEntry e[2]={AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
         e[0].visibility=e[1].visibility=At1VkShaderStage_Compute;e[1].binding=2;
-        e[0].kind=At1VkBinding_DepthImage;e[0].viewDimension=At1VkTextureViewDimension_2D;
-        e[1].kind=derive?At1VkBinding_WriteOnlyStorageImage:At1VkBinding_ReadWriteStorageImage;
-        e[1].storageFormat=At1VkTextureFormat_R32Uint;e[1].viewDimension=At1VkTextureViewDimension_2D;
+        e[0].type=At1VkDescriptor_SampledImage;
+        e[1].type=At1VkDescriptor_StorageImage;
         auto ld=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;ld.entryCount=2;ld.entries=e;
         auto &binding=depth_sync_layout_[mode];
         binding=at1VkDeviceCreateDescriptorSetLayout(device_,&ld);

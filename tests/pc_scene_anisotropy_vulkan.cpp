@@ -58,15 +58,13 @@ int main(int argc, char **argv) try {
         entries[i].visibility = At1VkShaderStage_Fragment;
         bindings[i] = AT1_VK_DESCRIPTOR_SET_ENTRY_INIT; bindings[i].binding = slots[i];
         if(slots[i]==5) {
-            entries[i].kind=At1VkBinding_FilteringSampler;
+            entries[i].type=At1VkDescriptor_Sampler;
         } else if (i>=words.size()) {
-            entries[i].kind=slots[i]==8 ? At1VkBinding_UintImage :
-                slots[i]==4 ? At1VkBinding_FloatImage : At1VkBinding_UnfilterableFloatImage;
-            entries[i].viewDimension = At1VkTextureViewDimension_2D;
+            entries[i].type=At1VkDescriptor_SampledImage;
         } else {
             const bool uniform = i==2;
             if (uniform) entries[i].visibility |= At1VkShaderStage_Vertex;
-            entries[i].kind = uniform ? At1VkBinding_UniformBuffer : At1VkBinding_ReadOnlyStorageBuffer;
+            entries[i].type = uniform ? At1VkDescriptor_UniformBuffer : At1VkDescriptor_StorageBuffer;
             bindings[i].size = words[i]*4;
             bindings[i].buffer = buffers[i] = buffer(d, words[i]*4, At1VkBufferUsage_CopyDst |
                                                       (uniform ? At1VkBufferUsage_Uniform : At1VkBufferUsage_Storage));

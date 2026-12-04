@@ -154,9 +154,6 @@ impl Texture {
         vk::ImageSubresourceRange::default().aspect_mask(convert::aspects(self.format))
             .level_count(self.mip_count).layer_count(self.layers())
     }
-    pub fn dimension(&self) -> u32 {
-        if self.layers() == 1 { At1VkTextureViewDimension_2D } else { At1VkTextureViewDimension_2DArray }
-    }
     pub fn image_view(&self) -> vk::ImageView { self.view.unwrap() }
     pub fn raw(&self) -> vk::Image {
         self.raw

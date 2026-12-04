@@ -62,15 +62,14 @@ int main(int argc, char **argv) {
     {
         std::array entries{AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT, AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,
                            AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
-        const At1VkBindingKind types[] = {At1VkBinding_ReadOnlyStorageBuffer,
-            At1VkBinding_StorageBuffer, At1VkBinding_UniformBuffer};
+        const At1VkDescriptorType types[] = {At1VkDescriptor_StorageBuffer,
+            At1VkDescriptor_StorageBuffer, At1VkDescriptor_UniformBuffer};
         for (unsigned i = 0; i < entries.size(); ++i) {
             entries[i].binding = i;
             entries[i].visibility = At1VkShaderStage_Compute;
-            entries[i].kind = types[i];
+            entries[i].type = types[i];
         }
-        entries[2].hasDynamicOffset = grouped;
-        entries[2].minBindingSize = 4;
+        if (grouped) entries[2].type = At1VkDescriptor_DynamicUniformBuffer;
         auto desc = AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
         desc.entryCount = grouped ? entries.size() : 2;
         desc.entries = entries.data();

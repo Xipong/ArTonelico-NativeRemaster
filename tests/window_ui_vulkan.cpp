@@ -21,10 +21,9 @@ struct WindowProbe {
             entries[i].binding = i;
             entries[i].visibility = i == 2 ? At1VkShaderStage_Fragment
                 : At1VkShaderStage_Vertex | At1VkShaderStage_Fragment;
-            entries[i].kind = i ? At1VkBinding_ReadOnlyStorageBuffer
-                : At1VkBinding_UniformBuffer;
+            entries[i].type = i ? At1VkDescriptor_StorageBuffer
+                : At1VkDescriptor_UniformBuffer;
         }
-        entries[0].minBindingSize = 16;
         auto binds = AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
         binds.entryCount = entries.size();
         binds.entries = entries.data();

@@ -180,7 +180,7 @@ void repeated_visual_output(At1VkDevice device) {
 
     auto binding=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     binding.visibility=At1VkShaderStage_Fragment;
-    binding.kind=At1VkBinding_FloatImage;
+    binding.type=At1VkDescriptor_SampledImage;
     auto layout_info=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     layout_info.entryCount=1;
     layout_info.entries=&binding;

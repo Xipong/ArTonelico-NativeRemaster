@@ -1283,7 +1283,7 @@ mod tests {
     unsafe fn storage_pipeline_layout(device: At1VkDevice) -> (At1VkPipelineLayout, At1VkDescriptorSetLayout) {
         let entry = At1VkDescriptorSetLayoutEntry {
             binding: 0, visibility: At1VkShaderStage_Compute,
-            kind: At1VkBinding_StorageBuffer, ..Default::default()
+            type_: At1VkDescriptor_StorageBuffer, ..Default::default()
         };
         let group = at1VkDeviceCreateDescriptorSetLayout(device, &At1VkDescriptorSetLayoutDescriptor {
             entryCount: 1, entries: &entry, ..Default::default()

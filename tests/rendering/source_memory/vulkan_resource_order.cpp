@@ -748,9 +748,9 @@ static void reader_publication(Context &c) {
               at1VkDescriptorSetRelease(group);
         }
     };
-    const auto buffer_layout = [](unsigned binding, At1VkBindingKind type) {
+    const auto buffer_layout = [](unsigned binding, At1VkDescriptorType type) {
         auto entry = AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-        entry.binding = binding; entry.visibility = At1VkShaderStage_Compute; entry.kind = type;
+        entry.binding = binding; entry.visibility = At1VkShaderStage_Compute; entry.type = type;
         return entry;
     };
     const auto buffer_entry = [](unsigned binding, At1VkBuffer buffer) {
@@ -764,12 +764,12 @@ static void reader_publication(Context &c) {
     Program buffer_writer(c.device,
         "@group(0) @binding(0) var<storage,read_write> value:array<u32>;"
         "@compute @workgroup_size(1) fn run(){value[0]=0x1234abcdu;}",
-        {buffer_layout(0, At1VkBinding_StorageBuffer)});
+        {buffer_layout(0, At1VkDescriptor_StorageBuffer)});
     Program buffer_reader(c.device,
         "@group(0) @binding(0) var<storage,read> value:array<u32>;"
         "@group(0) @binding(1) var<storage,read_write> result:array<u32>;"
         "@compute @workgroup_size(1) fn run(){result[0]=value[0];}",
-        {buffer_layout(0, At1VkBinding_ReadOnlyStorageBuffer), buffer_layout(1, At1VkBinding_StorageBuffer)});
+        {buffer_layout(0, At1VkDescriptor_StorageBuffer), buffer_layout(1, At1VkDescriptor_StorageBuffer)});
     auto first = c.encoder();
     buffer_writer.dispatch(first, {buffer_entry(0, source)}, {{.buffer=source,.writable=true}});
     at1VkEncoderCopyBufferToBuffer(first, source, 0, receipt, 0, 4);
@@ -793,11 +793,10 @@ static void reader_publication(Context &c) {
     const auto view = at1VkTextureAddRef(image);
     auto storage = AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     storage.binding = 0; storage.visibility = At1VkShaderStage_Compute;
-    storage.kind = At1VkBinding_WriteOnlyStorageImage;
-    storage.storageFormat = td.format; storage.viewDimension = At1VkTextureViewDimension_2D;
+    storage.type = At1VkDescriptor_StorageImage;
     auto sampled = AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     sampled.binding = 0; sampled.visibility = At1VkShaderStage_Compute;
-    sampled.kind = At1VkBinding_UintImage; sampled.viewDimension = At1VkTextureViewDimension_2D;
+    sampled.type = At1VkDescriptor_SampledImage;
     auto texture_entry = AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
     texture_entry.binding = 0; texture_entry.textureView = view;
     Program image_writer(c.device,
@@ -807,7 +806,7 @@ static void reader_publication(Context &c) {
         "@group(0) @binding(0) var image:texture_2d<u32>;"
         "@group(0) @binding(1) var<storage,read_write> result:array<u32>;"
         "@compute @workgroup_size(1) fn run(){result[0]=textureLoad(image,vec2i(0),0).x;}",
-        {sampled, buffer_layout(1, At1VkBinding_StorageBuffer)});
+        {sampled, buffer_layout(1, At1VkDescriptor_StorageBuffer)});
     first = c.encoder(); image_writer.dispatch(first, {texture_entry}, {{.image=image,.writable=true}});
     auto from = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture = image;
     auto to = AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer = receipt; to.layout = {8,256,1};
