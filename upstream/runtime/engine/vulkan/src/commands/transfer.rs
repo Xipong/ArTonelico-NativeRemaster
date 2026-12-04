@@ -33,9 +33,9 @@ fn image_destination() -> TextureState {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalEncoderClearBuffer(
-    h: At1HalEncoder,
-    b: At1HalBuffer,
+pub unsafe extern "C" fn at1VkEncoderClearBuffer(
+    h: At1VkEncoder,
+    b: At1VkBuffer,
     offset: u64,
     size: u64,
 ) {
@@ -53,7 +53,7 @@ pub unsafe extern "C" fn at1HalEncoderClearBuffer(
         || !bounds(&buffer, offset, size)
         || offset % 4 != 0
         || size % 4 != 0
-        || buffer.usage & At1HalBufferUsage_CopyDst == 0
+        || buffer.usage & At1VkBufferUsage_CopyDst == 0
     {
         state.failed = true;
         fail(&encoder.device, "Invalid buffer clear");
@@ -73,11 +73,11 @@ pub unsafe extern "C" fn at1HalEncoderClearBuffer(
         .cmd_fill_buffer(state.command(), buffer.raw, offset, size, 0);
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalEncoderCopyBufferToBuffer(
-    h: At1HalEncoder,
-    src: At1HalBuffer,
+pub unsafe extern "C" fn at1VkEncoderCopyBufferToBuffer(
+    h: At1VkEncoder,
+    src: At1VkBuffer,
     src_offset: u64,
-    dst: At1HalBuffer,
+    dst: At1VkBuffer,
     dst_offset: u64,
     bytes: u64,
 ) {
@@ -93,8 +93,8 @@ pub unsafe extern "C" fn at1HalEncoderCopyBufferToBuffer(
         || !bounds(&source, src_offset, bytes)
         || !bounds(&destination, dst_offset, bytes)
         || [src_offset, dst_offset, bytes].iter().any(|v| v % 4 != 0)
-        || source.usage & At1HalBufferUsage_CopySrc == 0
-        || destination.usage & At1HalBufferUsage_CopyDst == 0
+        || source.usage & At1VkBufferUsage_CopySrc == 0
+        || destination.usage & At1VkBufferUsage_CopyDst == 0
     {
         state.failed = true;
         fail(&encoder.device, "Invalid buffer copy");
@@ -124,8 +124,8 @@ struct ImageRegion {
     region: vk::BufferImageCopy,
 }
 unsafe fn image_region(
-    info: &At1HalTexelCopyTextureInfo,
-    extent: &At1HalExtent3D,
+    info: &At1VkTexelCopyTextureInfo,
+    extent: &At1VkExtent3D,
 ) -> Result<ImageRegion, &'static str> {
     if info.texture.is_null() {
         return Err("Missing texture in copy");
@@ -161,8 +161,8 @@ unsafe fn image_region(
     }
     let all = convert::aspects(texture.format);
     let aspect = match info.aspect {
-        At1HalTextureAspect_DepthOnly => vk::ImageAspectFlags::DEPTH,
-        At1HalTextureAspect_StencilOnly => vk::ImageAspectFlags::STENCIL,
+        At1VkTextureAspect_DepthOnly => vk::ImageAspectFlags::DEPTH,
+        At1VkTextureAspect_StencilOnly => vk::ImageAspectFlags::STENCIL,
         _ => all,
     };
     if !all.contains(aspect) || aspect.as_raw().count_ones() != 1 {
@@ -209,7 +209,7 @@ unsafe fn image_region(
 }
 fn copy_layout(
     region: &mut ImageRegion,
-    layout: &At1HalTexelCopyBufferLayout,
+    layout: &At1VkTexelCopyBufferLayout,
     available: u64,
 ) -> Result<u64, &'static str> {
     let (bw, bh, mut block) = convert::block_info(region.texture.format);
@@ -265,11 +265,11 @@ fn copy_layout(
     Ok(bytes)
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalEncoderCopyTextureToBuffer(
-    h: At1HalEncoder,
-    src: *const At1HalTexelCopyTextureInfo,
-    dst: *const At1HalTexelCopyBufferInfo,
-    size: *const At1HalExtent3D,
+pub unsafe extern "C" fn at1VkEncoderCopyTextureToBuffer(
+    h: At1VkEncoder,
+    src: *const At1VkTexelCopyTextureInfo,
+    dst: *const At1VkTexelCopyBufferInfo,
+    size: *const At1VkExtent3D,
 ) {
     let encoder = ref_handle::<Encoder, _>(h);
     let Some(state) = encoder.outside_pass() else {
@@ -285,8 +285,8 @@ pub unsafe extern "C" fn at1HalEncoderCopyTextureToBuffer(
         copy_layout(&mut region, &dst.layout, buffer.size)?;
         if !same_device(&encoder.device, &buffer.device)
             || !same_device(&encoder.device, &region.texture.device)
-            || buffer.usage & At1HalBufferUsage_CopyDst == 0
-            || region.texture.usage & At1HalTextureUsage_CopySrc == 0
+            || buffer.usage & At1VkBufferUsage_CopyDst == 0
+            || region.texture.usage & At1VkTextureUsage_CopySrc == 0
         {
             return Err("Invalid image-to-buffer copy resources");
         }
@@ -312,11 +312,11 @@ pub unsafe extern "C" fn at1HalEncoderCopyTextureToBuffer(
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalEncoderCopyTextureToTexture(
-    h: At1HalEncoder,
-    src: *const At1HalTexelCopyTextureInfo,
-    dst: *const At1HalTexelCopyTextureInfo,
-    size: *const At1HalExtent3D,
+pub unsafe extern "C" fn at1VkEncoderCopyTextureToTexture(
+    h: At1VkEncoder,
+    src: *const At1VkTexelCopyTextureInfo,
+    dst: *const At1VkTexelCopyTextureInfo,
+    size: *const At1VkExtent3D,
 ) {
     let encoder = ref_handle::<Encoder, _>(h);
     let Some(state) = encoder.outside_pass() else {
@@ -344,8 +344,8 @@ pub unsafe extern "C" fn at1HalEncoderCopyTextureToTexture(
             || !same_device(&encoder.device, &dest.texture.device)
             || source.texture.format != dest.texture.format
             || source.range.aspect_mask != dest.range.aspect_mask
-            || source.texture.usage & At1HalTextureUsage_CopySrc == 0
-            || dest.texture.usage & At1HalTextureUsage_CopyDst == 0
+            || source.texture.usage & At1VkTextureUsage_CopySrc == 0
+            || dest.texture.usage & At1VkTextureUsage_CopyDst == 0
         {
             return Err("Invalid image copy resources");
         }
@@ -379,9 +379,9 @@ pub unsafe extern "C" fn at1HalEncoderCopyTextureToTexture(
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalEncoderPrepareReads(h: At1HalEncoder,
-    buffer_count: usize, buffers: *const At1HalBuffer,
-    view_count: usize, views: *const At1HalTextureView) {
+pub unsafe extern "C" fn at1VkEncoderPrepareReads(h: At1VkEncoder,
+    buffer_count: usize, buffers: *const At1VkBuffer,
+    view_count: usize, views: *const At1VkTextureView) {
     let encoder = ref_handle::<Encoder, _>(h);
     let Some(state) = encoder.outside_pass() else { return; };
     for &handle in slice(buffers, buffer_count) {
@@ -394,9 +394,9 @@ pub unsafe extern "C" fn at1HalEncoderPrepareReads(h: At1HalEncoder,
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalEncoderWriteTimestamp(
-    h: At1HalEncoder,
-    q: At1HalTimestampPool,
+pub unsafe extern "C" fn at1VkEncoderWriteTimestamp(
+    h: At1VkEncoder,
+    q: At1VkTimestampPool,
     index: u32,
 ) {
     let encoder = ref_handle::<Encoder, _>(h);
@@ -423,12 +423,12 @@ pub unsafe extern "C" fn at1HalEncoderWriteTimestamp(
     state.keep(Keep::Query(set));
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalEncoderResolveTimestampPool(
-    h: At1HalEncoder,
-    q: At1HalTimestampPool,
+pub unsafe extern "C" fn at1VkEncoderResolveTimestampPool(
+    h: At1VkEncoder,
+    q: At1VkTimestampPool,
     first: u32,
     count: u32,
-    b: At1HalBuffer,
+    b: At1VkBuffer,
     offset: u64,
 ) {
     let encoder = ref_handle::<Encoder, _>(h);
@@ -443,7 +443,7 @@ pub unsafe extern "C" fn at1HalEncoderResolveTimestampPool(
         || first.checked_add(count).is_none_or(|v| v > set.count)
         || offset % 8 != 0
         || !bounds(&buffer, offset, bytes)
-        || buffer.usage & At1HalBufferUsage_CopyDst == 0
+        || buffer.usage & At1VkBufferUsage_CopyDst == 0
     {
         state.failed = true;
         fail(&encoder.device, "Invalid query resolve");
@@ -472,16 +472,16 @@ pub unsafe extern "C" fn at1HalEncoderResolveTimestampPool(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalEncoderReserveUpload(
-    h: At1HalEncoder,
-    b: At1HalBuffer,
+pub unsafe extern "C" fn at1VkEncoderReserveUpload(
+    h: At1VkEncoder,
+    b: At1VkBuffer,
     capacity: u64,
 ) -> *mut c_void {
     let encoder = ref_handle::<Encoder, _>(h);
     let Some(state) = encoder.outside_pass() else { return ptr::null_mut(); };
     let buffer = clone_handle::<Buffer, _>(b);
     if !same_device(&encoder.device, &buffer.device)
-        || buffer.memory != At1HalMemory_Upload || capacity == 0 || capacity > buffer.size
+        || buffer.memory != At1VkMemory_Upload || capacity == 0 || capacity > buffer.size
     {
         state.failed = true;
         fail(&encoder.device, "Upload reservation requires a native host-upload buffer");
@@ -493,11 +493,11 @@ pub unsafe extern "C" fn at1HalEncoderReserveUpload(
     pointer.cast()
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalEncoderSealUpload(
-    h: At1HalEncoder,
-    b: At1HalBuffer,
+pub unsafe extern "C" fn at1VkEncoderSealUpload(
+    h: At1VkEncoder,
+    b: At1VkBuffer,
     bytes: u64,
-) -> At1HalBool {
+) -> At1VkBool {
     let encoder = ref_handle::<Encoder, _>(h);
     let Some(state) = encoder.outside_pass() else { return 0; };
     let Some(upload) = state.native.as_mut().unwrap().uploads.iter_mut()
@@ -574,8 +574,8 @@ impl QueueState {
                 let buffer = resources::create_buffer_named(
                     device.clone(),
                     capacity,
-                    At1HalBufferUsage_CopySrc,
-                    At1HalMemory_Upload,
+                    At1VkBufferUsage_CopySrc,
+                    At1VkMemory_Upload,
                     "native transfer upload",
                 )?;
                 self.uploads.push(UploadPage {
@@ -634,9 +634,9 @@ pub(super) unsafe fn record_buffer_upload(
     Ok(())
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalUploadBuffer(
-    q: At1HalDevice,
-    b: At1HalBuffer,
+pub unsafe extern "C" fn at1VkUploadBuffer(
+    q: At1VkDevice,
+    b: At1VkBuffer,
     offset: u64,
     data: *const c_void,
     size: usize,
@@ -648,7 +648,7 @@ pub unsafe extern "C" fn at1HalUploadBuffer(
         || offset % 4 != 0
         || size % 4 != 0
         || (size != 0 && data.is_null())
-        || buffer.usage & At1HalBufferUsage_CopyDst == 0
+        || buffer.usage & At1VkBufferUsage_CopyDst == 0
     {
         fail(&device, "Invalid queued buffer write");
         return;
@@ -669,7 +669,7 @@ unsafe fn record_image_upload(
     device: &Arc<Device>,
     mut region: ImageRegion,
     data: &[u8],
-    layout: &At1HalTexelCopyBufferLayout,
+    layout: &At1VkTexelCopyBufferLayout,
 ) -> Result<(), String> {
     let bytes = copy_layout(&mut region, layout, data.len() as u64).map_err(str::to_string)?;
     let (staging, offset) = queue.stage(device, bytes, 16)?;
@@ -700,13 +700,13 @@ unsafe fn record_image_upload(
     Ok(())
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalUploadTexture(
-    q: At1HalDevice,
-    dst: *const At1HalTexelCopyTextureInfo,
+pub unsafe extern "C" fn at1VkUploadTexture(
+    q: At1VkDevice,
+    dst: *const At1VkTexelCopyTextureInfo,
     data: *const c_void,
     data_size: usize,
-    layout: *const At1HalTexelCopyBufferLayout,
-    size: *const At1HalExtent3D,
+    layout: *const At1VkTexelCopyBufferLayout,
+    size: *const At1VkExtent3D,
 ) {
     let device = clone_handle::<Device, _>(q);
     let (Some(dst), Some(layout), Some(size)) = (dst.as_ref(), layout.as_ref(), size.as_ref())
@@ -717,7 +717,7 @@ pub unsafe extern "C" fn at1HalUploadTexture(
     let result = (|| {
         let region = image_region(dst, size).map_err(str::to_string)?;
         if !same_device(&device, &region.texture.device)
-            || region.texture.usage & At1HalTextureUsage_CopyDst == 0
+            || region.texture.usage & At1VkTextureUsage_CopyDst == 0
             || data.is_null()
         {
             return Err("Invalid queued image write".into());
@@ -735,19 +735,19 @@ pub unsafe extern "C" fn at1HalUploadTexture(
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalUploadRgba8MipChain(
-    q: At1HalDevice,
-    t: At1HalTexture,
+pub unsafe extern "C" fn at1VkUploadRgba8MipChain(
+    q: At1VkDevice,
+    t: At1VkTexture,
     count: u32,
-    mips: *const At1HalRgba8MipData,
-) -> At1HalBool {
+    mips: *const At1VkRgba8MipData,
+) -> At1VkBool {
     let device = clone_handle::<Device, _>(q);
     let texture = clone_handle::<Texture, _>(t);
     if !same_device(&device, &texture.device)
         || texture.layers() != 1
         || texture.sample_count != 1
         || texture.format != vk::Format::R8G8B8A8_UNORM
-        || texture.usage & At1HalTextureUsage_CopyDst == 0
+        || texture.usage & At1VkTextureUsage_CopyDst == 0
         || count != texture.mip_count
         || mips.is_null()
     {
@@ -766,18 +766,18 @@ pub unsafe extern "C" fn at1HalUploadRgba8MipChain(
     }
     let mut queue = device.state.lock();
     for (level, mip) in mips.iter().enumerate() {
-        let size = At1HalExtent3D {
+        let size = At1VkExtent3D {
             width: (texture.size.width >> level).max(1),
             height: (texture.size.height >> level).max(1),
             depthOrArrayLayers: 1,
         };
-        let info = At1HalTexelCopyTextureInfo {
+        let info = At1VkTexelCopyTextureInfo {
             texture: t,
             mipLevel: level as u32,
-            origin: At1HalOrigin3D::default(),
-            aspect: At1HalTextureAspect_All,
+            origin: At1VkOrigin3D::default(),
+            aspect: At1VkTextureAspect_All,
         };
-        let layout = At1HalTexelCopyBufferLayout {
+        let layout = At1VkTexelCopyBufferLayout {
             offset: 0,
             bytesPerRow: size.width * 4,
             rowsPerImage: size.height,

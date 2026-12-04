@@ -84,7 +84,7 @@ Pixels read(const State &s,unsigned physical_width=width) {
     const auto surface=hw::scene_read_color(s.ctx[0].native_color);
     Pixels pixels;
     check(surface && surface.width==physical_width && surface.height==height &&
-          read_native_surface_pixels(surface.color,physical_width,height,At1HalTextureAspect_All,pixels),
+          read_native_surface_pixels(surface.color,physical_width,height,At1VkTextureAspect_All,pixels),
           "cannot read battle-number surface");
     return pixels;
 }

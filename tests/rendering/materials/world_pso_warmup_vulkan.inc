@@ -4,7 +4,7 @@ namespace ps2::renderer::gpu::hw::world_pso_test {
 struct DriverProbe {std::atomic_uint refusals{};bool refuse{};};
 DriverProbe *active_probe{};
 bool immutable_color{};
-bool refuse_creation(const At1HalRenderPipelineDescriptor *desc) {
+bool refuse_creation(const At1VkRenderPipelineDescriptor *desc) {
     if(!active_probe || !desc || !desc->nativeRaster)return false;
     if(!active_probe->refuse)return false;
     ++active_probe->refusals;return true;
@@ -40,21 +40,21 @@ void verify_frame_masks() {
     }
     constexpr SceneDisplay display{fixture_color,width,height,0};
     need(scene_picture(display,true,true).width==pw,"masked native source selection");
-    auto readback=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
-    readback.size=pitch*ph;readback.usage=At1HalBufferUsage_CopyDst;readback.memory=At1HalMemory_Readback;
-    const auto output=at1HalDeviceCreateBuffer(g_device,&readback);
+    auto readback=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+    readback.size=pitch*ph;readback.usage=At1VkBufferUsage_CopyDst;readback.memory=At1VkMemory_Readback;
+    const auto output=at1VkDeviceCreateBuffer(g_device,&readback);
     need(output,"allocate masked native source readback");
     need(bool(scene_seal_texture()),"seal masked native source");scene_prepare();
-    const auto encoder=at1HalBeginEncoding(g_device);
+    const auto encoder=at1VkBeginEncoding(g_device);
     scene_encode(encoder,0,nullptr);
     copy_scene_color(encoder,output,pitch);
     scene_submitted();
-    const auto command=at1HalEncoderFinish(encoder);
-    const auto producing=at1HalSubmit(g_device,1,&command);
-    at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
-    need(producing,"submit masked native source");at1HalDevicePoll(g_device,true,&producing);
-    need(at1HalBufferInvalidate(output,0,readback.size),"invalidate masked native source readback");
-    const auto *pixels=static_cast<const std::uint32_t *>(at1HalBufferHostPointer(output));
+    const auto command=at1VkEncoderFinish(encoder);
+    const auto producing=at1VkSubmit(g_device,1,&command);
+    at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
+    need(producing,"submit masked native source");at1VkDevicePoll(g_device,true,&producing);
+    need(at1VkBufferInvalidate(output,0,readback.size),"invalidate masked native source readback");
+    const auto *pixels=static_cast<const std::uint32_t *>(at1VkBufferHostPointer(output));
     need(pixels,"map masked native source readback");
     for(unsigned y=0;y<ph;++y)for(unsigned x=0;x<pw;++x) {
         const auto sx=(2*x+1)*width/(2*pw),sy=(2*y+1)*height/(2*ph);
@@ -65,7 +65,7 @@ void verify_frame_masks() {
         need(pixels[y*pitch/4+x]==((background&mask)|(foreground&~mask)),
             "native frame mask lost an authored RGBA lane or bit");
     }
-    at1HalBufferRelease(output);
+    at1VkBufferRelease(output);
 }
 int exercise(bool fixed_color) {
     immutable_color=fixed_color;

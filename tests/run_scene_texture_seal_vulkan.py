@@ -28,9 +28,9 @@ def main():
     with ThreadPoolExecutor(3) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'scene-texture-seal'
-    wraps = ('at1HalEncoderBeginRenderPass', 'at1HalRenderPassDraw', 'at1HalSubmit',
-             'at1HalEncoderCopyTextureToTexture', 'at1HalEncoderCopyTextureToBuffer', 'at1HalDeviceCreateTexture',
-             'at1HalTextureRelease')
+    wraps = ('at1VkEncoderBeginRenderPass', 'at1VkRenderPassDraw', 'at1VkSubmit',
+             'at1VkEncoderCopyTextureToTexture', 'at1VkEncoderCopyTextureToBuffer', 'at1VkDeviceCreateTexture',
+             'at1VkTextureRelease')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap='+name for name in wraps],
                     '-pthread', str(library), '-Wl,-rpath,'+str(library.parent), '-o', binary], check=True, timeout=120)
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}

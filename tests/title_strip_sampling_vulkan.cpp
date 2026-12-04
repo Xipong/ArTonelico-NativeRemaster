@@ -1,4 +1,4 @@
-#include "hal_offscreen.hpp"
+#include "vulkan_offscreen.hpp"
 
 #include <algorithm>
 #include <array>
@@ -9,10 +9,10 @@
 #include <vector>
 
 namespace {
-using namespace hal_test;
+using namespace vulkan_test;
 using U32 = std::uint32_t;
-using View = Owned<At1HalTextureView, at1HalTextureViewRelease>;
-using Group = Owned<At1HalDescriptorSet, at1HalDescriptorSetRelease>;
+using View = Owned<At1VkTextureView, at1VkTextureViewRelease>;
+using Group = Owned<At1VkDescriptorSet, at1VkDescriptorSetRelease>;
 constexpr unsigned strip_width = 640, strip_height = 32, strips = 14;
 constexpr unsigned source_height = strip_height * strips, pitch = 1024;
 
@@ -33,97 +33,97 @@ U32 picture(unsigned x, unsigned y) {
 
 struct Probe {
     Gpu gpu{"vulkan"};
-    Owned<At1HalRenderPipeline, at1HalRenderPipelineRelease> pipeline;
-    Owned<At1HalDescriptorSetLayout, at1HalDescriptorSetLayoutRelease> layout;
+    Owned<At1VkRenderPipeline, at1VkRenderPipelineRelease> pipeline;
+    Owned<At1VkDescriptorSetLayout, at1VkDescriptorSetLayoutRelease> layout;
     std::array<std::array<View, strips>, 2> source;
-    std::array<Owned<At1HalSampler, at1HalSamplerRelease>,2> samplers;
+    std::array<Owned<At1VkSampler, at1VkSamplerRelease>,2> samplers;
     View dummy_color, dummy_depth;
 
     explicit Probe(std::string_view shader) {
-        auto source_desc = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+        auto source_desc = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
         source_desc.code = text(shader);
-        const Owned<At1HalShaderModule, at1HalShaderModuleRelease> module(
-            at1HalCompileShader(gpu.device.get(), &source_desc));
+        const Owned<At1VkShaderModule, at1VkShaderModuleRelease> module(
+            at1VkCompileShader(gpu.device.get(), &source_desc));
         require(bool(module), "compile shipping scene shader");
 
-        constexpr std::array<At1HalVertexFormat, 6> formats{
-            At1HalVertexFormat_Float32x2, At1HalVertexFormat_Float32, At1HalVertexFormat_Float32x4,
-            At1HalVertexFormat_Float32x3, At1HalVertexFormat_Float32, At1HalVertexFormat_Uint32,
+        constexpr std::array<At1VkVertexFormat, 6> formats{
+            At1VkVertexFormat_Float32x2, At1VkVertexFormat_Float32, At1VkVertexFormat_Float32x4,
+            At1VkVertexFormat_Float32x3, At1VkVertexFormat_Float32, At1VkVertexFormat_Uint32,
         };
         constexpr std::array offsets{
             offsetof(Vertex,x), offsetof(Vertex,z), offsetof(Vertex,r),
             offsetof(Vertex,s), offsetof(Vertex,fog), offsetof(Vertex,setup),
         };
-        std::array<At1HalVertexAttribute, formats.size()> attributes;
+        std::array<At1VkVertexAttribute, formats.size()> attributes;
         for (unsigned i = 0; i < attributes.size(); ++i) {
-            attributes[i] = AT1_HAL_VERTEX_ATTRIBUTE_INIT;
+            attributes[i] = AT1_VK_VERTEX_ATTRIBUTE_INIT;
             attributes[i].format = formats[i];
             attributes[i].offset = offsets[i];
             attributes[i].shaderLocation = i;
         }
-        auto vertices = AT1_HAL_VERTEX_BUFFER_LAYOUT_INIT;
-        vertices.stepMode = At1HalVertexStepMode_Vertex;
+        auto vertices = AT1_VK_VERTEX_BUFFER_LAYOUT_INIT;
+        vertices.stepMode = At1VkVertexStepMode_Vertex;
         vertices.arrayStride = sizeof(Vertex);
         vertices.attributeCount = attributes.size();
         vertices.attributes = attributes.data();
-        std::array colors{AT1_HAL_COLOR_TARGET_STATE_INIT, AT1_HAL_COLOR_TARGET_STATE_INIT};
-        colors[0].format = At1HalTextureFormat_RGBA8Unorm;
-        colors[1].format = At1HalTextureFormat_R32Uint;
-        colors[1].writeMask = At1HalColorWriteMask_None;
-        auto fragment = AT1_HAL_FRAGMENT_STATE_INIT;
+        std::array colors{AT1_VK_COLOR_TARGET_STATE_INIT, AT1_VK_COLOR_TARGET_STATE_INIT};
+        colors[0].format = At1VkTextureFormat_RGBA8Unorm;
+        colors[1].format = At1VkTextureFormat_R32Uint;
+        colors[1].writeMask = At1VkColorWriteMask_None;
+        auto fragment = AT1_VK_FRAGMENT_STATE_INIT;
         fragment.module = module.get();
         fragment.entryPoint = text("fs");
         fragment.targetCount = colors.size();
         fragment.targets = colors.data();
-        auto desc = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        auto desc = AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
         desc.vertex.module = module.get();
         desc.vertex.entryPoint = text("vs");
         desc.vertex.bufferCount = 1;
         desc.vertex.buffers = &vertices;
         desc.fragment = &fragment;
-        desc.primitive.topology = At1HalPrimitiveTopology_TriangleList;
+        desc.primitive.topology = At1VkPrimitiveTopology_TriangleList;
         constexpr std::array<unsigned,7> numbers{0,2,4,5,6,7,8};
-        std::array<At1HalDescriptorSetLayoutEntry,numbers.size()> bindings;
+        std::array<At1VkDescriptorSetLayoutEntry,numbers.size()> bindings;
         for(unsigned i=0;i<bindings.size();++i) {
-            bindings[i]=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-            bindings[i].binding=numbers[i];bindings[i].visibility=At1HalShaderStage_Fragment;
+            bindings[i]=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+            bindings[i].binding=numbers[i];bindings[i].visibility=At1VkShaderStage_Fragment;
         }
-        bindings[0].visibility=At1HalShaderStage_Vertex|At1HalShaderStage_Fragment;
+        bindings[0].visibility=At1VkShaderStage_Vertex|At1VkShaderStage_Fragment;
         bindings[0].kind=At1VkBinding_ReadOnlyStorageBuffer;
-        bindings[1].visibility=At1HalShaderStage_Vertex|At1HalShaderStage_Fragment;
+        bindings[1].visibility=At1VkShaderStage_Vertex|At1VkShaderStage_Fragment;
         bindings[1].kind=At1VkBinding_UniformBuffer;
         for(unsigned i : {2u,4u,5u,6u}) {
             bindings[i].kind=i==6 ? At1VkBinding_UintImage : At1VkBinding_FloatImage;
-            bindings[i].viewDimension=At1HalTextureViewDimension_2D;
+            bindings[i].viewDimension=At1VkTextureViewDimension_2D;
         }
         bindings[3].kind=At1VkBinding_FilteringSampler;
-        auto group_descriptor=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+        auto group_descriptor=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
         group_descriptor.entryCount=bindings.size();group_descriptor.entries=bindings.data();
-        layout.reset(at1HalDeviceCreateDescriptorSetLayout(gpu.device.get(),&group_descriptor));
+        layout.reset(at1VkDeviceCreateDescriptorSetLayout(gpu.device.get(),&group_descriptor));
         require(bool(layout), "scene bind group layout");
         const auto group_layout=layout.get();
-        auto layout_descriptor=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+        auto layout_descriptor=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
         layout_descriptor.descriptorSetLayoutCount=1;layout_descriptor.descriptorSetLayouts=&group_layout;
-        layout_descriptor.pushConstantBytes=AT1_HAL_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
-        const Owned<At1HalPipelineLayout,at1HalPipelineLayoutRelease> pipeline_layout(
-            at1HalDeviceCreatePipelineLayout(gpu.device.get(),&layout_descriptor));
+        layout_descriptor.pushConstantBytes=AT1_VK_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
+        const Owned<At1VkPipelineLayout,at1VkPipelineLayoutRelease> pipeline_layout(
+            at1VkDeviceCreatePipelineLayout(gpu.device.get(),&layout_descriptor));
         require(bool(pipeline_layout), "scene pipeline layout");
         desc.layout=pipeline_layout.get();desc.nativeRaster=true;
-        pipeline.reset(at1HalDeviceCreateRenderPipeline(gpu.device.get(), &desc));
+        pipeline.reset(at1VkDeviceCreateRenderPipeline(gpu.device.get(), &desc));
         require(bool(pipeline), "create shipping scene pipeline");
         for(unsigned clamp=0;clamp<samplers.size();++clamp) {
-            auto sampler_descriptor=AT1_HAL_SAMPLER_DESCRIPTOR_INIT;
-            sampler_descriptor.magFilter=sampler_descriptor.minFilter=At1HalFilterMode_Linear;
+            auto sampler_descriptor=AT1_VK_SAMPLER_DESCRIPTOR_INIT;
+            sampler_descriptor.magFilter=sampler_descriptor.minFilter=At1VkFilterMode_Linear;
             sampler_descriptor.addressModeU=sampler_descriptor.addressModeV=
-                clamp ? At1HalAddressMode_ClampToEdge : At1HalAddressMode_Repeat;
-            samplers[clamp].reset(at1HalDeviceCreateSampler(gpu.device.get(),&sampler_descriptor));
+                clamp ? At1VkAddressMode_ClampToEdge : At1VkAddressMode_Repeat;
+            samplers[clamp].reset(at1VkDeviceCreateSampler(gpu.device.get(),&sampler_descriptor));
             require(bool(samplers[clamp]), "native decoded strip sampler");
         }
 
-        const auto color = gpu.texture({1,1,1}, At1HalTextureFormat_RGBA8Unorm, At1HalTextureUsage_TextureBinding);
-        const auto depth = gpu.texture({1,1,1}, At1HalTextureFormat_R32Uint, At1HalTextureUsage_TextureBinding);
-        dummy_color.reset(at1HalTextureCreateView(color.get()));
-        dummy_depth.reset(at1HalTextureCreateView(depth.get()));
+        const auto color = gpu.texture({1,1,1}, At1VkTextureFormat_RGBA8Unorm, At1VkTextureUsage_TextureBinding);
+        const auto depth = gpu.texture({1,1,1}, At1VkTextureFormat_R32Uint, At1VkTextureUsage_TextureBinding);
+        dummy_color.reset(at1VkTextureCreateView(color.get()));
+        dummy_depth.reset(at1VkTextureCreateView(depth.get()));
         require(dummy_color && dummy_depth, "scene unused attachments");
 
         for (unsigned padded = 0; padded < 2; ++padded) {
@@ -135,14 +135,14 @@ struct Probe {
                         words[y * pitch + x] = !padded && x >= strip_width ? 0x8000ff00u
                             : picture(std::min(x, strip_width - 1),
                                       strip * strip_height + (y == 63 ? 0 : std::min(y, strip_height - 1)));
-                const At1HalExtent3D extent{pitch,rows,1};
-                const auto texture=gpu.texture(extent,At1HalTextureFormat_RGBA8Unorm,
-                    At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst);
-                auto destination=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;destination.texture=texture.get();
-                const At1HalTexelCopyBufferLayout image_layout{0,pitch*4,rows};
-                at1HalUploadTexture(gpu.device.get(),&destination,words.data(),words.size()*sizeof(U32),
+                const At1VkExtent3D extent{pitch,rows,1};
+                const auto texture=gpu.texture(extent,At1VkTextureFormat_RGBA8Unorm,
+                    At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst);
+                auto destination=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;destination.texture=texture.get();
+                const At1VkTexelCopyBufferLayout image_layout{0,pitch*4,rows};
+                at1VkUploadTexture(gpu.device.get(),&destination,words.data(),words.size()*sizeof(U32),
                     &image_layout,&extent);
-                source[padded][strip].reset(at1HalTextureCreateView(texture.get()));
+                source[padded][strip].reset(at1VkTextureCreateView(texture.get()));
                 require(bool(source[padded][strip]), "native decoded strip view");
             }
         }
@@ -162,8 +162,8 @@ struct Probe {
             setup[43] = (strip_height - 1) << 16;
         }
         const std::array<float,4> viewport{strip_width, source_height, float(height), 1.f};
-        const auto setup_buffer = gpu.buffer(sizeof setup, At1HalBufferUsage_Storage, setup.data());
-        const auto viewport_buffer = gpu.buffer(sizeof viewport, At1HalBufferUsage_Uniform, viewport.data());
+        const auto setup_buffer = gpu.buffer(sizeof setup, At1VkBufferUsage_Storage, setup.data());
+        const auto viewport_buffer = gpu.buffer(sizeof viewport, At1VkBufferUsage_Uniform, viewport.data());
         std::array<Group, strips> groups;
         std::vector<Vertex> vertices;
         vertices.reserve(strips * 6);
@@ -177,9 +177,9 @@ struct Probe {
             const Vertex d{strip_width,top+strip_height,0.f,128,128,128,128,10248.f,v_end,1.f,0,0};
             vertices.insert(vertices.end(), {a,b,c,c,b,d});
             constexpr std::array<unsigned,7> bindings{0,2,4,5,6,7,8};
-            std::array<At1HalDescriptorSetEntry,bindings.size()> entries;
+            std::array<At1VkDescriptorSetEntry,bindings.size()> entries;
             for (unsigned i = 0; i < entries.size(); ++i) {
-                entries[i] = AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;
+                entries[i] = AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
                 entries[i].binding = bindings[i];
             }
             entries[0].buffer = setup_buffer.get();
@@ -189,44 +189,44 @@ struct Probe {
             entries[4].textureView = dummy_color.get();
             entries[5].textureView = dummy_color.get();
             entries[6].textureView = dummy_depth.get();
-            auto desc = AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+            auto desc = AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
             desc.layout = layout.get();
             desc.entryCount = entries.size();
             desc.entries = entries.data();
-            groups[strip].reset(at1HalDeviceCreateDescriptorSet(gpu.device.get(), &desc));
+            groups[strip].reset(at1VkDeviceCreateDescriptorSet(gpu.device.get(), &desc));
             require(bool(groups[strip]), "scene bind group");
         }
-        const auto vertex = gpu.buffer(vertices.size() * sizeof(Vertex), At1HalBufferUsage_Vertex, vertices.data());
-        const auto color = gpu.texture({width,height,1}, At1HalTextureFormat_RGBA8Unorm,
-            At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
-        const auto depth = gpu.texture({width,height,1}, At1HalTextureFormat_R32Uint, At1HalTextureUsage_RenderAttachment);
-        const View color_view(at1HalTextureCreateView(color.get()));
-        const View depth_view(at1HalTextureCreateView(depth.get()));
-        const Owned<At1HalEncoder, at1HalEncoderRelease> encoder(at1HalBeginEncoding(gpu.device.get()));
+        const auto vertex = gpu.buffer(vertices.size() * sizeof(Vertex), At1VkBufferUsage_Vertex, vertices.data());
+        const auto color = gpu.texture({width,height,1}, At1VkTextureFormat_RGBA8Unorm,
+            At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_CopySrc);
+        const auto depth = gpu.texture({width,height,1}, At1VkTextureFormat_R32Uint, At1VkTextureUsage_RenderAttachment);
+        const View color_view(at1VkTextureCreateView(color.get()));
+        const View depth_view(at1VkTextureCreateView(depth.get()));
+        const Owned<At1VkEncoder, at1VkEncoderRelease> encoder(at1VkBeginEncoding(gpu.device.get()));
         require(color_view && depth_view && encoder, "scene output views and encoder");
-        std::array attachments{AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT, AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+        std::array attachments{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT, AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
         attachments[0].view = color_view.get();
-        attachments[0].loadOp = At1HalLoadOp_Clear;
-        attachments[0].storeOp = At1HalStoreOp_Store;
+        attachments[0].loadOp = At1VkLoadOp_Clear;
+        attachments[0].storeOp = At1VkStoreOp_Store;
         attachments[0].clearValue = {0,0,0,1};
         attachments[1].view = depth_view.get();
-        attachments[1].loadOp = At1HalLoadOp_Clear;
-        attachments[1].storeOp = At1HalStoreOp_Discard;
-        auto desc = AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
+        attachments[1].loadOp = At1VkLoadOp_Clear;
+        attachments[1].storeOp = At1VkStoreOp_Discard;
+        auto desc = AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
         desc.colorAttachmentCount = attachments.size();
         desc.colorAttachments = attachments.data();
         {
-            const Owned<At1HalRenderPass, at1HalRenderPassRelease> pass(
-                at1HalEncoderBeginRenderPass(encoder.get(), &desc));
+            const Owned<At1VkRenderPass, at1VkRenderPassRelease> pass(
+                at1VkEncoderBeginRenderPass(encoder.get(), &desc));
             require(bool(pass), "begin scene render pass");
-            at1HalRenderPassSetPipeline(pass.get(), pipeline.get());
-            if (clipped) at1HalRenderPassSetScissorRect(pass.get(), 17*2, 5*2, (612-17)*2, (443-5)*2);
-            at1HalRenderPassSetVertexBuffer(pass.get(), 0, vertex.get(), 0, AT1_HAL_WHOLE_SIZE);
+            at1VkRenderPassSetPipeline(pass.get(), pipeline.get());
+            if (clipped) at1VkRenderPassSetScissorRect(pass.get(), 17*2, 5*2, (612-17)*2, (443-5)*2);
+            at1VkRenderPassSetVertexBuffer(pass.get(), 0, vertex.get(), 0, AT1_VK_WHOLE_SIZE);
             for (unsigned strip = 0; strip < strips; ++strip) {
-                at1HalRenderPassSetDescriptorSet(pass.get(), 0, groups[strip].get(), 0, nullptr);
-                at1HalRenderPassDraw(pass.get(), 6, 1, strip * 6, 0);
+                at1VkRenderPassSetDescriptorSet(pass.get(), 0, groups[strip].get(), 0, nullptr);
+                at1VkRenderPassDraw(pass.get(), 6, 1, strip * 6, 0);
             }
-            at1HalRenderPassEnd(pass.get());
+            at1VkRenderPassEnd(pass.get());
         }
         std::vector<U32> output(std::size_t(width) * height);
         gpu.read_texture(encoder.get(), color.get(), width, height, reinterpret_cast<std::uint8_t *>(output.data()));

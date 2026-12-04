@@ -5,12 +5,12 @@
 #include "native_hud_sample.hpp"
 #include <iostream>
 // These releases belong to process-static renderer owners. A CPU-only replay
-// must never acquire a HAL handle or wake the render queue.
+// must never acquire a Vulkan handle or wake the render queue.
 extern "C" {
-void at1HalBufferRelease(At1HalBuffer) {std::abort();}
-void at1HalDescriptorSetRelease(At1HalDescriptorSet) {std::abort();}
-void at1HalDescriptorSetLayoutRelease(At1HalDescriptorSetLayout) {std::abort();}
-void at1HalComputePipelineRelease(At1HalComputePipeline) {std::abort();}
+void at1VkBufferRelease(At1VkBuffer) {std::abort();}
+void at1VkDescriptorSetRelease(At1VkDescriptorSet) {std::abort();}
+void at1VkDescriptorSetLayoutRelease(At1VkDescriptorSetLayout) {std::abort();}
+void at1VkComputePipelineRelease(At1VkComputePipeline) {std::abort();}
 }
 namespace ps2::renderer::queue {void notify(std::atomic<unsigned>&) {std::abort();}}
 

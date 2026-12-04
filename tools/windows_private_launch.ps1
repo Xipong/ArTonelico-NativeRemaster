@@ -127,7 +127,7 @@ public static class ArTonelicoPrivateLaunch {
         foreach (string name in new string[] {
             "AT1_SOURCE_ACK_ROUTE","AT1_SOURCE_ACK_WINDOW","AT1_HOST_PRESENT_TAIL",
             "AT1_GPU_LIVE_TRACE_MS","AT1_RENDER_TAIL_TRACE","AT1_HITCH_HISTORY_MS","AT1_NATIVE_IO_TRACE","AT1_MOTION_PRESENT_TRACE",
-            "AT1_HAL_PIPELINE_CACHE"
+            "AT1_VK_PIPELINE_CACHE"
         }) {
             string value=Environment.GetEnvironmentVariable(name);
             if (value!=null) values[name]=value.Length<=256 ? value : "<oversized>";

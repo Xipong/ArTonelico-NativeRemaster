@@ -13,7 +13,7 @@ def main():
     p.add_argument('--work-dir',type=Path,required=True)
     p.add_argument('--backend',choices=('vulkan',),default='vulkan')
     a=p.parse_args();obj=a.work_dir.resolve();obj.mkdir(parents=True,exist_ok=True)
-    from hal_test_support import library_path, HEADERS
+    from vulkan_fixture import library_path, HEADERS
     lib=library_path();resources=lib.parent
     source=(G/'gpu.cpp').read_text();native=source
     (obj/'geometry_gpu.cpp').write_text(native)

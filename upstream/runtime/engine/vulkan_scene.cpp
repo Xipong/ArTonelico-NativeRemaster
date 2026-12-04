@@ -30,52 +30,52 @@ bool finite_atlas(const Vertex &v) noexcept {
 } // namespace
 
 SpriteParameters::~SpriteParameters() {
-    if(group)at1HalDescriptorSetRelease(group);
-    if(buffer)at1HalBufferRelease(buffer);
-    if(vertices)at1HalBufferRelease(vertices);
+    if(group)at1VkDescriptorSetRelease(group);
+    if(buffer)at1VkBufferRelease(buffer);
+    if(vertices)at1VkBufferRelease(vertices);
 }
 Painter::~Painter() = default;
 
 void Painter::reset() { materials_.reset(); }
 
-bool Painter::init(At1HalDevice device, NearDepth depth) {
+bool Painter::init(At1VkDevice device, NearDepth depth) {
     return materials_.init(device, depth);
 }
 
-At1HalDescriptorSet Painter::create_material(At1HalDevice device, At1HalTextureView texture, bool linear) const {
+At1VkDescriptorSet Painter::create_material(At1VkDevice device, At1VkTextureView texture, bool linear) const {
     return materials_.create_material(device, texture, linear);
 }
 
-bool Painter::encode(At1HalEncoder encoder, const Pass &pass, At1HalBuffer vertices,
+bool Painter::encode(At1VkEncoder encoder, const Pass &pass, At1VkBuffer vertices,
                      std::uint32_t vertex_count, std::span<const Draw> ordered_draws) const {
     const ScenePass entry{pass,ordered_draws};
     return encode_ordered(encoder,vertices,vertex_count,std::span(&entry,1));
 }
 
-bool Painter::encode_ordered(At1HalEncoder encoder, At1HalBuffer vertices,
+bool Painter::encode_ordered(At1VkEncoder encoder, At1VkBuffer vertices,
                              std::uint32_t vertex_count, std::span<const ScenePass> passes) const {
     return encode_passes(encoder, {vertices}, vertex_count, passes);
 }
 
-bool Painter::encode_passes(At1HalEncoder encoder, Streams streams,
+bool Painter::encode_passes(At1VkEncoder encoder, Streams streams,
                             std::uint32_t vertex_count, std::span<const ScenePass> passes) const {
     return encoder && materials_.ready() && valid_passes(streams,vertex_count,passes) &&
            encode_validated_passes(encoder,streams,vertex_count,passes);
 }
 
-bool Painter::encode_validated_passes(At1HalEncoder encoder, Streams streams,
+bool Painter::encode_validated_passes(At1VkEncoder encoder, Streams streams,
                                       std::uint32_t vertex_count,std::span<const ScenePass> passes) const {
     if (!encoder || !materials_.ready()) return false;
     const auto size = std::uint64_t{vertex_count} * sizeof(Vertex);
     for (const auto &entry:passes) {
         if (!entry.sampled_views.empty())
-            at1HalEncoderPrepareReads(encoder,0,nullptr,entry.sampled_views.size(),entry.sampled_views.data());
+            at1VkEncoderPrepareReads(encoder,0,nullptr,entry.sampled_views.size(),entry.sampled_views.data());
         const auto render=begin_pass(encoder,entry.target);
         if (!render) return false;
         DrawState state;
         record_draws(render,streams,size,entry.draws,state);
-        at1HalRenderPassEnd(render);
-        at1HalRenderPassRelease(render);
+        at1VkRenderPassEnd(render);
+        at1VkRenderPassRelease(render);
     }
     return true;
 }
@@ -83,17 +83,17 @@ bool Painter::encode_validated_passes(At1HalEncoder encoder, Streams streams,
 bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::span<const ScenePass> passes) const {
     if (passes.empty()) return false;
     const auto size = std::uint64_t{vertex_count} * sizeof(Vertex);
-    const auto has_vertex_range = [size](At1HalBuffer buffer, std::uint64_t offset) {
+    const auto has_vertex_range = [size](At1VkBuffer buffer, std::uint64_t offset) {
         if (!buffer || offset%4) return false;
-        const auto available = at1HalBufferGetSize(buffer);
+        const auto available = at1VkBufferGetSize(buffer);
         return offset<=available && size<=available-offset &&
-            (at1HalBufferGetUsage(buffer)&At1HalBufferUsage_Vertex);
+            (at1VkBufferGetUsage(buffer)&At1VkBufferUsage_Vertex);
     };
     bool has_draws=false;
     for (const auto &entry:passes) {
         const auto &target=entry.target;
         if (!target.color || !target.depth || !target.valid_scissor() ||
-            (target.load!=At1HalLoadOp_Clear && target.load!=At1HalLoadOp_Load)) return false;
+            (target.load!=At1VkLoadOp_Clear && target.load!=At1VkLoadOp_Load)) return false;
         for (const auto &draw:entry.draws) {
             const bool resident=bool(draw.sprite);
             has_draws|=!resident;
@@ -108,18 +108,18 @@ bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::spa
     return !has_draws || has_vertex_range(streams.vertices,streams.vertex_offset);
 }
 
-bool Painter::encode_recordings(At1HalEncoder encoder,std::span<const RecordingView> ordered,
-                                At1HalTextureView scene_depth,At1HalTextureView exact_depth,At1HalRenderPass scene_pass) const {
+bool Painter::encode_recordings(At1VkEncoder encoder,std::span<const RecordingView> ordered,
+                                At1VkTextureView scene_depth,At1VkTextureView exact_depth,At1VkRenderPass scene_pass) const {
     if (!encoder || !materials_.ready() || ordered.empty()) return false;
     // EffectRenderer verifies owner identity for the entire batch first.
     // Each Recording already validated these immutable ranges and passes.
-    At1HalRenderPass render=scene_pass;
+    At1VkRenderPass render=scene_pass;
     DrawState state;
     Pass previous{};
     const auto close=[&] {
         if (!render || scene_pass) return;
-        at1HalRenderPassEnd(render);
-        at1HalRenderPassRelease(render);
+        at1VkRenderPassEnd(render);
+        at1VkRenderPassRelease(render);
         render=nullptr;
     };
     for (const auto &r:ordered) for (const auto &entry:r.passes) {
@@ -130,24 +130,24 @@ bool Painter::encode_recordings(At1HalEncoder encoder,std::span<const RecordingV
         // Exact view identity fixes subresource, dimensions and usages.
         // Scissor changes have their own dynamic commands inside the pass.
         const bool shares=scene_pass || (render && entry.sampled_views.empty() &&
-            target.load==At1HalLoadOp_Load && previous.color==target.color && previous.depth==target.depth);
+            target.load==At1VkLoadOp_Load && previous.color==target.color && previous.depth==target.depth);
         if (!shares) {
             close();
             if (!entry.sampled_views.empty()) {
                 // Scene compilation admits at most 32 surfaces. Substitute
                 // only the sampled scene plane when replay targets a new owner.
-                std::array<At1HalTextureView,32> sampled;
-                std::ranges::transform(entry.sampled_views,sampled.begin(),[&](At1HalTextureView view) {
+                std::array<At1VkTextureView,32> sampled;
+                std::ranges::transform(entry.sampled_views,sampled.begin(),[&](At1VkTextureView view) {
                     return r.output_color && view==r.source_color ? r.output_color : view;
                 });
-                at1HalEncoderPrepareReads(encoder,0,nullptr,entry.sampled_views.size(),sampled.data());
+                at1VkEncoderPrepareReads(encoder,0,nullptr,entry.sampled_views.size(),sampled.data());
             }
             render=begin_pass(encoder,target,exact);
             if (!render) return false;
             state={};
         } else if (target.scissor!=previous.scissor) {
             const auto &clip=target.scissor;
-            at1HalRenderPassSetScissorRect(render,clip[0],clip[1],clip[2],clip[3]);
+            at1VkRenderPassSetScissorRect(render,clip[0],clip[1],clip[2],clip[3]);
         }
         record_draws(render,r.streams,std::uint64_t{r.vertex_count}*sizeof(Vertex),entry.draws,state,
                      exact!=nullptr,r.substitutions);
@@ -157,32 +157,32 @@ bool Painter::encode_recordings(At1HalEncoder encoder,std::span<const RecordingV
     return true;
 }
 
-At1HalRenderPass Painter::begin_pass(At1HalEncoder encoder,const Pass &pass,At1HalTextureView exact_depth) const {
-    At1HalRenderPassColorAttachment colors[]{AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT,
-                                           AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+At1VkRenderPass Painter::begin_pass(At1VkEncoder encoder,const Pass &pass,At1VkTextureView exact_depth) const {
+    At1VkRenderPassColorAttachment colors[]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,
+                                           AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
     colors[0].view = pass.color;
     colors[0].loadOp = pass.load;
-    colors[0].storeOp = At1HalStoreOp_Store;
+    colors[0].storeOp = At1VkStoreOp_Store;
     colors[0].clearValue = pass.clear;
     colors[1].view = exact_depth;
     colors[1].loadOp = pass.load;
-    colors[1].storeOp = At1HalStoreOp_Store;
-    auto depth = AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    colors[1].storeOp = At1VkStoreOp_Store;
+    auto depth = AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
     depth.view = pass.depth;
     depth.depthLoadOp = pass.load;
-    depth.depthStoreOp = At1HalStoreOp_Store;
+    depth.depthStoreOp = At1VkStoreOp_Store;
     depth.depthClearValue = materials_.clear_depth();
-    auto desc = AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
+    auto desc = AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
     desc.colorAttachmentCount = exact_depth ? 2 : 1;
     desc.colorAttachments = colors;
     desc.depthStencilAttachment = &depth;
-    const auto render = at1HalEncoderBeginRenderPass(encoder, &desc);
+    const auto render = at1VkEncoderBeginRenderPass(encoder, &desc);
     const auto [x,y,w,h]=pass.scissor;
-    if (render && w && h) at1HalRenderPassSetScissorRect(render,x,y,w,h);
+    if (render && w && h) at1VkRenderPassSetScissorRect(render,x,y,w,h);
     return render;
 }
 
-void Painter::record_draws(At1HalRenderPass render, Streams streams, std::uint64_t size,
+void Painter::record_draws(At1VkRenderPass render, Streams streams, std::uint64_t size,
                            std::span<const Draw> ordered_draws, DrawState &state,
                            bool paired_depth,
                            const DrawSubstitutions *substitutions) const {
@@ -191,10 +191,10 @@ void Painter::record_draws(At1HalRenderPass render, Streams streams, std::uint64
         return substitutions && draw.material==substitutions->source_material
             ? substitutions->sampled_material : draw.material;
     };
-    const auto bind=[&](At1HalBuffer buffer,std::uint64_t offset,std::uint64_t bytes) {
+    const auto bind=[&](At1VkBuffer buffer,std::uint64_t offset,std::uint64_t bytes) {
         const DrawState::VertexRange range{buffer,offset,bytes};
         if (state.stream==range) return;
-        at1HalRenderPassSetVertexBuffer(render,0,buffer,offset,bytes);
+        at1VkRenderPassSetVertexBuffer(render,0,buffer,offset,bytes);
         state.stream=range;
     };
     // State is reset by the pass owner; never carry bindings across passes.
@@ -209,15 +209,15 @@ void Painter::record_draws(At1HalRenderPass render, Streams streams, std::uint64
         if(resident)bind(sprite->vertices,0,6*sizeof(Vertex));
         else bind(streams.vertices,streams.vertex_offset,size);
         const auto p = materials_.select(draw.paint,draw.policy,resident,paired_depth);
-        if (state.pipeline != p) at1HalRenderPassSetPipeline(render, state.pipeline = p);
+        if (state.pipeline != p) at1VkRenderPassSetPipeline(render, state.pipeline = p);
         const auto material=material_for(draw);
-        if (state.material!=material) at1HalRenderPassSetDescriptorSet(render,0,state.material=material,0,nullptr);
+        if (state.material!=material) at1VkRenderPassSetDescriptorSet(render,0,state.material=material,0,nullptr);
         const auto backdrop=draw.backdrop;
         if(backdrop && state.backdrop!=backdrop)
-            at1HalRenderPassSetDescriptorSet(render,1,state.backdrop=backdrop,0,nullptr);
+            at1VkRenderPassSetDescriptorSet(render,1,state.backdrop=backdrop,0,nullptr);
         if(resident && (state.sprite!=sprite->group || state.sprite_offset!=sprite->offset)) {
             state.sprite=sprite->group;state.sprite_offset=sprite->offset;
-            at1HalRenderPassSetDescriptorSet(render,2,state.sprite,1,&state.sprite_offset);
+            at1VkRenderPassSetDescriptorSet(render,2,state.sprite,1,&state.sprite_offset);
         }
         // Each draw has one instance and no instance-rate buffers. Use its
         // firstInstance to carry the material policy and optional sample
@@ -234,7 +234,7 @@ void Painter::record_draws(At1HalRenderPass render, Streams streams, std::uint64
             ++i;
         }
         ::at1::vulkan_draw_calls::record();
-        at1HalRenderPassDraw(render, end - draw.first, draw.instances ? draw.instances : 1, draw.first,
+        at1VkRenderPassDraw(render, end - draw.first, draw.instances ? draw.instances : 1, draw.first,
             draw.instances ? 0u : alpha_test);
     }
 }

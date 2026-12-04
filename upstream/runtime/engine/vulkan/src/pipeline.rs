@@ -6,7 +6,7 @@ use ash::vk::{self, TaggedStructure};
 use naga::back::{spv, PipelineConstants};
 use std::{collections::BTreeMap, ffi::CString, ptr, sync::OnceLock};
 
-type ShaderBindings = Vec<(u32, At1HalDescriptorSetLayoutEntry)>;
+type ShaderBindings = Vec<(u32, At1VkDescriptorSetLayoutEntry)>;
 type UsedBindings = Vec<(usize, Vec<usize>)>;
 type StageConstants = Vec<(String, u64)>;
 struct ShaderEntry {
@@ -62,7 +62,7 @@ struct DescriptorPage {
 pub(crate) struct DescriptorSetLayout {
     pub device: Arc<Device>,
     pub raw: vk::DescriptorSetLayout,
-    pub entries: Vec<At1HalDescriptorSetLayoutEntry>,
+    pub entries: Vec<At1VkDescriptorSetLayoutEntry>,
     pools: Mutex<Vec<DescriptorPage>>,
 }
 pub(crate) struct PipelineLayout {
@@ -133,7 +133,7 @@ pub(crate) struct RenderProgram {
 
 #[derive(Clone)]
 pub(crate) struct RasterState {
-    pub parameters: [u32; AT1_HAL_RASTER_PARAMETER_WORDS as usize],
+    pub parameters: [u32; AT1_VK_RASTER_PARAMETER_WORDS as usize],
     pub depth_test: bool,
     pub depth_write: bool,
     pub depth_compare: vk::CompareOp,
@@ -146,7 +146,7 @@ impl RasterState {
         colors: &[vk::PipelineColorBlendAttachmentState],
         depth: &vk::PipelineDepthStencilStateCreateInfo,
     ) -> Self {
-        let mut parameters = [0; AT1_HAL_RASTER_PARAMETER_WORDS as usize];
+        let mut parameters = [0; AT1_VK_RASTER_PARAMETER_WORDS as usize];
         parameters[15] = 4; // Generic authored vertex path; every material sets its own value.
         Self {
             parameters,
@@ -187,33 +187,33 @@ impl Drop for RenderProgram {
     }
 }
 
-reference_api!(ShaderModule, at1HalShaderModuleRelease, At1HalShaderModule);
+reference_api!(ShaderModule, at1VkShaderModuleRelease, At1VkShaderModule);
 reference_api!(
     DescriptorSetLayout,
-    at1HalDescriptorSetLayoutRelease,
-    At1HalDescriptorSetLayout
+    at1VkDescriptorSetLayoutRelease,
+    At1VkDescriptorSetLayout
 );
 reference_api!(
     PipelineLayout,
-    at1HalPipelineLayoutRelease,
-    At1HalPipelineLayout
+    at1VkPipelineLayoutRelease,
+    At1VkPipelineLayout
 );
 reference_api!(
     DescriptorSet,
-    at1HalDescriptorSetRelease,
-    At1HalDescriptorSet,
-    at1HalDescriptorSetAddRef
+    at1VkDescriptorSetRelease,
+    At1VkDescriptorSet,
+    at1VkDescriptorSetAddRef
 );
 reference_api!(
     ComputePipeline,
-    at1HalComputePipelineRelease,
-    At1HalComputePipeline
+    at1VkComputePipelineRelease,
+    At1VkComputePipeline
 );
 reference_api!(
     RenderPipeline,
-    at1HalRenderPipelineRelease,
-    At1HalRenderPipeline,
-    at1HalRenderPipelineAddRef
+    at1VkRenderPipelineRelease,
+    At1VkRenderPipeline,
+    at1VkRenderPipelineAddRef
 );
 
 impl Drop for ShaderModule {
@@ -296,7 +296,7 @@ fn created<T, H>(device: &Device, result: Result<Arc<T>, String>) -> *mut H {
     match result {
         Ok(value) => arc_handle(value),
         Err(error) => {
-            device.report_error(At1HalErrorType_Validation, &error);
+            device.report_error(At1VkErrorType_Validation, &error);
             ptr::null_mut()
         }
     }
@@ -314,17 +314,17 @@ fn naga_capabilities(device: &Device) -> naga::valid::Capabilities {
     if device.vk_features.sample_rate_shading != 0 {
         caps |= C::MULTISAMPLED_SHADING;
     }
-    if device.has_feature(At1HalFeatureName_DualSourceBlending) {
+    if device.has_feature(At1VkFeatureName_DualSourceBlending) {
         caps |= C::DUAL_SOURCE_BLENDING;
     }
-    if device.has_feature(At1HalFeatureName_PrimitiveIndex) {
+    if device.has_feature(At1VkFeatureName_PrimitiveIndex) {
         caps |= C::PRIMITIVE_INDEX;
     }
     caps
 }
 unsafe fn create_shader(
     device: Arc<Device>,
-    descriptor: *const At1HalShaderModuleDescriptor,
+    descriptor: *const At1VkShaderModuleDescriptor,
 ) -> Result<Arc<ShaderModule>, String> {
     let desc = descriptor.as_ref().ok_or("null shader descriptor")?;
     let source = str_view(desc.code);
@@ -358,10 +358,10 @@ unsafe fn create_shader(
     }))
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalCompileShader(
-    device: At1HalDevice,
-    descriptor: *const At1HalShaderModuleDescriptor,
-) -> At1HalShaderModule {
+pub unsafe extern "C" fn at1VkCompileShader(
+    device: At1VkDevice,
+    descriptor: *const At1VkShaderModuleDescriptor,
+) -> At1VkShaderModule {
     if device.is_null() {
         return ptr::null_mut();
     }
@@ -369,11 +369,11 @@ pub unsafe extern "C" fn at1HalCompileShader(
     created(&device, create_shader(device.clone(), descriptor))
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalCompileOrderedFragmentShader(
-    device: At1HalDevice,
-    descriptor: *const At1HalShaderModuleDescriptor,
-    entry: At1HalStringView,
-) -> At1HalShaderModule {
+pub unsafe extern "C" fn at1VkCompileOrderedFragmentShader(
+    device: At1VkDevice,
+    descriptor: *const At1VkShaderModuleDescriptor,
+    entry: At1VkStringView,
+) -> At1VkShaderModule {
     if device.is_null() {
         return ptr::null_mut();
     }
@@ -475,15 +475,15 @@ impl DescriptorSetLayout {
 }
 unsafe fn make_bgl(
     device: Arc<Device>,
-    mut entries: Vec<At1HalDescriptorSetLayoutEntry>,
+    mut entries: Vec<At1VkDescriptorSetLayoutEntry>,
 ) -> Result<Arc<DescriptorSetLayout>, String> {
     for entry in &mut entries {
-        let stages = At1HalShaderStage_Vertex | At1HalShaderStage_Fragment | At1HalShaderStage_Compute;
+        let stages = At1VkShaderStage_Vertex | At1VkShaderStage_Fragment | At1VkShaderStage_Compute;
         if entry.visibility == 0 || entry.visibility & !stages != 0 {
             return Err("invalid descriptor stage visibility".into());
         }
-        if entry.viewDimension == At1HalTextureViewDimension_Undefined {
-            entry.viewDimension = At1HalTextureViewDimension_2D;
+        if entry.viewDimension == At1VkTextureViewDimension_Undefined {
+            entry.viewDimension = At1VkTextureViewDimension_2D;
         }
     }
     entries.sort_unstable_by_key(|e| e.binding);
@@ -522,10 +522,10 @@ unsafe fn make_bgl(
     }))
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceCreateDescriptorSetLayout(
-    device: At1HalDevice,
-    descriptor: *const At1HalDescriptorSetLayoutDescriptor,
-) -> At1HalDescriptorSetLayout {
+pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSetLayout(
+    device: At1VkDevice,
+    descriptor: *const At1VkDescriptorSetLayoutDescriptor,
+) -> At1VkDescriptorSetLayout {
     if device.is_null() {
         return ptr::null_mut();
     }
@@ -588,10 +588,10 @@ unsafe fn make_layout(
     }))
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceCreatePipelineLayout(
-    device: At1HalDevice,
-    descriptor: *const At1HalPipelineLayoutDescriptor,
-) -> At1HalPipelineLayout {
+pub unsafe extern "C" fn at1VkDeviceCreatePipelineLayout(
+    device: At1VkDevice,
+    descriptor: *const At1VkPipelineLayoutDescriptor,
+) -> At1VkPipelineLayout {
     if device.is_null() {
         return ptr::null_mut();
     }
@@ -618,10 +618,10 @@ pub unsafe extern "C" fn at1HalDeviceCreatePipelineLayout(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceCreateDescriptorSet(
-    device: At1HalDevice,
-    descriptor: *const At1HalDescriptorSetDescriptor,
-) -> At1HalDescriptorSet {
+pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
+    device: At1VkDevice,
+    descriptor: *const At1VkDescriptorSetDescriptor,
+) -> At1VkDescriptorSet {
     if device.is_null() {
         return ptr::null_mut();
     }
@@ -689,9 +689,9 @@ pub unsafe extern "C" fn at1HalDeviceCreateDescriptorSet(
                                 | vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC
                         );
                         let required = if uniform {
-                            At1HalBufferUsage_Uniform
+                            At1VkBufferUsage_Uniform
                         } else {
-                            At1HalBufferUsage_Storage
+                            At1VkBufferUsage_Storage
                         };
                         let alignment = u64::from(if uniform {
                             device.limits.minUniformBufferOffsetAlignment
@@ -752,7 +752,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateDescriptorSet(
                         same_device(&device, &view.texture.device)?;
                         let storage = ty == vk::DescriptorType::STORAGE_IMAGE;
                         let (dimension, access, image_layout) = if storage {
-                            if view.texture.usage & At1HalTextureUsage_StorageBinding == 0
+                            if view.texture.usage & At1VkTextureUsage_StorageBinding == 0
                                 || Some(view.format)
                                     != convert::format(binding.storageFormat)
                             {
@@ -776,7 +776,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateDescriptorSet(
                                 vk::ImageLayout::GENERAL,
                             )
                         } else {
-                            if view.texture.usage & At1HalTextureUsage_TextureBinding == 0
+                            if view.texture.usage & At1VkTextureUsage_TextureBinding == 0
                                 || (view.texture.sample_count > 1)
                                     != (binding.multisampled != 0)
                             {
@@ -796,7 +796,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateDescriptorSet(
                             (
                                 binding.viewDimension,
                                 vk::AccessFlags2::SHADER_SAMPLED_READ,
-                                if view.texture.usage & At1HalTextureUsage_StorageBinding != 0 {
+                                if view.texture.usage & At1VkTextureUsage_StorageBinding != 0 {
                                     vk::ImageLayout::GENERAL
                                 } else { vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL },
                             )
@@ -896,27 +896,27 @@ fn entry_point(
 }
 fn reflected_dimension(dimension: naga::ImageDimension, arrayed: bool) -> Result<u32, String> {
     match (dimension, arrayed) {
-        (naga::ImageDimension::D2, false) => Ok(At1HalTextureViewDimension_2D),
-        (naga::ImageDimension::D2, true) => Ok(At1HalTextureViewDimension_2DArray),
+        (naga::ImageDimension::D2, false) => Ok(At1VkTextureViewDimension_2D),
+        (naga::ImageDimension::D2, true) => Ok(At1VkTextureViewDimension_2DArray),
         _ => Err("unsupported shader image dimension".into()),
     }
 }
 fn storage_format(format: naga::StorageFormat) -> Result<u32, String> {
     use naga::StorageFormat as N;
     Ok(match format {
-        N::R8Unorm => At1HalTextureFormat_R8Unorm,
-        N::R8Uint => At1HalTextureFormat_R8Uint,
-        N::R16Uint => At1HalTextureFormat_R16Uint,
-        N::R16Float => At1HalTextureFormat_R16Float,
-        N::Rg8Unorm => At1HalTextureFormat_RG8Unorm,
-        N::R32Uint => At1HalTextureFormat_R32Uint,
-        N::Rgba8Unorm => At1HalTextureFormat_RGBA8Unorm,
-        N::Bgra8Unorm => At1HalTextureFormat_BGRA8Unorm,
-        N::Rg32Float => At1HalTextureFormat_RG32Float,
-        N::Rg32Uint => At1HalTextureFormat_RG32Uint,
-        N::Rgba16Float => At1HalTextureFormat_RGBA16Float,
-        N::Rgba32Float => At1HalTextureFormat_RGBA32Float,
-        N::Rgba32Uint => At1HalTextureFormat_RGBA32Uint,
+        N::R8Unorm => At1VkTextureFormat_R8Unorm,
+        N::R8Uint => At1VkTextureFormat_R8Uint,
+        N::R16Uint => At1VkTextureFormat_R16Uint,
+        N::R16Float => At1VkTextureFormat_R16Float,
+        N::Rg8Unorm => At1VkTextureFormat_RG8Unorm,
+        N::R32Uint => At1VkTextureFormat_R32Uint,
+        N::Rgba8Unorm => At1VkTextureFormat_RGBA8Unorm,
+        N::Bgra8Unorm => At1VkTextureFormat_BGRA8Unorm,
+        N::Rg32Float => At1VkTextureFormat_RG32Float,
+        N::Rg32Uint => At1VkTextureFormat_RG32Uint,
+        N::Rgba16Float => At1VkTextureFormat_RGBA16Float,
+        N::Rgba32Float => At1VkTextureFormat_RGBA32Float,
+        N::Rgba32Uint => At1VkTextureFormat_RGBA32Uint,
         _ => return Err(format!("unsupported shader storage format {format:?}")),
     })
 }
@@ -928,9 +928,9 @@ fn reflect(
     stage: naga::ShaderStage,
 ) -> Result<ShaderBindings, String> {
     let visibility = match stage {
-        naga::ShaderStage::Vertex => At1HalShaderStage_Vertex,
-        naga::ShaderStage::Fragment => At1HalShaderStage_Fragment,
-        naga::ShaderStage::Compute => At1HalShaderStage_Compute,
+        naga::ShaderStage::Vertex => At1VkShaderStage_Vertex,
+        naga::ShaderStage::Fragment => At1VkShaderStage_Fragment,
+        naga::ShaderStage::Compute => At1VkShaderStage_Compute,
         _ => return Err("unsupported programmable stage".into()),
     };
     let mut bindings = Vec::new();
@@ -941,7 +941,7 @@ fn reflect(
         let Some(binding) = &variable.binding else {
             continue;
         };
-        let mut entry = At1HalDescriptorSetLayoutEntry {
+        let mut entry = At1VkDescriptorSetLayoutEntry {
             binding: binding.binding,
             visibility,
             ..Default::default()
@@ -1021,8 +1021,8 @@ fn reflect(
     Ok(bindings)
 }
 fn binding_compatible(
-    layout: &At1HalDescriptorSetLayoutEntry,
-    shader: &At1HalDescriptorSetLayoutEntry,
+    layout: &At1VkDescriptorSetLayoutEntry,
+    shader: &At1VkDescriptorSetLayoutEntry,
 ) -> bool {
     let compatible_kind = layout.kind == shader.kind || matches!(
         (layout.kind, shader.kind),
@@ -1040,10 +1040,10 @@ fn binding_compatible(
 }
 unsafe fn pipeline_layout(
     device: Arc<Device>,
-    explicit: At1HalPipelineLayout,
+    explicit: At1VkPipelineLayout,
     stages: &[(&ShaderModule, usize)],
 ) -> Result<(Arc<PipelineLayout>, UsedBindings), String> {
-    let mut entries = BTreeMap::<(u32, u32), At1HalDescriptorSetLayoutEntry>::new();
+    let mut entries = BTreeMap::<(u32, u32), At1VkDescriptorSetLayoutEntry>::new();
     for &(shader, index) in stages {
         for &(group, next) in shader.entries[index]
             .bindings
@@ -1102,7 +1102,7 @@ unsafe fn pipeline_layout(
 }
 
 unsafe fn constants(
-    values: *const At1HalConstantEntry,
+    values: *const At1VkConstantEntry,
     count: usize,
 ) -> Result<PipelineConstants, String> {
     let mut result = PipelineConstants::default();
@@ -1142,7 +1142,7 @@ fn compile_stage(
     constants: &PipelineConstants,
 ) -> Result<Arc<ShaderBinary>, String> {
     let mut binding_map = spv::BindingMap::new();
-    // HAL descriptors use the shader's group/binding numbers without remapping.
+    // Vulkan descriptors use the shader's group/binding numbers without remapping.
     // The pipeline layout is validated before reaching this point; extra unused
     // bindings, blending, attachment formats and depth state cannot change code.
     for (group, binding) in entry.bindings.as_ref().map_err(Clone::clone)? {
@@ -1162,7 +1162,7 @@ fn compile_stage(
         let words = shader.source.emit(&entry.name, constants, binding_map)?;
         // Write the exact specialized module before entering any native shader
         // or pipeline creation call. The ICD may terminate the process there.
-        if let Some(path) = std::env::var_os("AT1_HAL_ORDERED_SPIRV_DUMP") {
+        if let Some(path) = std::env::var_os("AT1_VK_ORDERED_SPIRV_DUMP") {
             let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
             match std::fs::write(&path, bytes) {
                 Ok(()) => eprintln!(
@@ -1285,10 +1285,10 @@ fn pipeline_result(
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceCreateComputePipeline(
-    device: At1HalDevice,
-    descriptor: *const At1HalComputePipelineDescriptor,
-) -> At1HalComputePipeline {
+pub unsafe extern "C" fn at1VkDeviceCreateComputePipeline(
+    device: At1VkDevice,
+    descriptor: *const At1VkComputePipelineDescriptor,
+) -> At1VkComputePipeline {
     if device.is_null() {
         return ptr::null_mut();
     }
@@ -1369,10 +1369,10 @@ pub unsafe extern "C" fn at1HalDeviceCreateComputePipeline(
     )
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
-    device: At1HalDevice,
-    descriptor: *const At1HalRenderPipelineDescriptor,
-) -> At1HalRenderPipeline {
+pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
+    device: At1VkDevice,
+    descriptor: *const At1VkRenderPipelineDescriptor,
+) -> At1VkRenderPipeline {
     if device.is_null() {
         return ptr::null_mut();
     }
@@ -1464,7 +1464,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                 vertex_bindings.push(vk::VertexInputBindingDescription {
                     binding: slot as u32,
                     stride,
-                    input_rate: if source.stepMode == At1HalVertexStepMode_Instance {
+                    input_rate: if source.stepMode == At1VkVertexStepMode_Instance {
                         vk::VertexInputRate::INSTANCE
                     } else {
                         vk::VertexInputRate::VERTEX
@@ -1502,14 +1502,14 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                 .viewport_count(1)
                 .scissor_count(1);
             let cull = match desc.primitive.cullMode {
-                At1HalCullMode_Front => vk::CullModeFlags::FRONT,
-                At1HalCullMode_Back => vk::CullModeFlags::BACK,
+                At1VkCullMode_Front => vk::CullModeFlags::FRONT,
+                At1VkCullMode_Back => vk::CullModeFlags::BACK,
                 _ => vk::CullModeFlags::NONE,
             };
             let raster = vk::PipelineRasterizationStateCreateInfo::default()
                 .polygon_mode(vk::PolygonMode::FILL)
                 .cull_mode(cull)
-                .front_face(if desc.primitive.frontFace == At1HalFrontFace_CW {
+                .front_face(if desc.primitive.frontFace == At1VkFrontFace_CW {
                     vk::FrontFace::CLOCKWISE
                 } else {
                     vk::FrontFace::COUNTER_CLOCKWISE
@@ -1530,7 +1530,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                     return Err("color attachment count exceeds device limit".into());
                 }
                 for target in slice(f.targets, f.targetCount) {
-                    if target.format == At1HalTextureFormat_Undefined {
+                    if target.format == At1VkTextureFormat_Undefined {
                         color_formats.push(vk::Format::UNDEFINED);
                         blend_attachments.push(vk::PipelineColorBlendAttachmentState::default());
                     } else {
@@ -1577,7 +1577,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                 }
                 depth_state = depth_state
                     .depth_test_enable(
-                        depth.depthCompare != At1HalCompareFunction_Undefined
+                        depth.depthCompare != At1VkCompareFunction_Undefined
                             || depth.depthWriteEnabled != 0,
                     )
                     .depth_write_enable(depth.depthWriteEnabled != 0)
@@ -1603,7 +1603,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                 vk::DynamicState::STENCIL_REFERENCE,
             ];
             let raster_state = if desc.nativeRaster != 0 {
-                if layout.push_constant_bytes != AT1_HAL_RASTER_PARAMETER_WORDS * 4 {
+                if layout.push_constant_bytes != AT1_VK_RASTER_PARAMETER_WORDS * 4 {
                     return Err(
                         "native raster program requires its 64-byte push constant layout".into(),
                     );
@@ -1712,10 +1712,10 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalCreateRasterMaterial(
-    program: At1HalRenderPipeline,
-    descriptor: *const At1HalRasterMaterialState,
-) -> At1HalRenderPipeline {
+pub unsafe extern "C" fn at1VkCreateRasterMaterial(
+    program: At1VkRenderPipeline,
+    descriptor: *const At1VkRasterMaterialState,
+) -> At1VkRenderPipeline {
     let program = ref_handle::<RenderPipeline, _>(program);
     created(
         &program.device,

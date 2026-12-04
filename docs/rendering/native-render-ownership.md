@@ -29,18 +29,19 @@
 
 ## Исполнение Vulkan
 
-Rust-слой в [`upstream/runtime/engine/vulkan`](../../upstream/runtime/engine/vulkan/) выполняет команды через `ash` и
-Vulkan 1.3+. Игровые идентификаторы и материалы остаются у владельцев сцены;
-HAL получает явные ресурсы, зависимости и draw/dispatch. Шейдеры проходят
-Naga → SPIR-V, graphics pipelines используют dynamic rendering. Поддерживаемые
-форматы, usages и пределы проверяются явно. C-контракт содержит операции
-нативных владельцев ресурсов и соблюдает требования Vulkan к их использованию.
+C++-владельцы сцены задают материалы, зависимости и команды отрисовки.
+Модуль [Vulkan](../../upstream/runtime/engine/vulkan/) владеет устройством,
+очередью, swapchain и выделенной памятью. Он создаёт graphics pipelines
+для dynamic rendering, компилирует WGSL в SPIR-V через Naga и записывает
+команды через `ash`. Каждый binding указывает один тип ресурса и его доступ.
+Флаги использования буферов, изображений и стадий шейдера передаются
+в Vulkan напрямую.
 
-Устройство создаётся одной операцией для выбранной поверхности. Физический GPU
-и его очередь принадлежат устройству; вызывающие подсистемы не удерживают
-параллельные adapter/queue owners. Обязательные features проверяются при
-создании. Реальные различия аппаратуры — форматы, indirect, dynamic color,
-fragment interlock и WSI maintenance — имеют явные capability-контракты.
+Устройство выбирает физический GPU и очередь для поверхности при запуске.
+Форматы, indirect draw, dynamic color, fragment interlock и WSI maintenance
+зависят от возможностей выбранного устройства. Одно Vulkan-изображение
+хранит один формат. Полное представление его mip-уровней и слоёв живёт
+до удаления изображения. Представления swapchain принадлежат его поколению.
 
 Политикой памяти владеют [`device.rs`](../../upstream/runtime/engine/vulkan/src/device.rs) и
 [`resources.rs`](../../upstream/runtime/engine/vulkan/src/resources.rs) поверх `gpu-allocator`.
@@ -69,9 +70,11 @@ reflection проверяет его при создании и сохраняе
 
 [Контракт команд и WSI](presentation/presentation-timing.md#команды-vulkan-и-владение-swapchain)
 разделяет GPU completion, владение presentation resources и физический показ.
-Единственный нативный C-контракт находится в [`vulkan.h`](../../upstream/runtime/engine/vulkan/include/at1/vulkan.h);
-SDK и все потребители собираются из одной ревизии. Зависимости закреплены в
-[`Cargo.lock`](../../upstream/runtime/engine/vulkan/Cargo.lock).
+Приватный [заголовок C++/Rust](../../upstream/runtime/engine/vulkan/include/at1/vulkan.h)
+и [реализация](../../upstream/runtime/engine/vulkan/src/) собираются вместе.
+PLAYER статически линкует рендерер. GPU-тесты могут загружать ту же реализацию
+как динамическую библиотеку. [Cargo.lock](../../upstream/runtime/engine/vulkan/Cargo.lock)
+закрепляет зависимости.
 
 ## Подготовка и передача исходного кадра
 

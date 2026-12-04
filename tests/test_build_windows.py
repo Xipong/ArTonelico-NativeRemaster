@@ -293,7 +293,7 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, tamper_on_bui
             target = command[command.index('--target') + 1]
             library = directory / target / 'release/libat1_vulkan.a'
             library.parent.mkdir(parents=True, exist_ok=True)
-            library.write_bytes(b'synthetic direct HAL compiler boundary')
+            library.write_bytes(b'synthetic Vulkan renderer compiler boundary')
             return subprocess.CompletedProcess(command, 0)
         if command[0] == str(translator):
             events.append('translate')

@@ -10,8 +10,8 @@ namespace at1::vulkan_scene {
 // The main scene (index 0) is already populated; effect surfaces must be
 // explicitly cleared by their author before the first draw or sample.
 struct EffectTarget {
-    At1HalTextureView color{}, depth{};
-    At1HalDescriptorSet sampled{};
+    At1VkTextureView color{}, depth{};
+    At1VkDescriptorSet sampled{};
     std::uint32_t width{}, height{};
     std::uint32_t depth_max{};
     // Horizontal camera aperture. A wider view keeps the original pixel
@@ -20,17 +20,17 @@ struct EffectTarget {
 };
 struct EffectImage {
     std::uint16_t ordinal{};
-    At1HalDescriptorSet sampled{};
+    At1VkDescriptorSet sampled{};
 };
 struct EffectSnapshot {
-    At1HalTextureView color{}, depth{};
-    At1HalDescriptorSet sampled{}, original{};
+    At1VkTextureView color{}, depth{};
+    At1VkDescriptorSet sampled{}, original{};
 };
 struct EffectPlan {
     struct Batch {
         Pass target;
         std::vector<Draw> draws;
-        std::vector<At1HalTextureView> sampled_views{};
+        std::vector<At1VkTextureView> sampled_views{};
     };
     struct Sprite {
         SpriteState state;
@@ -46,7 +46,7 @@ struct EffectPlan {
 
     // Call before publishing the output. The caller supplies a uniquely
     // owned vertex upload range/buffer and the ordered scene encoder.
-    bool record(const Painter &painter, At1HalEncoder encoder, At1HalBuffer buffer) const;
+    bool record(const Painter &painter, At1VkEncoder encoder, At1VkBuffer buffer) const;
 };
 
 // Owns geometry validation, homogeneous projection, scissor conversion,
@@ -59,7 +59,7 @@ public:
     // The device is borrowed for this generation. Resetting the outer
     // render session destroys this owner; published recordings keep their own
     // references to the immutable ranges they already received.
-    explicit SceneRenderer(At1HalDevice device) noexcept;
+    explicit SceneRenderer(At1VkDevice device) noexcept;
     ~SceneRenderer();
     SceneRenderer(const SceneRenderer &) = delete;
     SceneRenderer &operator=(const SceneRenderer &) = delete;
@@ -70,7 +70,7 @@ public:
     // to a bounded page, otherwise an independent mapped buffer is uploaded.
     // A successful cache insertion may take the vector's storage. This method
     // never chooses materials, targets, ordering or motion identities.
-    At1HalBuffer upload(std::vector<Vertex> &vertices,std::uint64_t max_buffer_size,
+    At1VkBuffer upload(std::vector<Vertex> &vertices,std::uint64_t max_buffer_size,
                       std::uint64_t &offset);
 
     bool prepare_instances(EffectPlan &,const MaterialPipeline &);
@@ -116,16 +116,16 @@ private:
     static constexpr std::size_t vertex_cache_slots=8;
     struct CachedVertices {
         std::vector<Vertex> data;
-        At1HalBuffer buffer{};
+        At1VkBuffer buffer{};
         std::uint64_t offset{}, last{};
         std::size_t hash{};
     };
     static bool cacheable(const std::vector<Vertex> &) noexcept;
     bool probe_vertices(const std::vector<Vertex> &) noexcept;
     static std::size_t vertex_hash(std::span<const Vertex>) noexcept;
-    At1HalBuffer reuse(std::span<const Vertex>,std::size_t &hash,std::uint64_t &offset) noexcept;
-    void remember(std::vector<Vertex> &,std::size_t hash,At1HalBuffer,std::uint64_t offset) noexcept;
-    At1HalBuffer stream(std::span<const Vertex>,std::uint64_t max_buffer_size,std::uint64_t &offset);
+    At1VkBuffer reuse(std::span<const Vertex>,std::size_t &hash,std::uint64_t &offset) noexcept;
+    void remember(std::vector<Vertex> &,std::size_t hash,At1VkBuffer,std::uint64_t offset) noexcept;
+    At1VkBuffer stream(std::span<const Vertex>,std::uint64_t max_buffer_size,std::uint64_t &offset);
 
     struct SpriteKey {
         std::uint64_t owner{};std::uint32_t author{};std::uint64_t part{};
@@ -139,14 +139,14 @@ private:
         std::uint64_t incarnation{};
     };
     std::map<SpriteKey,ResidentSprite> sprites_;
-    At1HalBuffer unit_quad_{},sprite_page_{};
-    At1HalDescriptorSet sprite_group_{};
+    At1VkBuffer unit_quad_{},sprite_page_{};
+    At1VkDescriptorSet sprite_group_{};
     std::uint32_t sprite_tail_{};
     std::uint64_t sprite_epoch_{};
-    At1HalDevice device_{};
+    At1VkDevice device_{};
     std::uint64_t upload_alignment_{4};
     std::uint32_t sprite_stride_{};
-    At1HalBuffer vertex_page{};
+    At1VkBuffer vertex_page{};
     std::uint64_t vertex_tail{};
     std::array<CachedVertices,vertex_cache_slots> vertex_cache;
     CachedVertices *recent_vertices{};

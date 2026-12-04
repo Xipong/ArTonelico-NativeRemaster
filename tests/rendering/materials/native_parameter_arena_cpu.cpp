@@ -4,42 +4,42 @@
 #include <iostream>
 #include <vector>
 
-struct At1HalBufferImpl {
+struct At1VkBufferImpl {
     std::vector<std::byte> host,visible;
     std::vector<bool> live_atoms;
-    At1HalMemory memory;
+    At1VkMemory memory;
     unsigned refs=1;
 };
 namespace {
 unsigned created{},destroyed{};
 unsigned binding_alignment=256,atom_size=256;
-At1HalDevice device=reinterpret_cast<At1HalDevice>(1);
+At1VkDevice device=reinterpret_cast<At1VkDevice>(1);
 }
-extern "C" At1HalStatus at1HalDeviceGetLimits(At1HalDevice,At1HalLimits *limits) {
+extern "C" At1VkStatus at1VkDeviceGetLimits(At1VkDevice,At1VkLimits *limits) {
     limits->minUniformBufferOffsetAlignment=binding_alignment;
     limits->minStorageBufferOffsetAlignment=binding_alignment;
     limits->nonCoherentAtomSize=atom_size;
     limits->maxBufferSize=1u<<24;
-    return At1HalStatus_Success;
+    return At1VkStatus_Success;
 }
-extern "C" At1HalBuffer at1HalDeviceCreateBuffer(At1HalDevice,const At1HalBufferDescriptor *desc) {
+extern "C" At1VkBuffer at1VkDeviceCreateBuffer(At1VkDevice,const At1VkBufferDescriptor *desc) {
     ++created;
-    return new At1HalBufferImpl{
+    return new At1VkBufferImpl{
         std::vector<std::byte>(desc->size,std::byte{0xcc}),
         std::vector<std::byte>(desc->size,std::byte{0xdd}),
         std::vector<bool>((desc->size+atom_size-1)/atom_size),desc->memory};
 }
-extern "C" void at1HalBufferAddRef(At1HalBuffer buffer) { ++buffer->refs; }
-extern "C" void at1HalBufferRelease(At1HalBuffer buffer) {
+extern "C" void at1VkBufferAddRef(At1VkBuffer buffer) { ++buffer->refs; }
+extern "C" void at1VkBufferRelease(At1VkBuffer buffer) {
     assert(buffer && buffer->refs);
     if(!--buffer->refs) { ++destroyed;delete buffer; }
 }
-extern "C" void *at1HalBufferHostPointer(At1HalBuffer buffer) {
-    assert(buffer->memory==At1HalMemory_Upload);
+extern "C" void *at1VkBufferHostPointer(At1VkBuffer buffer) {
+    assert(buffer->memory==At1VkMemory_Upload);
     return buffer->host.data();
 }
-extern "C" At1HalBool at1HalBufferFlush(At1HalBuffer buffer,std::uint64_t offset,std::uint64_t bytes) {
-    assert(buffer->memory==At1HalMemory_Upload && offset+bytes<=buffer->host.size());
+extern "C" At1VkBool at1VkBufferFlush(At1VkBuffer buffer,std::uint64_t offset,std::uint64_t bytes) {
+    assert(buffer->memory==At1VkMemory_Upload && offset+bytes<=buffer->host.size());
     const auto first=offset/atom_size,last=(offset+bytes+atom_size-1)/atom_size;
     for(auto atom=first;atom<last;++atom)
         assert(!buffer->live_atoms[atom] && "host flush overlaps an earlier in-flight GPU reader");
@@ -64,14 +64,14 @@ void retain_gpu_reader(NativeBufferSlice slice) {
     for(auto atom=first;atom<last;++atom)slice.buffer->live_atoms[atom]=true;
 }
 
-template<std::size_t Words,At1HalBufferUsage Usage=At1HalBufferUsage_Uniform> void immutable_pages() {
+template<std::size_t Words,At1VkBufferUsage Usage=At1VkBufferUsage_Uniform> void immutable_pages() {
     NativeParameterArena<Words,Usage> arena;
     std::vector<NativeBufferSlice> retained;
     constexpr unsigned count=4097;
     for(unsigned i=0;i<count;++i) {
         const auto slice=arena.upload(device,value<Words>(i));
         assert(slice.offset%binding_alignment==0 && slice.offset%atom_size==0);
-        at1HalBufferAddRef(slice.buffer);
+        at1VkBufferAddRef(slice.buffer);
         retained.push_back(slice);
         // Earlier source frames keep reading their slices while new values
         // are appended and later published on the same persistent page.
@@ -90,13 +90,13 @@ template<std::size_t Words,At1HalBufferUsage Usage=At1HalBufferUsage_Uniform> vo
     // Arena retirement cannot revoke allocations retained by older frames.
     arena.reset();
     for(unsigned i=0;i<count;++i)equal(retained[i],value<Words>(i));
-    for(auto slice:retained)at1HalBufferRelease(slice.buffer);
+    for(auto slice:retained)at1VkBufferRelease(slice.buffer);
     std::cout<<Words*4<<"-byte parameters: "<<count
              <<" records; disjoint host/GPU atom ownership and retained bytes exact\n";
 }
 
 void cancelled_consumer() {
-    NativeParameterArena<52,At1HalBufferUsage_Uniform> parameters;
+    NativeParameterArena<52,At1VkBufferUsage_Uniform> parameters;
     const auto initial=parameters.upload(device,value<52>(10));
     parameters.flush();equal(initial,value<52>(10));retain_gpu_reader(initial);
     // A cancelled optional recording may leave an immutable cached slice.
@@ -106,17 +106,17 @@ void cancelled_consumer() {
     parameters.flush();equal(initial,value<52>(10));equal(reused,value<52>(11));
     retain_gpu_reader(reused);
     parameters.upload(device,value<52>(12));
-    at1HalBufferAddRef(reused.buffer);
+    at1VkBufferAddRef(reused.buffer);
     parameters.reset();
     equal(reused,value<52>(11));
-    at1HalBufferRelease(reused.buffer);
+    at1VkBufferRelease(reused.buffer);
 }
 
 void device_outputs() {
-    NativeParameterArena<4,At1HalBufferUsage_Storage,At1HalMemory_Device> outputs;
-    NativeParameterArena<4,At1HalBufferUsage_Storage> literals;
+    NativeParameterArena<4,At1VkBufferUsage_Storage,At1VkMemory_Device> outputs;
+    NativeParameterArena<4,At1VkBufferUsage_Storage> literals;
     const auto first=outputs.reserve(device),second=outputs.reserve(device);
-    assert(first.buffer->memory==At1HalMemory_Device && second.buffer->memory==At1HalMemory_Device);
+    assert(first.buffer->memory==At1VkMemory_Device && second.buffer->memory==At1VkMemory_Device);
     std::fill_n(first.buffer->visible.data()+first.offset,first.size,std::byte{0x7b});
     std::fill_n(second.buffer->visible.data()+second.offset,second.size,std::byte{0xa4});
     const auto literal=literals.upload(device,value<4>(1));
@@ -134,7 +134,7 @@ int main() {
         immutable_pages<88>();
         immutable_pages<160>();
         immutable_pages<4>();
-        immutable_pages<136,At1HalBufferUsage_Storage>();
+        immutable_pages<136,At1VkBufferUsage_Storage>();
         cancelled_consumer();device_outputs();
     }
     assert(created==destroyed);

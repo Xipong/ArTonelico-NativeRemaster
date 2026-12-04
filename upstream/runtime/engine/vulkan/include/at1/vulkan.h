@@ -1,182 +1,182 @@
-#ifndef AT1_HAL_H
-#define AT1_HAL_H
+#ifndef AT1_VK_H
+#define AT1_VK_H
 
 #include <stddef.h>
 #include <stdint.h>
 
 /*
- * Ar tonelico renderer's private boundary between C++ resource owners and HAL.
+ * Ar tonelico Vulkan renderer. These declarations connect its C++ and Rust code.
  * Keep GPU objects live through their recording or submission owner.
  * Some declaration syntax is derived from WebGPU-Native contributors
- * (BSD-3-Clause) and gfx-rs contributors (MIT). See licenses/hal.
+ * (BSD-3-Clause) and gfx-rs contributors (MIT). See licenses/renderer.
  */
 
-#define AT1_HAL_COMMA ,
+#define AT1_VK_COMMA ,
 #if defined(__cplusplus)
-#define AT1_HAL_ENUM_ZERO_INIT(type) type(0)
-#define AT1_HAL_STRUCT_ZERO_INIT {}
-#define AT1_HAL_MAKE_INIT_STRUCT(type, value) (type value)
+#define AT1_VK_ENUM_ZERO_INIT(type) type(0)
+#define AT1_VK_STRUCT_ZERO_INIT {}
+#define AT1_VK_MAKE_INIT_STRUCT(type, value) (type value)
 #else
-#define AT1_HAL_ENUM_ZERO_INIT(type) (type)0
-#define AT1_HAL_STRUCT_ZERO_INIT {0}
-#define AT1_HAL_MAKE_INIT_STRUCT(type, value) ((type) value)
+#define AT1_VK_ENUM_ZERO_INIT(type) (type)0
+#define AT1_VK_STRUCT_ZERO_INIT {0}
+#define AT1_VK_MAKE_INIT_STRUCT(type, value) ((type) value)
 #endif
 
-struct At1HalDeviceInfo;
-struct At1HalDescriptorSetDescriptor;
-struct At1HalDescriptorSetEntry;
-struct At1HalDescriptorSetLayoutDescriptor;
-struct At1HalDescriptorSetLayoutEntry;
-struct At1HalBlendComponent;
-struct At1HalBlendState;
-struct At1HalBufferDescriptor;
-struct At1HalColor;
-struct At1HalColorTargetState;
-struct At1HalComputePipelineDescriptor;
-struct At1HalComputeState;
-struct At1HalConstantEntry;
-struct At1HalDepthStencilState;
-struct At1HalDeviceDescriptor;
-struct At1HalDeviceLostCallbackInfo;
-struct At1HalExtent3D;
-struct At1HalFragmentState;
-struct At1HalInstanceDescriptor;
-struct At1HalLimits;
-struct At1HalMultisampleState;
-struct At1HalOrigin3D;
-struct At1HalPassTimestampWrites;
-struct At1HalPipelineLayoutDescriptor;
-struct At1HalPrimitiveState;
-struct At1HalTimestampPoolDescriptor;
-struct At1HalSubmissionCallbackInfo;
-struct At1HalRenderPassColorAttachment;
-struct At1HalRenderPassDepthStencilAttachment;
-struct At1HalRenderPassDescriptor;
-struct At1HalRenderPipelineDescriptor;
-struct At1HalSamplerDescriptor;
-struct At1HalShaderModuleDescriptor;
-struct At1HalStencilFaceState;
-struct At1HalStringView;
-struct At1HalSurfaceCapabilities;
-struct At1HalSurfaceConfiguration;
-struct At1HalSurfaceDescriptor;
-struct At1HalSurfaceTexture;
-struct At1HalTexelCopyBufferInfo;
-struct At1HalTexelCopyBufferLayout;
-struct At1HalTexelCopyTextureInfo;
-struct At1HalTextureDescriptor;
-struct At1HalUncapturedErrorCallbackInfo;
-struct At1HalVertexAttribute;
-struct At1HalVertexBufferLayout;
-struct At1HalVertexState;
+struct At1VkDeviceInfo;
+struct At1VkDescriptorSetDescriptor;
+struct At1VkDescriptorSetEntry;
+struct At1VkDescriptorSetLayoutDescriptor;
+struct At1VkDescriptorSetLayoutEntry;
+struct At1VkBlendComponent;
+struct At1VkBlendState;
+struct At1VkBufferDescriptor;
+struct At1VkColor;
+struct At1VkColorTargetState;
+struct At1VkComputePipelineDescriptor;
+struct At1VkComputeState;
+struct At1VkConstantEntry;
+struct At1VkDepthStencilState;
+struct At1VkDeviceDescriptor;
+struct At1VkDeviceLostCallbackInfo;
+struct At1VkExtent3D;
+struct At1VkFragmentState;
+struct At1VkInstanceDescriptor;
+struct At1VkLimits;
+struct At1VkMultisampleState;
+struct At1VkOrigin3D;
+struct At1VkPassTimestampWrites;
+struct At1VkPipelineLayoutDescriptor;
+struct At1VkPrimitiveState;
+struct At1VkTimestampPoolDescriptor;
+struct At1VkSubmissionCallbackInfo;
+struct At1VkRenderPassColorAttachment;
+struct At1VkRenderPassDepthStencilAttachment;
+struct At1VkRenderPassDescriptor;
+struct At1VkRenderPipelineDescriptor;
+struct At1VkSamplerDescriptor;
+struct At1VkShaderModuleDescriptor;
+struct At1VkStencilFaceState;
+struct At1VkStringView;
+struct At1VkSurfaceCapabilities;
+struct At1VkSurfaceConfiguration;
+struct At1VkSurfaceDescriptor;
+struct At1VkSurfaceTexture;
+struct At1VkTexelCopyBufferInfo;
+struct At1VkTexelCopyBufferLayout;
+struct At1VkTexelCopyTextureInfo;
+struct At1VkTextureDescriptor;
+struct At1VkUncapturedErrorCallbackInfo;
+struct At1VkVertexAttribute;
+struct At1VkVertexBufferLayout;
+struct At1VkVertexState;
 
-#define AT1_HAL_TRUE (UINT32_C(1))
+#define AT1_VK_TRUE (UINT32_C(1))
 
-#define AT1_HAL_FALSE (UINT32_C(0))
+#define AT1_VK_FALSE (UINT32_C(0))
 
-#define AT1_HAL_COPY_STRIDE_UNDEFINED (UINT32_MAX)
+#define AT1_VK_COPY_STRIDE_UNDEFINED (UINT32_MAX)
 
-#define AT1_HAL_TIMESTAMP_POOL_INDEX_UNDEFINED (UINT32_MAX)
+#define AT1_VK_TIMESTAMP_POOL_INDEX_UNDEFINED (UINT32_MAX)
 
-#define AT1_HAL_STRLEN (SIZE_MAX)
+#define AT1_VK_STRLEN (SIZE_MAX)
 
-#define AT1_HAL_WHOLE_SIZE (UINT64_MAX)
+#define AT1_VK_WHOLE_SIZE (UINT64_MAX)
 
-typedef struct At1HalStringView {
+typedef struct At1VkStringView {
     char const * data;
     size_t length;
-} At1HalStringView;
+} At1VkStringView;
 
-#define AT1_HAL_STRING_VIEW_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalStringView, { \
-    NULL AT1_HAL_COMMA \
-    AT1_HAL_STRLEN AT1_HAL_COMMA \
+#define AT1_VK_STRING_VIEW_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkStringView, { \
+    NULL AT1_VK_COMMA \
+    AT1_VK_STRLEN AT1_VK_COMMA \
 })
 
-typedef uint64_t At1HalFlags;
+typedef uint64_t At1VkFlags;
 
-typedef uint32_t At1HalBool;
+typedef uint32_t At1VkBool;
 
-typedef struct At1HalDescriptorSetImpl* At1HalDescriptorSet;
+typedef struct At1VkDescriptorSetImpl* At1VkDescriptorSet;
 
-typedef struct At1HalDescriptorSetLayoutImpl* At1HalDescriptorSetLayout;
+typedef struct At1VkDescriptorSetLayoutImpl* At1VkDescriptorSetLayout;
 
-typedef struct At1HalBufferImpl* At1HalBuffer;
+typedef struct At1VkBufferImpl* At1VkBuffer;
 
-typedef struct At1HalCommandBufferImpl* At1HalCommandBuffer;
+typedef struct At1VkCommandBufferImpl* At1VkCommandBuffer;
 
-typedef struct At1HalEncoderImpl* At1HalEncoder;
+typedef struct At1VkEncoderImpl* At1VkEncoder;
 
-typedef struct At1HalComputePipelineImpl* At1HalComputePipeline;
+typedef struct At1VkComputePipelineImpl* At1VkComputePipeline;
 
-typedef struct At1HalDeviceImpl* At1HalDevice;
+typedef struct At1VkDeviceImpl* At1VkDevice;
 
-typedef struct At1HalInstanceImpl* At1HalInstance;
+typedef struct At1VkInstanceImpl* At1VkInstance;
 
-typedef struct At1HalPipelineLayoutImpl* At1HalPipelineLayout;
+typedef struct At1VkPipelineLayoutImpl* At1VkPipelineLayout;
 
-typedef struct At1HalTimestampPoolImpl* At1HalTimestampPool;
+typedef struct At1VkTimestampPoolImpl* At1VkTimestampPool;
 
-typedef struct At1HalRenderPassImpl* At1HalRenderPass;
+typedef struct At1VkRenderPassImpl* At1VkRenderPass;
 
-typedef struct At1HalRenderPipelineImpl* At1HalRenderPipeline;
+typedef struct At1VkRenderPipelineImpl* At1VkRenderPipeline;
 
-typedef struct At1HalSamplerImpl* At1HalSampler;
+typedef struct At1VkSamplerImpl* At1VkSampler;
 
-typedef struct At1HalShaderModuleImpl* At1HalShaderModule;
+typedef struct At1VkShaderModuleImpl* At1VkShaderModule;
 
-typedef struct At1HalSurfaceImpl* At1HalSurface;
+typedef struct At1VkSurfaceImpl* At1VkSurface;
 
-typedef struct At1HalTextureImpl* At1HalTexture;
+typedef struct At1VkTextureImpl* At1VkTexture;
 
-typedef struct At1HalTextureViewImpl* At1HalTextureView;
+typedef struct At1VkTextureViewImpl* At1VkTextureView;
 
-typedef enum At1HalDeviceType {
-    At1HalDeviceType_DiscreteGPU = 0x00000001,
-    At1HalDeviceType_IntegratedGPU = 0x00000002,
-    At1HalDeviceType_CPU = 0x00000003,
-    At1HalDeviceType_Unknown = 0x00000004,
+typedef enum At1VkDeviceType {
+    At1VkDeviceType_DiscreteGPU = 0x00000001,
+    At1VkDeviceType_IntegratedGPU = 0x00000002,
+    At1VkDeviceType_CPU = 0x00000003,
+    At1VkDeviceType_Unknown = 0x00000004,
 
-} At1HalDeviceType;
+} At1VkDeviceType;
 
-typedef enum At1HalAddressMode {
-    At1HalAddressMode_Undefined = 0x00000000,
-    At1HalAddressMode_ClampToEdge = 0x00000001,
-    At1HalAddressMode_Repeat = 0x00000002,
-    At1HalAddressMode_MirrorRepeat = 0x00000003,
+typedef enum At1VkAddressMode {
+    At1VkAddressMode_Undefined = 0x00000000,
+    At1VkAddressMode_ClampToEdge = 0x00000001,
+    At1VkAddressMode_Repeat = 0x00000002,
+    At1VkAddressMode_MirrorRepeat = 0x00000003,
 
-} At1HalAddressMode;
+} At1VkAddressMode;
 
-typedef enum At1HalBlendFactor {
-    At1HalBlendFactor_Undefined = 0x00000000,
-    At1HalBlendFactor_Zero = 0x00000001,
-    At1HalBlendFactor_One = 0x00000002,
-    At1HalBlendFactor_Src = 0x00000003,
-    At1HalBlendFactor_OneMinusSrc = 0x00000004,
-    At1HalBlendFactor_SrcAlpha = 0x00000005,
-    At1HalBlendFactor_OneMinusSrcAlpha = 0x00000006,
-    At1HalBlendFactor_Dst = 0x00000007,
-    At1HalBlendFactor_OneMinusDst = 0x00000008,
-    At1HalBlendFactor_DstAlpha = 0x00000009,
-    At1HalBlendFactor_OneMinusDstAlpha = 0x0000000A,
-    At1HalBlendFactor_SrcAlphaSaturated = 0x0000000B,
-    At1HalBlendFactor_Constant = 0x0000000C,
-    At1HalBlendFactor_OneMinusConstant = 0x0000000D,
-    At1HalBlendFactor_Src1 = 0x0000000E,
-    At1HalBlendFactor_OneMinusSrc1 = 0x0000000F,
-    At1HalBlendFactor_Src1Alpha = 0x00000010,
-    At1HalBlendFactor_OneMinusSrc1Alpha = 0x00000011,
+typedef enum At1VkBlendFactor {
+    At1VkBlendFactor_Undefined = 0x00000000,
+    At1VkBlendFactor_Zero = 0x00000001,
+    At1VkBlendFactor_One = 0x00000002,
+    At1VkBlendFactor_Src = 0x00000003,
+    At1VkBlendFactor_OneMinusSrc = 0x00000004,
+    At1VkBlendFactor_SrcAlpha = 0x00000005,
+    At1VkBlendFactor_OneMinusSrcAlpha = 0x00000006,
+    At1VkBlendFactor_Dst = 0x00000007,
+    At1VkBlendFactor_OneMinusDst = 0x00000008,
+    At1VkBlendFactor_DstAlpha = 0x00000009,
+    At1VkBlendFactor_OneMinusDstAlpha = 0x0000000A,
+    At1VkBlendFactor_SrcAlphaSaturated = 0x0000000B,
+    At1VkBlendFactor_Constant = 0x0000000C,
+    At1VkBlendFactor_OneMinusConstant = 0x0000000D,
+    At1VkBlendFactor_Src1 = 0x0000000E,
+    At1VkBlendFactor_OneMinusSrc1 = 0x0000000F,
+    At1VkBlendFactor_Src1Alpha = 0x00000010,
+    At1VkBlendFactor_OneMinusSrc1Alpha = 0x00000011,
 
-} At1HalBlendFactor;
+} At1VkBlendFactor;
 
-typedef enum At1HalBlendOperation {
-    At1HalBlendOperation_Undefined = 0x00000000,
-    At1HalBlendOperation_Add = 0x00000001,
-    At1HalBlendOperation_Subtract = 0x00000002,
-    At1HalBlendOperation_ReverseSubtract = 0x00000003,
-    At1HalBlendOperation_Min = 0x00000004,
-    At1HalBlendOperation_Max = 0x00000005,
+typedef enum At1VkBlendOperation {
+    At1VkBlendOperation_Undefined = 0x00000000,
+    At1VkBlendOperation_Add = 0x00000001,
+    At1VkBlendOperation_Subtract = 0x00000002,
+    At1VkBlendOperation_ReverseSubtract = 0x00000003,
+    At1VkBlendOperation_Min = 0x00000004,
+    At1VkBlendOperation_Max = 0x00000005,
 
-} At1HalBlendOperation;
+} At1VkBlendOperation;
 
 typedef enum At1VkBindingKind {
     At1VkBinding_Unspecified = 0,
@@ -196,690 +196,690 @@ typedef enum At1VkBindingKind {
     At1VkBinding_ReadWriteStorageImage,
 } At1VkBindingKind;
 
-typedef enum At1HalCompareFunction {
-    At1HalCompareFunction_Undefined = 0x00000000,
-    At1HalCompareFunction_Never = 0x00000001,
-    At1HalCompareFunction_Less = 0x00000002,
-    At1HalCompareFunction_Equal = 0x00000003,
-    At1HalCompareFunction_LessEqual = 0x00000004,
-    At1HalCompareFunction_Greater = 0x00000005,
-    At1HalCompareFunction_NotEqual = 0x00000006,
-    At1HalCompareFunction_GreaterEqual = 0x00000007,
-    At1HalCompareFunction_Always = 0x00000008,
+typedef enum At1VkCompareFunction {
+    At1VkCompareFunction_Undefined = 0x00000000,
+    At1VkCompareFunction_Never = 0x00000001,
+    At1VkCompareFunction_Less = 0x00000002,
+    At1VkCompareFunction_Equal = 0x00000003,
+    At1VkCompareFunction_LessEqual = 0x00000004,
+    At1VkCompareFunction_Greater = 0x00000005,
+    At1VkCompareFunction_NotEqual = 0x00000006,
+    At1VkCompareFunction_GreaterEqual = 0x00000007,
+    At1VkCompareFunction_Always = 0x00000008,
 
-} At1HalCompareFunction;
+} At1VkCompareFunction;
 
-typedef enum At1HalCompositeAlphaMode {
-    At1HalCompositeAlphaMode_Auto = 0x00000000,
-    At1HalCompositeAlphaMode_Opaque = 0x00000001,
-    At1HalCompositeAlphaMode_Premultiplied = 0x00000002,
-    At1HalCompositeAlphaMode_Unpremultiplied = 0x00000003,
-    At1HalCompositeAlphaMode_Inherit = 0x00000004,
+typedef enum At1VkCompositeAlphaMode {
+    At1VkCompositeAlphaMode_Auto = 0x00000000,
+    At1VkCompositeAlphaMode_Opaque = 0x00000001,
+    At1VkCompositeAlphaMode_Premultiplied = 0x00000002,
+    At1VkCompositeAlphaMode_Unpremultiplied = 0x00000003,
+    At1VkCompositeAlphaMode_Inherit = 0x00000004,
 
-} At1HalCompositeAlphaMode;
+} At1VkCompositeAlphaMode;
 
-typedef enum At1HalCullMode {
-    At1HalCullMode_Undefined = 0x00000000,
-    At1HalCullMode_None = 0x00000001,
-    At1HalCullMode_Front = 0x00000002,
-    At1HalCullMode_Back = 0x00000003,
+typedef enum At1VkCullMode {
+    At1VkCullMode_Undefined = 0x00000000,
+    At1VkCullMode_None = 0x00000001,
+    At1VkCullMode_Front = 0x00000002,
+    At1VkCullMode_Back = 0x00000003,
 
-} At1HalCullMode;
+} At1VkCullMode;
 
-typedef enum At1HalErrorType {
-    At1HalErrorType_Validation = 0x00000002,
-    At1HalErrorType_OutOfMemory = 0x00000003,
-    At1HalErrorType_Internal = 0x00000004,
+typedef enum At1VkErrorType {
+    At1VkErrorType_Validation = 0x00000002,
+    At1VkErrorType_OutOfMemory = 0x00000003,
+    At1VkErrorType_Internal = 0x00000004,
 
-} At1HalErrorType;
+} At1VkErrorType;
 
-typedef enum At1HalFeatureName {
-    At1HalFeatureName_TimestampQuery = 0x00000009,
-    At1HalFeatureName_TextureCompressionBC = 0x0000000B,
-    At1HalFeatureName_DualSourceBlending = 0x00000011,
-    At1HalFeatureName_PrimitiveIndex = 0x00000015,
-    At1HalFeatureName_IndirectFirstInstance = 0x00030025,
-    At1HalFeatureName_MultiDrawIndirectCount = 0x00030026,
-    At1HalFeatureName_DynamicColorState = 0x00030027,
+typedef enum At1VkFeatureName {
+    At1VkFeatureName_TimestampQuery = 0x00000009,
+    At1VkFeatureName_TextureCompressionBC = 0x0000000B,
+    At1VkFeatureName_DualSourceBlending = 0x00000011,
+    At1VkFeatureName_PrimitiveIndex = 0x00000015,
+    At1VkFeatureName_IndirectFirstInstance = 0x00030025,
+    At1VkFeatureName_MultiDrawIndirectCount = 0x00030026,
+    At1VkFeatureName_DynamicColorState = 0x00030027,
 
-} At1HalFeatureName;
+} At1VkFeatureName;
 
-typedef enum At1HalFilterMode {
-    At1HalFilterMode_Undefined = 0x00000000,
-    At1HalFilterMode_Nearest = 0x00000001,
-    At1HalFilterMode_Linear = 0x00000002,
+typedef enum At1VkFilterMode {
+    At1VkFilterMode_Undefined = 0x00000000,
+    At1VkFilterMode_Nearest = 0x00000001,
+    At1VkFilterMode_Linear = 0x00000002,
 
-} At1HalFilterMode;
+} At1VkFilterMode;
 
-typedef enum At1HalFrontFace {
-    At1HalFrontFace_Undefined = 0x00000000,
-    At1HalFrontFace_CCW = 0x00000001,
-    At1HalFrontFace_CW = 0x00000002,
+typedef enum At1VkFrontFace {
+    At1VkFrontFace_Undefined = 0x00000000,
+    At1VkFrontFace_CCW = 0x00000001,
+    At1VkFrontFace_CW = 0x00000002,
 
-} At1HalFrontFace;
+} At1VkFrontFace;
 
-typedef enum At1HalLoadOp {
-    At1HalLoadOp_Undefined = 0x00000000,
-    At1HalLoadOp_Load = 0x00000001,
-    At1HalLoadOp_Clear = 0x00000002,
+typedef enum At1VkLoadOp {
+    At1VkLoadOp_Undefined = 0x00000000,
+    At1VkLoadOp_Load = 0x00000001,
+    At1VkLoadOp_Clear = 0x00000002,
 
-} At1HalLoadOp;
+} At1VkLoadOp;
 
-typedef enum At1HalMipmapFilterMode {
-    At1HalMipmapFilterMode_Undefined = 0x00000000,
-    At1HalMipmapFilterMode_Linear = 0x00000002,
+typedef enum At1VkMipmapFilterMode {
+    At1VkMipmapFilterMode_Undefined = 0x00000000,
+    At1VkMipmapFilterMode_Linear = 0x00000002,
 
-} At1HalMipmapFilterMode;
+} At1VkMipmapFilterMode;
 
-typedef enum At1HalDevicePreference {
-    At1HalDevicePreference_HighPerformance = 0,
-    At1HalDevicePreference_LowPower = 1,
-    At1HalDevicePreference_Software = 2,
-} At1HalDevicePreference;
+typedef enum At1VkDevicePreference {
+    At1VkDevicePreference_HighPerformance = 0,
+    At1VkDevicePreference_LowPower = 1,
+    At1VkDevicePreference_Software = 2,
+} At1VkDevicePreference;
 
-typedef enum At1HalPresentMode {
-    At1HalPresentMode_Undefined = 0x00000000,
-    At1HalPresentMode_Fifo = 0x00000001,
-    At1HalPresentMode_FifoRelaxed = 0x00000002,
-    At1HalPresentMode_Immediate = 0x00000003,
-    At1HalPresentMode_Mailbox = 0x00000004,
+typedef enum At1VkPresentMode {
+    At1VkPresentMode_Undefined = 0x00000000,
+    At1VkPresentMode_Fifo = 0x00000001,
+    At1VkPresentMode_FifoRelaxed = 0x00000002,
+    At1VkPresentMode_Immediate = 0x00000003,
+    At1VkPresentMode_Mailbox = 0x00000004,
 
-} At1HalPresentMode;
+} At1VkPresentMode;
 
-typedef enum At1HalPrimitiveTopology {
-    At1HalPrimitiveTopology_Undefined = 0x00000000,
-    At1HalPrimitiveTopology_PointList = 0x00000001,
-    At1HalPrimitiveTopology_LineList = 0x00000002,
-    At1HalPrimitiveTopology_LineStrip = 0x00000003,
-    At1HalPrimitiveTopology_TriangleList = 0x00000004,
-    At1HalPrimitiveTopology_TriangleStrip = 0x00000005,
+typedef enum At1VkPrimitiveTopology {
+    At1VkPrimitiveTopology_Undefined = 0x00000000,
+    At1VkPrimitiveTopology_PointList = 0x00000001,
+    At1VkPrimitiveTopology_LineList = 0x00000002,
+    At1VkPrimitiveTopology_LineStrip = 0x00000003,
+    At1VkPrimitiveTopology_TriangleList = 0x00000004,
+    At1VkPrimitiveTopology_TriangleStrip = 0x00000005,
 
-} At1HalPrimitiveTopology;
-
-
-
-typedef enum At1HalSubmissionStatus {
-    At1HalSubmissionStatus_Success = 0x00000001,
-    At1HalSubmissionStatus_Error = 0x00000003,
-
-} At1HalSubmissionStatus;
+} At1VkPrimitiveTopology;
 
 
 
-typedef enum At1HalStatus {
-    At1HalStatus_Success = 0x00000001,
-    At1HalStatus_Error = 0x00000002,
-    At1HalStatus_Outdated = 0x00000003,
-    At1HalStatus_SurfaceLost = 0x00000004,
+typedef enum At1VkSubmissionStatus {
+    At1VkSubmissionStatus_Success = 0x00000001,
+    At1VkSubmissionStatus_Error = 0x00000003,
 
-} At1HalStatus;
-
-typedef enum At1HalStencilOperation {
-    At1HalStencilOperation_Undefined = 0x00000000,
-    At1HalStencilOperation_Keep = 0x00000001,
-    At1HalStencilOperation_Zero = 0x00000002,
-    At1HalStencilOperation_Replace = 0x00000003,
-    At1HalStencilOperation_Invert = 0x00000004,
-    At1HalStencilOperation_IncrementClamp = 0x00000005,
-    At1HalStencilOperation_DecrementClamp = 0x00000006,
-    At1HalStencilOperation_IncrementWrap = 0x00000007,
-    At1HalStencilOperation_DecrementWrap = 0x00000008,
-
-} At1HalStencilOperation;
+} At1VkSubmissionStatus;
 
 
 
-typedef enum At1HalStoreOp {
-    At1HalStoreOp_Undefined = 0x00000000,
-    At1HalStoreOp_Store = 0x00000001,
-    At1HalStoreOp_Discard = 0x00000002,
+typedef enum At1VkStatus {
+    At1VkStatus_Success = 0x00000001,
+    At1VkStatus_Error = 0x00000002,
+    At1VkStatus_Outdated = 0x00000003,
+    At1VkStatus_SurfaceLost = 0x00000004,
 
-} At1HalStoreOp;
+} At1VkStatus;
 
-typedef enum At1HalSurfaceGetCurrentTextureStatus {
-    At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal = 0x00000001,
-    At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal = 0x00000002,
-    At1HalSurfaceGetCurrentTextureStatus_Timeout = 0x00000003,
-    At1HalSurfaceGetCurrentTextureStatus_Outdated = 0x00000004,
-    At1HalSurfaceGetCurrentTextureStatus_Lost = 0x00000005,
-    At1HalSurfaceGetCurrentTextureStatus_Error = 0x00000006,
-    At1HalSurfaceGetCurrentTextureStatus_Occluded,
+typedef enum At1VkStencilOperation {
+    At1VkStencilOperation_Undefined = 0x00000000,
+    At1VkStencilOperation_Keep = 0x00000001,
+    At1VkStencilOperation_Zero = 0x00000002,
+    At1VkStencilOperation_Replace = 0x00000003,
+    At1VkStencilOperation_Invert = 0x00000004,
+    At1VkStencilOperation_IncrementClamp = 0x00000005,
+    At1VkStencilOperation_DecrementClamp = 0x00000006,
+    At1VkStencilOperation_IncrementWrap = 0x00000007,
+    At1VkStencilOperation_DecrementWrap = 0x00000008,
 
-} At1HalSurfaceGetCurrentTextureStatus;
-
-typedef enum At1HalTextureAspect {
-    At1HalTextureAspect_Undefined = 0x00000000,
-    At1HalTextureAspect_All = 0x00000001,
-    At1HalTextureAspect_StencilOnly = 0x00000002,
-    At1HalTextureAspect_DepthOnly = 0x00000003,
-
-} At1HalTextureAspect;
-
-typedef enum At1HalTextureFormat {
-    At1HalTextureFormat_Undefined = 0x00000000,
-    At1HalTextureFormat_R8Unorm = 0x00000001,
-    At1HalTextureFormat_R8Uint = 0x00000003,
-    At1HalTextureFormat_R16Uint = 0x00000007,
-    At1HalTextureFormat_R16Float = 0x00000009,
-    At1HalTextureFormat_RG8Unorm = 0x0000000A,
-    At1HalTextureFormat_R32Uint = 0x0000000F,
-    At1HalTextureFormat_RGBA8Unorm = 0x00000016,
-    At1HalTextureFormat_RGBA8UnormSrgb = 0x00000017,
-    At1HalTextureFormat_BGRA8Unorm = 0x0000001B,
-    At1HalTextureFormat_BGRA8UnormSrgb = 0x0000001C,
-    At1HalTextureFormat_RG32Float = 0x00000021,
-    At1HalTextureFormat_RG32Uint = 0x00000022,
-    At1HalTextureFormat_RGBA16Float = 0x00000028,
-    At1HalTextureFormat_RGBA32Float = 0x00000029,
-    At1HalTextureFormat_RGBA32Uint = 0x0000002A,
-    At1HalTextureFormat_Depth16Unorm = 0x0000002D,
-    At1HalTextureFormat_Depth24PlusStencil8 = 0x0000002F,
-    At1HalTextureFormat_Depth32Float = 0x00000030,
-    At1HalTextureFormat_Depth32FloatStencil8 = 0x00000031,
-    At1HalTextureFormat_BC1RGBAUnorm = 0x00000032,
-    At1HalTextureFormat_BC2RGBAUnorm = 0x00000034,
-    At1HalTextureFormat_BC3RGBAUnorm = 0x00000036,
-
-} At1HalTextureFormat;
+} At1VkStencilOperation;
 
 
 
-typedef enum At1HalTextureViewDimension {
-    At1HalTextureViewDimension_Undefined = 0x00000000,
-    At1HalTextureViewDimension_2D = 0x00000002,
-    At1HalTextureViewDimension_2DArray = 0x00000003,
+typedef enum At1VkStoreOp {
+    At1VkStoreOp_Undefined = 0x00000000,
+    At1VkStoreOp_Store = 0x00000001,
+    At1VkStoreOp_Discard = 0x00000002,
 
-} At1HalTextureViewDimension;
+} At1VkStoreOp;
 
-typedef enum At1HalVertexFormat {
-    At1HalVertexFormat_Float32 = 0x0000001C,
-    At1HalVertexFormat_Float32x2 = 0x0000001D,
-    At1HalVertexFormat_Float32x3 = 0x0000001E,
-    At1HalVertexFormat_Float32x4 = 0x0000001F,
-    At1HalVertexFormat_Uint32 = 0x00000020,
+typedef enum At1VkSurfaceGetCurrentTextureStatus {
+    At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal = 0x00000001,
+    At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal = 0x00000002,
+    At1VkSurfaceGetCurrentTextureStatus_Timeout = 0x00000003,
+    At1VkSurfaceGetCurrentTextureStatus_Outdated = 0x00000004,
+    At1VkSurfaceGetCurrentTextureStatus_Lost = 0x00000005,
+    At1VkSurfaceGetCurrentTextureStatus_Error = 0x00000006,
+    At1VkSurfaceGetCurrentTextureStatus_Occluded,
 
-} At1HalVertexFormat;
+} At1VkSurfaceGetCurrentTextureStatus;
 
-typedef enum At1HalVertexStepMode {
-    At1HalVertexStepMode_Undefined = 0x00000000,
-    At1HalVertexStepMode_Vertex = 0x00000001,
-    At1HalVertexStepMode_Instance = 0x00000002,
+typedef enum At1VkTextureAspect {
+    At1VkTextureAspect_Undefined = 0x00000000,
+    At1VkTextureAspect_All = 0x00000001,
+    At1VkTextureAspect_StencilOnly = 0x00000002,
+    At1VkTextureAspect_DepthOnly = 0x00000003,
 
-} At1HalVertexStepMode;
+} At1VkTextureAspect;
+
+typedef enum At1VkTextureFormat {
+    At1VkTextureFormat_Undefined = 0x00000000,
+    At1VkTextureFormat_R8Unorm = 0x00000001,
+    At1VkTextureFormat_R8Uint = 0x00000003,
+    At1VkTextureFormat_R16Uint = 0x00000007,
+    At1VkTextureFormat_R16Float = 0x00000009,
+    At1VkTextureFormat_RG8Unorm = 0x0000000A,
+    At1VkTextureFormat_R32Uint = 0x0000000F,
+    At1VkTextureFormat_RGBA8Unorm = 0x00000016,
+    At1VkTextureFormat_RGBA8UnormSrgb = 0x00000017,
+    At1VkTextureFormat_BGRA8Unorm = 0x0000001B,
+    At1VkTextureFormat_BGRA8UnormSrgb = 0x0000001C,
+    At1VkTextureFormat_RG32Float = 0x00000021,
+    At1VkTextureFormat_RG32Uint = 0x00000022,
+    At1VkTextureFormat_RGBA16Float = 0x00000028,
+    At1VkTextureFormat_RGBA32Float = 0x00000029,
+    At1VkTextureFormat_RGBA32Uint = 0x0000002A,
+    At1VkTextureFormat_Depth16Unorm = 0x0000002D,
+    At1VkTextureFormat_Depth24PlusStencil8 = 0x0000002F,
+    At1VkTextureFormat_Depth32Float = 0x00000030,
+    At1VkTextureFormat_Depth32FloatStencil8 = 0x00000031,
+    At1VkTextureFormat_BC1RGBAUnorm = 0x00000032,
+    At1VkTextureFormat_BC2RGBAUnorm = 0x00000034,
+    At1VkTextureFormat_BC3RGBAUnorm = 0x00000036,
+
+} At1VkTextureFormat;
+
+
+
+typedef enum At1VkTextureViewDimension {
+    At1VkTextureViewDimension_Undefined = 0x00000000,
+    At1VkTextureViewDimension_2D = 0x00000002,
+    At1VkTextureViewDimension_2DArray = 0x00000003,
+
+} At1VkTextureViewDimension;
+
+typedef enum At1VkVertexFormat {
+    At1VkVertexFormat_Float32 = 0x0000001C,
+    At1VkVertexFormat_Float32x2 = 0x0000001D,
+    At1VkVertexFormat_Float32x3 = 0x0000001E,
+    At1VkVertexFormat_Float32x4 = 0x0000001F,
+    At1VkVertexFormat_Uint32 = 0x00000020,
+
+} At1VkVertexFormat;
+
+typedef enum At1VkVertexStepMode {
+    At1VkVertexStepMode_Undefined = 0x00000000,
+    At1VkVertexStepMode_Vertex = 0x00000001,
+    At1VkVertexStepMode_Instance = 0x00000002,
+
+} At1VkVertexStepMode;
 
 /* Vulkan buffer usage, shader stage and image usage bits cross this boundary directly. */
-typedef uint32_t At1HalBufferUsage;
+typedef uint32_t At1VkBufferUsage;
 
-static const At1HalBufferUsage At1HalBufferUsage_None = 0x0;
+static const At1VkBufferUsage At1VkBufferUsage_None = 0x0;
 
-static const At1HalBufferUsage At1HalBufferUsage_CopySrc = 0x1;
+static const At1VkBufferUsage At1VkBufferUsage_CopySrc = 0x1;
 
-static const At1HalBufferUsage At1HalBufferUsage_CopyDst = 0x2;
+static const At1VkBufferUsage At1VkBufferUsage_CopyDst = 0x2;
 
-static const At1HalBufferUsage At1HalBufferUsage_Index = 0x40;
+static const At1VkBufferUsage At1VkBufferUsage_Index = 0x40;
 
-static const At1HalBufferUsage At1HalBufferUsage_Vertex = 0x80;
+static const At1VkBufferUsage At1VkBufferUsage_Vertex = 0x80;
 
-static const At1HalBufferUsage At1HalBufferUsage_Uniform = 0x10;
+static const At1VkBufferUsage At1VkBufferUsage_Uniform = 0x10;
 
-static const At1HalBufferUsage At1HalBufferUsage_Storage = 0x20;
+static const At1VkBufferUsage At1VkBufferUsage_Storage = 0x20;
 
-static const At1HalBufferUsage At1HalBufferUsage_Indirect = 0x100;
+static const At1VkBufferUsage At1VkBufferUsage_Indirect = 0x100;
 
-typedef At1HalFlags At1HalColorWriteMask;
+typedef At1VkFlags At1VkColorWriteMask;
 
-static const At1HalColorWriteMask At1HalColorWriteMask_None = 0x0000000000000000;
+static const At1VkColorWriteMask At1VkColorWriteMask_None = 0x0000000000000000;
 
-static const At1HalColorWriteMask At1HalColorWriteMask_Red = 0x0000000000000001;
+static const At1VkColorWriteMask At1VkColorWriteMask_Red = 0x0000000000000001;
 
-static const At1HalColorWriteMask At1HalColorWriteMask_Green = 0x0000000000000002;
+static const At1VkColorWriteMask At1VkColorWriteMask_Green = 0x0000000000000002;
 
-static const At1HalColorWriteMask At1HalColorWriteMask_Blue = 0x0000000000000004;
+static const At1VkColorWriteMask At1VkColorWriteMask_Blue = 0x0000000000000004;
 
-static const At1HalColorWriteMask At1HalColorWriteMask_All = 0x000000000000000F;
+static const At1VkColorWriteMask At1VkColorWriteMask_All = 0x000000000000000F;
 
-typedef uint32_t At1HalShaderStage;
+typedef uint32_t At1VkShaderStage;
 
-static const At1HalShaderStage At1HalShaderStage_None = 0x0;
+static const At1VkShaderStage At1VkShaderStage_None = 0x0;
 
-static const At1HalShaderStage At1HalShaderStage_Vertex = 0x1;
+static const At1VkShaderStage At1VkShaderStage_Vertex = 0x1;
 
-static const At1HalShaderStage At1HalShaderStage_Fragment = 0x10;
+static const At1VkShaderStage At1VkShaderStage_Fragment = 0x10;
 
-static const At1HalShaderStage At1HalShaderStage_Compute = 0x20;
+static const At1VkShaderStage At1VkShaderStage_Compute = 0x20;
 
-typedef uint32_t At1HalTextureUsage;
+typedef uint32_t At1VkTextureUsage;
 
-static const At1HalTextureUsage At1HalTextureUsage_None = 0x0;
+static const At1VkTextureUsage At1VkTextureUsage_None = 0x0;
 
-static const At1HalTextureUsage At1HalTextureUsage_CopySrc = 0x1;
+static const At1VkTextureUsage At1VkTextureUsage_CopySrc = 0x1;
 
-static const At1HalTextureUsage At1HalTextureUsage_CopyDst = 0x2;
+static const At1VkTextureUsage At1VkTextureUsage_CopyDst = 0x2;
 
-static const At1HalTextureUsage At1HalTextureUsage_TextureBinding = 0x4;
+static const At1VkTextureUsage At1VkTextureUsage_TextureBinding = 0x4;
 
-static const At1HalTextureUsage At1HalTextureUsage_StorageBinding = 0x8;
+static const At1VkTextureUsage At1VkTextureUsage_StorageBinding = 0x8;
 
-static const At1HalTextureUsage At1HalTextureUsage_RenderAttachment = 0x10;
+static const At1VkTextureUsage At1VkTextureUsage_RenderAttachment = 0x10;
 
-typedef void (*At1HalDeviceLostCallback)(At1HalDevice  device, At1HalStringView message, void* userdata1);
+typedef void (*At1VkDeviceLostCallback)(At1VkDevice  device, At1VkStringView message, void* userdata1);
 
-typedef void (*At1HalSubmissionCallback)(At1HalSubmissionStatus status, At1HalStringView message, void* userdata1);
+typedef void (*At1VkSubmissionCallback)(At1VkSubmissionStatus status, At1VkStringView message, void* userdata1);
 
-typedef void (*At1HalUncapturedErrorCallback)(At1HalDevice  device, At1HalErrorType type, At1HalStringView message, void* userdata1);
+typedef void (*At1VkUncapturedErrorCallback)(At1VkDevice  device, At1VkErrorType type, At1VkStringView message, void* userdata1);
 
-typedef struct At1HalDeviceLostCallbackInfo {
-    At1HalDeviceLostCallback callback;
+typedef struct At1VkDeviceLostCallbackInfo {
+    At1VkDeviceLostCallback callback;
     void* userdata1;
-} At1HalDeviceLostCallbackInfo;
+} At1VkDeviceLostCallbackInfo;
 
-#define AT1_HAL_DEVICE_LOST_CALLBACK_INFO_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalDeviceLostCallbackInfo, { \
-    NULL AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
+#define AT1_VK_DEVICE_LOST_CALLBACK_INFO_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkDeviceLostCallbackInfo, { \
+    NULL AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
 })
 
-typedef struct At1HalSubmissionCallbackInfo {
-    At1HalSubmissionCallback callback;
+typedef struct At1VkSubmissionCallbackInfo {
+    At1VkSubmissionCallback callback;
     void* userdata1;
-} At1HalSubmissionCallbackInfo;
+} At1VkSubmissionCallbackInfo;
 
-#define AT1_HAL_SUBMISSION_CALLBACK_INFO_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalSubmissionCallbackInfo, { \
-    NULL AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
+#define AT1_VK_SUBMISSION_CALLBACK_INFO_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkSubmissionCallbackInfo, { \
+    NULL AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
 })
 
-typedef struct At1HalUncapturedErrorCallbackInfo {
-    At1HalUncapturedErrorCallback callback;
+typedef struct At1VkUncapturedErrorCallbackInfo {
+    At1VkUncapturedErrorCallback callback;
     void* userdata1;
-} At1HalUncapturedErrorCallbackInfo;
+} At1VkUncapturedErrorCallbackInfo;
 
-#define AT1_HAL_UNCAPTURED_ERROR_CALLBACK_INFO_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalUncapturedErrorCallbackInfo, { \
-    NULL AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
+#define AT1_VK_UNCAPTURED_ERROR_CALLBACK_INFO_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkUncapturedErrorCallbackInfo, { \
+    NULL AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
 })
 
 /* Views borrow stable device-owned metadata until the device is released. */
-typedef struct At1HalDeviceInfo {
-    At1HalStringView device;
-    At1HalStringView description;
-    At1HalDeviceType deviceType;
+typedef struct At1VkDeviceInfo {
+    At1VkStringView device;
+    At1VkStringView description;
+    At1VkDeviceType deviceType;
     uint32_t vendorID;
     uint32_t deviceID;
     uint32_t apiVersion;
-} At1HalDeviceInfo;
+} At1VkDeviceInfo;
 
-#define AT1_HAL_DEVICE_INFO_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalDeviceInfo, { \
-    AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
-    AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
-    AT1_HAL_ENUM_ZERO_INIT(At1HalDeviceType) AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA 0 AT1_HAL_COMMA 0 AT1_HAL_COMMA \
+#define AT1_VK_DEVICE_INFO_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkDeviceInfo, { \
+    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
+    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
+    AT1_VK_ENUM_ZERO_INIT(At1VkDeviceType) AT1_VK_COMMA \
+    0 AT1_VK_COMMA 0 AT1_VK_COMMA 0 AT1_VK_COMMA \
 })
 
-typedef struct At1HalBlendComponent {
-    At1HalBlendOperation operation;
-    At1HalBlendFactor srcFactor;
-    At1HalBlendFactor dstFactor;
-} At1HalBlendComponent;
+typedef struct At1VkBlendComponent {
+    At1VkBlendOperation operation;
+    At1VkBlendFactor srcFactor;
+    At1VkBlendFactor dstFactor;
+} At1VkBlendComponent;
 
-#define AT1_HAL_BLEND_COMPONENT_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalBlendComponent, { \
-    At1HalBlendOperation_Undefined AT1_HAL_COMMA \
-    At1HalBlendFactor_Undefined AT1_HAL_COMMA \
-    At1HalBlendFactor_Undefined AT1_HAL_COMMA \
+#define AT1_VK_BLEND_COMPONENT_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkBlendComponent, { \
+    At1VkBlendOperation_Undefined AT1_VK_COMMA \
+    At1VkBlendFactor_Undefined AT1_VK_COMMA \
+    At1VkBlendFactor_Undefined AT1_VK_COMMA \
 })
 
 /* Placement is an owner decision, independent of Vulkan usage flags. Host
  * pointers stay mapped for the resource lifetime. Synchronize before reusing a
  * range; non-coherent ranges must be isolated at nonCoherentAtomSize. */
-typedef enum At1HalMemory {
-    At1HalMemory_Device = 0,
-    At1HalMemory_Upload = 1,
-    At1HalMemory_Readback = 2,
-} At1HalMemory;
+typedef enum At1VkMemory {
+    At1VkMemory_Device = 0,
+    At1VkMemory_Upload = 1,
+    At1VkMemory_Readback = 2,
+} At1VkMemory;
 
-typedef struct At1HalBufferDescriptor {
-    At1HalStringView label;
-    At1HalBufferUsage usage;
-    At1HalMemory memory;
+typedef struct At1VkBufferDescriptor {
+    At1VkStringView label;
+    At1VkBufferUsage usage;
+    At1VkMemory memory;
     uint64_t size;
-} At1HalBufferDescriptor;
+} At1VkBufferDescriptor;
 
-#define AT1_HAL_BUFFER_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalBufferDescriptor, { \
-    AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
-    At1HalBufferUsage_None AT1_HAL_COMMA \
-    At1HalMemory_Device AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
+#define AT1_VK_BUFFER_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkBufferDescriptor, { \
+    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
+    At1VkBufferUsage_None AT1_VK_COMMA \
+    At1VkMemory_Device AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
 })
 
-typedef struct At1HalColor {
+typedef struct At1VkColor {
     double r;
     double g;
     double b;
     double a;
-} At1HalColor;
+} At1VkColor;
 
-#define AT1_HAL_COLOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalColor, { \
-    0. AT1_HAL_COMMA \
-    0. AT1_HAL_COMMA \
-    0. AT1_HAL_COMMA \
-    0. AT1_HAL_COMMA \
+#define AT1_VK_COLOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkColor, { \
+    0. AT1_VK_COMMA \
+    0. AT1_VK_COMMA \
+    0. AT1_VK_COMMA \
+    0. AT1_VK_COMMA \
 })
 
-typedef struct At1HalConstantEntry {
-    At1HalStringView key;
+typedef struct At1VkConstantEntry {
+    At1VkStringView key;
     double value;
-} At1HalConstantEntry;
+} At1VkConstantEntry;
 
-typedef struct At1HalExtent3D {
+typedef struct At1VkExtent3D {
     uint32_t width;
     uint32_t height;
     uint32_t depthOrArrayLayers;
-} At1HalExtent3D;
+} At1VkExtent3D;
 
-#define AT1_HAL_EXTENT_3D_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalExtent3D, { \
-    0 AT1_HAL_COMMA \
-    1 AT1_HAL_COMMA \
-    1 AT1_HAL_COMMA \
+#define AT1_VK_EXTENT_3D_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkExtent3D, { \
+    0 AT1_VK_COMMA \
+    1 AT1_VK_COMMA \
+    1 AT1_VK_COMMA \
 })
 
-typedef struct At1HalMultisampleState {
+typedef struct At1VkMultisampleState {
     uint32_t count;
     uint32_t mask;
-    At1HalBool alphaToCoverageEnabled;
-} At1HalMultisampleState;
+    At1VkBool alphaToCoverageEnabled;
+} At1VkMultisampleState;
 
-#define AT1_HAL_MULTISAMPLE_STATE_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalMultisampleState, { \
-    1 AT1_HAL_COMMA \
-    0xFFFFFFFF AT1_HAL_COMMA \
-    AT1_HAL_FALSE AT1_HAL_COMMA \
+#define AT1_VK_MULTISAMPLE_STATE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkMultisampleState, { \
+    1 AT1_VK_COMMA \
+    0xFFFFFFFF AT1_VK_COMMA \
+    AT1_VK_FALSE AT1_VK_COMMA \
 })
 
-typedef struct At1HalOrigin3D {
+typedef struct At1VkOrigin3D {
     uint32_t x;
     uint32_t y;
     uint32_t z;
-} At1HalOrigin3D;
+} At1VkOrigin3D;
 
-#define AT1_HAL_ORIGIN_3D_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalOrigin3D, { \
-    0 AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
+#define AT1_VK_ORIGIN_3D_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkOrigin3D, { \
+    0 AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
 })
 
-typedef struct At1HalPassTimestampWrites {
-    At1HalTimestampPool timestampPool;
+typedef struct At1VkPassTimestampWrites {
+    At1VkTimestampPool timestampPool;
     uint32_t beginningOfPassWriteIndex;
     uint32_t endOfPassWriteIndex;
-} At1HalPassTimestampWrites;
+} At1VkPassTimestampWrites;
 
-typedef struct At1HalPipelineLayoutDescriptor {
-    At1HalStringView label;
+typedef struct At1VkPipelineLayoutDescriptor {
+    At1VkStringView label;
     size_t descriptorSetLayoutCount;
-    At1HalDescriptorSetLayout const * descriptorSetLayouts;
+    At1VkDescriptorSetLayout const * descriptorSetLayouts;
     uint32_t pushConstantBytes;
-} At1HalPipelineLayoutDescriptor;
+} At1VkPipelineLayoutDescriptor;
 
-#define AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalPipelineLayoutDescriptor, { \
-    AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
+#define AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkPipelineLayoutDescriptor, { \
+    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
 })
 
-typedef struct At1HalPrimitiveState {
-    At1HalPrimitiveTopology topology;
-    At1HalFrontFace frontFace;
-    At1HalCullMode cullMode;
-} At1HalPrimitiveState;
+typedef struct At1VkPrimitiveState {
+    At1VkPrimitiveTopology topology;
+    At1VkFrontFace frontFace;
+    At1VkCullMode cullMode;
+} At1VkPrimitiveState;
 
-#define AT1_HAL_PRIMITIVE_STATE_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalPrimitiveState, { \
-    At1HalPrimitiveTopology_Undefined AT1_HAL_COMMA \
-    At1HalFrontFace_Undefined AT1_HAL_COMMA \
-    At1HalCullMode_Undefined AT1_HAL_COMMA \
+#define AT1_VK_PRIMITIVE_STATE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkPrimitiveState, { \
+    At1VkPrimitiveTopology_Undefined AT1_VK_COMMA \
+    At1VkFrontFace_Undefined AT1_VK_COMMA \
+    At1VkCullMode_Undefined AT1_VK_COMMA \
 })
 
-typedef struct At1HalTimestampPoolDescriptor {
-    At1HalStringView label;
+typedef struct At1VkTimestampPoolDescriptor {
+    At1VkStringView label;
     uint32_t count;
-} At1HalTimestampPoolDescriptor;
+} At1VkTimestampPoolDescriptor;
 
-#define AT1_HAL_TIMESTAMP_POOL_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalTimestampPoolDescriptor, { \
-    AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
+#define AT1_VK_TIMESTAMP_POOL_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkTimestampPoolDescriptor, { \
+    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
 })
 
-typedef struct At1HalRenderPassDepthStencilAttachment {
-    At1HalTextureView view;
-    At1HalLoadOp depthLoadOp;
-    At1HalStoreOp depthStoreOp;
+typedef struct At1VkRenderPassDepthStencilAttachment {
+    At1VkTextureView view;
+    At1VkLoadOp depthLoadOp;
+    At1VkStoreOp depthStoreOp;
     float depthClearValue;
-    At1HalBool depthReadOnly;
-    At1HalLoadOp stencilLoadOp;
-    At1HalStoreOp stencilStoreOp;
+    At1VkBool depthReadOnly;
+    At1VkLoadOp stencilLoadOp;
+    At1VkStoreOp stencilStoreOp;
     uint32_t stencilClearValue;
-    At1HalBool stencilReadOnly;
-} At1HalRenderPassDepthStencilAttachment;
+    At1VkBool stencilReadOnly;
+} At1VkRenderPassDepthStencilAttachment;
 
-#define AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalRenderPassDepthStencilAttachment, { \
-    NULL AT1_HAL_COMMA \
-    At1HalLoadOp_Undefined AT1_HAL_COMMA \
-    At1HalStoreOp_Undefined AT1_HAL_COMMA \
-    0.0f AT1_HAL_COMMA \
-    AT1_HAL_FALSE AT1_HAL_COMMA \
-    At1HalLoadOp_Undefined AT1_HAL_COMMA \
-    At1HalStoreOp_Undefined AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
-    AT1_HAL_FALSE AT1_HAL_COMMA \
+#define AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkRenderPassDepthStencilAttachment, { \
+    NULL AT1_VK_COMMA \
+    At1VkLoadOp_Undefined AT1_VK_COMMA \
+    At1VkStoreOp_Undefined AT1_VK_COMMA \
+    0.0f AT1_VK_COMMA \
+    AT1_VK_FALSE AT1_VK_COMMA \
+    At1VkLoadOp_Undefined AT1_VK_COMMA \
+    At1VkStoreOp_Undefined AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
+    AT1_VK_FALSE AT1_VK_COMMA \
 })
 
-typedef struct At1HalSamplerDescriptor {
-    At1HalStringView label;
-    At1HalAddressMode addressModeU;
-    At1HalAddressMode addressModeV;
-    At1HalAddressMode addressModeW;
-    At1HalFilterMode magFilter;
-    At1HalFilterMode minFilter;
-    At1HalMipmapFilterMode mipmapFilter;
+typedef struct At1VkSamplerDescriptor {
+    At1VkStringView label;
+    At1VkAddressMode addressModeU;
+    At1VkAddressMode addressModeV;
+    At1VkAddressMode addressModeW;
+    At1VkFilterMode magFilter;
+    At1VkFilterMode minFilter;
+    At1VkMipmapFilterMode mipmapFilter;
     float lodMinClamp;
     float lodMaxClamp;
-    At1HalCompareFunction compare;
+    At1VkCompareFunction compare;
     uint16_t maxAnisotropy;
-} At1HalSamplerDescriptor;
+} At1VkSamplerDescriptor;
 
-#define AT1_HAL_SAMPLER_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalSamplerDescriptor, { \
-    AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
-    At1HalAddressMode_Undefined AT1_HAL_COMMA \
-    At1HalAddressMode_Undefined AT1_HAL_COMMA \
-    At1HalAddressMode_Undefined AT1_HAL_COMMA \
-    At1HalFilterMode_Undefined AT1_HAL_COMMA \
-    At1HalFilterMode_Undefined AT1_HAL_COMMA \
-    At1HalMipmapFilterMode_Undefined AT1_HAL_COMMA \
-    0.f AT1_HAL_COMMA \
-    32.f AT1_HAL_COMMA \
-    At1HalCompareFunction_Undefined AT1_HAL_COMMA \
-    1 AT1_HAL_COMMA \
+#define AT1_VK_SAMPLER_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkSamplerDescriptor, { \
+    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
+    At1VkAddressMode_Undefined AT1_VK_COMMA \
+    At1VkAddressMode_Undefined AT1_VK_COMMA \
+    At1VkAddressMode_Undefined AT1_VK_COMMA \
+    At1VkFilterMode_Undefined AT1_VK_COMMA \
+    At1VkFilterMode_Undefined AT1_VK_COMMA \
+    At1VkMipmapFilterMode_Undefined AT1_VK_COMMA \
+    0.f AT1_VK_COMMA \
+    32.f AT1_VK_COMMA \
+    At1VkCompareFunction_Undefined AT1_VK_COMMA \
+    1 AT1_VK_COMMA \
 })
 
-typedef struct At1HalStencilFaceState {
-    At1HalCompareFunction compare;
-    At1HalStencilOperation failOp;
-    At1HalStencilOperation depthFailOp;
-    At1HalStencilOperation passOp;
-} At1HalStencilFaceState;
+typedef struct At1VkStencilFaceState {
+    At1VkCompareFunction compare;
+    At1VkStencilOperation failOp;
+    At1VkStencilOperation depthFailOp;
+    At1VkStencilOperation passOp;
+} At1VkStencilFaceState;
 
-#define AT1_HAL_STENCIL_FACE_STATE_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalStencilFaceState, { \
-    At1HalCompareFunction_Undefined AT1_HAL_COMMA \
-    At1HalStencilOperation_Undefined AT1_HAL_COMMA \
-    At1HalStencilOperation_Undefined AT1_HAL_COMMA \
-    At1HalStencilOperation_Undefined AT1_HAL_COMMA \
+#define AT1_VK_STENCIL_FACE_STATE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkStencilFaceState, { \
+    At1VkCompareFunction_Undefined AT1_VK_COMMA \
+    At1VkStencilOperation_Undefined AT1_VK_COMMA \
+    At1VkStencilOperation_Undefined AT1_VK_COMMA \
+    At1VkStencilOperation_Undefined AT1_VK_COMMA \
 })
 
-typedef struct At1HalSurfaceCapabilities {
-    At1HalTextureUsage usages;
+typedef struct At1VkSurfaceCapabilities {
+    At1VkTextureUsage usages;
     size_t formatCount;
-    At1HalTextureFormat const * formats;
+    At1VkTextureFormat const * formats;
     size_t presentModeCount;
-    At1HalPresentMode const * presentModes;
+    At1VkPresentMode const * presentModes;
     size_t alphaModeCount;
-    At1HalCompositeAlphaMode const * alphaModes;
-} At1HalSurfaceCapabilities;
+    At1VkCompositeAlphaMode const * alphaModes;
+} At1VkSurfaceCapabilities;
 
-#define AT1_HAL_SURFACE_CAPABILITIES_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalSurfaceCapabilities, { \
-    At1HalTextureUsage_None AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
+#define AT1_VK_SURFACE_CAPABILITIES_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkSurfaceCapabilities, { \
+    At1VkTextureUsage_None AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
 })
 
-typedef struct At1HalSurfaceConfiguration {
+typedef struct At1VkSurfaceConfiguration {
     uint32_t maximumFrameLatency;
-    At1HalDevice device;
-    At1HalTextureFormat format;
-    At1HalTextureUsage usage;
+    At1VkDevice device;
+    At1VkTextureFormat format;
+    At1VkTextureUsage usage;
     uint32_t width;
     uint32_t height;
-    At1HalCompositeAlphaMode alphaMode;
-    At1HalPresentMode presentMode;
-} At1HalSurfaceConfiguration;
+    At1VkCompositeAlphaMode alphaMode;
+    At1VkPresentMode presentMode;
+} At1VkSurfaceConfiguration;
 
-#define AT1_HAL_SURFACE_CONFIGURATION_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalSurfaceConfiguration, { \
-    2 AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
-    At1HalTextureFormat_Undefined AT1_HAL_COMMA \
-    At1HalTextureUsage_RenderAttachment AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
-    At1HalCompositeAlphaMode_Auto AT1_HAL_COMMA \
-    At1HalPresentMode_Undefined AT1_HAL_COMMA \
+#define AT1_VK_SURFACE_CONFIGURATION_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkSurfaceConfiguration, { \
+    2 AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
+    At1VkTextureFormat_Undefined AT1_VK_COMMA \
+    At1VkTextureUsage_RenderAttachment AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
+    At1VkCompositeAlphaMode_Auto AT1_VK_COMMA \
+    At1VkPresentMode_Undefined AT1_VK_COMMA \
 })
 
-typedef struct At1HalSurfaceTexture {
-    At1HalTexture texture;
-    At1HalSurfaceGetCurrentTextureStatus status;
-} At1HalSurfaceTexture;
+typedef struct At1VkSurfaceTexture {
+    At1VkTexture texture;
+    At1VkSurfaceGetCurrentTextureStatus status;
+} At1VkSurfaceTexture;
 
-#define AT1_HAL_SURFACE_TEXTURE_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalSurfaceTexture, { \
-    NULL AT1_HAL_COMMA \
-    AT1_HAL_ENUM_ZERO_INIT(At1HalSurfaceGetCurrentTextureStatus) AT1_HAL_COMMA \
+#define AT1_VK_SURFACE_TEXTURE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkSurfaceTexture, { \
+    NULL AT1_VK_COMMA \
+    AT1_VK_ENUM_ZERO_INIT(At1VkSurfaceGetCurrentTextureStatus) AT1_VK_COMMA \
 })
 
-typedef struct At1HalTexelCopyBufferLayout {
+typedef struct At1VkTexelCopyBufferLayout {
     uint64_t offset;
     uint32_t bytesPerRow;
     uint32_t rowsPerImage;
-} At1HalTexelCopyBufferLayout;
+} At1VkTexelCopyBufferLayout;
 
-#define AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalTexelCopyBufferLayout, { \
-    0 AT1_HAL_COMMA \
-    AT1_HAL_COPY_STRIDE_UNDEFINED AT1_HAL_COMMA \
-    AT1_HAL_COPY_STRIDE_UNDEFINED AT1_HAL_COMMA \
+#define AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkTexelCopyBufferLayout, { \
+    0 AT1_VK_COMMA \
+    AT1_VK_COPY_STRIDE_UNDEFINED AT1_VK_COMMA \
+    AT1_VK_COPY_STRIDE_UNDEFINED AT1_VK_COMMA \
 })
 
-typedef struct At1HalVertexAttribute {
-    At1HalVertexFormat format;
+typedef struct At1VkVertexAttribute {
+    At1VkVertexFormat format;
     uint64_t offset;
     uint32_t shaderLocation;
-} At1HalVertexAttribute;
+} At1VkVertexAttribute;
 
-#define AT1_HAL_VERTEX_ATTRIBUTE_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalVertexAttribute, { \
-    AT1_HAL_ENUM_ZERO_INIT(At1HalVertexFormat) AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
+#define AT1_VK_VERTEX_ATTRIBUTE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkVertexAttribute, { \
+    AT1_VK_ENUM_ZERO_INIT(At1VkVertexFormat) AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
 })
 
-typedef struct At1HalDescriptorSetEntry {
+typedef struct At1VkDescriptorSetEntry {
     uint32_t binding;
-    At1HalBuffer buffer;
+    At1VkBuffer buffer;
     uint64_t offset;
     uint64_t size;
-    At1HalSampler sampler;
-    At1HalTextureView textureView;
-} At1HalDescriptorSetEntry;
+    At1VkSampler sampler;
+    At1VkTextureView textureView;
+} At1VkDescriptorSetEntry;
 
-#define AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalDescriptorSetEntry, { \
-    0 AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
-    AT1_HAL_WHOLE_SIZE AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
+#define AT1_VK_DESCRIPTOR_SET_ENTRY_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkDescriptorSetEntry, { \
+    0 AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
+    AT1_VK_WHOLE_SIZE AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
 })
 
-typedef struct At1HalDescriptorSetLayoutEntry {
+typedef struct At1VkDescriptorSetLayoutEntry {
     uint32_t binding;
-    At1HalShaderStage visibility;
+    At1VkShaderStage visibility;
     At1VkBindingKind kind;
-    At1HalBool hasDynamicOffset;
+    At1VkBool hasDynamicOffset;
     uint64_t minBindingSize;
-    At1HalTextureViewDimension viewDimension;
-    At1HalTextureFormat storageFormat;
-    At1HalBool multisampled;
-} At1HalDescriptorSetLayoutEntry;
+    At1VkTextureViewDimension viewDimension;
+    At1VkTextureFormat storageFormat;
+    At1VkBool multisampled;
+} At1VkDescriptorSetLayoutEntry;
 
-#define AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalDescriptorSetLayoutEntry, { \
-    0 AT1_HAL_COMMA \
-    At1HalShaderStage_None AT1_HAL_COMMA \
-    At1VkBinding_Unspecified AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA 0 AT1_HAL_COMMA \
-    At1HalTextureViewDimension_Undefined AT1_HAL_COMMA \
-    At1HalTextureFormat_Undefined AT1_HAL_COMMA 0 AT1_HAL_COMMA \
+#define AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkDescriptorSetLayoutEntry, { \
+    0 AT1_VK_COMMA \
+    At1VkShaderStage_None AT1_VK_COMMA \
+    At1VkBinding_Unspecified AT1_VK_COMMA \
+    0 AT1_VK_COMMA 0 AT1_VK_COMMA \
+    At1VkTextureViewDimension_Undefined AT1_VK_COMMA \
+    At1VkTextureFormat_Undefined AT1_VK_COMMA 0 AT1_VK_COMMA \
 })
 
-typedef struct At1HalBlendState {
-    At1HalBlendComponent color;
-    At1HalBlendComponent alpha;
-} At1HalBlendState;
+typedef struct At1VkBlendState {
+    At1VkBlendComponent color;
+    At1VkBlendComponent alpha;
+} At1VkBlendState;
 
-#define AT1_HAL_BLEND_STATE_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalBlendState, { \
-    AT1_HAL_BLEND_COMPONENT_INIT AT1_HAL_COMMA \
-    AT1_HAL_BLEND_COMPONENT_INIT AT1_HAL_COMMA \
+#define AT1_VK_BLEND_STATE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkBlendState, { \
+    AT1_VK_BLEND_COMPONENT_INIT AT1_VK_COMMA \
+    AT1_VK_BLEND_COMPONENT_INIT AT1_VK_COMMA \
 })
 
-typedef struct At1HalComputeState {
-    At1HalShaderModule module;
-    At1HalStringView entryPoint;
+typedef struct At1VkComputeState {
+    At1VkShaderModule module;
+    At1VkStringView entryPoint;
     size_t constantCount;
-    At1HalConstantEntry const * constants;
-} At1HalComputeState;
+    At1VkConstantEntry const * constants;
+} At1VkComputeState;
 
-#define AT1_HAL_COMPUTE_STATE_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalComputeState, { \
-    NULL AT1_HAL_COMMA \
-    AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
+#define AT1_VK_COMPUTE_STATE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkComputeState, { \
+    NULL AT1_VK_COMMA \
+    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
 })
 
-typedef struct At1HalDepthStencilState {
-    At1HalTextureFormat format;
-    At1HalBool depthWriteEnabled;
-    At1HalCompareFunction depthCompare;
-    At1HalStencilFaceState stencilFront;
-    At1HalStencilFaceState stencilBack;
+typedef struct At1VkDepthStencilState {
+    At1VkTextureFormat format;
+    At1VkBool depthWriteEnabled;
+    At1VkCompareFunction depthCompare;
+    At1VkStencilFaceState stencilFront;
+    At1VkStencilFaceState stencilBack;
     uint32_t stencilReadMask;
     uint32_t stencilWriteMask;
-} At1HalDepthStencilState;
+} At1VkDepthStencilState;
 
-#define AT1_HAL_DEPTH_STENCIL_STATE_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalDepthStencilState, { \
-    At1HalTextureFormat_Undefined AT1_HAL_COMMA \
-    AT1_HAL_FALSE AT1_HAL_COMMA \
-    At1HalCompareFunction_Undefined AT1_HAL_COMMA \
-    AT1_HAL_STENCIL_FACE_STATE_INIT AT1_HAL_COMMA \
-    AT1_HAL_STENCIL_FACE_STATE_INIT AT1_HAL_COMMA \
-    0xFFFFFFFF AT1_HAL_COMMA \
-    0xFFFFFFFF AT1_HAL_COMMA \
+#define AT1_VK_DEPTH_STENCIL_STATE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkDepthStencilState, { \
+    At1VkTextureFormat_Undefined AT1_VK_COMMA \
+    AT1_VK_FALSE AT1_VK_COMMA \
+    At1VkCompareFunction_Undefined AT1_VK_COMMA \
+    AT1_VK_STENCIL_FACE_STATE_INIT AT1_VK_COMMA \
+    AT1_VK_STENCIL_FACE_STATE_INIT AT1_VK_COMMA \
+    0xFFFFFFFF AT1_VK_COMMA \
+    0xFFFFFFFF AT1_VK_COMMA \
 })
 
-typedef struct At1HalInstanceDescriptor {
+typedef struct At1VkInstanceDescriptor {
     uint64_t flags;
-} At1HalInstanceDescriptor;
+} At1VkInstanceDescriptor;
 
-#define AT1_HAL_INSTANCE_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalInstanceDescriptor, { \
-    0 AT1_HAL_COMMA \
+#define AT1_VK_INSTANCE_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkInstanceDescriptor, { \
+    0 AT1_VK_COMMA \
 })
 
-typedef struct At1HalLimits {
+typedef struct At1VkLimits {
     uint64_t nonCoherentAtomSize;
     uint32_t maxTextureDimension2D;
     uint32_t maxTextureArrayLayers;
@@ -901,471 +901,471 @@ typedef struct At1HalLimits {
     uint32_t maxComputeWorkgroupSizeY;
     uint32_t maxComputeWorkgroupSizeZ;
     uint32_t maxComputeWorkgroupsPerDimension;
-} At1HalLimits;
+} At1VkLimits;
 
-#define AT1_HAL_LIMITS_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalLimits, AT1_HAL_STRUCT_ZERO_INIT)
+#define AT1_VK_LIMITS_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkLimits, AT1_VK_STRUCT_ZERO_INIT)
 
-typedef struct At1HalRenderPassColorAttachment {
-    At1HalTextureView view;
-    At1HalTextureView resolveTarget;
-    At1HalLoadOp loadOp;
-    At1HalStoreOp storeOp;
-    At1HalColor clearValue;
-} At1HalRenderPassColorAttachment;
+typedef struct At1VkRenderPassColorAttachment {
+    At1VkTextureView view;
+    At1VkTextureView resolveTarget;
+    At1VkLoadOp loadOp;
+    At1VkStoreOp storeOp;
+    At1VkColor clearValue;
+} At1VkRenderPassColorAttachment;
 
-#define AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalRenderPassColorAttachment, { \
-    NULL AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
-    At1HalLoadOp_Undefined AT1_HAL_COMMA \
-    At1HalStoreOp_Undefined AT1_HAL_COMMA \
-    AT1_HAL_COLOR_INIT AT1_HAL_COMMA \
+#define AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkRenderPassColorAttachment, { \
+    NULL AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
+    At1VkLoadOp_Undefined AT1_VK_COMMA \
+    At1VkStoreOp_Undefined AT1_VK_COMMA \
+    AT1_VK_COLOR_INIT AT1_VK_COMMA \
 })
 
-typedef struct At1HalShaderModuleDescriptor {
-    At1HalStringView label;
-    At1HalStringView code;
-} At1HalShaderModuleDescriptor;
+typedef struct At1VkShaderModuleDescriptor {
+    At1VkStringView label;
+    At1VkStringView code;
+} At1VkShaderModuleDescriptor;
 
-#define AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalShaderModuleDescriptor, { \
-    AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
-    AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
+#define AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkShaderModuleDescriptor, { \
+    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
+    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
 })
 
-typedef enum At1HalNativeSurfaceKind {
-    At1HalNativeSurfaceKind_Win32 = 1,
-    At1HalNativeSurfaceKind_Xlib = 2,
-    At1HalNativeSurfaceKind_Wayland = 3,
-    At1HalNativeSurfaceKind_Xcb = 5,
-} At1HalNativeSurfaceKind;
+typedef enum At1VkNativeSurfaceKind {
+    At1VkNativeSurfaceKind_Win32 = 1,
+    At1VkNativeSurfaceKind_Xlib = 2,
+    At1VkNativeSurfaceKind_Wayland = 3,
+    At1VkNativeSurfaceKind_Xcb = 5,
+} At1VkNativeSurfaceKind;
 
-typedef struct At1HalSurfaceDescriptor {
-    At1HalNativeSurfaceKind kind;
+typedef struct At1VkSurfaceDescriptor {
+    At1VkNativeSurfaceKind kind;
     void *display;
     void *surface;
     uint64_t window;
-} At1HalSurfaceDescriptor;
+} At1VkSurfaceDescriptor;
 
-typedef struct At1HalTexelCopyBufferInfo {
-    At1HalTexelCopyBufferLayout layout;
-    At1HalBuffer buffer;
-} At1HalTexelCopyBufferInfo;
+typedef struct At1VkTexelCopyBufferInfo {
+    At1VkTexelCopyBufferLayout layout;
+    At1VkBuffer buffer;
+} At1VkTexelCopyBufferInfo;
 
-#define AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalTexelCopyBufferInfo, { \
-    AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
+#define AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkTexelCopyBufferInfo, { \
+    AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
 })
 
-typedef struct At1HalTexelCopyTextureInfo {
-    At1HalTexture texture;
+typedef struct At1VkTexelCopyTextureInfo {
+    At1VkTexture texture;
     uint32_t mipLevel;
-    At1HalOrigin3D origin;
-    At1HalTextureAspect aspect;
-} At1HalTexelCopyTextureInfo;
+    At1VkOrigin3D origin;
+    At1VkTextureAspect aspect;
+} At1VkTexelCopyTextureInfo;
 
-#define AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalTexelCopyTextureInfo, { \
-    NULL AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
-    AT1_HAL_ORIGIN_3D_INIT AT1_HAL_COMMA \
-    At1HalTextureAspect_Undefined AT1_HAL_COMMA \
+#define AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkTexelCopyTextureInfo, { \
+    NULL AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
+    AT1_VK_ORIGIN_3D_INIT AT1_VK_COMMA \
+    At1VkTextureAspect_Undefined AT1_VK_COMMA \
 })
 
-typedef struct At1HalTextureDescriptor {
-    At1HalStringView label;
-    At1HalTextureUsage usage;
-    At1HalExtent3D size;
-    At1HalTextureFormat format;
+typedef struct At1VkTextureDescriptor {
+    At1VkStringView label;
+    At1VkTextureUsage usage;
+    At1VkExtent3D size;
+    At1VkTextureFormat format;
     uint32_t mipLevelCount;
     uint32_t sampleCount;
-} At1HalTextureDescriptor;
+} At1VkTextureDescriptor;
 
-#define AT1_HAL_TEXTURE_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalTextureDescriptor, { \
-    AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
-    At1HalTextureUsage_None AT1_HAL_COMMA \
-    AT1_HAL_EXTENT_3D_INIT AT1_HAL_COMMA \
-    At1HalTextureFormat_Undefined AT1_HAL_COMMA \
-    1 AT1_HAL_COMMA \
-    1 AT1_HAL_COMMA \
+#define AT1_VK_TEXTURE_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkTextureDescriptor, { \
+    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
+    At1VkTextureUsage_None AT1_VK_COMMA \
+    AT1_VK_EXTENT_3D_INIT AT1_VK_COMMA \
+    At1VkTextureFormat_Undefined AT1_VK_COMMA \
+    1 AT1_VK_COMMA \
+    1 AT1_VK_COMMA \
 })
 
-typedef struct At1HalVertexBufferLayout {
-    At1HalVertexStepMode stepMode;
+typedef struct At1VkVertexBufferLayout {
+    At1VkVertexStepMode stepMode;
     uint64_t arrayStride;
     size_t attributeCount;
-    At1HalVertexAttribute const * attributes;
-} At1HalVertexBufferLayout;
+    At1VkVertexAttribute const * attributes;
+} At1VkVertexBufferLayout;
 
-#define AT1_HAL_VERTEX_BUFFER_LAYOUT_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalVertexBufferLayout, { \
-    At1HalVertexStepMode_Undefined AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
+#define AT1_VK_VERTEX_BUFFER_LAYOUT_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkVertexBufferLayout, { \
+    At1VkVertexStepMode_Undefined AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
 })
 
-typedef struct At1HalDescriptorSetDescriptor {
-    At1HalStringView label;
-    At1HalDescriptorSetLayout layout;
+typedef struct At1VkDescriptorSetDescriptor {
+    At1VkStringView label;
+    At1VkDescriptorSetLayout layout;
     size_t entryCount;
-    At1HalDescriptorSetEntry const * entries;
-} At1HalDescriptorSetDescriptor;
+    At1VkDescriptorSetEntry const * entries;
+} At1VkDescriptorSetDescriptor;
 
-#define AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalDescriptorSetDescriptor, { \
-    AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
+#define AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkDescriptorSetDescriptor, { \
+    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
 })
 
-typedef struct At1HalDescriptorSetLayoutDescriptor {
-    At1HalStringView label;
+typedef struct At1VkDescriptorSetLayoutDescriptor {
+    At1VkStringView label;
     size_t entryCount;
-    At1HalDescriptorSetLayoutEntry const * entries;
-} At1HalDescriptorSetLayoutDescriptor;
+    At1VkDescriptorSetLayoutEntry const * entries;
+} At1VkDescriptorSetLayoutDescriptor;
 
-#define AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalDescriptorSetLayoutDescriptor, { \
-    AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
+#define AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkDescriptorSetLayoutDescriptor, { \
+    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
 })
 
-typedef struct At1HalColorTargetState {
-    At1HalTextureFormat format;
-    At1HalBlendState const * blend;
-    At1HalColorWriteMask writeMask;
-} At1HalColorTargetState;
+typedef struct At1VkColorTargetState {
+    At1VkTextureFormat format;
+    At1VkBlendState const * blend;
+    At1VkColorWriteMask writeMask;
+} At1VkColorTargetState;
 
-#define AT1_HAL_COLOR_TARGET_STATE_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalColorTargetState, { \
-    At1HalTextureFormat_Undefined AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
-    At1HalColorWriteMask_All AT1_HAL_COMMA \
+#define AT1_VK_COLOR_TARGET_STATE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkColorTargetState, { \
+    At1VkTextureFormat_Undefined AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
+    At1VkColorWriteMask_All AT1_VK_COMMA \
 })
 
-typedef struct At1HalComputePipelineDescriptor {
-    At1HalStringView label;
-    At1HalPipelineLayout layout;
-    At1HalComputeState compute;
-} At1HalComputePipelineDescriptor;
+typedef struct At1VkComputePipelineDescriptor {
+    At1VkStringView label;
+    At1VkPipelineLayout layout;
+    At1VkComputeState compute;
+} At1VkComputePipelineDescriptor;
 
-#define AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalComputePipelineDescriptor, { \
-    AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
-    AT1_HAL_COMPUTE_STATE_INIT AT1_HAL_COMMA \
+#define AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkComputePipelineDescriptor, { \
+    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
+    AT1_VK_COMPUTE_STATE_INIT AT1_VK_COMMA \
 })
 
-typedef struct At1HalDeviceDescriptor {
-    At1HalStringView label;
-    At1HalSurface surface;
-    At1HalDevicePreference preference;
-    At1HalDeviceLostCallbackInfo deviceLostCallbackInfo;
-    At1HalUncapturedErrorCallbackInfo uncapturedErrorCallbackInfo;
-} At1HalDeviceDescriptor;
+typedef struct At1VkDeviceDescriptor {
+    At1VkStringView label;
+    At1VkSurface surface;
+    At1VkDevicePreference preference;
+    At1VkDeviceLostCallbackInfo deviceLostCallbackInfo;
+    At1VkUncapturedErrorCallbackInfo uncapturedErrorCallbackInfo;
+} At1VkDeviceDescriptor;
 
-#define AT1_HAL_DEVICE_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalDeviceDescriptor, { \
-    AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
-    At1HalDevicePreference_HighPerformance AT1_HAL_COMMA \
-    AT1_HAL_DEVICE_LOST_CALLBACK_INFO_INIT AT1_HAL_COMMA \
-    AT1_HAL_UNCAPTURED_ERROR_CALLBACK_INFO_INIT AT1_HAL_COMMA \
+#define AT1_VK_DEVICE_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkDeviceDescriptor, { \
+    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
+    At1VkDevicePreference_HighPerformance AT1_VK_COMMA \
+    AT1_VK_DEVICE_LOST_CALLBACK_INFO_INIT AT1_VK_COMMA \
+    AT1_VK_UNCAPTURED_ERROR_CALLBACK_INFO_INIT AT1_VK_COMMA \
 })
 
-typedef struct At1HalRenderPassDescriptor {
-    At1HalStringView label;
+typedef struct At1VkRenderPassDescriptor {
+    At1VkStringView label;
     size_t colorAttachmentCount;
-    At1HalRenderPassColorAttachment const * colorAttachments;
-    At1HalRenderPassDepthStencilAttachment const * depthStencilAttachment;
-    At1HalPassTimestampWrites const * timestampWrites;
-} At1HalRenderPassDescriptor;
+    At1VkRenderPassColorAttachment const * colorAttachments;
+    At1VkRenderPassDepthStencilAttachment const * depthStencilAttachment;
+    At1VkPassTimestampWrites const * timestampWrites;
+} At1VkRenderPassDescriptor;
 
-#define AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalRenderPassDescriptor, { \
-    AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
+#define AT1_VK_RENDER_PASS_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkRenderPassDescriptor, { \
+    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
 })
 
-typedef struct At1HalVertexState {
-    At1HalShaderModule module;
-    At1HalStringView entryPoint;
+typedef struct At1VkVertexState {
+    At1VkShaderModule module;
+    At1VkStringView entryPoint;
     size_t constantCount;
-    At1HalConstantEntry const * constants;
+    At1VkConstantEntry const * constants;
     size_t bufferCount;
-    At1HalVertexBufferLayout const * buffers;
-} At1HalVertexState;
+    At1VkVertexBufferLayout const * buffers;
+} At1VkVertexState;
 
-#define AT1_HAL_VERTEX_STATE_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalVertexState, { \
-    NULL AT1_HAL_COMMA \
-    AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
+#define AT1_VK_VERTEX_STATE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkVertexState, { \
+    NULL AT1_VK_COMMA \
+    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
 })
 
-typedef struct At1HalFragmentState {
-    At1HalShaderModule module;
-    At1HalStringView entryPoint;
+typedef struct At1VkFragmentState {
+    At1VkShaderModule module;
+    At1VkStringView entryPoint;
     size_t constantCount;
-    At1HalConstantEntry const * constants;
+    At1VkConstantEntry const * constants;
     size_t targetCount;
-    At1HalColorTargetState const * targets;
-} At1HalFragmentState;
+    At1VkColorTargetState const * targets;
+} At1VkFragmentState;
 
-#define AT1_HAL_FRAGMENT_STATE_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalFragmentState, { \
-    NULL AT1_HAL_COMMA \
-    AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
+#define AT1_VK_FRAGMENT_STATE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkFragmentState, { \
+    NULL AT1_VK_COMMA \
+    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
 })
 
-typedef struct At1HalRenderPipelineDescriptor {
-    At1HalStringView label;
-    At1HalPipelineLayout layout;
-    At1HalVertexState vertex;
-    At1HalPrimitiveState primitive;
-    At1HalDepthStencilState const * depthStencil;
-    At1HalMultisampleState multisample;
-    At1HalFragmentState const * fragment;
-    At1HalBool nativeRaster;
-} At1HalRenderPipelineDescriptor;
+typedef struct At1VkRenderPipelineDescriptor {
+    At1VkStringView label;
+    At1VkPipelineLayout layout;
+    At1VkVertexState vertex;
+    At1VkPrimitiveState primitive;
+    At1VkDepthStencilState const * depthStencil;
+    At1VkMultisampleState multisample;
+    At1VkFragmentState const * fragment;
+    At1VkBool nativeRaster;
+} At1VkRenderPipelineDescriptor;
 
-#define AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalRenderPipelineDescriptor, { \
-    AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
-    AT1_HAL_VERTEX_STATE_INIT AT1_HAL_COMMA \
-    AT1_HAL_PRIMITIVE_STATE_INIT AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
-    AT1_HAL_MULTISAMPLE_STATE_INIT AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
-    AT1_HAL_FALSE AT1_HAL_COMMA \
+#define AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkRenderPipelineDescriptor, { \
+    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
+    AT1_VK_VERTEX_STATE_INIT AT1_VK_COMMA \
+    AT1_VK_PRIMITIVE_STATE_INIT AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
+    AT1_VK_MULTISAMPLE_STATE_INIT AT1_VK_COMMA \
+    NULL AT1_VK_COMMA \
+    AT1_VK_FALSE AT1_VK_COMMA \
 })
 
 /* An immutable material value attached to an already compiled Vulkan program.
  * Creation never invokes shader or pipeline compilation. */
-#define AT1_HAL_RASTER_PARAMETER_WORDS 16
-typedef struct At1HalRasterMaterialState {
-    uint32_t parameters[AT1_HAL_RASTER_PARAMETER_WORDS];
-    At1HalBool depthTestEnabled;
-    At1HalBool depthWriteEnabled;
-    At1HalCompareFunction depthCompare;
+#define AT1_VK_RASTER_PARAMETER_WORDS 16
+typedef struct At1VkRasterMaterialState {
+    uint32_t parameters[AT1_VK_RASTER_PARAMETER_WORDS];
+    At1VkBool depthTestEnabled;
+    At1VkBool depthWriteEnabled;
+    At1VkCompareFunction depthCompare;
     size_t colorCount;
-    At1HalColorTargetState const * colors;
-} At1HalRasterMaterialState;
+    At1VkColorTargetState const * colors;
+} At1VkRasterMaterialState;
 
-typedef enum At1HalLogLevel
+typedef enum At1VkLogLevel
 {
-    At1HalLogLevel_Off = 0x00000000,
-    At1HalLogLevel_Error = 0x00000001,
-    At1HalLogLevel_Warn = 0x00000002,
-    At1HalLogLevel_Info = 0x00000003,
-    At1HalLogLevel_Debug = 0x00000004,
-    At1HalLogLevel_Trace = 0x00000005,
+    At1VkLogLevel_Off = 0x00000000,
+    At1VkLogLevel_Error = 0x00000001,
+    At1VkLogLevel_Warn = 0x00000002,
+    At1VkLogLevel_Info = 0x00000003,
+    At1VkLogLevel_Debug = 0x00000004,
+    At1VkLogLevel_Trace = 0x00000005,
 
-} At1HalLogLevel;
+} At1VkLogLevel;
 
-typedef At1HalFlags At1HalInstanceFlag;
+typedef At1VkFlags At1VkInstanceFlag;
 
-static const At1HalInstanceFlag At1HalInstanceFlag_Debug = 1 << 0;
+static const At1VkInstanceFlag At1VkInstanceFlag_Debug = 1 << 0;
 
-static const At1HalInstanceFlag At1HalInstanceFlag_Validation = 1 << 1;
+static const At1VkInstanceFlag At1VkInstanceFlag_Validation = 1 << 1;
 
-typedef uint64_t At1HalSubmissionIndex;
+typedef uint64_t At1VkSubmissionIndex;
 
-typedef void (*At1HalLogCallback)(At1HalLogLevel level, At1HalStringView message, void *userdata);
+typedef void (*At1VkLogCallback)(At1VkLogLevel level, At1VkStringView message, void *userdata);
 
-typedef struct At1HalResourceCounts {
+typedef struct At1VkResourceCounts {
         size_t buffers, textures, textureViews, descriptorSets, descriptorSetLayouts;
         size_t renderPipelines, computePipelines, pipelineLayouts, shaderModules, timestampPools, encoders;
-} At1HalResourceCounts;
+} At1VkResourceCounts;
 
-typedef struct At1HalRenderDrawBinding {
-    At1HalDescriptorSet set;
+typedef struct At1VkRenderDrawBinding {
+    At1VkDescriptorSet set;
     uint32_t offsets[2];
     uint32_t offsetCount;
-} At1HalRenderDrawBinding;
+} At1VkRenderDrawBinding;
 
 /* A native compute dispatch declares every descriptor set it uses. Dynamic
  * offsets are borrowed only for this call; recording copies the needed values. */
-typedef struct At1HalComputeBinding {
-    At1HalDescriptorSet set;
+typedef struct At1VkComputeBinding {
+    At1VkDescriptorSet set;
     size_t offsetCount;
     uint32_t const * offsets;
-} At1HalComputeBinding;
+} At1VkComputeBinding;
 
-typedef struct At1HalComputeDispatch {
-    At1HalComputePipeline pipeline;
-    At1HalComputeBinding sets[8];
+typedef struct At1VkComputeDispatch {
+    At1VkComputePipeline pipeline;
+    At1VkComputeBinding sets[8];
     uint32_t workgroups[3];
-} At1HalComputeDispatch;
+} At1VkComputeDispatch;
 
-typedef struct At1HalRenderDrawStream {
-    At1HalBuffer buffer;
+typedef struct At1VkRenderDrawStream {
+    At1VkBuffer buffer;
     uint64_t offset, size;
-} At1HalRenderDrawStream;
+} At1VkRenderDrawStream;
 
-typedef struct At1HalRenderDrawState {
-    At1HalRenderPipeline pipeline;
-    At1HalRenderDrawBinding sets[2];
-    At1HalRenderDrawStream streams[2];
-    At1HalColor blend;
+typedef struct At1VkRenderDrawState {
+    At1VkRenderPipeline pipeline;
+    At1VkRenderDrawBinding sets[2];
+    At1VkRenderDrawStream streams[2];
+    At1VkColor blend;
     uint32_t scissor[4];
     uint32_t setMask, vertexMask;
-    At1HalBool setPipeline, setBlend, setScissor;
-} At1HalRenderDrawState;
+    At1VkBool setPipeline, setBlend, setScissor;
+} At1VkRenderDrawState;
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-At1HalInstance at1HalCreateInstance(At1HalInstanceDescriptor const * descriptor);
+At1VkInstance at1VkCreateInstance(At1VkInstanceDescriptor const * descriptor);
 /* Device creation selects the physical GPU against surface and enables its supported
  * native features once. No feature/limit renegotiation or secondary adapter owner. */
-At1HalDevice at1HalCreateDevice(At1HalInstance instance, At1HalDeviceDescriptor const * descriptor);
-At1HalStatus at1HalDeviceGetInfo(At1HalDevice device, At1HalDeviceInfo * info);
-void at1HalDescriptorSetAddRef(At1HalDescriptorSet descriptorSet);
-void at1HalDescriptorSetRelease(At1HalDescriptorSet descriptorSet);
-void at1HalDescriptorSetLayoutRelease(At1HalDescriptorSetLayout descriptorSetLayout);
-uint64_t at1HalBufferGetSize(At1HalBuffer buffer);
-At1HalBufferUsage at1HalBufferGetUsage(At1HalBuffer buffer);
-void * at1HalBufferHostPointer(At1HalBuffer buffer);
-At1HalBool at1HalBufferFlush(At1HalBuffer buffer, uint64_t offset, uint64_t size);
-At1HalBool at1HalBufferInvalidate(At1HalBuffer buffer, uint64_t offset, uint64_t size);
-void at1HalBufferAddRef(At1HalBuffer buffer);
-void at1HalBufferRelease(At1HalBuffer buffer);
-void at1HalCommandBufferRelease(At1HalCommandBuffer commandBuffer);
+At1VkDevice at1VkCreateDevice(At1VkInstance instance, At1VkDeviceDescriptor const * descriptor);
+At1VkStatus at1VkDeviceGetInfo(At1VkDevice device, At1VkDeviceInfo * info);
+void at1VkDescriptorSetAddRef(At1VkDescriptorSet descriptorSet);
+void at1VkDescriptorSetRelease(At1VkDescriptorSet descriptorSet);
+void at1VkDescriptorSetLayoutRelease(At1VkDescriptorSetLayout descriptorSetLayout);
+uint64_t at1VkBufferGetSize(At1VkBuffer buffer);
+At1VkBufferUsage at1VkBufferGetUsage(At1VkBuffer buffer);
+void * at1VkBufferHostPointer(At1VkBuffer buffer);
+At1VkBool at1VkBufferFlush(At1VkBuffer buffer, uint64_t offset, uint64_t size);
+At1VkBool at1VkBufferInvalidate(At1VkBuffer buffer, uint64_t offset, uint64_t size);
+void at1VkBufferAddRef(At1VkBuffer buffer);
+void at1VkBufferRelease(At1VkBuffer buffer);
+void at1VkCommandBufferRelease(At1VkCommandBuffer commandBuffer);
 /* The owner declares that entries in this batch are independent: no entry may
  * read another entry's output, and writes must address disjoint regions.
  * Dependencies are published once before the batch. Use separate calls for
  * ordered dispatches; the encoder inserts the required Vulkan dependency. */
-void at1HalEncoderDispatch(At1HalEncoder encoder, At1HalComputeDispatch const * dispatches, size_t count);
-void at1HalEncoderInsertDebugMarker(At1HalEncoder encoder, At1HalStringView label);
+void at1VkEncoderDispatch(At1VkEncoder encoder, At1VkComputeDispatch const * dispatches, size_t count);
+void at1VkEncoderInsertDebugMarker(At1VkEncoder encoder, At1VkStringView label);
 /* One scope maps to one Vulkan dynamic rendering instance. Prepare producer
  * outputs before opening it. Storage writes within a scope must be independent
  * or explicitly ordered by the shader's native interlock; dependencies between
  * separate draws belong at an explicit scope boundary. */
-At1HalRenderPass at1HalEncoderBeginRenderPass(At1HalEncoder commandEncoder, At1HalRenderPassDescriptor const * descriptor);
-void at1HalEncoderClearBuffer(At1HalEncoder commandEncoder, At1HalBuffer buffer, uint64_t offset, uint64_t size);
+At1VkRenderPass at1VkEncoderBeginRenderPass(At1VkEncoder commandEncoder, At1VkRenderPassDescriptor const * descriptor);
+void at1VkEncoderClearBuffer(At1VkEncoder commandEncoder, At1VkBuffer buffer, uint64_t offset, uint64_t size);
 /* A native Upload page has one recording/submission owner. Reservation returns
  * its permanent mapped pointer, or null until a previous owner retires. Publish
  * the initialized bytes before Finish. Cancellation releases the page directly;
  * submission releases it at its exact timeline value. No staging copy occurs.
  */
-void *at1HalEncoderReserveUpload(At1HalEncoder encoder, At1HalBuffer buffer, uint64_t capacity);
-At1HalBool at1HalEncoderSealUpload(At1HalEncoder encoder, At1HalBuffer buffer, uint64_t bytes);
-void at1HalEncoderCopyBufferToBuffer(At1HalEncoder commandEncoder, At1HalBuffer source, uint64_t sourceOffset, At1HalBuffer destination, uint64_t destinationOffset, uint64_t size);
-void at1HalEncoderCopyTextureToBuffer(At1HalEncoder commandEncoder, At1HalTexelCopyTextureInfo const * source, At1HalTexelCopyBufferInfo const * destination, At1HalExtent3D const * copySize);
-void at1HalEncoderCopyTextureToTexture(At1HalEncoder commandEncoder, At1HalTexelCopyTextureInfo const * source, At1HalTexelCopyTextureInfo const * destination, At1HalExtent3D const * copySize);
+void *at1VkEncoderReserveUpload(At1VkEncoder encoder, At1VkBuffer buffer, uint64_t capacity);
+At1VkBool at1VkEncoderSealUpload(At1VkEncoder encoder, At1VkBuffer buffer, uint64_t bytes);
+void at1VkEncoderCopyBufferToBuffer(At1VkEncoder commandEncoder, At1VkBuffer source, uint64_t sourceOffset, At1VkBuffer destination, uint64_t destinationOffset, uint64_t size);
+void at1VkEncoderCopyTextureToBuffer(At1VkEncoder commandEncoder, At1VkTexelCopyTextureInfo const * source, At1VkTexelCopyBufferInfo const * destination, At1VkExtent3D const * copySize);
+void at1VkEncoderCopyTextureToTexture(At1VkEncoder commandEncoder, At1VkTexelCopyTextureInfo const * source, At1VkTexelCopyTextureInfo const * destination, At1VkExtent3D const * copySize);
 /* Prepare a producer's sampled output after its final copy and before the consumer pass. */
 /* Publish producer results before opening a native rendering scope. The owner
  * names the actual results consumed by that scope; immutable allocation usage
  * supplies their read stages and image layouts. No submission or wait occurs. */
-void at1HalEncoderPrepareReads(At1HalEncoder encoder, size_t bufferCount, At1HalBuffer const * buffers,
-                              size_t viewCount, At1HalTextureView const * views);
-At1HalCommandBuffer at1HalEncoderFinish(At1HalEncoder commandEncoder);
-void at1HalEncoderResolveTimestampPool(At1HalEncoder commandEncoder, At1HalTimestampPool timestampPool, uint32_t firstQuery, uint32_t queryCount, At1HalBuffer destination, uint64_t destinationOffset);
-void at1HalEncoderWriteTimestamp(At1HalEncoder commandEncoder, At1HalTimestampPool timestampPool, uint32_t queryIndex);
-void at1HalEncoderRelease(At1HalEncoder commandEncoder);
-void at1HalComputePipelineRelease(At1HalComputePipeline computePipeline);
-At1HalDescriptorSet at1HalDeviceCreateDescriptorSet(At1HalDevice device, At1HalDescriptorSetDescriptor const * descriptor);
-At1HalDescriptorSetLayout at1HalDeviceCreateDescriptorSetLayout(At1HalDevice device, At1HalDescriptorSetLayoutDescriptor const * descriptor);
-At1HalBuffer at1HalDeviceCreateBuffer(At1HalDevice device, At1HalBufferDescriptor const * descriptor);
-At1HalEncoder at1HalBeginEncoding(At1HalDevice device);
-At1HalComputePipeline at1HalDeviceCreateComputePipeline(At1HalDevice device, At1HalComputePipelineDescriptor const * descriptor);
-At1HalPipelineLayout at1HalDeviceCreatePipelineLayout(At1HalDevice device, At1HalPipelineLayoutDescriptor const * descriptor);
-At1HalTimestampPool at1HalDeviceCreateTimestampPool(At1HalDevice device, At1HalTimestampPoolDescriptor const * descriptor);
-At1HalRenderPipeline at1HalDeviceCreateRenderPipeline(At1HalDevice device, At1HalRenderPipelineDescriptor const * descriptor);
-At1HalRenderPipeline at1HalCreateRasterMaterial(At1HalRenderPipeline program, At1HalRasterMaterialState const * state);
-At1HalSampler at1HalDeviceCreateSampler(At1HalDevice device, At1HalSamplerDescriptor const * descriptor);
-At1HalShaderModule at1HalCompileShader(At1HalDevice device, At1HalShaderModuleDescriptor const * descriptor);
-At1HalTexture at1HalDeviceCreateTexture(At1HalDevice device, At1HalTextureDescriptor const * descriptor);
-At1HalBool at1HalDeviceHasFeature(At1HalDevice device, At1HalFeatureName feature);
-At1HalStatus at1HalDeviceGetLimits(At1HalDevice device, At1HalLimits * limits);
-void at1HalDeviceAddRef(At1HalDevice device);
-void at1HalDeviceRelease(At1HalDevice device);
-At1HalSurface at1HalCreateSurface(At1HalInstance instance, At1HalSurfaceDescriptor const * descriptor);
-void at1HalInstanceRelease(At1HalInstance instance);
-void at1HalPipelineLayoutRelease(At1HalPipelineLayout pipelineLayout);
-void at1HalTimestampPoolRelease(At1HalTimestampPool timestampPool);
+void at1VkEncoderPrepareReads(At1VkEncoder encoder, size_t bufferCount, At1VkBuffer const * buffers,
+                              size_t viewCount, At1VkTextureView const * views);
+At1VkCommandBuffer at1VkEncoderFinish(At1VkEncoder commandEncoder);
+void at1VkEncoderResolveTimestampPool(At1VkEncoder commandEncoder, At1VkTimestampPool timestampPool, uint32_t firstQuery, uint32_t queryCount, At1VkBuffer destination, uint64_t destinationOffset);
+void at1VkEncoderWriteTimestamp(At1VkEncoder commandEncoder, At1VkTimestampPool timestampPool, uint32_t queryIndex);
+void at1VkEncoderRelease(At1VkEncoder commandEncoder);
+void at1VkComputePipelineRelease(At1VkComputePipeline computePipeline);
+At1VkDescriptorSet at1VkDeviceCreateDescriptorSet(At1VkDevice device, At1VkDescriptorSetDescriptor const * descriptor);
+At1VkDescriptorSetLayout at1VkDeviceCreateDescriptorSetLayout(At1VkDevice device, At1VkDescriptorSetLayoutDescriptor const * descriptor);
+At1VkBuffer at1VkDeviceCreateBuffer(At1VkDevice device, At1VkBufferDescriptor const * descriptor);
+At1VkEncoder at1VkBeginEncoding(At1VkDevice device);
+At1VkComputePipeline at1VkDeviceCreateComputePipeline(At1VkDevice device, At1VkComputePipelineDescriptor const * descriptor);
+At1VkPipelineLayout at1VkDeviceCreatePipelineLayout(At1VkDevice device, At1VkPipelineLayoutDescriptor const * descriptor);
+At1VkTimestampPool at1VkDeviceCreateTimestampPool(At1VkDevice device, At1VkTimestampPoolDescriptor const * descriptor);
+At1VkRenderPipeline at1VkDeviceCreateRenderPipeline(At1VkDevice device, At1VkRenderPipelineDescriptor const * descriptor);
+At1VkRenderPipeline at1VkCreateRasterMaterial(At1VkRenderPipeline program, At1VkRasterMaterialState const * state);
+At1VkSampler at1VkDeviceCreateSampler(At1VkDevice device, At1VkSamplerDescriptor const * descriptor);
+At1VkShaderModule at1VkCompileShader(At1VkDevice device, At1VkShaderModuleDescriptor const * descriptor);
+At1VkTexture at1VkDeviceCreateTexture(At1VkDevice device, At1VkTextureDescriptor const * descriptor);
+At1VkBool at1VkDeviceHasFeature(At1VkDevice device, At1VkFeatureName feature);
+At1VkStatus at1VkDeviceGetLimits(At1VkDevice device, At1VkLimits * limits);
+void at1VkDeviceAddRef(At1VkDevice device);
+void at1VkDeviceRelease(At1VkDevice device);
+At1VkSurface at1VkCreateSurface(At1VkInstance instance, At1VkSurfaceDescriptor const * descriptor);
+void at1VkInstanceRelease(At1VkInstance instance);
+void at1VkPipelineLayoutRelease(At1VkPipelineLayout pipelineLayout);
+void at1VkTimestampPoolRelease(At1VkTimestampPool timestampPool);
 /* Notification for an already submitted timeline value. Never flushes or
  * submits hidden work. The callback runs outside the queue lock. */
-void at1HalOnSubmissionComplete(At1HalDevice device, At1HalSubmissionIndex submission, At1HalSubmissionCallbackInfo callbackInfo);
-void at1HalUploadBuffer(At1HalDevice device, At1HalBuffer buffer, uint64_t bufferOffset, void const * data, size_t size);
-void at1HalUploadTexture(At1HalDevice device, At1HalTexelCopyTextureInfo const * destination, void const * data, size_t dataSize, At1HalTexelCopyBufferLayout const * dataLayout, At1HalExtent3D const * writeSize);
+void at1VkOnSubmissionComplete(At1VkDevice device, At1VkSubmissionIndex submission, At1VkSubmissionCallbackInfo callbackInfo);
+void at1VkUploadBuffer(At1VkDevice device, At1VkBuffer buffer, uint64_t bufferOffset, void const * data, size_t size);
+void at1VkUploadTexture(At1VkDevice device, At1VkTexelCopyTextureInfo const * destination, void const * data, size_t dataSize, At1VkTexelCopyBufferLayout const * dataLayout, At1VkExtent3D const * writeSize);
 
 /* Complete, tightly packed RGBA8 mip levels from level 0. No partial upload on invalid input. */
-typedef struct At1HalRgba8MipData {
+typedef struct At1VkRgba8MipData {
     uint32_t const * pixels;
     size_t wordCount;
-} At1HalRgba8MipData;
-At1HalBool at1HalUploadRgba8MipChain(At1HalDevice device, At1HalTexture texture, uint32_t mipCount, At1HalRgba8MipData const * mips);
-void at1HalRenderPassDraw(At1HalRenderPass renderPassEncoder, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);
+} At1VkRgba8MipData;
+At1VkBool at1VkUploadRgba8MipChain(At1VkDevice device, At1VkTexture texture, uint32_t mipCount, At1VkRgba8MipData const * mips);
+void at1VkRenderPassDraw(At1VkRenderPass renderPassEncoder, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);
 /* Apply the pending state and record this draw under the same encoder lease. */
-void at1HalRenderPassDrawWithState(At1HalRenderPass pass, At1HalRenderDrawState const * state, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);
+void at1VkRenderPassDrawWithState(At1VkRenderPass pass, At1VkRenderDrawState const * state, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);
 /* Trusted GPU-generated non-indexed arguments: four uint32_t words per draw.
  * All arguments must reference the bound streams. A nonzero firstInstance
  * requires IndirectFirstInstance. Count draws require MultiDrawIndirectCount.
  * The encoder retains and transitions both buffers; no CPU readback. */
-void at1HalRenderPassDrawIndirectWithState(At1HalRenderPass pass, At1HalRenderDrawState const * state, At1HalBuffer arguments, uint64_t offset, uint32_t drawCount);
-void at1HalRenderPassDrawIndirectCountWithState(At1HalRenderPass pass, At1HalRenderDrawState const * state, At1HalBuffer arguments, uint64_t offset, At1HalBuffer count, uint64_t countOffset, uint32_t maxDrawCount);
-void at1HalRenderPassEnd(At1HalRenderPass renderPassEncoder);
-void at1HalRenderPassSetDescriptorSet(At1HalRenderPass renderPassEncoder, uint32_t setIndex, At1HalDescriptorSet set, size_t dynamicOffsetCount, uint32_t const * dynamicOffsets);
-void at1HalRenderPassSetBlendConstant(At1HalRenderPass renderPassEncoder, At1HalColor const * color);
-void at1HalRenderPassSetPipeline(At1HalRenderPass renderPassEncoder, At1HalRenderPipeline pipeline);
-void at1HalRenderPassSetScissorRect(At1HalRenderPass renderPassEncoder, uint32_t x, uint32_t y, uint32_t width, uint32_t height);
-void at1HalRenderPassSetStencilReference(At1HalRenderPass renderPassEncoder, uint32_t reference);
-void at1HalRenderPassSetVertexBuffer(At1HalRenderPass renderPassEncoder, uint32_t slot, At1HalBuffer buffer, uint64_t offset, uint64_t size);
-void at1HalRenderPassSetViewport(At1HalRenderPass renderPassEncoder, float x, float y, float width, float height, float minDepth, float maxDepth);
-void at1HalRenderPassRelease(At1HalRenderPass renderPassEncoder);
-void at1HalRenderPipelineAddRef(At1HalRenderPipeline renderPipeline);
-void at1HalRenderPipelineRelease(At1HalRenderPipeline renderPipeline);
-void at1HalSamplerRelease(At1HalSampler sampler);
-void at1HalShaderModuleRelease(At1HalShaderModule shaderModule);
-void at1HalSurfaceConfigure(At1HalSurface surface, At1HalSurfaceConfiguration const * config);
-At1HalStatus at1HalSurfaceGetCapabilities(At1HalSurface surface, At1HalDevice device, At1HalSurfaceCapabilities * capabilities);
+void at1VkRenderPassDrawIndirectWithState(At1VkRenderPass pass, At1VkRenderDrawState const * state, At1VkBuffer arguments, uint64_t offset, uint32_t drawCount);
+void at1VkRenderPassDrawIndirectCountWithState(At1VkRenderPass pass, At1VkRenderDrawState const * state, At1VkBuffer arguments, uint64_t offset, At1VkBuffer count, uint64_t countOffset, uint32_t maxDrawCount);
+void at1VkRenderPassEnd(At1VkRenderPass renderPassEncoder);
+void at1VkRenderPassSetDescriptorSet(At1VkRenderPass renderPassEncoder, uint32_t setIndex, At1VkDescriptorSet set, size_t dynamicOffsetCount, uint32_t const * dynamicOffsets);
+void at1VkRenderPassSetBlendConstant(At1VkRenderPass renderPassEncoder, At1VkColor const * color);
+void at1VkRenderPassSetPipeline(At1VkRenderPass renderPassEncoder, At1VkRenderPipeline pipeline);
+void at1VkRenderPassSetScissorRect(At1VkRenderPass renderPassEncoder, uint32_t x, uint32_t y, uint32_t width, uint32_t height);
+void at1VkRenderPassSetStencilReference(At1VkRenderPass renderPassEncoder, uint32_t reference);
+void at1VkRenderPassSetVertexBuffer(At1VkRenderPass renderPassEncoder, uint32_t slot, At1VkBuffer buffer, uint64_t offset, uint64_t size);
+void at1VkRenderPassSetViewport(At1VkRenderPass renderPassEncoder, float x, float y, float width, float height, float minDepth, float maxDepth);
+void at1VkRenderPassRelease(At1VkRenderPass renderPassEncoder);
+void at1VkRenderPipelineAddRef(At1VkRenderPipeline renderPipeline);
+void at1VkRenderPipelineRelease(At1VkRenderPipeline renderPipeline);
+void at1VkSamplerRelease(At1VkSampler sampler);
+void at1VkShaderModuleRelease(At1VkShaderModule shaderModule);
+void at1VkSurfaceConfigure(At1VkSurface surface, At1VkSurfaceConfiguration const * config);
+At1VkStatus at1VkSurfaceGetCapabilities(At1VkSurface surface, At1VkDevice device, At1VkSurfaceCapabilities * capabilities);
 /* wait=false never blocks on frame admission or acquire. Exactly one successful
  * submission may use an acquired image; all its command buffers belong to that
  * submission. Vulkan presentation completion is distinct from queue completion. */
-void at1HalSurfaceGetCurrentTexture(At1HalSurface surface, At1HalBool wait, At1HalSurfaceTexture * surfaceTexture);
-At1HalStatus at1HalSurfacePresent(At1HalSurface surface);
-void at1HalSurfaceUnconfigure(At1HalSurface surface);
-void at1HalSurfaceRelease(At1HalSurface surface);
-void at1HalSurfaceCapabilitiesFreeMembers(At1HalSurfaceCapabilities surfaceCapabilities);
-At1HalTextureView at1HalTextureCreateView(At1HalTexture texture);
-uint32_t at1HalTextureGetDepthOrArrayLayers(At1HalTexture texture);
-At1HalTextureFormat at1HalTextureGetFormat(At1HalTexture texture);
-uint32_t at1HalTextureGetHeight(At1HalTexture texture);
-uint32_t at1HalTextureGetMipLevelCount(At1HalTexture texture);
-uint32_t at1HalTextureGetSampleCount(At1HalTexture texture);
-At1HalTextureUsage at1HalTextureGetUsage(At1HalTexture texture);
-uint32_t at1HalTextureGetWidth(At1HalTexture texture);
-void at1HalTextureAddRef(At1HalTexture texture);
-void at1HalTextureRelease(At1HalTexture texture);
-void at1HalTextureViewAddRef(At1HalTextureView textureView);
-void at1HalTextureViewRelease(At1HalTextureView textureView);
-void at1HalGetResourceCounts(At1HalDevice device, At1HalResourceCounts *counts);
-At1HalSubmissionIndex at1HalSubmit(At1HalDevice device, size_t commandCount, At1HalCommandBuffer const *commands);
-float at1HalDeviceTimestampPeriod(At1HalDevice device);
-At1HalBool at1HalDevicePoll(At1HalDevice device, At1HalBool wait, At1HalSubmissionIndex const *submissionIndex);
-/* Last fence completion already observed by the HAL; never polls or waits itself. */
-At1HalSubmissionIndex at1HalDeviceGetCompletedSubmissionIndex(At1HalDevice device);
-void at1HalSetLogCallback(At1HalLogCallback callback, void *userdata);
-void at1HalSetLogLevel(At1HalLogLevel level);
+void at1VkSurfaceGetCurrentTexture(At1VkSurface surface, At1VkBool wait, At1VkSurfaceTexture * surfaceTexture);
+At1VkStatus at1VkSurfacePresent(At1VkSurface surface);
+void at1VkSurfaceUnconfigure(At1VkSurface surface);
+void at1VkSurfaceRelease(At1VkSurface surface);
+void at1VkSurfaceCapabilitiesFreeMembers(At1VkSurfaceCapabilities surfaceCapabilities);
+At1VkTextureView at1VkTextureCreateView(At1VkTexture texture);
+uint32_t at1VkTextureGetDepthOrArrayLayers(At1VkTexture texture);
+At1VkTextureFormat at1VkTextureGetFormat(At1VkTexture texture);
+uint32_t at1VkTextureGetHeight(At1VkTexture texture);
+uint32_t at1VkTextureGetMipLevelCount(At1VkTexture texture);
+uint32_t at1VkTextureGetSampleCount(At1VkTexture texture);
+At1VkTextureUsage at1VkTextureGetUsage(At1VkTexture texture);
+uint32_t at1VkTextureGetWidth(At1VkTexture texture);
+void at1VkTextureAddRef(At1VkTexture texture);
+void at1VkTextureRelease(At1VkTexture texture);
+void at1VkTextureViewAddRef(At1VkTextureView textureView);
+void at1VkTextureViewRelease(At1VkTextureView textureView);
+void at1VkGetResourceCounts(At1VkDevice device, At1VkResourceCounts *counts);
+At1VkSubmissionIndex at1VkSubmit(At1VkDevice device, size_t commandCount, At1VkCommandBuffer const *commands);
+float at1VkDeviceTimestampPeriod(At1VkDevice device);
+At1VkBool at1VkDevicePoll(At1VkDevice device, At1VkBool wait, At1VkSubmissionIndex const *submissionIndex);
+/* Last fence completion already observed by the Vulkan; never polls or waits itself. */
+At1VkSubmissionIndex at1VkDeviceGetCompletedSubmissionIndex(At1VkDevice device);
+void at1VkSetLogCallback(At1VkLogCallback callback, void *userdata);
+void at1VkSetLogLevel(At1VkLogLevel level);
 /* Ordered single-sample access to RGBA8Unorm and R32Uint storage images. */
-At1HalBool at1HalDeviceHasOrderedFragmentInterlock(At1HalDevice device);
+At1VkBool at1VkDeviceHasOrderedFragmentInterlock(At1VkDevice device);
 /* Trusted WGSL. The fragment must execute the empty ordered_fragment_begin/end marker calls
  * exactly once in order, and access its shared storage images inside that section. */
-At1HalShaderModule at1HalCompileOrderedFragmentShader(At1HalDevice device, At1HalShaderModuleDescriptor const * descriptor, At1HalStringView entryPoint);
-void at1HalFinishQueueTiming(At1HalDevice device);
+At1VkShaderModule at1VkCompileOrderedFragmentShader(At1VkDevice device, At1VkShaderModuleDescriptor const * descriptor, At1VkStringView entryPoint);
+void at1VkFinishQueueTiming(At1VkDevice device);
 
-#define AT1_HAL_PIPELINE_CACHE_MAX_BYTES (16u * 1024u * 1024u)
-typedef void (*At1HalPipelineCacheSink)(uint8_t const *data, size_t size, void *userdata);
+#define AT1_VK_PIPELINE_CACHE_MAX_BYTES (16u * 1024u * 1024u)
+typedef void (*At1VkPipelineCacheSink)(uint8_t const *data, size_t size, void *userdata);
 /* Vulkan only. Configure once, before creating pipelines. Optional seed bytes
- * come from this same HAL export API and remain borrowed during this call. */
-At1HalBool at1HalDeviceEnablePipelineCache(At1HalDevice device, uint8_t const *seed, size_t size);
+ * come from this same Vulkan export API and remain borrowed during this call. */
+At1VkBool at1VkDeviceEnablePipelineCache(At1VkDevice device, uint8_t const *seed, size_t size);
 /* Call after pipeline creation has stopped. The sink borrows data for one
  * synchronous invocation. No queue completion wait is needed. */
-At1HalBool at1HalDeviceExportPipelineCache(At1HalDevice device, At1HalPipelineCacheSink sink, void *userdata);
+At1VkBool at1VkDeviceExportPipelineCache(At1VkDevice device, At1VkPipelineCacheSink sink, void *userdata);
 
 #ifdef __cplusplus
 }

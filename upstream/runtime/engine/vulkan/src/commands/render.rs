@@ -5,7 +5,7 @@ struct ColorAttachment {
     resolve: Option<Arc<TextureView>>,
     load: u32,
     store: u32,
-    clear: At1HalColor,
+    clear: At1VkColor,
 }
 struct DepthAttachment {
     view: Arc<TextureView>,
@@ -58,13 +58,13 @@ pub(crate) struct RenderPass {
 unsafe impl Sync for RenderPass {}
 fn load_op(value: u32) -> vk::AttachmentLoadOp {
     match value {
-        At1HalLoadOp_Clear => vk::AttachmentLoadOp::CLEAR,
-        At1HalLoadOp_Load => vk::AttachmentLoadOp::LOAD,
+        At1VkLoadOp_Clear => vk::AttachmentLoadOp::CLEAR,
+        At1VkLoadOp_Load => vk::AttachmentLoadOp::LOAD,
         _ => vk::AttachmentLoadOp::DONT_CARE,
     }
 }
 fn store_op(value: u32) -> vk::AttachmentStoreOp {
-    if value == At1HalStoreOp_Discard { vk::AttachmentStoreOp::DONT_CARE }
+    if value == At1VkStoreOp_Discard { vk::AttachmentStoreOp::DONT_CARE }
     else { vk::AttachmentStoreOp::STORE }
 }
 fn overlap(a: &TextureView, b: &TextureView) -> bool {
@@ -80,10 +80,10 @@ fn render_error(device: &Device, encoder: &mut EncoderState, message: &str) {
     fail(device, message);
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
-    handle: At1HalEncoder,
-    desc: *const At1HalRenderPassDescriptor,
-) -> At1HalRenderPass {
+pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
+    handle: At1VkEncoder,
+    desc: *const At1VkRenderPassDescriptor,
+) -> At1VkRenderPass {
     if handle.is_null() {
         return ptr::null_mut();
     }
@@ -117,13 +117,13 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
         (!a.view.is_null()).then(|| DepthAttachment {
             view: clone_handle::<TextureView, _>(a.view),
             depth_load: if a.depthReadOnly != 0 {
-                At1HalLoadOp_Load
+                At1VkLoadOp_Load
             } else {
                 a.depthLoadOp
             },
             depth_store: a.depthStoreOp,
             stencil_load: if a.stencilReadOnly != 0 {
-                At1HalLoadOp_Load
+                At1VkLoadOp_Load
             } else {
                 a.stencilLoadOp
             },
@@ -253,7 +253,7 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
     }))
 }
 unsafe fn with_render(
-    handle: At1HalRenderPass,
+    handle: At1VkRenderPass,
     operation: impl FnOnce(&Device, &mut EncoderState, &mut RenderState),
 ) {
     if handle.is_null() {
@@ -270,7 +270,7 @@ unsafe fn set_pipeline(
     device: &Device,
     encoder: &mut EncoderState,
     state: &mut RenderState,
-    handle: At1HalRenderPipeline,
+    handle: At1VkRenderPipeline,
 ) {
     if handle.is_null() {
         render_error(device, encoder, "Missing render pipeline");
@@ -327,7 +327,7 @@ unsafe fn set_group(
     encoder: &mut EncoderState,
     state: &mut RenderState,
     index: u32,
-    handle: At1HalDescriptorSet,
+    handle: At1VkDescriptorSet,
     offsets: &[u32],
 ) {
     match update_set(&mut state.sets, index, handle, offsets) {
@@ -345,7 +345,7 @@ unsafe fn set_vertex(
     encoder: &mut EncoderState,
     state: &mut RenderState,
     index: u32,
-    handle: At1HalBuffer,
+    handle: At1VkBuffer,
     offset: u64,
     size: u64,
 ) {
@@ -366,7 +366,7 @@ unsafe fn set_vertex(
         size
     };
     if !same_device(device, &buffer.device)
-        || buffer.usage & At1HalBufferUsage_Vertex == 0
+        || buffer.usage & At1VkBufferUsage_Vertex == 0
         || size == 0
         || offset.checked_add(size).is_none_or(|v| v > buffer.size)
     {
@@ -401,7 +401,7 @@ unsafe fn set_scissor(encoder: &EncoderState, state: &mut RenderState, rect: vk:
         encoder.raw.cmd_set_scissor(encoder.command(), 0, &[rect]);
     }
 }
-unsafe fn set_blend(encoder: &EncoderState, state: &mut RenderState, color: &At1HalColor) {
+unsafe fn set_blend(encoder: &EncoderState, state: &mut RenderState, color: &At1VkColor) {
     let value = [
         color.r as f32,
         color.g as f32,
@@ -419,32 +419,32 @@ unsafe fn set_blend(encoder: &EncoderState, state: &mut RenderState, color: &At1
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalRenderPassSetPipeline(h: At1HalRenderPass, p: At1HalRenderPipeline) {
+pub unsafe extern "C" fn at1VkRenderPassSetPipeline(h: At1VkRenderPass, p: At1VkRenderPipeline) {
     with_render(h, |d, e, s| set_pipeline(d, e, s, p));
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalRenderPassSetDescriptorSet(
-    h: At1HalRenderPass,
+pub unsafe extern "C" fn at1VkRenderPassSetDescriptorSet(
+    h: At1VkRenderPass,
     i: u32,
-    g: At1HalDescriptorSet,
+    g: At1VkDescriptorSet,
     n: usize,
     offsets: *const u32,
 ) {
     with_render(h, |d, e, s| set_group(d, e, s, i, g, slice(offsets, n)));
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalRenderPassSetVertexBuffer(
-    h: At1HalRenderPass,
+pub unsafe extern "C" fn at1VkRenderPassSetVertexBuffer(
+    h: At1VkRenderPass,
     i: u32,
-    b: At1HalBuffer,
+    b: At1VkBuffer,
     o: u64,
     n: u64,
 ) {
     with_render(h, |d, e, s| set_vertex(d, e, s, i, b, o, n));
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalRenderPassSetViewport(
-    h: At1HalRenderPass,
+pub unsafe extern "C" fn at1VkRenderPassSetViewport(
+    h: At1VkRenderPass,
     x: f32,
     y: f32,
     width: f32,
@@ -479,8 +479,8 @@ pub unsafe extern "C" fn at1HalRenderPassSetViewport(
     });
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalRenderPassSetScissorRect(
-    h: At1HalRenderPass,
+pub unsafe extern "C" fn at1VkRenderPassSetScissorRect(
+    h: At1VkRenderPass,
     x: u32,
     y: u32,
     w: u32,
@@ -509,16 +509,16 @@ pub unsafe extern "C" fn at1HalRenderPassSetScissorRect(
     });
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalRenderPassSetBlendConstant(
-    h: At1HalRenderPass,
-    c: *const At1HalColor,
+pub unsafe extern "C" fn at1VkRenderPassSetBlendConstant(
+    h: At1VkRenderPass,
+    c: *const At1VkColor,
 ) {
     if let Some(c) = c.as_ref() {
         with_render(h, |_, e, s| set_blend(e, s, c));
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalRenderPassSetStencilReference(h: At1HalRenderPass, value: u32) {
+pub unsafe extern "C" fn at1VkRenderPassSetStencilReference(h: At1VkRenderPass, value: u32) {
     with_render(h, |_, e, s| {
         s.stencil = value;
         if s.native_open {
@@ -907,7 +907,7 @@ unsafe fn apply_state(
     device: &Device,
     encoder: &mut EncoderState,
     state: &mut RenderState,
-    pending: *const At1HalRenderDrawState,
+    pending: *const At1VkRenderDrawState,
 ) {
     let Some(p) = pending.as_ref() else {
         return;
@@ -975,7 +975,7 @@ unsafe fn apply_state(
         set_blend(encoder, state, &p.blend);
     }
 }
-unsafe fn set_indirect(state: &mut RenderState, handles: [At1HalBuffer; 2]) {
+unsafe fn set_indirect(state: &mut RenderState, handles: [At1VkBuffer; 2]) {
     for (slot, handle) in state.indirect.iter_mut().zip(handles) {
         if slot.as_ref().map_or(ptr::null(), Arc::as_ptr) != handle.cast() {
             *slot = (!handle.is_null()).then(|| clone_handle::<Buffer, _>(handle));
@@ -984,8 +984,8 @@ unsafe fn set_indirect(state: &mut RenderState, handles: [At1HalBuffer; 2]) {
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalRenderPassDraw(
-    h: At1HalRenderPass,
+pub unsafe extern "C" fn at1VkRenderPassDraw(
+    h: At1VkRenderPass,
     v: u32,
     i: u32,
     first: u32,
@@ -999,9 +999,9 @@ pub unsafe extern "C" fn at1HalRenderPassDraw(
     });
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalRenderPassDrawWithState(
-    h: At1HalRenderPass,
-    p: *const At1HalRenderDrawState,
+pub unsafe extern "C" fn at1VkRenderPassDrawWithState(
+    h: At1VkRenderPass,
+    p: *const At1VkRenderDrawState,
     v: u32,
     i: u32,
     first: u32,
@@ -1015,22 +1015,22 @@ pub unsafe extern "C" fn at1HalRenderPassDrawWithState(
         }
     });
 }
-unsafe fn indirect_valid(device: &Device, buffer: At1HalBuffer, offset: u64, bytes: u64) -> bool {
+unsafe fn indirect_valid(device: &Device, buffer: At1VkBuffer, offset: u64, bytes: u64) -> bool {
     if buffer.is_null() || offset % 4 != 0 {
         return false;
     }
     let buffer = ref_handle::<Buffer, _>(buffer);
     same_device(device, &buffer.device)
-        && buffer.usage & At1HalBufferUsage_Indirect != 0
+        && buffer.usage & At1VkBufferUsage_Indirect != 0
         && offset
             .checked_add(bytes)
             .is_some_and(|end| end <= buffer.size)
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalRenderPassDrawIndirectWithState(
-    h: At1HalRenderPass,
-    p: *const At1HalRenderDrawState,
-    b: At1HalBuffer,
+pub unsafe extern "C" fn at1VkRenderPassDrawIndirectWithState(
+    h: At1VkRenderPass,
+    p: *const At1VkRenderDrawState,
+    b: At1VkBuffer,
     offset: u64,
     count: u32,
 ) {
@@ -1046,7 +1046,7 @@ pub unsafe extern "C" fn at1HalRenderPassDrawIndirectWithState(
         set_indirect(s, [b, ptr::null_mut()]);
         if !e.failed && s.ready(d, e) {
             let buffer = ref_handle::<Buffer, _>(b);
-            if d.has_feature(At1HalFeatureName_MultiDrawIndirectCount) {
+            if d.has_feature(At1VkFeatureName_MultiDrawIndirectCount) {
                 d.raw
                     .cmd_draw_indirect(e.command(), buffer.raw, offset, count, 16);
             } else {
@@ -1064,12 +1064,12 @@ pub unsafe extern "C" fn at1HalRenderPassDrawIndirectWithState(
     });
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalRenderPassDrawIndirectCountWithState(
-    h: At1HalRenderPass,
-    p: *const At1HalRenderDrawState,
-    b: At1HalBuffer,
+pub unsafe extern "C" fn at1VkRenderPassDrawIndirectCountWithState(
+    h: At1VkRenderPass,
+    p: *const At1VkRenderDrawState,
+    b: At1VkBuffer,
     offset: u64,
-    c: At1HalBuffer,
+    c: At1VkBuffer,
     count_offset: u64,
     max: u32,
 ) {
@@ -1077,7 +1077,7 @@ pub unsafe extern "C" fn at1HalRenderPassDrawIndirectCountWithState(
         if max == 0 {
             return;
         }
-        if !d.has_feature(At1HalFeatureName_MultiDrawIndirectCount)
+        if !d.has_feature(At1VkFeatureName_MultiDrawIndirectCount)
             || !indirect_valid(d, b, offset, u64::from(max) * 16)
             || !indirect_valid(d, c, count_offset, 4)
         {
@@ -1100,7 +1100,7 @@ pub unsafe extern "C" fn at1HalRenderPassDrawIndirectCountWithState(
     });
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalRenderPassEnd(h: At1HalRenderPass) {
+pub unsafe extern "C" fn at1VkRenderPassEnd(h: At1VkRenderPass) {
     if h.is_null() {
         return;
     }
@@ -1142,6 +1142,6 @@ impl Drop for RenderPass {
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalRenderPassRelease(h: At1HalRenderPass) {
+pub unsafe extern "C" fn at1VkRenderPassRelease(h: At1VkRenderPass) {
     release::<RenderPass, _>(h);
 }

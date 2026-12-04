@@ -1,8 +1,8 @@
-name: Prepare the source-bound Linux HAL and Vulkan dependencies
-description: Prepare the source-bound Linux HAL and Vulkan dependencies
+name: Prepare the source-bound Linux Vulkan and Vulkan dependencies
+description: Prepare the source-bound Linux Vulkan and Vulkan dependencies
 outputs:
   sdk-key:
-    description: Cache key for the source-bound HAL SDK
+    description: Cache key for the source-bound Vulkan SDK
     value: ${{ steps.keys.outputs.sdk }}
   apt-key:
     description: Cache key for unpacked Vulkan dependencies
@@ -16,13 +16,13 @@ runs:
     - name: Resolve image-specific dependency identities
       id: keys
       env:
-        HAL_SOURCE: ${{ hashFiles('upstream/runtime/engine/vulkan/**', 'tools/build_vulkan.py', 'tools/build_workspace.py', '.github/scripts/ci_hal_sdk.py', '.github/actions/native-hal/action.yml') }}
-        VULKAN_RUNTIME: ${{ hashFiles('tools/ci_vulkan_runtime.py', '.github/actions/native-hal/action.yml', '.github/actions/native-vulkan/action.yml') }}
+        RENDERER_SOURCE: ${{ hashFiles('upstream/runtime/engine/vulkan/**', 'tools/build_vulkan.py', 'tools/build_workspace.py', '.github/scripts/ci_renderer_fixture.py', '.github/actions/renderer-fixture/action.yml') }}
+        VULKAN_RUNTIME: ${{ hashFiles('tools/ci_vulkan_runtime.py', '.github/actions/renderer-fixture/action.yml', '.github/actions/native-vulkan/action.yml') }}
       shell: bash
       run: |
-        echo "sdk=at1-vulkan-sdk-v4-${ImageOS:-ubuntu26}-${ImageVersion:-unknown}-${RUNNER_ARCH}-rust1.93.0-$HAL_SOURCE" >> "$GITHUB_OUTPUT"
+        echo "sdk=at1-vulkan-sdk-v4-${ImageOS:-ubuntu26}-${ImageVersion:-unknown}-${RUNNER_ARCH}-rust1.93.0-$RENDERER_SOURCE" >> "$GITHUB_OUTPUT"
         echo "apt=at1-vulkan-root-v4-${ImageOS:-ubuntu26}-${ImageVersion:-unknown}-${RUNNER_ARCH}-$VULKAN_RUNTIME" >> "$GITHUB_OUTPUT"
-    - name: Restore pinned HAL outputs
+    - name: Restore pinned Vulkan outputs
       id: sdk-cache
       uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
       with:
@@ -40,7 +40,7 @@ runs:
       run: |
         python -B tools/ci_vulkan_runtime.py prepare \
           --root "$RUNNER_TEMP/at1-vulkan-root" --archives "$RUNNER_TEMP/at1-debs"
-    - name: Build source-bound direct HAL (once)
+    - name: Build source-bound Vulkan renderer (once)
       if: steps.sdk-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
@@ -54,8 +54,8 @@ runs:
         export LIBCLANG_PATH="$libclang"
         rustup toolchain install 1.93.0 --profile minimal
         rustup default 1.93.0
-        python -B tools/build_vulkan.py --sdk "$RUNNER_TEMP/at1-vulkan" --target-dir "$RUNNER_TEMP/at1-hal-target"
-        python -B .github/scripts/ci_hal_sdk.py "$RUNNER_TEMP/at1-vulkan" --seal --test-target-dir "$RUNNER_TEMP/at1-hal-target"
-    - name: Validate cached or freshly built HAL
+        python -B tools/build_vulkan.py --sdk "$RUNNER_TEMP/at1-vulkan" --target-dir "$RUNNER_TEMP/at1-vulkan-target"
+        python -B .github/scripts/ci_renderer_fixture.py "$RUNNER_TEMP/at1-vulkan" --seal --test-target-dir "$RUNNER_TEMP/at1-vulkan-target"
+    - name: Validate cached or freshly built Vulkan
       shell: bash
-      run: python -B .github/scripts/ci_hal_sdk.py "$RUNNER_TEMP/at1-vulkan"
+      run: python -B .github/scripts/ci_renderer_fixture.py "$RUNNER_TEMP/at1-vulkan"

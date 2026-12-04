@@ -7,7 +7,7 @@ import os
 import subprocess
 from tempfile import TemporaryDirectory
 
-from hal_test_support import sdk_root
+from vulkan_fixture import sdk_root
 from native_renderer_build import build_native_renderer
 from run_window_ui_vulkan import reference
 
@@ -24,7 +24,7 @@ def main():
     source = args.source_root.resolve()
     import numpy as np
     binary = build_native_renderer(source, work, 'native_hud_window_vulkan.cpp', sdk_root(),
-                                   ['-Wl,--wrap=at1HalCreateDevice'])
+                                   ['-Wl,--wrap=at1VkCreateDevice'])
     width, height = 2560, 1440
     fits = [('wide', (0, 0, width, height), 11, 11),
                 ('classic', (320, 0, 1920, 1440), 12, 12),

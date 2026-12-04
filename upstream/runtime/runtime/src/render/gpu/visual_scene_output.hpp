@@ -16,14 +16,14 @@ public:
     struct Slot {
         Target::Lease target;
         Fence submitted;
-        At1HalDescriptorSet group{};
+        At1VkDescriptorSet group{};
         Slot() = default;
         Slot(const Slot &) = delete;
         Slot &operator=(const Slot &) = delete;
-        ~Slot() { if (group) at1HalDescriptorSetRelease(group); }
+        ~Slot() { if (group) at1VkDescriptorSetRelease(group); }
     };
 
-    VisualSceneOutput(At1HalDevice device,unsigned submission_limit)
+    VisualSceneOutput(At1VkDevice device,unsigned submission_limit)
         :device_(device),slots_(submission_limit) {}
     void publish(Scene::Lease scene,Target::Lease source) {
         if (!scene || !source) throw std::invalid_argument("incomplete visual scene publication");
@@ -49,22 +49,22 @@ public:
         }
         if (!free_slot) return nullptr;
 
-        auto desc=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+        auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
         desc.size={layout.width,layout.height,1};
         desc.format=::at1::vulkan_scene::Painter::color_format;
-        desc.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopySrc|
-            At1HalTextureUsage_CopyDst|At1HalTextureUsage_StorageBinding;
-        using Texture=std::unique_ptr<std::remove_pointer_t<At1HalTexture>,decltype(&at1HalTextureRelease)>;
-        Texture color(at1HalDeviceCreateTexture(device_,&desc),at1HalTextureRelease);
+        desc.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopySrc|
+            At1VkTextureUsage_CopyDst|At1VkTextureUsage_StorageBinding;
+        using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
+        Texture color(at1VkDeviceCreateTexture(device_,&desc),at1VkTextureRelease);
         desc.format=::at1::vulkan_scene::Painter::depth_format;
-        desc.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst;
-        Texture depth(at1HalDeviceCreateTexture(device_,&desc),at1HalTextureRelease);
+        desc.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
+        Texture depth(at1VkDeviceCreateTexture(device_,&desc),at1VkTextureRelease);
         if (!color || !depth) throw std::runtime_error("cannot allocate visual color/depth images");
         auto target=Target::retain(layout,next_generation_,color.get(),depth.get(),views.depth_max,views.x_scale);
         if (!target) throw std::runtime_error("cannot create visual image views");
         auto group=make_group(target->views().color);
         if (!group) throw std::runtime_error("cannot sample visual color image");
-        if (free_slot->group) at1HalDescriptorSetRelease(free_slot->group);
+        if (free_slot->group) at1VkDescriptorSetRelease(free_slot->group);
         free_slot->group=group;
         free_slot->target=std::move(target);
         free_slot->submitted={};
@@ -73,7 +73,7 @@ public:
     }
 
 private:
-    At1HalDevice device_;
+    At1VkDevice device_;
     Scene::Lease scene_;
     Target::Lease source_;
     std::vector<Slot> slots_;

@@ -70,7 +70,7 @@ pub(crate) unsafe fn slice<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
         std::slice::from_raw_parts(ptr, len)
     }
 }
-pub(crate) unsafe fn str_view(value: ffi::At1HalStringView) -> String {
+pub(crate) unsafe fn str_view(value: ffi::At1VkStringView) -> String {
     if value.data.is_null() {
         return String::new();
     }
@@ -82,11 +82,11 @@ pub(crate) unsafe fn str_view(value: ffi::At1HalStringView) -> String {
         String::from_utf8_lossy(slice(value.data.cast::<u8>(), value.length)).into_owned()
     }
 }
-pub(crate) unsafe fn label_view(value: ffi::At1HalStringView) -> Option<String> {
+pub(crate) unsafe fn label_view(value: ffi::At1VkStringView) -> Option<String> {
     (!value.data.is_null()).then(|| str_view(value))
 }
-pub(crate) fn message_view(value: &str) -> ffi::At1HalStringView {
-    ffi::At1HalStringView {
+pub(crate) fn message_view(value: &str) -> ffi::At1VkStringView {
+    ffi::At1VkStringView {
         data: value.as_ptr().cast(),
         length: value.len(),
     }
@@ -96,7 +96,7 @@ pub(crate) fn message_view(value: &str) -> ffi::At1HalStringView {
 // visible even if the ICD raises an access violation and never returns.
 pub(crate) fn trace_vulkan_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("AT1_HAL_TRACE").is_some_and(|v| v == "1"))
+    *ENABLED.get_or_init(|| std::env::var_os("AT1_VK_TRACE").is_some_and(|v| v == "1"))
 }
 
 pub(crate) fn trace_vulkan(args: std::fmt::Arguments<'_>) {

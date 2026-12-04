@@ -26,30 +26,30 @@ void native_surface_feedback_pixels() {
             pixels[bank].resize(std::size_t(width)*height);
             for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)
                 pixels[bank][y*width+x]=pattern(x,y,bank);
-            auto to=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;to.texture=SC.gen->color;
-            auto layout=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+            auto to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;to.texture=SC.gen->color;
+            auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
             layout.bytesPerRow=width*4;layout.rowsPerImage=height;
-            const At1HalExtent3D extent{width,height,1};
-            at1HalUploadTexture(g_device,&to,pixels[bank].data(),pixels[bank].size()*4,&layout,&extent);
+            const At1VkExtent3D extent{width,height,1};
+            at1VkUploadTexture(g_device,&to,pixels[bank].data(),pixels[bank].size()*4,&layout,&extent);
             SceneDisplay request{resources->colors[bank].value,logical_w,logical_h,bank+1u};
             need(hw::scene_picture(request,true,true).width==width,"select physical feedback source");
         }
         const auto read=[&] {
             hw::scene_prepare();
             std::vector<unsigned> result(std::size_t(width)*height);
-            const auto buffer=gpu::make_buffer(result.size()*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-            const auto encoder=at1HalBeginEncoding(g_device);
+            const auto buffer=gpu::make_buffer(result.size()*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+            const auto encoder=at1VkBeginEncoding(g_device);
             hw::scene_encode(encoder,~0u,nullptr);
-            auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=SC.gen->color;
-            auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;
+            auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=SC.gen->color;
+            auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;
             to.layout={0,width*4,height};
-            const At1HalExtent3D extent{width,height,1};
-            at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
-            const auto command=at1HalEncoderFinish(encoder);
-            need(command && at1HalSubmit(g_device,1,&command),"submit native feedback pixels");
-            at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);hw::scene_submitted();
+            const At1VkExtent3D extent{width,height,1};
+            at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
+            const auto command=at1VkEncoderFinish(encoder);
+            need(command && at1VkSubmit(g_device,1,&command),"submit native feedback pixels");
+            at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);hw::scene_submitted();
             need(read_replay_buffer(buffer,result.size()*4,result.data()),"read native feedback pixels");
-            at1HalBufferRelease(buffer);return result;
+            at1VkBufferRelease(buffer);return result;
         };
         struct Sample {unsigned x,y,w,h,u,v;};
         const auto copy=[&](std::uint64_t source,std::span<const Sample> samples,unsigned sampler=PSMCT24) {

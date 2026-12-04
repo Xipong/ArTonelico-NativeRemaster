@@ -259,26 +259,26 @@ static void invalidity() {
     equals(decode(*image, palette.get(), 0, false, 1, 1), {0xff123456}, "palette reset invalidated a retained frame");
 }
 
-// Run the production decoder with observable HAL texture storage.
-struct At1HalDeviceImpl {};
-struct At1HalSamplerImpl {};
-struct At1HalTextureImpl {
+// Run the production decoder with observable Vulkan texture storage.
+struct At1VkDeviceImpl {};
+struct At1VkSamplerImpl {};
+struct At1VkTextureImpl {
     std::vector<std::vector<std::uint32_t>> mips;
     std::uint64_t bytes{};
     unsigned refs=1;
 };
-struct At1HalTextureViewImpl { At1HalTexture texture; };
+struct At1VkTextureViewImpl { At1VkTexture texture; };
 static unsigned allocations;
 static std::uint64_t live_texture_bytes,peak_texture_bytes;
 
-At1HalBool at1HalDeviceHasFeature(At1HalDevice,At1HalFeatureName) { return false; }
-At1HalSampler at1HalDeviceCreateSampler(At1HalDevice,const At1HalSamplerDescriptor *) {
-    return new At1HalSamplerImpl;
+At1VkBool at1VkDeviceHasFeature(At1VkDevice,At1VkFeatureName) { return false; }
+At1VkSampler at1VkDeviceCreateSampler(At1VkDevice,const At1VkSamplerDescriptor *) {
+    return new At1VkSamplerImpl;
 }
-void at1HalSamplerRelease(At1HalSampler sampler) { delete sampler; }
-At1HalTexture at1HalDeviceCreateTexture(At1HalDevice,const At1HalTextureDescriptor *desc) {
-    check(desc->format==At1HalTextureFormat_RGBA8Unorm,"native decode allocated a different format");
-    auto texture=std::make_unique<At1HalTextureImpl>();
+void at1VkSamplerRelease(At1VkSampler sampler) { delete sampler; }
+At1VkTexture at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *desc) {
+    check(desc->format==At1VkTextureFormat_RGBA8Unorm,"native decode allocated a different format");
+    auto texture=std::make_unique<At1VkTextureImpl>();
     texture->mips.resize(desc->mipLevelCount);
     for(unsigned i=0;i<desc->mipLevelCount;++i) {
         const auto width=std::max(1u,desc->size.width>>i);
@@ -292,22 +292,22 @@ At1HalTexture at1HalDeviceCreateTexture(At1HalDevice,const At1HalTextureDescript
     peak_texture_bytes=std::max(peak_texture_bytes,live_texture_bytes);
     return texture.release();
 }
-At1HalTextureView at1HalTextureCreateView(At1HalTexture texture) {
+At1VkTextureView at1VkTextureCreateView(At1VkTexture texture) {
     ++texture->refs;
-    return new At1HalTextureViewImpl{texture};
+    return new At1VkTextureViewImpl{texture};
 }
-void at1HalTextureRelease(At1HalTexture texture) {
+void at1VkTextureRelease(At1VkTexture texture) {
     if(!--texture->refs) {
         live_texture_bytes-=texture->bytes;
         delete texture;
     }
 }
-void at1HalTextureViewRelease(At1HalTextureView view) {
-    at1HalTextureRelease(view->texture);
+void at1VkTextureViewRelease(At1VkTextureView view) {
+    at1VkTextureRelease(view->texture);
     delete view;
 }
-At1HalBool at1HalUploadRgba8MipChain(At1HalDevice,At1HalTexture texture,
-        std::uint32_t count,const At1HalRgba8MipData *mips) {
+At1VkBool at1VkUploadRgba8MipChain(At1VkDevice,At1VkTexture texture,
+        std::uint32_t count,const At1VkRgba8MipData *mips) {
     check(count==texture->mips.size(),"native upload did not cover the mip chain");
     for(unsigned i=0;i<count;++i) {
         auto &target=texture->mips[i];
@@ -318,7 +318,7 @@ At1HalBool at1HalUploadRgba8MipChain(At1HalDevice,At1HalTexture texture,
 }
 
 static void decoder_reuse() {
-    At1HalDeviceImpl device;
+    At1VkDeviceImpl device;
     ps2::renderer::gpu::hw::TextureDecoder decoder;
     check(decoder.init(&device), "decoder init failed");
     Registry owner;
@@ -349,7 +349,7 @@ static void decoder_reuse() {
 // A movie/texture revision can be replaced while its old draw remains alive.
 // Exercise both directly uploadable rows and shapes that must be repacked.
 static void direct_upload() {
-    At1HalDeviceImpl device;
+    At1VkDeviceImpl device;
     ps2::renderer::gpu::hw::TextureDecoder decoder;
     check(decoder.init(&device),"decoder init failed");
     for(auto format:{0u,0x30u}) {
@@ -395,7 +395,7 @@ static void direct_upload() {
 }
 
 static void decoder_eviction() {
-    At1HalDeviceImpl device;
+    At1VkDeviceImpl device;
     ps2::renderer::gpu::hw::TextureDecoder decoder;
     check(decoder.init(&device), "decoder init failed");
     constexpr unsigned size=1024;
@@ -461,11 +461,11 @@ static void ordered_upload() {
 }
 
 // Optional component timing, not a gameplay test. The sink above performs
-// an actual host copy but does not measure HAL/driver/GPU execution.
+// an actual host copy but does not measure Vulkan/driver/GPU execution.
 static void benchmark_changed_ct32() {
     using namespace std::chrono;
     constexpr unsigned w=1024,h=512,warm=16,count=96;
-    Registry owner;At1HalDeviceImpl device;
+    Registry owner;At1VkDeviceImpl device;
     ps2::renderer::gpu::hw::TextureDecoder decoder;
     check(decoder.init(&device),"decoder init failed");
     std::vector<std::uint8_t> data(4*w*h);

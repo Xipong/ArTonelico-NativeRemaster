@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile and execute direct HAL pixel/lifetime contracts on native Vulkan 1.3+."""
+"""Compile and execute Vulkan renderer pixel/lifetime contracts on native Vulkan 1.3+."""
 from argparse import ArgumentParser
 import hashlib
 import os
@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'tests'))
-from hal_test_support import HEADERS
+from vulkan_fixture import HEADERS
 
 
 def main():
@@ -29,7 +29,7 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     runtime = work / 'runtime'
     runtime.mkdir(mode=0o700, exist_ok=True)
-    binary = work / ('hal-pipeline-outputs.exe' if windows else 'hal-pipeline-outputs')
+    binary = work / ('vulkan-pipeline-outputs.exe' if windows else 'vulkan-pipeline-outputs')
     source = Path(__file__).with_name('pipeline_outputs.cpp')
     runtime_source = ROOT / 'upstream/runtime/runtime'
 
@@ -65,8 +65,8 @@ def verify_cache(binary, work, env):
         def run(mode):
             probe = subprocess.run([binary, 'vulkan-cache'], cwd=isolated, check=True,
                                    capture_output=True, text=True, timeout=90,
-                                   env={**env, 'AT1_HAL_PIPELINE_CACHE': mode,
-                                        'AT1_HAL_GPU_PROFILE': '0', 'MESA_SHADER_CACHE_DISABLE': 'true'})
+                                   env={**env, 'AT1_VK_PIPELINE_CACHE': mode,
+                                        'AT1_VK_GPU_PROFILE': '0', 'MESA_SHADER_CACHE_DISABLE': 'true'})
             print(probe.stderr, end='')
             assert 'PASS ' in probe.stdout, probe.stdout
             return probe.stderr

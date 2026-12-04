@@ -173,7 +173,7 @@ def main():
 
     p.add_argument('--platform', choices=('windows', 'linux'), default='windows')
     p.add_argument('--backend', choices=('vulkan',), default='vulkan')
-    p.add_argument('--sdk', type=Path, help='HAL SDK (or AT1_VULKAN_ROOT / AT1_LINUX_VULKAN_ROOT)')
+    p.add_argument('--sdk', type=Path, help='Vulkan SDK (or AT1_VULKAN_ROOT / AT1_LINUX_VULKAN_ROOT)')
     p.add_argument('--cxx', help='compiler command (or AT1_WINDOWS_CXX / CXX)')
     p.add_argument('--software-vulkan', action='store_true', help='explicit Linux software adapter run')
     p.add_argument('--vulkan-icd', default=os.environ.get('VK_ICD_FILENAMES'), help='explicit Vulkan driver manifest')
@@ -193,7 +193,7 @@ def main():
     args.sdk = Path(args.sdk or os.environ.get(sdk_variable) or SDK_ROOT / 'ps2-native-deps' /
                     ('windows-x64/at1-vulkan' if windows else 'linux-x64/at1-vulkan')).expanduser().resolve()
     if not args.sdk.is_dir():
-        p.error(f'HAL SDK is unavailable; supply --sdk, {sdk_variable} or AT1_SDK_ROOT')
+        p.error(f'Vulkan SDK is unavailable; supply --sdk, {sdk_variable} or AT1_SDK_ROOT')
     try:
         if not args.cxx:
             args.cxx = shlex.quote(str(require_compiler())) if windows else os.environ.get('CXX') or 'g++'

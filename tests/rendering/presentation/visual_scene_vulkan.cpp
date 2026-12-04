@@ -24,17 +24,17 @@ constexpr std::uint32_t width=127, height=73, pitch=512;
 constexpr Color blue{0,0,255,255}, green{0,255,0,255}, red{255,0,0,255};
 
 struct Texture {
-    At1HalTexture image;
-    At1HalTextureView view;
-    Texture(At1HalDevice device, At1HalTextureFormat format, At1HalTextureUsage usage,
+    At1VkTexture image;
+    At1VkTextureView view;
+    Texture(At1VkDevice device, At1VkTextureFormat format, At1VkTextureUsage usage,
             std::uint32_t w=width, std::uint32_t h=height) {
-        auto d=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+        auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
         d.size={w,h,1}; d.format=format; d.usage=usage;
-        image=at1HalDeviceCreateTexture(device,&d); assert(image);
-        view=at1HalTextureCreateView(image); assert(view);
+        image=at1VkDeviceCreateTexture(device,&d); assert(image);
+        view=at1VkTextureCreateView(image); assert(view);
     }
     Texture(const Texture&)=delete;
-    ~Texture() { at1HalTextureViewRelease(view); at1HalTextureRelease(image); }
+    ~Texture() { at1VkTextureViewRelease(view); at1VkTextureRelease(image); }
 };
 
 
@@ -47,42 +47,42 @@ void quad(std::vector<gpu::Vertex> &v, int left, int top, int right, int bottom,
     add(right,top); add(right,bottom); add(left,bottom);
 }
 
-At1HalBuffer buffer(At1HalDevice d, std::size_t bytes, At1HalBufferUsage usage,At1HalMemory memory=At1HalMemory_Device) {
-    auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT; bd.size=bytes; bd.usage=usage; bd.memory=memory;
-    auto b=at1HalDeviceCreateBuffer(d,&bd); assert(b); return b;
+At1VkBuffer buffer(At1VkDevice d, std::size_t bytes, At1VkBufferUsage usage,At1VkMemory memory=At1VkMemory_Device) {
+    auto bd=AT1_VK_BUFFER_DESCRIPTOR_INIT; bd.size=bytes; bd.usage=usage; bd.memory=memory;
+    auto b=at1VkDeviceCreateBuffer(d,&bd); assert(b); return b;
 }
 
-std::vector<Color> readback(At1HalDevice device,  At1HalTexture target,
-                            const std::function<void(At1HalEncoder)> &record) {
-    auto rb=buffer(device,pitch*height,At1HalBufferUsage_CopyDst,At1HalMemory_Readback);
-    auto enc=at1HalBeginEncoding(device); assert(enc);
+std::vector<Color> readback(At1VkDevice device,  At1VkTexture target,
+                            const std::function<void(At1VkEncoder)> &record) {
+    auto rb=buffer(device,pitch*height,At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
+    auto enc=at1VkBeginEncoding(device); assert(enc);
     record(enc);
-    auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture=target;
-    auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; dst.buffer=rb;
+    auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture=target;
+    auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT; dst.buffer=rb;
     dst.layout.bytesPerRow=pitch; dst.layout.rowsPerImage=height;
-    const At1HalExtent3D extent{width,height,1};
-    at1HalEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
-    auto commands=at1HalEncoderFinish(enc); assert(commands);
-    const auto submission=at1HalSubmit(device,1,&commands);
+    const At1VkExtent3D extent{width,height,1};
+    at1VkEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
+    auto commands=at1VkEncoderFinish(enc); assert(commands);
+    const auto submission=at1VkSubmit(device,1,&commands);
     assert(submission);
-    at1HalDevicePoll(device,true,&submission);
-    assert(at1HalBufferInvalidate(rb,0,pitch*height));
-    const auto *bytes=static_cast<const Color*>(at1HalBufferHostPointer(rb)); assert(bytes);
+    at1VkDevicePoll(device,true,&submission);
+    assert(at1VkBufferInvalidate(rb,0,pitch*height));
+    const auto *bytes=static_cast<const Color*>(at1VkBufferHostPointer(rb)); assert(bytes);
     std::vector<Color> image;
     for (unsigned y=0;y<height;++y)
         image.insert(image.end(),bytes+y*(pitch/4),bytes+y*(pitch/4)+width);
-    at1HalBufferRelease(rb);
-    at1HalCommandBufferRelease(commands); at1HalEncoderRelease(enc);
+    at1VkBufferRelease(rb);
+    at1VkCommandBufferRelease(commands); at1VkEncoderRelease(enc);
     return image;
 }
 
-std::vector<Color> render_scene(At1HalDevice device,  const gpu::Painter &p,
+std::vector<Color> render_scene(At1VkDevice device,  const gpu::Painter &p,
                                 const Texture &target, std::span<const gpu::Vertex> vertices,
                                 std::span<const gpu::ScenePass> passes, const gpu::EffectPlan *effect=nullptr,
-                                const std::function<void(At1HalEncoder)> &further = {}) {
-    const auto vb=buffer(device,vertices.size_bytes(),At1HalBufferUsage_Vertex|At1HalBufferUsage_CopyDst);
-    at1HalUploadBuffer(device,vb,0,vertices.data(),vertices.size_bytes());
-    const auto image=readback(device,target.image,[&](At1HalEncoder enc) {
+                                const std::function<void(At1VkEncoder)> &further = {}) {
+    const auto vb=buffer(device,vertices.size_bytes(),At1VkBufferUsage_Vertex|At1VkBufferUsage_CopyDst);
+    at1VkUploadBuffer(device,vb,0,vertices.data(),vertices.size_bytes());
+    const auto image=readback(device,target.image,[&](At1VkEncoder enc) {
         // A late invalid draw has not cleared the surface or begun a partial pass.
         const auto draws=passes.back().draws;
         if (!draws.empty()) {
@@ -96,18 +96,18 @@ std::vector<Color> render_scene(At1HalDevice device,  const gpu::Painter &p,
         if (effect) assert(effect->record(p,enc,vb));
         if (further) further(enc);
     });
-    at1HalBufferRelease(vb);
+    at1VkBufferRelease(vb);
     return image;
 }
 
-std::vector<Color> render(At1HalDevice device,  const gpu::Painter &p,
+std::vector<Color> render(At1VkDevice device,  const gpu::Painter &p,
                           const gpu::Pass &pass, const Texture &target,
                           std::span<const gpu::Vertex> vertices, std::span<const gpu::Draw> draws) {
     const gpu::ScenePass step{pass,draws};
     return render_scene(device,p,target,vertices,std::span(&step,1));
 }
 
-void target_leases(At1HalDevice device) {
+void target_leases(At1VkDevice device) {
     gpu::Painter painter;assert(painter.init(device));
     gpu::ImageMaterial material;
     assert(material.upload(painter.materials(),device,1,1,std::as_bytes(std::span(red)),false));
@@ -115,11 +115,11 @@ void target_leases(At1HalDevice device) {
     gpu::VisualTarget::Lease owned,alias,independent;
     {
         const Texture color(device,gpu::Painter::color_format,
-            At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc|At1HalTextureUsage_TextureBinding);
-        const Texture depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
+            At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_TextureBinding);
+        const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
         const Texture other_color(device,gpu::Painter::color_format,
-            At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc|At1HalTextureUsage_TextureBinding);
-        const Texture other_depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
+            At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_TextureBinding);
+        const Texture other_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
         owned=gpu::VisualTarget::retain(layout,1,color.image,depth.image,0xffffff);
         alias=gpu::VisualTarget::retain(layout,2,color.image,other_depth.image,0xffffff);
         independent=gpu::VisualTarget::retain(layout,3,other_color.image,other_depth.image,0xffffff);
@@ -133,13 +133,13 @@ void target_leases(At1HalDevice device) {
     std::vector<gpu::Vertex> vertices;
     quad(vertices,16,18,36,48,.4f);
     const auto vb=buffer(device,vertices.size()*sizeof(gpu::Vertex),
-        At1HalBufferUsage_Vertex|At1HalBufferUsage_CopyDst);
-    at1HalUploadBuffer(device,vb,0,vertices.data(),vertices.size()*sizeof(gpu::Vertex));
+        At1VkBufferUsage_Vertex|At1VkBufferUsage_CopyDst);
+    at1VkUploadBuffer(device,vb,0,vertices.data(),vertices.size()*sizeof(gpu::Vertex));
     const std::array<gpu::Draw,1> draws{{{material.group(),0,6,gpu::Paint::solid}}};
     const auto record=[&](const gpu::VisualTarget &target) {
         const auto views=target.views();
-        const gpu::ScenePass pass{{views.color,views.depth,At1HalLoadOp_Clear,{0,0,1,1}},draws};
-        return readback(device,target.color(),[&](At1HalEncoder encoder) {
+        const gpu::ScenePass pass{{views.color,views.depth,At1VkLoadOp_Clear,{0,0,1,1}},draws};
+        return readback(device,target.color(),[&](At1VkEncoder encoder) {
             assert(painter.encode_ordered(encoder,vb,vertices.size(),std::span(&pass,1)));
         });
     };
@@ -149,65 +149,65 @@ void target_leases(At1HalDevice device) {
     for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)
         assert(first[y*width+x]==(x>=16 && x<36 && y>=18 && y<48 ? red : blue));
     owned.reset();
-    const auto retained=readback(device,alias->color(),[](At1HalEncoder){});
+    const auto retained=readback(device,alias->color(),[](At1VkEncoder){});
     assert(retained==first);
-    at1HalBufferRelease(vb);
+    at1VkBufferRelease(vb);
     std::cout<<"PASS visual targets: exact pixels, retained resource lifetime, independent outputs and alias rejection.\n";
 }
 
-void repeated_visual_output(At1HalDevice device) {
+void repeated_visual_output(At1VkDevice device) {
     struct TimedClear : gpu::VisualScene {
-        bool record_at(std::int64_t time, At1HalEncoder encoder, const gpu::VisualTarget &output) const override {
-            auto color=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        bool record_at(std::int64_t time, At1VkEncoder encoder, const gpu::VisualTarget &output) const override {
+            auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
             color.view=output.views().color;
-            color.loadOp=At1HalLoadOp_Clear;
-            color.storeOp=At1HalStoreOp_Store;
+            color.loadOp=At1VkLoadOp_Clear;
+            color.storeOp=At1VkStoreOp_Store;
             color.clearValue={time==1 ? 1. : 0.,time==2 ? 1. : 0.,time==3 ? 1. : 0.,1.};
-            auto pass_info=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
+            auto pass_info=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
             pass_info.colorAttachmentCount=1;
             pass_info.colorAttachments=&color;
-            auto pass=at1HalEncoderBeginRenderPass(encoder,&pass_info);
+            auto pass=at1VkEncoderBeginRenderPass(encoder,&pass_info);
             if (!pass) return false;
-            at1HalRenderPassEnd(pass);
-            at1HalRenderPassRelease(pass);
+            at1VkRenderPassEnd(pass);
+            at1VkRenderPassRelease(pass);
             return true;
         }
     };
     using Output=ps2::renderer::gpu::VisualSceneOutput;
     Output output(device,2);
-    Texture source(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment);
+    Texture source(device,gpu::Painter::color_format,At1VkTextureUsage_RenderAttachment);
     auto source_target=gpu::VisualTarget::retain_source({1,width,height},1,source.image,0xffffff);
     output.publish(std::make_shared<TimedClear>(),source_target);
 
-    auto binding=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-    binding.visibility=At1HalShaderStage_Fragment;
+    auto binding=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+    binding.visibility=At1VkShaderStage_Fragment;
     binding.kind=At1VkBinding_FloatImage;
-    auto layout_info=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+    auto layout_info=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     layout_info.entryCount=1;
     layout_info.entries=&binding;
-    auto layout=at1HalDeviceCreateDescriptorSetLayout(device,&layout_info);
+    auto layout=at1VkDeviceCreateDescriptorSetLayout(device,&layout_info);
     assert(layout);
     unsigned created=0;
-    const auto group=[&](At1HalTextureView view) {
+    const auto group=[&](At1VkTextureView view) {
         ++created;
-        auto entry=AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;
+        auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
         entry.textureView=view;
-        auto desc=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+        auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         desc.layout=layout;
         desc.entryCount=1;
         desc.entries=&entry;
-        return at1HalDeviceCreateDescriptorSet(device,&desc);
+        return at1VkDeviceCreateDescriptorSet(device,&desc);
     };
     const auto render=[&](Output::Slot &slot, int time) {
-        auto encoder=at1HalBeginEncoding(device);
+        auto encoder=at1VkBeginEncoding(device);
         assert(encoder && output.scene()->record_at(time,encoder,*slot.target));
-        auto commands=at1HalEncoderFinish(encoder);
+        auto commands=at1VkEncoderFinish(encoder);
         assert(commands);
-        auto index=at1HalSubmit(device,1,&commands);
+        auto index=at1VkSubmit(device,1,&commands);
         assert(index);
         slot.submitted={7,index};
-        at1HalCommandBufferRelease(commands);
-        at1HalEncoderRelease(encoder);
+        at1VkCommandBufferRelease(commands);
+        at1VkEncoderRelease(encoder);
         return index;
     };
     // Keep the observed completion prefix fixed until both images are in flight.
@@ -219,12 +219,12 @@ void repeated_visual_output(At1HalDevice device) {
     render(*second,2);
     assert(!output.prepare({7,0},group));
     const auto pixels=[&](const Output::Slot &slot, Color expected) {
-        auto image=readback(device,slot.target->color(),[](At1HalEncoder){});
+        auto image=readback(device,slot.target->color(),[](At1VkEncoder){});
         assert(std::ranges::all_of(image,[expected](Color value){return value==expected;}));
     };
     pixels(*first,red);
     pixels(*second,green);
-    assert(at1HalDevicePoll(device,true,&first_index));
+    assert(at1VkDevicePoll(device,true,&first_index));
     auto reused=output.prepare({7,first_index},group);
     assert(reused==first && created==2);
     render(*reused,3);
@@ -232,13 +232,13 @@ void repeated_visual_output(At1HalDevice device) {
     pixels(*second,green);
     output.reset();
     assert(!output.scene() && !output.prepare({7,first_index},group));
-    at1HalDescriptorSetLayoutRelease(layout);
+    at1VkDescriptorSetLayoutRelease(layout);
     std::cout<<"PASS visual output: bounded in-flight images, completion reuse and exact colors at three times.\n";
 }
 
 // Data from the installed archive, not a captured framebuffer. The camera
 // and opacity choices below are fixture inputs, not recovered game state.
-void retail_effect(At1HalDevice device,char **paths) {
+void retail_effect(At1VkDevice device,char **paths) {
     namespace source=at1::hse_source;
     namespace wave=at1::effect_wave;
     namespace hse=at1::hse_geometry;
@@ -263,10 +263,10 @@ void retail_effect(At1HalDevice device,char **paths) {
         assert(material[i].upload(p.materials(),device,256,256,std::as_bytes(std::span(rgba)),false));
     }
     const Texture field(device,gpu::Painter::color_format,
-                        At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopySrc);
-    const Texture screen(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
-    const Texture field_depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
+                        At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopySrc);
+    const Texture screen(device,gpu::Painter::color_format,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
+    const Texture field_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
     const auto retained=p.create_material(device,field.view,false); assert(retained);
     gpu::EffectRenderer effects; assert(effects.init(device,gpu::NearDepth::large));
     const hse::Trig trig{nullptr,[](void *,float angle) noexcept -> std::optional<hse::SinCos> {
@@ -288,7 +288,7 @@ void retail_effect(At1HalDevice device,char **paths) {
             assert(gpu::project_hse_quad(q,author,{1,1,1,1},std::span<gpu::Vertex,6>(vertices.data()+first,6)));
             parts.push_back({material[image].group(),first,6,gpu::Paint::source_over});
         }
-        const gpu::Pass source_pass{field.view,field_depth.view,At1HalLoadOp_Clear,{0,0,0,0}};
+        const gpu::Pass source_pass{field.view,field_depth.view,At1VkLoadOp_Clear,{0,0,0,0}};
         const auto basis=render(device,p,source_pass,field,vertices,parts);
         const auto coverage=std::count_if(basis.begin(),basis.end(),[](Color c){return c[3]!=0;});
         assert(coverage>100 && coverage<width*height/2);
@@ -303,7 +303,7 @@ void retail_effect(At1HalDevice device,char **paths) {
         assert(gpu::project_wave(strips,display,{1,1,1,1},std::span(vertices).subspan(first)));
         const std::array<gpu::Draw,1> composite{{{retained,first,6*strips.size(),gpu::Paint::source_over}}};
         const std::array<gpu::ScenePass,2> passes{{{source_pass,parts},
-            {{screen.view,depth.view,At1HalLoadOp_Clear,{0,0,0,0}},composite}}};
+            {{screen.view,depth.view,At1VkLoadOp_Clear,{0,0,0,0}},composite}}};
         const auto out=render_scene(device,p,screen,vertices,passes);
         const auto warped=std::count_if(out.begin(),out.end(),[](Color c){return c[3]!=0;});
         assert(warped>100 && warped<width*height/2 && out!=basis && out!=last);
@@ -337,7 +337,7 @@ void retail_effect(At1HalDevice device,char **paths) {
         assert(prepared);
         gpu::SceneRenderer resident(device);
         assert(resident.prepare_instances(*prepared,p.materials()));
-        const gpu::ScenePass clear{{screen.view,depth.view,At1HalLoadOp_Clear,{0,0,0,0}}, {}};
+        const gpu::ScenePass clear{{screen.view,depth.view,At1VkLoadOp_Clear,{0,0,0,0}}, {}};
         const auto from_group=render_scene(device,p,screen,prepared->vertices,std::span(&clear,1),&*prepared);
         const auto compiled_coverage=std::count_if(from_group.begin(),from_group.end(),[](Color c){return c[3]!=0;});
         assert(std::abs(compiled_coverage-warped)<20);
@@ -353,7 +353,7 @@ void retail_effect(At1HalDevice device,char **paths) {
             assert(wide_pixels[y*width+x][3]==0&&wide_pixels[y*width+width-1-x][3]==0);
         const auto draw_effect=[&](source::Opacity opacity) {
             return render_scene(device,p,screen,prepared->vertices,std::span(&clear,1),nullptr,
-                [&](At1HalEncoder e) { assert(effects.record(e,group,targets[0],opacity,trig)); });
+                [&](At1VkEncoder e) { assert(effects.record(e,group,targets[0],opacity,trig)); });
         };
         const auto owned=draw_effect({0,255,255});
         assert(std::count_if(owned.begin(),owned.end(),[](Color c){return c[3]!=0;})>100);
@@ -368,12 +368,12 @@ void retail_effect(At1HalDevice device,char **paths) {
             for (auto &v:sprite.vertices) v.u16/=2,v.v16/=2;
         assert(effects.prepare(other,targets[0],{0,0,0},trig));
         const auto delayed=render_scene(device,p,screen,prepared->vertices,std::span(&clear,1),nullptr,
-            [&](At1HalEncoder e) { assert(effects.record(e,*retained_work)); });
+            [&](At1VkEncoder e) { assert(effects.record(e,*retained_work)); });
         assert(delayed==owned);
         effects.reset();
         assert(effects.init(device,gpu::NearDepth::large));
         const auto refused=render_scene(device,p,screen,prepared->vertices,std::span(&clear,1),nullptr,
-            [&](At1HalEncoder e) { assert(!effects.record(e,*retained_work)); });
+            [&](At1VkEncoder e) { assert(!effects.record(e,*retained_work)); });
         assert(std::ranges::all_of(refused,[](Color c){return c[3]==0;}));
         const auto hidden=draw_effect({0,0,0});
         assert(std::ranges::all_of(hidden,[](Color c){return c[3]==0;}));
@@ -390,8 +390,8 @@ void retail_effect(At1HalDevice device,char **paths) {
         quad(vertices,x,y,x+1,y+1,0.9f);
         const std::array<gpu::Draw,1> cover{{{occluder.group(),cover_first,6,gpu::Paint::solid}}};
         const std::array<gpu::ScenePass,3> layered{{{source_pass,parts},
-            {{screen.view,depth.view,At1HalLoadOp_Clear,{0,0,0,0}},cover},
-            {{screen.view,depth.view,At1HalLoadOp_Load},composite}}};
+            {{screen.view,depth.view,At1VkLoadOp_Clear,{0,0,0,0}},cover},
+            {{screen.view,depth.view,At1VkLoadOp_Load},composite}}};
         const auto image=render_scene(device,p,screen,vertices,layered);
         assert(image[index]==green);
         for (unsigned j=0;j<image.size();++j) if (j!=index) assert(image[j]==out[j]);
@@ -400,26 +400,26 @@ void retail_effect(At1HalDevice device,char **paths) {
                  <<" wave_coverage="<<warped<<'\n';
         last=out;
     }
-    at1HalDescriptorSetRelease(retained);
+    at1VkDescriptorSetRelease(retained);
 }
 } // namespace
 
 int main(int argc,char **argv) {
     assert(argc==1 || argc==7);
-    auto instance_desc=AT1_HAL_INSTANCE_DESCRIPTOR_INIT;
-    instance_desc.flags=At1HalInstanceFlag_Validation;
-    const auto instance=at1HalCreateInstance(&instance_desc);assert(instance);
+    auto instance_desc=AT1_VK_INSTANCE_DESCRIPTOR_INIT;
+    instance_desc.flags=At1VkInstanceFlag_Validation;
+    const auto instance=at1VkCreateInstance(&instance_desc);assert(instance);
     std::atomic_uint errors{};
-    auto descriptor=AT1_HAL_DEVICE_DESCRIPTOR_INIT;
+    auto descriptor=AT1_VK_DEVICE_DESCRIPTOR_INIT;
     descriptor.uncapturedErrorCallbackInfo.userdata1=&errors;
-    descriptor.uncapturedErrorCallbackInfo.callback=[](At1HalDevice,At1HalErrorType,At1HalStringView text,void *p) {
+    descriptor.uncapturedErrorCallbackInfo.callback=[](At1VkDevice,At1VkErrorType,At1VkStringView text,void *p) {
         ++*static_cast<std::atomic_uint*>(p);std::cerr.write(text.data,text.length)<<'\n';
     };
-    const auto device=at1HalCreateDevice(instance,&descriptor);assert(device);
+    const auto device=at1VkCreateDevice(instance,&descriptor);assert(device);
     target_leases(device);
     repeated_visual_output(device);
     if(argc==7)retail_effect(device,argv+1);
-    at1HalDevicePoll(device,true,nullptr);assert(!errors.load());
-    at1HalDeviceRelease(device);
-    at1HalInstanceRelease(instance);
+    at1VkDevicePoll(device,true,nullptr);assert(!errors.load());
+    at1VkDeviceRelease(device);
+    at1VkInstanceRelease(instance);
 }

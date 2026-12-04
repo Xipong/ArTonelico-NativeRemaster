@@ -19,24 +19,24 @@ struct VisualLayout {
 class VisualTarget {
 public:
     using Lease = std::shared_ptr<const VisualTarget>;
-    static Lease retain(VisualLayout, std::uint64_t generation, At1HalTexture color, At1HalTexture depth,
+    static Lease retain(VisualLayout, std::uint64_t generation, At1VkTexture color, At1VkTexture depth,
                         std::uint32_t depth_max, float x_scale=1.f);
-    static Lease retain_source(VisualLayout, std::uint64_t generation, At1HalTexture color,
+    static Lease retain_source(VisualLayout, std::uint64_t generation, At1VkTexture color,
                                std::uint32_t depth_max, float x_scale=1.f);
     ~VisualTarget();
     VisualTarget(const VisualTarget &) = delete;
     VisualTarget &operator=(const VisualTarget &) = delete;
     VisualLayout layout() const noexcept { return layout_; }
     std::uint64_t generation() const noexcept { return generation_; }
-    At1HalTexture color() const noexcept { return color_; }
-    At1HalTexture depth() const noexcept { return depth_; }
+    At1VkTexture color() const noexcept { return color_; }
+    At1VkTexture depth() const noexcept { return depth_; }
     EffectTarget views() const noexcept { return views_; }
     bool disjoint(const VisualTarget &) const noexcept;
 private:
-    VisualTarget(VisualLayout, std::uint64_t, At1HalTexture, At1HalTexture, std::uint32_t, float);
+    VisualTarget(VisualLayout, std::uint64_t, At1VkTexture, At1VkTexture, std::uint32_t, float);
     VisualLayout layout_;
     std::uint64_t generation_;
-    At1HalTexture color_, depth_;
+    At1VkTexture color_, depth_;
     EffectTarget views_;
 };
 
@@ -52,7 +52,7 @@ struct VisualCamera {
 class VisualScene {
 public:
     using Lease = std::shared_ptr<const VisualScene>;
-    virtual bool record_at(std::int64_t game_time_ns, At1HalEncoder, const VisualTarget &) const = 0;
+    virtual bool record_at(std::int64_t game_time_ns, At1VkEncoder, const VisualTarget &) const = 0;
     virtual std::optional<VisualCamera> camera_at(std::int64_t) const noexcept { return {}; }
     // Zero means that a producer has not certified its content. A nonzero
     // key changes with evaluated values/resources, never just output time.

@@ -57,7 +57,7 @@ impl Default for SurfaceState {
             retired: Vec::new(),
             texture: None,
             next_slot: 0,
-            unavailable: At1HalSurfaceGetCurrentTextureStatus_Error,
+            unavailable: At1VkSurfaceGetCurrentTextureStatus_Error,
         }
     }
 }
@@ -156,7 +156,7 @@ pub(crate) struct SurfaceFrame {
 
 impl SurfaceFrame {
     /// The generation keeps this native view alive across image acquisitions;
-    /// each HAL view still leases its own acquisition and its generation.
+    /// each Vulkan view still leases its own acquisition and its generation.
     pub fn default_view(&self) -> Option<vk::ImageView> {
         self.generation.views.get(self.image as usize).copied()
     }
@@ -392,8 +392,8 @@ impl SurfaceFrame {
             .aspect_mask(vk::ImageAspectFlags::COLOR)
             .level_count(1)
             .layer_count(1);
-        let transfer = generation.usage & At1HalTextureUsage_CopyDst != 0;
-        let attachment = generation.usage & At1HalTextureUsage_RenderAttachment != 0;
+        let transfer = generation.usage & At1VkTextureUsage_CopyDst != 0;
+        let attachment = generation.usage & At1VkTextureUsage_RenderAttachment != 0;
         let (layout, stage, access) = if transfer {
             (
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
@@ -514,7 +514,7 @@ impl SwapchainGeneration {
     unsafe fn create(
         surface: &Surface,
         device: Arc<Device>,
-        config: &At1HalSurfaceConfiguration,
+        config: &At1VkSurfaceConfiguration,
         old: Option<&Arc<Self>>,
     ) -> Result<Arc<Self>, String> {
         if !device.swapchain_enabled {
@@ -891,20 +891,20 @@ fn enabled(instance: &Instance, extension: &'static CStr) -> bool {
 
 fn present_mode(value: u32) -> Option<vk::PresentModeKHR> {
     Some(match value {
-        At1HalPresentMode_Undefined | At1HalPresentMode_Fifo => vk::PresentModeKHR::FIFO,
-        At1HalPresentMode_FifoRelaxed => vk::PresentModeKHR::FIFO_RELAXED,
-        At1HalPresentMode_Immediate => vk::PresentModeKHR::IMMEDIATE,
-        At1HalPresentMode_Mailbox => vk::PresentModeKHR::MAILBOX,
+        At1VkPresentMode_Undefined | At1VkPresentMode_Fifo => vk::PresentModeKHR::FIFO,
+        At1VkPresentMode_FifoRelaxed => vk::PresentModeKHR::FIFO_RELAXED,
+        At1VkPresentMode_Immediate => vk::PresentModeKHR::IMMEDIATE,
+        At1VkPresentMode_Mailbox => vk::PresentModeKHR::MAILBOX,
         _ => return None,
     })
 }
 
 fn present_c(value: vk::PresentModeKHR) -> Option<u32> {
     Some(match value {
-        vk::PresentModeKHR::FIFO => At1HalPresentMode_Fifo,
-        vk::PresentModeKHR::FIFO_RELAXED => At1HalPresentMode_FifoRelaxed,
-        vk::PresentModeKHR::IMMEDIATE => At1HalPresentMode_Immediate,
-        vk::PresentModeKHR::MAILBOX => At1HalPresentMode_Mailbox,
+        vk::PresentModeKHR::FIFO => At1VkPresentMode_Fifo,
+        vk::PresentModeKHR::FIFO_RELAXED => At1VkPresentMode_FifoRelaxed,
+        vk::PresentModeKHR::IMMEDIATE => At1VkPresentMode_Immediate,
+        vk::PresentModeKHR::MAILBOX => At1VkPresentMode_Mailbox,
         _ => return None,
     })
 }
@@ -913,7 +913,7 @@ fn alpha_mode(
     value: u32,
     supported: vk::CompositeAlphaFlagsKHR,
 ) -> Option<vk::CompositeAlphaFlagsKHR> {
-    if value == At1HalCompositeAlphaMode_Auto {
+    if value == At1VkCompositeAlphaMode_Auto {
         return [
             vk::CompositeAlphaFlagsKHR::OPAQUE,
             vk::CompositeAlphaFlagsKHR::INHERIT,
@@ -924,10 +924,10 @@ fn alpha_mode(
         .find(|mode| supported.contains(*mode));
     }
     let mode = match value {
-        At1HalCompositeAlphaMode_Opaque => vk::CompositeAlphaFlagsKHR::OPAQUE,
-        At1HalCompositeAlphaMode_Premultiplied => vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
-        At1HalCompositeAlphaMode_Unpremultiplied => vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED,
-        At1HalCompositeAlphaMode_Inherit => vk::CompositeAlphaFlagsKHR::INHERIT,
+        At1VkCompositeAlphaMode_Opaque => vk::CompositeAlphaFlagsKHR::OPAQUE,
+        At1VkCompositeAlphaMode_Premultiplied => vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
+        At1VkCompositeAlphaMode_Unpremultiplied => vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED,
+        At1VkCompositeAlphaMode_Inherit => vk::CompositeAlphaFlagsKHR::INHERIT,
         _ => return None,
     };
     supported.contains(mode).then_some(mode)
@@ -941,14 +941,14 @@ fn srgb_formats(formats: &[vk::SurfaceFormatKHR]) -> Vec<u32> {
         }
         if entry.format == vk::Format::UNDEFINED {
             result.extend([
-                At1HalTextureFormat_BGRA8Unorm,
-                At1HalTextureFormat_BGRA8UnormSrgb,
-                At1HalTextureFormat_RGBA8Unorm,
-                At1HalTextureFormat_RGBA8UnormSrgb,
+                At1VkTextureFormat_BGRA8Unorm,
+                At1VkTextureFormat_BGRA8UnormSrgb,
+                At1VkTextureFormat_RGBA8Unorm,
+                At1VkTextureFormat_RGBA8UnormSrgb,
             ]);
         } else {
             let format = convert::format_c(entry.format);
-            if format != At1HalTextureFormat_Undefined {
+            if format != At1VkTextureFormat_Undefined {
                 result.push(format);
             }
         }
@@ -959,10 +959,10 @@ fn srgb_formats(formats: &[vk::SurfaceFormatKHR]) -> Vec<u32> {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalCreateSurface(
-    context: At1HalInstance,
-    descriptor: *const At1HalSurfaceDescriptor,
-) -> At1HalSurface {
+pub unsafe extern "C" fn at1VkCreateSurface(
+    context: At1VkInstance,
+    descriptor: *const At1VkSurfaceDescriptor,
+) -> At1VkSurface {
     if context.is_null() {
         return ptr::null_mut();
     }
@@ -976,7 +976,7 @@ pub unsafe extern "C" fn at1HalCreateSurface(
     }
     trace_vulkan(format_args!("begin native surface creation kind={}", desc.kind));
     let result = match desc.kind {
-        At1HalNativeSurfaceKind_Win32
+        At1VkNativeSurfaceKind_Win32
             if enabled(&instance, khr::win32_surface::NAME) && !desc.surface.is_null() =>
         {
             khr::win32_surface::Instance::load(&instance.entry, &instance.raw).create_win32_surface(
@@ -986,7 +986,7 @@ pub unsafe extern "C" fn at1HalCreateSurface(
                 None,
             )
         }
-        At1HalNativeSurfaceKind_Xlib
+        At1VkNativeSurfaceKind_Xlib
             if enabled(&instance, khr::xlib_surface::NAME)
                 && !desc.display.is_null()
                 && desc.window != 0 =>
@@ -998,7 +998,7 @@ pub unsafe extern "C" fn at1HalCreateSurface(
                 None,
             )
         }
-        At1HalNativeSurfaceKind_Xcb
+        At1VkNativeSurfaceKind_Xcb
             if enabled(&instance, khr::xcb_surface::NAME)
                 && !desc.display.is_null()
                 && desc.window != 0
@@ -1011,7 +1011,7 @@ pub unsafe extern "C" fn at1HalCreateSurface(
                 None,
             )
         }
-        At1HalNativeSurfaceKind_Wayland
+        At1VkNativeSurfaceKind_Wayland
             if enabled(&instance, khr::wayland_surface::NAME)
                 && !desc.display.is_null()
                 && !desc.surface.is_null() =>
@@ -1054,26 +1054,26 @@ pub unsafe extern "C" fn at1HalCreateSurface(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalSurfaceGetCapabilities(
-    surface: At1HalSurface,
-    device: At1HalDevice,
-    output: *mut At1HalSurfaceCapabilities,
-) -> At1HalStatus {
+pub unsafe extern "C" fn at1VkSurfaceGetCapabilities(
+    surface: At1VkSurface,
+    device: At1VkDevice,
+    output: *mut At1VkSurfaceCapabilities,
+) -> At1VkStatus {
     let Some(out) = output.as_mut() else {
-        return At1HalStatus_Error;
+        return At1VkStatus_Error;
     };
-    *out = At1HalSurfaceCapabilities::default();
+    *out = At1VkSurfaceCapabilities::default();
     if surface.is_null() || device.is_null() {
-        return At1HalStatus_Error;
+        return At1VkStatus_Error;
     }
     let surface = ref_handle::<Surface, _>(surface);
     let adapter = &ref_handle::<Device, _>(device).adapter;
     if !Arc::ptr_eq(&surface.instance, &adapter.instance) {
-        return At1HalStatus_Error;
+        return At1VkStatus_Error;
     }
     if !adapter.swapchain_enabled {
         eprintln!("[at1-vulkan] window rendering requires VK_KHR_swapchain");
-        return At1HalStatus_Error;
+        return At1VkStatus_Error;
     }
     let loader = &surface.instance.surface_loader;
     let query = || -> Result<_, vk::Result> {
@@ -1094,7 +1094,7 @@ pub unsafe extern "C" fn at1HalSurfaceGetCapabilities(
         Ok(result) => result,
         Err(error) => {
             eprintln!("[at1-vulkan] surface capabilities: {error}");
-            return At1HalStatus_Error;
+            return At1VkStatus_Error;
         }
     };
     let formats = srgb_formats(&formats).into_boxed_slice();
@@ -1104,17 +1104,17 @@ pub unsafe extern "C" fn at1HalSurfaceGetCapabilities(
         .collect::<Vec<_>>()
         .into_boxed_slice();
     let alpha = [
-        At1HalCompositeAlphaMode_Opaque,
-        At1HalCompositeAlphaMode_Premultiplied,
-        At1HalCompositeAlphaMode_Unpremultiplied,
-        At1HalCompositeAlphaMode_Inherit,
+        At1VkCompositeAlphaMode_Opaque,
+        At1VkCompositeAlphaMode_Premultiplied,
+        At1VkCompositeAlphaMode_Unpremultiplied,
+        At1VkCompositeAlphaMode_Inherit,
     ]
     .into_iter()
     .filter(|mode| alpha_mode(*mode, caps.supported_composite_alpha).is_some())
     .collect::<Vec<_>>()
     .into_boxed_slice();
     if formats.is_empty() || modes.is_empty() || alpha.is_empty() {
-        return At1HalStatus_Error;
+        return At1VkStatus_Error;
     }
     out.usages = caps.supported_usage_flags.as_raw();
     out.formatCount = formats.len();
@@ -1123,11 +1123,11 @@ pub unsafe extern "C" fn at1HalSurfaceGetCapabilities(
     out.presentModes = Box::into_raw(modes).cast();
     out.alphaModeCount = alpha.len();
     out.alphaModes = Box::into_raw(alpha).cast();
-    At1HalStatus_Success
+    At1VkStatus_Success
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalSurfaceCapabilitiesFreeMembers(caps: At1HalSurfaceCapabilities) {
+pub unsafe extern "C" fn at1VkSurfaceCapabilitiesFreeMembers(caps: At1VkSurfaceCapabilities) {
     for (pointer, count) in [
         (caps.formats, caps.formatCount),
         (caps.presentModes, caps.presentModeCount),
@@ -1157,12 +1157,12 @@ impl Surface {
         state.texture = None;
         let result = unsafe { texture.surface_frame().unwrap().discard() };
         if result.is_err() {
-            state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Error;
+            state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Error;
         }
         drop(state);
         if let Err(error) = result {
             texture.device.report_error(
-                At1HalErrorType_Internal,
+                At1VkErrorType_Internal,
                 &format!("discard surface acquisition: {error}"),
             );
         }
@@ -1228,9 +1228,9 @@ impl Drop for Surface {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalSurfaceConfigure(
-    surface: At1HalSurface,
-    configuration: *const At1HalSurfaceConfiguration,
+pub unsafe extern "C" fn at1VkSurfaceConfigure(
+    surface: At1VkSurface,
+    configuration: *const At1VkSurfaceConfiguration,
 ) {
     if surface.is_null() {
         return;
@@ -1244,11 +1244,11 @@ pub unsafe extern "C" fn at1HalSurfaceConfigure(
     let surface = ref_handle::<Surface, _>(surface);
     let device = clone_handle::<Device, _>(config.device);
     let mut state = surface.state.lock();
-    state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Error;
+    state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Error;
     if let Err(error) = state.discard_current() {
         drop(state);
         device.report_error(
-            At1HalErrorType_Internal,
+            At1VkErrorType_Internal,
             &format!("reconfigure surface: {error}"),
         );
         return;
@@ -1257,7 +1257,7 @@ pub unsafe extern "C" fn at1HalSurfaceConfigure(
     if config.width == 0 || config.height == 0 {
         // Minimize does not manufacture a 1x1 swapchain or repeatedly churn
         // its allocations. The dormant generation can seed restoration.
-        state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Occluded;
+        state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Occluded;
         return;
     }
     if let Some(old) = &state.generation {
@@ -1265,7 +1265,7 @@ pub unsafe extern "C" fn at1HalSurfaceConfigure(
             if Arc::strong_count(old) != 1 {
                 drop(state);
                 device.report_error(
-                    At1HalErrorType_Validation,
+                    At1VkErrorType_Validation,
                     "release old surface views and submissions before changing the Vulkan device",
                 );
                 return;
@@ -1291,11 +1291,11 @@ pub unsafe extern "C" fn at1HalSurfaceConfigure(
             // The current extent can become zero independently of the
             // requested window size (for example during a Win32 minimize).
             if message == "surface is minimized" {
-                state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Occluded;
+                state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Occluded;
             }
             drop(state);
             device.report_error(
-                At1HalErrorType_Validation,
+                At1VkErrorType_Validation,
                 &format!("configure swapchain: {message}"),
             );
         }
@@ -1303,13 +1303,13 @@ pub unsafe extern "C" fn at1HalSurfaceConfigure(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalSurfaceUnconfigure(surface: At1HalSurface) {
+pub unsafe extern "C" fn at1VkSurfaceUnconfigure(surface: At1VkSurface) {
     if surface.is_null() {
         return;
     }
     let surface = ref_handle::<Surface, _>(surface);
     let mut state = surface.state.lock();
-    state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Error;
+    state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Error;
     if let Err(error) = state.discard_current() {
         eprintln!("[at1-vulkan] unconfigure surface: {error}");
     }
@@ -1331,21 +1331,21 @@ pub unsafe extern "C" fn at1HalSurfaceUnconfigure(surface: At1HalSurface) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalSurfaceGetCurrentTexture(
-    surface: At1HalSurface,
-    wait: At1HalBool,
-    output: *mut At1HalSurfaceTexture,
+pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
+    surface: At1VkSurface,
+    wait: At1VkBool,
+    output: *mut At1VkSurfaceTexture,
 ) {
     let Some(out) = output.as_mut() else { return };
     out.texture = ptr::null_mut();
-    out.status = At1HalSurfaceGetCurrentTextureStatus_Error;
+    out.status = At1VkSurfaceGetCurrentTextureStatus_Error;
     if surface.is_null() {
         return;
     }
     let surface = clone_handle::<Surface, _>(surface);
     let mut state = if wait == 0 {
         let Some(state) = surface.state.try_lock() else {
-            out.status = At1HalSurfaceGetCurrentTextureStatus_Timeout;
+            out.status = At1VkSurfaceGetCurrentTextureStatus_Timeout;
             return;
         };
         state
@@ -1365,7 +1365,7 @@ pub unsafe extern "C" fn at1HalSurfaceGetCurrentTexture(
     if state.texture.is_some() {
         drop(state);
         generation.device.report_error(
-            At1HalErrorType_Validation,
+            At1VkErrorType_Validation,
             "surface image is already acquired",
         );
         return;
@@ -1376,7 +1376,7 @@ pub unsafe extern "C" fn at1HalSurfaceGetCurrentTexture(
     match generation.slot_ready(slot, timeout) {
         Ok(true) => {}
         Ok(false) => {
-            out.status = At1HalSurfaceGetCurrentTextureStatus_Timeout;
+            out.status = At1VkSurfaceGetCurrentTextureStatus_Timeout;
             return;
         }
         Err(error) => {
@@ -1387,7 +1387,7 @@ pub unsafe extern "C" fn at1HalSurfaceGetCurrentTexture(
                     .device_lost("device lost during surface frame admission");
             } else {
                 generation.device.report_error(
-                    At1HalErrorType_Internal,
+                    At1VkErrorType_Internal,
                     &format!("surface frame admission: {error}"),
                 );
             }
@@ -1406,7 +1406,7 @@ pub unsafe extern "C" fn at1HalSurfaceGetCurrentTexture(
         Ok((image, suboptimal)) => {
             if image as usize >= generation.images.len() {
                 generation.poisoned.store(true, Ordering::Release);
-                state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Error;
+                state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Error;
                 drop(state);
                 generation
                     .device
@@ -1445,60 +1445,60 @@ pub unsafe extern "C" fn at1HalSurfaceGetCurrentTexture(
             out.texture = arc_handle(texture.clone());
             state.texture = Some(texture);
             out.status = if suboptimal {
-                state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Outdated;
-                At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal
+                state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Outdated;
+                At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal
             } else {
-                At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal
+                At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal
             };
         }
         Err(error) => {
             out.status = match error {
                 vk::Result::TIMEOUT | vk::Result::NOT_READY => {
-                    At1HalSurfaceGetCurrentTextureStatus_Timeout
+                    At1VkSurfaceGetCurrentTextureStatus_Timeout
                 }
                 vk::Result::ERROR_OUT_OF_DATE_KHR => {
-                    state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Outdated;
-                    At1HalSurfaceGetCurrentTextureStatus_Outdated
+                    state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Outdated;
+                    At1VkSurfaceGetCurrentTextureStatus_Outdated
                 }
                 vk::Result::ERROR_SURFACE_LOST_KHR => {
-                    state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Lost;
-                    At1HalSurfaceGetCurrentTextureStatus_Lost
+                    state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Lost;
+                    At1VkSurfaceGetCurrentTextureStatus_Lost
                 }
-                _ => At1HalSurfaceGetCurrentTextureStatus_Error,
+                _ => At1VkSurfaceGetCurrentTextureStatus_Error,
             };
             drop(state);
             if error == vk::Result::ERROR_DEVICE_LOST {
                 generation
                     .device
                     .device_lost("device lost during Vulkan image acquisition");
-            } else if out.status == At1HalSurfaceGetCurrentTextureStatus_Error {
+            } else if out.status == At1VkSurfaceGetCurrentTextureStatus_Error {
                 generation
                     .device
-                    .report_error(At1HalErrorType_Internal, &format!("acquire image: {error}"));
+                    .report_error(At1VkErrorType_Internal, &format!("acquire image: {error}"));
             }
         }
     }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalSurfacePresent(surface: At1HalSurface) -> At1HalStatus {
+pub unsafe extern "C" fn at1VkSurfacePresent(surface: At1VkSurface) -> At1VkStatus {
     if surface.is_null() {
-        return At1HalStatus_Error;
+        return At1VkStatus_Error;
     }
     let surface = ref_handle::<Surface, _>(surface);
     let mut state = surface.state.lock();
     let Some(texture) = state.texture.as_ref().cloned() else {
-        return At1HalStatus_Error;
+        return At1VkStatus_Error;
     };
     let frame = texture.surface_frame().unwrap();
     let generation = &frame.generation;
     if frame.submitted() == 0 || frame.retired.load(Ordering::Acquire) {
         drop(state);
         generation.device.report_error(
-            At1HalErrorType_Validation,
+            At1VkErrorType_Validation,
             "present requires exactly one successful native submission using the acquired image",
         );
-        return At1HalStatus_Error;
+        return At1VkStatus_Error;
     }
     let result = frame.queue_present();
     match result {
@@ -1506,9 +1506,9 @@ pub unsafe extern "C" fn at1HalSurfacePresent(surface: At1HalSurface) -> At1HalS
             frame.retired.store(true, Ordering::Release);
             state.texture = None;
             if suboptimal {
-                state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Outdated;
+                state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Outdated;
             }
-            At1HalStatus_Success
+            At1VkStatus_Success
         }
         Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::ERROR_SURFACE_LOST_KHR) => {
             // These rejected requests still enqueue their semaphore waits;
@@ -1516,15 +1516,15 @@ pub unsafe extern "C" fn at1HalSurfacePresent(surface: At1HalSurface) -> At1HalS
             frame.retired.store(true, Ordering::Release);
             state.texture = None;
             if result == Err(vk::Result::ERROR_OUT_OF_DATE_KHR) {
-                state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Outdated;
-                At1HalStatus_Outdated
+                state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Outdated;
+                At1VkStatus_Outdated
             } else {
-                state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Lost;
-                At1HalStatus_SurfaceLost
+                state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Lost;
+                At1VkStatus_SurfaceLost
             }
         }
         Err(error) => {
-            state.unavailable = At1HalSurfaceGetCurrentTextureStatus_Error;
+            state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Error;
             state.texture = None;
             if matches!(
                 error,
@@ -1549,15 +1549,15 @@ pub unsafe extern "C" fn at1HalSurfacePresent(surface: At1HalSurface) -> At1HalS
             } else {
                 generation
                     .device
-                    .report_error(At1HalErrorType_Internal, &format!("present image: {error}"));
+                    .report_error(At1VkErrorType_Internal, &format!("present image: {error}"));
             }
-            At1HalStatus_Error
+            At1VkStatus_Error
         }
     }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalSurfaceRelease(surface: At1HalSurface) {
+pub unsafe extern "C" fn at1VkSurfaceRelease(surface: At1VkSurface) {
     release::<Surface, _>(surface)
 }
 
@@ -1569,36 +1569,36 @@ mod tests {
     // Exercise the exported production command path, including its private
     // recording modules, without changing their Rust visibility for tests.
     extern "C" {
-        fn at1HalBeginEncoding(
-            device: At1HalDevice) -> At1HalEncoder;
-        fn at1HalEncoderBeginRenderPass(
-            encoder: At1HalEncoder,
-            desc: *const At1HalRenderPassDescriptor,
-        ) -> At1HalRenderPass;
-        fn at1HalRenderPassEnd(pass: At1HalRenderPass);
-        fn at1HalRenderPassRelease(pass: At1HalRenderPass);
-        fn at1HalEncoderFinish(
-            encoder: At1HalEncoder) -> At1HalCommandBuffer;
-        fn at1HalEncoderRelease(encoder: At1HalEncoder);
-        fn at1HalCommandBufferRelease(command: At1HalCommandBuffer);
-        fn at1HalSubmit(
-            queue: At1HalDevice,
+        fn at1VkBeginEncoding(
+            device: At1VkDevice) -> At1VkEncoder;
+        fn at1VkEncoderBeginRenderPass(
+            encoder: At1VkEncoder,
+            desc: *const At1VkRenderPassDescriptor,
+        ) -> At1VkRenderPass;
+        fn at1VkRenderPassEnd(pass: At1VkRenderPass);
+        fn at1VkRenderPassRelease(pass: At1VkRenderPass);
+        fn at1VkEncoderFinish(
+            encoder: At1VkEncoder) -> At1VkCommandBuffer;
+        fn at1VkEncoderRelease(encoder: At1VkEncoder);
+        fn at1VkCommandBufferRelease(command: At1VkCommandBuffer);
+        fn at1VkSubmit(
+            queue: At1VkDevice,
             count: usize,
-            commands: *const At1HalCommandBuffer,
-        ) -> At1HalSubmissionIndex;
-        fn at1HalUploadTexture(
-            queue: At1HalDevice,
-            destination: *const At1HalTexelCopyTextureInfo,
+            commands: *const At1VkCommandBuffer,
+        ) -> At1VkSubmissionIndex;
+        fn at1VkUploadTexture(
+            queue: At1VkDevice,
+            destination: *const At1VkTexelCopyTextureInfo,
             data: *const c_void,
             data_size: usize,
-            layout: *const At1HalTexelCopyBufferLayout,
-            size: *const At1HalExtent3D,
+            layout: *const At1VkTexelCopyBufferLayout,
+            size: *const At1VkExtent3D,
         );
-        fn at1HalDevicePoll(
-            device: At1HalDevice,
-            wait: At1HalBool,
-            index: *const At1HalSubmissionIndex,
-        ) -> At1HalBool;
+        fn at1VkDevicePoll(
+            device: At1VkDevice,
+            wait: At1VkBool,
+            index: *const At1VkSubmissionIndex,
+        ) -> At1VkBool;
     }
 
     unsafe extern "system" fn validation(
@@ -1637,7 +1637,7 @@ mod tests {
         errors: Arc<AtomicUsize>,
         api_version: u32,
         maintenance: bool,
-    ) -> (Arc<Instance>, At1HalSurface, ValidationOwner) {
+    ) -> (Arc<Instance>, At1VkSurface, ValidationOwner) {
         let entry =
             ash::Entry::load().expect("Vulkan loader is required for the WSI integration test");
         let mut extensions = vec![
@@ -1716,14 +1716,14 @@ mod tests {
         (instance, surface, validation)
     }
 
-    unsafe fn acquire(surface: At1HalSurface) -> At1HalTexture {
-        let mut acquired = At1HalSurfaceTexture::default();
-        at1HalSurfaceGetCurrentTexture(surface, 1, &mut acquired);
+    unsafe fn acquire(surface: At1VkSurface) -> At1VkTexture {
+        let mut acquired = At1VkSurfaceTexture::default();
+        at1VkSurfaceGetCurrentTexture(surface, 1, &mut acquired);
         assert!(
             matches!(
                 acquired.status,
-                At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal
-                    | At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal
+                At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal
+                    | At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal
             ),
             "acquire status {}",
             acquired.status
@@ -1732,41 +1732,41 @@ mod tests {
         acquired.texture
     }
 
-    unsafe fn clear_submit(device: At1HalDevice, queue: At1HalDevice, texture: At1HalTexture) {
-        let view = at1HalTextureCreateView(texture);
+    unsafe fn clear_submit(device: At1VkDevice, queue: At1VkDevice, texture: At1VkTexture) {
+        let view = at1VkTextureCreateView(texture);
         assert!(!view.is_null());
-        let encoder = at1HalBeginEncoding(device);
+        let encoder = at1VkBeginEncoding(device);
         assert!(!encoder.is_null());
-        let attachment = At1HalRenderPassColorAttachment {
+        let attachment = At1VkRenderPassColorAttachment {
             view,
             resolveTarget: ptr::null_mut(),
-            loadOp: At1HalLoadOp_Clear,
-            storeOp: At1HalStoreOp_Store,
-            clearValue: At1HalColor {
+            loadOp: At1VkLoadOp_Clear,
+            storeOp: At1VkStoreOp_Store,
+            clearValue: At1VkColor {
                 r: 0.125,
                 g: 0.25,
                 b: 0.5,
                 a: 1.0,
             },
         };
-        let pass = at1HalEncoderBeginRenderPass(
+        let pass = at1VkEncoderBeginRenderPass(
             encoder,
-            &At1HalRenderPassDescriptor {
+            &At1VkRenderPassDescriptor {
                 colorAttachmentCount: 1,
                 colorAttachments: &attachment,
                 ..Default::default()
             },
         );
         assert!(!pass.is_null());
-        at1HalRenderPassEnd(pass);
-        at1HalRenderPassRelease(pass);
-        let command = at1HalEncoderFinish(encoder);
+        at1VkRenderPassEnd(pass);
+        at1VkRenderPassRelease(pass);
+        let command = at1VkEncoderFinish(encoder);
         assert!(!command.is_null());
-        let submitted = at1HalSubmit(queue, 1, &command);
+        let submitted = at1VkSubmit(queue, 1, &command);
         assert_ne!(submitted, 0);
-        at1HalCommandBufferRelease(command);
-        at1HalEncoderRelease(encoder);
-        at1HalTextureViewRelease(view);
+        at1VkCommandBufferRelease(command);
+        at1VkEncoderRelease(encoder);
+        at1VkTextureViewRelease(view);
     }
 
     /// Runs on a real software or hardware ICD; no mocked semaphore outcomes.
@@ -1795,9 +1795,9 @@ mod tests {
             let (instance, surface, validation) =
                 test_surface(errors.clone(), api_version, maintenance);
             let context = arc_handle(instance.clone());
-            let device = at1HalCreateDevice(
+            let device = at1VkCreateDevice(
                 context,
-                &At1HalDeviceDescriptor {
+                &At1VkDeviceDescriptor {
                     surface,
                     ..Default::default()
                 },
@@ -1809,104 +1809,104 @@ mod tests {
                 "the integration run must exercise its requested WSI capability path"
             );
             let queue = device;
-            let mut capabilities = At1HalSurfaceCapabilities::default();
+            let mut capabilities = At1VkSurfaceCapabilities::default();
             assert_eq!(
-                at1HalSurfaceGetCapabilities(surface, device, &mut capabilities),
-                At1HalStatus_Success
+                at1VkSurfaceGetCapabilities(surface, device, &mut capabilities),
+                At1VkStatus_Success
             );
             let formats = slice(capabilities.formats, capabilities.formatCount);
             let format = [
-                At1HalTextureFormat_RGBA8Unorm,
-                At1HalTextureFormat_BGRA8Unorm,
+                At1VkTextureFormat_RGBA8Unorm,
+                At1VkTextureFormat_BGRA8Unorm,
             ]
             .into_iter()
             .find(|candidate| formats.contains(candidate))
             .expect("8-bit color surface format");
             let surface_usages = capabilities.usages;
-            at1HalSurfaceCapabilitiesFreeMembers(capabilities);
-            let mut config = At1HalSurfaceConfiguration {
+            at1VkSurfaceCapabilitiesFreeMembers(capabilities);
+            let mut config = At1VkSurfaceConfiguration {
                 device,
                 maximumFrameLatency: 2,
                 width: 32,
                 height: 24,
                 format,
-                usage: At1HalTextureUsage_RenderAttachment,
-                presentMode: At1HalPresentMode_Fifo,
-                alphaMode: At1HalCompositeAlphaMode_Auto,
+                usage: At1VkTextureUsage_RenderAttachment,
+                presentMode: At1VkPresentMode_Fifo,
+                alphaMode: At1VkCompositeAlphaMode_Auto,
                 ..Default::default()
             };
-            at1HalSurfaceConfigure(surface, &config);
+            at1VkSurfaceConfigure(surface, &config);
             // A new image can be abandoned before it has ever been rendered.
             // Core WSI initializes and minimally presents it, then continued
             // acquires must work without requiring an intervening Configure.
             for _ in 0..8 {
-                at1HalTextureRelease(acquire(surface));
+                at1VkTextureRelease(acquire(surface));
             }
             let mut retained_default = ptr::null_mut();
             for frame in 0..12 {
                 let texture = acquire(surface);
-                // Multiple HAL views may lease the same native image view.
+                // Multiple Vulkan views may lease the same native image view.
                 // Dropping one must not invalidate another or a later reuse
                 // of that swapchain image. Keep the first view across presents
                 // so native lifetime is exercised independently of its lease.
-                let transient = at1HalTextureCreateView(texture);
+                let transient = at1VkTextureCreateView(texture);
                 assert!(!transient.is_null());
-                at1HalTextureViewRelease(transient);
+                at1VkTextureViewRelease(transient);
                 if frame == 0 {
-                    retained_default = at1HalTextureCreateView(texture);
+                    retained_default = at1VkTextureCreateView(texture);
                     assert!(!retained_default.is_null());
                 }
                 clear_submit(device, queue, texture);
-                assert_eq!(at1HalSurfacePresent(surface), At1HalStatus_Success);
-                at1HalTextureRelease(texture);
-                at1HalDevicePoll(device, 0, ptr::null());
+                assert_eq!(at1VkSurfacePresent(surface), At1VkStatus_Success);
+                at1VkTextureRelease(texture);
+                at1VkDevicePoll(device, 0, ptr::null());
             }
-            at1HalTextureViewRelease(retained_default);
+            at1VkTextureViewRelease(retained_default);
 
-            if surface_usages & At1HalTextureUsage_CopyDst != 0 {
+            if surface_usages & At1VkTextureUsage_CopyDst != 0 {
                 // Copy-only configurations do not support native image views.
-                config.usage = At1HalTextureUsage_CopyDst;
-                at1HalSurfaceConfigure(surface, &config);
-                at1HalTextureRelease(acquire(surface));
+                config.usage = At1VkTextureUsage_CopyDst;
+                at1VkSurfaceConfigure(surface, &config);
+                at1VkTextureRelease(acquire(surface));
                 let transfer_only = acquire(surface);
                 // The first upload only initializes one texel. The untouched
                 // image area must be cleared without using an attachment.
                 let texel = [17u8, 34, 51, 255];
-                at1HalUploadTexture(
+                at1VkUploadTexture(
                     queue,
-                    &At1HalTexelCopyTextureInfo {
+                    &At1VkTexelCopyTextureInfo {
                         texture: transfer_only,
-                        origin: At1HalOrigin3D { x: 1, y: 2, z: 0 },
+                        origin: At1VkOrigin3D { x: 1, y: 2, z: 0 },
                         ..Default::default()
                     },
                     texel.as_ptr().cast(),
                     texel.len(),
-                    &At1HalTexelCopyBufferLayout {
+                    &At1VkTexelCopyBufferLayout {
                         bytesPerRow: 4,
                         rowsPerImage: 1,
                         ..Default::default()
                     },
-                    &At1HalExtent3D {
+                    &At1VkExtent3D {
                         width: 1,
                         height: 1,
                         depthOrArrayLayers: 1,
                     },
                 );
-                assert_ne!(at1HalSubmit(queue, 0, ptr::null()), 0);
-                assert_eq!(at1HalSurfacePresent(surface), At1HalStatus_Success);
-                at1HalTextureRelease(transfer_only);
-                config.usage = At1HalTextureUsage_RenderAttachment;
-                at1HalSurfaceConfigure(surface, &config);
+                assert_ne!(at1VkSubmit(queue, 0, ptr::null()), 0);
+                assert_eq!(at1VkSurfacePresent(surface), At1VkStatus_Success);
+                at1VkTextureRelease(transfer_only);
+                config.usage = At1VkTextureUsage_RenderAttachment;
+                at1VkSurfaceConfigure(surface, &config);
             }
 
             // Both cancellation cases consume the appropriate binary signal
             // and release the image; neither may exhaust subsequent acquires.
             for _ in 0..16 {
                 let unused = acquire(surface);
-                at1HalTextureRelease(unused);
+                at1VkTextureRelease(unused);
                 let unpresented = acquire(surface);
                 clear_submit(device, queue, unpresented);
-                at1HalTextureRelease(unpresented);
+                at1VkTextureRelease(unpresented);
             }
 
             // Recreate again before the replacement's first presentation has
@@ -1915,63 +1915,63 @@ mod tests {
             for size in 0..12 {
                 config.width = 32 + size;
                 config.height = 24 + size;
-                at1HalSurfaceConfigure(surface, &config);
+                at1VkSurfaceConfigure(surface, &config);
                 let texture = acquire(surface);
                 clear_submit(device, queue, texture);
-                assert_eq!(at1HalSurfacePresent(surface), At1HalStatus_Success);
-                at1HalTextureRelease(texture);
+                assert_eq!(at1VkSurfacePresent(surface), At1VkStatus_Success);
+                at1VkTextureRelease(texture);
             }
             for _ in 0..12 {
                 let texture = acquire(surface);
                 clear_submit(device, queue, texture);
-                assert_eq!(at1HalSurfacePresent(surface), At1HalStatus_Success);
-                at1HalTextureRelease(texture);
-                at1HalDevicePoll(device, 1, ptr::null());
+                assert_eq!(at1VkSurfacePresent(surface), At1VkStatus_Success);
+                at1VkTextureRelease(texture);
+                at1VkDevicePoll(device, 1, ptr::null());
             }
 
             let old = acquire(surface);
-            let old_view = at1HalTextureCreateView(old);
+            let old_view = at1VkTextureCreateView(old);
             config.width = 48;
             config.height = 36;
-            at1HalSurfaceConfigure(surface, &config);
+            at1VkSurfaceConfigure(surface, &config);
             // Old image views remain legal objects until their last lease;
             // their native swapchain must survive the replacement operation.
-            at1HalTextureRelease(old);
-            at1HalTextureViewRelease(old_view);
+            at1VkTextureRelease(old);
+            at1VkTextureViewRelease(old_view);
 
             config.width = 0;
-            at1HalSurfaceConfigure(surface, &config);
-            let mut minimized = At1HalSurfaceTexture::default();
-            at1HalSurfaceGetCurrentTexture(surface, 0, &mut minimized);
+            at1VkSurfaceConfigure(surface, &config);
+            let mut minimized = At1VkSurfaceTexture::default();
+            at1VkSurfaceGetCurrentTexture(surface, 0, &mut minimized);
             assert_eq!(
                 minimized.status,
-                At1HalSurfaceGetCurrentTextureStatus_Occluded
+                At1VkSurfaceGetCurrentTextureStatus_Occluded
             );
             assert!(minimized.texture.is_null());
             config.width = 48;
             config.maximumFrameLatency = 1;
-            at1HalSurfaceConfigure(surface, &config);
+            at1VkSurfaceConfigure(surface, &config);
             for _ in 0..4 {
                 let texture = acquire(surface);
                 clear_submit(device, queue, texture);
-                assert_eq!(at1HalSurfacePresent(surface), At1HalStatus_Success);
-                at1HalTextureRelease(texture);
+                assert_eq!(at1VkSurfacePresent(surface), At1VkStatus_Success);
+                at1VkTextureRelease(texture);
             }
 
             let retained = acquire(surface);
-            let retained_view = at1HalTextureCreateView(retained);
+            let retained_view = at1VkTextureCreateView(retained);
             clear_submit(device, queue, retained);
             // Destroy the public surface before polling this submission. Its
             // final generation lease may be released by queue retirement;
             // teardown must not reenter a still-held queue-state mutex.
-            at1HalSurfaceUnconfigure(surface);
-            at1HalSurfaceRelease(surface);
-            at1HalTextureRelease(retained);
-            at1HalTextureViewRelease(retained_view);
-            assert_ne!(at1HalDevicePoll(device, 1, ptr::null()), 0);
+            at1VkSurfaceUnconfigure(surface);
+            at1VkSurfaceRelease(surface);
+            at1VkTextureRelease(retained);
+            at1VkTextureViewRelease(retained_view);
+            assert_ne!(at1VkDevicePoll(device, 1, ptr::null()), 0);
 
-            at1HalDeviceRelease(device);
-            at1HalInstanceRelease(context);
+            at1VkDeviceRelease(device);
+            at1VkInstanceRelease(context);
             drop(validation);
             drop(instance);
             assert_eq!(

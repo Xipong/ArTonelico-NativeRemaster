@@ -15,82 +15,82 @@ using Pixel=at1::hse_source::Pixel;
 namespace {
 unsigned textures{}, refuse_texture{};
 }
-extern "C" At1HalTexture __real_at1HalDeviceCreateTexture(At1HalDevice,const At1HalTextureDescriptor *);
-extern "C" At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice d,const At1HalTextureDescriptor *desc) {
+extern "C" At1VkTexture __real_at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *);
+extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice d,const At1VkTextureDescriptor *desc) {
     if (++textures==refuse_texture) return nullptr;
-    return __real_at1HalDeviceCreateTexture(d,desc);
+    return __real_at1VkDeviceCreateTexture(d,desc);
 }
 namespace {
 constexpr unsigned width=8,height=8;
 struct Context {
-    At1HalInstance instance=at1HalCreateInstance(nullptr);
+    At1VkInstance instance=at1VkCreateInstance(nullptr);
 
-    At1HalDevice device{};
-    At1HalDevice queue{};
+    At1VkDevice device{};
+    At1VkDevice queue{};
     std::atomic_uint errors{};
     Context() {
         assert(instance);
 
-        auto desc=AT1_HAL_DEVICE_DESCRIPTOR_INIT;
+        auto desc=AT1_VK_DEVICE_DESCRIPTOR_INIT;
         desc.uncapturedErrorCallbackInfo.userdata1=&errors;
-        desc.uncapturedErrorCallbackInfo.callback=[](At1HalDevice ,At1HalErrorType,At1HalStringView msg,void *p) {
+        desc.uncapturedErrorCallbackInfo.callback=[](At1VkDevice ,At1VkErrorType,At1VkStringView msg,void *p) {
             ++*static_cast<std::atomic_uint *>(p); std::cerr.write(msg.data,msg.length)<<'\n';
         };
-        device = at1HalCreateDevice(instance,&desc);
+        device = at1VkCreateDevice(instance,&desc);
         assert(device);
         queue=device; assert(queue);
     }
     ~Context() {
-        at1HalDevicePoll(device,true,nullptr); assert(!errors);
-         at1HalDeviceRelease(device);
-         at1HalInstanceRelease(instance);
+        at1VkDevicePoll(device,true,nullptr); assert(!errors);
+         at1VkDeviceRelease(device);
+         at1VkInstanceRelease(instance);
     }
 };
 struct Target {
-    At1HalTexture color{},depth{};
-    At1HalTextureView cv{},dv{};
+    At1VkTexture color{},depth{};
+    At1VkTextureView cv{},dv{};
     unsigned w{}, h{};
-    Target(At1HalDevice device,unsigned w=width,unsigned h=height) : w(w), h(h) {
-        auto d=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+    Target(At1VkDevice device,unsigned w=width,unsigned h=height) : w(w), h(h) {
+        auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
         d.size={w,h,1}; d.format=gpu::Painter::color_format;
-        d.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc|At1HalTextureUsage_TextureBinding;
-        color=at1HalDeviceCreateTexture(device,&d); assert(color);
+        d.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_TextureBinding;
+        color=at1VkDeviceCreateTexture(device,&d); assert(color);
         d.format=gpu::Painter::depth_format;
-        d.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc;
-        depth=at1HalDeviceCreateTexture(device,&d); assert(depth);
-        cv=at1HalTextureCreateView(color); dv=at1HalTextureCreateView(depth); assert(cv && dv);
+        d.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc;
+        depth=at1VkDeviceCreateTexture(device,&d); assert(depth);
+        cv=at1VkTextureCreateView(color); dv=at1VkTextureCreateView(depth); assert(cv && dv);
     }
     ~Target() {
-        at1HalTextureViewRelease(cv); at1HalTextureViewRelease(dv);
-        at1HalTextureRelease(color); at1HalTextureRelease(depth);
+        at1VkTextureViewRelease(cv); at1VkTextureViewRelease(dv);
+        at1VkTextureRelease(color); at1VkTextureRelease(depth);
     }
     gpu::EffectTarget view() const { return {cv,dv,nullptr,w,h,255}; }
 };
 struct Pixels { std::vector<Pixel> color; std::vector<float> depth; };
-Pixels read(Context &c,const Target &t,At1HalEncoder encoder) {
+Pixels read(Context &c,const Target &t,At1VkEncoder encoder) {
     constexpr unsigned pitch=256,plane=pitch*height;
-    auto d=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
-    d.size=2*plane; d.usage=At1HalBufferUsage_CopyDst;d.memory=At1HalMemory_Readback;
-    const auto b=at1HalDeviceCreateBuffer(c.device,&d); assert(b);
-    auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
-    auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
+    auto d=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+    d.size=2*plane; d.usage=At1VkBufferUsage_CopyDst;d.memory=At1VkMemory_Readback;
+    const auto b=at1VkDeviceCreateBuffer(c.device,&d); assert(b);
+    auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+    auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
     to.buffer=b; to.layout.bytesPerRow=pitch;
-    const At1HalExtent3D extent{width,height,1};
+    const At1VkExtent3D extent{width,height,1};
     from.texture=t.color;
-    at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
-    from.texture=t.depth; from.aspect=At1HalTextureAspect_DepthOnly; to.layout.offset=plane;
-    at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
-    const auto commands=at1HalEncoderFinish(encoder); assert(commands);
-    const auto producing=at1HalSubmit(c.queue,1,&commands);
-    assert(producing && at1HalDevicePoll(c.device,true,&producing));
-    assert(at1HalBufferInvalidate(b,0,d.size));
-    const auto *raw=static_cast<const std::byte *>(at1HalBufferHostPointer(b)); assert(raw);
+    at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
+    from.texture=t.depth; from.aspect=At1VkTextureAspect_DepthOnly; to.layout.offset=plane;
+    at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
+    const auto commands=at1VkEncoderFinish(encoder); assert(commands);
+    const auto producing=at1VkSubmit(c.queue,1,&commands);
+    assert(producing && at1VkDevicePoll(c.device,true,&producing));
+    assert(at1VkBufferInvalidate(b,0,d.size));
+    const auto *raw=static_cast<const std::byte *>(at1VkBufferHostPointer(b)); assert(raw);
     Pixels result{std::vector<Pixel>(width*height),std::vector<float>(width*height)};
     for (unsigned y=0;y<height;++y) {
         std::memcpy(result.color.data()+y*width,raw+y*pitch,width*sizeof(Pixel));
         std::memcpy(result.depth.data()+y*width,raw+plane+y*pitch,width*sizeof(float));
     }
-    at1HalBufferRelease(b); at1HalCommandBufferRelease(commands);
+    at1VkBufferRelease(b); at1VkCommandBufferRelease(commands);
     return result;
 }
 std::array<author::SpriteVertex,4> corners(unsigned texture_width=1) {
@@ -128,18 +128,18 @@ Pixels run(Context &c,gpu::EffectRenderer &renderer,const author::Group &g,Pixel
            unsigned repeats=1,bool refuse_snapshot=false,float aperture=1.f,bool replace_cached=false) {
     const Target target(c.device);
     gpu::Painter clear; assert(clear.init(c.device,gpu::NearDepth::large));
-    const auto initialize=[&](At1HalEncoder encoder) {
-        assert(clear.encode(encoder,{target.cv,target.dv,At1HalLoadOp_Clear,
+    const auto initialize=[&](At1VkEncoder encoder) {
+        assert(clear.encode(encoder,{target.cv,target.dv,At1VkLoadOp_Clear,
             {base[0]/255.,base[1]/255.,base[2]/255.,base[3]/255.}},nullptr,0,{}));
     };
     if (refuse_snapshot) {
         // Establish the scene before admission. A later clear would conceal
         // an accidental target write during failed resource preparation.
-        const auto encoder=at1HalBeginEncoding(c.device); assert(encoder);
+        const auto encoder=at1VkBeginEncoding(c.device); assert(encoder);
         initialize(encoder);
-        const auto commands=at1HalEncoderFinish(encoder); assert(commands);
-        at1HalSubmit(c.queue,1,&commands);
-        at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder);
+        const auto commands=at1VkEncoderFinish(encoder); assert(commands);
+        at1VkSubmit(c.queue,1,&commands);
+        at1VkCommandBufferRelease(commands); at1VkEncoderRelease(encoder);
     }
     if (refuse_snapshot) refuse_texture=textures+1; // fail the next real texture request
     std::vector<std::unique_ptr<gpu::EffectRenderer::Recording>> owned;
@@ -158,11 +158,11 @@ Pixels run(Context &c,gpu::EffectRenderer &renderer,const author::Group &g,Pixel
         assert(replacement);
     }
     refuse_texture=0;
-    const auto encoder=at1HalBeginEncoding(c.device); assert(encoder);
+    const auto encoder=at1VkBeginEncoding(c.device); assert(encoder);
     if (!refuse_snapshot) initialize(encoder);
     if (!ordered.empty()) assert(renderer.record_batch(encoder,ordered));
     auto output=read(c,target,encoder);
-    at1HalEncoderRelease(encoder);
+    at1VkEncoderRelease(encoder);
     return output;
 }
 void expect(const Pixels &p,Pixel left,Pixel right,float left_depth=0,float right_depth=0) {
@@ -308,12 +308,12 @@ void exercise_held_hse_pose(Context &c) {
         return work;
     };
     const auto record=[&](const gpu::EffectRenderer::Recording &work,bool batch) {
-        const auto encoder=at1HalBeginEncoding(c.device);
-        assert(encoder && clear.encode(encoder,{target.cv,target.dv,At1HalLoadOp_Clear,{.1,.2,.4,1}},nullptr,0,{}));
+        const auto encoder=at1VkBeginEncoding(c.device);
+        assert(encoder && clear.encode(encoder,{target.cv,target.dv,At1VkLoadOp_Clear,{.1,.2,.4,1}},nullptr,0,{}));
         const auto *one=&work;
         assert(batch ? renderer.record_batch(encoder,std::span(&one,1)) : renderer.record(encoder,work));
         auto pixels=read(c,target,encoder);
-        at1HalEncoderRelease(encoder);
+        at1VkEncoderRelease(encoder);
         return pixels;
     };
 

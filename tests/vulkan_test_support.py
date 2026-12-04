@@ -1,4 +1,4 @@
-"""Shared shader sources and direct HAL fixture SDK discovery."""
+"""Shared shader sources and Vulkan renderer fixture SDK discovery."""
 from pathlib import Path
 import hashlib
 import os
@@ -20,7 +20,7 @@ def require_windows_fixture() -> str:
     require_compiler(COMPILER)
     for name in ('include/at1/vulkan.h', 'lib/at1_vulkan.dll', 'lib/libat1_vulkan.dll.a'):
         if not (VULKAN / name).is_file():
-            raise RuntimeError(f'Windows HAL fixture SDK is missing {name} in {VULKAN}; '
+            raise RuntimeError(f'Windows Vulkan fixture SDK is missing {name} in {VULKAN}; '
                                'set AT1_VULKAN_ROOT to a Windows SDK built by tools/build_vulkan.py')
     return powershell_command()
 

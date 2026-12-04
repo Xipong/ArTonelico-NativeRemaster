@@ -13,7 +13,7 @@ pub(crate) struct QueueTiming {
     reported: usize,
 }
 pub(crate) fn requested() -> bool {
-    std::env::var_os("AT1_HAL_QUEUE_TIMING").is_some_and(|v| v == "1")
+    std::env::var_os("AT1_VK_QUEUE_TIMING").is_some_and(|v| v == "1")
 }
 impl QueueTiming {
     pub(crate) unsafe fn next(

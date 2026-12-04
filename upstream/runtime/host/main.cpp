@@ -152,7 +152,7 @@ bool has_std_handle(DWORD which) {
 }
 
 void connect_stream(std::FILE *stream, DWORD which, bool console) {
-    // the C stream (printf, std::cerr) and the Windows handle (code that writes to it directly, like the HAL backend) both move
+    // the C stream (printf, std::cerr) and the Windows handle (code that writes to it directly, like the Vulkan backend) both move
     const char *target = console ? "CONOUT$" : "NUL";
     if (!std::freopen(target, "wb", stream)) std::freopen("NUL", "wb", stream);
     const wchar_t *wide_target = console ? L"CONOUT$" : L"NUL";
@@ -238,7 +238,7 @@ public:
         if (saved_ < 0) saved_ = _open("NUL", _O_WRONLY | _O_BINARY);
         if (_dup2(fds[1], err_fd_) != 0) return false;
         _setmode(err_fd_, _O_BINARY);
-        SetStdHandle(STD_ERROR_HANDLE, reinterpret_cast<HANDLE>(_get_osfhandle(err_fd_)));  // code that writes to the handle (the HAL backend) too
+        SetStdHandle(STD_ERROR_HANDLE, reinterpret_cast<HANDLE>(_get_osfhandle(err_fd_)));  // code that writes to the handle (the Vulkan backend) too
 #else
         if (pipe(fds) != 0) return false;
         saved_ = dup(2);

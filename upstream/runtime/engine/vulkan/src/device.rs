@@ -120,7 +120,7 @@ pub(crate) struct Adapter {
     pub swapchain_maintenance1_khr: bool,
     pub maintenance5: bool,
     maintenance5_khr: bool,
-    pub limits: At1HalLimits,
+    pub limits: At1VkLimits,
     driver_name: String,
     driver_info: String,
     subgroup_min: u32,
@@ -158,7 +158,7 @@ pub(crate) struct Device {
     // Vulkan device, including empty cached blocks, in Device::drop.
     pub allocator: Mutex<ManuallyDrop<Allocator>>,
     pub image_allocator: Mutex<ManuallyDrop<Allocator>>,
-    pub limits: At1HalLimits,
+    pub limits: At1VkLimits,
     description: String,
     pub vk_features: vk::PhysicalDeviceFeatures,
     pub ordered_fragment_interlock: bool,
@@ -170,8 +170,8 @@ pub(crate) struct Device {
     pub pipeline_cache: Mutex<Option<pipeline_cache::PipelineCache>>,
     pub counters: ResourceCounters,
     pub debug: Option<ash::ext::debug_utils::Device>,
-    error_callback: At1HalUncapturedErrorCallbackInfo,
-    lost_callback: At1HalDeviceLostCallbackInfo,
+    error_callback: At1VkUncapturedErrorCallbackInfo,
+    lost_callback: At1VkDeviceLostCallbackInfo,
     pub lost: AtomicBool,
 }
 // Callback userdata follows the C ABI contract: it is live on callback threads.
@@ -186,7 +186,7 @@ impl Device {
     }
     pub fn report_error(&self, kind: u32, message: &str) {
         if let Some(callback) = self.error_callback.callback {
-            let handle = self as *const Self as At1HalDevice;
+            let handle = self as *const Self as At1VkDevice;
             unsafe {
                 callback(
                     handle,
@@ -211,7 +211,7 @@ impl Device {
     }
     pub(crate) fn notify_lost(&self, message: &str) {
         if let Some(callback) = self.lost_callback.callback {
-            let handle = self as *const Self as At1HalDevice;
+            let handle = self as *const Self as At1VkDevice;
             unsafe { callback(handle, message_view(message), self.lost_callback.userdata1) }
         }
     }
@@ -271,7 +271,7 @@ unsafe extern "system" fn debug_callback(
 }
 
 unsafe fn create_instance(
-    desc: &At1HalInstanceDescriptor,
+    desc: &At1VkInstanceDescriptor,
     api_limit: u32,
 ) -> Result<Arc<Instance>, String> {
     let entry = ash::Entry::load().map_err(|e| format!("Vulkan loader: {e}"))?;
@@ -290,10 +290,10 @@ unsafe fn create_instance(
             .iter()
             .any(|e| CStr::from_ptr(e.extension_name.as_ptr()) == name)
     };
-    let gpu_profile = std::env::var_os("AT1_HAL_GPU_PROFILE").is_some_and(|v| v == "1");
-    let validation = desc.flags & At1HalInstanceFlag_Validation != 0
-        || std::env::var_os("AT1_HAL_VALIDATION").is_some_and(|v| v != "0");
-    let debug_requested = validation || gpu_profile || desc.flags & At1HalInstanceFlag_Debug != 0;
+    let gpu_profile = std::env::var_os("AT1_VK_GPU_PROFILE").is_some_and(|v| v == "1");
+    let validation = desc.flags & At1VkInstanceFlag_Validation != 0
+        || std::env::var_os("AT1_VK_VALIDATION").is_some_and(|v| v != "0");
+    let debug_requested = validation || gpu_profile || desc.flags & At1VkInstanceFlag_Debug != 0;
     let mut enabled_extensions = Vec::new();
     for name in [
         ash::khr::surface::NAME,
@@ -388,10 +388,10 @@ unsafe fn create_instance(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalCreateInstance(
-    desc: *const At1HalInstanceDescriptor,
-) -> At1HalInstance {
-    let default = At1HalInstanceDescriptor::default();
+pub unsafe extern "C" fn at1VkCreateInstance(
+    desc: *const At1VkInstanceDescriptor,
+) -> At1VkInstance {
+    let default = At1VkInstanceDescriptor::default();
     match create_instance(desc.as_ref().unwrap_or(&default), vk::API_VERSION_1_4) {
         Ok(instance) => arc_handle(instance),
         Err(e) => {
@@ -555,25 +555,25 @@ unsafe fn inspect_adapter(
     let timestamp_valid_bits = queues[queue_family as usize].timestamp_valid_bits;
     let mut features = Vec::new();
     for (supported, name) in [
-        (dynamic_color_state, At1HalFeatureName_DynamicColorState),
+        (dynamic_color_state, At1VkFeatureName_DynamicColorState),
         (
             base.texture_compression_bc != 0,
-            At1HalFeatureName_TextureCompressionBC,
+            At1VkFeatureName_TextureCompressionBC,
         ),
         (
             base.dual_src_blend != 0,
-            At1HalFeatureName_DualSourceBlending,
+            At1VkFeatureName_DualSourceBlending,
         ),
-        (base.geometry_shader != 0, At1HalFeatureName_PrimitiveIndex),
+        (base.geometry_shader != 0, At1VkFeatureName_PrimitiveIndex),
         (
             base.draw_indirect_first_instance != 0,
-            At1HalFeatureName_IndirectFirstInstance,
+            At1VkFeatureName_IndirectFirstInstance,
         ),
         (
             v12.draw_indirect_count != 0 && base.multi_draw_indirect != 0,
-            At1HalFeatureName_MultiDrawIndirectCount,
+            At1VkFeatureName_MultiDrawIndirectCount,
         ),
-        (timestamp_valid_bits != 0, At1HalFeatureName_TimestampQuery),
+        (timestamp_valid_bits != 0, At1VkFeatureName_TimestampQuery),
     ] {
         if supported {
             features.push(name);
@@ -613,7 +613,7 @@ unsafe fn inspect_adapter(
 
 unsafe fn select_adapter(
     instance: &Arc<Instance>,
-    desc: &At1HalDeviceDescriptor,
+    desc: &At1VkDeviceDescriptor,
 ) -> Result<Arc<Adapter>, String> {
     let surface = (!desc.surface.is_null()).then(|| ref_handle::<Surface, _>(desc.surface));
     if surface.is_some_and(|s| !Arc::ptr_eq(&s.instance, instance)) {
@@ -630,7 +630,7 @@ unsafe fn select_adapter(
     for physical in physical {
         match inspect_adapter(&instance, physical, surface) {
             Ok(adapter)
-                if desc.preference != At1HalDevicePreference_Software
+                if desc.preference != At1VkDevicePreference_Software
                     || adapter.properties.device_type == vk::PhysicalDeviceType::CPU =>
             {
                 candidates.push(adapter)
@@ -641,7 +641,7 @@ unsafe fn select_adapter(
     }
     candidates.sort_by_key(|a| {
         match (
-            desc.preference == At1HalDevicePreference_LowPower,
+            desc.preference == At1VkDevicePreference_LowPower,
             a.properties.device_type,
         ) {
             (false, vk::PhysicalDeviceType::DISCRETE_GPU)
@@ -663,7 +663,7 @@ unsafe fn select_adapter(
             capabilities.ordered_fragment_interlock,
             capabilities.driver_id,
             cfg!(windows),
-            optional_feature_override("AT1_HAL_PIXEL_INTERLOCK"),
+            optional_feature_override("AT1_VK_PIXEL_INTERLOCK"),
         );
         if capabilities.ordered_fragment_interlock && !interlock {
             eprintln!("[at1-vulkan] ordered pixel interlock disabled by driver/diagnostic policy; using ordinary native material passes");
@@ -672,7 +672,7 @@ unsafe fn select_adapter(
         // The hardware A/B isolated interlock, not maintenance5.
         // Restore the normal negotiated shader path, with an independent
         // opt-out for future diagnostics.
-        if optional_feature_override("AT1_HAL_INLINE_SPIRV") == Some(false) {
+        if optional_feature_override("AT1_VK_INLINE_SPIRV") == Some(false) {
             capabilities.maintenance5 = false;
         }
         if a.instance.gpu_profile {
@@ -692,11 +692,11 @@ unsafe fn select_adapter(
 
 unsafe fn open_device(
     adapter: Arc<Adapter>,
-    desc: &At1HalDeviceDescriptor,
+    desc: &At1VkDeviceDescriptor,
 ) -> Result<Arc<Device>, String> {
     let timing = queue_timing::requested();
-    if timing && !adapter.has_feature(At1HalFeatureName_TimestampQuery) {
-        return Err("AT1_HAL_QUEUE_TIMING requires a timestamp-capable queue".into());
+    if timing && !adapter.has_feature(At1VkFeatureName_TimestampQuery) {
+        return Err("AT1_VK_QUEUE_TIMING requires a timestamp-capable queue".into());
     }
     let mut extensions = Vec::new();
     if adapter.swapchain_enabled {
@@ -738,7 +738,7 @@ unsafe fn open_device(
         );
     let mut v12 = vk::PhysicalDeviceVulkan12Features::default()
         .timeline_semaphore(true)
-        .draw_indirect_count(adapter.has_feature(At1HalFeatureName_MultiDrawIndirectCount));
+        .draw_indirect_count(adapter.has_feature(At1VkFeatureName_MultiDrawIndirectCount));
     let mut v13 = vk::PhysicalDeviceVulkan13Features::default()
         .synchronization2(true)
         .dynamic_rendering(true)
@@ -895,15 +895,15 @@ unsafe fn open_device(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalCreateDevice(
-    instance: At1HalInstance,
-    desc: *const At1HalDeviceDescriptor,
-) -> At1HalDevice {
+pub unsafe extern "C" fn at1VkCreateDevice(
+    instance: At1VkInstance,
+    desc: *const At1VkDeviceDescriptor,
+) -> At1VkDevice {
     if instance.is_null() {
         return ptr::null_mut();
     }
     let instance = clone_handle::<Instance, _>(instance);
-    let default = At1HalDeviceDescriptor::default();
+    let default = At1VkDeviceDescriptor::default();
     let desc = desc.as_ref().unwrap_or(&default);
     let result = select_adapter(&instance, desc).and_then(|adapter| open_device(adapter, desc));
     match result {
@@ -916,63 +916,63 @@ pub unsafe extern "C" fn at1HalCreateDevice(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceHasOrderedFragmentInterlock(
-    device: At1HalDevice,
-) -> At1HalBool {
-    (!device.is_null() && ref_handle::<Device, _>(device).ordered_fragment_interlock) as At1HalBool
+pub unsafe extern "C" fn at1VkDeviceHasOrderedFragmentInterlock(
+    device: At1VkDevice,
+) -> At1VkBool {
+    (!device.is_null() && ref_handle::<Device, _>(device).ordered_fragment_interlock) as At1VkBool
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceGetInfo(
-    device: At1HalDevice,
-    out: *mut At1HalDeviceInfo,
-) -> At1HalStatus {
+pub unsafe extern "C" fn at1VkDeviceGetInfo(
+    device: At1VkDevice,
+    out: *mut At1VkDeviceInfo,
+) -> At1VkStatus {
     if device.is_null() || out.is_null() {
-        return At1HalStatus_Error;
+        return At1VkStatus_Error;
     }
     let device = ref_handle::<Device, _>(device);
     let a = &device.adapter;
     let name = CStr::from_ptr(a.properties.device_name.as_ptr()).to_bytes();
-    *out = At1HalDeviceInfo {
-        device: At1HalStringView {
+    *out = At1VkDeviceInfo {
+        device: At1VkStringView {
             data: name.as_ptr().cast(),
             length: name.len(),
         },
         description: message_view(&device.description),
         deviceType: match a.properties.device_type {
-            vk::PhysicalDeviceType::DISCRETE_GPU => At1HalDeviceType_DiscreteGPU,
-            vk::PhysicalDeviceType::INTEGRATED_GPU => At1HalDeviceType_IntegratedGPU,
-            vk::PhysicalDeviceType::CPU => At1HalDeviceType_CPU,
-            _ => At1HalDeviceType_Unknown,
+            vk::PhysicalDeviceType::DISCRETE_GPU => At1VkDeviceType_DiscreteGPU,
+            vk::PhysicalDeviceType::INTEGRATED_GPU => At1VkDeviceType_IntegratedGPU,
+            vk::PhysicalDeviceType::CPU => At1VkDeviceType_CPU,
+            _ => At1VkDeviceType_Unknown,
         },
         vendorID: a.properties.vendor_id,
         deviceID: a.properties.device_id,
         apiVersion: a.properties.api_version.min(a.instance.api_version),
     };
-    At1HalStatus_Success
+    At1VkStatus_Success
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceHasFeature(h: At1HalDevice, f: u32) -> At1HalBool {
-    (!h.is_null() && ref_handle::<Device, _>(h).has_feature(f)) as At1HalBool
+pub unsafe extern "C" fn at1VkDeviceHasFeature(h: At1VkDevice, f: u32) -> At1VkBool {
+    (!h.is_null() && ref_handle::<Device, _>(h).has_feature(f)) as At1VkBool
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceGetLimits(
-    h: At1HalDevice,
-    out: *mut At1HalLimits,
-) -> At1HalStatus {
+pub unsafe extern "C" fn at1VkDeviceGetLimits(
+    h: At1VkDevice,
+    out: *mut At1VkLimits,
+) -> At1VkStatus {
     if h.is_null() || out.is_null() {
-        return At1HalStatus_Error;
+        return At1VkStatus_Error;
     }
     *out = ref_handle::<Device, _>(h).limits;
-    At1HalStatus_Success
+    At1VkStatus_Success
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceAddRef(h: At1HalDevice) {
+pub unsafe extern "C" fn at1VkDeviceAddRef(h: At1VkDevice) {
     add_ref::<Device, _>(h)
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalFinishQueueTiming(h: At1HalDevice) {
+pub unsafe extern "C" fn at1VkFinishQueueTiming(h: At1VkDevice) {
     if !h.is_null() && queue_timing::requested() {
         let device = clone_handle::<Device, _>(h);
         commands::drain(&device);
@@ -980,7 +980,7 @@ pub unsafe extern "C" fn at1HalFinishQueueTiming(h: At1HalDevice) {
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceRelease(h: At1HalDevice) {
+pub unsafe extern "C" fn at1VkDeviceRelease(h: At1VkDevice) {
     if !h.is_null() {
         let device = clone_handle::<Device, _>(h);
         commands::drain(&device);
@@ -990,20 +990,20 @@ pub unsafe extern "C" fn at1HalDeviceRelease(h: At1HalDevice) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalInstanceRelease(h: At1HalInstance) {
+pub unsafe extern "C" fn at1VkInstanceRelease(h: At1VkInstance) {
     release::<Instance, _>(h)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalGetResourceCounts(
-    device: At1HalDevice,
-    out: *mut At1HalResourceCounts,
+pub unsafe extern "C" fn at1VkGetResourceCounts(
+    device: At1VkDevice,
+    out: *mut At1VkResourceCounts,
 ) {
     if device.is_null() || out.is_null() {
         return;
     }
     let c = &ref_handle::<Device, _>(device).counters;
-    *out = At1HalResourceCounts {
+    *out = At1VkResourceCounts {
         buffers: c.buffers.load(Ordering::Relaxed),
         textures: c.textures.load(Ordering::Relaxed),
         textureViews: c.texture_views.load(Ordering::Relaxed),
@@ -1018,8 +1018,8 @@ pub unsafe extern "C" fn at1HalGetResourceCounts(
     };
 }
 
-fn physical_limits(l: &vk::PhysicalDeviceLimits, max_buffer_size: u64) -> At1HalLimits {
-    At1HalLimits {
+fn physical_limits(l: &vk::PhysicalDeviceLimits, max_buffer_size: u64) -> At1VkLimits {
+    At1VkLimits {
         nonCoherentAtomSize: l.non_coherent_atom_size,
         maxTextureDimension2D: l.max_image_dimension2_d,
         maxTextureArrayLayers: l.max_image_array_layers,
@@ -1044,10 +1044,10 @@ fn physical_limits(l: &vk::PhysicalDeviceLimits, max_buffer_size: u64) -> At1Hal
     }
 }
 
-static LOG: Mutex<(At1HalLogCallback, usize)> = Mutex::new((None, 0));
-struct HalLogger;
-static HAL_LOGGER: HalLogger = HalLogger;
-impl log::Log for HalLogger {
+static LOG: Mutex<(At1VkLogCallback, usize)> = Mutex::new((None, 0));
+struct VulkanLogger;
+static VK_LOGGER: VulkanLogger = VulkanLogger;
+impl log::Log for VulkanLogger {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
         metadata.level() <= log::max_level()
     }
@@ -1058,11 +1058,11 @@ impl log::Log for HalLogger {
         let (callback, userdata) = *LOG.lock();
         let message = format!("{}: {}", record.target(), record.args());
         let level = match record.level() {
-            log::Level::Error => At1HalLogLevel_Error,
-            log::Level::Warn => At1HalLogLevel_Warn,
-            log::Level::Info => At1HalLogLevel_Info,
-            log::Level::Debug => At1HalLogLevel_Debug,
-            log::Level::Trace => At1HalLogLevel_Trace,
+            log::Level::Error => At1VkLogLevel_Error,
+            log::Level::Warn => At1VkLogLevel_Warn,
+            log::Level::Info => At1VkLogLevel_Info,
+            log::Level::Debug => At1VkLogLevel_Debug,
+            log::Level::Trace => At1VkLogLevel_Trace,
         };
         if let Some(callback) = callback {
             unsafe {
@@ -1073,28 +1073,28 @@ impl log::Log for HalLogger {
                 );
             }
         } else {
-            eprintln!("[at1-hal] {message}");
+            eprintln!("[at1-vulkan] {message}");
         }
     }
     fn flush(&self) {}
 }
 #[no_mangle]
-pub extern "C" fn at1HalSetLogCallback(
-    callback: At1HalLogCallback,
+pub extern "C" fn at1VkSetLogCallback(
+    callback: At1VkLogCallback,
     userdata: *mut std::ffi::c_void,
 ) {
     *LOG.lock() = (callback, userdata as usize);
-    let _ = log::set_logger(&HAL_LOGGER);
+    let _ = log::set_logger(&VK_LOGGER);
 }
 #[no_mangle]
-pub extern "C" fn at1HalSetLogLevel(level: u32) {
-    let _ = log::set_logger(&HAL_LOGGER);
+pub extern "C" fn at1VkSetLogLevel(level: u32) {
+    let _ = log::set_logger(&VK_LOGGER);
     log::set_max_level(match level {
-        At1HalLogLevel_Off => log::LevelFilter::Off,
-        At1HalLogLevel_Error => log::LevelFilter::Error,
-        At1HalLogLevel_Warn => log::LevelFilter::Warn,
-        At1HalLogLevel_Info => log::LevelFilter::Info,
-        At1HalLogLevel_Debug => log::LevelFilter::Debug,
+        At1VkLogLevel_Off => log::LevelFilter::Off,
+        At1VkLogLevel_Error => log::LevelFilter::Error,
+        At1VkLogLevel_Warn => log::LevelFilter::Warn,
+        At1VkLogLevel_Info => log::LevelFilter::Info,
+        At1VkLogLevel_Debug => log::LevelFilter::Debug,
         _ => log::LevelFilter::Trace,
     });
 }
@@ -1131,52 +1131,52 @@ mod tests {
     }
 
     extern "C" {
-        fn at1HalBeginEncoding(
-            device: At1HalDevice) -> At1HalEncoder;
-        fn at1HalEncoderDispatch(encoder: At1HalEncoder, dispatch: *const At1HalComputeDispatch,
+        fn at1VkBeginEncoding(
+            device: At1VkDevice) -> At1VkEncoder;
+        fn at1VkEncoderDispatch(encoder: At1VkEncoder, dispatch: *const At1VkComputeDispatch,
                                  count: usize);
-        fn at1HalEncoderBeginRenderPass(
-            encoder: At1HalEncoder,
-            desc: *const At1HalRenderPassDescriptor,
-        ) -> At1HalRenderPass;
-        fn at1HalRenderPassSetPipeline(pass: At1HalRenderPass, pipeline: At1HalRenderPipeline);
-        fn at1HalRenderPassDraw(
-            pass: At1HalRenderPass,
+        fn at1VkEncoderBeginRenderPass(
+            encoder: At1VkEncoder,
+            desc: *const At1VkRenderPassDescriptor,
+        ) -> At1VkRenderPass;
+        fn at1VkRenderPassSetPipeline(pass: At1VkRenderPass, pipeline: At1VkRenderPipeline);
+        fn at1VkRenderPassDraw(
+            pass: At1VkRenderPass,
             vertex_count: u32,
             instance_count: u32,
             first_vertex: u32,
             first_instance: u32,
         );
-        fn at1HalRenderPassEnd(pass: At1HalRenderPass);
-        fn at1HalRenderPassRelease(pass: At1HalRenderPass);
-        fn at1HalEncoderCopyBufferToBuffer(
-            encoder: At1HalEncoder,
-            source: At1HalBuffer,
+        fn at1VkRenderPassEnd(pass: At1VkRenderPass);
+        fn at1VkRenderPassRelease(pass: At1VkRenderPass);
+        fn at1VkEncoderCopyBufferToBuffer(
+            encoder: At1VkEncoder,
+            source: At1VkBuffer,
             source_offset: u64,
-            destination: At1HalBuffer,
+            destination: At1VkBuffer,
             destination_offset: u64,
             size: u64,
         );
-        fn at1HalEncoderCopyTextureToBuffer(
-            encoder: At1HalEncoder,
-            source: *const At1HalTexelCopyTextureInfo,
-            destination: *const At1HalTexelCopyBufferInfo,
-            size: *const At1HalExtent3D,
+        fn at1VkEncoderCopyTextureToBuffer(
+            encoder: At1VkEncoder,
+            source: *const At1VkTexelCopyTextureInfo,
+            destination: *const At1VkTexelCopyBufferInfo,
+            size: *const At1VkExtent3D,
         );
-        fn at1HalEncoderFinish(
-            encoder: At1HalEncoder) -> At1HalCommandBuffer;
-        fn at1HalEncoderRelease(encoder: At1HalEncoder);
-        fn at1HalCommandBufferRelease(command: At1HalCommandBuffer);
-        fn at1HalSubmit(
-            queue: At1HalDevice,
+        fn at1VkEncoderFinish(
+            encoder: At1VkEncoder) -> At1VkCommandBuffer;
+        fn at1VkEncoderRelease(encoder: At1VkEncoder);
+        fn at1VkCommandBufferRelease(command: At1VkCommandBuffer);
+        fn at1VkSubmit(
+            queue: At1VkDevice,
             count: usize,
-            commands: *const At1HalCommandBuffer,
-        ) -> At1HalSubmissionIndex;
-        fn at1HalDevicePoll(
-            device: At1HalDevice,
-            wait: At1HalBool,
-            index: *const At1HalSubmissionIndex,
-        ) -> At1HalBool;
+            commands: *const At1VkCommandBuffer,
+        ) -> At1VkSubmissionIndex;
+        fn at1VkDevicePoll(
+            device: At1VkDevice,
+            wait: At1VkBool,
+            index: *const At1VkSubmissionIndex,
+        ) -> At1VkBool;
     }
 
     unsafe extern "system" fn count_validation_errors(
@@ -1200,13 +1200,13 @@ mod tests {
     }
 
     unsafe extern "C" fn count_expected_capability_error(
-        _: At1HalDevice,
-        kind: At1HalErrorType,
-        message: At1HalStringView,
+        _: At1VkDevice,
+        kind: At1VkErrorType,
+        message: At1VkStringView,
         userdata: *mut std::ffi::c_void,
     ) {
         let message = str_view(message);
-        let expected = kind == At1HalErrorType_Validation && message.contains("independentBlend");
+        let expected = kind == At1VkErrorType_Validation && message.contains("independentBlend");
         (&*userdata.cast::<AtomicUsize>())
             .fetch_add(if expected { 1 } else { 1000 }, Ordering::Relaxed);
         if !expected {
@@ -1214,58 +1214,58 @@ mod tests {
         }
     }
 
-    unsafe fn test_readback(device: At1HalDevice, buffer: At1HalBuffer, bytes: usize) -> Vec<u8> {
+    unsafe fn test_readback(device: At1VkDevice, buffer: At1VkBuffer, bytes: usize) -> Vec<u8> {
         let index = ref_handle::<Device,_>(device).state.lock().last;
         assert_ne!(index, 0);
-        assert_ne!(at1HalDevicePoll(device, 1, &index), 0);
-        assert_ne!(at1HalBufferInvalidate(buffer, 0, bytes as u64), 0);
-        let data = at1HalBufferHostPointer(buffer).cast::<u8>();
+        assert_ne!(at1VkDevicePoll(device, 1, &index), 0);
+        assert_ne!(at1VkBufferInvalidate(buffer, 0, bytes as u64), 0);
+        let data = at1VkBufferHostPointer(buffer).cast::<u8>();
         assert!(!data.is_null());
         std::slice::from_raw_parts(data, bytes).to_vec()
     }
 
-    unsafe fn submit_test_encoder(device: At1HalDevice, encoder: At1HalEncoder) {
-        let command = at1HalEncoderFinish(encoder);
+    unsafe fn submit_test_encoder(device: At1VkDevice, encoder: At1VkEncoder) {
+        let command = at1VkEncoderFinish(encoder);
         assert!(!command.is_null());
         let queue = device;
-        assert_ne!(at1HalSubmit(queue, 1, &command), 0);
-        at1HalCommandBufferRelease(command);
-        at1HalEncoderRelease(encoder);
+        assert_ne!(at1VkSubmit(queue, 1, &command), 0);
+        at1VkCommandBufferRelease(command);
+        at1VkEncoderRelease(encoder);
 
     }
 
     unsafe fn compute_readback(
-        device: At1HalDevice,
-        pipeline: At1HalComputePipeline,
-        layout: At1HalDescriptorSetLayout,
+        device: At1VkDevice,
+        pipeline: At1VkComputePipeline,
+        layout: At1VkDescriptorSetLayout,
         bytes: usize,
     ) -> Vec<u8> {
-        let output = at1HalDeviceCreateBuffer(
+        let output = at1VkDeviceCreateBuffer(
             device,
-            &At1HalBufferDescriptor {
+            &At1VkBufferDescriptor {
                 size: bytes as u64,
-                usage: At1HalBufferUsage_Storage | At1HalBufferUsage_CopySrc,
+                usage: At1VkBufferUsage_Storage | At1VkBufferUsage_CopySrc,
                 ..Default::default()
             },
         );
-        let readback = at1HalDeviceCreateBuffer(
+        let readback = at1VkDeviceCreateBuffer(
             device,
-            &At1HalBufferDescriptor {
+            &At1VkBufferDescriptor {
                 size: bytes as u64,
-                usage: At1HalBufferUsage_CopyDst,
-                memory: At1HalMemory_Readback,
+                usage: At1VkBufferUsage_CopyDst,
+                memory: At1VkMemory_Readback,
                 ..Default::default()
             },
         );
         assert!(!output.is_null() && !readback.is_null());
-        let entry = At1HalDescriptorSetEntry {
+        let entry = At1VkDescriptorSetEntry {
             buffer: output,
             size: bytes as u64,
             ..Default::default()
         };
-        let group = at1HalDeviceCreateDescriptorSet(
+        let group = at1VkDeviceCreateDescriptorSet(
             device,
-            &At1HalDescriptorSetDescriptor {
+            &At1VkDescriptorSetDescriptor {
                 layout,
                 entryCount: 1,
                 entries: &entry,
@@ -1273,39 +1273,39 @@ mod tests {
             },
         );
         assert!(!group.is_null());
-        let encoder = at1HalBeginEncoding(device);
-        let mut dispatch = At1HalComputeDispatch { pipeline, workgroups: [1, 1, 1], ..Default::default() };
+        let encoder = at1VkBeginEncoding(device);
+        let mut dispatch = At1VkComputeDispatch { pipeline, workgroups: [1, 1, 1], ..Default::default() };
         dispatch.sets[0].set = group;
-        at1HalEncoderDispatch(encoder, &dispatch, 1);
-        at1HalEncoderCopyBufferToBuffer(encoder, output, 0, readback, 0, bytes as u64);
+        at1VkEncoderDispatch(encoder, &dispatch, 1);
+        at1VkEncoderCopyBufferToBuffer(encoder, output, 0, readback, 0, bytes as u64);
         submit_test_encoder(device, encoder);
         let result = test_readback(device, readback, bytes);
-        at1HalDescriptorSetRelease(group);
-        at1HalBufferRelease(output);
-        at1HalBufferRelease(readback);
+        at1VkDescriptorSetRelease(group);
+        at1VkBufferRelease(output);
+        at1VkBufferRelease(readback);
         result
     }
 
-    unsafe fn storage_pipeline_layout(device: At1HalDevice) -> (At1HalPipelineLayout, At1HalDescriptorSetLayout) {
-        let entry = At1HalDescriptorSetLayoutEntry {
-            binding: 0, visibility: At1HalShaderStage_Compute,
+    unsafe fn storage_pipeline_layout(device: At1VkDevice) -> (At1VkPipelineLayout, At1VkDescriptorSetLayout) {
+        let entry = At1VkDescriptorSetLayoutEntry {
+            binding: 0, visibility: At1VkShaderStage_Compute,
             kind: At1VkBinding_StorageBuffer, ..Default::default()
         };
-        let group = at1HalDeviceCreateDescriptorSetLayout(device, &At1HalDescriptorSetLayoutDescriptor {
+        let group = at1VkDeviceCreateDescriptorSetLayout(device, &At1VkDescriptorSetLayoutDescriptor {
             entryCount: 1, entries: &entry, ..Default::default()
         });
         assert!(!group.is_null());
-        let layout = at1HalDeviceCreatePipelineLayout(device, &At1HalPipelineLayoutDescriptor {
+        let layout = at1VkDeviceCreatePipelineLayout(device, &At1VkPipelineLayoutDescriptor {
             descriptorSetLayoutCount: 1, descriptorSetLayouts: &group, ..Default::default()
         });
         assert!(!layout.is_null());
         (layout, group)
     }
 
-    unsafe fn baseline_shader_outputs(device: At1HalDevice) {
-        let shader = at1HalCompileShader(
+    unsafe fn baseline_shader_outputs(device: At1VkDevice) {
+        let shader = at1VkCompileShader(
             device,
-            &At1HalShaderModuleDescriptor {
+            &At1VkShaderModuleDescriptor {
                 code: message_view(
                     r#"
                 @group(0) @binding(0) var<storage, read_write> output: array<u32>;
@@ -1323,21 +1323,21 @@ mod tests {
         );
         assert!(!shader.is_null());
         let (compute_layout, compute_group_layout) = storage_pipeline_layout(device);
-        let graphics_layout = at1HalDeviceCreatePipelineLayout(device, &At1HalPipelineLayoutDescriptor::default());
+        let graphics_layout = at1VkDeviceCreatePipelineLayout(device, &At1VkPipelineLayoutDescriptor::default());
         assert!(!graphics_layout.is_null());
         let mut compute = Vec::new();
         // Include repeated specialization and a different value. Actual
         // results must survive releasing every source/native shader module.
         for value in [7.0, 31.0, 7.0] {
-            let constant = At1HalConstantEntry {
+            let constant = At1VkConstantEntry {
                 key: message_view("value"),
                 value,
             };
-            let pipeline = at1HalDeviceCreateComputePipeline(
+            let pipeline = at1VkDeviceCreateComputePipeline(
                 device,
-                &At1HalComputePipelineDescriptor {
+                &At1VkComputePipelineDescriptor {
                     layout: compute_layout,
-                    compute: At1HalComputeState {
+                    compute: At1VkComputeState {
                         module: shader,
                         entryPoint: message_view("cs"),
                         constantCount: 1,
@@ -1349,156 +1349,156 @@ mod tests {
             assert!(!pipeline.is_null());
             compute.push((pipeline, value as u32));
         }
-        let color = At1HalColorTargetState {
-            format: At1HalTextureFormat_RGBA8Unorm,
-            writeMask: At1HalColorWriteMask_All,
+        let color = At1VkColorTargetState {
+            format: At1VkTextureFormat_RGBA8Unorm,
+            writeMask: At1VkColorWriteMask_All,
             ..Default::default()
         };
-        let fragment = At1HalFragmentState {
+        let fragment = At1VkFragmentState {
             module: shader,
             entryPoint: message_view("fs"),
             targetCount: 1,
             targets: &color,
             ..Default::default()
         };
-        let graphics_desc = At1HalRenderPipelineDescriptor {
+        let graphics_desc = At1VkRenderPipelineDescriptor {
             layout: graphics_layout,
-            vertex: At1HalVertexState {
+            vertex: At1VkVertexState {
                 module: shader,
                 entryPoint: message_view("vs"),
                 ..Default::default()
             },
             fragment: &fragment,
-            multisample: At1HalMultisampleState {
+            multisample: At1VkMultisampleState {
                 count: 1,
                 mask: u32::MAX,
                 ..Default::default()
             },
             ..Default::default()
         };
-        let graphics = at1HalDeviceCreateRenderPipeline(device, &graphics_desc);
+        let graphics = at1VkDeviceCreateRenderPipeline(device, &graphics_desc);
         assert!(!graphics.is_null());
         let mut targets = [color, color];
-        let mrt_fragment = At1HalFragmentState {
+        let mrt_fragment = At1VkFragmentState {
             targetCount: targets.len(),
             targets: targets.as_ptr(),
             ..fragment
         };
-        let mrt_desc = At1HalRenderPipelineDescriptor {
+        let mrt_desc = At1VkRenderPipelineDescriptor {
             fragment: &mrt_fragment,
             ..graphics_desc
         };
         // independentBlend is disabled on this real VkDevice. Identical MRT
         // states are valid; differing write masks must fail before Vulkan.
-        let identical = at1HalDeviceCreateRenderPipeline(device, &mrt_desc);
+        let identical = at1VkDeviceCreateRenderPipeline(device, &mrt_desc);
         assert!(!identical.is_null());
-        at1HalRenderPipelineRelease(identical);
-        targets[1].writeMask = At1HalColorWriteMask_Red;
-        let different_fragment = At1HalFragmentState {
+        at1VkRenderPipelineRelease(identical);
+        targets[1].writeMask = At1VkColorWriteMask_Red;
+        let different_fragment = At1VkFragmentState {
             targets: targets.as_ptr(),
             ..mrt_fragment
         };
-        let different_desc = At1HalRenderPipelineDescriptor {
+        let different_desc = At1VkRenderPipelineDescriptor {
             fragment: &different_fragment,
             ..graphics_desc
         };
-        assert!(at1HalDeviceCreateRenderPipeline(device, &different_desc).is_null());
+        assert!(at1VkDeviceCreateRenderPipeline(device, &different_desc).is_null());
         // A real native raster material must retain its compiled color mask
         // when this device does not enable dynamic color state.
-        let native_layout = at1HalDeviceCreatePipelineLayout(device, &At1HalPipelineLayoutDescriptor {
-            pushConstantBytes: AT1_HAL_RASTER_PARAMETER_WORDS * 4,
+        let native_layout = at1VkDeviceCreatePipelineLayout(device, &At1VkPipelineLayoutDescriptor {
+            pushConstantBytes: AT1_VK_RASTER_PARAMETER_WORDS * 4,
             ..Default::default()
         });
         assert!(!native_layout.is_null());
-        let fixed_color = At1HalColorTargetState { writeMask: At1HalColorWriteMask_Red, ..color };
-        let fixed_fragment = At1HalFragmentState { targets: &fixed_color, ..fragment };
-        let fixed_program = at1HalDeviceCreateRenderPipeline(device, &At1HalRenderPipelineDescriptor {
+        let fixed_color = At1VkColorTargetState { writeMask: At1VkColorWriteMask_Red, ..color };
+        let fixed_fragment = At1VkFragmentState { targets: &fixed_color, ..fragment };
+        let fixed_program = at1VkDeviceCreateRenderPipeline(device, &At1VkRenderPipelineDescriptor {
             layout: native_layout,
             fragment: &fixed_fragment,
             nativeRaster: 1,
             ..graphics_desc
         });
         assert!(!fixed_program.is_null());
-        let fixed_material = at1HalCreateRasterMaterial(fixed_program, &At1HalRasterMaterialState {
-            depthCompare: At1HalCompareFunction_Always,
+        let fixed_material = at1VkCreateRasterMaterial(fixed_program, &At1VkRasterMaterialState {
+            depthCompare: At1VkCompareFunction_Always,
             colorCount: 1,
             colors: &fixed_color,
             ..Default::default()
         });
         assert!(!fixed_material.is_null());
-        at1HalRenderPipelineRelease(fixed_program);
-        at1HalPipelineLayoutRelease(native_layout);
-        at1HalPipelineLayoutRelease(compute_layout);
-        at1HalPipelineLayoutRelease(graphics_layout);
-        at1HalShaderModuleRelease(shader);
+        at1VkRenderPipelineRelease(fixed_program);
+        at1VkPipelineLayoutRelease(native_layout);
+        at1VkPipelineLayoutRelease(compute_layout);
+        at1VkPipelineLayoutRelease(graphics_layout);
+        at1VkShaderModuleRelease(shader);
         for (pipeline, expected) in compute {
             assert_eq!(
                 u32::from_ne_bytes(compute_readback(device, pipeline, compute_group_layout, 4).try_into().unwrap()),
                 expected
             );
-            at1HalComputePipelineRelease(pipeline);
+            at1VkComputePipelineRelease(pipeline);
         }
-        at1HalDescriptorSetLayoutRelease(compute_group_layout);
-        let size = At1HalExtent3D {
+        at1VkDescriptorSetLayoutRelease(compute_group_layout);
+        let size = At1VkExtent3D {
             width: 2,
             height: 2,
             depthOrArrayLayers: 1,
         };
-        let texture = at1HalDeviceCreateTexture(
+        let texture = at1VkDeviceCreateTexture(
             device,
-            &At1HalTextureDescriptor {
+            &At1VkTextureDescriptor {
                 size,
-                format: At1HalTextureFormat_RGBA8Unorm,
+                format: At1VkTextureFormat_RGBA8Unorm,
                 mipLevelCount: 1,
                 sampleCount: 1,
-                usage: At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc,
+                usage: At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_CopySrc,
                 ..Default::default()
             },
         );
         assert!(!texture.is_null());
-        let view = at1HalTextureCreateView(texture);
+        let view = at1VkTextureCreateView(texture);
         assert!(!view.is_null());
-        let readback = at1HalDeviceCreateBuffer(
+        let readback = at1VkDeviceCreateBuffer(
             device,
-            &At1HalBufferDescriptor {
+            &At1VkBufferDescriptor {
                 size: 512,
-                usage: At1HalBufferUsage_CopyDst,
-                memory: At1HalMemory_Readback,
+                usage: At1VkBufferUsage_CopyDst,
+                memory: At1VkMemory_Readback,
                 ..Default::default()
             },
         );
         assert!(!readback.is_null());
         let render_pixels = |pipeline, clear| {
-            let encoder = at1HalBeginEncoding(device);
-            let attachment = At1HalRenderPassColorAttachment {
+            let encoder = at1VkBeginEncoding(device);
+            let attachment = At1VkRenderPassColorAttachment {
                 view,
-                loadOp: At1HalLoadOp_Clear,
-                storeOp: At1HalStoreOp_Store,
+                loadOp: At1VkLoadOp_Clear,
+                storeOp: At1VkStoreOp_Store,
                 clearValue: clear,
                 ..Default::default()
             };
-            let pass = at1HalEncoderBeginRenderPass(
+            let pass = at1VkEncoderBeginRenderPass(
                 encoder,
-                &At1HalRenderPassDescriptor {
+                &At1VkRenderPassDescriptor {
                     colorAttachmentCount: 1,
                     colorAttachments: &attachment,
                     ..Default::default()
                 },
             );
             assert!(!encoder.is_null() && !pass.is_null());
-            at1HalRenderPassSetPipeline(pass, pipeline);
-            at1HalRenderPassDraw(pass, 3, 1, 0, 0);
-            at1HalRenderPassEnd(pass);
-            at1HalRenderPassRelease(pass);
-            at1HalEncoderCopyTextureToBuffer(
+            at1VkRenderPassSetPipeline(pass, pipeline);
+            at1VkRenderPassDraw(pass, 3, 1, 0, 0);
+            at1VkRenderPassEnd(pass);
+            at1VkRenderPassRelease(pass);
+            at1VkEncoderCopyTextureToBuffer(
                 encoder,
-                &At1HalTexelCopyTextureInfo {
+                &At1VkTexelCopyTextureInfo {
                     texture,
                     ..Default::default()
                 },
-                &At1HalTexelCopyBufferInfo {
+                &At1VkTexelCopyBufferInfo {
                     buffer: readback,
-                    layout: At1HalTexelCopyBufferLayout {
+                    layout: At1VkTexelCopyBufferLayout {
                         bytesPerRow: 256,
                         rowsPerImage: 2,
                         ..Default::default()
@@ -1509,26 +1509,26 @@ mod tests {
             submit_test_encoder(device, encoder);
             test_readback(device, readback, 512)
         };
-        let pixels = render_pixels(graphics, At1HalColor::default());
+        let pixels = render_pixels(graphics, At1VkColor::default());
         for row in [0, 256] {
             assert_eq!(&pixels[row..row + 8], &[255, 0, 0, 255, 255, 0, 0, 255]);
         }
-        let pixels = render_pixels(fixed_material, At1HalColor { r: 0.125, g: 0.25, b: 0.5, a: 0.75 });
+        let pixels = render_pixels(fixed_material, At1VkColor { r: 0.125, g: 0.25, b: 0.5, a: 0.75 });
         for row in [0, 256] {
             assert_eq!(&pixels[row..row + 8], &[255, 64, 128, 191, 255, 64, 128, 191],
                 "the native material must preserve the compiled red-only color mask");
         }
-        at1HalBufferRelease(readback);
-        at1HalTextureViewRelease(view);
-        at1HalTextureRelease(texture);
-        at1HalRenderPipelineRelease(graphics);
-        at1HalRenderPipelineRelease(fixed_material);
+        at1VkBufferRelease(readback);
+        at1VkTextureViewRelease(view);
+        at1VkTextureRelease(texture);
+        at1VkRenderPipelineRelease(graphics);
+        at1VkRenderPipelineRelease(fixed_material);
     }
 
-    unsafe fn shared_storage_and_local_layout_readback(device: At1HalDevice) {
-        let shader = at1HalCompileShader(
+    unsafe fn shared_storage_and_local_layout_readback(device: At1VkDevice) {
+        let shader = at1VkCompileShader(
             device,
-            &At1HalShaderModuleDescriptor {
+            &At1VkShaderModuleDescriptor {
                 code: message_view(
                     r#"
                 struct SharedLayout {
@@ -1557,11 +1557,11 @@ mod tests {
         );
         assert!(!shader.is_null());
         let (layout, group_layout) = storage_pipeline_layout(device);
-        let pipeline = at1HalDeviceCreateComputePipeline(
+        let pipeline = at1VkDeviceCreateComputePipeline(
             device,
-            &At1HalComputePipelineDescriptor {
+            &At1VkComputePipelineDescriptor {
                 layout,
-                compute: At1HalComputeState {
+                compute: At1VkComputeState {
                     module: shader,
                     entryPoint: message_view("cs"),
                     ..Default::default()
@@ -1570,10 +1570,10 @@ mod tests {
             },
         );
         assert!(!pipeline.is_null());
-        at1HalPipelineLayoutRelease(layout);
-        at1HalShaderModuleRelease(shader);
+        at1VkPipelineLayoutRelease(layout);
+        at1VkShaderModuleRelease(shader);
         let bytes = compute_readback(device, pipeline, group_layout, 48);
-        at1HalDescriptorSetLayoutRelease(group_layout);
+        at1VkDescriptorSetLayoutRelease(group_layout);
         let words: Vec<_> = bytes
             .chunks_exact(4)
             .map(|word| u32::from_ne_bytes(word.try_into().unwrap()))
@@ -1594,7 +1594,7 @@ mod tests {
             "matrix starts at byte 24 with an eight-byte column stride"
         );
         assert_eq!(words[10], 35, "the final struct member remains at byte 40");
-        at1HalComputePipelineRelease(pipeline);
+        at1VkComputePipelineRelease(pipeline);
     }
 
     unsafe fn shader_layout_validation(api_version: u32, inline_spirv: bool) {
@@ -1654,14 +1654,14 @@ mod tests {
         } else {
             capabilities.maintenance5 = false;
             capabilities.dynamic_color_state = false;
-            capabilities.features.retain(|&feature| feature != At1HalFeatureName_DynamicColorState);
+            capabilities.features.retain(|&feature| feature != At1VkFeatureName_DynamicColorState);
         }
         capabilities.swapchain_maintenance1 = false;
         capabilities.vk_features.independent_blend = vk::FALSE;
         let device = open_device(
             adapter,
-            &At1HalDeviceDescriptor {
-                uncapturedErrorCallbackInfo: At1HalUncapturedErrorCallbackInfo {
+            &At1VkDeviceDescriptor {
+                uncapturedErrorCallbackInfo: At1VkUncapturedErrorCallbackInfo {
                     callback: Some(count_expected_capability_error),
                     userdata1: (&capability_errors as *const AtomicUsize).cast_mut().cast(),
                 },
@@ -1671,12 +1671,12 @@ mod tests {
         .unwrap();
         if !inline_spirv {
             assert!(device.dynamic_color.is_none(), "the baseline must not enable dynamic color state");
-            assert!(!device.adapter.has_feature(At1HalFeatureName_DynamicColorState));
+            assert!(!device.adapter.has_feature(At1VkFeatureName_DynamicColorState));
         }
         let handle = arc_handle(device.clone());
         baseline_shader_outputs(handle);
         shared_storage_and_local_layout_readback(handle);
-        at1HalDeviceRelease(handle);
+        at1VkDeviceRelease(handle);
         drop(device);
         debug_loader.destroy_debug_utils_messenger(messenger, None);
         drop(instance);

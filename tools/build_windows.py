@@ -1080,17 +1080,17 @@ def main() -> int:
                'optimization': optimization.receipt(),
                'commands': [], 'status': 'started'}
     project = Path(__file__).resolve().parents[1]
-    hal_script = Path(__file__).with_name('build_vulkan.py')
-    hal_spec = importlib.util.spec_from_file_location('_at1_hal_build', hal_script)
-    hal = importlib.util.module_from_spec(hal_spec)
-    hal_spec.loader.exec_module(hal)
-    hal_cache = hal.shared_cache_dir(sdk / 'at1-hal-target')
-    vulkan_library = hal.build(project=project, target=hal.WINDOWS_TARGET,
-                             target_dir=hal_cache, linker=compiler, jobs=args.jobs)
+    vulkan_script = Path(__file__).with_name('build_vulkan.py')
+    vulkan_spec = importlib.util.spec_from_file_location('_at1_vulkan_build', vulkan_script)
+    vulkan = importlib.util.module_from_spec(vulkan_spec)
+    vulkan_spec.loader.exec_module(vulkan)
+    vulkan_cache = vulkan.shared_cache_dir(sdk / 'at1-vulkan-target')
+    vulkan_library = vulkan.build(project=project, target=vulkan.WINDOWS_TARGET,
+                             target_dir=vulkan_cache, linker=compiler, jobs=args.jobs)
     receipt['graphics'] = {'implementation': 'at1-vulkan',
                            'library': {'path': str(vulkan_library), **file_binding(vulkan_library)},
                            'cargo_lock_sha256': digest(project / 'upstream/runtime/engine/vulkan/Cargo.lock'),
-                           'sources': hal.source_binding(project)}
+                           'sources': vulkan.source_binding(project)}
     entrypoint_files = (
         'native/port_launcher.cpp', 'native/at1_battle_text.hpp',
         'native/at1_player_settings.hpp', 'native/at1_resource_selection.hpp', 'native/at1_utf8.hpp', 'native/at1_named_text.hpp',

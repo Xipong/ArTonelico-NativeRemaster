@@ -269,35 +269,35 @@ fn wave_diagonal(band: u32) -> vec4f {
 }
 
 )";
-constexpr At1HalStringView name(std::string_view value) { return {value.data(), value.size()}; }
-constexpr At1HalBlendComponent blend(At1HalBlendFactor src, At1HalBlendFactor dst) {
-    return {At1HalBlendOperation_Add, src, dst};
+constexpr At1VkStringView name(std::string_view value) { return {value.data(), value.size()}; }
+constexpr At1VkBlendComponent blend(At1VkBlendFactor src, At1VkBlendFactor dst) {
+    return {At1VkBlendOperation_Add, src, dst};
 }
 
-At1HalRenderPipeline pipeline(At1HalDevice device, At1HalShaderModule module,
-                            At1HalPipelineLayout layout, Paint paint, NearDepth near_depth, bool depth_write,
+At1VkRenderPipeline pipeline(At1VkDevice device, At1VkShaderModule module,
+                            At1VkPipelineLayout layout, Paint paint, NearDepth near_depth, bool depth_write,
                             bool sprite=false,bool paired_depth=false) {
     const bool solid = paint == Paint::solid;
     const bool coverage = reads_backdrop(paint);
     const bool rgb_only = samples_straight(paint) || coverage;
     const bool subtractive = paint == Paint::subtractive_rgb;
-    constexpr auto one = At1HalBlendFactor_One;
-    constexpr auto inverse = At1HalBlendFactor_OneMinusSrcAlpha;
-    const At1HalBlendState alpha{subtractive ? At1HalBlendComponent{At1HalBlendOperation_ReverseSubtract,one,one} :
+    constexpr auto one = At1VkBlendFactor_One;
+    constexpr auto inverse = At1VkBlendFactor_OneMinusSrcAlpha;
+    const At1VkBlendState alpha{subtractive ? At1VkBlendComponent{At1VkBlendOperation_ReverseSubtract,one,one} :
         blend(one, (paint==Paint::additive || paint==Paint::surface_additive || rgb_only) ? one : inverse),
-        blend(one,paint==Paint::source_over_replace_alpha ? At1HalBlendFactor_Zero : inverse)};
-    At1HalColorTargetState colors[]{AT1_HAL_COLOR_TARGET_STATE_INIT,AT1_HAL_COLOR_TARGET_STATE_INIT};
+        blend(one,paint==Paint::source_over_replace_alpha ? At1VkBlendFactor_Zero : inverse)};
+    At1VkColorTargetState colors[]{AT1_VK_COLOR_TARGET_STATE_INIT,AT1_VK_COLOR_TARGET_STATE_INIT};
     colors[0].format = MaterialPipeline::color_format;
     colors[0].blend = solid || coverage ? nullptr : &alpha;
-    if (rgb_only) colors[0].writeMask = At1HalColorWriteMask_Red | At1HalColorWriteMask_Green | At1HalColorWriteMask_Blue;
-    colors[1].format = At1HalTextureFormat_R32Uint;
-    colors[1].writeMask = depth_write ? At1HalColorWriteMask_Red : At1HalColorWriteMask_None;
-    auto depth = AT1_HAL_DEPTH_STENCIL_STATE_INIT;
+    if (rgb_only) colors[0].writeMask = At1VkColorWriteMask_Red | At1VkColorWriteMask_Green | At1VkColorWriteMask_Blue;
+    colors[1].format = At1VkTextureFormat_R32Uint;
+    colors[1].writeMask = depth_write ? At1VkColorWriteMask_Red : At1VkColorWriteMask_None;
+    auto depth = AT1_VK_DEPTH_STENCIL_STATE_INIT;
     depth.format = MaterialPipeline::depth_format;
-    depth.depthCompare = near_depth==NearDepth::large ? At1HalCompareFunction_GreaterEqual : At1HalCompareFunction_LessEqual;
-    depth.depthWriteEnabled = depth_write ? AT1_HAL_TRUE : AT1_HAL_FALSE;
+    depth.depthCompare = near_depth==NearDepth::large ? At1VkCompareFunction_GreaterEqual : At1VkCompareFunction_LessEqual;
+    depth.depthWriteEnabled = depth_write ? AT1_VK_TRUE : AT1_VK_FALSE;
 
-    auto fragment = AT1_HAL_FRAGMENT_STATE_INIT;
+    auto fragment = AT1_VK_FRAGMENT_STATE_INIT;
     fragment.module = module;
     fragment.entryPoint = name(paired_depth ? "fs_paired_depth" : paint==Paint::surface_source_over || paint==Paint::surface_additive ? "fs_surface" :
                               paint==Paint::nonzero_source_over_rgb ? "fs_nonzero_source_over_rgb" :
@@ -306,32 +306,32 @@ At1HalRenderPipeline pipeline(At1HalDevice device, At1HalShaderModule module,
     fragment.targetCount = paired_depth ? 2 : 1;
     fragment.targets = colors;
 
-    const std::array formats{At1HalVertexFormat_Float32x3, At1HalVertexFormat_Float32x2,
-                             At1HalVertexFormat_Float32x4, At1HalVertexFormat_Float32};
+    const std::array formats{At1VkVertexFormat_Float32x3, At1VkVertexFormat_Float32x2,
+                             At1VkVertexFormat_Float32x4, At1VkVertexFormat_Float32};
     const std::array offsets{offsetof(Vertex,x), offsetof(Vertex,u), offsetof(Vertex,r), offsetof(Vertex,w)};
-    At1HalVertexAttribute attributes[4];
+    At1VkVertexAttribute attributes[4];
     for (unsigned i = 0; i < formats.size(); ++i) {
-        attributes[i] = AT1_HAL_VERTEX_ATTRIBUTE_INIT;
+        attributes[i] = AT1_VK_VERTEX_ATTRIBUTE_INIT;
         attributes[i].format = formats[i];
         attributes[i].offset = offsets[i];
         attributes[i].shaderLocation = i;
     }
-    At1HalVertexBufferLayout vertices[]{AT1_HAL_VERTEX_BUFFER_LAYOUT_INIT,AT1_HAL_VERTEX_BUFFER_LAYOUT_INIT};
-    vertices[0].stepMode = At1HalVertexStepMode_Vertex;
+    At1VkVertexBufferLayout vertices[]{AT1_VK_VERTEX_BUFFER_LAYOUT_INIT,AT1_VK_VERTEX_BUFFER_LAYOUT_INIT};
+    vertices[0].stepMode = At1VkVertexStepMode_Vertex;
     vertices[0].arrayStride = sizeof(Vertex);
     vertices[0].attributeCount = formats.size();
     vertices[0].attributes = attributes;
-    auto desc = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    auto desc = AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
     desc.layout = layout;
     desc.vertex.module = module;
     desc.vertex.entryPoint = name(sprite ? "vs_sprite" : "vs");
     desc.vertex.bufferCount = 1;
     desc.vertex.buffers = vertices;
-    desc.primitive.topology = At1HalPrimitiveTopology_TriangleList;
-    desc.primitive.cullMode = At1HalCullMode_None;
+    desc.primitive.topology = At1VkPrimitiveTopology_TriangleList;
+    desc.primitive.cullMode = At1VkCullMode_None;
     desc.depthStencil = &depth;
     desc.fragment = &fragment;
-    return at1HalDeviceCreateRenderPipeline(device, &desc);
+    return at1VkDeviceCreateRenderPipeline(device, &desc);
 }
 } // namespace
 
@@ -356,62 +356,62 @@ MaterialPipeline::~MaterialPipeline() { reset(); }
 
 void MaterialPipeline::reset() {
     for (auto *set : {&pipelines_, &sprite_pipelines_}) for (auto &variants : *set) for (auto &p : variants) {
-        if (p) at1HalRenderPipelineRelease(p);
+        if (p) at1VkRenderPipelineRelease(p);
         p = nullptr;
     }
     for (auto &variants : paired_source_over_) for (auto &p : variants) {
-        if (p) at1HalRenderPipelineRelease(p);
+        if (p) at1VkRenderPipelineRelease(p);
         p = nullptr;
     }
     for (auto &s : samplers_) {
-        if (s) at1HalSamplerRelease(s);
+        if (s) at1VkSamplerRelease(s);
         s = nullptr;
     }
-    if (materials_) at1HalDescriptorSetLayoutRelease(materials_);
+    if (materials_) at1VkDescriptorSetLayoutRelease(materials_);
     materials_ = nullptr;
-    if(sprites_)at1HalDescriptorSetLayoutRelease(sprites_);
+    if(sprites_)at1VkDescriptorSetLayoutRelease(sprites_);
     sprites_=nullptr;
 }
 
-bool MaterialPipeline::init(At1HalDevice device, NearDepth depth) {
+bool MaterialPipeline::init(At1VkDevice device, NearDepth depth) {
     reset();
     if (!device || (depth!=NearDepth::small && depth!=NearDepth::large)) return false;
     depth_ = depth;
-    At1HalDescriptorSetLayoutEntry entries[] = {AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT, AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
-    entries[0].visibility = entries[1].visibility = At1HalShaderStage_Fragment;
+    At1VkDescriptorSetLayoutEntry entries[] = {AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT, AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
+    entries[0].visibility = entries[1].visibility = At1VkShaderStage_Fragment;
     entries[0].kind = At1VkBinding_FloatImage;
-    entries[0].viewDimension = At1HalTextureViewDimension_2D;
+    entries[0].viewDimension = At1VkTextureViewDimension_2D;
     entries[1].binding = 1;
     entries[1].kind = At1VkBinding_FilteringSampler;
-    auto material_desc = AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+    auto material_desc = AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     material_desc.entryCount = 2;
     material_desc.entries = entries;
-    materials_ = at1HalDeviceCreateDescriptorSetLayout(device, &material_desc);
+    materials_ = at1VkDeviceCreateDescriptorSetLayout(device, &material_desc);
     if (!materials_) return false;
     for (unsigned i = 0; i < samplers_.size(); ++i) {
-        auto sampler = AT1_HAL_SAMPLER_DESCRIPTOR_INIT;
-        sampler.magFilter = sampler.minFilter = i ? At1HalFilterMode_Linear : At1HalFilterMode_Nearest;
-        samplers_[i] = at1HalDeviceCreateSampler(device, &sampler);
+        auto sampler = AT1_VK_SAMPLER_DESCRIPTOR_INIT;
+        sampler.magFilter = sampler.minFilter = i ? At1VkFilterMode_Linear : At1VkFilterMode_Nearest;
+        samplers_[i] = at1VkDeviceCreateSampler(device, &sampler);
         if (!samplers_[i]) { reset(); return false; }
     }
-    auto sprite_entry=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-    sprite_entry.visibility=At1HalShaderStage_Vertex;sprite_entry.kind=At1VkBinding_UniformBuffer;
+    auto sprite_entry=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+    sprite_entry.visibility=At1VkShaderStage_Vertex;sprite_entry.kind=At1VkBinding_UniformBuffer;
     sprite_entry.hasDynamicOffset=true;sprite_entry.minBindingSize=sizeof(SpriteState);
-    auto sprite_desc=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+    auto sprite_desc=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     sprite_desc.entryCount=1;sprite_desc.entries=&sprite_entry;
-    sprites_=at1HalDeviceCreateDescriptorSetLayout(device,&sprite_desc);
-    auto empty_desc=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
-    const auto empty=at1HalDeviceCreateDescriptorSetLayout(device,&empty_desc);
+    sprites_=at1VkDeviceCreateDescriptorSetLayout(device,&sprite_desc);
+    auto empty_desc=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+    const auto empty=at1VkDeviceCreateDescriptorSetLayout(device,&empty_desc);
     if (!sprites_ || !empty) {
-        if (empty) at1HalDescriptorSetLayoutRelease(empty);
+        if (empty) at1VkDescriptorSetLayoutRelease(empty);
         reset();
         return false;
     }
-    const auto make_layout=[&](std::span<const At1HalDescriptorSetLayout> groups) {
-        auto desc=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    const auto make_layout=[&](std::span<const At1VkDescriptorSetLayout> groups) {
+        auto desc=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
         desc.descriptorSetLayouts=groups.data();
         desc.descriptorSetLayoutCount=groups.size();
-        return at1HalDeviceCreatePipelineLayout(device,&desc);
+        return at1VkDeviceCreatePipelineLayout(device,&desc);
     };
     const auto layout=make_layout(std::array{materials_});
     const auto coverage_layout=make_layout(std::array{materials_,materials_});
@@ -419,10 +419,10 @@ bool MaterialPipeline::init(At1HalDevice device, NearDepth depth) {
     // entry points do not read group 1 and need no descriptor set there.
     const auto sprite_layout=make_layout(std::array{materials_,empty,sprites_});
     const auto sprite_coverage_layout=make_layout(std::array{materials_,materials_,sprites_});
-    at1HalDescriptorSetLayoutRelease(empty);
+    at1VkDescriptorSetLayoutRelease(empty);
     const auto release_layouts=[&] {
         for (auto handle:{layout,coverage_layout,sprite_layout,sprite_coverage_layout})
-            if (handle) at1HalPipelineLayoutRelease(handle);
+            if (handle) at1VkPipelineLayoutRelease(handle);
     };
     if (!layout || !coverage_layout || !sprite_layout || !sprite_coverage_layout) {
         release_layouts();
@@ -430,9 +430,9 @@ bool MaterialPipeline::init(At1HalDevice device, NearDepth depth) {
         return false;
     }
     const auto create = [&](Pipelines &set, std::string_view code, bool sprite=false) {
-        auto module_desc = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+        auto module_desc = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
         module_desc.code = name(code);
-        const auto module = at1HalCompileShader(device, &module_desc);
+        const auto module = at1VkCompileShader(device, &module_desc);
         bool ready = module != nullptr;
         if (module) {
             for (unsigned i = 0; ready && i < set.size(); ++i) {
@@ -453,7 +453,7 @@ bool MaterialPipeline::init(At1HalDevice device, NearDepth depth) {
                     ready=p!=nullptr;
                 }
             }
-            at1HalShaderModuleRelease(module);
+            at1VkShaderModuleRelease(module);
         }
         return ready;
     };
@@ -464,27 +464,27 @@ bool MaterialPipeline::init(At1HalDevice device, NearDepth depth) {
     return ready;
 }
 
-At1HalDescriptorSet MaterialPipeline::create_material(At1HalDevice device,At1HalTextureView texture,bool linear) const {
+At1VkDescriptorSet MaterialPipeline::create_material(At1VkDevice device,At1VkTextureView texture,bool linear) const {
     if (!materials_ || !device || !texture) return nullptr;
-    At1HalDescriptorSetEntry entries[] = {AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT, AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
+    At1VkDescriptorSetEntry entries[] = {AT1_VK_DESCRIPTOR_SET_ENTRY_INIT, AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
     entries[0].textureView = texture;
     entries[1].binding = 1;
     entries[1].sampler = samplers_[linear];
-    auto desc = AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+    auto desc = AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     desc.layout = materials_;
     desc.entryCount = 2;
     desc.entries = entries;
-    return at1HalDeviceCreateDescriptorSet(device, &desc);
+    return at1VkDeviceCreateDescriptorSet(device, &desc);
 }
 
-At1HalDescriptorSet MaterialPipeline::create_sprite(At1HalDevice device,At1HalBuffer buffer,std::uint64_t bytes) const {
+At1VkDescriptorSet MaterialPipeline::create_sprite(At1VkDevice device,At1VkBuffer buffer,std::uint64_t bytes) const {
     if(!sprites_ || !device || !buffer || bytes!=sizeof(SpriteState))return nullptr;
-    auto entry=AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;entry.buffer=buffer;entry.size=bytes;
-    auto desc=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;desc.layout=sprites_;desc.entryCount=1;desc.entries=&entry;
-    return at1HalDeviceCreateDescriptorSet(device,&desc);
+    auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.buffer=buffer;entry.size=bytes;
+    auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;desc.layout=sprites_;desc.entryCount=1;desc.entries=&entry;
+    return at1VkDeviceCreateDescriptorSet(device,&desc);
 }
 
-At1HalRenderPipeline MaterialPipeline::select(Paint paint, const MaterialPolicy &policy,
+At1VkRenderPipeline MaterialPipeline::select(Paint paint, const MaterialPolicy &policy,
                                             bool sprite,bool paired_depth) const noexcept {
     if (paint >= Paint::count || !policy.valid()) return nullptr;
     if (paired_depth) return paint==Paint::source_over ?

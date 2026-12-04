@@ -118,12 +118,12 @@ def prepare(out):
     packages=tomllib.loads(lock.decode('utf-8'))['package']
     local=[p for p in packages if 'source' not in p]
     if len(local)!=1 or local[0]['name']!='at1-vulkan':
-        raise ValueError('unexpected unbound local HAL package')
+        raise ValueError('unexpected unbound local Vulkan package')
     if any(p['name'] in ('wgpu-core','wgpu-native','wgpu','wgpu-hal','wgpu-types') for p in packages):
         raise ValueError('native Vulkan must not depend on WebGPU crates')
     with ThreadPoolExecutor(max_workers=4) as pool:
         records=list(pool.map(collect_package,[p for p in packages if 'source' in p]))
-    hal=next(r for r in records if r['name']=='naga')
+    vulkan=next(r for r in records if r['name']=='naga')
     chunks=['Ar tonelico native Vulkan 1.3+ renderer (ash, Naga and gpu-allocator).\n'
             'Dependencies bound by upstream/runtime/engine/vulkan/Cargo.lock, including build/other-platform crates.\n'
             'The Rust standard library is MIT OR Apache-2.0, copyright The Rust Project Developers.\n'
@@ -131,12 +131,12 @@ def prepare(out):
     for r in records:
         chunks.append('\n'+'='*72+'\n'+json.dumps({k:v for k,v in r.items() if k!='texts'},ensure_ascii=False,indent=2)+'\n')
         for name,text in r['texts']:chunks.append('\n--- '+name+' ---\n'+text+'\n')
-    header_root=root/'licenses/hal'
+    header_root=root/'licenses/renderer'
     for name in ('LICENSE.MIT','LICENSE.BSD-3-Clause'):
         chunks.append('\n--- C ABI declarations: '+name+' ---\n'+(header_root/name).read_text()+'\n')
     out.mkdir(parents=True)
     for name in ('LICENSE.MIT','LICENSE.APACHE'):
-        text=next(text for path,text in hal['texts'] if PurePosixPath(path).name==name)
+        text=next(text for path,text in vulkan['texts'] if PurePosixPath(path).name==name)
         (out/(name+'.txt')).write_text(text,encoding='utf-8')
     (out/'NOTICE.txt').write_text(''.join(chunks),encoding='utf-8')
     manifest={'implementation':'at1-vulkan','cargo_lock_sha256':hashlib.sha256(lock).hexdigest(),

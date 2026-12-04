@@ -1,11 +1,11 @@
-"""Compile and dispatch the current production texture shader on the HAL fixture SDK."""
+"""Compile and dispatch the current production texture shader on the Vulkan fixture SDK."""
 import os
 from pathlib import Path
 import shlex
 import struct
 import subprocess
 
-from hal_test_support import HEADERS, ROOT, library_path
+from vulkan_fixture import HEADERS, ROOT, library_path
 
 
 SHADER = ROOT / 'upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl'
@@ -41,7 +41,7 @@ def dispatch(work_dir: Path, backend, entry, probe, inputs):
     subprocess.run([*compiler, '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread',
                     '-I' + str(HEADERS), '-I' + str(gpu_source), '-I' + str(ROOT / 'native'),
                     '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
-                    str(ROOT / 'tests/rendering/hal/texture_storage_probes.cpp'),
+                    str(ROOT / 'tests/rendering/vulkan/texture_storage_probes.cpp'),
                     str(gpu_source / 'at1_hd_textures.cpp'), *link, '-o', str(binary)], check=True, timeout=120)
     env = os.environ.copy()
     if os.name == 'nt':

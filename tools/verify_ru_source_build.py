@@ -368,10 +368,10 @@ def main():
         cmake = sdk / 'cmake-windows/cmake-3.31.8-windows-x86_64/bin/cmake.exe'
         ninja = sdk / 'ninja-windows/ninja.exe'
         deps = sdk / 'ps2-native-deps/windows-x64'
-        hal = module(source / 'tools/build_vulkan.py', '_at1_source_hal')
-        hal_library = hal.build(project=source, target=hal.WINDOWS_TARGET,
-                                target_dir=obj / 'hal-target', linker=clang, jobs=args.jobs)
-        report['toolchain'] = {str(p): bound(p) for p in (clang, cmake, ninja, hal_library, deps / 'sdl2/bin/SDL2.dll')}
+        vulkan = module(source / 'tools/build_vulkan.py', '_at1_source_vulkan')
+        vulkan_library = vulkan.build(project=source, target=vulkan.WINDOWS_TARGET,
+                                target_dir=obj / 'vulkan-target', linker=clang, jobs=args.jobs)
+        report['toolchain'] = {str(p): bound(p) for p in (clang, cmake, ninja, vulkan_library, deps / 'sdl2/bin/SDL2.dll')}
         report['compiler_target'] = subprocess.check_output([str(clang), '-dumpmachine'], text=True).strip()
         if report['compiler_target'] != 'x86_64-w64-windows-gnu':
             raise ValueError('wrong native compiler target')
@@ -380,7 +380,7 @@ def main():
                      '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON', '-DCMAKE_CXX_FLAGS=-ffp-contract=off',
                      '-DCMAKE_CXX_COMPILER=' + win(clang), '-DCMAKE_MAKE_PROGRAM=' + win(ninja),
                      '-DSDL2_DIR=' + win(deps / 'sdl2/lib/cmake/SDL2'),
-                     '-DAT1_VULKAN_LIBRARY=' + win(hal_library)]
+                     '-DAT1_VULKAN_LIBRARY=' + win(vulkan_library)]
         translator = obj / 't'
         batch('source-translator', translator, [configure + ['-DPS2_GENERATED='],
               [win(cmake), '--build', '.', '--target', 'eerecomp', '--parallel', str(args.jobs)]])

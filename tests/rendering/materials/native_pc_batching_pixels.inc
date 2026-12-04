@@ -135,7 +135,7 @@ void retained_descriptors() {
     need(bool(output),"retain multi-material motion target");
     const auto sample=[&](VisualFixturePhase phase) {
         const auto shift=float(camera_shift)*float(phase.offset_ns)/float(phase.span_ns);
-        const auto encoder=at1HalBeginEncoding(g_device);
+        const auto encoder=at1VkBeginEncoding(g_device);
         need(fixture_record(*left,*right,phase,encoder,*output),"sample authored camera channels and retain materials");
         oracle(read(encoder,output->color(),output->depth()),expected,PSMCT32,
             "retained descriptor motion",3,shift);

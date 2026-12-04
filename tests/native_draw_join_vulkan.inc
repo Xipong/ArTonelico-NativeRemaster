@@ -7,8 +7,8 @@ struct DrawCallCensus {
 DrawCallCensus *draw_call_census{};
 unsigned native_draw_calls{};
 }
-extern "C" void __real_at1HalRenderPassDraw(At1HalRenderPass,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t);
-extern "C" void __wrap_at1HalRenderPassDraw(At1HalRenderPass pass,std::uint32_t n,std::uint32_t instances,std::uint32_t first,std::uint32_t instance) {
+extern "C" void __real_at1VkRenderPassDraw(At1VkRenderPass,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t);
+extern "C" void __wrap_at1VkRenderPassDraw(At1VkRenderPass pass,std::uint32_t n,std::uint32_t instances,std::uint32_t first,std::uint32_t instance) {
     ++native_draw_calls;
     if (auto *c=draw_call_census) {
         c->joined_calls+=n>6;
@@ -17,13 +17,13 @@ extern "C" void __wrap_at1HalRenderPassDraw(At1HalRenderPass pass,std::uint32_t 
             // restore separate triangle draws without introducing a barrier.
             for (auto off=0u;off<n;off+=3) {
                 ++c->physical_calls;
-                __real_at1HalRenderPassDraw(pass,std::min(3u,n-off),instances,first+off,instance);
+                __real_at1VkRenderPassDraw(pass,std::min(3u,n-off),instances,first+off,instance);
             }
             return;
         }
         ++c->physical_calls;
     }
-    __real_at1HalRenderPassDraw(pass,n,instances,first,instance);
+    __real_at1VkRenderPassDraw(pass,n,instances,first,instance);
 }
 
 namespace ps2::renderer::gpu {
@@ -91,7 +91,7 @@ void native_draw_join_order() {
         const auto image=hw::scene_seal_texture();
         need(bool(image),"joined replay did not seal color");
         hw::scene_prepare();
-        auto enc=at1HalBeginEncoding(g_device);
+        auto enc=at1VkBeginEncoding(g_device);
         Result out{};
         out.dense.split_for_control=out.mixed.split_for_control=control;
         draw_call_census=&out.dense;
@@ -100,10 +100,10 @@ void native_draw_join_order() {
         hw::scene_encode(enc,~0u,nullptr);
         draw_call_census=nullptr;
 
-        const auto commands=at1HalEncoderFinish(enc);
-        at1HalSubmit(g_device,1,&commands);
-        at1HalCommandBufferRelease(commands);
-        at1HalEncoderRelease(enc);
+        const auto commands=at1VkEncoderFinish(enc);
+        at1VkSubmit(g_device,1,&commands);
+        at1VkCommandBufferRelease(commands);
+        at1VkEncoderRelease(enc);
         hw::scene_submitted();
         out.pixels=seal_read(image);
         out.depth=seal_depth_read();

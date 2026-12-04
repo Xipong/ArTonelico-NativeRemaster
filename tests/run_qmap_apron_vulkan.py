@@ -50,10 +50,10 @@ def main():
     with ThreadPoolExecutor(3) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'qmap-apron'
-    subprocess.run([cxx, *objects, '-Wl,--gc-sections,--wrap=at1HalEncoderBeginRenderPass,--wrap=at1HalEncoderDispatch',
-                    '-Wl,--wrap=at1HalSubmit',
-                    '-Wl,--wrap=at1HalDeviceCreateBuffer,--wrap=at1HalUploadBuffer,--wrap=at1HalEncoderSealUpload',
-                    '-Wl,--wrap=at1HalDeviceCreateTexture,--wrap=at1HalDeviceCreateComputePipeline',
+    subprocess.run([cxx, *objects, '-Wl,--gc-sections,--wrap=at1VkEncoderBeginRenderPass,--wrap=at1VkEncoderDispatch',
+                    '-Wl,--wrap=at1VkSubmit',
+                    '-Wl,--wrap=at1VkDeviceCreateBuffer,--wrap=at1VkUploadBuffer,--wrap=at1VkEncoderSealUpload',
+                    '-Wl,--wrap=at1VkDeviceCreateTexture,--wrap=at1VkDeviceCreateComputePipeline',
                     '-pthread',
                     str(lib), '-Wl,-rpath,' + str(lib.parent), '-o', binary], check=True, timeout=120)
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}

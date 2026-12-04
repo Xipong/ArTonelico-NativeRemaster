@@ -100,7 +100,7 @@ indirect материалы по разные стороны direct draw ост�
 
 Страницы входа, группы материалов и камер удерживаются до передачи encoder,
 затем до завершения очереди. Диапазоны команд переиспользуются только после
-их indirect reads в порядке очереди; HAL сохраняет storage/indirect barriers.
+их indirect reads в порядке очереди; Vulkan сохраняет storage/indirect barriers.
 Readback выполняется только в диагностическом тесте, не в игровом рендере.
 
 Вычисления UV на выбранном игровом времени читают неизменяемые mesh/pose
@@ -110,7 +110,7 @@ dispatch используют общий compute pass с зависимостя�
 накопленные World nodes. Перед raster, snapshot, depth export или завершением
 encoder эти вычисления закрываются у того же владельца участка.
 
-На адаптерах с indirect firstInstance и indirect count одна команда HAL
+На адаптерах с indirect firstInstance и indirect count одна команда Vulkan
 исполняет видимый диапазон каждой совместимой группы. Без count остаются
 те же GPU-generated arguments, с нулевыми неиспользуемыми записями. Без
 indirect firstInstance используются обычные нативные draw. Несовместимые

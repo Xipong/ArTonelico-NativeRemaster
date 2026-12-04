@@ -7,7 +7,7 @@ use std::{ffi::c_void, time::Instant};
 
 const MAGIC: &[u8; 8] = b"AT1VK13\0";
 const KEY_BYTES: usize = 40;
-const MAX_BYTES: usize = AT1_HAL_PIPELINE_CACHE_MAX_BYTES as usize;
+const MAX_BYTES: usize = AT1_VK_PIPELINE_CACHE_MAX_BYTES as usize;
 
 struct Identity {
     key: [u8; KEY_BYTES],
@@ -44,11 +44,11 @@ pub(crate) struct PipelineCache {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceEnablePipelineCache(
-    handle: At1HalDevice,
+pub unsafe extern "C" fn at1VkDeviceEnablePipelineCache(
+    handle: At1VkDevice,
     seed: *const u8,
     size: usize,
-) -> At1HalBool {
+) -> At1VkBool {
     if handle.is_null() || size > MAX_BYTES || (size != 0 && seed.is_null()) {
         return 0;
     }
@@ -62,7 +62,7 @@ pub unsafe extern "C" fn at1HalDeviceEnablePipelineCache(
     }
     let identity = Identity::for_device(device);
     let ignore_seed =
-        std::env::var_os("AT1_HAL_IGNORE_PIPELINE_CACHE_SEED").is_some_and(|v| v == "1");
+        std::env::var_os("AT1_VK_IGNORE_PIPELINE_CACHE_SEED").is_some_and(|v| v == "1");
     let input = if ignore_seed {
         eprintln!("[at1-vulkan-cache] ignoring persisted seed for diagnostic run");
         None
@@ -102,11 +102,11 @@ pub unsafe extern "C" fn at1HalDeviceEnablePipelineCache(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceExportPipelineCache(
-    handle: At1HalDevice,
-    sink: At1HalPipelineCacheSink,
+pub unsafe extern "C" fn at1VkDeviceExportPipelineCache(
+    handle: At1VkDevice,
+    sink: At1VkPipelineCacheSink,
     userdata: *mut c_void,
-) -> At1HalBool {
+) -> At1VkBool {
     let Some(sink) = sink.filter(|_| !handle.is_null()) else {
         return 0;
     };

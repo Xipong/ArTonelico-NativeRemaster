@@ -4,7 +4,7 @@
 First build run_native_motion_prefix_vulkan.py --optimize --build-only for the
 selected source tree. This command reuses those supporting objects and builds
 only the benchmark translation unit. The selected tree must contain the
-native-pc-batching fixture. AT1_LINUX_VULKAN_ROOT identifies the same HAL SDK.
+native-pc-batching fixture. AT1_LINUX_VULKAN_ROOT identifies the same Vulkan SDK.
 """
 import argparse
 import hashlib
@@ -47,7 +47,7 @@ def main():
     # The fixture owns its call observers. Derive link wrapping from the actual
     # object so its observer set stays exact for the selected source revision.
     undefined = subprocess.check_output(['nm', '-u', obj], text=True)
-    observers = sorted(set(re.findall(r'\b__real_(at1Hal\w+)\b', undefined)))
+    observers = sorted(set(re.findall(r'\b__real_(at1Vk\w+)\b', undefined)))
     names = ('at1_hd_textures', 'authored_painter', 'boundaries', 'hse_geometry', 'material_pipeline',
              'visual_scene', 'scene_renderer', 'shaders', 'texture_resource_manager',
              'vulkan_effect', 'vulkan_scene')

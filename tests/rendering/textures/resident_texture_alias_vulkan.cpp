@@ -118,17 +118,17 @@ void resident_material_pixels() {
     submit(); // no GPU wait between the old and new users of the caches
     post::drain(); // return ownership from the optional CPU submit worker before readback
 
-    const auto pixels = make_buffer(sizeof(expected), At1HalBufferUsage_CopyDst | At1HalBufferUsage_CopySrc);
-    const auto encoder = at1HalBeginEncoding(g_device);
+    const auto pixels = make_buffer(sizeof(expected), At1VkBufferUsage_CopyDst | At1VkBufferUsage_CopySrc);
+    const auto encoder = at1VkBeginEncoding(g_device);
     copy_scene_color(encoder, pixels, width * sizeof(unsigned));
-    const auto commands = at1HalEncoderFinish(encoder);
-    need(commands && at1HalSubmit(g_device, 1, &commands), "submit resident material readback");
+    const auto commands = at1VkEncoderFinish(encoder);
+    need(commands && at1VkSubmit(g_device, 1, &commands), "submit resident material readback");
     hw::scene_submitted();
-    at1HalCommandBufferRelease(commands);
-    at1HalEncoderRelease(encoder);
+    at1VkCommandBufferRelease(commands);
+    at1VkEncoderRelease(encoder);
     std::array<unsigned, expected.size()> actual{};
     need(read_replay_buffer(pixels, sizeof(actual), actual.data()), "read resident material pixels");
-    at1HalBufferRelease(pixels);
+    at1VkBufferRelease(pixels);
     for (unsigned i = 0; i < actual.size(); ++i) {
         if ((actual[i] & 0x00ffffffu) != expected[i]) {
             std::cerr << "Resident pixel " << i % width << ',' << i / width << " got 0x" << std::hex

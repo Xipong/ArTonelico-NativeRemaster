@@ -170,7 +170,7 @@ Capture получает RGB из именованной GPU-поверхнос�
   CT32/24/16/16S, indexed palettes, partial inheritance, immutable versions,
   SurfaceId feedback/capture, checkpoint, отказы и PABE/FIX/DATE при 1×/2×.
 - `tests/rendering/textures/test_native_texture_cache.py` исполняет штатный
-  `TextureDecoder` с границей HAL: бюджетное вытеснение, живые leases,
+  `TextureDecoder` с границей Vulkan: бюджетное вытеснение, живые leases,
   повторное использование и новые revisions проверяются по загрузкам
   и содержимому ресурсов.
 - Тот же runtime fixture получает данные настоящего retail quad writer;

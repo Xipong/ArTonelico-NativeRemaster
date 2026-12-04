@@ -3277,7 +3277,7 @@ int run_window(const std::function<int()> &emulate) {
 #ifdef _WIN32
     code_prewarm.finish();
 #endif
-    std::fprintf(stderr, "[window] presenting through the native HAL renderer\n");
+    std::fprintf(stderr, "[window] presenting through the native Vulkan renderer\n");
     const bool threads = !std::getenv("PS2_ONE_THREAD") && !std::getenv("PS2_TIME") && ps2::g_options.frames_dir.empty();
 #ifdef PS2_GPU
     g_scheduled_gpu = threads;

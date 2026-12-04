@@ -251,8 +251,8 @@ pub(super) unsafe fn new_state(device: &Device) -> Result<EncoderState, vk::Resu
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalBeginEncoding(
-    device: At1HalDevice) -> At1HalEncoder {
+pub unsafe extern "C" fn at1VkBeginEncoding(
+    device: At1VkDevice) -> At1VkEncoder {
     if device.is_null() {
         return ptr::null_mut();
     }
@@ -269,8 +269,8 @@ pub unsafe extern "C" fn at1HalBeginEncoding(
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalEncoderFinish(
-    handle: At1HalEncoder) -> At1HalCommandBuffer {
+pub unsafe extern "C" fn at1VkEncoderFinish(
+    handle: At1VkEncoder) -> At1VkCommandBuffer {
     if handle.is_null() {
         return ptr::null_mut();
     }
@@ -313,11 +313,11 @@ pub unsafe extern "C" fn at1HalEncoderFinish(
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalEncoderRelease(handle: At1HalEncoder) {
+pub unsafe extern "C" fn at1VkEncoderRelease(handle: At1VkEncoder) {
     release::<Encoder, _>(handle);
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalCommandBufferRelease(handle: At1HalCommandBuffer) {
+pub unsafe extern "C" fn at1VkCommandBufferRelease(handle: At1VkCommandBuffer) {
     release::<CommandBuffer, _>(handle);
 }
 
@@ -367,7 +367,7 @@ pub(super) enum DescriptorChange {
 pub(super) unsafe fn update_set(
     sets: &mut [Option<BoundDescriptorSet>],
     index: u32,
-    handle: At1HalDescriptorSet,
+    handle: At1VkDescriptorSet,
     offsets: &[u32],
 ) -> Option<DescriptorChange> {
     let slot = sets.get_mut(index as usize)?;
@@ -404,7 +404,7 @@ pub(super) unsafe fn update_set(
     Some(change)
 }
 impl Timestamps {
-    pub(super) unsafe fn read(pointer: *const At1HalPassTimestampWrites) -> Option<Self> {
+    pub(super) unsafe fn read(pointer: *const At1VkPassTimestampWrites) -> Option<Self> {
         let desc = pointer.as_ref()?;
         if desc.timestampPool.is_null() {
             return None;

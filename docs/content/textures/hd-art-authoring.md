@@ -17,7 +17,7 @@ The master supplies RGB. The build uses the source alpha at the new resolution w
 
 ## Starting from a named original
 
-Generate the extracted catalog and then a key witness. The extractor accepts the local SLPS-25604 ELF and a physical `RPK.BIN` from the unsplit component import, not the split `assets/rpk/` PLAYER directory. Use a fresh catalog directory and a witness path outside it. The witness command uses a C++20 compiler on Linux/WSL and the project HAL headers. You can pass `--cxx` and `--hal-include` to use local alternatives.
+Generate the extracted catalog and then a key witness. The extractor accepts the local SLPS-25604 ELF and a physical `RPK.BIN` from the unsplit component import, not the split `assets/rpk/` PLAYER directory. Use a fresh catalog directory and a witness path outside it. The witness command uses a C++20 compiler on Linux/WSL and the project Vulkan headers. You can pass `--cxx` and `--vulkan-include` to use local alternatives.
 
 ```bash
 python tools/extract_texture_localization.py --elf /path/to/boot.elf \

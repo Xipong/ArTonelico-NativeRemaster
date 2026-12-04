@@ -16,7 +16,7 @@ fn fail_submission(
 
 pub(super) unsafe fn submit(
     device: &Arc<Device>,
-    handles: &[At1HalCommandBuffer],
+    handles: &[At1VkCommandBuffer],
 ) -> u64 {
     let mut queue = device.state.lock();
     if device.lost.load(Ordering::Acquire) {
@@ -273,11 +273,11 @@ pub(super) unsafe fn submit(
     index
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalSubmit(
-    q: At1HalDevice,
+pub unsafe extern "C" fn at1VkSubmit(
+    q: At1VkDevice,
     count: usize,
-    commands: *const At1HalCommandBuffer,
-) -> At1HalSubmissionIndex {
+    commands: *const At1VkCommandBuffer,
+) -> At1VkSubmissionIndex {
     if q.is_null() || (count != 0 && commands.is_null()) {
         return 0;
     }
@@ -285,7 +285,7 @@ pub unsafe extern "C" fn at1HalSubmit(
     submit(&device, slice(commands, count))
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceTimestampPeriod(q: At1HalDevice) -> f32 {
+pub unsafe extern "C" fn at1VkDeviceTimestampPeriod(q: At1VkDevice) -> f32 {
     ref_handle::<Device, _>(q)
         .adapter
         .properties
@@ -293,17 +293,17 @@ pub unsafe extern "C" fn at1HalDeviceTimestampPeriod(q: At1HalDevice) -> f32 {
         .timestamp_period
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalOnSubmissionComplete(
-    h: At1HalDevice,
-    index: At1HalSubmissionIndex,
-    info: At1HalSubmissionCallbackInfo,
+pub unsafe extern "C" fn at1VkOnSubmissionComplete(
+    h: At1VkDevice,
+    index: At1VkSubmissionIndex,
+    info: At1VkSubmissionCallbackInfo,
 ) {
     let device = ref_handle::<Device, _>(h);
     let mut queue = device.state.lock();
     if index > queue.last || device.lost.load(Ordering::Acquire) {
         drop(queue);
         if let Some(callback) = info.callback {
-            callback(At1HalSubmissionStatus_Error,
+            callback(At1VkSubmissionStatus_Error,
                 message_view("Invalid or lost submission timeline"), info.userdata1);
         }
         return;
@@ -371,7 +371,7 @@ pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> b
     for done in callbacks {
         if let Some(callback) = done.info.callback {
             callback(
-                At1HalSubmissionStatus_Success,
+                At1VkSubmissionStatus_Success,
                 message_view(""),
                 done.info.userdata1,
             );
@@ -395,7 +395,7 @@ unsafe fn cancel_lost(device: &Device) {
     for done in callbacks {
         if let Some(callback) = done.info.callback {
             callback(
-                At1HalSubmissionStatus_Error,
+                At1VkSubmissionStatus_Error,
                 message_view("Vulkan device lost"),
                 done.info.userdata1,
             );
@@ -437,21 +437,21 @@ pub(crate) unsafe fn finish_timing(device: &Device) {
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDevicePoll(
-    h: At1HalDevice,
-    wait: At1HalBool,
-    index: *const At1HalSubmissionIndex,
-) -> At1HalBool {
+pub unsafe extern "C" fn at1VkDevicePoll(
+    h: At1VkDevice,
+    wait: At1VkBool,
+    index: *const At1VkSubmissionIndex,
+) -> At1VkBool {
     poll(
         ref_handle::<Device, _>(h),
         wait != 0,
         index.as_ref().copied(),
-    ) as At1HalBool
+    ) as At1VkBool
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceGetCompletedSubmissionIndex(
-    h: At1HalDevice,
-) -> At1HalSubmissionIndex {
+pub unsafe extern "C" fn at1VkDeviceGetCompletedSubmissionIndex(
+    h: At1VkDevice,
+) -> At1VkSubmissionIndex {
     ref_handle::<Device, _>(h).state.lock().completed
 }
 
@@ -460,13 +460,13 @@ mod tests {
     use super::*;
 
     unsafe extern "C" fn lost_callback(
-        handle: At1HalDevice,
-        _: At1HalStringView,
+        handle: At1VkDevice,
+        _: At1VkStringView,
         userdata: *mut c_void,
     ) {
         let device = ref_handle::<Device, _>(handle);
         assert!(device.lost.load(Ordering::Acquire));
-        assert_eq!(at1HalDeviceGetCompletedSubmissionIndex(handle), 0);
+        assert_eq!(at1VkDeviceGetCompletedSubmissionIndex(handle), 0);
         (&*userdata.cast::<std::sync::atomic::AtomicUsize>()).fetch_add(1, Ordering::Relaxed);
     }
 
@@ -475,12 +475,12 @@ mod tests {
     fn terminal_submit_loss_callback_reenters_completion() {
         unsafe {
             let callbacks = std::sync::atomic::AtomicUsize::new(0);
-            let context = at1HalCreateInstance(ptr::null());
+            let context = at1VkCreateInstance(ptr::null());
             assert!(!context.is_null());
-            let handle = at1HalCreateDevice(
+            let handle = at1VkCreateDevice(
                 context,
-                &At1HalDeviceDescriptor {
-                    deviceLostCallbackInfo: At1HalDeviceLostCallbackInfo {
+                &At1VkDeviceDescriptor {
+                    deviceLostCallbackInfo: At1VkDeviceLostCallbackInfo {
                         callback: Some(lost_callback),
                         userdata1: (&callbacks as *const std::sync::atomic::AtomicUsize)
                             .cast_mut()
@@ -501,8 +501,8 @@ mod tests {
             assert_eq!(callbacks.load(Ordering::Acquire), 1);
             device.state.lock().last = 0;
             drop(device);
-            at1HalDeviceRelease(handle);
-            at1HalInstanceRelease(context);
+            at1VkDeviceRelease(handle);
+            at1VkInstanceRelease(context);
         }
     }
 }

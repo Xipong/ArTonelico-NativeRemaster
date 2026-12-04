@@ -32,28 +32,28 @@ struct SpriteState {
     bool operator==(const SpriteState &) const=default;
 };
 struct SpriteParameters {
-    At1HalBuffer vertices{},buffer{};
-    At1HalDescriptorSet group{};
+    At1VkBuffer vertices{},buffer{};
+    At1VkDescriptorSet group{};
     std::uint32_t offset{};
     ~SpriteParameters();
 };
 
 struct Draw {
-    At1HalDescriptorSet material{};
+    At1VkDescriptorSet material{};
     std::uint32_t first{}, count{};
     Paint paint{};
     MaterialPolicy policy{};
     // Required only for coverage paints. This is an immutable
     // snapshot of this draw's destination, supplied by the ordered owner.
-    At1HalDescriptorSet backdrop{};
+    At1VkDescriptorSet backdrop{};
     std::shared_ptr<const SpriteParameters> sprite{};
     std::uint32_t sprite_index=UINT32_MAX; // provisional plan index, resolved before publication
     std::uint32_t instances{}; // procedural source strips; zero denotes one ordinary instance
 };
 struct Pass {
-    At1HalTextureView color{}, depth{};
-    At1HalLoadOp load = At1HalLoadOp_Clear;
-    At1HalColor clear{0,0,0,1}; // premultiplied, like the attachment contents
+    At1VkTextureView color{}, depth{};
+    At1VkLoadOp load = At1VkLoadOp_Clear;
+    At1VkColor clear{0,0,0,1}; // premultiplied, like the attachment contents
     std::array<std::uint32_t,4> scissor{}; // x,y,w,h; only four zeros mean full target
     constexpr bool valid_scissor() const noexcept {
         const auto [x,y,w,h] = scissor;
@@ -65,7 +65,7 @@ struct ScenePass {
     std::span<const Draw> draws;
     // Produced attachments consumed by this phase; immutable image inputs
     // already enter command recording in their published read state.
-    std::span<const At1HalTextureView> sampled_views{};
+    std::span<const At1VkTextureView> sampled_views{};
 };
 
 // The renderer borrows native targets and decoded texture views. Resource
@@ -77,14 +77,14 @@ public:
     Painter() = default;
     Painter(const Painter &) = delete;
     Painter &operator=(const Painter &) = delete;
-    bool init(At1HalDevice device, NearDepth depth = NearDepth::small);
+    bool init(At1VkDevice device, NearDepth depth = NearDepth::small);
     void reset();
-    At1HalDescriptorSet create_material(At1HalDevice device,At1HalTextureView texture,bool linear) const;
-    bool encode(At1HalEncoder encoder, const Pass &pass, At1HalBuffer vertices,
+    At1VkDescriptorSet create_material(At1VkDevice device,At1VkTextureView texture,bool linear) const;
+    bool encode(At1VkEncoder encoder, const Pass &pass, At1VkBuffer vertices,
                 std::uint32_t vertex_count, std::span<const Draw> ordered_draws) const;
     // Compose transient surfaces and their consumers in one command encoder.
     // Malformed draw ranges and missing handles are rejected before recording.
-    bool encode_ordered(At1HalEncoder encoder, At1HalBuffer vertices,
+    bool encode_ordered(At1VkEncoder encoder, At1VkBuffer vertices,
                         std::uint32_t vertex_count, std::span<const ScenePass> passes) const;
 
     const MaterialPipeline &materials() const noexcept { return materials_; }
@@ -95,45 +95,45 @@ public:
 private:
     friend class EffectRenderer;
     struct Streams {
-        At1HalBuffer vertices{};
+        At1VkBuffer vertices{};
         std::uint64_t vertex_offset{};
     };
     struct DrawSubstitutions {
-        At1HalDescriptorSet source_material{},sampled_material{};
+        At1VkDescriptorSet source_material{},sampled_material{};
         std::span<const std::shared_ptr<const SpriteParameters>> sprites;
     };
     struct RecordingView {
         Streams streams;
         std::uint32_t vertex_count;
         std::span<const ScenePass> passes;
-        At1HalTextureView source_color{},source_depth{},output_color{},output_depth{};
+        At1VkTextureView source_color{},source_depth{},output_color{},output_depth{};
         const DrawSubstitutions *substitutions{};
     };
     struct DrawState {
         struct VertexRange {
-            At1HalBuffer buffer{};
+            At1VkBuffer buffer{};
             std::uint64_t offset{},size{};
             bool operator==(const VertexRange &) const = default;
         };
         VertexRange stream{};
-        At1HalRenderPipeline pipeline{};
-        At1HalDescriptorSet material{};
-        At1HalDescriptorSet backdrop{},sprite{};
+        At1VkRenderPipeline pipeline{};
+        At1VkDescriptorSet material{};
+        At1VkDescriptorSet backdrop{},sprite{};
         std::uint32_t sprite_offset{};
     };
-    bool encode_passes(At1HalEncoder, Streams, std::uint32_t vertex_count,
+    bool encode_passes(At1VkEncoder, Streams, std::uint32_t vertex_count,
                        std::span<const ScenePass>) const;
     // An owning Recording may use this only after valid_passes succeeds
     // on its final immutable ranges and draw list.
-    bool encode_validated_passes(At1HalEncoder, Streams, std::uint32_t vertex_count,
+    bool encode_validated_passes(At1VkEncoder, Streams, std::uint32_t vertex_count,
                                  std::span<const ScenePass>) const;
     // Only EffectRenderer can certify ordered work with owned immutable images
     // and explicit reads of its temporary attachments.
-    bool encode_recordings(At1HalEncoder,std::span<const RecordingView>,At1HalTextureView scene_depth,
-                           At1HalTextureView exact_depth,At1HalRenderPass scene_pass) const;
+    bool encode_recordings(At1VkEncoder,std::span<const RecordingView>,At1VkTextureView scene_depth,
+                           At1VkTextureView exact_depth,At1VkRenderPass scene_pass) const;
     bool valid_passes(Streams, std::uint32_t vertex_count, std::span<const ScenePass>) const;
-    At1HalRenderPass begin_pass(At1HalEncoder,const Pass &,At1HalTextureView exact_depth={}) const;
-    void record_draws(At1HalRenderPass, Streams, std::uint64_t vertex_bytes,
+    At1VkRenderPass begin_pass(At1VkEncoder,const Pass &,At1VkTextureView exact_depth={}) const;
+    void record_draws(At1VkRenderPass, Streams, std::uint64_t vertex_bytes,
                       std::span<const Draw>,DrawState &,bool paired_depth=false,
                       const DrawSubstitutions *substitutions=nullptr) const;
     MaterialPipeline materials_;

@@ -641,8 +641,8 @@ class ExportTests(unittest.TestCase):
                     'upstream/runtime/engine/vulkan/Cargo.lock': b'version = 4\n',
                     'upstream/runtime/engine/vulkan/build.rs': b'fn main() {}\n',
                     'upstream/runtime/engine/vulkan/include/at1/vulkan.h': b'#pragma once\n',
-                    'upstream/runtime/engine/vulkan/src/lib.rs': b'pub fn direct_hal() {}\n'}
-        expected.update({name: (PROJECT / name).read_bytes() for name in port.HAL_DECLARATION_LICENSES})
+                    'upstream/runtime/engine/vulkan/src/lib.rs': b'pub fn direct_vulkan() {}\n'}
+        expected.update({name: (PROJECT / name).read_bytes() for name in port.RENDERER_DECLARATION_LICENSES})
         for name, data in expected.items():
             if name.startswith('upstream/runtime/'):
                 put(self.runtime, name.removeprefix('upstream/runtime/'), data)

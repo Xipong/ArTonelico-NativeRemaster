@@ -30,7 +30,7 @@ def main():
     with ThreadPoolExecutor(3) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'native-afail'
-    wraps = ('at1HalEncoderBeginRenderPass', 'at1HalSubmit')
+    wraps = ('at1VkEncoderBeginRenderPass', 'at1VkSubmit')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
                     '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
 

@@ -44,17 +44,17 @@ impl Hasher for FxHasher {
 type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
 
 fn fail(device: &Device, message: impl std::fmt::Display) {
-    device.report_error(At1HalErrorType_Validation, &message.to_string());
+    device.report_error(At1VkErrorType_Validation, &message.to_string());
 }
 fn driver_error(device: &Device, error: vk::Result) {
     match error {
         vk::Result::ERROR_OUT_OF_DEVICE_MEMORY | vk::Result::ERROR_OUT_OF_HOST_MEMORY => device
             .report_error(
-                At1HalErrorType_OutOfMemory,
+                At1VkErrorType_OutOfMemory,
                 &format!("Vulkan allocation: {error}"),
             ),
         vk::Result::ERROR_DEVICE_LOST => device.device_lost("Vulkan device lost"),
-        _ => device.report_error(At1HalErrorType_Internal, &format!("Vulkan: {error}")),
+        _ => device.report_error(At1VkErrorType_Internal, &format!("Vulkan: {error}")),
     }
 }
 fn writes(access: vk::AccessFlags2) -> bool {
@@ -232,7 +232,7 @@ struct Timestamps {
 
 struct DoneCallback {
     index: u64,
-    info: At1HalSubmissionCallbackInfo,
+    info: At1VkSubmissionCallbackInfo,
 }
 struct Submission {
     index: u64,

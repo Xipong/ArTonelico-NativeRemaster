@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the game's native Vulkan 1.3+ HAL from the checked-in Cargo.lock.
+"""Build the game's native Vulkan 1.3+ renderer from the checked-in Cargo.lock.
 
 The optional SDK layout is for standalone GPU fixtures. It contains the same
 library and declarations as PLAYER; it never downloads a graphics implementation.
@@ -65,7 +65,7 @@ def cache_lock(target_dir):
 
 def build(*, project=ROOT, target=None, target_dir=None, sdk=None, linker=None,
           cargo=None, jobs=None, dlltool=None):
-    target_dir = Path(target_dir or Path(project) / 'build/hal-target').resolve()
+    target_dir = Path(target_dir or Path(project) / 'build/vulkan-target').resolve()
     # Cargo's own lock ends before the archive is copied. Hold this lock until
     # its immutable snapshot and receipt have been published for this checkout.
     with cache_lock(target_dir):
@@ -77,27 +77,27 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
     project = Path(project).resolve()
     inputs = source_binding(project)
     if 'upstream/runtime/engine/vulkan/Cargo.lock' not in inputs:
-        raise RuntimeError('direct HAL requires its checked-in Cargo.lock')
-    target_dir = Path(target_dir or project / 'build/hal-target').resolve()
+        raise RuntimeError('Vulkan renderer requires its checked-in Cargo.lock')
+    target_dir = Path(target_dir or project / 'build/vulkan-target').resolve()
     # Cargo's path-crate fingerprint and bindgen's absolute header dependency
     # must refer to the same location across agent checkouts. Preserve mtimes
     # only for byte-identical inputs, remove deleted files, and verify both
     # sides. The target-directory lock covers staging as well as compilation.
-    spec = spec_from_file_location('_at1_hal_workspace', Path(__file__).with_name('build_workspace.py'))
+    spec = spec_from_file_location('_at1_vulkan_workspace', Path(__file__).with_name('build_workspace.py'))
     workspace = module_from_spec(spec)
     spec.loader.exec_module(workspace)
     staged = target_dir / 'crate-source'
     workspace.sync_tree(project / 'upstream/runtime/engine/vulkan', staged / 'upstream/runtime/engine/vulkan',
                         names=(name.removeprefix('upstream/runtime/engine/vulkan/') for name in inputs))
     if source_binding(staged) != inputs or source_binding(project) != inputs:
-        raise RuntimeError('HAL sources changed during staging')
+        raise RuntimeError('Vulkan sources changed during staging')
     manifest = staged / 'upstream/runtime/engine/vulkan/Cargo.toml'
     lock = manifest.with_name('Cargo.lock')
     cargo = str(cargo or os.environ.get('CARGO', 'cargo'))
     env = os.environ.copy()
     if linker:
         if not target:
-            raise ValueError('a HAL cross-linker requires an explicit Rust target')
+            raise ValueError('a Vulkan cross-linker requires an explicit Rust target')
         # LLVM multicall tools dispatch by argv[0]; do not resolve symlinks.
         linker = Path(os.path.abspath(linker))
         if sdk is not None:
@@ -107,7 +107,7 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
     if target == WINDOWS_TARGET:
         # Production emits only a static archive: no target linker is invoked.
         # Import libraries still require a dlltool executable for the host OS.
-        candidate = Path(dlltool or env.get('AT1_HAL_DLLTOOL', '')) if (dlltool or env.get('AT1_HAL_DLLTOOL')) else None
+        candidate = Path(dlltool or env.get('AT1_VK_DLLTOOL', '')) if (dlltool or env.get('AT1_VK_DLLTOOL')) else None
         if candidate is None and linker and (os.name == 'nt' or linker.suffix.lower() != '.exe'):
             adjacent = linker.with_name('llvm-dlltool' + linker.suffix)
             if adjacent.is_file():
@@ -140,12 +140,12 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
         command += ['--jobs', str(jobs)]
     subprocess.run(command, env=env, check=True, stdout=sys.stderr)
     if source_binding(project) != inputs or source_binding(staged) != inputs:
-        raise RuntimeError('HAL sources changed during compilation; rebuild the current source')
+        raise RuntimeError('Vulkan sources changed during compilation; rebuild the current source')
     directory = target_dir / target / 'release' if target else target_dir / 'release'
     library = directory / ('at1_vulkan.lib' if target and 'msvc' in target
                            else 'libat1_vulkan.a')
     if not library.is_file():
-        raise RuntimeError('Cargo did not produce the direct HAL static library: ' + str(library))
+        raise RuntimeError('Cargo did not produce the Vulkan renderer static library: ' + str(library))
     with library.open('rb') as stream:
         library_sha = hashlib.file_digest(stream, 'sha256').hexdigest()
     # Different source checkouts may share the Cargo object cache. Preserve the
@@ -155,7 +155,7 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
     if artifact.exists():
         with artifact.open('rb') as stream:
             if hashlib.file_digest(stream, 'sha256').hexdigest() != library_sha:
-                raise RuntimeError('damaged immutable HAL archive: ' + str(artifact))
+                raise RuntimeError('damaged immutable Vulkan archive: ' + str(artifact))
     else:
         with tempfile.NamedTemporaryFile(dir=artifact.parent, delete=False) as stream:
             temporary = Path(stream.name)

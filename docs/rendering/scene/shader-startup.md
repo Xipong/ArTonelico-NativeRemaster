@@ -101,15 +101,15 @@ RGBA8 → BGRA8 → RGBA8.
 
 ### Pipeline cache нативного устройства
 
-Оконный Windows PLAYER может использовать [свой кэш прямого HAL](../../../upstream/runtime/engine/vulkan/src/pipeline_cache.rs)
-при `AT1_HAL_PIPELINE_CACHE=record|replay|persist` в окружении дочернего процесса.
+Оконный Windows PLAYER может использовать [свой кэш прямого Vulkan](../../../upstream/runtime/engine/vulkan/src/pipeline_cache.rs)
+при `AT1_VK_PIPELINE_CACHE=record|replay|persist` в окружении дочернего процесса.
 Кэш относится к выбранному профилю и хранится в `native-vulkan-pipeline-cache.bin`
-в каталоге user-data. HAL сверяет собственную версию формата, Vulkan vendor/device, версию API,
+в каталоге user-data. Vulkan сверяет собственную версию формата, Vulkan vendor/device, версию API,
 UUID и версию драйвера. Кэш прежней реализации отклоняется. Создание pipeline использует внутреннюю синхронизацию Vulkan; короткий mutex
 защищает только настройку и получение дескриптора кэша. Экспорт выполняется
 после завершения компиляций.
 PLAYER проверяет версию формата, длину и SHA-256 файла. При отсутствии подходящих
-данных HAL начинает с пустого кэша. При `AT1_HAL_GPU_PROFILE=1` режим пропускается.
+данных Vulkan начинает с пустого кэша. При `AT1_VK_GPU_PROFILE=1` режим пропускается.
 
 - `record` создаёт пустой кэш. После успешного закрытия PLAYER сохраняет его
   атомарной заменой файла.
@@ -128,16 +128,16 @@ ACK. `initial_blob_bytes` подтверждает передачу blob в Vulk
 
 Проверка импорта, экспорта и отказа повреждённого файла на software Vulkan
 добавляется флагом `--vulkan-cache` к
-[`run_hal_pipeline.py`](../../../tests/rendering/hal/run_hal_pipeline.py).
+[`run_vulkan_pipeline.py`](../../../tests/rendering/vulkan/run_vulkan_pipeline.py).
 
 ## Проверка изменения
 
 Команды ниже выполняются из корня проекта с [рабочими каталогами](../../../SOURCE-BUILD.md#рабочие-каталоги). Для GPU-проверок укажите `AT1_LINUX_VULKAN_ROOT` на каталог SDK, собранный из этого checkout.
 
 ```sh
-export AT1_LINUX_VULKAN_ROOT="$AGENT_OUT_DIR/hal-sdk"
+export AT1_LINUX_VULKAN_ROOT="$AGENT_OUT_DIR/vulkan-sdk"
 python tools/build_vulkan.py --sdk "$AT1_LINUX_VULKAN_ROOT"
-python tests/rendering/hal/run_hal_pipeline.py --library "$AT1_LINUX_VULKAN_ROOT/lib/libat1_vulkan.so" --work-dir "$AGENT_OUT_DIR/hal-pixels"
+python tests/rendering/vulkan/run_vulkan_pipeline.py --library "$AT1_LINUX_VULKAN_ROOT/lib/libat1_vulkan.so" --work-dir "$AGENT_OUT_DIR/vulkan-pixels"
 AGENT_OBJ_DIR="$AGENT_OUT_DIR/scene-seal" python tests/run_scene_texture_seal_vulkan.py
 python tests/run_native_blit_linux.py --out "$AGENT_OUT_DIR/blit-validation"
 python tests/run_window_ui_vulkan.py --backend vulkan-cpu --work-dir "$AGENT_OUT_DIR/window-ui"
@@ -145,14 +145,14 @@ python tests/run_texture_style_vulkan.py --backend vulkan-cpu --work-dir "$AGENT
 python tests/run_scene_bc_vulkan.py --backend vulkan-cpu --out "$AGENT_OUT_DIR/bc-validation.json"
 ```
 
-Тест HAL передаёт некорректный WGSL и проверяет отказ компиляции, затем на том же устройстве рендерит корректными шейдерами и считывает результат. `run_scene_texture_seal_vulkan.py` вызывает штатный старт рендерера и сравнивает пиксели и целочисленную плоскость глубины после записи, повторного использования и смены размера. Отдельные пиксельные проверки blit и window UI компилируют их штатные WGSL-модули на HAL. Строки `[shader-startup]` в журнале обычного PLAYER показывают компиляцию обязательных entry points на выбранном API. При сообщении драйвера о потере устройства [проверка рендерера](../../../tests/run_native_hud_window_vulkan.py) вызывает ожидание GPU или смену размера поверхности и проверяет код завершения процесса и причину в журнале.
+Тест Vulkan передаёт некорректный WGSL и проверяет отказ компиляции, затем на том же устройстве рендерит корректными шейдерами и считывает результат. `run_scene_texture_seal_vulkan.py` вызывает штатный старт рендерера и сравнивает пиксели и целочисленную плоскость глубины после записи, повторного использования и смены размера. Отдельные пиксельные проверки blit и window UI компилируют их штатные WGSL-модули на Vulkan. Строки `[shader-startup]` в журнале обычного PLAYER показывают компиляцию обязательных entry points на выбранном API. При сообщении драйвера о потере устройства [проверка рендерера](../../../tests/run_native_hud_window_vulkan.py) вызывает ожидание GPU или смену размера поверхности и проверяет код завершения процесса и причину в журнале.
 
 `run_texture_style_vulkan.py` исполняет `pc_hd_sample` из полного [штатного `hwdraw.wgsl`](../../../upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl) и сравнивает все четыре канала BC3, RGBA8 и BGRA8 при чтении из арены и резидентного буфера. `run_scene_bc_vulkan.py` сравнивает чтение BC1, BC2, BC3 и RGBA8 с независимым целочисленным декодером. Оба JSON-отчёта содержат фактический адаптер.
 
 Для сравнения startup используйте одинаковые scene/input, drawable,
 `render_percent`, язык, текстуры и аудио. Сравните отдельные холодные
 процессы и повтор с прогретым драйвером, зафиксировав API, GPU, драйвер,
-компилятор и revision HAL. Измерьте время подготовки pipeline, загрузки
+компилятор и revision Vulkan. Измерьте время подготовки pipeline, загрузки
 компонентов и первого показанного кадра отдельно от steady-state.
 Подробный trace и захват изображения выполняйте вне timing-прогона.
 

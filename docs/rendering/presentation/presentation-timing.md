@@ -136,7 +136,7 @@ World публикует результаты indirect/UV compute до откр�
 
 Compute записывается непосредственно в encoder. Один вызов dispatch принимает
 явно независимый batch: его элементы не читают результаты друг друга и пишут
-в непересекающиеся диапазоны. HAL объединяет их зависимости перед batch;
+в непересекающиеся диапазоны. Vulkan объединяет их зависимости перед batch;
 барьеров между независимыми World-блоками нет. Зависимые операции записываются
 отдельными вызовами. Все source uploads публикуются перед записью их потребителя.
 
@@ -184,7 +184,7 @@ Finish, queue submit и SurfacePresent измеряются отдельно. Ti
 |---|---|---|
 | Игровая частота | EE/source timestamps | Не является частотой новых изображений |
 | CPU frame time | `render-cpu-wall`, VisualJournal begin → submitted | Включает выборку, запись и отправку; acquire измеряется отдельно |
-| GPU frame time | `AT1_HAL_QUEUE_TIMING=1`, join по submission index | Аппаратные timestamp intervals; CPU fence wait не заменяет GPU время |
+| GPU frame time | `AT1_VK_QUEUE_TIMING=1`, join по submission index | Аппаратные timestamp intervals; CPU fence wait не заменяет GPU время |
 | Равномерность Present | `present-gap`, VisualJournal returned timestamps | Это граница приложения, не физический scanout |
 | Изменение визуального состояния | `changed-visual-state-present-gap`, content fingerprint | Не учитывает смену одного токена или времени; offscreen изменения не доказывают новые пиксели |
 | Выбор исходного display bank | `display-bank-present-gap` | Дискретная игра может сохранить банк при изменении вычисляемой позы |

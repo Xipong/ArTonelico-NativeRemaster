@@ -9,51 +9,51 @@
 namespace fake {
 struct Texture {
     std::uint32_t width=2, height=1;
-    At1HalTextureFormat format=At1HalTextureFormat_BGRA8Unorm;
-    At1HalTextureUsage usage=At1HalTextureUsage_CopySrc;
+    At1VkTextureFormat format=At1VkTextureFormat_BGRA8Unorm;
+    At1VkTextureUsage usage=At1VkTextureUsage_CopySrc;
     std::array<std::uint8_t,8> pixels{30,20,10,255,60,50,40,255};
 } texture;
 struct Buffer { std::vector<std::uint8_t> bytes; bool invalidated=false; };
 unsigned buffers{}, reads{}, devices{};
-constexpr At1HalSubmissionIndex submission=71;
-At1HalSubmissionIndex waited{};
+constexpr At1VkSubmissionIndex submission=71;
+At1VkSubmissionIndex waited{};
 }
 
 extern "C" {
-std::uint32_t at1HalTextureGetWidth(At1HalTexture) { return fake::texture.width; }
-std::uint32_t at1HalTextureGetHeight(At1HalTexture) { return fake::texture.height; }
-At1HalTextureFormat at1HalTextureGetFormat(At1HalTexture) { return fake::texture.format; }
-At1HalTextureUsage at1HalTextureGetUsage(At1HalTexture) { return fake::texture.usage; }
-std::uint32_t at1HalTextureGetSampleCount(At1HalTexture) { return 1; }
-void at1HalDeviceAddRef(At1HalDevice) { ++fake::devices; }
-void at1HalDeviceRelease(At1HalDevice) { --fake::devices; }
-At1HalBuffer at1HalDeviceCreateBuffer(At1HalDevice, const At1HalBufferDescriptor *descriptor) {
-    assert(descriptor->memory==At1HalMemory_Readback);
+std::uint32_t at1VkTextureGetWidth(At1VkTexture) { return fake::texture.width; }
+std::uint32_t at1VkTextureGetHeight(At1VkTexture) { return fake::texture.height; }
+At1VkTextureFormat at1VkTextureGetFormat(At1VkTexture) { return fake::texture.format; }
+At1VkTextureUsage at1VkTextureGetUsage(At1VkTexture) { return fake::texture.usage; }
+std::uint32_t at1VkTextureGetSampleCount(At1VkTexture) { return 1; }
+void at1VkDeviceAddRef(At1VkDevice) { ++fake::devices; }
+void at1VkDeviceRelease(At1VkDevice) { --fake::devices; }
+At1VkBuffer at1VkDeviceCreateBuffer(At1VkDevice, const At1VkBufferDescriptor *descriptor) {
+    assert(descriptor->memory==At1VkMemory_Readback);
     auto *buffer=new fake::Buffer;
     buffer->bytes.resize(descriptor->size);
     ++fake::buffers;
-    return reinterpret_cast<At1HalBuffer>(buffer);
+    return reinterpret_cast<At1VkBuffer>(buffer);
 }
-void at1HalEncoderCopyTextureToBuffer(At1HalEncoder, const At1HalTexelCopyTextureInfo *source,
-                                          const At1HalTexelCopyBufferInfo *destination, const At1HalExtent3D *) {
+void at1VkEncoderCopyTextureToBuffer(At1VkEncoder, const At1VkTexelCopyTextureInfo *source,
+                                          const At1VkTexelCopyBufferInfo *destination, const At1VkExtent3D *) {
     auto *buffer=reinterpret_cast<fake::Buffer*>(destination->buffer);
     const auto &pixels=reinterpret_cast<const fake::Texture *>(source->texture)->pixels;
     std::copy(pixels.begin(),pixels.end(),buffer->bytes.begin());
 }
-At1HalBool at1HalDevicePoll(At1HalDevice,At1HalBool wait,const At1HalSubmissionIndex *submission) {
+At1VkBool at1VkDevicePoll(At1VkDevice,At1VkBool wait,const At1VkSubmissionIndex *submission) {
     assert(wait && submission && *submission==fake::submission);
     fake::waited=*submission;return true;
 }
-At1HalBool at1HalBufferInvalidate(At1HalBuffer buffer,std::uint64_t offset,std::uint64_t size) {
+At1VkBool at1VkBufferInvalidate(At1VkBuffer buffer,std::uint64_t offset,std::uint64_t size) {
     auto *value=reinterpret_cast<fake::Buffer*>(buffer);
     assert(fake::waited==fake::submission && !offset && size==value->bytes.size());
     ++fake::reads;value->invalidated=true;return true;
 }
-void *at1HalBufferHostPointer(At1HalBuffer buffer) {
+void *at1VkBufferHostPointer(At1VkBuffer buffer) {
     auto *value=reinterpret_cast<fake::Buffer*>(buffer);
     assert(value->invalidated);return value->bytes.data();
 }
-void at1HalBufferRelease(At1HalBuffer buffer) {
+void at1VkBufferRelease(At1VkBuffer buffer) {
     assert(buffer && fake::buffers);delete reinterpret_cast<fake::Buffer*>(buffer);--fake::buffers;
 }
 }
@@ -66,14 +66,14 @@ int main(int argc,char **argv) {
     assert(ps2::os::set_env("PS2_PRESENT_CAPTURE_DIR",output.string()));
     assert(ps2::os::set_env("PS2_PRESENT_CAPTURE_FRAMES","41,42,43,45"));
     pc::Capture capture;
-    capture.configure(At1HalTextureUsage_None,At1HalTextureFormat_BGRA8Unorm);
+    capture.configure(At1VkTextureUsage_None,At1VkTextureFormat_BGRA8Unorm);
     assert(!capture.armed()&&!capture.requested(42));
-    capture.configure(At1HalTextureUsage_CopySrc,At1HalTextureFormat_BGRA8Unorm);
+    capture.configure(At1VkTextureUsage_CopySrc,At1VkTextureFormat_BGRA8Unorm);
     assert(capture.armed()&&capture.requested(42)&&!capture.requested(44));
     capture.discard_before(42);
     assert(!capture.requested(41)&&capture.requested(42)&&capture.requested(43));
     const std::uint32_t blit[8]{640,448,0,0,0,2,1,0};
-    auto texture=reinterpret_cast<At1HalTexture>(&fake::texture);
+    auto texture=reinterpret_cast<At1VkTexture>(&fake::texture);
     capture.encode(nullptr,nullptr,texture,42,blit,1024);
     assert(capture.pending());
     capture.encode(nullptr,nullptr,texture,43,blit,1024);
@@ -93,7 +93,7 @@ int main(int argc,char **argv) {
     capture.discard(45,"window hidden");
     capture.discard(45,"duplicate retirement");
     assert(!capture.armed());
-    capture.configure(At1HalTextureUsage_CopySrc,At1HalTextureFormat_BGRA8Unorm);
+    capture.configure(At1VkTextureUsage_CopySrc,At1VkTextureFormat_BGRA8Unorm);
     capture.encode(nullptr,nullptr,texture,42,blit,1024);
     capture.complete(nullptr,fake::submission,true);
     std::ifstream unchanged(output/"present_00042.ppm",std::ios::binary);
@@ -103,7 +103,7 @@ int main(int argc,char **argv) {
     assert(!capture.pending()&&!capture.requested(43));
     capture.discard_all("source reset");
     assert(!capture.armed()&&!fake::buffers);
-    capture.configure(At1HalTextureUsage_CopySrc,At1HalTextureFormat_BGRA8Unorm);
+    capture.configure(At1VkTextureUsage_CopySrc,At1VkTextureFormat_BGRA8Unorm);
     capture.observe_source(41);
     capture.discard(41,"GS reset");
     capture.observe_source(42);

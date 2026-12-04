@@ -46,8 +46,8 @@ def native_source_tools():
 _NATIVE_SOURCES = native_source_tools()
 
 RUNTIME_FILES = ('ArTonelico.exe', 'SDL2.dll', 'libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll')
-HAL_HEADER = 'upstream/runtime/engine/vulkan/include/at1/vulkan.h'
-HAL_DECLARATION_LICENSES = ('licenses/hal/LICENSE.MIT', 'licenses/hal/LICENSE.BSD-3-Clause')
+RENDERER_HEADER = 'upstream/runtime/engine/vulkan/include/at1/vulkan.h'
+RENDERER_DECLARATION_LICENSES = ('licenses/renderer/LICENSE.MIT', 'licenses/renderer/LICENSE.BSD-3-Clause')
 EMBEDDED_PLAYER_ENTRY = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonelico.exe'}
 EMBEDDED_ENTRY_SOURCES = {
     'native/port_launcher.cpp', 'native/at1_battle_text.hpp',
@@ -958,13 +958,13 @@ def add_notices(payload: Payload, args):
                      'x86_64-w64-mingw32/share/mingw32/COPYING.winpthreads.txt'):
             payload.file(args.mingw_root, name, 'licenses/llvm-mingw/' + name)
         payload.file(args.sdl_root, 'include/SDL2/SDL.h', 'licenses/SDL2/SDL.h')
-        # The HAL static archive and its dependencies ship with a notice inventory.
+        # The Vulkan static archive and its dependencies ship with a notice inventory.
         for name in ('LICENSE.MIT', 'LICENSE.APACHE', 'NOTICE'):
             if contained(args.vulkan_notices, name).stat().st_size == 0:
                 fail('empty Vulkan notice: ' + name)
         payload.tree(args.vulkan_notices, 'licenses/vulkan')
-    elif (args.runtime_source / HAL_HEADER.removeprefix('upstream/runtime/')).is_file():
-        for name in HAL_DECLARATION_LICENSES:
+    elif (args.runtime_source / RENDERER_HEADER.removeprefix('upstream/runtime/')).is_file():
+        for name in RENDERER_DECLARATION_LICENSES:
             payload.file(args.project, name)
 
 
@@ -2015,8 +2015,8 @@ def verify_archive(path: Path) -> dict:
             fail('missing or oversized font profile catalog')
         font_members = font_tools.members(archive.read(font_tools.CATALOG))
         required = {*font_members, *READER_FILES, 'NOTICES.md', 'licenses/runtime/LICENSE'}
-        if HAL_HEADER in names:
-            required.update(HAL_DECLARATION_LICENSES)
+        if RENDERER_HEADER in names:
+            required.update(RENDERER_DECLARATION_LICENSES)
         present_fonts = {n: manifest['files'][n] for n in names if n.startswith('assets/fonts/')}
         if set(font_members) != set(present_fonts) or any(
                 pin is not None and present_fonts[name].get('sha256') != pin for name, pin in font_members.items()):

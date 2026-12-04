@@ -102,11 +102,11 @@ ZIP записывается один раз на томе назначения 
 
 При экспорте PLAYER упаковщик берёт размеры и SHA-256 игровых файлов из уже выполненной полной проверки импортёром, не перечитывая их сразу второй раз. Готовый ZIP всё равно проверяется по CRC и SHA-256, а входное дерево независимо проверяется ещё раз перед публикацией.
 
-Windows системные DLL и API sets являются требованиями ОС. Поставляемые `SDL2.dll`, `libc++.dll`, `libunwind.dll`, `libwinpthread-1.dll` берутся из проверенного комплекта; Vulkan HAL связан статически. Проверка PE imports не является GPU/audio/gameplay-тестом.
+Windows системные DLL и API sets являются требованиями ОС. Поставляемые `SDL2.dll`, `libc++.dll`, `libunwind.dll`, `libwinpthread-1.dll` берутся из проверенного комплекта; Vulkan renderer связан статически. Проверка PE imports не является GPU/audio/gameplay-тестом.
 
 ## Лицензии
 
-PLAYER включает runtime LICENSE и IPU notice, лицензию SDL2 из SDK, notices LLVM/MinGW и комплектные font notices. Каталог `--vulkan-notices` должен содержать проверенные MIT/Apache/NOTICE, notices зависимостей из `upstream/runtime/engine/vulkan/Cargo.lock` и лицензии деклараций из `licenses/hal`. Полный состав проверяет exporter.
+PLAYER включает runtime LICENSE и IPU notice, лицензию SDL2 из SDK, notices LLVM/MinGW и комплектные font notices. Каталог `--vulkan-notices` должен содержать проверенные MIT/Apache/NOTICE, notices зависимостей из `upstream/runtime/engine/vulkan/Cargo.lock` и лицензии деклараций из `licenses/renderer`. Полный состав проверяет exporter.
 
 ## Сборка из архива
 

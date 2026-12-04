@@ -13,7 +13,7 @@ impl ComputeBindings {
         for group in &mut self.sets { *group = None; }
     }
     unsafe fn record(&mut self, device: &Device, encoder: &mut EncoderState,
-                    dispatch: &At1HalComputeDispatch) {
+                    dispatch: &At1VkComputeDispatch) {
         let changed = self.pipeline.as_ref()
             .is_none_or(|old| Arc::as_ptr(old) != dispatch.pipeline.cast());
         if changed {
@@ -63,8 +63,8 @@ impl ComputeBindings {
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalEncoderDispatch(h: At1HalEncoder,
-    dispatches: *const At1HalComputeDispatch, count: usize) {
+pub unsafe extern "C" fn at1VkEncoderDispatch(h: At1VkEncoder,
+    dispatches: *const At1VkComputeDispatch, count: usize) {
     if count == 0 { return; }
     let encoder = ref_handle::<Encoder, _>(h);
     let Some(state) = encoder.outside_pass() else { return; };
@@ -108,7 +108,7 @@ pub unsafe extern "C" fn at1HalEncoderDispatch(h: At1HalEncoder,
     state.native.as_mut().unwrap().resources = resources;
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalEncoderInsertDebugMarker(h: At1HalEncoder, label: At1HalStringView) {
+pub unsafe extern "C" fn at1VkEncoderInsertDebugMarker(h: At1VkEncoder, label: At1VkStringView) {
     let encoder = ref_handle::<Encoder, _>(h);
     let state = encoder.state_mut();
     if state.native.is_some() && !state.failed {

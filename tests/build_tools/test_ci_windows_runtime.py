@@ -135,8 +135,8 @@ class CIWorkspaceIntegration(unittest.TestCase):
             write(src/'native/port_launcher.cpp','int launcher;\n')
             header = 'native/stb_truetype.h'
             (src/header).write_bytes((ROOT/header).read_bytes())
-            write(src/'upstream/runtime/engine/vulkan/Cargo.lock','HAL lock fixture')
-            write(root/'hal.a','HAL archive fixture')
+            write(src/'upstream/runtime/engine/vulkan/Cargo.lock','Vulkan lock fixture')
+            write(root/'vulkan.a','Vulkan archive fixture')
             write(src/'licenses/project.txt','project license')
             subprocess.run(['git','init','-q',src],check=True)
             subprocess.run(['git','-C',src,'add','.'],check=True)
@@ -176,7 +176,7 @@ class CIWorkspaceIntegration(unittest.TestCase):
                 import build_windows
                 import package_port
                 import build_vulkan
-                with mock.patch.object(build_vulkan,'build',return_value=root/'hal.a'), \
+                with mock.patch.object(build_vulkan,'build',return_value=root/'vulkan.a'), \
                         mock.patch.object(ci,'run',side_effect=invoke), \
                         mock.patch.object(build_windows,'NATIVE_TRANSFORMS',()), \
                         mock.patch.object(build_windows,'bootstrap_entries',return_value={}), \

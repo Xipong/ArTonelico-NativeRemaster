@@ -68,7 +68,7 @@
 [Тест транспорта ячейки](../../../tests/rendering/geometry/test_qmap_atlas_transport.py)
 сравнивает материалы и границы ячеек из нативного автора с точным retail
 AOT. Нужны `AT1_QMAP_ELF` и `AT1_QMAP_AOT` (либо `AT1_ELF` и `AT1_GENERATED`).
-[Нативный offscreen HAL](../../../tests/rendering/geometry/run_native_geometry_vulkan.py)
+[Нативный offscreen Vulkan](../../../tests/rendering/geometry/run_native_geometry_vulkan.py)
 проверяет на синтетическом PSMT8-атласе ограничение U, палитры, совпадение
 цвета и глубины нативной сцены с исходным материалом. Из корня проекта
 с переменной `AT1_LINUX_VULKAN_ROOT`, указывающей на собранный SDK игры:

@@ -16,19 +16,19 @@ void native_display_resource_pixels() {
         {true,0x805a216fu,0xfffe},{false,0x80abcdefu,0xbeef},
     }};
     using Pixels=std::vector<unsigned>;
-    const auto finish=[](At1HalEncoder encoder) {
-        const auto command=at1HalEncoderFinish(encoder);
+    const auto finish=[](At1VkEncoder encoder) {
+        const auto command=at1VkEncoderFinish(encoder);
         need(command,"finish display surface operations");
-        need(at1HalSubmit(g_device,1,&command)!=0,"submit display surface operations");
-        at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
+        need(at1VkSubmit(g_device,1,&command)!=0,"submit display surface operations");
+        at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
         hw::scene_submitted();
     };
-    const auto read=[&](At1HalTexture color,At1HalTexture raw=nullptr,At1HalTexture depth=nullptr,std::uint64_t resource=0) {
+    const auto read=[&](At1VkTexture color,At1VkTexture raw=nullptr,At1VkTexture depth=nullptr,std::uint64_t resource=0) {
         const unsigned planes=raw ? 3 : 1;
         Pixels result(plane*planes);
         const auto buffer=gpu::make_buffer(result.size()*sizeof(unsigned),
-            At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-        const auto encoder=at1HalBeginEncoding(g_device);
+            At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const auto encoder=at1VkBeginEncoding(g_device);
         hw::scene_encode(encoder,~0u,nullptr);
         if(resource) {
             hw::scene_export_depth(encoder,resource);
@@ -36,17 +36,17 @@ void native_display_resource_pixels() {
         }
         const std::array textures{color,raw,depth};
         for(unsigned i=0;i<planes;++i) {
-            auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=textures[i];
-            if(i==2)from.aspect=At1HalTextureAspect_DepthOnly;
-            auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;
+            auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=textures[i];
+            if(i==2)from.aspect=At1VkTextureAspect_DepthOnly;
+            auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;
             to.layout={std::uint64_t(i)*plane*sizeof(unsigned),width*sizeof(unsigned),height};
-            const At1HalExtent3D extent{width,height,1};
-            at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
+            const At1VkExtent3D extent{width,height,1};
+            at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
         }
         finish(encoder);
         need(read_replay_buffer(buffer,result.size()*sizeof(unsigned),result.data()),
              "read native display surface planes");
-        at1HalBufferRelease(buffer);
+        at1VkBufferRelease(buffer);
         return result;
     };
     const auto current=[&] {

@@ -85,17 +85,17 @@ void native_z_only_snapshot_order() {
         const auto image=hw::scene_seal_texture();
         need(bool(image),"ordered triangles failed to seal");
         hw::scene_prepare();
-        const auto encoder=at1HalBeginEncoding(g_device);
+        const auto encoder=at1VkBeginEncoding(g_device);
         const auto before_copies=seal_copy_planes;
         const auto before_bytes=seal_copy_plane_bytes;
         count_seal_work=true;
         hw::scene_encode(encoder,~0u,nullptr);
         count_seal_work=false;
 
-        const auto commands=at1HalEncoderFinish(encoder);
-        at1HalSubmit(g_device,1,&commands);
-        at1HalCommandBufferRelease(commands);
-        at1HalEncoderRelease(encoder);
+        const auto commands=at1VkEncoderFinish(encoder);
+        at1VkSubmit(g_device,1,&commands);
+        at1VkCommandBufferRelease(commands);
+        at1VkEncoderRelease(encoder);
         hw::scene_submitted();
         Result result;
         result.rgba=seal_read(image);
@@ -112,16 +112,16 @@ void native_z_only_snapshot_order() {
         const auto later=hw::scene_seal_texture();
         need(later && later.color==image.color,"depth-only write must not detach published color");
         hw::scene_prepare();
-        const auto depth_encoder=at1HalBeginEncoding(g_device);
+        const auto depth_encoder=at1VkBeginEncoding(g_device);
         const auto color_copies=seal_copy_planes[0];
         count_seal_work=true;
         hw::scene_encode(depth_encoder,~0u,nullptr);
         count_seal_work=false;
         need(seal_copy_planes[0]==color_copies,"depth-only write must not snapshot destination RGBA");
 
-        const auto depth_commands=at1HalEncoderFinish(depth_encoder);
-        at1HalSubmit(g_device,1,&depth_commands);
-        at1HalCommandBufferRelease(depth_commands);at1HalEncoderRelease(depth_encoder);
+        const auto depth_commands=at1VkEncoderFinish(depth_encoder);
+        at1VkSubmit(g_device,1,&depth_commands);
+        at1VkCommandBufferRelease(depth_commands);at1VkEncoderRelease(depth_encoder);
         hw::scene_submitted();
         need(seal_read(later)==result.rgba && seal_read(image)==result.rgba,"depth-only write changed a published pixel");
         result.depth=seal_depth_read();
@@ -557,16 +557,16 @@ void native_compose_without_snapshot_order() {
         const auto image=hw::scene_seal_texture();
         need(bool(image),"native ALWAYS triangles failed to seal");
         hw::scene_prepare();
-        const auto encoder=at1HalBeginEncoding(g_device);
+        const auto encoder=at1VkBeginEncoding(g_device);
         const auto before_passes=render_passes;
         const auto before_copies=seal_copy_planes;
         count_seal_work=true;
         hw::scene_encode(encoder,~0u,nullptr);
         count_seal_work=false;
 
-        const auto commands=at1HalEncoderFinish(encoder);
-        at1HalSubmit(g_device,1,&commands);
-        at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
+        const auto commands=at1VkEncoderFinish(encoder);
+        at1VkSubmit(g_device,1,&commands);
+        at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
         hw::scene_submitted();
         Result result;
         result.passes=render_passes-before_passes;

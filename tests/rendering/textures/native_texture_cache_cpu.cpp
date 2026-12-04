@@ -1,4 +1,4 @@
-// Production resource decoding and admission; only the HAL allocation/upload
+// Production resource decoding and admission; only the Vulkan allocation/upload
 // boundary is replaced with observable texture bytes. No GPU is required.
 #include "native_texture_cache.hpp"
 #include <cassert>
@@ -6,18 +6,18 @@
 #include <cstring>
 #include <string_view>
 
-struct At1HalDeviceImpl {};
-struct At1HalSamplerImpl {};
-struct At1HalTextureImpl {
-    At1HalTextureDescriptor desc;
+struct At1VkDeviceImpl {};
+struct At1VkSamplerImpl {};
+struct At1VkTextureImpl {
+    At1VkTextureDescriptor desc;
     unsigned references{1};
     std::vector<std::vector<std::uint32_t>> mips;
 };
-struct At1HalTextureViewImpl { At1HalTexture texture; };
+struct At1VkTextureViewImpl { At1VkTexture texture; };
 
 namespace {
 std::uint64_t uploads{}, allocated_bytes{}, allocated_textures{};
-std::uint64_t bytes(At1HalTexture texture) {
+std::uint64_t bytes(At1VkTexture texture) {
     std::uint64_t count{};
     for (const auto &mip:texture->mips) count+=mip.size()*sizeof(std::uint32_t);
     return count;
@@ -25,7 +25,7 @@ std::uint64_t bytes(At1HalTexture texture) {
 void require(bool condition,const char *message) {
     if(!condition) {std::fprintf(stderr,"FAIL %s\n",message);std::abort();}
 }
-void expect(At1HalTexture texture,std::uint32_t color) {
+void expect(At1VkTexture texture,std::uint32_t color) {
     require(texture && texture->mips.size()==1,"one uploaded image available to its consumer");
     require(std::all_of(texture->mips[0].begin(),texture->mips[0].end(),
         [color](auto pixel){return pixel==color;}),"retained texture contains the exact source pixels");
@@ -33,33 +33,33 @@ void expect(At1HalTexture texture,std::uint32_t color) {
 }
 
 extern "C" {
-At1HalBool at1HalDeviceHasFeature(At1HalDevice,At1HalFeatureName feature) {
-    return feature==At1HalFeatureName_TextureCompressionBC;
+At1VkBool at1VkDeviceHasFeature(At1VkDevice,At1VkFeatureName feature) {
+    return feature==At1VkFeatureName_TextureCompressionBC;
 }
-At1HalSampler at1HalDeviceCreateSampler(At1HalDevice,const At1HalSamplerDescriptor*) {
-    return new At1HalSamplerImpl;
+At1VkSampler at1VkDeviceCreateSampler(At1VkDevice,const At1VkSamplerDescriptor*) {
+    return new At1VkSamplerImpl;
 }
-void at1HalSamplerRelease(At1HalSampler sampler) {delete sampler;}
-At1HalTexture at1HalDeviceCreateTexture(At1HalDevice,const At1HalTextureDescriptor *desc) {
+void at1VkSamplerRelease(At1VkSampler sampler) {delete sampler;}
+At1VkTexture at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *desc) {
     ++allocated_textures;
-    return new At1HalTextureImpl{*desc,1,{}};
+    return new At1VkTextureImpl{*desc,1,{}};
 }
-At1HalTextureView at1HalTextureCreateView(At1HalTexture texture) {
+At1VkTextureView at1VkTextureCreateView(At1VkTexture texture) {
     ++texture->references;
-    return new At1HalTextureViewImpl{texture};
+    return new At1VkTextureViewImpl{texture};
 }
-void at1HalTextureRelease(At1HalTexture texture) {
+void at1VkTextureRelease(At1VkTexture texture) {
     if(!--texture->references) {
         --allocated_textures;
         allocated_bytes-=bytes(texture);
         delete texture;
     }
 }
-void at1HalTextureViewRelease(At1HalTextureView view) {
-    at1HalTextureRelease(view->texture);delete view;
+void at1VkTextureViewRelease(At1VkTextureView view) {
+    at1VkTextureRelease(view->texture);delete view;
 }
-At1HalBool at1HalUploadRgba8MipChain(At1HalDevice,At1HalTexture texture,
-                                      std::uint32_t count,const At1HalRgba8MipData *mips) {
+At1VkBool at1VkUploadRgba8MipChain(At1VkDevice,At1VkTexture texture,
+                                      std::uint32_t count,const At1VkRgba8MipData *mips) {
     require(count==texture->desc.mipLevelCount,"upload covers the declared mip chain");
     allocated_bytes-=bytes(texture);
     texture->mips.resize(count);
@@ -68,11 +68,11 @@ At1HalBool at1HalUploadRgba8MipChain(At1HalDevice,At1HalTexture texture,
     allocated_bytes+=bytes(texture);++uploads;
     return true;
 }
-void at1HalUploadTexture(At1HalDevice,const At1HalTexelCopyTextureInfo *destination,
-                            const void *data,std::size_t count,const At1HalTexelCopyBufferLayout*,
-                            const At1HalExtent3D *extent) {
+void at1VkUploadTexture(At1VkDevice,const At1VkTexelCopyTextureInfo *destination,
+                            const void *data,std::size_t count,const At1VkTexelCopyBufferLayout*,
+                            const At1VkExtent3D *extent) {
     auto texture=destination->texture;
-    require(texture->desc.format==At1HalTextureFormat_RGBA8Unorm && count%4==0,
+    require(texture->desc.format==At1VkTextureFormat_RGBA8Unorm && count%4==0,
             "replacement fixture uses exact RGBA8 bytes");
     require(count==std::uint64_t(extent->width)*extent->height*4,"complete replacement upload");
     allocated_bytes-=bytes(texture);
@@ -87,7 +87,7 @@ namespace {
 namespace hw=ps2::renderer::gpu::hw;
 namespace source=hw::native_image;
 struct Fixture {
-    At1HalDeviceImpl device;
+    At1VkDeviceImpl device;
     source::Registry images;
     hw::TextureDecoder decoder;
     Fixture() {require(decoder.init(&device),"initialize decoder");}

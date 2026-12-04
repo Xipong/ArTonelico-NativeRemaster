@@ -351,7 +351,7 @@ public:
 };
 inline Session session;
 
-// Fatal HAL callbacks use _Exit and cannot run normal session teardown. Use
+// Fatal Vulkan callbacks use _Exit and cannot run normal session teardown. Use
 // the existing bounded host preservation path with the lock-free maxima.
 inline void write_terminal() noexcept {
     for (std::size_t i = 0; i != metric_count; ++i) {

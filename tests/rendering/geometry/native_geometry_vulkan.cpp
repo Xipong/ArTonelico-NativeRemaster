@@ -19,7 +19,7 @@ std::vector<U> color_pixels(unsigned row_pitch) {
     const auto source=hw::scene_read_color(color_owner);
     need(bool(source),"native color owner");
     std::vector<U> linear;
-    need(read_native_surface_pixels(source.color,source.width,source.height,At1HalTextureAspect_All,linear),"native color readback");
+    need(read_native_surface_pixels(source.color,source.width,source.height,At1VkTextureAspect_All,linear),"native color readback");
     std::vector<U> output(std::size_t(row_pitch/4)*source.height);
     for(unsigned row=0;row<source.height;++row)
         std::copy_n(linear.data()+std::size_t(row)*source.width,source.width,output.data()+std::size_t(row)*(row_pitch/4));
@@ -46,16 +46,16 @@ void publish_target(const State &s) {
 }
 std::vector<U> exact_depth() {
     wait_idle();
-    const auto encoder=at1HalBeginEncoding(g_device);
+    const auto encoder=at1VkBeginEncoding(g_device);
     hw::scene_export_depth(encoder,color_owner);
-    const auto command=at1HalEncoderFinish(encoder);
-    need(command && at1HalSubmit(g_device,1,&command),"submit explicit native depth export");
-    at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
+    const auto command=at1VkEncoderFinish(encoder);
+    need(command && at1VkSubmit(g_device,1,&command),"submit explicit native depth export");
+    at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
     const auto surface=hw::scene_read_surface(color_owner);
     need(bool(surface),"native depth owner");
     std::vector<U> pixels;
     need(read_native_surface_pixels(surface.integer,surface.color.width,surface.color.height,
-        At1HalTextureAspect_All,pixels),"native exact depth readback");
+        At1VkTextureAspect_All,pixels),"native exact depth readback");
     return pixels;
 }
 void stock_clear(const State &s,unsigned width,unsigned height) {
@@ -314,7 +314,7 @@ void world_attachment_materials() {
 }
 int run(const char *folder) {
     g_options.widescreen=true;need(init(Mode::primary),"headless Vulkan init");
-    auto info=AT1_HAL_DEVICE_INFO_INIT;need(at1HalDeviceGetInfo(g_device,&info)==At1HalStatus_Success,"adapter identity");
+    auto info=AT1_VK_DEVICE_INFO_INIT;need(at1VkDeviceGetInfo(g_device,&info)==At1VkStatus_Success,"adapter identity");
     std::cout<<"adapter="<<std::string(info.device.data,info.device.length)<<" Vulkan"<<'\n';
     need(g_pc_scene,"production native HW init");
     const ::at1::camera::AspectRatio aspects[]={{4,3},{16,10},{16,9},{21,9},{4,3}};

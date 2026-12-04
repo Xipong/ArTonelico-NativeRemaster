@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare shipping strip sampling against independently edge-padded textures on HAL."""
+"""Compare shipping strip sampling against independently edge-padded textures on Vulkan."""
 
 import argparse
 import hashlib
@@ -9,7 +9,7 @@ from pathlib import Path
 import shlex
 import subprocess
 
-from hal_test_support import HEADERS, ROOT, library_path
+from vulkan_fixture import HEADERS, ROOT, library_path
 
 
 def main():
@@ -19,18 +19,18 @@ def main():
     work = args.work_dir.resolve()
     work.mkdir(parents=True, exist_ok=True)
     shader = ROOT/'upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl'
-    fixture = ROOT/'tests/title_strip_sampling_hal.cpp'
-    paths = [shader, fixture, ROOT/'tests/hal_offscreen.hpp', HEADERS/'at1/vulkan.h', Path(__file__)]
+    fixture = ROOT/'tests/title_strip_sampling_vulkan.cpp'
+    paths = [shader, fixture, ROOT/'tests/vulkan_offscreen.hpp', HEADERS/'at1/vulkan.h', Path(__file__)]
 
     def hashes():
         return {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
 
     inputs = hashes()
-    binary = work/'title-strip-hal'
-    hal = library_path()
+    binary = work/'title-strip-vulkan'
+    vulkan = library_path()
     subprocess.run([
         *shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
-        '-I'+str(HEADERS), str(fixture), str(hal), f'-Wl,-rpath,{hal.parent}', '-o', str(binary),
+        '-I'+str(HEADERS), str(fixture), str(vulkan), f'-Wl,-rpath,{vulkan.parent}', '-o', str(binary),
     ], check=True, timeout=90)
     completed = subprocess.run([binary, shader], capture_output=True, text=True, timeout=180)
     if completed.returncode:

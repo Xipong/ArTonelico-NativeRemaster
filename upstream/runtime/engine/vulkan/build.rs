@@ -8,15 +8,15 @@ fn main() {
     bindgen::Builder::default()
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
         .header(header.to_string_lossy())
-        .allowlist_type("At1(Hal|Vk).*")
-        .allowlist_var("(At1Hal|At1Vk|AT1_HAL_).*")
+        .allowlist_type("At1Vk.*")
+        .allowlist_var("(At1Vk|AT1_VK_).*")
         .blocklist_function(".*")
         .prepend_enum_name(false)
         .layout_tests(false)
         .derive_default(true)
         .generate_comments(false)
         .generate()
-        .expect("HAL declarations")
+        .expect("Vulkan declarations")
         .write_to_file(
             std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("ffi.rs"),
         )

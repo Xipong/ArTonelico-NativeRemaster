@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Production direct HAL, full production scene WGSL, no game or assets.
+"""Production Vulkan renderer, full production scene WGSL, no game or assets.
 
 Run under agent-storage with agent-python, e.g. --backend vulkan-cpu.
 """
@@ -178,7 +178,7 @@ def oracle(case, pixels):
 def build(fixture, obj, software, vulkan_library=None):
     if software:
         if vulkan_library is None:
-            from hal_test_support import library_path
+            from vulkan_fixture import library_path
             dll = library_path()
         else:
             dll = vulkan_library.resolve(strict=True)
@@ -205,7 +205,7 @@ def build(fixture, obj, software, vulkan_library=None):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--backend', choices=('vulkan', 'vulkan-cpu'), default='vulkan')
-    p.add_argument('--vulkan-library', type=Path, help='project direct HAL shared library (vulkan-cpu only)')
+    p.add_argument('--vulkan-library', type=Path, help='project Vulkan renderer shared library (vulkan-cpu only)')
     args = p.parse_args()
     software = args.backend == 'vulkan-cpu'
     if (software and sys.platform != 'linux') or (args.vulkan_library and not software):

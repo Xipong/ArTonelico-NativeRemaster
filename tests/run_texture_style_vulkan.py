@@ -5,7 +5,7 @@ from pathlib import Path
 import struct
 
 
-from hal_texture_probes import BACKENDS, dispatch, probe_input, words
+from vulkan_texture_probes import BACKENDS, dispatch, probe_input, words
 
 
 PROBE = '''

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Seal or check the CI-only HAL handoff before any consumer uses it."""
+"""Seal or check the CI-only Vulkan handoff before any consumer uses it."""
 import argparse
 import hashlib
 import json
@@ -27,7 +27,7 @@ def _build_tests(sdk, target_dir):
     sources = source_binding(ROOT)
     receipt = json.loads((sdk / 'build-receipt.json').read_text())
     if source_binding(staged) != sources or receipt.get('sources') != sources:
-        raise ValueError('HAL test source binding drift before compilation')
+        raise ValueError('Vulkan test source binding drift before compilation')
     manifest = staged / 'upstream/runtime/engine/vulkan/Cargo.toml'
     result = subprocess.run([
         'cargo', 'test', '--manifest-path', str(manifest), '--locked', '--release',
@@ -36,15 +36,15 @@ def _build_tests(sdk, target_dir):
     print(result.stderr, end='', file=sys.stderr)
     result.check_returncode()
     if source_binding(staged) != sources or source_binding(ROOT) != sources:
-        raise ValueError('HAL test sources changed during compilation')
+        raise ValueError('Vulkan test sources changed during compilation')
     artifacts = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
     binaries = [Path(item['executable']) for item in artifacts
                 if item.get('reason') == 'compiler-artifact'
                 and item.get('profile', {}).get('test') and item.get('executable')
                 and item.get('target', {}).get('name') == 'at1_vulkan']
     if len(binaries) != 1:
-        raise ValueError(f'expected one HAL test executable, found {binaries}')
-    destination = sdk / 'bin/at1-hal-tests'
+        raise ValueError(f'expected one Vulkan test executable, found {binaries}')
+    destination = sdk / 'bin/at1-vulkan-tests'
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(binaries[0], destination)
 
@@ -59,23 +59,23 @@ def verify(sdk, *, seal=False):
             or receipt.get('cargo_lock_sha256') != sources['upstream/runtime/engine/vulkan/Cargo.lock']
             or receipt.get('sources') != sources
             or receipt.get('library_sha256') != digest(static)):
-        raise ValueError('HAL SDK source or static archive binding drift')
+        raise ValueError('Vulkan SDK source or static archive binding drift')
     for name, sha in sources.items():
         if name.startswith('upstream/runtime/engine/vulkan/include/'):
             if digest(sdk / name.removeprefix('upstream/runtime/engine/vulkan/')) != sha:
-                raise ValueError('HAL declaration binding drift: ' + name)
+                raise ValueError('Vulkan declaration binding drift: ' + name)
     shared_digest = digest(shared)
     binding = sdk / 'shared.sha256'
     if seal:
         binding.write_text(shared_digest + '\n')
     elif binding.read_text().strip() != shared_digest:
-        raise ValueError('HAL shared library binding drift')
-    test_digest = digest(sdk / 'bin/at1-hal-tests')
+        raise ValueError('Vulkan shared library binding drift')
+    test_digest = digest(sdk / 'bin/at1-vulkan-tests')
     test_binding = sdk / 'tests.sha256'
     if seal:
         test_binding.write_text(test_digest + '\n')
     elif test_binding.read_text().strip() != test_digest:
-        raise ValueError('HAL test executable binding drift')
+        raise ValueError('Vulkan test executable binding drift')
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
