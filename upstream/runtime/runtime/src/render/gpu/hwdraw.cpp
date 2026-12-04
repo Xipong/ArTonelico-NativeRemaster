@@ -2095,6 +2095,7 @@ struct LOp {
     bool clear = false;
     bool src_frozen = false;
     bool destination_snapshot = false;
+    std::uint8_t snapshot_consumer_distance{}; // Copy/SourceCopy to its owning Draw
     bool copy_color = true, copy_exact_depth = false; // Copy only; independent destination planes
     bool snapshot_shape = false; // Copy for one ordinary, unrelocated composition shape
     bool backdrop = false, clear_color = false, clear_depth = false;
@@ -2110,6 +2111,18 @@ struct LOp {
     std::shared_ptr<const SceneColorRead> rgb24_raster;
     bool rgb24_surround=false;
 };
+
+bool retains_raster_draw(const LOp &op) {
+    return op.kind==LOp::Draw && op.g->motion && op.g->motion->native && !op.motion_clear &&
+        !op.clear && !op.clear_color && !op.clear_depth && !op.motion_seed &&
+        !op.sampled_color && (!op.src || (op.src==op.g && op.src_frozen));
+}
+
+void retain_source_copy(OwnedScene &scene) {
+    scene.actions.emplace_back(OwnedScene::Copy::source);
+    scene.geometry_current=false;
+    scene.has_source_copy=true;
+}
 
 struct SceneForkReplacement {
     LOp *initialize{};
@@ -5821,6 +5834,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             scene_shadow(*SC.gen,true,&failure);
             return failure;
         };
+        std::size_t first_snapshot{};
         if (snapshot) {
             std::uint32_t destination[4]{};
             if (!l.native_compose && !scene_primitive_destination(r,full_surface,sc,destination)) {
@@ -5835,6 +5849,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             if (copy_destination && !l.native_compose)
                 if (const auto why = destination_snapshot_failure()) return fail(why);
             emit(false); // all earlier draws must execute before the snapshot
+            first_snapshot=LV.ops.size();
             if (feedback) {
                 make_source_snapshot(*SC.gen);
                 if(!SC.gen->source_snapshot) return fail("native source snapshot allocation");
@@ -6210,6 +6225,13 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         const bool full_exact_depth_write=solid_depth && SC.x_scale==1.f && LV.vertices.size()==vertex_begin+6 &&
             !sc[0] && !sc[1] && sc[2]==SC.width && sc[3]==SC.height;
         emit(feedback,bank_copy,band.raster); // source and destination bindings have independent ownership
+        if (snapshot) {
+            // Admission emits at most the frozen source and destination copy
+            // for this draw. Other readers have their own ordered operations.
+            const auto draw=LV.ops.size()-1;
+            for (auto i=first_snapshot;i<draw;++i)
+                LV.ops[i].snapshot_consumer_distance=static_cast<std::uint8_t>(draw-i);
+        }
         if ((motion_solid || motion_seed || backdrop_draw || full_exact_depth_write) && !LV.ops.empty() &&
             LV.ops.back().kind==LOp::Draw && LV.ops.back().run_count==1) {
             auto &seed=LV.ops.back();
@@ -10548,6 +10570,16 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             break;
         default: break;
         }
+        if (op.snapshot_consumer_distance) {
+            const auto &consumer=LV.ops[LV.cursor-1+op.snapshot_consumer_distance];
+            if (retains_raster_draw(consumer)) {
+                // The retained draw takes its destination snapshot against
+                // the target it actually paints. Materializing the growing
+                // prefix here would replay it once per feedback primitive.
+                if (op.kind==LOp::SourceCopy) retain_source_copy(*op.g->motion->native);
+                continue;
+            }
+        }
         const auto resolve=[&](Gen *surface) {
             if(surface && surface->visual_dirty) { close_world();check_world();materialize_visual_surface(enc,*surface); }
         };
@@ -10636,9 +10668,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             LV.encoded_work=true;
 
             if (op.kind==LOp::SourceCopy && op.g->motion && op.g->motion->native) {
-                auto &t=*op.g->motion->native;
-                t.actions.emplace_back(OwnedScene::Copy::source);t.geometry_current=false;
-                t.has_source_copy=true;
+                retain_source_copy(*op.g->motion->native);
             }
             namespace batch = scene_snapshot_batch;
             const auto rect=[](const LOp &copy) {
@@ -11130,8 +11160,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 const ResourcePrefixStamp prefix{op.motion_epoch,op.picture_layout};
                 g.motion_clean_color=prefix;g.depth_owner->motion_clean_z=prefix;g.motion_alpha_from_mover=false;
                 break;
-            } else if (g.motion && g.motion->native && !op.clear && !op.clear_color && !op.clear_depth &&
-                       !op.motion_seed && !op.sampled_color && (!op.src || (op.src==op.g && op.src_frozen))) {
+            } else if (retains_raster_draw(op)) {
                 auto &scene=*g.motion->native;
                 if (op.src && !scene.has_source_copy) throw std::runtime_error("Missing scene feedback dependency");
                 if (!motion_write(op,op.surface_layout.depth)) throw std::runtime_error("Stale visual surface write");

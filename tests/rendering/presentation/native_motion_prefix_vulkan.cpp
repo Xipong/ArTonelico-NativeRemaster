@@ -614,6 +614,62 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
     std::puts("Persistent World source: queued poses, cycling captured endpoints and an older held pose preserve exact color/raw/float depth.");
 }
 
+// A run of overlapping destination readers must preserve the two observed
+// prefixes without rasterizing every intermediate prefix on the GPU.
+void retained_feedback_prefix_pixels() {
+    using namespace live;
+    constexpr unsigned count=32, pixels=w*h, plane_bytes=pixels*sizeof(unsigned);
+    scene_reset(true);
+    scene_extent(w,h,w,h);
+    initialize_fixture_target(gpu::state(0,PSMCT32));
+    const auto stamp=[](unsigned i) {
+        // Odd stamps pass alpha and write color/Z. Even stamps fail alpha
+        // and replace color alone. Every triangle overlaps its predecessor.
+        return Stamp{4,5,(i%2 ? 0x80000000u : 0x20000000u)|0x00101800u|i,100+i,1};
+    };
+    for(unsigned i=1;i<=count;++i) triangle(stamp(i),i);
+    scene_prepare();
+    const auto encoder=at1VkBeginEncoding(g_device);
+    scene_encode(encoder,0); // initialize the source's physical planes
+    LOp start{};
+    start.picture_layout=authored_scene::layout.load();
+    motion_begin_native(*SC.gen,start);
+
+    const auto out=gpu::make_buffer(6ull*plane_bytes,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+    const auto first_draw=world_raster_draws;
+    measure_world=true;
+    for(unsigned checkpoint=0;checkpoint<2;++checkpoint) {
+        scene_encode(encoder,(checkpoint+1)*count/2);
+        copy_native_planes(encoder,out,3ull*plane_bytes*checkpoint);
+    }
+    measure_world=false;
+    const auto draws=world_raster_draws-first_draw;
+    const auto command=at1VkEncoderFinish(encoder);
+    need(command && at1VkSubmit(g_device,1,&command),"submit overlapping feedback readers");
+    at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
+    scene_submitted();
+    std::array<unsigned,6*pixels> data{};
+    need(read_replay_buffer(out,sizeof data,data.data()),"read both ordered feedback checkpoints");
+    at1VkBufferRelease(out);
+    for(unsigned checkpoint=0;checkpoint<2;++checkpoint) {
+        const auto last=(checkpoint+1)*count/2;
+        for(unsigned y=0;y<h;++y) for(unsigned x=0;x<w;++x) {
+            const bool inside=x>=4 && y>=5 &&
+                (2*(x-4)+1)*leg_y+(2*(y-5)+1)*leg_x<2*leg_x*leg_y;
+            const auto z=inside ? stamp(last-1).z : 0u;
+            const auto at=checkpoint*3*pixels+y*w+x;
+            need(data[at]==(inside ? stamp(last).color : 0u) && data[at+pixels]==z &&
+                 data[at+2*pixels]==std::bit_cast<unsigned>(float(z)/16777216.f),
+                 "ordered feedback changed RGBA, integer Z or D32");
+        }
+    }
+    std::cout<<"Retained feedback: "<<count<<" overlapping draws, two RGBA/Z reads, "
+             <<draws<<" Vulkan draw calls\n";
+    // Two sampled prefixes and split coverage can cost several draws per
+    // input. Replaying the entire growing prefix per primitive is quadratic.
+    need(draws<=count*6,"feedback submission work exceeded the linear draw budget");
+}
+
 void partial_replay_snapshot_pixels() {
     using namespace live;
     constexpr unsigned width=3200,height=1800;
@@ -1609,6 +1665,10 @@ int main(int argc,char **argv) try {
     }
     if(argc==2 && std::string_view(argv[1])=="scene-fork-liveness") {
         hw::scene_fork_liveness_fixture();
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="retained-feedback-prefix") {
+        hw::retained_feedback_prefix_pixels();
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="visual-scene-reuse") {
