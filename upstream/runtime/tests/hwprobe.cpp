@@ -122,7 +122,7 @@ At1HalRenderPass begin_pass(At1HalEncoder enc, const Pass &p) {
     return at1HalEncoderBeginRenderPass(enc, &rd);
 }
 
-At1HalTextureView view_of(At1HalTexture t) { return at1HalTextureCreateView(t, nullptr); }
+At1HalTextureView view_of(At1HalTexture t) { return at1HalTextureCreateView(t); }
 
 // ---------- opening ----------
 bool open_device() {

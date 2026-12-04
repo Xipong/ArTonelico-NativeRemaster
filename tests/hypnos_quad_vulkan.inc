@@ -20,7 +20,7 @@ void render_quads(At1HalDevice dev,At1HalDevice queue,std::span<const author::Gr
     };
     const auto color=texture(gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
     const auto depth=texture(gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
-    const auto cview=at1HalTextureCreateView(color,nullptr),zview=at1HalTextureCreateView(depth,nullptr);
+    const auto cview=at1HalTextureCreateView(color),zview=at1HalTextureCreateView(depth);
     assert(cview && zview);
     const gpu::EffectTarget target{cview,zview,nullptr,W,H,65535};
     const auto read=[&](const std::function<void(At1HalEncoder)> &draw,float z=0.f) {

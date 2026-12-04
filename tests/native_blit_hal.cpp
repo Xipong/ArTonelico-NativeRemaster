@@ -110,7 +110,7 @@ struct BlitProbe {
         destination.texture=uploaded.get();
         const At1HalTexelCopyBufferLayout rows{0,sw*4,sh};
         at1HalUploadTexture(device.get(),&destination,fields,field_bytes,&rows,&source_size);
-        Owned<At1HalTextureView,at1HalTextureViewRelease> source_view(at1HalTextureCreateView(uploaded.get(),nullptr));
+        Owned<At1HalTextureView,at1HalTextureViewRelease> source_view(at1HalTextureCreateView(uploaded.get()));
         require(bool(source_view),"blit input view");
         std::array<At1HalDescriptorSetEntry,2> entries{AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
         entries[0].binding=1;entries[0].buffer=params_gpu.get();
@@ -125,7 +125,7 @@ struct BlitProbe {
 
         auto target = texture(size, At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
         Owned<At1HalTextureView, at1HalTextureViewRelease> target_view(
-            at1HalTextureCreateView(target.get(), nullptr));
+            at1HalTextureCreateView(target.get()));
         Owned<At1HalEncoder, at1HalEncoderRelease> encoder(at1HalBeginEncoding(device.get()));
         require(target_view && encoder, "offscreen blit view and encoder");
         auto color = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;

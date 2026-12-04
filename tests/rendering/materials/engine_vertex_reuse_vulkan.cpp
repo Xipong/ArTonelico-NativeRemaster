@@ -46,7 +46,7 @@ struct Texture {
         desc.size={width,height,1}; desc.format=format;
         desc.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc;
         image=at1HalDeviceCreateTexture(d,&desc); assert(image);
-        view=at1HalTextureCreateView(image,nullptr); assert(view);
+        view=at1HalTextureCreateView(image); assert(view);
     }
     ~Texture() { at1HalTextureViewRelease(view); at1HalTextureRelease(image); }
 };

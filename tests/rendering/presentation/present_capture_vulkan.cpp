@@ -113,7 +113,7 @@ int main(int argc, char **argv) {
             auto destination = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; destination.texture = source;
             const At1HalTexelCopyBufferLayout rows{0, 4 * td.size.width, td.size.height};
             at1HalUploadTexture(queue, &destination, pixels, bytes, &rows, &td.size);
-            auto view = at1HalTextureCreateView(source, nullptr);
+            auto view = at1HalTextureCreateView(source);
             require(view, "blit source view");
             auto bd = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
             bd.size = sizeof words; bd.usage = At1HalBufferUsage_Uniform | At1HalBufferUsage_CopyDst;
@@ -141,7 +141,7 @@ int main(int argc, char **argv) {
             }
             require(image.texture && (image.status == At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal ||
                                       image.status == At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal), "acquire");
-            auto view = at1HalTextureCreateView(image.texture, nullptr);
+            auto view = at1HalTextureCreateView(image.texture);
             auto ca = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT; ca.view = view; ca.loadOp = At1HalLoadOp_Clear; ca.storeOp = At1HalStoreOp_Store;
             ca.clearValue = {0, 0, 0, 1};
             auto rd = AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT; rd.colorAttachmentCount = 1; rd.colorAttachments = &ca;

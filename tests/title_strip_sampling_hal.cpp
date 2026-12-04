@@ -122,8 +122,8 @@ struct Probe {
 
         const auto color = gpu.texture({1,1,1}, At1HalTextureFormat_RGBA8Unorm, At1HalTextureUsage_TextureBinding);
         const auto depth = gpu.texture({1,1,1}, At1HalTextureFormat_R32Uint, At1HalTextureUsage_TextureBinding);
-        dummy_color.reset(at1HalTextureCreateView(color.get(), nullptr));
-        dummy_depth.reset(at1HalTextureCreateView(depth.get(), nullptr));
+        dummy_color.reset(at1HalTextureCreateView(color.get()));
+        dummy_depth.reset(at1HalTextureCreateView(depth.get()));
         require(dummy_color && dummy_depth, "scene unused attachments");
 
         for (unsigned padded = 0; padded < 2; ++padded) {
@@ -142,7 +142,7 @@ struct Probe {
                 const At1HalTexelCopyBufferLayout image_layout{0,pitch*4,rows};
                 at1HalUploadTexture(gpu.device.get(),&destination,words.data(),words.size()*sizeof(U32),
                     &image_layout,&extent);
-                source[padded][strip].reset(at1HalTextureCreateView(texture.get(),nullptr));
+                source[padded][strip].reset(at1HalTextureCreateView(texture.get()));
                 require(bool(source[padded][strip]), "native decoded strip view");
             }
         }
@@ -200,8 +200,8 @@ struct Probe {
         const auto color = gpu.texture({width,height,1}, At1HalTextureFormat_RGBA8Unorm,
             At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
         const auto depth = gpu.texture({width,height,1}, At1HalTextureFormat_R32Uint, At1HalTextureUsage_RenderAttachment);
-        const View color_view(at1HalTextureCreateView(color.get(), nullptr));
-        const View depth_view(at1HalTextureCreateView(depth.get(), nullptr));
+        const View color_view(at1HalTextureCreateView(color.get()));
+        const View depth_view(at1HalTextureCreateView(depth.get()));
         const Owned<At1HalEncoder, at1HalEncoderRelease> encoder(at1HalBeginEncoding(gpu.device.get()));
         require(color_view && depth_view && encoder, "scene output views and encoder");
         std::array attachments{AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT, AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};

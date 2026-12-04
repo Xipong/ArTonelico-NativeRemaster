@@ -145,7 +145,7 @@ pub(crate) struct Texture {
     pub format: vk::Format,
     pub format_c: u32,
     pub usage: u32,
-    pub view_formats: Vec<vk::Format>,
+    pub owned_view: std::sync::OnceLock<vk::ImageView>,
     pub boundary: TextureState,
 }
 unsafe impl Sync for Texture {}
@@ -176,7 +176,12 @@ impl Texture {
 impl Drop for Texture {
     fn drop(&mut self) {
         if let TextureStorage::Owned(allocation) = &mut self.storage {
-            unsafe { self.device.raw.destroy_image(self.raw, None) }
+            unsafe {
+                if let Some(view) = self.owned_view.take() {
+                    self.device.raw.destroy_image_view(view, None);
+                }
+                self.device.raw.destroy_image(self.raw, None);
+            }
             if let Some(allocation) = allocation.take() {
                 if let Err(e) = self.device.image_allocator.lock().free(allocation) {
                     self.device.report_error(
@@ -194,9 +199,6 @@ impl Drop for Texture {
 }
 pub(crate) struct TextureView {
     pub raw: vk::ImageView,
-    // Default swapchain views belong to the generation retained by `texture`.
-    // Counters still track HAL view leases, including these shared native views.
-    pub owns_raw: bool,
     pub texture: Arc<Texture>,
     pub range: vk::ImageSubresourceRange,
     pub format: vk::Format,
@@ -209,9 +211,6 @@ impl TextureView {
 }
 impl Drop for TextureView {
     fn drop(&mut self) {
-        if self.owns_raw {
-            unsafe { self.texture.device.raw.destroy_image_view(self.raw, None) }
-        }
         self.texture
             .device
             .counters
@@ -622,16 +621,6 @@ fn sample_flags(count: u32) -> Option<vk::SampleCountFlags> {
         _ => return None,
     })
 }
-fn compatible_format(a: vk::Format, b: vk::Format) -> bool {
-    a == b
-        || matches!(
-            (a, b),
-            (vk::Format::R8G8B8A8_UNORM, vk::Format::R8G8B8A8_SRGB)
-                | (vk::Format::R8G8B8A8_SRGB, vk::Format::R8G8B8A8_UNORM)
-                | (vk::Format::B8G8R8A8_UNORM, vk::Format::B8G8R8A8_SRGB)
-                | (vk::Format::B8G8R8A8_SRGB, vk::Format::B8G8R8A8_UNORM)
-        )
-}
 unsafe fn create_texture(
     device: Arc<Device>,
     d: &At1HalTextureDescriptor,
@@ -673,24 +662,6 @@ unsafe fn create_texture(
     if vk_usage.is_empty() {
         return Err("texture has no Vulkan usage".into());
     }
-    if d.viewFormatCount != 0 && d.viewFormats.is_null() {
-        return Err("null texture view format list".into());
-    }
-    let mut view_formats = vec![format];
-    for &view in slice(d.viewFormats, d.viewFormatCount) {
-        let view = convert::format(view).ok_or("unsupported texture view format")?;
-        if !compatible_format(format, view) {
-            return Err("incompatible texture view format".into());
-        }
-        if !view_formats.contains(&view) {
-            view_formats.push(view);
-        }
-    }
-    let flags = if view_formats.len() > 1 {
-        vk::ImageCreateFlags::MUTABLE_FORMAT
-    } else {
-        vk::ImageCreateFlags::empty()
-    };
     let supported = device
         .adapter
         .instance
@@ -701,7 +672,7 @@ unsafe fn create_texture(
             vk::ImageType::TYPE_2D,
             vk::ImageTiling::OPTIMAL,
             vk_usage,
-            flags,
+            vk::ImageCreateFlags::empty(),
         )
         .map_err(|e| format!("unsupported image format/usage combination: {e}"))?;
     if !supported.sample_counts.contains(samples)
@@ -712,9 +683,7 @@ unsafe fn create_texture(
     {
         return Err("image format does not support requested dimensions or samples".into());
     }
-    let mut format_list = vk::ImageFormatListCreateInfo::default().view_formats(&view_formats);
-    let mut info = vk::ImageCreateInfo::default()
-        .flags(flags)
+    let info = vk::ImageCreateInfo::default()
         .image_type(vk::ImageType::TYPE_2D)
         .format(format)
         .extent(vk::Extent3D {
@@ -729,9 +698,6 @@ unsafe fn create_texture(
         .usage(vk_usage)
         .sharing_mode(vk::SharingMode::EXCLUSIVE)
         .initial_layout(vk::ImageLayout::UNDEFINED);
-    if view_formats.len() > 1 {
-        info = info.push(&mut format_list);
-    }
     let raw = device
         .raw
         .create_image(&info, None)
@@ -785,7 +751,7 @@ unsafe fn create_texture(
         format,
         format_c: d.format,
         usage,
-        view_formats,
+        owned_view: Default::default(),
         boundary: image_read_scope(usage, aspects),
     });
     commands::initialize_texture(&device, &texture)?;
@@ -809,126 +775,38 @@ pub unsafe extern "C" fn at1HalDeviceCreateTexture(
     }
 }
 
-unsafe fn create_view(
-    texture: Arc<Texture>,
-    desc: *const At1HalTextureViewDescriptor,
-) -> Result<Arc<TextureView>, String> {
+unsafe fn create_view(texture: Arc<Texture>) -> Result<Arc<TextureView>, String> {
     if texture.surface_is_retired() {
-        return Err("view of a retired surface acquisition".into());
+        return Err("view of a retired swapchain image".into());
     }
-    let default = At1HalTextureViewDescriptor {
-        mipLevelCount: u32::MAX,
-        arrayLayerCount: u32::MAX,
-        ..Default::default()
-    };
-    let d = desc.as_ref().unwrap_or(&default);
-    let format = if d.format == At1HalTextureFormat_Undefined {
-        texture.format
+    let format = texture.format;
+    let layers = texture.layers();
+    let (dimension, view_type) = if layers == 1 {
+        (At1HalTextureViewDimension_2D, vk::ImageViewType::TYPE_2D)
     } else {
-        convert::format(d.format).ok_or("unsupported view format")?
+        (At1HalTextureViewDimension_2DArray, vk::ImageViewType::TYPE_2D_ARRAY)
     };
-    if !texture.view_formats.contains(&format) {
-        return Err("view format was not enabled on this image".into());
-    }
-    let dimension = if d.dimension == At1HalTextureViewDimension_Undefined {
-        if texture.layers() > 1 {
-            At1HalTextureViewDimension_2DArray
-        } else {
-            At1HalTextureViewDimension_2D
-        }
-    } else {
-        d.dimension
-    };
-    let view_type = match dimension {
-        At1HalTextureViewDimension_2D => vk::ImageViewType::TYPE_2D,
-        At1HalTextureViewDimension_2DArray => vk::ImageViewType::TYPE_2D_ARRAY,
-        _ => return Err("only native 2D/2D-array image views are supported".into()),
-    };
-    let mips = if d.mipLevelCount == u32::MAX {
-        texture.mip_count.saturating_sub(d.baseMipLevel)
-    } else {
-        d.mipLevelCount
-    };
-    let layers = if d.arrayLayerCount == u32::MAX {
-        texture.layers().saturating_sub(d.baseArrayLayer)
-    } else {
-        d.arrayLayerCount
-    };
-    if mips == 0
-        || layers == 0
-        || d.baseMipLevel >= texture.mip_count
-        || mips > texture.mip_count - d.baseMipLevel
-        || d.baseArrayLayer >= texture.layers()
-        || layers > texture.layers() - d.baseArrayLayer
-        || (view_type == vk::ImageViewType::TYPE_2D && layers != 1)
-    {
-        return Err("image view subresource range is invalid".into());
-    }
-    let all_aspects = convert::aspects(format);
-    let aspects = match d.aspect {
-        At1HalTextureAspect_DepthOnly => vk::ImageAspectFlags::DEPTH,
-        At1HalTextureAspect_StencilOnly => vk::ImageAspectFlags::STENCIL,
-        At1HalTextureAspect_Undefined | At1HalTextureAspect_All => all_aspects,
-        _ => return Err("invalid view aspect".into()),
-    };
-    if !all_aspects.contains(aspects) {
-        return Err("view aspect is not present in the format".into());
-    }
     let range = vk::ImageSubresourceRange::default()
-        .aspect_mask(aspects)
-        .base_mip_level(d.baseMipLevel)
-        .level_count(mips)
-        .base_array_layer(d.baseArrayLayer)
+        .aspect_mask(convert::aspects(format))
+        .level_count(texture.mip_count)
         .layer_count(layers);
-    if d.usage & !texture.usage != 0 {
-        return Err("view usage exceeds image usage".into());
-    }
-    // A native swapchain image always has one color mip and one layer. Keep
-    // its ordinary 2D view for the whole generation instead of allocating and
-    // destroying a driver object on every presentation. Other view shapes or
-    // usage restrictions keep their independent native ownership.
-    let shared = texture
-        .surface_frame()
-        .filter(|_| {
-            view_type == vk::ImageViewType::TYPE_2D
-                && format == texture.format
-                && aspects == vk::ImageAspectFlags::COLOR
-                && d.baseMipLevel == 0
-                && mips == 1
-                && d.baseArrayLayer == 0
-                && layers == 1
-                && (d.usage == 0 || d.usage == texture.usage)
-        })
-        .and_then(|frame| frame.default_view());
-    let mut info = vk::ImageViewCreateInfo::default()
-        .image(texture.raw)
-        .view_type(view_type)
-        .format(format)
-        .subresource_range(range);
-    let mut usage_info = vk::ImageViewUsageCreateInfo::default();
-    if d.usage != 0 {
-        let mut usage = vk::ImageUsageFlags::from_raw(d.usage);
-        if all_aspects.intersects(vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL)
-            && usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT)
-        {
-            usage &= !vk::ImageUsageFlags::COLOR_ATTACHMENT;
-            usage |= vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
-        }
-        usage_info = usage_info.usage(usage);
-        info = info.push(&mut usage_info);
-    }
-    let raw = if let Some(raw) = shared {
-        raw
+    let raw = if let Some(frame) = texture.surface_frame() {
+        frame.default_view().ok_or("missing swapchain image view")?
+    } else if let Some(&view) = texture.owned_view.get() {
+        view
     } else {
-        let raw = texture
-            .device
-            .raw
-            .create_image_view(&info, None)
-            .map_err(|e| format!("vkCreateImageView: {e}"))?;
-        if let Some(label) = label_view(d.label) {
-            texture.device.debug_name(raw, &label);
+        let info = vk::ImageViewCreateInfo::default()
+            .image(texture.raw)
+            .view_type(view_type)
+            .format(format)
+            .subresource_range(range);
+        let view = texture.device.raw.create_image_view(&info, None)
+            .map_err(|error| format!("vkCreateImageView: {error}"))?;
+        // Concurrent first leases publish one view for the image's lifetime.
+        if texture.owned_view.set(view).is_err() {
+            texture.device.raw.destroy_image_view(view, None);
         }
-        raw
+        *texture.owned_view.get().unwrap()
     };
     texture
         .device
@@ -937,7 +815,6 @@ unsafe fn create_view(
         .fetch_add(1, Ordering::Relaxed);
     Ok(Arc::new(TextureView {
         raw,
-        owns_raw: shared.is_none(),
         texture,
         range,
         format,
@@ -947,13 +824,12 @@ unsafe fn create_view(
 #[no_mangle]
 pub unsafe extern "C" fn at1HalTextureCreateView(
     texture: At1HalTexture,
-    desc: *const At1HalTextureViewDescriptor,
 ) -> At1HalTextureView {
     if texture.is_null() {
         return ptr::null_mut();
     }
     let texture = clone_handle::<Texture, _>(texture);
-    match create_view(texture.clone(), desc) {
+    match create_view(texture.clone()) {
         Ok(view) => arc_handle(view),
         Err(e) => {
             texture.device.report_error(At1HalErrorType_Validation, &e);

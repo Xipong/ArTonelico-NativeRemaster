@@ -31,7 +31,7 @@ struct Texture {
         auto d=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
         d.size={w,h,1}; d.format=format; d.usage=usage;
         image=at1HalDeviceCreateTexture(device,&d); assert(image);
-        view=at1HalTextureCreateView(image,nullptr); assert(view);
+        view=at1HalTextureCreateView(image); assert(view);
     }
     Texture(const Texture&)=delete;
     ~Texture() { at1HalTextureViewRelease(view); at1HalTextureRelease(image); }

@@ -58,7 +58,7 @@ struct Target {
         d.format=gpu::Painter::depth_format;
         d.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc;
         depth=at1HalDeviceCreateTexture(device,&d); assert(depth);
-        cv=at1HalTextureCreateView(color,nullptr); dv=at1HalTextureCreateView(depth,nullptr); assert(cv && dv);
+        cv=at1HalTextureCreateView(color); dv=at1HalTextureCreateView(depth); assert(cv && dv);
     }
     ~Target() {
         at1HalTextureViewRelease(cv); at1HalTextureViewRelease(dv);

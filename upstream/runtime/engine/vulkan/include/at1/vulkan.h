@@ -69,7 +69,6 @@ struct At1HalTexelCopyBufferLayout;
 struct At1HalTexelCopyTextureInfo;
 struct At1HalTextureBindingLayout;
 struct At1HalTextureDescriptor;
-struct At1HalTextureViewDescriptor;
 struct At1HalUncapturedErrorCallbackInfo;
 struct At1HalVertexAttribute;
 struct At1HalVertexBufferLayout;
@@ -797,8 +796,6 @@ typedef struct At1HalSurfaceConfiguration {
     At1HalTextureUsage usage;
     uint32_t width;
     uint32_t height;
-    size_t viewFormatCount;
-    At1HalTextureFormat const * viewFormats;
     At1HalCompositeAlphaMode alphaMode;
     At1HalPresentMode presentMode;
 } At1HalSurfaceConfiguration;
@@ -810,8 +807,6 @@ typedef struct At1HalSurfaceConfiguration {
     At1HalTextureUsage_RenderAttachment AT1_HAL_COMMA \
     0 AT1_HAL_COMMA \
     0 AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
     At1HalCompositeAlphaMode_Auto AT1_HAL_COMMA \
     At1HalPresentMode_Undefined AT1_HAL_COMMA \
 })
@@ -1047,8 +1042,6 @@ typedef struct At1HalTextureDescriptor {
     At1HalTextureFormat format;
     uint32_t mipLevelCount;
     uint32_t sampleCount;
-    size_t viewFormatCount;
-    At1HalTextureFormat const * viewFormats;
 } At1HalTextureDescriptor;
 
 #define AT1_HAL_TEXTURE_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalTextureDescriptor, { \
@@ -1058,8 +1051,6 @@ typedef struct At1HalTextureDescriptor {
     At1HalTextureFormat_Undefined AT1_HAL_COMMA \
     1 AT1_HAL_COMMA \
     1 AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
 })
 
 typedef struct At1HalVertexBufferLayout {
@@ -1157,18 +1148,6 @@ typedef struct At1HalRenderPassDescriptor {
     NULL AT1_HAL_COMMA \
     NULL AT1_HAL_COMMA \
 })
-
-typedef struct At1HalTextureViewDescriptor {
-    At1HalStringView label;
-    At1HalTextureFormat format;
-    At1HalTextureViewDimension dimension;
-    uint32_t baseMipLevel;
-    uint32_t mipLevelCount;
-    uint32_t baseArrayLayer;
-    uint32_t arrayLayerCount;
-    At1HalTextureAspect aspect;
-    At1HalTextureUsage usage;
-} At1HalTextureViewDescriptor;
 
 typedef struct At1HalVertexState {
     At1HalShaderModule module;
@@ -1426,7 +1405,7 @@ At1HalStatus at1HalSurfacePresent(At1HalSurface surface);
 void at1HalSurfaceUnconfigure(At1HalSurface surface);
 void at1HalSurfaceRelease(At1HalSurface surface);
 void at1HalSurfaceCapabilitiesFreeMembers(At1HalSurfaceCapabilities surfaceCapabilities);
-At1HalTextureView at1HalTextureCreateView(At1HalTexture texture, At1HalTextureViewDescriptor const * descriptor);
+At1HalTextureView at1HalTextureCreateView(At1HalTexture texture);
 uint32_t at1HalTextureGetDepthOrArrayLayers(At1HalTexture texture);
 At1HalTextureFormat at1HalTextureGetFormat(At1HalTexture texture);
 uint32_t at1HalTextureGetHeight(At1HalTexture texture);

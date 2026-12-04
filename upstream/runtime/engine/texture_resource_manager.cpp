@@ -80,7 +80,7 @@ bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1HalDevic
     desc.usage=At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst;
     const auto texture=at1HalDeviceCreateTexture(device,&desc);
     if (!texture) return false;
-    const auto view=at1HalTextureCreateView(texture,nullptr);
+    const auto view=at1HalTextureCreateView(texture);
     const auto group=materials.create_material(device,view,linear);
     if (!group) {
         if (view) at1HalTextureViewRelease(view);
@@ -135,7 +135,7 @@ std::unique_ptr<TextureSurface> TextureResourceManager::make_surface(TextureExte
     desc.usage = At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_TextureBinding;
     surface->image_ = at1HalDeviceCreateTexture(device_, &desc);
     if (!surface->image_) return {};
-    surface->color = at1HalTextureCreateView(surface->image_, nullptr);
+    surface->color = at1HalTextureCreateView(surface->image_);
     if (!surface->color) return {};
     surface->sampled = materials_.create_material(device_, surface->color, false);
     if (!surface->sampled) return {};
@@ -143,7 +143,7 @@ std::unique_ptr<TextureSurface> TextureResourceManager::make_surface(TextureExte
     desc.usage = At1HalTextureUsage_RenderAttachment;
     surface->depth_image_ = at1HalDeviceCreateTexture(device_, &desc);
     if (!surface->depth_image_) return {};
-    surface->depth = at1HalTextureCreateView(surface->depth_image_, nullptr);
+    surface->depth = at1HalTextureCreateView(surface->depth_image_);
     if (!surface->depth) return {};
     surface->extent = size;
     return surface;

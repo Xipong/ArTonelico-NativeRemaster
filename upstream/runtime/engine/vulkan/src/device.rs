@@ -1468,7 +1468,7 @@ mod tests {
             },
         );
         assert!(!texture.is_null());
-        let view = at1HalTextureCreateView(texture, ptr::null());
+        let view = at1HalTextureCreateView(texture);
         assert!(!view.is_null());
         let readback = at1HalDeviceCreateBuffer(
             device,

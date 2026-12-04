@@ -122,7 +122,7 @@ std::uint64_t render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
     td.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc;
     auto target=own<at1HalTextureRelease>(at1HalDeviceCreateTexture(g_device,&td));
     fixture::check(bool(target),"offscreen target");
-    auto view=own<at1HalTextureViewRelease>(at1HalTextureCreateView(target.get(),nullptr));
+    auto view=own<at1HalTextureViewRelease>(at1HalTextureCreateView(target.get()));
     auto encoder=own<at1HalEncoderRelease>(at1HalBeginEncoding(g_device));
     fixture::check(view && encoder,"offscreen view or encoder");
     auto attachment=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;

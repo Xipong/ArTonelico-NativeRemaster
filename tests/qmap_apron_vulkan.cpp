@@ -2148,7 +2148,7 @@ void world_pass_join_regression(unsigned draws=34,unsigned w=3200,unsigned h=180
         // records the resolve before either attachment is read back.
         const auto surface=hw::scene_read_surface(fixture_color);
         need(bool(surface),"joined world fixture has no named color/depth surface");
-        const auto depth=at1HalTextureCreateView(surface.depth,nullptr);
+        const auto depth=at1HalTextureCreateView(surface.depth);
         need(depth!=nullptr,"joined world fixture has no readable depth view");
         auto buffer=make_buffer(std::uint64_t(w)*h*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
         hw::scene_position(static_cast<unsigned>(g_commands.size()));seal_scene_pixels(buffer,w*4);

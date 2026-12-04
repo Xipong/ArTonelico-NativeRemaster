@@ -44,7 +44,7 @@ At1HalTexture at1HalDeviceCreateTexture(At1HalDevice,const At1HalTextureDescript
     ++allocated_textures;
     return new At1HalTextureImpl{*desc,1,{}};
 }
-At1HalTextureView at1HalTextureCreateView(At1HalTexture texture,const At1HalTextureViewDescriptor*) {
+At1HalTextureView at1HalTextureCreateView(At1HalTexture texture) {
     ++texture->references;
     return new At1HalTextureViewImpl{texture};
 }

@@ -286,7 +286,7 @@ static void textures(Context &c) {
 static void attachments(Context &c) {
     auto color=texture(c,At1HalTextureFormat_RGBA8Unorm,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
     auto depth=texture(c,At1HalTextureFormat_Depth32Float,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
-    auto cv=at1HalTextureCreateView(color,nullptr),dv=at1HalTextureCreateView(depth,nullptr);
+    auto cv=at1HalTextureCreateView(color),dv=at1HalTextureCreateView(depth);
     auto b=c.buffer(3072,At1HalBufferUsage_CopyDst,At1HalMemory_Readback);
     auto e=c.encoder();
     auto ca=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;ca.view=cv;ca.loadOp=At1HalLoadOp_Clear;ca.storeOp=At1HalStoreOp_Store;ca.clearValue={0.25,0.5,1.0,1.0};
@@ -620,7 +620,7 @@ static void surface_acquisition(Context &c, const X11Window &x11) {
     const auto shown = acquire("native discard returns its image without swapchain reconfiguration");
     at1HalTextureAddRef(shown);
     at1HalTextureRelease(shown);
-    auto view = at1HalTextureCreateView(shown,nullptr);
+    auto view = at1HalTextureCreateView(shown);
     require(view, "remaining public reference keeps current frame usable");
     auto color = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     color.view=view; color.loadOp=At1HalLoadOp_Clear; color.storeOp=At1HalStoreOp_Store;
@@ -669,7 +669,7 @@ static void surface_acquisition(Context &c, const X11Window &x11) {
     at1HalTextureViewRelease(view);
     const auto current=acquire();
     at1HalTextureRelease(shown);
-    view=at1HalTextureCreateView(current,nullptr);
+    view=at1HalTextureCreateView(current);
     require(view,"new frame survives release of the previously presented frame");
     at1HalTextureViewRelease(view);
     at1HalTextureRelease(current);
@@ -825,7 +825,7 @@ static void reader_publication(Context &c) {
     td.size = {1,1,1}; td.format = At1HalTextureFormat_R32Uint;
     td.usage = At1HalTextureUsage_StorageBinding | At1HalTextureUsage_TextureBinding | At1HalTextureUsage_CopySrc;
     const auto image = at1HalDeviceCreateTexture(c.device, &td);
-    const auto view = at1HalTextureCreateView(image, nullptr);
+    const auto view = at1HalTextureCreateView(image);
     auto storage = AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     storage.binding = 0; storage.visibility = At1HalShaderStage_Compute;
     storage.storageTexture.access = At1HalStorageTextureAccess_WriteOnly;

@@ -46,8 +46,8 @@ struct Attachment {
         desc.format = gpu::Painter::depth_format;
         depth = at1HalDeviceCreateTexture(device,&desc);
         assert(color && depth);
-        cv = at1HalTextureCreateView(color,nullptr);
-        dv = at1HalTextureCreateView(depth,nullptr);
+        cv = at1HalTextureCreateView(color);
+        dv = at1HalTextureCreateView(depth);
         assert(cv && dv);
     }
     ~Attachment() {

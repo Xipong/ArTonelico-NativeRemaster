@@ -109,7 +109,7 @@ inline std::shared_ptr<DecodedTexture> make_sampled_texture(At1HalDevice device,
     desc.usage=At1HalTextureUsage_CopyDst|At1HalTextureUsage_TextureBinding;
     auto value=std::make_shared<DecodedTexture>();
     value->texture=at1HalDeviceCreateTexture(device,&desc);
-    if(value->texture)value->view=at1HalTextureCreateView(value->texture,nullptr);
+    if(value->texture)value->view=at1HalTextureCreateView(value->texture);
     if(!value->view)throw std::runtime_error("Cannot allocate native sampled texture");
     return value;
 }

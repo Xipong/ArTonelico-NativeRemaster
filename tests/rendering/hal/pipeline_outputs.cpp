@@ -171,7 +171,7 @@ void color_output(bool dual,unsigned vertex_slot=0){
     auto module=shader(dual);auto render=pipeline(module,dual,0,false,false,vertex_slot);at1HalShaderModuleRelease(module);
     auto group=binding({1,0,0,1});auto vertex=vertices();
     auto target=texture(At1HalTextureFormat_RGBA8Unorm,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
-    auto view=at1HalTextureCreateView(target,nullptr);assert(view);
+    auto view=at1HalTextureCreateView(target);assert(view);
     auto encoder=at1HalBeginEncoding(device);
     auto color=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;color.view=view;color.loadOp=At1HalLoadOp_Clear;color.storeOp=At1HalStoreOp_Store;color.clearValue={0,0,1,1};
     auto desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;desc.colorAttachmentCount=1;desc.colorAttachments=&color;
@@ -192,7 +192,7 @@ void blend_default(){
     auto module=shader(false);auto render=pipeline(module,false,0,true);at1HalShaderModuleRelease(module);
     auto group=binding({1,0,0,1});auto vertex=vertices();
     auto target=texture(At1HalTextureFormat_RGBA8Unorm,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
-    auto view=at1HalTextureCreateView(target,nullptr);assert(view);
+    auto view=at1HalTextureCreateView(target);assert(view);
     auto encoder=at1HalBeginEncoding(device);
     auto color=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;color.view=view;color.loadOp=At1HalLoadOp_Clear;color.storeOp=At1HalStoreOp_Store;color.clearValue={0,0,1,1};
     auto desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;desc.colorAttachmentCount=1;desc.colorAttachments=&color;
@@ -219,7 +219,7 @@ override alpha:f32=0.0;
     auto module=at1HalCompileShader(device,&sd);assert(module);
     auto render=pipeline(module,false,0,false,true);at1HalShaderModuleRelease(module);auto vertex=vertices();
     auto target=texture(At1HalTextureFormat_RGBA8Unorm,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
-    auto view=at1HalTextureCreateView(target,nullptr);assert(view);
+    auto view=at1HalTextureCreateView(target);assert(view);
     auto encoder=at1HalBeginEncoding(device);
     auto color=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;color.view=view;color.loadOp=At1HalLoadOp_Clear;color.storeOp=At1HalStoreOp_Store;color.clearValue={0,0,1,1};
     auto desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;desc.colorAttachmentCount=1;desc.colorAttachments=&color;
@@ -282,7 +282,7 @@ struct Out { @builtin(position) position:vec4f, @location(0) @interpolate(flat) 
     at1HalPipelineLayoutRelease(layout);at1HalDescriptorSetLayoutRelease(group);
     for (unsigned i = 0; i < pipelines.size(); ++i) {
         const auto target = texture(At1HalTextureFormat_RGBA8Unorm, At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
-        const auto view = at1HalTextureCreateView(target, nullptr);assert(view);
+        const auto view = at1HalTextureCreateView(target);assert(view);
         const auto encoder = at1HalBeginEncoding(device);assert(encoder);
         auto color = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         color.view = view;color.loadOp = At1HalLoadOp_Clear;color.storeOp = At1HalStoreOp_Store;color.clearValue = {1,1,1,1};
@@ -301,7 +301,7 @@ void stencil_output(bool default_reference=false){
     auto group=binding({0,1,0,1}), checked=binding({0,1,0,1});auto vertex=vertices();
     auto target=texture(At1HalTextureFormat_RGBA8Unorm,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
     auto depth=texture(At1HalTextureFormat_Depth24PlusStencil8,At1HalTextureUsage_RenderAttachment);
-    auto view=at1HalTextureCreateView(target,nullptr), depth_view=at1HalTextureCreateView(depth,nullptr);assert(view&&depth_view);
+    auto view=at1HalTextureCreateView(target), depth_view=at1HalTextureCreateView(depth);assert(view&&depth_view);
     auto encoder=at1HalBeginEncoding(device);
     auto color=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;color.view=view;color.loadOp=At1HalLoadOp_Clear;color.storeOp=At1HalStoreOp_Store;color.clearValue={0,0,1,1};
     auto ds=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;ds.view=depth_view;ds.depthLoadOp=At1HalLoadOp_Clear;ds.depthStoreOp=At1HalStoreOp_Store;ds.depthClearValue=1;ds.stencilLoadOp=At1HalLoadOp_Clear;ds.stencilStoreOp=At1HalStoreOp_Store;
@@ -359,8 +359,8 @@ struct Result { @location(0) color:vec4f, @location(1) integer:u32, @builtin(fra
     auto color=texture(At1HalTextureFormat_RGBA8Unorm,usage);
     auto integer=texture(At1HalTextureFormat_R32Uint,usage);
     auto depth=texture(At1HalTextureFormat_Depth32Float,usage);
-    auto color_view=at1HalTextureCreateView(color,nullptr),integer_view=at1HalTextureCreateView(integer,nullptr);
-    auto depth_view=at1HalTextureCreateView(depth,nullptr);assert(color_view&&integer_view&&depth_view);
+    auto color_view=at1HalTextureCreateView(color),integer_view=at1HalTextureCreateView(integer);
+    auto depth_view=at1HalTextureCreateView(depth);assert(color_view&&integer_view&&depth_view);
     std::array<unsigned,width*height> raw;raw.fill(0x200000u);
     auto destination=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;destination.texture=integer;
     auto rows=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;rows.bytesPerRow=width*4;rows.rowsPerImage=height;
@@ -430,7 +430,7 @@ void color_pass(At1HalEncoder encoder, At1HalTextureView target, At1HalLoadOp lo
 
 void integer_clear_output(At1HalTextureFormat format, unsigned channels) {
     auto target = texture(format, At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
-    auto view = at1HalTextureCreateView(target, nullptr);
+    auto view = at1HalTextureCreateView(target);
     assert(view);
     auto encoder = at1HalBeginEncoding(device);
     constexpr std::array<std::uint32_t, 4> expected{17, 29, 43, 61};
@@ -469,7 +469,7 @@ void integer_clear_output(At1HalTextureFormat format, unsigned channels) {
 void partial_depth_clear(bool separate_encoders) {
     auto depth = texture(At1HalTextureFormat_Depth32Float,
                          At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
-    auto depth_view = at1HalTextureCreateView(depth, nullptr);
+    auto depth_view = at1HalTextureCreateView(depth);
     assert(depth_view);
     auto ds = AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
     ds.view = depth_view;
@@ -496,7 +496,7 @@ void partial_depth_clear(bool separate_encoders) {
     small_desc.usage = At1HalTextureUsage_RenderAttachment;
     auto small = at1HalDeviceCreateTexture(device, &small_desc);
     assert(small);
-    auto small_view = at1HalTextureCreateView(small, nullptr);
+    auto small_view = at1HalTextureCreateView(small);
     assert(small_view);
     auto color = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     color.view = small_view;
@@ -533,7 +533,7 @@ void partial_depth_clear(bool separate_encoders) {
 void partial_resolve_output() {
     auto target = texture(At1HalTextureFormat_RGBA8Unorm,
                           At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
-    auto view = at1HalTextureCreateView(target, nullptr);
+    auto view = at1HalTextureCreateView(target);
     assert(view);
     auto encoder = at1HalBeginEncoding(device);
     color_pass(encoder, view, At1HalLoadOp_Clear, At1HalStoreOp_Store, {1, 0, 0, 1});
@@ -545,7 +545,7 @@ void partial_resolve_output() {
     small_desc.usage = At1HalTextureUsage_RenderAttachment;
     auto small = at1HalDeviceCreateTexture(device, &small_desc);
     assert(small);
-    auto small_view = at1HalTextureCreateView(small, nullptr);
+    auto small_view = at1HalTextureCreateView(small);
     assert(small_view);
     auto color = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     color.view = small_view;
@@ -576,7 +576,7 @@ void partial_resolve_output() {
 void discard_output(bool separate_encoders) {
     auto target = texture(At1HalTextureFormat_RGBA8Unorm,
                           At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
-    auto view = at1HalTextureCreateView(target, nullptr);
+    auto view = at1HalTextureCreateView(target);
     auto encoder = at1HalBeginEncoding(device);
     color_pass(encoder, view, At1HalLoadOp_Clear, At1HalStoreOp_Discard, {1, 0, 0, 1});
     if (separate_encoders) {
@@ -594,8 +594,8 @@ void discard_output(bool separate_encoders) {
 void aliased_attachments() {
     auto target = texture(At1HalTextureFormat_RGBA8Unorm,
                           At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
-    auto first = at1HalTextureCreateView(target, nullptr);
-    auto second = at1HalTextureCreateView(target, nullptr);
+    auto first = at1HalTextureCreateView(target);
+    auto second = at1HalTextureCreateView(target);
     assert(first && second);
     auto encoder = at1HalBeginEncoding(device);
     color_pass(encoder, first, At1HalLoadOp_Clear, At1HalStoreOp_Store, {1, 0, 0, 1});
@@ -703,7 +703,7 @@ void dynamic_binding_lifetime() {
     at1HalDescriptorSetLayoutRelease(bindings);
     auto target = texture(At1HalTextureFormat_RGBA8Unorm,
                          At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
-    auto view = at1HalTextureCreateView(target, nullptr);
+    auto view = at1HalTextureCreateView(target);
     assert(view);
     auto encoder = at1HalBeginEncoding(device);
     auto color = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
@@ -805,9 +805,9 @@ fn read_color(p: vec2i) -> vec4f { return textureLoad(color_input, p, 0); }
     auto input = texture(At1HalTextureFormat_RGBA8Unorm, usage);
     auto second_input = texture(At1HalTextureFormat_RGBA8Unorm, usage);
     auto target = texture(At1HalTextureFormat_RGBA8Unorm, usage | At1HalTextureUsage_CopySrc);
-    auto input_view = at1HalTextureCreateView(input, nullptr);
-    auto second_view = at1HalTextureCreateView(second_input, nullptr);
-    auto target_view = at1HalTextureCreateView(target, nullptr);
+    auto input_view = at1HalTextureCreateView(input);
+    auto second_view = at1HalTextureCreateView(second_input);
+    auto target_view = at1HalTextureCreateView(target);
     assert(input_view && second_view && target_view);
     std::array<At1HalDescriptorSetEntry, 2> entries{AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT, AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
     entries[0].binding = 0;

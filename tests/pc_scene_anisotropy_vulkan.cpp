@@ -111,15 +111,15 @@ int main(int argc, char **argv) try {
     td.format = colors[0].format; td.size = extent;
     td.usage = At1HalTextureUsage_TextureBinding | At1HalTextureUsage_CopyDst;
     auto feedback = at1HalDeviceCreateTexture(d, &td);
-    bindings[5].textureView=bindings[6].textureView=at1HalTextureCreateView(feedback,nullptr);
+    bindings[5].textureView=bindings[6].textureView=at1HalTextureCreateView(feedback);
     td.format = colors[1].format;
     auto previous_depth = at1HalDeviceCreateTexture(d, &td);
-    bindings[7].textureView=at1HalTextureCreateView(previous_depth,nullptr);
+    bindings[7].textureView=at1HalTextureCreateView(previous_depth);
     td.usage = At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc;
     auto exact_depth = at1HalDeviceCreateTexture(d, &td);
-    auto exact_depth_view = at1HalTextureCreateView(exact_depth, nullptr);
+    auto exact_depth_view = at1HalTextureCreateView(exact_depth);
     td.format = colors[0].format;
-    auto target = at1HalDeviceCreateTexture(d, &td); auto target_view = at1HalTextureCreateView(target, nullptr);
+    auto target = at1HalDeviceCreateTexture(d, &td); auto target_view = at1HalTextureCreateView(target);
     At1HalDescriptorSetDescriptor gd = AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     gd.layout = layout; gd.entryCount = slots.size(); gd.entries = bindings;
 
@@ -153,7 +153,7 @@ int main(int argc, char **argv) try {
             source_desc.format = At1HalTextureFormat_RGBA8Unorm;
             source_desc.usage = At1HalTextureUsage_TextureBinding | At1HalTextureUsage_CopyDst;
             source = at1HalDeviceCreateTexture(d, &source_desc);
-            source_view = at1HalTextureCreateView(source, nullptr);
+            source_view = at1HalTextureCreateView(source);
             auto source_copy = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
             source_copy.texture = source;
             auto source_layout = AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;
@@ -179,7 +179,7 @@ int main(int argc, char **argv) try {
         image_desc.format=At1HalTextureFormat_RGBA8Unorm;
         image_desc.usage=At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst;
         const auto image=at1HalDeviceCreateTexture(d,&image_desc);
-        bindings[3].textureView=at1HalTextureCreateView(image,nullptr);
+        bindings[3].textureView=at1HalTextureCreateView(image);
         std::array<std::uint32_t,64> image_texels;
         read(image_texels.data(),sizeof image_texels);
         auto copy=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;

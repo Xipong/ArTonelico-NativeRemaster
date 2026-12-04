@@ -3904,7 +3904,7 @@ PictureAdmission present_visual(bool exact_time) {
         host_presentation::completed(false);
         return PictureAdmission::rejected;
     }
-    const auto view=at1HalTextureCreateView(drawable.texture,nullptr);
+    const auto view=at1HalTextureCreateView(drawable.texture);
     require_live_device();
     if (!view) {
         at1HalTextureRelease(drawable.texture);

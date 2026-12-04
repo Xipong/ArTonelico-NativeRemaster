@@ -99,7 +99,7 @@ struct WindowProbe {
         auto target = gpu.texture({width, height, 1}, format,
             At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
         const Owned<At1HalTextureView, at1HalTextureViewRelease> view(
-            at1HalTextureCreateView(target.get(), nullptr));
+            at1HalTextureCreateView(target.get()));
         const Owned<At1HalEncoder, at1HalEncoderRelease> encoder(at1HalBeginEncoding(gpu.device.get()));
         require(view && encoder, "window UI target view and encoder");
         auto color = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;

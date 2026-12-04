@@ -546,15 +546,6 @@ impl SwapchainGeneration {
         if !srgb_formats(&formats).contains(&config.format) {
             return Err("surface format is unavailable in the sRGB nonlinear color space".into());
         }
-        if config.viewFormatCount != 0 && config.viewFormats.is_null() {
-            return Err("null surface view format array".into());
-        }
-        if slice(config.viewFormats, config.viewFormatCount)
-            .iter()
-            .any(|entry| *entry != config.format)
-        {
-            return Err("native swapchain views use the selected surface format; format reinterpretation is unsupported".into());
-        }
         let mode = present_mode(config.presentMode).ok_or("unsupported present mode")?;
         if !modes.contains(&mode) {
             return Err("requested present mode is not supported by this surface".into());
@@ -1435,7 +1426,7 @@ pub unsafe extern "C" fn at1HalSurfaceGetCurrentTexture(
                 format: generation.format,
                 format_c: generation.format_c,
                 usage: generation.usage,
-                view_formats: vec![generation.format],
+                owned_view: Default::default(),
                 boundary: resources::surface_boundary(generation.usage),
                 storage: TextureStorage::Surface(SurfaceFrame {
                     surface: Arc::downgrade(&surface),
@@ -1742,7 +1733,7 @@ mod tests {
     }
 
     unsafe fn clear_submit(device: At1HalDevice, queue: At1HalDevice, texture: At1HalTexture) {
-        let view = at1HalTextureCreateView(texture, ptr::null());
+        let view = at1HalTextureCreateView(texture);
         assert!(!view.is_null());
         let encoder = at1HalBeginEncoding(device);
         assert!(!encoder.is_null());
@@ -1858,23 +1849,12 @@ mod tests {
                 // Dropping one must not invalidate another or a later reuse
                 // of that swapchain image. Keep the first view across presents
                 // so native lifetime is exercised independently of its lease.
-                let transient = at1HalTextureCreateView(texture, ptr::null());
+                let transient = at1HalTextureCreateView(texture);
                 assert!(!transient.is_null());
                 at1HalTextureViewRelease(transient);
                 if frame == 0 {
-                    retained_default = at1HalTextureCreateView(texture, ptr::null());
+                    retained_default = at1HalTextureCreateView(texture);
                     assert!(!retained_default.is_null());
-                    let array_view = at1HalTextureCreateView(
-                        texture,
-                        &At1HalTextureViewDescriptor {
-                            dimension: At1HalTextureViewDimension_2DArray,
-                            mipLevelCount: 1,
-                            arrayLayerCount: 1,
-                            ..Default::default()
-                        },
-                    );
-                    assert!(!array_view.is_null());
-                    at1HalTextureViewRelease(array_view);
                 }
                 clear_submit(device, queue, texture);
                 assert_eq!(at1HalSurfacePresent(surface), At1HalStatus_Success);
@@ -1950,7 +1930,7 @@ mod tests {
             }
 
             let old = acquire(surface);
-            let old_view = at1HalTextureCreateView(old, ptr::null());
+            let old_view = at1HalTextureCreateView(old);
             config.width = 48;
             config.height = 36;
             at1HalSurfaceConfigure(surface, &config);
@@ -1979,7 +1959,7 @@ mod tests {
             }
 
             let retained = acquire(surface);
-            let retained_view = at1HalTextureCreateView(retained, ptr::null());
+            let retained_view = at1HalTextureCreateView(retained);
             clear_submit(device, queue, retained);
             // Destroy the public surface before polling this submission. Its
             // final generation lease may be released by queue retirement;

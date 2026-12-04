@@ -292,7 +292,7 @@ At1HalTexture at1HalDeviceCreateTexture(At1HalDevice,const At1HalTextureDescript
     peak_texture_bytes=std::max(peak_texture_bytes,live_texture_bytes);
     return texture.release();
 }
-At1HalTextureView at1HalTextureCreateView(At1HalTexture texture,const At1HalTextureViewDescriptor *) {
+At1HalTextureView at1HalTextureCreateView(At1HalTexture texture) {
     ++texture->refs;
     return new At1HalTextureViewImpl{texture};
 }

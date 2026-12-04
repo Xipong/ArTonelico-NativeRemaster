@@ -55,8 +55,8 @@ struct Attachment {
         desc.usage = At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc;
         depth = at1HalDeviceCreateTexture(device,&desc);
         assert(color && depth);
-        cv = at1HalTextureCreateView(color,nullptr);
-        dv = at1HalTextureCreateView(depth,nullptr);
+        cv = at1HalTextureCreateView(color);
+        dv = at1HalTextureCreateView(depth);
         assert(cv && dv);
     }
     ~Attachment() {
