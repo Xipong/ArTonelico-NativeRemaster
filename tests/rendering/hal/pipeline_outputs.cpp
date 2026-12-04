@@ -1,5 +1,6 @@
 // Readbacks exercise the exact C entrypoints used by PLAYER, linked only to HAL.
 #include <at1/hal.h>
+#include "../../native_pipeline_layout.hpp"
 #include "vulkan_pipeline_cache.hpp"
 #include <array>
 #include <cassert>
@@ -15,7 +16,6 @@ constexpr unsigned width=8,height=4,pitch=256;
 using Pixel=std::array<std::uint8_t,4>;
 At1HalStringView text(const char *value){return {value,std::strlen(value)};}
 At1HalDevice device{};
-At1HalDevice queue{};
 At1HalSubmissionIndex last_submission{};
 unsigned errors{};
 
@@ -77,6 +77,11 @@ At1HalRenderPipeline pipeline(At1HalShaderModule module,bool dual,int stencil_mo
     const At1HalConstantEntry fragment_constants[]{{text("9"),1.0},{text("alpha"),1.0}};
     if(specialize){desc.vertex.constantCount=1;desc.vertex.constants=&vertex_constant;fragment.constantCount=2;fragment.constants=fragment_constants;}
     if(stencil_mode)desc.depthStencil=&depth;
+    const hal_test::NativePipelineLayout layout(device,specialize ?
+        std::initializer_list<std::initializer_list<At1HalBindGroupLayoutEntry>>{} :
+        std::initializer_list<std::initializer_list<At1HalBindGroupLayoutEntry>>{{
+            hal_test::buffer_binding(3,At1HalBufferBindingType_Uniform,At1HalShaderStage_Fragment)}});
+    desc.layout=layout.value;
     auto result=at1HalDeviceCreateRenderPipeline(device,&desc);assert(result);return result;
 }
 At1HalBindGroup binding(At1HalRenderPipeline pipeline,const std::array<float,4>&color){
@@ -101,7 +106,7 @@ std::array<Pixel,width*height> readback(At1HalEncoder encoder,At1HalTexture targ
     const At1HalExtent3D extent{width,height,1};at1HalEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
     auto commands=at1HalEncoderFinish(encoder,nullptr);assert(commands);
     at1HalEncoderRelease(encoder);at1HalTextureRelease(target);
-    last_submission=at1HalSubmit(queue,1,&commands);at1HalCommandBufferRelease(commands);
+    last_submission=at1HalSubmit(device,1,&commands);at1HalCommandBufferRelease(commands);
     const auto *data=read_host(read,pitch*height);
     std::array<Pixel,width*height> pixels{};
     for(unsigned y=0;y<height;++y)std::memcpy(pixels.data()+y*width,data+y*pitch,width*4);
@@ -130,8 +135,8 @@ void whole_mip_chain(){
     const auto layout=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;
     const At1HalExtent3D first{9,5,1};
     std::array<std::uint32_t,45> wrong{};
-    at1HalQueueWriteTexture(queue,&src,wrong.data(),sizeof(wrong),&layout,&first);
-    assert(at1HalQueueWriteRgba8MipChain(queue,target,static_cast<std::uint32_t>(mips.size()),mips.data()));
+    at1HalQueueWriteTexture(device,&src,wrong.data(),sizeof(wrong),&layout,&first);
+    assert(at1HalQueueWriteRgba8MipChain(device,target,static_cast<std::uint32_t>(mips.size()),mips.data()));
 
     const auto encoder=at1HalBeginEncoding(device,nullptr);assert(encoder);
     constexpr std::size_t stride=2048, bytes=stride*3;
@@ -146,7 +151,7 @@ void whole_mip_chain(){
     const auto commands=at1HalEncoderFinish(encoder,nullptr);assert(commands);
     at1HalEncoderRelease(encoder);
     at1HalTextureRelease(target);
-    last_submission=at1HalSubmit(queue,1,&commands);assert(last_submission);
+    last_submission=at1HalSubmit(device,1,&commands);assert(last_submission);
     at1HalCommandBufferRelease(commands);
     const auto *pixels=read_host(read,bytes);
     for(unsigned level=0;level<mips.size();++level) {
@@ -183,7 +188,7 @@ void color_output(bool dual,unsigned vertex_slot=0){
     auto pixels=readback(encoder,target);
     const Pixel expected=dual?Pixel{64,0,191,255}:Pixel{255,0,0,255};
     for(auto pixel:pixels)if(pixel!=expected){std::fprintf(stderr,"color dual=%u vertex_slot=%u: %u %u %u %u\n",dual,vertex_slot,pixel[0],pixel[1],pixel[2],pixel[3]);std::abort();}
-    std::printf("PASS sparse auto layout + mapped vertex/uniform + firstVertex/firstInstance + early release%s (vertex slot %u)\n",dual?" + dual-source blend":"",vertex_slot);
+    std::printf("PASS sparse explicit layout + host-upload vertex/uniform + firstVertex/firstInstance + early release%s (vertex slot %u)\n",dual?" + dual-source blend":"",vertex_slot);
 }
 void blend_default(){
     auto module=shader(false);auto render=pipeline(module,false,0,true);at1HalShaderModuleRelease(module);
@@ -265,7 +270,7 @@ struct Out { @builtin(position) position:vec4f, @location(0) @interpolate(flat) 
         fragment.targetCount = 1;fragment.targets = &target;
         auto desc = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
         desc.vertex.module = module;desc.vertex.entryPoint = text("vs");desc.fragment = &fragment;
-        desc.layout = variant.reversed ? layout : nullptr;
+        desc.layout = layout;
         const At1HalConstantEntry vertex_constant{text("tone"), variant.vertex};
         std::array<At1HalConstantEntry, 2> constants{{{text("tone"), variant.fragment}, {text("alpha"), 1.0}}};
         if (variant.reversed) std::swap(constants[0], constants[1]);
@@ -345,6 +350,7 @@ struct Result { @location(0) color:vec4f, @location(1) integer:u32, @builtin(fra
     auto pipeline_desc=AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
     pipeline_desc.vertex.module=module;pipeline_desc.vertex.entryPoint=text("vertex");
     pipeline_desc.fragment=&fragment;pipeline_desc.depthStencil=&z;
+    const hal_test::NativePipelineLayout layout(device,{});pipeline_desc.layout=layout.value;
     auto color_pipeline=at1HalDeviceCreateRenderPipeline(device,&pipeline_desc);assert(color_pipeline);
     fragment.entryPoint=text("depth");fragment.targetCount=0;fragment.targets=nullptr;
     z.depthWriteEnabled=At1HalOptionalBool_True;
@@ -361,7 +367,7 @@ struct Result { @location(0) color:vec4f, @location(1) integer:u32, @builtin(fra
     auto destination=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;destination.texture=integer;
     auto rows=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;rows.bytesPerRow=width*4;rows.rowsPerImage=height;
     const At1HalExtent3D extent{width,height,1};
-    at1HalQueueWriteTexture(queue,&destination,raw.data(),sizeof(raw),&rows,&extent);
+    at1HalQueueWriteTexture(device,&destination,raw.data(),sizeof(raw),&rows,&extent);
 
     auto encoder=at1HalBeginEncoding(device,nullptr);
     At1HalRenderPassColorAttachment colors[]{AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
@@ -404,7 +410,7 @@ void submit(At1HalEncoder encoder) {
     auto commands = at1HalEncoderFinish(encoder, nullptr);
     assert(commands);
     at1HalEncoderRelease(encoder);
-    last_submission=at1HalSubmit(queue, 1, &commands);
+    last_submission=at1HalSubmit(device, 1, &commands);
     at1HalCommandBufferRelease(commands);
 }
 
@@ -874,7 +880,7 @@ int main(int argc, char **argv){
     auto desc=AT1_HAL_DEVICE_DESCRIPTOR_INIT;
     desc.preference = cache_probe ? At1HalDevicePreference_Software : At1HalDevicePreference_HighPerformance;
     desc.uncapturedErrorCallbackInfo.callback=[](At1HalDevice ,At1HalErrorType,At1HalStringView message,void*){++errors;std::fprintf(stderr,"HAL error: %.*s\n",int(message.length),message.data);};
-    device = at1HalCreateDevice(instance,&desc);assert(device);queue=device;assert(queue);
+    device = at1HalCreateDevice(instance,&desc);assert(device);
     auto info = AT1_HAL_DEVICE_INFO_INIT;
     assert(at1HalDeviceGetInfo(device, &info) == At1HalStatus_Success);
     if (cache_probe) assert(info.deviceType == At1HalDeviceType_CPU);
@@ -892,6 +898,7 @@ int main(int argc, char **argv){
         auto pipeline = AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         pipeline.compute.module = module;
         pipeline.compute.entryPoint = {"run", 3};
+        const hal_test::NativePipelineLayout layout(device,{});pipeline.layout=layout.value;
         const auto compute = at1HalDeviceCreateComputePipeline(device, &pipeline);
         assert(compute);
         at1HalComputePipelineRelease(compute);
