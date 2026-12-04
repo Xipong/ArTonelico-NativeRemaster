@@ -39,7 +39,6 @@ bool draw_native_ui(const State &material,const at1::native_ui::Canvas &canvas,c
 void check_screen_source() {
     using namespace ps2;
     using namespace ps2::renderer;
-    using Values=scene_source::WorldMaterialValues;
     using ContextValues=scene_source::WorldMaterialContext;
     Cpu cpu{};
     const auto submit=[&](const auto &shape){return screen_source::submit.load()(cpu,shape);};
@@ -48,9 +47,6 @@ void check_screen_source() {
     draw.texture={0x91400000,{0x10000,0,0},{{0x10000,1,3},0,16}};
     draw.vertices[0]={1728*16,1824*16,41,0x80665544,8,24};
     draw.vertices[1]={1760*16,1840*16,41,0x80776655,520,280};
-    draw.material.fields=Values::color|Values::uv;
-    draw.material.color_value=0x3f80000080776655ull;
-    draw.material.uv_value=520ull|(280ull<<16);
     auto &c=draw.material.contexts[1];
     c.fields=ContextValues::blend|ContextValues::test;
     c.blend_value=0x44;c.test_value=0x50001;

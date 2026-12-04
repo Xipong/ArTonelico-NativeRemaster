@@ -112,9 +112,6 @@ inline void material_field(scene_source::WorldMaterial &material,unsigned field,
     };
     switch(field) {
     case 0x00:global(V::primitive,v.primitive_value);break;
-    case 0x01:global(V::color,v.color_value);break;
-    case 0x02:global(V::st,v.st_value);break;
-    case 0x03:global(V::uv,v.uv_value);break;
     case 0x06:case 0x07:case 0x16:case 0x17: {
         const bool full=field<0x10;
         auto &c=v.contexts[field&1u];
@@ -123,12 +120,8 @@ inline void material_field(scene_source::WorldMaterial &material,unsigned field,
         c.texture_mask|=mask;c.replaces_image|=full;c.fields|=C::texture;break;
     }
     case 0x08:case 0x09:context(field&1u,C::clamp,&C::clamp_value);break;
-    case 0x0a:global(V::fog,v.fog_value);break;
     case 0x14:case 0x15:context(field&1u,C::filter,&C::filter_value);break;
     case 0x18:case 0x19:context(field&1u,C::origin,&C::origin_value);break;
-    case 0x1a:global(V::mode_source,v.mode_source_value);break;
-    case 0x1b:global(V::mode,v.mode_value);break;
-    case 0x1c:global(V::palette_window,v.palette_window_value);break;
     case 0x22:global(V::scan_mask,v.scan_mask_value);break;
     case 0x34:case 0x35:v.contexts[field&1u].fields|=C::first_mips;break;
     case 0x36:case 0x37:v.contexts[field&1u].fields|=C::second_mips;break;
@@ -146,6 +139,8 @@ inline void material_field(scene_source::WorldMaterial &material,unsigned field,
         value&=0xffffffff3f000000ull;context(field&1u,C::color_policy,&C::color_value);break;
     case 0x4e:case 0x4f:
         value&=0x000000010f000000ull;context(field&1u,C::depth_policy,&C::depth_value);break;
+    // Vertices own color, UV, STQ and fog. The image binding owns the palette row.
+    case 0x01:case 0x02:case 0x03:case 0x0a:case 0x1a:case 0x1b:case 0x1c:break;
     case 0x0f:case 0x3f:case 0x7f:break; // source padding and obsolete upload-cache flush
     default:throw std::runtime_error("HiP material contains a non-material source operation");
     }
@@ -172,10 +167,7 @@ inline bool decode_material(scene_source::WorldMaterial &material,std::span<cons
         } else if(reg==14) {
             material_field(material,unsigned(word.template operator()<std::uint64_t>(at+8)),value);
         } else if(reg==1) {
-            std::uint32_t rgba{};
-            for(unsigned lane=0;lane<4;++lane)
-                rgba|=(word.template operator()<std::uint32_t>(at+4*lane)&255u)<<(8*lane);
-            material_field(material,reg,std::uint64_t(rgba)|(std::uint64_t(0x3f800000u)<<32));
+            continue; // Packed vertex color is already part of the geometry.
         } else if(reg==0 || reg==6 || reg==7 || reg==8 || reg==9) {
             material_field(material,reg,value);
         } else {

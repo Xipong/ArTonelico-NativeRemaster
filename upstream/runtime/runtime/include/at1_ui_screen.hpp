@@ -187,12 +187,9 @@ inline screen_source::Draw tile(const Cpu &c,unsigned kind) {
 }
 inline void material(screen_source::Draw &draw) {
     using M=scene_source::WorldMaterialValues;
-    const auto &last=draw.vertices[draw.count-1];
-    draw.material.fields|=M::primitive|M::color|M::uv;
+    draw.material.fields|=M::primitive;
     draw.material.primitive_value=unsigned(draw.topology)|(draw.smooth?8u:0u)|(draw.textured?16u:0u)|
         (draw.fog?32u:0u)|(draw.blend?64u:0u)|(draw.antialias?128u:0u)|(draw.fixed_uv?256u:0u)|(draw.context<<9);
-    draw.material.color_value=std::uint64_t(last.rgba)|(std::uint64_t(std::bit_cast<std::uint32_t>(last.q))<<32);
-    draw.material.uv_value=uv(last);
 }
 inline void publish(Cpu &c,screen_source::Draw &draw) {
     material(draw);

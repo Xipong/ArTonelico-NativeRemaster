@@ -150,7 +150,7 @@ void test_materials() {
         setup();auto c=registers();c.r[5].d[0]=value;c.r[6].d[0]=value^255;c.r[7].d[0]=1;
         auto ref=differential(0x10df5c,c);check(materials.at(0).values.texture_alpha_value==word(ref,16),"source texture alpha changed");check_frame(ref,64,4);
         setup();ref=differential(0x10e02c,c);check(materials.at(0).values.fog_color_value==word(ref,16),"source fog color changed");check_frame(ref,64,4);
-        setup();ref=differential(0x10e194,c);check(materials.at(0).values.palette_window_value==(word(ref,16)&0x3fffffull),"source palette row changed");check_frame(ref,48,2);
+        setup();ref=differential(0x10e194,c);check(materials.empty() && ((ld32(0xc26534)&1023u)==((word(ref,16)>>12)&1023u)),"source palette row changed");check_frame(ref,48,2);
     }
 }
 void test_line() {
@@ -164,7 +164,7 @@ void test_line() {
             const auto xyz=word(ref,32+i*8);const auto &v=out.vertices[i];
             check(v.x==(xyz&65535) && v.y==((xyz>>16)&65535) && v.z==(xyz>>32) && v.rgba==std::uint32_t(word(ref,24)),"native line source position/color changed");
         }
-        check(out.material.color_value==word(ref,24),"native line did not carry its final source color");check_frame(ref,48,2);
+        check_frame(ref,48,2);
     }
 }
 void test_order() {

@@ -58,8 +58,7 @@ void textured(unsigned count) {
         check(draw.texture.tex0==ld64(packet+24),"font source texture material");
         vertex(draw.vertices[0],packet+64+32*i,ld32(packet+32),true);
         vertex(draw.vertices[1],packet+80+32*i,ld32(packet+32),true);
-        check(draw.material.primitive_value==0x156 && draw.material.color_value==ld64(packet+32),"font terminal primitive/color");
-        check(draw.material.uv_value==ld64(packet+80+32*i),"font terminal texture coordinate");
+        check(draw.material.primitive_value==0x156,"font draw primitive");
     }
 }
 }

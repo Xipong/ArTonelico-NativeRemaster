@@ -424,9 +424,8 @@ void apply_overlay(Cpu& c, std::uint32_t address, OverlayLayer layer) {
     draw.vertices[0] = {27648, 29184, 0, rgb | alpha};
     draw.vertices[1] = {37888, 36352, 0, rgb | alpha};
     using Values = scene_source::WorldMaterialValues;
-    draw.material.fields = Values::primitive | Values::color;
+    draw.material.fields = Values::primitive;
     draw.material.primitive_value = 0x46;
-    draw.material.color_value = (0x3f800000ull << 32) | rgb | alpha;
     const auto submit = screen_source::submit.load(std::memory_order_acquire);
     if (!submit || !submit(c, draw)) throw std::runtime_error("EVD overlay publication failed");
     screen_material_source::publish_blend(c, 0, 1, 128);

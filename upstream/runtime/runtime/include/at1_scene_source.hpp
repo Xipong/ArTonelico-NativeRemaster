@@ -221,27 +221,17 @@ struct WorldMaterialContext {
 };
 struct WorldMaterialValues {
     enum Field : std::uint32_t {
-        primitive=1u, color=2u, st=4u, uv=8u, fog=16u, mode=32u,
-        mode_source=64u, palette_window=128u, scan_mask=256u,
-        texture_alpha=512u, fog_color=1024u, dither_matrix=2048u,
-        dither=4096u, color_clamp=8192u, alpha_blend=16384u,
+        primitive=1u, scan_mask=2u, texture_alpha=4u, fog_color=8u,
+        dither_matrix=16u, dither=32u, color_clamp=64u, alpha_blend=128u,
     };
     std::uint32_t fields{};
-    std::uint64_t primitive_value{},color_value{},st_value{},uv_value{},fog_value{},mode_value{},
-        mode_source_value{},palette_window_value{},scan_mask_value{},texture_alpha_value{},
+    std::uint64_t primitive_value{},scan_mask_value{},texture_alpha_value{},
         fog_color_value{},dither_matrix_value{},dither_value{},color_clamp_value{},alpha_blend_value{};
     std::array<WorldMaterialContext,2> contexts{};
     bool empty() const noexcept {return !fields && !contexts[0].fields && !contexts[1].fields;}
     bool replaces_image() const noexcept {return contexts[0].replaces_image || contexts[1].replaces_image;}
     void overlay(const WorldMaterialValues &next) noexcept {
         if(next.fields&primitive)primitive_value=next.primitive_value;
-        if(next.fields&color)color_value=next.color_value;
-        if(next.fields&st)st_value=next.st_value;
-        if(next.fields&uv)uv_value=next.uv_value;
-        if(next.fields&fog)fog_value=next.fog_value;
-        if(next.fields&mode)mode_value=next.mode_value;
-        if(next.fields&mode_source)mode_source_value=next.mode_source_value;
-        if(next.fields&palette_window)palette_window_value=next.palette_window_value;
         if(next.fields&scan_mask)scan_mask_value=next.scan_mask_value;
         if(next.fields&texture_alpha)texture_alpha_value=next.texture_alpha_value;
         if(next.fields&fog_color)fog_color_value=next.fog_color_value;

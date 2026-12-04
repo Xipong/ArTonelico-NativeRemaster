@@ -1426,10 +1426,6 @@ bind_static_placements(std::span<const Placement> placements,Role role,unsigned 
         if(palettes>=2) {
             const auto row=unsigned(std::int8_t(ld8(record+(item.fixed ? 146u : 337u))));
             last_palette_row=row;
-            auto window=std::make_shared<scene_source::WorldMaterial>();
-            window->values.fields=scene_source::WorldMaterialValues::palette_window;
-            window->values.palette_window_value=1ull|(std::uint64_t(row&1023u)<<12);
-            draw->material=std::move(window);
         }
         if(draw->palette_source && draw->palette_source.order==scene_source::PaletteSource::Order::linear) {
             if(!last_palette_row)return {};

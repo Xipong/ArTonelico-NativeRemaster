@@ -315,7 +315,7 @@ int main(int argc,char **argv)try {
         check(draw.paint->uv==std::array<unsigned,4>{32,32,38*64+32,21*64+32});
         check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
         check(at1_ui_screen::uv(draw.vertices[0])==words[5] && at1_ui_screen::uv(draw.vertices[1])==words[7]);
-        check(draw.material.primitive_value==0x156 && draw.material.color_value==words[4] &&
+        check(draw.material.primitive_value==0x156 && draw.vertices[1].rgba==std::uint32_t(words[4]) &&
               draw.vertices[0].rgba>>24==opacity && draw.vertices[1].z==0x1234);
         check(c.budget==original.budget && c.pc==original.pc);
         check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}));

@@ -189,7 +189,6 @@ void exercise_stage_environment(unsigned context) {
            (*first)[1]->panorama_edge==scene_source::PanoramaEdge::right &&
            (*first)[0]->tint==0x80706050 && (*first)[1]->tint==0x80656667 &&
            (*first)[0]->palette_source.row==7 && (*first)[1]->palette_source.row==13 &&
-           (*first)[0]->material->values.palette_window_value==(1u|(7u<<12)) &&
            ld32(0xc26534)==13);
     field_camera::cameras[0].camera.sample++;
     assert(draw_list(panorama,decor,0x1ddaac)==first && stage_clamps==1);

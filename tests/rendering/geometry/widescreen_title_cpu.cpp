@@ -90,7 +90,7 @@ bool submit_title(Cpu &c,const screen_source::Draw &draw) {
     };
     check(draw.vertices[0].rgba==ld32(packet+32) && draw.vertices[1].rgba==ld32(packet+32) &&
           xyz(draw.vertices[0])==ld64(packet+48) && xyz(draw.vertices[1])==ld64(packet+64) &&
-          draw.material.uv_value==ld64(packet+56),"title source paint changed animation geometry or color");
+          (draw.vertices[1].u|(std::uint64_t(draw.vertices[1].v)<<16))==ld64(packet+56),"title source paint changed animation geometry or color");
     const bool caption=sprite>=title_ink::first_sprite && sprite<title_ink::first_sprite+9*title_ink::sprite_stride;
     check(bool(draw.paint)==(title_ink::enabled() && caption && !foreign_probe),"title art or caption received the wrong ink");
     if(draw.paint) {
