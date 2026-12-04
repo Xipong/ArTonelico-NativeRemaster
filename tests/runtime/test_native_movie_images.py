@@ -24,7 +24,15 @@ def movie_source(tmp_path_factory):
     from instrument_effect_asset_units import body
     units={n:(aot/f'unit_{n}.cpp').read_text() for n in ('0013','0004','0090','0002','0003','0020')}
     data=elf.read_bytes()
-    native=fmv.transform_unit(units['0013'].encode(),data).decode()
+    import instrument_text_units as text
+    import instrument_fastboot_units as boot
+    import instrument_widescreen_units as wide
+    stages = tmp_path_factory.mktemp('movie-aot')
+    text.instrument(aot, stages/'text', elf, text.snapshot(aot, elf))
+    boot.instrument(stages/'text', stages/'boot', elf)
+    inputs = {name:(stages/'boot'/name).read_bytes() for name in wide.COMPOSITION_UNITS}
+    scene, _ = wide.composition_transform(inputs, apply=True)
+    native = fmv.transform_unit(scene[fmv.UNIT]).decode()
     sprite=screen.instrument_unit('unit_0004.cpp',glyph.instrument_unit('unit_0004.cpp',units['0004'],data),data)
     def wrap(name,text,lo,hi):
         value=body(text,lo,hi)

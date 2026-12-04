@@ -11,7 +11,7 @@ from struct import unpack_from
 import instrument_widescreen_units as wide
 
 UNIT = 'unit_0013.cpp'
-UNIT_SHA256 = '793cd929ef03f316d8622248045afe0a0c3c2207938d8ccceaf859ec432820e2'
+SCENE_UNIT_SHA256 = 'b94d66ddfe28caba50aa2fe33157edc0aad09af163f6cfe2743c98e9a2332b08'
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 ELF_SIZE = 9974324
 INCLUDE = '#include "at1_fmv_hooks.hpp"\n'
@@ -97,40 +97,19 @@ def elf_binding(elf):
             'words': {f'{pc:08X}': f'{word:08X}' for pc, (_, word) in SITES.items()}}
 
 
-def _authenticate_source(text, *, production):
-    # Undo only the reviewed changes, check the complete fastboot/raw pin in
-    # wide.composition_original, then require exact byte-for-byte forward replay.
-    try:
-        previous = wide.composition_original(UNIT, text)
-        if not production and text == previous:
-            return
-        if not production or sha256(previous.encode()).hexdigest() == wide.FASTBOOT_0013_SHA256:
-            label, first = wide.MOVIE_ANCHOR.splitlines(keepends=True)
-            with_movie = previous.replace(wide.MOVIE_ANCHOR, label + wide.MOVIE_CALL + first, 1)
-            if text == wide.INCLUDE + wide.model_visibility_stage(with_movie):
-                return
-    except ValueError as error:
-        raise ValueError('FMV fastboot+widescreen composition drift: ' + UNIT) from error
-    raise ValueError('FMV fastboot+widescreen composition drift: ' + UNIT)
-
-
-def transform_unit(source: bytes, elf: bytes) -> bytes:
-    """Single-unit fixture API also supports exact raw/widescreen-only replay."""
-    elf_binding(elf)
-    text = source.decode('utf-8', errors='strict')
-    _authenticate_source(text, production=False)
-    return (INCLUDE + _slots(text)).encode()
+def transform_unit(source: bytes) -> bytes:
+    if sha256(source).hexdigest() != SCENE_UNIT_SHA256:
+        raise ValueError('FMV scene composition drift: ' + UNIT)
+    return (INCLUDE + _slots(source.decode('utf-8'))).encode()
 
 
 def _compose(files, elf):
     retail = elf_binding(elf)
-    source = files.get(UNIT, b'').decode('utf-8', errors='strict')
-    _authenticate_source(source, production=True)
+    transformed = transform_unit(files[UNIT])
     if RECEIPT_NAME in files or any(
             any(marker in data for marker in (b'at1_fmv::', b'at1_fmv_hooks.hpp'))
             for name, data in files.items() if name.endswith(('.cpp', '.hpp'))):
         raise ValueError('FMV input already contains producer hooks/receipt')
-    transformed = (INCLUDE + _slots(source)).encode()
     hooks = {f'{pc:08X}': {'unit': UNIT, 'label': f'L_{pc:08X}', 'hook': hook}
              for pc, (hook, _) in SITES.items()}
     return ({'format': 'at1-fmv-unit-input-v1', 'elf': retail, 'hooks': hooks,
