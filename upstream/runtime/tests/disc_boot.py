@@ -47,7 +47,7 @@ def main():
         # Named component admission must not require a PVD or ISO directory.
         files = [('_disc/gap-0.bin', bytes(20 * sector)), ('system/SYSTEM.CNF', cnf),
                  ('_disc/gap-1.bin', bytes(sector - len(cnf))), ('boot.elf', data),
-                 ('_disc/gap-2.bin', bytes(sector - len(data))), ('assets/RPK.BIN', bytes(sector))]
+                 ('_disc/gap-2.bin', bytes(sector - len(data))), ('system/MODULES/FIXTURE.IRX', bytes(sector))]
         logical = b''.join(part for _, part in files)
         rows = [f'AT1LAY01\n{len(logical)}\t{hashlib.sha256(logical).hexdigest()}\n']
         at = 0

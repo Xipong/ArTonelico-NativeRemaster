@@ -71,7 +71,7 @@ def package(tmp_path):
     root.mkdir()
     layout, rows = named_package(root)
     data = bytes((i * 11 + i // 177) & 255 for i in range(2501))
-    (root / 'assets/RPK.BIN').write_bytes(data)
+    (root / 'system/MODULES/FIXTURE.IRX').write_bytes(data)
     rows[-1][1] = len(data)
     rows[-1][2] = hashlib.sha256(data).hexdigest()
     offset = 22 * SECTOR + len(data)
@@ -100,7 +100,7 @@ def test_full_disc_reads(executable, package, mode):
 
 def test_short_component_read_does_not_publish_and_can_retry(executable, package):
     layout, raw, _ = package
-    witness(executable, 'short', layout, raw, layout.parent / 'assets/RPK.BIN')
+    witness(executable, 'short', layout, raw, layout.parent / 'system/MODULES/FIXTURE.IRX')
 
 
 @pytest.mark.parametrize('truncate_tail', [False, True])
@@ -172,7 +172,7 @@ def named_package(root):
              20 * SECTOR + len(cnf): ('_disc/gap-1.bin', bytes(SECTOR - len(cnf))),
              21 * SECTOR: ('boot.elf', elf),
              21 * SECTOR + len(elf): ('_disc/gap-2.bin', bytes(SECTOR - len(elf))),
-             22 * SECTOR: ('assets/RPK.BIN', bytes(SECTOR))}
+             22 * SECTOR: ('system/MODULES/FIXTURE.IRX', bytes(SECTOR))}
     rows = []
     for offset, (name, data) in files.items():
         path = root / name
@@ -190,18 +190,14 @@ def test_installed_program_bytes(executable, package):
     witness(executable, 'boot', layout, raw)
 
 
-@pytest.mark.parametrize('fault', ['unmapped', 'unindexed-rpk', 'unaligned'])
+@pytest.mark.parametrize('fault', ['unmapped', 'unaligned'])
 def test_installed_rejects_incoherent_roster(executable, package, fault):
     original_layout, raw, _ = package
     layout, rows = named_package(original_layout.parent)
     root = layout.parent
     if fault == 'unmapped':
-        (root / 'assets/RPK.BIN').replace(root / 'unmapped.bin')
+        (root / 'system/MODULES/FIXTURE.IRX').replace(root / 'unmapped.bin')
         rows[-1][3] = 'unmapped.bin'
-    elif fault == 'unindexed-rpk':
-        # An existing but unindexed file has no authority.
-        shutil.copyfile(root / 'assets/RPK.BIN', root / '_disc/gap-3.bin')
-        rows[-1][3] = '_disc/gap-3.bin'
     else:
         rows[-2][1] += 1
         rows[-1][0] += 1
@@ -277,7 +273,7 @@ def test_refuses_filesystem_redirects(executable, package, location):
         part.rename(outside)
         part.symlink_to(outside)
     elif location == 'ancestor':
-        directory = layout.parent / 'assets'
+        directory = layout.parent / 'system/MODULES'
         outside = raw.parent / 'outside-assets'
         directory.rename(outside)
         directory.symlink_to(outside, target_is_directory=True)

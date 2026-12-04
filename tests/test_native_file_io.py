@@ -84,7 +84,7 @@ def write_layout(root, data, end):
              (20 * sector + len(cnf), 21 * sector, '_disc/gap-1.bin'),
              (21 * sector, 21 * sector + len(elf), 'boot.elf'),
              (21 * sector + len(elf), 31 * sector, '_disc/gap-2.bin'),
-             (31 * sector, end, 'assets/RPK.BIN'),
+             (31 * sector, end, 'system/MODULES/FIXTURE.IRX'),
              (end, len(data), '_disc/gap-3.bin')]
     rows = [f'AT1LAY01\n{len(data)}\t{hashlib.sha256(data).hexdigest()}\n']
     for start, stop, name in spans:

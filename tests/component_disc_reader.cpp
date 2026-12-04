@@ -42,23 +42,23 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
     }
     if (test == "reject" || test == "reject-installed") {
         assert(mount_fixture());
-        assert(disc::find("RPK.BIN"));
+        assert(disc::find("MODULES/FIXTURE.IRX"));
         assert(!disc::open(ps2::os::utf8(input)));
         assert(!disc::is_open());
-        assert(!disc::find("RPK.BIN"));
+        assert(!disc::find("MODULES/FIXTURE.IRX"));
         return 0;
     }
 
     assert(disc::open(ps2::os::utf8(input)));
 
-    assert(disc::find("cdrom0:\\rpk.bin;1")->sector == 22);
+    assert(disc::find("cdrom0:\\modules/fixture.irx;1")->sector == 22);
     const auto logical = expected.size();
 
     if (test == "positioned") {
         // Four actual mounted consumers read disjoint windows of the same
         // held file in different orders through both source-sector and file APIs.
         // Distinct offsets must neither share the cursor nor clobber a result.
-        const auto rpk = disc::find("RPK.BIN");
+        const auto rpk = disc::find("MODULES/FIXTURE.IRX");
         assert(rpk && rpk->size >= 2048);
         const auto base = static_cast<std::size_t>(rpk->sector) * disc::kSector;
         ps2::at1::data::Layout positioned;
@@ -102,7 +102,7 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
         return 0;
     }
     if (test == "short") {
-        const auto rpk = disc::find("RPK.BIN");
+        const auto rpk = disc::find("MODULES/FIXTURE.IRX");
         assert(rpk);
         constexpr std::uint64_t prefix = 77, request = 256;
         const auto content = reinterpret_cast<const std::uint8_t *>(expected.data() + rpk->sector * disc::kSector);
@@ -153,7 +153,7 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
     }
     std::vector<std::uint8_t> elf;
     assert(disc::read_file(ps2::host::game_program, 64u << 20, elf) && elf.size() == 61);
-    assert(disc::read_file("RPK.BIN", 3000, elf) && elf.size() == 2501);
+    assert(disc::read_file("MODULES/FIXTURE.IRX", 3000, elf) && elf.size() == 2501);
     assert(std::equal(elf.begin(), elf.end(), reinterpret_cast<const std::uint8_t *>(expected.data() + 22 * disc::kSector)));
 
     constexpr auto from = 22 * disc::kSector + 9;
@@ -162,7 +162,7 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
     disc::read_native_bytes(from, span, [&](std::size_t at, const std::uint8_t *data, std::size_t size) {
         assert(at == delivered && size <= span - delivered);
         if (!at) {
-            const auto rpk = disc::find("RPK.BIN");
+            const auto rpk = disc::find("MODULES/FIXTURE.IRX");
             assert(rpk);
             disc::read_native_file(*rpk, 0, 256, [&](auto inner_at, const auto *inner, auto inner_size) {
                 assert(inner_at == 0 && inner_size == 256 &&

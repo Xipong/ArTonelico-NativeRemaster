@@ -35,7 +35,7 @@ def test_installed_boot_reboot_and_streams_without_iso_metadata(executable, tmp_
     offset = 23 * SECTOR
     for path, payload in [('system/MODULES/IOPRP300.IMG', reboot),
                           ('_disc/gap-3.bin', bytes(SECTOR - len(reboot))),
-                          ('audio/STREAM/STREAM.AFS', data), ('audio/voice/V0000.AFS', data[::-1])]:
+                          ('audio/STREAM/FIXTURE.AFS', data), ('audio/voice/V0000.AFS', data[::-1])]:
         part = tmp_path / path
         part.parent.mkdir(parents=True, exist_ok=True)
         part.write_bytes(payload)

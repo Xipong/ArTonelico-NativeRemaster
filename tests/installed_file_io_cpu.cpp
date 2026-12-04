@@ -36,8 +36,8 @@ int main(int argc, char **argv) {
     const auto root = fs::path(argv[1]);
     const bool retail = std::string_view(argv[2]) == "retail";
     assert(ps2::host::open_game_data(root));
-    for (const auto invalid : {"host0:RPK.BIN", "cdrom0:/../RPK.BIN", "cdrom0:RPK.BIN;2",
-                               "RPK.BIN;1/junk", "assets/RPK.BIN", "_disc/gap-0.bin", "boot.elf"})
+    for (const auto invalid : {"host0:MODULES/FIXTURE.IRX", "cdrom0:/../MODULES/FIXTURE.IRX", "cdrom0:MODULES/FIXTURE.IRX;2",
+                               "MODULES/FIXTURE.IRX;1/junk", "system/MODULES/FIXTURE.IRX", "_disc/gap-0.bin", "boot.elf"})
         assert(!disc::find(invalid));
 
     ps2::sif::read_reboot_image("cdrom0:\\modules/IOPRP300.IMG;1");
@@ -77,12 +77,13 @@ int main(int argc, char **argv) {
         rejects([&] { disc::read_native_file(*file, size - 1, out.data(), 2); });
         assert(io::close(fd) == 0);
     };
-    if (!retail) stream("Cdrom0:\\rpk.bin;1", "assets/RPK.BIN");
-    if (!retail) stream("cdrom0:/sound/stream/stream.afs", "audio/STREAM/STREAM.AFS");
+    if (!retail) stream("Cdrom0:\\modules/fixture.irx;1", "system/MODULES/FIXTURE.IRX");
+    if (!retail) stream("cdrom0:/sound/stream/fixture.afs", "audio/STREAM/FIXTURE.AFS");
     stream("cdrom0:\\vpack\\V0000.AFS;1", "audio/voice/V0000.AFS");
 
-    const auto rpk = *disc::find("RPK.BIN");
+    const auto module = *disc::find("SLPS_256.04");
     if (retail) {
+        assert(!disc::find("RPK.BIN") && !disc::find("SOUND/STREAM/STREAM.AFS"));
         const auto member = disc::named_resource("fpack/map.fp", 64u << 20);
         assert(member);
         const auto expected = reference(root / "assets/rpk/fpack/map.fp", 7501, 21 * disc::kSector);
@@ -111,11 +112,11 @@ int main(int argc, char **argv) {
         assert(!disc::find("SOUND/STREAM"));
         // Physical truncation after mount cannot zero-fill or publish a
         // partial archive read. The old descriptor and position stay put.
-        const int fd = io::open("cdrom0:RPK.BIN", 1);
-        fs::resize_file(root / "assets/RPK.BIN", 8);
+        const int fd = io::open("cdrom0:MODULES/FIXTURE.IRX", 1);
+        fs::resize_file(root / "system/MODULES/FIXTURE.IRX", 8);
         rejects([&] { io::read_to(fd, 64, [](auto, auto *, auto) { assert(false); }); });
         assert(io::seek(fd, 0, 1) == 0 && io::close(fd) == 0);
     }
     disc::close();
-    rejects([&] { disc::read_native_file(rpk, 0, nullptr, 0); });
+    rejects([&] { disc::read_native_file(module, 0, nullptr, 0); });
 }

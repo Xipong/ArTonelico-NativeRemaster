@@ -75,7 +75,6 @@ std::string upper(std::string s) {
 std::string guest_name(std::string_view path) {
     if (path == "boot.elf") return "SLPS_256.04";
     if (path == "system/SYSTEM.CNF") return "SYSTEM.CNF";
-    if (path == "assets/RPK.BIN") return "RPK.BIN";
     for (const auto &[host, guest] : {std::pair{"system/MODULES/", "MODULES/"}, {"movies/", "MOVIE/"},
                                        {"audio/voice/", "VPACK/"}, {"audio/", "SOUND/"}}) {
         const std::string_view prefix = host;
@@ -105,8 +104,8 @@ void index_components(const at1::data::Layout &layout) {
             directories.insert(name);
         }
     }
-    if (!g_files.contains("SYSTEM.CNF") || !g_files.contains("SLPS_256.04") || !g_files.contains("RPK.BIN"))
-        throw std::runtime_error("missing installed SYSTEM.CNF, boot.elf or assets/RPK.BIN");
+    if (!g_files.contains("SYSTEM.CNF") || !g_files.contains("SLPS_256.04"))
+        throw std::runtime_error("missing installed SYSTEM.CNF or boot.elf");
     for (const auto &name : directories)
         if (g_files.contains(name)) throw std::runtime_error("installed guest file aliases a directory: " + name);
     if (retail) {

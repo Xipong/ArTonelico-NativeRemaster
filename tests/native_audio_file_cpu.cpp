@@ -58,7 +58,7 @@ namespace io = ps2::iop::io;
 namespace iop = ps2::iop;
 namespace disc = ps2::disc;
 using fixture::check;
-constexpr char member[] = "cdrom0:\\RPK.BIN;1";
+constexpr char member[] = "cdrom0:\\MODULES/FIXTURE.IRX;1";
 std::vector<std::uint8_t> bytes(const char *path) {
     std::ifstream file(ps2::os::path(path), std::ios::binary);
     check(bool(file), "open fixture bytes");

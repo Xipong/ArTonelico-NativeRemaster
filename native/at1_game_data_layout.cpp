@@ -449,12 +449,15 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
                     file.last_sector.resize(tail);
                     read_file(padding, 0, file.last_sector.data(), tail);
                 }
-                if (is_rpk(i)) {
+                if (row.name == installed_rpk::component_path) {
+                    if (!is_rpk(i)) fail("invalid source identity for installed resources");
                     auto pinned = std::make_shared<SafeRoot>(path.parent_path() / fs::path(installed_rpk::physical_path));
                     auto open = [pinned](std::string_view name) { return pinned->file(fs::path(name)); };
                     candidate->named_bank = std::make_unique<installed_rpk::Bank<Handle>>(root.file("boot.elf"), open, rpk_file_info, read_file);
                     return file;
                 }
+                if (row.name == installed_stream::component_path && !is_stream(i))
+                    fail("invalid source identity for installed music");
                 bool directory = false;
                 auto part = root.file(fs::path(row.name), is_stream(i) ? &directory : nullptr, &admission);
                 if (is_stream(i)) {
@@ -523,7 +526,8 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
                 continue;
             }
 #endif
-            candidate->files.push_back(open_row(i++));
+            auto file = open_row(i++);
+            if (file.file) candidate->files.push_back(std::move(file));
         }
         state_ = std::move(candidate);
         return true;

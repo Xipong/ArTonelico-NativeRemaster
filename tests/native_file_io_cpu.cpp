@@ -41,7 +41,7 @@ template<class F> void throws(F action, const char *why) {
 }
 namespace io = ps2::iop::io;
 namespace disc = ps2::disc;
-constexpr char member[] = "cdrom0:\\RPK.BIN;1";
+constexpr char member[] = "cdrom0:\\MODULES/FIXTURE.IRX;1";
 
 void open(const char *image) {
     io::reset();
@@ -163,7 +163,7 @@ void staged_read(const char *image) {
     check(!disc::prepare_native_read(std::numeric_limits<std::uint64_t>::max(), 2).read, "offset overflow");
     check(!disc::prepare_native_read(1, std::numeric_limits<std::size_t>::max()).read, "size overflow");
     const auto file = *disc::find(member);
-    std::filesystem::resize_file(ps2::os::path(image).parent_path() / "assets/RPK.BIN", 4);
+    std::filesystem::resize_file(ps2::os::path(image).parent_path() / "system/MODULES/FIXTURE.IRX", 4);
     out.fill(0xa5);
     throws([&] { disc::prepare_native_read(std::uint64_t(file.sector) * disc::kSector, out.size()).read(out.data()); },
            "truncated installed bytes are rejected");

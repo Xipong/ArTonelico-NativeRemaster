@@ -58,10 +58,10 @@ void run(const std::string &layout, const std::string &mode, const char *path, c
     const auto source = read(original);
     check(ps2::disc::open(path), "mount installed file source");
     io::reset();
-    const int opened = io::open(mode == "memory" ? "rom0:ROMVER" : "cdrom0:RPK.BIN", 1);
+    const int opened = io::open(mode == "memory" ? "rom0:ROMVER" : "cdrom0:MODULES/FIXTURE.IRX", 1);
     check(opened == 3, "allocate real fd");
     const int fd = mode == "badfd" ? 63 : opened;
-    const auto entry = ps2::disc::find("RPK.BIN"); check(entry.has_value(), "indexed expected file");
+    const auto entry = ps2::disc::find("MODULES/FIXTURE.IRX"); check(entry.has_value(), "indexed expected file");
     const std::uint32_t destination = mode == "clipped" ? ps2::kRamSize - 17 : mode == "alias" ? args : 0x180000;
     const std::uint32_t requested = mode == "clipped" ? 0xffffffffu : mode == "empty" ? 0u : 160 * ps2::disc::kSector;
     const auto position = mode == "eof" ? entry->size - 13u : 0u;

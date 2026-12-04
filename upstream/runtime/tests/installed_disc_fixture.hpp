@@ -56,7 +56,7 @@ inline void open(std::span<const std::uint8_t> prefix = {},
     append("boot.elf", elf);
     align();
     const std::vector<std::uint8_t> default_resource(ps2::disc::kSector);
-    append("assets/RPK.BIN", resource.empty() ? std::span(default_resource) : resource);
+    append("system/MODULES/FIXTURE.IRX", resource.empty() ? std::span(default_resource) : resource);
     align();
     const auto index = storage.root / "disc.at1layout";
     { std::ofstream file(index, std::ios::binary | std::ios::trunc);

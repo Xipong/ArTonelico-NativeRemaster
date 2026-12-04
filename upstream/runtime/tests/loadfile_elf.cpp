@@ -97,7 +97,7 @@ int main() {
     // --- the whole program ("all", sceSifLoadElf): the segment's bytes arrive, the answer is the entry point
     check(!segment_in_place(), "the segment's memory starts empty");
     ps2::st32(0x00A30000u, 0x12345678u);
-    auto answer = load_elf("cdrom0:\\RPK.BIN;1", "all");
+    auto answer = load_elf("cdrom0:\\MODULES/FIXTURE.IRX;1", "all");
     check(answer[0] == kEntry, "\"all\": the answer's first word is the entry point (was 0: the call was not answered)");
     check(answer[1] == 0, "\"all\": the gp is 0");
     check(segment_in_place(), "\"all\": the segment's 12 KiB are in the EE's memory at 0x00A20000");
@@ -107,7 +107,7 @@ int main() {
 
     // --- one section (sceSifLoadElfPart with a name): only that section's bytes, at its address
     std::memset(ps2::g_ram + kSegment, 0, kSegmentSize);
-    answer = load_elf("cdrom0:\\RPK.BIN;1", ".ovl");
+    answer = load_elf("cdrom0:\\MODULES/FIXTURE.IRX;1", ".ovl");
     check(answer[0] != 0, "section: the answer says loaded");
     bool ovl = true;
     for (std::uint32_t i = 0; i < 16; ++i) ovl = ovl && ps2::g_ram[kSection + i] == 0xA0 + i;
@@ -117,7 +117,7 @@ int main() {
     // --- failures: entry point 0 (the EE library's "load failed") and the IOP's error in the fourth word
     answer = load_elf("cdrom0:\\NOSUCH.ELF;1", "all");
     check(answer[0] == 0 && answer[3] == static_cast<std::uint32_t>(-203), "a missing file: entry point 0, KE_FILEERR");
-    answer = load_elf("cdrom0:\\RPK.BIN;1", ".nosuch");
+    answer = load_elf("cdrom0:\\MODULES/FIXTURE.IRX;1", ".nosuch");
     check(answer[0] == 0 && answer[3] == static_cast<std::uint32_t>(-201), "a missing section: entry point 0, KE_ILLEGAL_OBJECT");
 
     std::printf("LOADFILE ELF: %d failed\n", failed);
