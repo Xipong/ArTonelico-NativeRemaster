@@ -342,6 +342,8 @@ def instrument_event_loader(text):
 
 
 ARCHIVE_SPANS = (
+    (0x102684, 0x102748, '993939d33fee427569b052dfa6c38b3b018c0a61d973271f0c4d2328b7c10448',
+     '52e3f53f6e33ee181540e84a8576fd8b9872e80bb29d4a97448b12dbaa7020da'),
     (0x102610, 0x102684, '9fa65b4c747ffac396d080a293c711054dcaff661dd6f6bac5b8d5b402e5c2b4',
      '1eef4ef65d4d913a787284fbd0558746442d1e55b1da1c2340a4c48024c9e536'),
     (0x1027C8, 0x1028B8, '6d0a5141d793dc44fa647daaff9e2c4f4ef19c28d4b5f98c5ba6b4e07ae54270',
@@ -372,6 +374,49 @@ def validate_archive(text, image):
                      (0x105048, 0x0c040a7c), (0x105ae0, 0x0c040a7c)):
         if image.u32(pc) != word:
             raise ValueError(f'native archive caller drift at {pc:08X}')
+
+
+def packed_index(image):
+    # The first occurrence of a name wins in the retail directory, including
+    # members repeated in different FP packs. Keep only its ABI addresses.
+    members = {}
+    for pack in range(671):
+        descriptor = 0x409da8 + 12 * pack
+        table, count = image.u32(descriptor + 4), image.u32(descriptor + 8)
+        for ordinal in range(count):
+            row = table + 12 * ordinal
+            name = image.u32(row)
+            key = image.cstring(name, 64)[:-1]
+            if key.endswith(b'.gz'):
+                raise ValueError('unexpected gzip member in the bound retail FP directory')
+            members.setdefault(key, (name, row, pack))
+    for index in range(2805):
+        if image.cstring(image.u32(0x3e6d88 + 12 * index), 64)[:-1].endswith(b'.gz'):
+            raise ValueError('unexpected gzip member in the bound retail root directory')
+    rows = ''.join(f'    {{0x{name:X}, 0x{row:X}, {pack}}},\n'
+                   for _, (name, row, pack) in sorted(members.items()))
+    return ('#pragma once\n#include "at1_archive_io.hpp"\n'
+            'namespace ps2::at1_archive_io {\ninline constexpr PackedMember packed_members[] = {\n'
+            + rows + '};\n}\n').encode()
+
+
+def instrument_packed_lookup(text):
+    owner = 'ps2::at1_archive_io'
+    # Old serialized searches may be suspended before or after strcmp. The
+    # saved frame contains both original arguments, so the pure query can restart.
+    complete = block(text, 0x10271c, 0x102748)
+    body = f"""L_00102684:
+    {owner}::lookup_packed(c, {owner}::packed_members, c.r[4].w[0], c.r[5].w[0]);
+    c.budget -= 14;
+    c.pc = c.r[31].w[0];
+    return;
+L_001026C8:
+L_001026DC:
+L_001026E8:
+    {owner}::lookup_packed(c, {owner}::packed_members, c.r[20].w[0], c.r[23].w[0]);
+""" + complete
+    return '#include "at1_pack_members.hpp"\n' + replace_bound_span(
+        text, '0000', 0x102684, 0x102748, body, 0x102684, 0x1026c8, 0x1026dc, 0x1026e8)
 
 
 def instrument_archive(text):
@@ -590,6 +635,7 @@ RESOURCE_HOOKS = {f"{LOADER['loader_start']:08X}":'handled pre-prologue or uncha
     '00195D4C':'named PC event file size for the original campaign allocator',
     '00195D74':'publish native dialogue, choices and commands from the installed EVD catalog',
     '00102610':'lookup installed archive members by name',
+    '00102684':'resolve FP members by their first authored directory entry',
     '00102A70':'publish the native whole-member read into the admitted retail borrower',
     '001028D0':'observe named archive completion at the game update point',
     '00102944':'finish named archive jobs at the blocking game boundary',
@@ -725,6 +771,8 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
             '    }\n')
     text = text[:decoder_start] + native_lzr + text[diagnostic:token_tail] + text[complete:]
     transformed=dict(files)
+    transformed['at1_pack_members.hpp'] = packed_index(profiles.validate_elf(resources.bound_elf(elf), PROFILE))
+    text = instrument_packed_lookup(text)
     transformed[OWNER]=instrument_archive('#include "at1_native_resources.hpp"\n#include "at1_native_lzr.hpp"\n'+text).encode()
     strings=files[STRINGS_OWNER].decode('utf-8')
     strings=instrument_strlen(strings)

@@ -177,6 +177,18 @@ bool finish(bool block) {
 }
 }
 
+const PackedMember *find_packed(std::span<const PackedMember> members, std::string_view name) {
+    const auto found = std::lower_bound(members.begin(), members.end(), name,
+        [](const PackedMember &member, std::string_view key) { return guest_name(member.name) < key; });
+    return found != members.end() && guest_name(found->name) == name ? &*found : nullptr;
+}
+
+void lookup_packed(Cpu &cpu, std::span<const PackedMember> members, std::uint32_t name, std::uint32_t out) {
+    const auto *member = find_packed(members, guest_name(name));
+    if (member) st32(out, member->pack);
+    cpu.r[2].d[0] = member ? member->row : 0u;
+}
+
 void lookup(Cpu &cpu) {
     const auto record = disc::archive_member(guest_name(cpu.r[4].w[0]));
     if (record && record->ordinal >= archive_count) throw std::runtime_error("invalid mounted archive ordinal");

@@ -3,6 +3,9 @@
 #include "ps2/generated.hpp"
 #include "ps2/state.hpp"
 
+#include "at1_pack_members.hpp"
+#include <fstream>
+#include <map>
 #include <array>
 #include <atomic>
 #include <future>
@@ -109,7 +112,36 @@ void check_published() {
 }
 }
 
-int main() try {
+int main(int argc, char **argv) try {
+    check(argc == 3, "retail load segment and address required");
+    std::ifstream segment(argv[1], std::ios::binary | std::ios::ate);
+    const auto size = segment.tellg();
+    const auto base = std::stoul(argv[2]);
+    check(size > 0 && base < kRamSize && std::uint64_t(size) <= kRamSize - base, "retail segment bounds");
+    segment.seekg(0);
+    check(bool(segment.read(reinterpret_cast<char *>(g_ram + base), size)), "retail segment read");
+    std::map<std::string_view, std::pair<unsigned, unsigned>> first;
+    unsigned records = 0;
+    for (unsigned pack = 0; pack < 671; ++pack) {
+        const auto descriptor = 0x409da8 + 12 * pack;
+        const auto table = ld32(descriptor + 4);
+        for (unsigned i = 0; i < ld32(descriptor + 8); ++i) {
+            const auto entry = table + 12 * i, address = ld32(entry);
+            const auto [expected, inserted] = first.try_emplace(
+                reinterpret_cast<const char *>(g_ram + address), entry, pack);
+            auto cpu = caller();
+            set32(cpu.r[4], address);
+            gen::unit_0000(cpu, 345, 0);
+            check(cpu.r[2].w[0] == expected->second.first && ld32(bytes_out) == expected->second.second &&
+                  cpu.pc == ret && cpu.r[29].w[0] == stack, "retail FP lookup or duplicate ordering");
+            ++records;
+        }
+    }
+    check(records == 9030 && first.size() == 8021, "incomplete retail FP directory");
+    auto miss = caller();
+    st32(bytes_out, 0xfeed);
+    gen::unit_0000(miss, 345, 0);
+    check(!miss.r[2].w[0] && ld32(bytes_out) == 0xfeed && miss.pc == ret, "missing FP lookup changed output");
     reset_cache();
     auto c = caller();
     gen::unit_0000(c, 342, 0);
