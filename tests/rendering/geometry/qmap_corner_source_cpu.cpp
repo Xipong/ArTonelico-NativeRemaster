@@ -2,6 +2,7 @@
 // material calls. The production owner publishes an immutable mesh reference
 // and pose; the old packet path exists only in the generated test oracle.
 #include "at1_qmap_atlas.hpp"
+#include "units.hpp"
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -361,13 +362,13 @@ static bool static_section_submitted(Cpu &cpu,unsigned display_id,
 }
 static void static_units16(Cpu &c,unsigned entry,unsigned depth) {
     if(entry==183) {
-        at1_qmap_atlas::render_world<0>(c,0x15bcb0,depth);
+        gen::unit_0016(c,entry,depth);
         return;
     }
     check(entry==67,"static Qmap context mode");
     retail_static_mode(c,depth);
 }
-static void static_units05(Cpu &,unsigned,unsigned) {
+void gen::unit_0005(Cpu &,unsigned,unsigned) {
     throw std::runtime_error("static Qmap invoked a resource owner");
 }
 static unsigned static_callbacks;
@@ -376,7 +377,7 @@ static void static_units17(Cpu &c,unsigned entry,unsigned depth) {
     case 126: at1_qmap_atlas::test_local_list_bounds(c);return;
     case 132: {
         ++static_callbacks;
-        constexpr auto route=at1_qmap_atlas::route_item<static_units16,static_units17,static_units05>;
+        constexpr auto route=at1_qmap_atlas::route_item<static_units16,static_units17,gen::unit_0005>;
         if(route(c,0x15f730,depth)) {
             constexpr std::array targets{0x15f790u,0x15f7a4u,0x15f7b8u,0x15f7ccu,0x15f7e0u};
             check(std::ranges::find(targets,c.pc)!=targets.end(),"static Qmap kind dispatch");
@@ -385,10 +386,8 @@ static void static_units17(Cpu &c,unsigned entry,unsigned depth) {
         return;
     }
     case 146: retail_static_descriptor(c,depth);return;
-    case 15: at1_qmap_atlas::render_world<1>(c,0x15c33c,depth);return;
-    case 29: at1_qmap_atlas::render_world<2>(c,0x15cad0,depth);return;
-    case 56: at1_qmap_atlas::render_world<3>(c,0x15d848,depth);return;
-    case 42: at1_qmap_atlas::render_world<4>(c,0x15d184,depth);return;
+    case 15: case 29: case 56: case 42:
+        gen::unit_0017(c,entry,depth);return;
     default: throw std::runtime_error("unexpected static Qmap entry");
     }
 }
@@ -770,11 +769,20 @@ static void exercise_static_qmap_section(unsigned kind,bool mixed=false) {
     static_roster_test=false;
 }
 
+// Call the same guest entry and resume addresses as the retail dispatcher.
+static constexpr std::array writer_pc{0x15bcb0u,0x15c33cu,0x15cad0u,0x15d848u,0x15d184u};
+static void run_world(Cpu &cpu,unsigned pc) {
+    check(pc>=0x158000 && pc<0x160000 && pc%4==0,"Qmap guest PC");
+    cpu.pc=pc;
+    const auto index=(pc%0x4000)/4;
+    if(pc<0x15c000)gen::unit_0016(cpu,gen::entries_0016[index],0);
+    else gen::unit_0017(cpu,gen::entries_0017[index],0);
+}
 template<unsigned Kind> static void native(Cpu &cpu) {
-    at1_qmap_atlas::render_world<Kind>(cpu,at1_qmap_atlas::world_writers[Kind].entry,0);
+    run_world(cpu,writer_pc[Kind]);
     if(cpu.pc==0xfeed0000u) {
         const auto continuation=cpu.r[31].w[0];yield_at=0;
-        at1_qmap_atlas::render_world<Kind>(cpu,continuation,0);
+        run_world(cpu,continuation);
     }
     check(cpu.pc==returned && cpu.r[29].w[0]==stack,"original continuation ABI");
     check(draws.size()==1,"single native publication");
@@ -980,12 +988,12 @@ template<unsigned Kind> static void exercise() {
     const auto surface=at1_surface_source::snapshot();const auto owners=resources::snapshot();
     const auto old_lease=held->surface_lease;
     cpu=capture_seed(1);yield_at=1;
-    at1_qmap_atlas::render_world<Kind>(cpu,at1_qmap_atlas::world_writers[Kind].entry,0);
+    run_world(cpu,writer_pc[Kind]);
     check(cpu.pc==0xfeed0000u && draws.empty(),"capture checkpoint missed the game callback");
     const auto continuation=cpu.r[31].w[0];yield_at=0;
     scene_source::world_epoch.fetch_add(1);
     resources::restore(owners,scene_source::world_epoch.load());at1_surface_source::restore(surface);
-    at1_qmap_atlas::render_world<Kind>(cpu,continuation,0);
+    run_world(cpu,continuation);
     check(cpu.pc==returned && cpu.r[29].w[0]==stack && draws.size()==1 &&
           draws.front().material->surface_source==surface.surface &&
           draws.front().material->surface_lease!=old_lease,
@@ -994,8 +1002,9 @@ template<unsigned Kind> static void exercise() {
     at1_surface_source::clear();cpu=capture_seed(1);bool refused=false;
     try {native<Kind>(cpu);} catch(const std::runtime_error &) {refused=true;}
     check(refused && draws.empty(),"captured Qmap guessed a surface from poisoned descriptor bytes");
-    cpu=seed(Kind);const auto before_lru=cpu;bool retired_lru=false;
-    try {at1_qmap_atlas::render_world<Kind>(cpu,std::array{0x15c1dcu,0x15c920u,0x15d024u,0x15de84u,0x15d6e8u}[Kind],0);}
+    cpu=seed(Kind);cpu.pc=std::array{0x15c1dcu,0x15c920u,0x15d024u,0x15de84u,0x15d6e8u}[Kind];
+    const auto before_lru=cpu;bool retired_lru=false;
+    try {run_world(cpu,cpu.pc);}
     catch(const std::runtime_error &) {retired_lru=true;}
     check(retired_lru && draws.empty() && !std::memcmp(&before_lru,&cpu,sizeof cpu),
           "retired Qmap residency continuation still executes");
