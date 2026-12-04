@@ -8,8 +8,10 @@
 #include "ps2/at1_session_timing.hpp"
 #include "ps2/at1_draw_trace.hpp"
 #include "hwdraw.hpp"
-#include "scene_motion_output.hpp"
-#include "scene_motion_witness.hpp"
+#include "visual_scene_output.hpp"
+#include "at1/visual_content.hpp"
+#include "../../../../host/visual_clock.hpp"
+#include "../../../../host/visual_timing.hpp"
 #include "native_image_binding.hpp"
 #include "at1_tim2_transfer.hpp"
 #include "at1_display_resources.hpp"
@@ -100,9 +102,8 @@ struct PendingEncounterBase {
     std::shared_ptr<const WindowLayer> layer;
 } g_pending_encounter_base;
 
-// Pixels live in the two display-field regions, disjoint from draw/readback
-// scratch. The render owner replaces this tuple after the previous submit and
-// native surface attempt have completed.
+// Current display composition and source-owned UI metadata. Continuous world
+// state lives with its owners; this tuple contains no pair of finished scenes.
 struct RetainedPicture {
     bool available = false, widescreen = false;
     ::at1::camera::AspectRatio aspect = ::at1::camera::classic_aspect;
@@ -114,97 +115,22 @@ struct RetainedPicture {
     std::uint64_t pointer_source = 0;
     std::uint64_t capture_frame = 0; // inline vblank has no queued pointer ACK token
     host_presentation::Clock::time_point capture_deadline{};
-    host_presentation::Clock::time_point repeat_after{};
-    PresentationClock::time_point motion_deadline{};
-    host_presentation::SourceEdge::MotionTiming original_timing;
-    std::uint64_t held_world_of{};
-    At1HalTexture held_world_color{};
-    ::at1::scene_motion::SourceTime motion_timeline;
+    scene_source::Frame publication;
     std::uint32_t blit[8] = {};
     WindowPicture window;
 } g_picture;
-constexpr auto delayed_source_capacity=host_presentation::retained_source_capacity;
 bool g_scheduled_presentation = false;
 bool g_scheduled_window_visible = false;
-// Only an explicitly selected short source window records these transitions.
-// Both surface executors append to the journal; shutdown owns all output.
-class SourceLedger {
-    using Clock=PresentationClock;
-    struct Sample {
-        const char *phase;
-        std::uint64_t frame,related,detail;
-        Clock::time_point due,begin,end;
-    };
-    std::array<Sample,256> samples_{};
-    std::array<std::array<const char *,7>,12> gates_{};
-    std::mutex mutex_;
-    std::size_t used_{},omitted_{};
-
-    static const host_presentation::SourceAckWindow &range() {
-        static const auto selection=[] {
-            const auto *env=std::getenv("AT1_HELD_SOURCE_LEDGER");
-            const auto window=env ? host_presentation::SourceAckWindow::parse(env)
-                                  : host_presentation::SourceAckWindow{};
-            const auto length=window.last-window.first+1;
-            return length>=3 && length<=12 ? window : host_presentation::SourceAckWindow{};
-        }();
-        return selection;
-    }
-public:
-    bool enabled() const { return range().first; }
-    bool includes(std::uint64_t frame) const { return range().includes(frame); }
-    void record(const char *phase,std::uint64_t frame,std::uint64_t related=0,Clock::time_point due={},
-                std::uint64_t detail=0,Clock::time_point begin={},bool gate=false) {
-        const auto &selected=range();
-        if (!selected.includes(frame)) return;
-        std::lock_guard lock(mutex_);
-        if (gate) {
-            auto &gates=gates_[frame-selected.first];
-            if (std::ranges::find(gates,phase)!=gates.end()) return;
-            const auto empty=std::ranges::find(gates,nullptr);
-            if (empty==gates.end()) return;
-            *empty=phase;
-        }
-        const auto end=Clock::now();
-        if (used_<samples_.size())
-            samples_[used_++]={phase,frame,related,detail,due,begin==Clock::time_point{} ? end : begin,end};
-        else ++omitted_;
-    }
-    void finish() {
-        if (!range().first) return;
-        std::lock_guard lock(mutex_);
-        const auto ns=[](Clock::time_point t) {
-            return static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count());
-        };
-        for (std::size_t i=0;i<used_;++i) {
-            const auto &s=samples_[i];
-            std::fprintf(stderr,"[source-ledger] frame=%llu phase=%s related=%llu detail=%llu due_ns=%lld begin_ns=%lld end_ns=%lld\n",
-                static_cast<unsigned long long>(s.frame),s.phase,static_cast<unsigned long long>(s.related),
-                static_cast<unsigned long long>(s.detail),ns(s.due),ns(s.begin),ns(s.end));
-        }
-        std::fprintf(stderr,"[source-ledger-end] records=%zu omitted=%zu\n",used_,omitted_);
-        used_=omitted_=0;
-        gates_={};
-    }
-} source_ledger;
 // Atomic only for terminal device-loss retirement from the submit worker.
 std::atomic<std::uint64_t> g_pending_present_source{0}, g_inflight_present_source{0};
-std::array<std::atomic<std::uint64_t>,delayed_source_capacity> g_delayed_tokens{};
 std::atomic<bool> g_present_inflight{false};
-// Render owner only. The due source keeps its turn across a busy post handoff.
+// Render owner only; terminal device loss can retire the atomic receipt.
 std::uint64_t g_inflight_retained_revision = 0;
 std::uint64_t g_inflight_visible_source = 0;
-unsigned g_inflight_playout_ticks = 0;
+desktop_input::VisualCamera g_inflight_visual_camera;
 std::uint64_t g_overlay_revision = 0, g_inflight_overlay_revision = 0;
 std::atomic<std::uint64_t> g_presented_overlay_revision{0};
 std::atomic<std::uint64_t> g_retained_revision{0}, g_retained_presented{0}, g_retained_unique{0}, g_unseen_retired{0};
-// Read by the render owner only after observing an idle post worker.
-std::uint64_t g_last_native_source{};
-PresentationClock::time_point g_last_native_shown{};
-std::atomic<std::uint64_t> g_motion_native_shown{};
-// Render-owner only. A successfully displayed interior pose earns priority
-// for its exact successor seal, including slots on the nominal grid.
-std::uint64_t g_motion_shown_successor_revision{};
 
 void retire_pending_picture(std::uint64_t replacing = 0) {
     if (const auto source = g_pending_present_source.exchange(0)) {
@@ -213,16 +139,13 @@ void retire_pending_picture(std::uint64_t replacing = 0) {
             const auto now=tail_trace::Clock::now();
             tail_trace::slow_journal().add("source-retire","retained",native_pointer_source_frame(source),replacing,0,now,now);
         }
-        source_ledger.record(replacing ? "pending-superseded" : "pending-reset",
-                             native_pointer_source_frame(source),replacing,g_picture.motion_deadline);
         native_pointer_presented(source, false);
     }
 }
-void start_present(std::uint64_t source, bool retained_source = false, std::uint64_t older_revision = 0,
-                   unsigned playout_ticks = 0, std::uint64_t visible_source = 0) {
-    g_inflight_retained_revision = older_revision ? older_revision : retained_source ? g_picture.revision : 0;
-    g_inflight_visible_source = visible_source;
-    g_inflight_playout_ticks = playout_ticks;
+void start_present(std::uint64_t source,std::uint64_t visible_source,desktop_input::VisualCamera camera) {
+    g_inflight_retained_revision = g_picture.revision;
+    g_inflight_visible_source = visible_source ? visible_source : source;
+    g_inflight_visual_camera = camera;
     g_inflight_overlay_revision = g_overlay_revision;
     g_inflight_present_source.store(source);
     g_present_inflight.store(true);
@@ -239,24 +162,17 @@ void acknowledge_present(std::uint64_t frame,bool success,WindowReceipts receipt
         if (success && prior != g_inflight_retained_revision) ++g_retained_unique;
     }
     if (success) {
-        if (source) desktop_input::pointer_bridge().shown_scene(
-            native_pointer_source_timeline(source),native_pointer_source_frame(source),false,geometry,
-            source_viewport_matches ? g_inflight_playout_ticks : 0);
-        else if (const auto visible=g_inflight_visible_source) {
-            // A retry can show retained color after its one source ACK failed.
-            // Publish the visible image without reviving that ACK or its credit.
-            desktop_input::pointer_bridge().shown_optional_scene(
-                native_pointer_source_timeline(visible),native_pointer_source_frame(visible),false,
-                source_viewport_matches ? geometry : desktop_input::GeometryReceipt{});
+        if (const auto visible=g_inflight_visible_source) {
+            // Every shown image owns its actual sampled camera. A later
+            // picture can share discrete UI without inventing a source ACK.
+            desktop_input::pointer_bridge().shown_scene(
+                native_pointer_source_timeline(visible),native_pointer_source_frame(visible),
+                g_inflight_visual_camera,source_viewport_matches ? geometry : desktop_input::GeometryReceipt{},1);
             session_timing::session.image_visible(native_pointer_source_frame(visible),
                                                    native_pointer_source_timeline(visible));
         }
         g_presented_overlay_revision.store(g_inflight_overlay_revision,std::memory_order_release);
-        if (frame && source && host_presentation::interpolation_hz()) {
-            g_last_native_source = frame;
-            g_last_native_shown = PresentationClock::now();
-            ++g_motion_native_shown;
-        }
+
     }
     host_presentation::completed(success,frame);
     at1::window_ui::commit_presented(receipts,success);
@@ -264,7 +180,6 @@ void acknowledge_present(std::uint64_t frame,bool success,WindowReceipts receipt
     if (!side.shown_at(scanout)) side={};
     if (source) {
         native_pointer_presented(source,success,source_viewport_matches,side,std::move(geometry));
-        source_ledger.record(success ? "ack-shown" : "ack-failed",scanout,frame);
         session_timing::session.acknowledged(scanout, native_pointer_source_timeline(source), success);
         if (success) hitch_history::observe(hitch_history::Counter::original_ack, scanout);
     }
@@ -284,8 +199,6 @@ void fail_lost_presentation() {
         if (source) native_pointer_presented(source, false);
     }
     retire_pending_picture();
-    for (auto &pending:g_delayed_tokens)
-        if (const auto token=pending.exchange(0)) native_pointer_presented(token,false);
 }
 
 enum Pipeline { kSceneDraw, kNativeUi, kPipelines };
@@ -392,72 +305,9 @@ struct RetainedSceneTexture {
     hw::SceneTexture texture;
     At1HalDescriptorSet group{};
 } g_scene_texture;
-struct DelayedSource {
-    RetainedPicture picture;
-    RetainedSceneTexture texture;
-};
-std::array<DelayedSource,delayed_source_capacity> g_delayed_sources;
-std::size_t g_delayed_head{}, g_delayed_count{};
 void retire_scene_texture() {
     if (g_scene_texture.group) at1HalDescriptorSetRelease(g_scene_texture.group);
     g_scene_texture = {};
-}
-void retire_delayed_source(const char *reason,std::uint64_t related=0) {
-    if (!g_delayed_count) return;
-    auto &front=g_delayed_sources[g_delayed_head];
-    if (const auto source=g_delayed_tokens[g_delayed_head].exchange(0)) {
-        ++g_unseen_retired;
-        source_ledger.record(reason,native_pointer_source_frame(source),related,front.picture.motion_deadline,
-                             front.picture.held_world_of);
-        native_pointer_presented(source,false);
-    }
-    if (front.texture.group) at1HalDescriptorSetRelease(front.texture.group);
-    front={};
-    g_delayed_head=(g_delayed_head+1)%g_delayed_sources.size();
-    --g_delayed_count;
-}
-void retain_delayed_source() {
-    if (g_delayed_count==g_delayed_sources.size()) retire_delayed_source("retire-overflow",g_picture.frame);
-    const auto slot=(g_delayed_head+g_delayed_count)%g_delayed_sources.size();
-    auto &next=g_delayed_sources[slot];
-    next={g_picture,g_scene_texture};
-    at1HalDescriptorSetAddRef(next.texture.group);
-    g_delayed_tokens[slot].store(g_pending_present_source.exchange(0));
-    ++g_delayed_count;
-    source_ledger.record("retain",next.picture.frame,next.picture.held_world_of,next.picture.motion_deadline,g_delayed_count);
-}
-void retire_delayed_sources(const char *reason) {
-    while (g_delayed_count) retire_delayed_source(reason);
-}
-const RetainedPicture *find_retained_source(std::uint64_t frame) {
-    if (frame && g_picture.frame==frame) return &g_picture;
-    for (std::size_t i=0;i<g_delayed_count;++i) {
-        const auto &picture=g_delayed_sources[(g_delayed_head+i)%g_delayed_sources.size()].picture;
-        if (picture.frame==frame) return &picture;
-    }
-    return nullptr;
-}
-std::uint64_t pending_original_token() {
-    const auto &pending=g_delayed_count ? g_delayed_tokens[g_delayed_head] : g_pending_present_source;
-    return pending.load(std::memory_order_acquire);
-}
-std::uint64_t pending_original_frame() {
-    return native_pointer_source_frame(pending_original_token());
-}
-bool clocked_original(const RetainedPicture &picture) {
-    const auto &timing=picture.original_timing;
-    return timing.epoch && g_scheduled_window_visible && host_presentation::source_edge.original_clocked() &&
-        timing.epoch==host_presentation::source_edge.timing_epoch();
-}
-PresentationClock::time_point original_surface_deadline(const RetainedPicture &picture) {
-    const auto &timing=picture.original_timing;
-    return host_presentation::boundary.original_deadline(timing.deadline,timing.nominal_period,timing.epoch);
-}
-bool begin_source_surface(const RetainedPicture &picture,bool original) {
-    if (!original) return host_presentation::begin();
-    const auto &timing=picture.original_timing;
-    return host_presentation::boundary.begin_original(timing.deadline,timing.nominal_period,timing.epoch,
-                                                      PresentationClock::now());
 }
 // The overlay (overlay.hpp): the quick menu's panel, drawn over the game's picture in the present pass with alpha blending. Its pixels
 // sit in a storage buffer like everything else here (no texture: the same code on every native backend).
@@ -468,11 +318,15 @@ struct Overlay {
     At1HalBuffer pixels = nullptr, rect = nullptr;
     std::uint64_t capacity = 0;  // bytes of `pixels`
     std::uint32_t x = 0, y = 0, width = 0, height = 0;
+    std::uint64_t content_key{};
     bool on = false;
 } g_overlay;
 bool prepare_overlay_resources(std::uint64_t bytes);
 struct WindowLayer {
     at1::window_ui::Packet packet;
+    // Reused with byte/field-identical shown payloads. Source receipt changes
+    // alone never create a visual change, and output never scans the atlas.
+    std::uint64_t content_revision{};
     // Presentation tickets belong to a source frame; unchanged GPU data does not.
     struct Payload {
         At1HalDescriptorSet group=nullptr;
@@ -543,10 +397,11 @@ struct WindowLayer {
 };
 at1::window_ui::Pictures<WindowLayer> g_window_pictures;
 WindowLayer::Pool g_window_payload_pool;
+std::uint64_t g_window_content_revision{};
 At1HalRenderPipeline g_window_pipeline=nullptr;
 At1HalDescriptorSetLayout g_window_layout=nullptr;
 WindowReceipts encode_window_ui(At1HalRenderPass pass,const WindowPicture &window,
-                                at1::window_ui::FittedViewport fitted,bool canonical);
+                                at1::window_ui::FittedViewport fitted,std::uint64_t *content_key=nullptr);
 WindowReceipts g_encoded_window_receipts{}; // sync completion only; async copies into its job
 std::uint32_t g_scale = 1;
 int g_render_percent = 0; // nonzero only for output-driven primary startup with a drawable
@@ -573,7 +428,7 @@ struct HitchWork {
     std::uint64_t arena_bytes = 0;
     std::uint32_t submits = 0;
 };
-HitchWork g_hitch_now, g_hitch_before[3];
+HitchWork g_hitch_now;
 
 // PS2_BATCH_LOG=1: once per frame, why the drawing batches ended (docs/speed.md, "The arena dip")
 enum Why { kWhyKey, kWhySize, kWhyFlush, kWhys };
@@ -881,17 +736,9 @@ static constexpr const char *g_shader_backend = "vulkan";
 namespace post {
 struct Job {
     At1HalEncoder enc = nullptr;
-    At1HalTexture texture = nullptr;  // present this surface texture after the submit (with its view)
-    At1HalTextureView view = nullptr;
-    std::uint64_t present_frame = 0;  // travels with this encoder/texture, never a later global frame
-    std::uint64_t motion_seal = 0;   // exact SceneSeal in this encoder, not a worker or display receipt
     std::uint64_t trace_frame = 0, trace_commands = 0;
     std::uint64_t frontier_frame = 0, frontier_serial = 0;
     const char *trace_route = "source-post";
-    WindowReceipts window_receipts{};
-    bool source_viewport_matches = true; // exact retained source geometry for this encoder
-    at1::dialogue_scene::Receipt side_balloon;
-    desktop_input::GeometryReceipt pointer_geometry;
     void (*render_wake)(){}; // captured before handing off this job
 
 };
@@ -905,8 +752,6 @@ struct State {
 State *g_state = nullptr;  // made at the first hand-over and never freed (a detached thread may still wait on it at exit)
 void (*render_wake)(){}; // render owner only; copied into each native job
 void drain();
-std::uint32_t g_blit[8] = {};             // present()'s picture parameters for the present pass, written by the next submit
-bool g_blit_pending = false;
 std::uint32_t g_blit_written[8] = {};
 bool g_blit_valid = false;
 }  // namespace post
@@ -1183,7 +1028,7 @@ void emit_all() {
     flush_batch();
 }
 
-void submit(At1HalTextureView present_view = nullptr, std::uint64_t present_frame = 0, At1HalTexture present_texture = nullptr);
+void submit();
 
 void flush_all() {
     emit_all();
@@ -1259,9 +1104,8 @@ struct LiveSubmissions {
     static constexpr unsigned limit = 2, capture_limit = 1;
 
     std::array<At1HalSubmissionIndex, limit> fences{};
-    At1HalSubmissionIndex last{}, completed{}, seal_index{};
-    std::uint64_t epoch{}, seal_frame{};
-    host_presentation::Clock::time_point seal_produced{};
+    At1HalSubmissionIndex last{}, completed{};
+    std::uint64_t epoch{};
     unsigned size = 0, next = 0;
     std::atomic<std::uint64_t> waits{0}, partial_retirements{0};
 
@@ -1269,8 +1113,7 @@ struct LiveSubmissions {
         g_window_payload_pool.clear();
         ++epoch;
         size=next=0;
-        last=completed=seal_index=seal_frame=0;
-        seal_produced={};
+        last=completed=0;
     }
 
     void retire_through(At1HalSubmissionIndex index) {
@@ -1313,29 +1156,18 @@ struct LiveSubmissions {
                 tail_trace::event("oldest-fence-index",frame,oldest,epoch,step.tail.begin,tail_trace::Clock::now());
         }
     }
-    // Render owner only after a nonblocking CPU handoff check. Reserve one
-    // credit for canonical work; neither motion nor a repeat waits on a fence.
-    bool try_spare(bool refresh_completion = false) {
-        if (g_present_capture.armed()) return false;
-        const auto optional_limit = limit-1;
-        // Motion also consumes exact source/draw/last-reader fences even
-        // when queue occupancy is below the limit; idle repeats don't.
-        if (refresh_completion || size >= optional_limit) collect();
-        if ((refresh_completion && size) || size >= optional_limit) poll();
-        return size < optional_limit;
-    }
 
     At1HalSubmissionIndex submit(At1HalCommandBuffer cmd, const char *route = "gpu", std::uint64_t frame = 0,
-                              std::uint64_t commands = 0, std::uint64_t motion_seal = 0) {
+                              std::uint64_t commands = 0) {
         if (!cmd) {
             ::ps2::terminal_log::report("[gpu] direct HAL recording failed: route=%s frame=%llu\n", route,
                 static_cast<unsigned long long>(frame));
             exit_failed_presentation();
         }
-        return submit(std::span(&cmd,1),route,frame,commands,motion_seal);
+        return submit(std::span(&cmd,1),route,frame,commands);
     }
     At1HalSubmissionIndex submit(std::span<const At1HalCommandBuffer> batch, const char *route, std::uint64_t frame,
-                              std::uint64_t commands = 0, std::uint64_t motion_seal = 0) {
+                              std::uint64_t commands = 0) {
         // HAL owns the submission fence. An error may have executed part of
         // the batch, so it cannot be retried or acknowledged as a picture.
         const LiveStep step{LiveStep::queue, route, frame, commands, size};
@@ -1352,7 +1184,6 @@ struct LiveSubmissions {
         if (tail_trace::range().first) [[unlikely]] draw_trace::pending().submit(g_device,fence,batch);
         last=fence;
         g_window_payload_pool.submitted(fence);
-        if (motion_seal) { seal_frame=motion_seal; seal_index=fence; seal_produced=host_presentation::Clock::now(); }
         fences[next] = fence;
         next = (next + 1) % limit;
         ++size;
@@ -1394,7 +1225,7 @@ void write_picture_uniform(const std::uint32_t (&words)[8]) {
 // present/release. Deliver opportunistic GPU receipts before CPU handoff;
 // for a surface job they are not a dependency of the actual present.
 void run(Job &j) {
-    const hitch_history::Scope job("submit-owner", j.trace_route, j.trace_frame, j.trace_commands, j.present_frame);
+    const hitch_history::Scope job("submit-owner", j.trace_route, j.trace_frame, j.trace_commands);
     require_live_device();
     const auto from = wt::g_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 
@@ -1407,42 +1238,14 @@ void run(Job &j) {
     }
     require_live_device();
     const auto frontier_queue = j.frontier_frame ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
-    const auto submission=g_live_submissions.submit(cmd, j.trace_route, j.trace_frame, j.trace_commands, j.motion_seal);
+    g_live_submissions.submit(cmd, j.trace_route, j.trace_frame, j.trace_commands);
     const auto frontier_end = j.frontier_frame ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
-    j.motion_seal=0;
 
     at1HalCommandBufferRelease(cmd);
     if (j.enc) at1HalEncoderRelease(j.enc);
 
-    if (!j.view) {
-
-        g_live_submissions.poll();
-    }
-    if (j.view) {
-        source_ledger.record("surface-post",j.present_frame,j.trace_frame);
-        require_live_device();
-        At1HalStatus status;
-        {
-            const LiveStep step{LiveStep::present, j.trace_route, j.trace_frame, 0, g_live_submissions.size};
-            status = at1HalSurfacePresent(g_surface);
-        }
-        const bool shown=require_presented(status, j.trace_route, j.present_frame);
-        acknowledge_present(j.present_frame,shown,j.window_receipts,j.source_viewport_matches,j.side_balloon,j.pointer_geometry);
-        if (g_present_capture.pending()) g_present_capture.complete(g_device, submission, shown);
-        at1HalTextureViewRelease(j.view);
-        at1HalTextureRelease(j.texture);
-
-        poll_finished_present();
-    } else if (j.present_frame) {
-        // A tracked presentation that lost its view must retire negatively;
-        // ordinary compute-only jobs are not failed presentation attempts.
-        acknowledge_present(j.present_frame, false,j.window_receipts);
-    }
-    j.present_frame = 0;
-    j.window_receipts={};
+    g_live_submissions.poll();
     j.enc = nullptr;
-    j.view = nullptr;
-    j.texture = nullptr;
     if (j.frontier_frame) {
         const auto ns=[](auto d) { return static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(d).count()); };
         std::fprintf(stderr,"[at1-gpu-frontier-post] frame=%llu serial=%llu begin=%lld end=%lld finish_ns=%lld queue_ns=%lld\n",
@@ -1526,8 +1329,8 @@ void request_idle_wake() {
 
 void drain() {
     // The render owner is the only caller that can hand off another job.
-    // Acquire of the idle state covers the finished queue work, texture
-    // releases and present receipts. It does not imply GPU completion.
+    // Acquire of the idle state covers the submitted resource work.
+    // It does not imply GPU completion.
     if (try_idle()) return;
     wt::Scope s(wt::kDrain);
     const tail_trace::Scope tail("worker-drain", tail_trace::source_frame, g_state->job.trace_frame, g_state->job.trace_commands);
@@ -1543,7 +1346,7 @@ Job &slot() {
     if (!g_state) {
         g_state = new State;
         std::thread(loop).detach();
-        std::atexit([] { drain(); });  // the last picture is submitted before the library is torn down
+        std::atexit([] { drain(); });
     }
     return g_state->job;
 }
@@ -1629,334 +1432,37 @@ At1HalDescriptorSet make_blit_group(At1HalTextureView texture) {
     return at1HalDeviceCreateDescriptorSet(g_device,&descriptor);
 }
 
-using MotionFence = ::at1::vulkan_scene::MotionFence;
-bool motion_window_aperture(const RetainedPicture &,const RetainedPicture &,at1::ui_coordinates::DisplayMetrics);
-bool motion_window_pair(const RetainedPicture &,const RetainedPicture &,at1::ui_coordinates::DisplayMetrics);
-namespace motion {
-// The recipe stays with the render owner. Only the command buffer that
-// recorded its exact SceneSeal is allowed to return an indexed receipt.
-std::optional<hw::SceneMotionFrame> recipe;
-std::uint64_t request{}, layout{};
-std::unique_ptr<SceneMotionOutput> output;
-const host_presentation::SourceAckSelection &trace_selection() {
-    static const auto selection=[] {
-        const auto *value=std::getenv("AT1_MOTION_PRESENT_TRACE");
-        return value ? host_presentation::SourceAckSelection::parse(value) : host_presentation::SourceAckSelection{};
-    }();
-    return selection;
-}
-
-struct MidpointTurn {
-    host_presentation::PairMidpoint plan;
-    std::uint64_t after{};
-    bool presented{}, yielded{};
-} midpoint;
-At1HalDevice owner{};
-struct Blit {
-    RetainedPicture picture{};
-    std::unique_ptr<std::remove_pointer_t<At1HalDescriptorSet>,decltype(&at1HalDescriptorSetRelease)> group{nullptr,at1HalDescriptorSetRelease};
-    At1HalDescriptorSet binding() const { return group.get(); }
-} left, right, last_interior;
-struct HeldPictures {
-    std::array<RetainedPicture,::at1::scene_motion::max_held_sources> pictures{};
-    std::array<PresentationClock::time_point,::at1::scene_motion::max_held_sources> deadlines() const {
-        std::array<PresentationClock::time_point,::at1::scene_motion::max_held_sources> result{};
-        for (unsigned i=0;i<pictures.size();++i) result[i]=pictures[i].motion_deadline;
-        return result;
-    }
-    const RetainedPicture *find(std::uint64_t token) const {
-        if (token) for (const auto &picture:pictures) if (picture.frame==token) return &picture;
-        return nullptr;
-    }
-    const RetainedPicture *at(PresentationClock::time_point deadline) const {
-        const RetainedPicture *latest=nullptr;
-        for (const auto &picture:pictures)
-            if (picture.frame && picture.motion_deadline<=deadline) latest=&picture;
-        return latest;
-    }
-} held_world;
-struct Certificate {
-    hw::SceneMotionFrame sealed;
-    Blit blit;
-    MotionFence fence;
-    PresentationClock::time_point produced;
-};
-std::array<Certificate,delayed_source_capacity> future;
-std::size_t future_count{};
-SceneMotionOutput::Lease last_interior_target;
-std::uint64_t admitted{}, refused{}, shown{}, expired_acquire{};
-struct PresentedPose {
-    std::uint64_t before,after,held;
-    long long deadline_ns,shown_ns;
-    unsigned hz,ordinal;
-};
-
-void write_presented_pose(const PresentedPose &pose) {
-    std::fprintf(stderr,"[motion-output] hz=%u before=%llu after=%llu slot=%u deadline_ns=%lld shown_ns=%lld\n",
-        pose.hz,(unsigned long long)pose.before,(unsigned long long)pose.after,pose.ordinal,
-        pose.deadline_ns,pose.shown_ns);
-    if (pose.held)
-        std::fprintf(stderr,"[motion-output] held=%llu before=%llu after=%llu slot=%u deadline_ns=%lld shown_ns=%lld\n",
-            (unsigned long long)pose.held,(unsigned long long)pose.before,(unsigned long long)pose.after,pose.ordinal,
-            pose.deadline_ns,pose.shown_ns);
-}
-
-// Match the source journal's 36,000 transport ticks, with room for five
-// intermediate poses per tick on the 360 Hz grid. The render owner writes
-// and retires this opt-in journal, including when the submit worker is active.
-class PresentedPoseJournal {
-    std::array<PresentedPose,180'000> entries_;
-    std::size_t size_{};
-    bool overflow_{},closed_{};
-public:
-    void push(const PresentedPose &pose) {
-        if (closed_) return;
-        if (size_<entries_.size()) entries_[size_++]=pose;
-        else overflow_=true;
-    }
-    void finish() {
-        if (closed_) return;
-        closed_=true;
-        for (const auto &pose:std::span(entries_).first(size_)) write_presented_pose(pose);
-        if (overflow_) std::fputs("[motion-output-overflow]\n",stderr);
-    }
-};
-PresentedPoseJournal *presented_pose_journal() {
-    if (!host_presentation::source_ack_route()) return nullptr;
-    static PresentedPoseJournal journal;
-    return &journal;
-}
-std::uint64_t offered{}, no_candidate{}, seal_refused{};
-struct ReceiptTotals {
-    std::uint64_t certified{}, paired{}, missed_natural{}, published_late{}, spare_midpoints{};
-    enum Turn { offered_turn, cap_blocked, queue_blocked, source_fence, draw_fence, count };
-    std::array<std::uint64_t,count> turns{};
-    std::uint64_t record_attempted{}, record_expired{}, draw_submitted{}, blit_submitted{};
-    void turn(std::uint64_t after,unsigned ordinal,Turn reason) {
-        if (after!=last_) { last_=after; seen_={}; }
-        if (!(seen_[ordinal-1] & (1u<<reason))) {
-            seen_[ordinal-1] |= 1u<<reason;
-            ++turns[reason];
-        }
-    }
-private:
-    std::uint64_t last_{};
-    std::array<unsigned,::at1::scene_motion::max_interior_slots> seen_{};
-} totals;
-
-bool trace(std::uint64_t before) {
-    // Observability only: never decides whether a pose may render/present.
-    return trace_selection().includes(before);
-}
-
-std::int64_t ns(PresentationClock::time_point t) {
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();
-}
-PresentationClock::time_point time(std::int64_t n) {
-    return PresentationClock::time_point(std::chrono::duration_cast<PresentationClock::duration>(std::chrono::nanoseconds(n)));
-}
-MotionFence completed() { return {g_live_submissions.epoch,g_live_submissions.completed}; }
-void clear() noexcept {
+namespace visual {
+std::unique_ptr<VisualSceneOutput> output;
+host_presentation::VisualClock clock;
+std::uint64_t request{}, layout{}, rendered{}, shown{};
+::at1::vulkan_scene::VisualTarget::Lease source_target;
+using Fence=::at1::vulkan_scene::VisualFence;
+Fence completed() { return {g_live_submissions.epoch,g_live_submissions.completed}; }
+void reset() {
     if (output) output->reset();
-    midpoint={};
-    recipe.reset();
-    request=layout=0;
-    left={}; right={}; held_world={}; last_interior={};
-    last_interior_target.reset();
-    while (future_count) future[--future_count]={};
-    g_picture.motion_deadline={};
-    for (auto &source:g_delayed_sources) source.picture.motion_deadline={};
+    source_target.reset();
+    clock.reset();
+    request=0;
 }
-bool enabled() {
-    return g_scheduled_presentation && g_scheduled_window_visible && !g_overlay.on &&
-           host_presentation::source_edge.motion_hz() && !g_present_capture.armed();
-}
-bool held(const RetainedPicture &picture, PresentationClock::time_point now) {
-    return picture.motion_deadline!=PresentationClock::time_point{} && now<picture.motion_deadline && enabled() &&
-           host_presentation::source_edge.motion_deadline(picture.frame)==picture.motion_deadline;
-}
-bool needs_inline_acquire(const RetainedPicture &picture) {
-    if (!enabled() || picture.motion_deadline==PresentationClock::time_point{} ||
-        host_presentation::source_edge.motion_deadline(picture.frame)!=picture.motion_deadline) return false;
-    const auto exact_picture=[&](const RetainedPicture &source) {
-        return source.frame==picture.frame && source.revision==picture.revision &&
-               source.motion_deadline==picture.motion_deadline;
-    };
-    const auto *held_source=held_world.find(picture.frame);
-    if ((left.binding() && exact_picture(left.picture)) || (right.binding() && exact_picture(right.picture)) ||
-        (held_source && exact_picture(*held_source))) return true;
-    return std::ranges::any_of(std::span(future).first(future_count),[&](const Certificate &pending) {
-        return pending.fence.epoch==g_live_submissions.epoch && exact_picture(pending.blit.picture);
-    });
-}
-// The immutable source lease and its indexed fence can wait independently of
-// the pair on screen. An early C cannot evict still-live A–B output slots.
-void stage() {
-    if (!recipe) return;
-    auto sealed=std::exchange(recipe,std::nullopt);
-    if (!enabled() || g_picture.motion_deadline==PresentationClock::time_point{} ||
-        !sealed->target || !sealed->continuity || sealed->picture!=g_picture.frame ||
-        sealed->picture!=g_live_submissions.seal_frame ||
-        !g_scene_texture.group || sealed->target->color()!=g_scene_texture.texture.color ||
-        sealed->layout!=sealed->target->layout().generation || future_count==future.size()) {
-        ++refused;
-        return;
+void publish() {
+    if (const auto frame=std::exchange(request,0)) {
+        if (auto publication=hw::take_visual_scene(frame,layout,g_picture.publication.time_ns)) {
+            if (!output) output=std::make_unique<VisualSceneOutput>(g_device,std::max(3u,LiveSubmissions::limit));
+            source_target=publication->target;
+            if (!output->publish(std::move(publication->scene),publication->target))
+                throw std::runtime_error("invalid visual scene publication");
+        } else {
+            if (g_scene_texture.texture.requires_visual_scene)
+                throw std::runtime_error("native world surface has no visual owner publication");
+            // A discrete image can replace a world in the very same native
+            // surface. Classification comes from its owner, never color identity.
+            if (output) output->reset();
+            source_target.reset();
+        }
     }
-    auto &next=future[future_count++];
-    next.sealed=std::move(*sealed);
-    next.blit.picture=g_picture;
-    at1HalDescriptorSetAddRef(g_scene_texture.group);
-    next.blit.group.reset(g_scene_texture.group);
-    next.fence={g_live_submissions.epoch,g_live_submissions.seal_index};
-    next.produced=g_live_submissions.seal_produced;
 }
-
-void publish() try {
-    namespace hp=host_presentation;
-    if (!enabled()) return;
-    stage();
-    while (future_count) {
-        const auto observed=PresentationClock::now();
-        if (output && output->paired() && held(right.picture,observed)) return;
-        auto next=std::move(future.front());
-        for (std::size_t i=1;i<future_count;++i) future[i-1]=std::move(future[i]);
-        future[--future_count]={};
-        auto &sealed=next.sealed;
-        const auto &picture=next.blit.picture;
-        const auto ledger_front=source_ledger.enabled() ? pending_original_frame() : 0;
-        const auto ledger_due=source_ledger.includes(ledger_front)
-            ? hp::source_edge.motion_deadline(ledger_front) : PresentationClock::time_point{};
-        const auto timing=hp::source_edge.motion_timing(sealed.picture);
-        const auto deadline=timing.deadline;
-        if (deadline!=picture.motion_deadline || next.fence.epoch!=g_live_submissions.epoch) {
-            ++refused;
-            continue;
-        }
-        if (observed>=deadline) ++totals.published_late;
-        if (!output || owner!=g_device) {
-            output=std::make_unique<SceneMotionOutput>(g_device);
-            owner=g_device;
-        }
-                held_world={};
-        last_interior={};
-        last_interior_target.reset();
-        std::array<::at1::vulkan_scene::HeldWorldSource,::at1::scene_motion::max_held_sources> transport{};
-        const auto display=at1::window_ui::display();
-        const char *held_proof=nullptr;
-        if (sealed.held_world_source) {
-            held_proof="transport-gap";
-            const auto first=right.picture.frame;
-            if (output->right().target && first && sealed.held_world_source>first &&
-                sealed.held_world_source-first<=transport.size() && sealed.held_world_source==sealed.picture-1) {
-                const RetainedPicture *preceding=&right.picture;
-                held_proof=nullptr;
-                for (unsigned i=0;i<sealed.held_world_source-first;++i) {
-                    const auto *middle=find_retained_source(first+i+1);
-                    if (!middle) held_proof="no-retained-transport";
-                    else if (middle->held_world_of!=preceding->frame ||
-                             middle->held_world_color!=output->right().target->color()) held_proof="world-color";
-                    else if (hp::source_edge.motion_deadline(middle->frame)!=middle->motion_deadline) held_proof="transport-deadline";
-                    else if (!motion_window_aperture(*preceding,*middle,display)) held_proof="window-layer";
-                    if (held_proof) break;
-                    transport[i]={middle->frame,ns(middle->motion_deadline),middle->motion_timeline,middle->held_world_color};
-                    held_world.pictures[i]=*middle;
-                    preceding=middle;
-                }
-                if (!held_proof && !motion_window_aperture(*preceding,picture,display)) held_proof="window-layer";
-            }
-            if (held_proof) { transport={};held_world={}; }
-            else held_proof="matched";
-        }
-        const ::at1::vulkan_scene::MotionSource source{sealed.picture,ns(deadline),next.fence,sealed.target,
-            ns(next.produced),picture.motion_timeline,transport};
-        if (held_proof && trace(source.token)) [[unlikely]] {
-            const auto &previous=output->right();
-            std::fprintf(stderr,"[motion-transport] before=%llu held=%llu after=%llu proof=%s pending=%llu"
-                " host=%lld/%lld/%lld ee=%lld/%lld/%lld epoch=%llu/%llu/%llu non_alias=%u\n",
-                (unsigned long long)previous.token,(unsigned long long)sealed.held_world_source,
-                (unsigned long long)source.token,held_proof,(unsigned long long)pending_original_frame(),
-                (long long)previous.deadline_ns,(long long)transport[0].deadline_ns,(long long)source.deadline_ns,
-                (long long)previous.timeline.time_ns,(long long)transport[0].timeline.time_ns,(long long)source.timeline.time_ns,
-                (unsigned long long)previous.timeline.epoch,(unsigned long long)transport[0].timeline.epoch,
-                (unsigned long long)source.timeline.epoch,unsigned(previous.target && previous.target->disjoint(*source.target)));
-        }
-        const ::at1::vulkan_scene::AuthoredPose pose{source.token,sealed.continuity,source.timeline.time_ns,source.target->layout(),
-            sealed.parts,::at1::vulkan_scene::TargetCoverage::complete};
-        // A late B is still an exact left endpoint, but cannot spend its own
-        // transport turn on optional matching or allocation.
-        const bool link_previous=PresentationClock::now()<deadline;
-        const bool certified=sealed.scene ? output->publish(source,std::move(sealed.scene),link_previous) :
-            output->publish(source,hw::scene_motion_renderer(),pose,sealed.group,{0,255,255});
-        if (!certified) { ++refused; output->reset(); left={}; right={}; continue; }
-        ++totals.certified;
-        const bool paired=output->paired();
-        totals.paired+=paired;
-        if (!paired) held_world={};
-        const auto hz=hp::source_edge.motion_hz();
-        const auto middle_deadlines=held_world.deadlines();
-        const bool reserve=paired && PresentationClock::now()<deadline;
-        const auto published=PresentationClock::now();
-        midpoint={};
-        const auto &a=output->left();
-        const bool shown=paired && g_last_native_source==a.token && right.picture.frame==a.token;
-        const bool missed=paired && !hp::nominal_motion_room(hz,right.picture.motion_deadline,deadline,published,
-            shown ? g_last_native_shown : right.picture.motion_deadline,middle_deadlines);
-        totals.missed_natural+=missed;
-        if (missed && reserve && shown && !transport[0] && pending_original_frame()==sealed.picture &&
-            motion_window_pair(right.picture,picture,display)) {
-            const auto plan=hp::pair_midpoint(hz,timing.nominal_period,time(a.produced_ns),next.produced,
-                g_last_native_shown,published,deadline,hp::boundary.deadline());
-            if (plan && hp::boundary.spare_before(plan.due,deadline) &&
-                output->arm_midpoint(ns(published),ns(plan.due),ns(plan.expires))) {
-                midpoint={plan,sealed.picture};
-                ++totals.spare_midpoints;
-            }
-        }
-        if (reserve) {
-            unsigned ordinals=midpoint.plan ? 1u : 0u;
-            if (!midpoint.plan) {
-                const auto first=right.picture.motion_deadline;
-                const auto show=shown ? g_last_native_shown : first;
-                const auto now=std::max(PresentationClock::now(),show);
-                unsigned ordinal=0;
-                for (;;) {
-                    const auto window=hp::motion_window(hz,first,deadline,show,now,ordinal,middle_deadlines);
-                    if (!window.ordinal) break;
-                    ordinal=window.ordinal;
-                    ordinals|=1u<<(ordinal-1);
-                }
-            }
-            const auto warming=ledger_due!=PresentationClock::time_point{}
-                ? PresentationClock::now() : PresentationClock::time_point{};
-            output->warm_banks(ordinals,completed(),[](At1HalTextureView view) {
-                return make_blit_group(view);
-            },hw::try_motion_allocation);
-            if (warming!=PresentationClock::time_point{})
-                source_ledger.record("optional-warm",ledger_front,sealed.picture,ledger_due,ordinals,warming);
-        }
-        left=std::move(right);
-        right=std::move(next.blit);
-        ++admitted;
-        if (ledger_due!=PresentationClock::time_point{})
-            source_ledger.record("optional-publish",ledger_front,sealed.picture,ledger_due,paired,observed);
-    }
-} catch (const std::bad_alloc &) { ++refused; clear(); }
-
-bool owns_held_source(std::uint64_t token,PresentationClock::time_point now) {
-    const auto *middle=held_world.find(token);
-    if (!middle || !output || !output->paired() ||
-        g_last_native_source!=left.picture.frame || !held(right.picture,now) ||
-        !motion_window_pair(left.picture,right.picture,at1::window_ui::display()) ||
-        !motion_window_aperture(left.picture,*middle,at1::window_ui::display())) return false;
-    // Never rewind a moving world to a transport hold. Before any motion
-    // actually shows, offer the exact held original if its first grid turn
-    // expired before a composite could be shown.
-    namespace hp=host_presentation;
-    return last_interior.binding() || now<middle->motion_deadline+
-        hp::motion_grid(hp::source_edge.motion_hz());
-}
-
-} // namespace motion
+} // namespace visual
 
 at1::window_ui::FittedViewport picture_viewport(const std::uint32_t *words) {
     return {static_cast<int>((g_surface_width - words[5]) / 2),
@@ -1969,35 +1475,9 @@ bool window_fits_drawable(at1::ui_coordinates::DisplayMetrics display) {
         display.drawable_width==int(g_surface_width) && display.drawable_height==int(g_surface_height);
 }
 
-bool motion_window_endpoint(const RetainedPicture &picture,at1::ui_coordinates::DisplayMetrics display) {
-    if (!window_fits_drawable(display) || !at1::window_ui::same_display(picture.window.display,display) ||
-        picture.window.layers[1] || picture.blit[5]>g_surface_width || picture.blit[6]>g_surface_height ||
-        !picture.blit[5] || !picture.blit[6]) return false;
-    const auto &hud=picture.window.visible_hud();
-    const auto &base=picture.window.encounter_base;
-    if (base && (!base->gpu || !base->gpu->group ||
-        (hud!=base && hud->packet.owner_epoch!=base->packet.owner_epoch))) return false;
-    return !hud || (g_window_pipeline && hud->gpu && hud->gpu->group &&
-                    at1::window_ui::hud_fitted_instances(display,picture_viewport(picture.blit)));
-}
-
-bool motion_window_aperture(const RetainedPicture &left,const RetainedPicture &right,
-                            at1::ui_coordinates::DisplayMetrics display) {
-    return motion_window_endpoint(left,display) && motion_window_endpoint(right,display) &&
-        left.aspect==right.aspect && left.blit[5]==right.blit[5] && left.blit[6]==right.blit[6];
-}
-
-bool motion_window_pair(const RetainedPicture &left,const RetainedPicture &right,
-                        at1::ui_coordinates::DisplayMetrics display) {
-    if (!motion_window_aperture(left,right,display)) return false;
-    const auto &a=left.window.visible_hud(), &b=right.window.visible_hud();
-    // Never match or blend payloads. A continuous HUD owner may change them
-    // each source; every interior uses the immutable left sample until B.
-    return a && b ? a->packet.owner_epoch==b->packet.owner_epoch : !a && !b;
-}
-
 WindowReceipts encode_picture(At1HalEncoder enc,At1HalTexture present_texture,At1HalTextureView present_view,const RetainedPicture &picture,
-                              const std::uint32_t (&words)[8],At1HalDescriptorSet retained_group = nullptr,bool canonical = true) {
+                              const std::uint32_t (&words)[8],At1HalDescriptorSet retained_group,
+                              std::uint64_t &content_key) {
     wt::Scope s(wt::kRenderPass);
     At1HalRenderPassColorAttachment color = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     color.view = present_view;
@@ -2017,8 +1497,16 @@ WindowReceipts encode_picture(At1HalEncoder enc,At1HalTexture present_texture,At
     at1HalRenderPassSetDescriptorSet(rp, 0, retained_group ? retained_group :
         g_scene_texture.group, 0, nullptr);
     at1HalRenderPassDraw(rp, 3, 1, 0, 0);
-    const auto receipts=encode_window_ui(rp,picture.window,rect,canonical);
-    if (canonical && g_overlay.on && g_overlay.group && g_surface_width && g_surface_height) {
+    std::uint64_t window_content{};
+    const auto receipts=encode_window_ui(rp,picture.window,rect,&window_content);
+    at1::VisualContent content;
+    content.add(content_key);content.add(words[0]);content.add(words[1]);
+    content.add(words[5]);content.add(words[6]);content.add(words[7]);content.add(window_content);
+    content.add(g_surface_width);content.add(g_surface_height);
+    const bool overlay_drawn=g_overlay.on && g_overlay.group && g_surface_width && g_surface_height;
+    content.add(overlay_drawn);
+    if (overlay_drawn) {
+        content.add(g_overlay.content_key);
         // the panel's own rectangle, cut to the window (a window made smaller than the panel shows its top left part)
         const std::uint32_t ox = std::min(g_overlay.x, g_surface_width - 1), oy = std::min(g_overlay.y, g_surface_height - 1);
         const std::uint32_t ow = std::min(g_overlay.width, g_surface_width - ox), oh = std::min(g_overlay.height, g_surface_height - oy);
@@ -2030,76 +1518,10 @@ WindowReceipts encode_picture(At1HalEncoder enc,At1HalTexture present_texture,At
     }
     at1HalRenderPassEnd(rp);
     at1HalRenderPassRelease(rp);
-    if (canonical && &picture==&g_picture && g_present_capture.armed())
+    content_key=content_key && window_content && (!overlay_drawn || g_overlay.content_key) ? content.key() : 0;
+    if (&picture==&g_picture && g_present_capture.armed())
         g_present_capture.encode(g_device,enc,present_texture,picture.capture_frame,words,g_video_limits.maxBufferSize);
     return receipts;
-}
-
-// Even if the display changed during acquire, finish that drawable with the
-// complete original left picture, without a second source/window receipt.
-bool encode_motion_picture(At1HalEncoder enc,At1HalTextureView view,
-                           const RetainedPicture &left,const RetainedPicture &right,
-                           At1HalDescriptorSet left_group,At1HalDescriptorSet interior_group,
-                           const RetainedPicture *middle=nullptr,WindowReceipts *receipts=nullptr,
-                           const motion::Blit *last=nullptr) {
-    const auto display=at1::window_ui::display();
-    // A verified transport tick can have the only HUD layer in the pair.
-    // Its payload is sampled intact at its exact deadline.
-    const bool fresh=interior_group && motion_window_pair(left,right,display) &&
-        (!middle || motion_window_aperture(left,*middle,display));
-    const auto &picture=fresh ? (middle ? *middle : left) : (last ? last->picture : left);
-    auto tickets=encode_picture(enc,nullptr,view,picture,left.blit,fresh ? interior_group : (last ? last->binding() : left_group),
-        fresh && middle && receipts);
-    if (receipts) *receipts=tickets;
-    return fresh;
-}
-
-
-void fill_post_picture(post::Job &j, At1HalTexture texture, At1HalTextureView view, std::uint64_t frame) {
-    j.view = view;
-    j.texture = texture;
-    j.present_frame = view ? frame : 0;
-    j.window_receipts = g_encoded_window_receipts;
-    j.source_viewport_matches = !view || g_picture.source_viewport_matches;
-    j.side_balloon=view ? g_picture.side_balloon : at1::dialogue_scene::Receipt{};
-    j.pointer_geometry=view ? g_picture.pointer_geometry : desktop_input::GeometryReceipt{};
-}
-
-void write_blit() {
-    if (!post::g_blit_pending) return;
-    post::write_picture_uniform(post::g_blit);
-    post::g_blit_pending = false;
-}
-
-// Present an already sealed source. Its scene copy precedes this submit on
-// the same queue; pending native recording belongs
-// to the next source. Do not stage it or make it share the swapchain command
-// buffer, or retire its source and image leases here.
-void submit_retained_picture(At1HalTexture texture,At1HalTextureView view,std::uint64_t frame,
-                             const RetainedPicture &picture,At1HalDescriptorSet retained_group) {
-    // The caller admitted this surface before acquire and owns the idle handoff.
-    require_live_device();
-    hw::memlog_tick(g_device,g_live_submissions.last,frame_count());
-    write_blit();
-    At1HalEncoder enc;
-    {
-        wt::Scope s(wt::kEncoder);
-        enc = at1HalBeginEncoding(g_device);
-    }
-    g_encoded_window_receipts=encode_picture(enc,texture,view,picture,post::g_blit,retained_group);
-    if (wt::g_on) ++wt::g_submits;
-    ++g_submits;
-    auto &j = post::slot();
-    j.enc = enc;
-    j.motion_seal = 0;
-    j.trace_route = "retained-post";
-    j.trace_frame = picture.frame;
-    j.trace_commands = 0;
-    fill_post_picture(j,texture,view,frame);
-    j.source_viewport_matches=picture.source_viewport_matches;
-    j.side_balloon=picture.side_balloon;
-    j.pointer_geometry=picture.pointer_geometry;
-    post::go();
 }
 
 // Opt-in CPU wall-clock census for at most three adjacent native source markers.
@@ -2177,12 +1599,10 @@ struct EncodeFrontierTrace {
     }
 };
 
-void submit(At1HalTextureView present_view, std::uint64_t present_frame, At1HalTexture present_texture) {
+void submit() {
     require_live_device();
-    if (g_commands.empty() && !present_view
-        && !hw::scene_pending()
-        ) {
-        post::g_blit_pending = false;
+    if (g_commands.empty() && !hw::scene_pending()) {
+        visual::publish();
         return;
     }
     std::optional<draw_trace::Current> draw_scope;
@@ -2190,17 +1610,12 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame, At1HalT
         draw_scope.emplace(draw_trace::source_frame);
     const auto trace_frame = tail_trace::range().first || hitch_history::enabled() ? tail_trace::source_frame :
         LiveStep::threshold_ms() ? frame_count() : 0;
-    const tail_trace::Scope source_submit("host-submit",trace_frame,g_commands.size(),present_view != nullptr);
+    const tail_trace::Scope source_submit("host-submit",trace_frame,g_commands.size());
 
     post::drain(); // reuse shared GPU command and surface state only after handoff
     hw::memlog_tick(g_device,g_live_submissions.last,frame_count());
-    // Surface submissions already reserved a credit before acquiring their
-    // drawable. Exact capture reserves before allocating its readback.
-    const bool capture = g_present_capture.armed();
-    if (!present_view && capture) g_live_submissions.admit("source",trace_frame);
     cache_flush_writes();
     g_layered_ink.flush();
-    if (!present_view) post::g_blit_pending = false; // the sealed tuple lives in g_picture, not in the GPU uniform
     bool card_work;
     {
         ensure_capacity();
@@ -2213,17 +1628,13 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame, At1HalT
             g_hitch_now.groups[c.pipeline] += static_cast<std::uint64_t>(c.x) * c.y;
         }
         g_hitch_now.arena_bytes += g_arena.size() * 4;
-        ++g_hitch_now.submits;
-
     }
     std::optional<EncodeFrontierTrace> frontier;
     const auto source = tail_trace::source_frame;
     if (EncodeFrontierTrace::admit(source)) frontier.emplace(source,g_serial);
     auto *const trace = frontier ? &*frontier : nullptr;
-    write_blit();
     upload_data();
     wt::write(g_device, g_params, 0, g_param_records.data(), g_param_records.size() * kParamStride);
-    if (wt::g_on) ++wt::g_submits;
     At1HalEncoder enc;
     {
         wt::Scope s(wt::kEncoder);
@@ -2231,7 +1642,6 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame, At1HalT
     }
     const auto tail_encode_from = tail_trace::includes(trace_frame) ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     if (trace) { trace->async=true; trace->begin=EncodeFrontierTrace::Clock::now(); }
-    ++g_submits;
     const auto scene_begin=trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
     if(card_work) {
         hw::scene_encode(enc,~0u,g_group);
@@ -2242,13 +1652,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame, At1HalT
     }
     if(trace) {trace->phases[EncodeFrontierTrace::scene].wall=EncodeFrontierTrace::Clock::now()-scene_begin;trace->phases[EncodeFrontierTrace::scene].calls=1;}
     const auto suffix_begin=trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
-    std::uint64_t motion_seal{};
-    if(const auto requested=std::exchange(motion::request,0)) {
-        if(card_work)motion::recipe=hw::take_scene_motion(requested,motion::layout);
-        if(motion::recipe)motion_seal=requested;
-        else {++motion::refused;++motion::seal_refused;}
-    }
-    g_encoded_window_receipts=present_view ? encode_picture(enc,present_texture,present_view,g_picture,post::g_blit) : WindowReceipts{};
+    visual::publish();
     if (trace)
         trace->phases[EncodeFrontierTrace::suffix].wall=EncodeFrontierTrace::Clock::now()-suffix_begin
 ;
@@ -2257,19 +1661,27 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame, At1HalT
         const auto end=tail_trace::Clock::now();
         tail_trace::event("host-encode",trace_frame,g_commands.size(),card_work,tail_encode_from,end);
     }
-    // Recording is independent of older submissions. Admission still precedes
-    // the single handoff, so recording never adds another queued source.
-    if (!present_view && !capture) g_live_submissions.admit("source",trace_frame);
+    // Publishing owner channels and the ordered composition can be CPU-only.
+    // QueueWriteBuffer stages immutable copies for the next real submission;
+    // no empty command buffer, GPU credit or fence is needed for an EE tick.
+    if (!card_work || !hw::scene_encoded_work()) {
+        at1HalEncoderRelease(enc);
+        if(card_work)hw::scene_submitted();
+        g_commands.clear();g_param_records.clear();g_arena.clear();++g_serial;
+        return;
+    }
+    g_live_submissions.admit("resource",trace_frame);
+    ++g_submits;
+    if(wt::g_on)++wt::g_submits;
+    if(ps2::hitch::on())++g_hitch_now.submits;
     if (card_work) hw::scene_submitted();
-    post::Job &j = post::slot();
-    j.enc = enc;
-    j.trace_route = card_work ? "source-scene-post" : "source-post";
-    j.trace_frame = trace_frame;
-    j.trace_commands = g_commands.size();
-    j.frontier_frame = trace ? trace->frame : 0;
-    j.frontier_serial = trace ? trace->serial : 0;
-    j.motion_seal=motion_seal;
-    fill_post_picture(j,present_texture,present_view,present_frame);
+    auto &j=post::slot();
+    j.enc=enc;
+    j.trace_route="source-scene-post";
+    j.trace_frame=trace_frame;
+    j.trace_commands=g_commands.size();
+    j.frontier_frame=trace ? trace->frame : 0;
+    j.frontier_serial=trace ? trace->serial : 0;
     post::go();
     g_commands.clear();
     ++g_serial;
@@ -2663,6 +2075,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         hc.startup_canvas_module=module.get();
         g_pc_scene = hw::scene_init(hc);
         if (!g_pc_scene) throw std::runtime_error("native PC scene initialization failed");
+        hw::scene_visual_reset();
         const auto authored_ready=hw::authored_scene_init(g_device);
         if (!authored_ready)
             throw std::runtime_error("native scene material pipeline initialization failed");
@@ -2725,7 +2138,7 @@ bool resident_ink_stream(const at1::native_ui::Canvas &canvas,std::vector<std::u
     // Ring pressure can only retire older GPU reads at a submit boundary.
     // Re-resolve every glyph after that boundary; no stale atlas offset and
     // no dense/legacy draw on a miss.
-    flush_all();submit(nullptr);
+    flush_all();submit();
     return at1::native_ui::make_ink_stream(canvas,resolve,words);
 }
 }
@@ -2832,6 +2245,7 @@ bool draw_battle_numbers(const State &state, const at1::battle_numbers::Draw &dr
     native_ui_bridge::Target target;
     try {
         if (!compose_battle_numbers(draw,*atlas->image,*atlas->palette,canvas)) return refuse("number-canvas");
+        canvas.visual_owner={at1::native_ui::VisualProducer::battle_numbers,draw.source_owner,draw.party_ordinal};
         if (!native_ui_bridge::admit(effective,canvas,target,reason)) return false;
     } catch (const std::bad_alloc &) { return refuse("number-allocation"); }
     // Every fallible source check is complete. The ordinary native canvas
@@ -2896,11 +2310,14 @@ bool prepare_window_ui_programs(std::span<SurfacePrograms> programs) {
     return g_window_layout && create_surface_programs(kWindowUiShader,g_window_layout,programs,&SurfacePrograms::window,true);
 }
 WindowReceipts encode_window_ui(At1HalRenderPass pass,const WindowPicture &window,
-                                at1::window_ui::FittedViewport fitted,bool canonical) {
+                                at1::window_ui::FittedViewport fitted,std::uint64_t *content_key) {
     WindowReceipts receipts{};
-    if((!window.visible_hud() && (!canonical || !window.layers[1])) ||
+    at1::VisualContent content;
+    bool known=true;
+    if(content_key)*content_key=content.key(); // No visible window layers is known empty content.
+    if((!window.visible_hud() && !window.layers[1]) ||
        !g_window_pipeline || !window_fits_drawable(window.display) ||
-       (canonical && !at1::window_ui::same_display(window.display,at1::window_ui::display())))return receipts;
+       !at1::window_ui::same_display(window.display,at1::window_ui::display()))return receipts;
     std::optional<bool> previous_hud;
     At1HalDescriptorSet previous_group{};
     const auto draw=[&](const WindowLayer &layer,unsigned draws) {
@@ -2923,18 +2340,21 @@ WindowReceipts encode_window_ui(At1HalRenderPass pass,const WindowPicture &windo
             at1HalRenderPassSetDescriptorSet(pass,0,previous_group=layer.gpu->group,0,nullptr);
         g_window_payload_pool.record(layer.gpu.get());
         at1HalRenderPassDraw(pass,6,draws,0,*instances);
+        known=known && layer.content_revision;
+        content.add(layer.content_revision);content.add(draws);content.add(hud);content.add(*instances);
         return true;
     };
     // Borrow only the authored base. Its previous overlays are outside the
     // draw prefix, and the base cannot produce a canonical UI receipt.
     if (const auto &base=window.encounter_base; base && !g_overlay.on)
         draw(*base,base->packet.encounter_base_draws);
-    const auto count=canonical ? window.layers.size() : 1u;
+    const auto count=window.layers.size();
     for(unsigned i=0;i<count;++i) {
         const auto &layer=window.layers[i];
         if (!layer || !draw(*layer,unsigned(layer->packet.draws.size()))) continue;
-        if(canonical)receipts[i]={layer->packet.frame,layer->packet.space.display.revision,layer->packet.owner_epoch,layer->packet.layer};
+        receipts[i]={layer->packet.frame,layer->packet.space.display.revision,layer->packet.owner_epoch,layer->packet.layer};
     }
+    if(content_key)*content_key=known ? content.key() : 0;
     return receipts;
 }
 }
@@ -2960,6 +2380,7 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
         if(shown && shown->packet.space==packet.space && shown->packet.draws==packet.draws && shown->packet.atlas==packet.atlas) {
             auto layer=std::make_shared<WindowLayer>();
             layer->packet=std::move(packet);layer->gpu=shown->gpu;
+            layer->content_revision=shown->content_revision;
             return g_window_pictures.stage(std::move(layer)) || refuse("window-source-retired");
         }
         if(auto *pending=g_window_pictures.pending_hud(packet);
@@ -2974,7 +2395,8 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
                 packet.atlas.visit(pixels,[&](std::size_t offset,std::span<const std::uint32_t> block){
                     at1HalUploadBuffer(g_device,pending->gpu->atlas,offset*sizeof(std::uint32_t),block.data(),block.size_bytes());
                 });
-            pending->packet=std::move(packet);return true;
+            pending->packet=std::move(packet);
+            pending->content_revision=++g_window_content_revision;return true;
         }
         auto layer=std::make_shared<WindowLayer>();layer->packet=std::move(packet);
         const bool pooled=canvas.layer==at1::window_ui::Layer::hud;
@@ -3018,6 +2440,7 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
         // A late/dropped source cannot overwrite a retained page. Once sealed
         // a layer is immutable; an encoded async job owns its references.
         layer->gpu=std::move(payload);
+        layer->content_revision=++g_window_content_revision;
         if(!g_window_pictures.stage(std::move(layer)))return refuse("window-source-retired");
         return true;
     } catch(const std::bad_alloc &) {return refuse("window-payload-allocation");}
@@ -3416,11 +2839,11 @@ void draw_world_geometry(const State &state,const scene_source::WorldDraw &sourc
 
 }
 
-void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes) {
+void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired) {
     // Finish prior ordered source-value preparation before removing its live
     // resource key. Retained frame leases continue to own the encoded buffers.
     flush_all();
-    hw::scene_world_retire_range(begin,bytes);
+    hw::scene_world_retire_range(begin,bytes,retired);
 }
 
 void prepare_world_geometry(const scene_source::WorldMeshResource &source) {
@@ -3700,121 +3123,6 @@ void stats() {
 namespace {
 // Waiting for an available FIFO image stays off the render and submit
 // owners. Only the render owner touches live credits or presents.
-class RetainedAcquire {
-    enum Phase : std::uint32_t { idle, acquiring, available, stopping };
-public:
-    struct Key {
-        At1HalSurface surface{};
-        std::uint64_t token{}, revision{}, frame{}, clock_epoch{};
-        bool operator==(const Key &) const = default;
-    };
-    struct Result {
-        At1HalSurfaceTexture drawable = AT1_HAL_SURFACE_TEXTURE_INIT;
-        double ms{};
-    };
-
-    ~RetainedAcquire() { stop(); }
-
-    void stop() {
-        cancel();
-        if (worker.joinable()) {
-            phase.store(stopping,std::memory_order_release);
-            phase.notify_one();
-            worker.join();
-            phase.store(idle,std::memory_order_release);
-        }
-    }
-
-    bool active() const { return phase.load(std::memory_order_acquire)!=idle; }
-    bool ready() const { return phase.load(std::memory_order_acquire)==available; }
-    Key key() const { return request; }
-    PresentationClock::time_point source_cap() const { return original_due; }
-    bool needs_configuration() const { return surface_recovery_pending(); }
-
-    void start(Key key,void (*wake)(),PresentationClock::time_point source_due) {
-        if (!worker.joinable()) worker=std::thread([this] { run(); });
-        request=key;
-        original_due=source_due;
-        completion=wake;
-        phase.store(acquiring,std::memory_order_release);
-        phase.notify_one();
-    }
-
-    Result take() {
-        auto value=std::exchange(result,{});
-        phase.store(idle,std::memory_order_release);
-        return value;
-    }
-
-    void cancel() {
-        if (!active()) return;
-        phase.wait(acquiring,std::memory_order_acquire);
-        if (!ready()) return;
-        const auto cancelled=take();
-        note_surface_acquire(cancelled.drawable.status);
-        // Native swapchain maintenance releases an unused acquisition on
-        // its exact completion fence; the swapchain remains usable.
-        if (cancelled.drawable.texture) at1HalTextureRelease(cancelled.drawable.texture);
-    }
-
-    void wait_slice() {
-#ifdef _WIN32
-        auto old=std::uint32_t(acquiring);
-        post::WaitOnAddress(&phase,&old,sizeof old,1);
-#else
-        std::this_thread::yield();
-#endif
-    }
-
-private:
-    void run() {
-        for (;;) {
-            const auto state=phase.load(std::memory_order_acquire);
-            if (state==stopping) return;
-            if (state!=acquiring) {
-                phase.wait(state,std::memory_order_acquire);
-                continue;
-            }
-            const auto job=request;
-            const auto notify=completion;
-            const auto begin=tail_trace::Clock::now();
-            {
-                const hitch_history::Scope acquire("acquire", "acquire-worker", job.frame, job.revision, job.clock_epoch);
-                at1HalSurfaceGetCurrentTexture(job.surface,true,&result.drawable);
-            }
-            const auto end=tail_trace::Clock::now();
-            result.ms=std::chrono::duration<double,std::milli>(end-begin).count();
-            if (tail_trace::includes(job.frame))
-                tail_trace::event("acquire",job.frame,0,0,begin,end);
-            phase.store(available,std::memory_order_release);
-            phase.notify_all();
-#ifdef _WIN32
-            post::WakeByAddressSingle(&phase);
-#endif
-            notify();
-        }
-    }
-
-    Key request;
-    PresentationClock::time_point original_due{};
-    Result result;
-    void (*completion)(){};
-    std::atomic<std::uint32_t> phase{idle};
-    std::thread worker;
-} retained_acquire;
-
-RetainedAcquire::Key retained_acquire_key(const RetainedPicture &picture,bool original) {
-    return {g_surface,pending_original_token(),picture.revision,picture.frame,
-            original ? picture.original_timing.epoch : 0};
-}
-
-bool can_start_retained_acquire(const RetainedAcquire::Key &key) {
-    static const bool plain_acquire=!std::getenv("PS2_PRESENT_FAKE");
-    return g_scheduled_presentation && g_scheduled_window_visible && post::render_wake && key.token &&
-        native_pointer_source_frame(key.token)==key.frame &&
-        g_surface_target.kind==SurfaceTarget::Win32 && g_present_mode==At1HalPresentMode_Fifo &&
-        !g_present_capture.armed() && !g_overlay.on && plain_acquire;
-}
 
 
 }
@@ -3823,7 +3131,6 @@ void configure_surface() {
     const hitch_history::Scope configure("surface-configure", "window", tail_trace::source_frame,
                                         g_surface_width, g_surface_height);
     require_live_device();
-    retained_acquire.cancel();
     post::drain();  // no present of the old swap chain may be in flight
     bool format_changed=false;
     const auto recovery=g_surface_recovery.exchange(SurfaceRecovery::none,std::memory_order_acq_rel);
@@ -3864,7 +3171,6 @@ void configure_surface() {
             exit_failed_presentation();
         }
     }
-    motion::clear();
     g_retained_presented.store(false, std::memory_order_relaxed);
     if (g_surface_width > g_video_limits.maxTextureDimension2D || g_surface_height > g_video_limits.maxTextureDimension2D) {
         std::fprintf(stderr, "[video] drawable %ux%u exceeds granted maxTextureDimension2D=%u; choose a smaller client size/desktop mode\n",
@@ -4072,7 +3378,6 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
     const auto latency=static_cast<std::uint32_t>(frame_latency);
     const bool reconfigure=width!=g_surface_width || height!=g_surface_height || mode!=g_present_mode || latency!=g_frame_latency;
     if (!reconfigure && checked==g_render_percent) return nullptr;
-    motion::clear();
     // Retire the old submission before configuring the swapchain. A scale-only
     // edit never reallocates swapchain images or touches the current picture.
     if (reconfigure) {
@@ -4165,17 +3470,6 @@ bool note_acquire(unsigned status, double ms) {
     if (reconfigure) request_surface_recovery(SurfaceRecovery::swapchain);
     return reconfigure;
 }
-
-// PS2_PRESENT_FAKE=<status>:<n> (a test aid) makes every n-th picture answer with that status number (3 Timeout, 4 Outdated, 5 Lost,
-// 6 Error) without asking the driver, to check the handling above. Status 0 stands still for 12 s inside the wait instead (a stuck
-// driver: the watchdog must say where the window thread is) and then asks the driver as usual.
-struct FakeStatus {
-    unsigned status = 0, every = 0, count = 0;
-    FakeStatus() {
-        if (const char *t = std::getenv("PS2_PRESENT_FAKE")) std::sscanf(t, "%u:%u", &status, &every);
-    }
-    bool hit() { return every && ++count % every == 0; }
-};
 
 // Small, deterministic source-frame trace for retail effect QA. It records
 // the final source choice, not the candidate gate or a successful swap.
@@ -4283,52 +3577,22 @@ bool seal_pc_scene(const DisplaySource &src,native_video::Rect rect,std::uint32_
     return sealed;
 }
 
-namespace {
-void refresh_motion_receipt();
-}
+namespace { PictureAdmission present_visual(bool exact_time=false); }
 
 bool present(const DisplaySource &src, scene_source::Frame publication, int aspect_override,
              std::optional<::at1::camera::AspectRatio> next_scene_aspect) {
     const auto frame=std::uint64_t(publication.token);
     const auto source=native_pointer_source(publication.epoch,publication.token);
-    const auto source_epoch=publication.token ? publication.epoch : 0;
     require_live_device();
-    if (!g_surface) return false; // headless renderers have no presentation target
-    // The ordered render queue holds the next seal during a surface acquire.
-    // A direct owner crossing the same boundary must retire the drawable too.
-    retained_acquire.cancel();
-    post::drain(); // complete the old blit and surface attempt before reusing its fields
+    if (!g_surface) return false;
+    post::drain();
     if (surface_recovery_pending()) configure_surface();
-    refresh_motion_receipt();
-    hw::scene_motion_audit(motion::trace(frame) ? frame : 0);
-    const bool same_picture = g_scheduled_presentation && g_picture.available && source && g_picture.pointer_source == source;
-    const auto prior_picture=g_picture.frame;
-    const auto prior_timeline=native_pointer_source_timeline(g_picture.pointer_source);
-    const auto prior_motion_deadline=g_picture.motion_deadline;
-    const auto prior_aspect=g_picture.aspect;
-    const bool continuous=prior_picture && frame>prior_picture && frame-prior_picture==1 && source_epoch==prior_timeline;
-    const bool motion_cut=src.movie_observed && motion::enabled();
-    const auto prior_scene_color=g_scene_texture.texture.color;
-    const auto prior_scene_generation=g_scene_texture.texture.generation;
+    const bool same_picture=g_picture.available && source && g_picture.pointer_source==source;
     if (!same_picture) {
-        // The scheduled queue barrier normally completes a requested capture
-        // first. Direct/non-scheduled callers may still supersede a source.
-        g_present_capture.discard(g_picture.capture_frame, "source replaced before capture");
-        // The FIFO owns only immutable color leases. Movie scanout and a
-        // changed source epoch cut the existing presentation interval.
-        if (!continuous || motion_cut) retire_delayed_sources("retire-cut");
-        const bool motion_pending=!motion_cut && g_picture.motion_deadline!=PresentationClock::time_point{} && motion::enabled() &&
-            host_presentation::source_edge.motion_deadline(g_picture.frame)==g_picture.motion_deadline;
-        if (continuous && g_scene_texture.group && g_pending_present_source.load() &&
-            (motion_pending || clocked_original(g_picture))) {
-            retain_delayed_source();
-        } else retire_pending_picture(frame); // supersession is not a failed native attempt
+        g_present_capture.discard(g_picture.capture_frame,"source replaced before capture");
+        retire_pending_picture(frame);
     }
-    static PresentLog log;
-    const double flush0 = log.flush, acquire0 = log.acquire, submit0 = log.submit, present0 = log.present;
-    if (log.on) log.mark = PresentLog::Clock::now();
     flush_all();
-    if (log.on) log.lap(log.flush);
     const auto encounter_retired=same_picture ? encounter::Retirement{} : encounter::retirements.take(frame);
     const auto encounter_field=encounter_retired.count>=2 && encounter_retired.count<=3
         ? hw::scene_encounter_field(encounter_retired.target.color_resource) : 0;
@@ -4351,22 +3615,11 @@ bool present(const DisplaySource &src, scene_source::Frame publication, int aspe
     g_picture.source_viewport_matches = requested_wide == widescreen &&
         (!widescreen || !next_scene_aspect || g_picture.aspect == ::at1::camera::requested_aspect());
     post::drain(); // a flush above may itself have passed new commands to the worker
-    std::memcpy(post::g_blit, blit, sizeof blit);  // uploaded by the render owner before recording its reader
-    post::g_blit_pending = true;
     g_picture.available = true;
     g_picture.frame = frame;
     g_picture.pointer_source = source;
-    if (!same_picture) g_picture.motion_timeline={source_epoch,publication.time_ns};
-    g_picture.revision = g_retained_revision.fetch_add(1,std::memory_order_relaxed)+1;
-    g_picture.motion_deadline={};
-    g_picture.original_timing={};
-    g_picture.held_world_of=0;
-    g_picture.held_world_color=nullptr;
-    // The compositor already has these pixels after the first successful
-    // present. Give the next two nominal 60 Hz sources room before spending
-    // swapchain credit on an idle duplicate. Long idle periods still repeat.
-    g_picture.repeat_after = g_scheduled_window_visible
-        ? host_presentation::Clock::now() + std::chrono::milliseconds(34) : host_presentation::Clock::time_point{};
+    g_picture.publication=publication;
+    g_picture.revision=g_retained_revision.fetch_add(1,std::memory_order_relaxed)+1;
     g_window_pictures.seal(frame);
     if (!same_picture) {
         const auto display=at1::window_ui::display();
@@ -4405,138 +3658,18 @@ bool present(const DisplaySource &src, scene_source::Frame publication, int aspe
         g_picture.capture_deadline = host_presentation::Clock::now() + std::chrono::seconds(2);
     g_picture.widescreen = widescreen;
     std::memcpy(g_picture.blit, blit, sizeof blit);
-    if (!same_picture && frame && g_picture.texture_scene && !src.movie_observed &&
-        g_picture.source_viewport_matches && !g_present_capture.armed() && !g_overlay.on) {
-        g_picture.original_timing=host_presentation::source_edge.original_timing(frame);
+
+    const auto host_ns=std::chrono::duration_cast<std::chrono::nanoseconds>(PresentationClock::now().time_since_epoch()).count();
+    visual::clock.publish(publication.epoch,publication.time_ns,
+        publication.host_time_ns>0 ? publication.host_time_ns : host_ns,publication.period_ns);
+    visual::request=frame;
+    visual::layout=ps2::renderer::authored_scene::layout.load(std::memory_order_acquire);
+    if (!same_picture) g_pending_present_source.store(source);
+    submit();
+    if (!g_scheduled_presentation) {
+        post::drain();
+        (void)present_visual(true);
     }
-    const auto motion_deadline=motion::enabled() ? host_presentation::source_edge.motion_deadline(frame)
-                                                : PresentationClock::time_point{};
-    if (!same_picture && frame && g_picture.texture_scene && !src.movie_observed &&
-        g_picture.motion_timeline.time_ns>=0 && g_picture.source_viewport_matches &&
-        motion_deadline!=PresentationClock::time_point{} &&
-        motion_window_endpoint(g_picture,at1::window_ui::display())) {
-        // The renderer proves only the scene below the window HUD. The
-        // window owner separately admits the sample-held layer per pair.
-        ++motion::offered;
-        if (g_scene_texture.texture.motion_candidate==frame) {
-            g_picture.motion_deadline=motion_deadline;
-            motion::request=frame;
-            motion::layout=ps2::renderer::authored_scene::layout.load(std::memory_order_acquire);
-        } else {
-            ++motion::no_candidate;
-            if (continuous && prior_scene_color && prior_scene_color==g_scene_texture.texture.color &&
-                prior_scene_generation==g_scene_texture.texture.generation) {
-                g_picture.motion_deadline=motion_deadline;
-                g_picture.held_world_of=prior_picture;
-                g_picture.held_world_color=prior_scene_color;
-            } else if (continuous && prior_aspect==g_picture.aspect &&
-                       prior_motion_deadline!=PresentationClock::time_point{} &&
-                       prior_motion_deadline==host_presentation::source_edge.motion_deadline(prior_picture)) {
-                // A failed prefix capture still has exact new color. Keep its
-                // original in the same playout FIFO as the previous frame.
-                // Only an actual seal or held-world proof may offer a pose.
-                g_picture.motion_deadline=motion_deadline;
-            }
-        }
-    }
-    if (!motion::enabled() && (motion::recipe || motion::right.binding() || motion::future_count)) motion::clear();
-    if (!same_picture && motion::trace(frame)) [[unlikely]] {
-        const auto &hud=g_picture.window.layers.front();
-        std::fprintf(stderr,"[motion-ingest] frame=%llu prior=%llu same_color=%u same_generation=%u viewport=%u"
-            " texture=%u candidate=%llu held_of=%llu hud_epoch=%llu modal=%u deadline=%lld ee=%lld\n",
-            (unsigned long long)frame,(unsigned long long)prior_picture,
-            unsigned(prior_scene_color==g_scene_texture.texture.color),
-            unsigned(prior_scene_generation==g_scene_texture.texture.generation),unsigned(g_picture.source_viewport_matches),
-            unsigned(g_picture.texture_scene),(unsigned long long)g_scene_texture.texture.motion_candidate,
-            (unsigned long long)g_picture.held_world_of,(unsigned long long)(hud ? hud->packet.owner_epoch : 0),
-            unsigned(bool(g_picture.window.layers[1])),(long long)motion::ns(g_picture.motion_deadline),(long long)publication.time_ns);
-    }
-        if (log.on) log.lap(log.flush);
-    if (g_scheduled_presentation) {
-        if (!same_picture) g_pending_present_source.store(source);
-        // Seal and submit the authored scene now. The presentation owner
-        // acquires a swapchain image only when this source owns a display turn.
-        if (tail_trace::includes(frame)) {
-            const auto now=tail_trace::Clock::now();
-            const unsigned flags=unsigned(g_surface_width && g_surface_height)<<1 |
-                unsigned(host_presentation::source_edge.eligible(frame))<<3;
-            tail_trace::event("source-stage",frame,flags,0,now,now);
-        }
-        submit();
-        if (log.on) log.lap(log.submit);
-        log.picture();
-        return true; // handled; its exact presentation token remains pending
-    }
-    // Admission reserves submission credit before acquiring a surface image.
-    if (!begin_source_surface(g_picture,false)) {
-        submit();
-        if (source) native_pointer_presented(source, false);
-        return true;
-    }
-    const auto pending = source;
-    const auto token = std::uint64_t(native_pointer_source_frame(pending));
-    start_present(pending);
-    // Publish exact ACK ownership before a terminal fence error, but don't
-    // hold a swapchain image across the wait.
-    g_live_submissions.admit("source-surface", frame);
-    static FakeStatus fake;
-    At1HalSurfaceTexture st = AT1_HAL_SURFACE_TEXTURE_INIT;
-    const auto acquire_from = PresentLog::Clock::now();
-    ps2::hitch::enter_present_stage("waiting for the next screen picture (at1HalSurfaceGetCurrentTexture)");
-    const bool faked = fake.hit();
-    if (faked && !fake.status) std::this_thread::sleep_for(std::chrono::seconds(12));
-    if (faked && fake.status) st.status = static_cast<At1HalSurfaceGetCurrentTextureStatus>(fake.status);
-    else {
-        wt::Scope s(wt::kAcquire);
-        require_live_device();
-        const LiveStep step{LiveStep::acquire, "source-surface", frame, 0, g_live_submissions.size};
-        at1HalSurfaceGetCurrentTexture(g_surface, true, &st);
-    }
-    ps2::hitch::enter_present_stage(nullptr);
-    require_live_device(); // device loss is not a recoverable stale swapchain image
-    const double acquire_ms = std::chrono::duration<double, std::milli>(PresentLog::Clock::now() - acquire_from).count();
-    if (log.on) log.lap(log.acquire);
-    const bool reconfigure = note_acquire(st.status, acquire_ms);
-    if ((st.status != At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal && st.status != At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal) || !st.texture) {
-        if (st.texture) at1HalTextureRelease(st.texture);
-        submit();  // the chip still gets the work; only the screen misses this picture
-        acknowledge_present(token, false);
-        if (reconfigure) configure_surface();
-        return true;
-    }
-    At1HalTextureView target = at1HalTextureCreateView(st.texture, nullptr);
-    require_live_device(); // losing the device during view creation makes discard unsafe
-    if (!target) {
-        at1HalTextureRelease(st.texture);
-        submit();
-        acknowledge_present(token, false);
-        return true;  // still handled by GPU; never fall back to the CPU renderer
-    }
-    ps2::hitch::enter_present_stage("submitting the picture (submit)");
-    submit(target,token,st.texture);
-    if (log.on) log.lap(log.submit);
-    ps2::hitch::enter_present_stage(nullptr);
-    if (ps2::hitch::on()) {  // PS2_HITCH_LOG=<ms>: a picture whose hand-over took long, with the steps of it (docs/hitches.md)
-        const double f = log.flush - flush0, a = log.acquire - acquire0, s = log.submit - submit0, p = log.present - present0;
-        ps2::hitch::picture_times() = {f, a, s, p};
-        if (f + a + s + p > ps2::hitch::threshold_ms())
-            std::fprintf(stderr, "[hitch] hand-over of a picture took %.1f ms: flush %.1f, waiting for the next screen picture %.1f, submit %.1f, present %.1f\n", f + a + s + p, f, a, s, p);
-        if (f + a + s + p > ps2::hitch::threshold_ms()) {
-            const HitchWork *pictures[4] = {&g_hitch_now, &g_hitch_before[0], &g_hitch_before[1], &g_hitch_before[2]};
-            for (int i = 0; i < 4; ++i) {
-                const HitchWork &w = *pictures[i];
-                std::fprintf(stderr, "[hitch]   given to the chip %d picture(s) ago: %u submits, %.2f MB of data;", i, w.submits, w.arena_bytes / 1048576.0);
-                for (int k = 0; k < kPipelines; ++k)
-                    if (w.commands[k]) std::fprintf(stderr, " %s %u cmds %llu groups;", kEntryPoints[k], w.commands[k], static_cast<unsigned long long>(w.groups[k]));
-                std::fprintf(stderr, "\n");
-            }
-        }
-        g_hitch_before[2] = g_hitch_before[1];
-        g_hitch_before[1] = g_hitch_before[0];
-        g_hitch_before[0] = g_hitch_now;
-        g_hitch_now = HitchWork{};
-    }
-    log.picture();
     return true;
 }
 
@@ -4652,231 +3785,62 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
     at1HalUploadBuffer(g_device,g_overlay.pixels,0,rgba,bytes);
     const std::uint32_t rect[4]={x,y,width,height};
     at1HalUploadBuffer(g_device,g_overlay.rect,0,rect,sizeof rect);
+    at1::VisualContent content;
+    content.add(rect);content.bytes(std::as_bytes(std::span(rgba,std::size_t(texels))));
+    g_overlay.content_key=content.key();
     g_overlay.x=x;g_overlay.y=y;g_overlay.width=width;g_overlay.height=height;
     g_overlay.on=true;
     ++g_overlay_revision;
 }
 
 void suspend_presentation() {
-    retained_acquire.cancel();
-    post::drain(); // completion must retire its own immutable token first
+    post::drain();
     at1::window_ui::reset_presented();
-    encounter::retirements={};
-    g_pending_encounter_base={};
-    g_picture.window.encounter_base.reset();
-    g_retained_presented.store(false, std::memory_order_relaxed); // restore needs a redraw
-    g_present_capture.discard(g_picture.capture_frame, "presentation suspended");
-    g_picture.capture_deadline = {};
+    g_retained_presented.store(0,std::memory_order_relaxed);
+    g_present_capture.discard(g_picture.capture_frame,"presentation suspended");
+    g_picture.capture_deadline={};
     retire_pending_picture();
-    retire_delayed_sources("retire-suspend");
-    motion::clear();
-    hw::scene_motion_capture(false);
-    g_last_native_source=0;
-    g_motion_shown_successor_revision=0;
+    visual::clock.running(false);
 }
 
 void reset_presentation() {
     suspend_presentation();
-    g_picture = {};
+    visual::reset();
+    g_picture={};
     retire_scene_texture();
     g_window_pictures.reset();
     g_window_payload_pool.clear();
     g_hud_builder.reset();
+    g_pending_encounter_base={};
+    encounter::retirements={};
     if (g_pc_scene) hw::scene_reset();
-    post::g_blit_pending = false;
 }
 
 void set_scheduled_presentation(bool enabled,void (*wake_render)()) {
     post::render_wake=enabled ? wake_render : nullptr;
-    if (g_scheduled_presentation == enabled) return;
+    if (g_scheduled_presentation==enabled) return;
     reset_presentation();
-    g_scheduled_presentation = enabled;
+    g_scheduled_presentation=enabled;
+    hw::scene_visual_reset();
     if (!enabled) g_present_capture.discard_all("presentation stopped");
 }
-
-void set_scheduled_surface_visible(bool visible) {
-    g_scheduled_window_visible = visible;
-    const bool capture_motion=motion::enabled();
-    hw::scene_motion_capture(capture_motion);
-    if (!capture_motion && (motion::recipe || g_picture.motion_deadline!=PresentationClock::time_point{})) motion::clear();
-}
-
-std::size_t pending_world_draws() { return hw::pending_world_draws(); }
-
-bool hold_for_canonical_present() {
-    if (retained_acquire.active()) {
-        retained_acquire.wait_slice();
-        return true;
-    }
-    return false;
-}
-
-bool pending_source_precedes(std::uint64_t next_source,bool *exact_original) {
-    if (exact_original) *exact_original=false;
-    if (!g_scheduled_presentation || !g_scheduled_window_visible || next_source <= 1 ||
-        g_present_inflight.load(std::memory_order_acquire)) return false;
-    const auto pending = native_pointer_source_frame(g_pending_present_source.load(std::memory_order_acquire));
-    if (pending != next_source - 1 || g_picture.frame != pending) return false;
-    const bool shown_successor = g_motion_shown_successor_revision &&
-                                 g_motion_shown_successor_revision == g_picture.revision;
-    if (!shown_successor && host_presentation::source_edge.eligible(next_source) &&
-        !host_presentation::source_edge.original_clocked()) return false;
-    const bool available=scheduled_picture_available();
-    if (exact_original) *exact_original=available && pending_original_frame()==pending && clocked_original(g_picture);
-    return available;
-}
-
-namespace {
-const RetainedPicture &scheduled_picture() {
-    return g_delayed_count ? g_delayed_sources[g_delayed_head].picture : g_picture;
-}
-void refresh_motion_receipt() {
-    // The exact FIFO head remains eligible for this drawable while a newer
-    // simulation edge opens. It must not be retired by the motion clock.
-    if (retained_acquire.active()) return;
-    if (!post::try_idle()) {
-        const auto pending=source_ledger.enabled() ? pending_original_frame() : 0;
-        if (source_ledger.includes(pending))
-            source_ledger.record("gate-post-owner",pending,
-                native_pointer_source_frame(g_inflight_present_source.load(std::memory_order_acquire)),
-                host_presentation::source_edge.motion_deadline(pending),0,{},true);
-        return;
-    }
-    if (motion::output) motion::output->expire(motion::ns(PresentationClock::now()));
-    motion::publish();
-    namespace hp=host_presentation;
-    const auto now=PresentationClock::now();
-    while (g_delayed_count) {
-        const char *reason="receipt-cleared";
-        std::uint64_t successor{};
-        if (g_delayed_tokens[g_delayed_head].load(std::memory_order_acquire)) {
-            const auto &older=g_delayed_sources[g_delayed_head].picture;
-            if (older.original_timing.epoch) {
-                const auto &timing=older.original_timing;
-                const bool live=clocked_original(older);
-                if (live && now-timing.deadline<timing.nominal_period*2) break;
-                if (tail_trace::includes(older.frame))
-                    std::fprintf(stderr,"[source-clock] frame=%llu phase=retire live=%u lateness_us=%lld\n",
-                        (unsigned long long)older.frame,unsigned(live),
-                        (long long)std::chrono::duration_cast<std::chrono::microseconds>(now-timing.deadline).count());
-                retire_delayed_source(live ? "retire-clock-expired" : "retire-clock-stale");
-                continue;
-            }
-            const auto &next=g_delayed_count>1 ?
-                g_delayed_sources[(g_delayed_head+1)%g_delayed_sources.size()].picture : g_picture;
-            const auto deadline=hp::source_edge.motion_deadline(next.frame);
-            successor=next.frame;
-            reason=deadline==PresentationClock::time_point{} ? "retire-successor-edge" : "retire-successor-due";
-            bool successor_first=deadline==PresentationClock::time_point{}
-                ? hp::source_edge.eligible(next.frame) : now>=deadline;
-            if (!successor_first && deadline!=PresentationClock::time_point{} &&
-                next.motion_deadline==deadline && motion::enabled()) {
-                const auto due=std::max({now,hp::boundary.deadline(),
-                    motion::held(older,now) ? older.motion_deadline : now});
-                successor_first=!hp::boundary.spare_before(due,deadline);
-                reason="retire-successor-cap";
-            }
-            if (!successor_first) break;
-        }
-        // The successor takes its own deadline. An old token that never
-        // reached the surface is retired once, with an explicit missed ACK.
-        retire_delayed_source(reason,successor);
-    }
-}
-}
-PreparedOriginal prepared_original() {
-    if (!g_scheduled_presentation || !g_picture.available || !g_surface ||
-        retained_acquire.active() || g_present_inflight.load(std::memory_order_acquire) ||
-        g_device_lost.load(std::memory_order_acquire))
-        return {};
-    const auto &picture = scheduled_picture();
-    const auto token = pending_original_token();
-    if (!token || native_pointer_source_frame(token) != picture.frame)
-        return {};
-    if (clocked_original(picture)) return {token, original_surface_deadline(picture)};
-    namespace hp=host_presentation;
-    if (picture.motion_deadline==PresentationClock::time_point{} || !motion::enabled() ||
-        !hp::source_edge.eligible(picture.frame) ||
-        hp::source_edge.motion_deadline(picture.frame)!=picture.motion_deadline ||
-        motion::owns_held_source(picture.frame,PresentationClock::now())) return {};
-    return {token,std::max(picture.motion_deadline,hp::boundary.deadline())};
-}
-
-namespace {
-bool scheduled_picture_turn_available() {
-    const auto &picture=scheduled_picture();
-    const auto now=PresentationClock::now();
-    const auto pending=pending_original_frame();
-    const bool eligible=host_presentation::source_edge.eligible(picture.frame);
-    if (pending==picture.frame && clocked_original(picture) && now<picture.original_timing.deadline)
-        return false;
-    const bool own_stamp=eligible && motion::held(picture,now);
-    const bool pair_owns=eligible && !own_stamp && motion::owns_held_source(pending,now);
-    const bool available=eligible && !own_stamp && !pair_owns;
-    if (pending==picture.frame && source_ledger.includes(pending) && now>=picture.motion_deadline) {
-        const char *gate=available ? "gate-ready" : !eligible ? "gate-edge" : own_stamp ? "gate-stamp" :
-            motion::last_interior.binding() ? "gate-pair-shown" : "gate-pair-grid";
-        source_ledger.record(gate,pending,picture.held_world_of,picture.motion_deadline,0,{},true);
-    }
-    return available;
-}
-}
+void set_scheduled_surface_visible(bool visible) { g_scheduled_window_visible=visible; }
+void set_visual_running(bool running) { visual::clock.running(running); }
 
 bool scheduled_picture_available() {
-    if (retained_acquire.active()) {
-        require_live_device();
-        return retained_acquire.ready();
-    }
-    if (!g_scheduled_presentation || !g_picture.available || !g_surface || !g_surface_width || !g_surface_height ||
-        g_device_lost.load(std::memory_order_acquire)) return false;
-    if (surface_recovery_pending()) return post::try_idle();
-    refresh_motion_receipt();
-    return scheduled_picture_turn_available();
+    return g_scheduled_presentation && g_picture.available && g_surface && g_surface_width && g_surface_height &&
+        !g_device_lost.load(std::memory_order_acquire);
 }
 
-bool scheduled_picture_needs_present() {
-    // Skipping a repeat must not suppress the first present, an acquire retry,
-    // or a distinct synthetic picture. No drain, Vulkan call or clock read here.
-    return g_delayed_count || !g_picture.revision || g_retained_presented.load(std::memory_order_acquire) != g_picture.revision ||
-           g_presented_overlay_revision.load(std::memory_order_acquire)!=g_overlay_revision ||
-           g_picture.capture_deadline != host_presentation::Clock::time_point{};
-}
-
-bool scheduled_repeat_due() {
-    return g_picture.repeat_after == host_presentation::Clock::time_point{} ||
-           host_presentation::Clock::now() >= g_picture.repeat_after;
-}
-
-namespace {
-struct AcquiredDrawable {
-    At1HalSurfaceTexture &texture;
-    At1HalTextureView view;
-};
-PictureAdmission present_retained(bool handoff_idle = false, const AcquiredDrawable *acquired = nullptr);
-}
-PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw) {
-    if (surface_recovery_pending()) configure_surface();
+PictureAdmission present_scheduled_picture(bool redraw) {
+    (void)redraw; // overlays participate in the same display invocation
     if (!scheduled_picture_available()) return PictureAdmission::no_work;
-    if (g_present_inflight.load(std::memory_order_acquire)) return PictureAdmission::pending;
-    if (redraw || scheduled_picture_needs_present()) {
-        post::drain();
-        // A worker can finish the source while the window is waiting for
-        // ownership. Reclassify it before spending a slot on old pixels.
-        if (redraw || scheduled_picture_needs_present()) return present_retained(true);
+    if (!post::try_idle()) {
+        post::request_idle_wake();
+        return PictureAdmission::pending;
     }
-    if (!allow_idle_repeat || !scheduled_repeat_due()) return PictureAdmission::no_work;
-    // CPU handoff is separate from GPU completion. Do not inspect the GPU
-    // tracker until the post worker has stopped using it.
-    if (!post::try_idle() || g_pending_present_source.load(std::memory_order_acquire) ||
-        !g_live_submissions.try_spare()) {
-        // Let the host sleep on source work rather than spinning on an
-        // already-due cap. Canonical attempts/redraws ignore this retry time.
-        g_picture.repeat_after=host_presentation::Clock::now()+std::chrono::milliseconds(1);
-        return PictureAdmission::deferred;
-    }
-    // The idle acquire observed the worker's release. No other render
-    // producer can replace that handoff before the next submission.
-    return present_retained(true);
+    if (surface_recovery_pending()) configure_surface();
+    return present_visual(g_present_capture.armed());
 }
 
 bool capture_source_pending() {
@@ -4905,436 +3869,123 @@ void retained_blit_words(const RetainedPicture &picture,std::uint32_t (&words)[8
     words[6]=static_cast<std::uint32_t>(rect.height);
     words[7]=native_video::presentation_options(ps2::video_options(),g_render_percent!=0);
 }
-PictureAdmission present_retained(bool handoff_idle, const AcquiredDrawable *acquired) {
+PictureAdmission present_visual(bool exact_time) {
     require_live_device();
     if (!g_surface || !g_picture.available || !g_surface_width || !g_surface_height) return PictureAdmission::no_work;
-    if (g_scheduled_presentation && g_present_inflight.load(std::memory_order_acquire)) return PictureAdmission::pending;
-    // A handoff already owns a drawable, including a suboptimal one. Present
-    // that acquisition before applying any deferred swapchain recovery.
-    if (!acquired && retained_acquire.needs_configuration()) configure_surface();
-    const bool waiting_drawable=retained_acquire.active();
-    if (waiting_drawable && (acquired || !retained_acquire.ready())) return PictureAdmission::pending;
-    if (!handoff_idle) post::drain();
-    if (acquired) {
-        const auto pending=pending_original_token();
-        // This is the current mandatory head with no older FIFO entry to
-        // retire. The optional caller still owns its claim and drawable.
-        if (!g_scheduled_presentation || g_delayed_count || !pending || pending!=g_picture.pointer_source ||
-            g_present_capture.armed() ||
-            g_live_submissions.size>=g_live_submissions.limit || !scheduled_picture_turn_available())
-            return PictureAdmission::deferred;
-    } else if (g_scheduled_presentation && !scheduled_picture_available()) return PictureAdmission::deferred;
-    const bool older=g_scheduled_presentation && g_delayed_count;
-    auto &picture=older ? g_delayed_sources[g_delayed_head].picture : g_picture;
-    // Reserve submission credit before acquiring a surface image.
-    const bool original=g_scheduled_presentation && pending_original_frame()==picture.frame && clocked_original(picture);
-    const auto key=retained_acquire_key(picture,original);
-    if (waiting_drawable) {
-        if (retained_acquire.key()!=key) {
-            retained_acquire.cancel();
-            return PictureAdmission::deferred;
-        }
-        // Native work may spend a credit while acquire blocks. A ready
-        // image waits for that fence without parking the render owner.
-        if (g_live_submissions.size>=g_live_submissions.limit) {
-            g_live_submissions.poll();
-            if (g_live_submissions.size>=g_live_submissions.limit) return PictureAdmission::pending;
-        }
-    }
-    const auto source_cap=original ? (waiting_drawable ? retained_acquire.source_cap() :
-        original_surface_deadline(picture)) : host_presentation::boundary.deadline();
-    const auto admit_surface=[&] {
-        if (!begin_source_surface(picture,original)) {
-            if (source_ledger.includes(picture.frame) && pending_original_frame()==picture.frame)
-                source_ledger.record("gate-cap",picture.frame,picture.held_world_of,picture.motion_deadline,0,{},true);
-            return false;
-        }
-        if (picture.original_timing.epoch && tail_trace::includes(picture.frame))
-            std::fprintf(stderr,"[source-clock] frame=%llu phase=attempt stamp_ns=%lld cap_ns=%lld now_ns=%lld\n",
-                (unsigned long long)picture.frame,(long long)motion::ns(picture.original_timing.deadline),
-                (long long)motion::ns(source_cap),(long long)motion::ns(PresentationClock::now()));
-        return true;
-    };
-    // A clocked original advances the cadence at admission, before the
-    // driver wait. A matching worker already owns this turn.
-    if (original && !waiting_drawable && !admit_surface()) return PictureAdmission::deferred;
-    if (!waiting_drawable && !acquired && can_start_retained_acquire(key) &&
-        PresentationClock::now()>=source_cap) {
-        if (motion::needs_inline_acquire(picture)) {
-            // Complete the timeline source on this turn. A pending worker would
-            // hold its ACK and the next endpoint behind unrelated queue work.
-            source_ledger.record("retained-acquire-motion",picture.frame,0,picture.motion_deadline);
-        } else {
-            // The token stays with the picture until its exact drawable returns.
-            g_live_submissions.admit("retained",picture.frame);
-            retained_acquire.start(key,post::render_wake,source_cap);
-            source_ledger.record("retained-acquire-worker",picture.frame,0,picture.motion_deadline);
-            return PictureAdmission::pending;
-        }
-    }
-    if (!original && !admit_surface()) return PictureAdmission::deferred;
-    // A timer may arrive between native draws. Pending source recording is not
-    // part of the already submitted source, even on its first scheduled present.
-    if (!acquired && !waiting_drawable)
-        g_live_submissions.admit("retained", picture.frame); // before taking a source token or surface image
-    // Native surface identity and resolved display aspect belong to the source.
-    // Destination dimensions and host-only postfilter follow live settings.
-    if (picture.widescreen && !(picture.aspect == ::at1::camera::requested_aspect()))
-        picture.source_viewport_matches = false;
-    retained_blit_words(picture,post::g_blit);
-    const auto pending = (older ? g_delayed_tokens[g_delayed_head] : g_pending_present_source).exchange(0);
-    const auto frame = std::uint64_t(native_pointer_source_frame(pending));
-    unsigned playout_ticks=0;
-    if (frame==picture.frame && picture.motion_deadline!=PresentationClock::time_point{} && motion::enabled()) {
-        const auto timing=host_presentation::source_edge.motion_timing(frame);
-        if (timing.deadline==picture.motion_deadline) playout_ticks=timing.playout_ticks;
-    }
-    start_present(pending,true,older ? picture.revision : 0,playout_ticks,picture.pointer_source);
-    source_ledger.record("retained-attempt",frame,picture.held_world_of,picture.motion_deadline,older);
-    At1HalSurfaceTexture st = AT1_HAL_SURFACE_TEXTURE_INIT;
-    double acquire_ms=0;
-    if (waiting_drawable) {
-        const auto result=retained_acquire.take();
-        st=result.drawable;
-        acquire_ms=result.ms;
-    } else if (acquired) {
-        st=std::exchange(acquired->texture,st);
-        source_ledger.record("retained-acquired",frame,0,picture.motion_deadline);
-    } else {
-        static FakeStatus fake;
-        const auto acquire_from = PresentLog::Clock::now();
-        const bool faked = fake.hit();
-        if (faked && !fake.status) std::this_thread::sleep_for(std::chrono::seconds(12));
-        if (faked && fake.status) st.status = static_cast<At1HalSurfaceGetCurrentTextureStatus>(fake.status);
-        else {
-            wt::Scope s(wt::kAcquire);
-            require_live_device();
-            const LiveStep step{LiveStep::acquire, "retained", picture.frame, 0, g_live_submissions.size};
-            at1HalSurfaceGetCurrentTexture(g_surface, true, &st);
-        }
-        acquire_ms = std::chrono::duration<double, std::milli>(PresentLog::Clock::now() - acquire_from).count();
-    }
-    require_live_device();
-    const bool reconfigure = note_acquire(st.status, acquire_ms);
-    if ((st.status != At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal && st.status != At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal) || !st.texture) {
-        if (st.texture) at1HalTextureRelease(st.texture);
-        source_ledger.record("acquire-failed",frame,0,picture.motion_deadline,st.status);
-        acknowledge_present(frame, false);
-        if (reconfigure) configure_surface();
-        return PictureAdmission::rejected;
-    }
-    At1HalTextureView target = acquired ? acquired->view : at1HalTextureCreateView(st.texture, nullptr);
-    require_live_device();
-    if (!target) {
-        source_ledger.record("view-failed",frame,0,picture.motion_deadline);
-        at1HalTextureRelease(st.texture);
-        acknowledge_present(frame, false);
-        return PictureAdmission::rejected;
-    }
-    // The submit job carries the exact token, words and surface handles;
-    // enqueue is not completion. drain() precedes replacement/reset/next acquire.
-    post::g_blit_pending = true;
-    submit_retained_picture(st.texture,target,frame,picture,older ? g_delayed_sources[g_delayed_head].texture.group : nullptr);
-    return PictureAdmission::pending;
-}
-
-SceneMotionWitness &motion_witness() {
-    static SceneMotionWitness witness([] {
-        const auto *range=std::getenv("PS2_QA_MOTION_WITNESS");
-        return range ? std::string_view(range) : std::string_view{};
-    }());
-    return witness;
-}
-
-PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
-    if (retained_acquire.active() || retained_acquire.needs_configuration() ||
-        !motion::enabled() || !requested.ordinal ||
-        requested.ordinal>::at1::scene_motion::max_interior_slots ||
-        requested.hz!=unsigned(host_presentation::source_edge.motion_hz()))
-        return PictureAdmission::no_work;
-    if (!post::try_idle()) return PictureAdmission::no_work;
-    const auto pair=scheduled_motion_pair();
-    const bool adaptive=pair.midpoint!=PresentationClock::time_point{};
-    if (!pair || pair.before!=requested.before || pair.after!=requested.after ||
-        (!adaptive && requested.deadline<=pair.before_deadline) || requested.expires>pair.after_deadline ||
-        requested.expires<=requested.deadline || !motion::left.binding()) {
-        return PictureAdmission::no_work;
-    }
-    auto now=PresentationClock::now();
-    if (now>=requested.expires) return PictureAdmission::no_work;
-    if (adaptive && (requested.ordinal!=1 || requested.deadline!=pair.midpoint || requested.expires!=pair.midpoint_expires))
-        return PictureAdmission::no_work;
-    namespace hp=host_presentation;
-    const auto lead=hp::Clock::duration(adaptive ? hp::slow_motion_record_lead : hp::motion_record_lead);
-    const auto count=[&](motion::ReceiptTotals::Turn why) { motion::totals.turn(pair.after,requested.ordinal,why); };
-    count(motion::ReceiptTotals::offered_turn);
-    auto &cap=hp::boundary;
-    const auto preview=[&](PresentationClock::time_point at) {
-        return cap.preview_motion(std::max(at,requested.deadline),requested.expires,
-                                  pair.after_deadline,adaptive ? 0u : requested.hz);
-    };
-    if (preview(now)==PresentationClock::time_point{}) {
-        count(motion::ReceiptTotals::cap_blocked);
-        return PictureAdmission::no_work;
-    }
-    const bool spare=g_live_submissions.try_spare(/*refresh_completion=*/true);
-    ::at1::vulkan_scene::MotionSlot slot{&motion::output->right(),motion::completed(),pair.before,motion::ns(pair.shown),
-        motion::ns(now),motion::ns(requested.deadline),motion::ns(requested.expires),true,requested.ordinal,
-        std::chrono::duration_cast<std::chrono::nanoseconds>(lead).count(),false,false,requested.hz};
-    const bool sources_ready=motion::output->left().sealed.reached_by(slot.completed) &&
-        motion::output->right().sealed.reached_by(slot.completed);
-    const auto draw=motion::output->queued_draw(slot);
-    const MotionFence tail{g_live_submissions.epoch,g_live_submissions.last};
-    // Only the blit of the sole outstanding motion draw may use the
-    // otherwise reserved credit. Its bank stays owned through that reader.
-    const bool ordered=g_live_submissions.size==1 && draw.index && draw==tail && !draw.reached_by(slot.completed);
-    if (!spare && !ordered) count(motion::ReceiptTotals::queue_blocked);
-    if (!sources_ready) count(motion::ReceiptTotals::source_fence);
-    now=PresentationClock::now();
-    slot.now_ns=motion::ns(now);
-    if (now>=requested.expires) return PictureAdmission::no_work;
-    const auto queue_draw=[&](std::span<const At1HalCommandBuffer> batch) {
-        const auto ready=PresentationClock::now();
-        if (preview(ready)==PresentationClock::time_point{}) return MotionFence{};
-        const auto index=g_live_submissions.submit(batch,"motion-draw",pair.after);
-        motion::totals.draw_submitted+=index!=0;
-        return MotionFence{g_live_submissions.epoch,index};
-    };
-    const bool early=!adaptive || now<requested.deadline;
-    if ((!spare && !ordered) || !sources_ready) return PictureAdmission::deferred;
-    if (spare && early && motion::output->can_record(slot)) {
-        ++motion::totals.record_attempted;
-        if (motion::output->record(slot,hw::scene_motion_renderer(),[&](At1HalCommandBuffer cmd) {
-            return queue_draw(std::span(&cmd,1));
-        }))
-            return PictureAdmission::deferred;
-    }
-    if (preview(now)!=now) return PictureAdmission::deferred;
-    auto bank=ordered ? motion::output->claim_ordered(slot,tail) : motion::output->claim(slot);
-    if (!bank) {
-        count(motion::ReceiptTotals::draw_fence);
-        return PictureAdmission::deferred;
-    }
-    // No source reservation, source pointer ACK, upload or guest render work here.
+    if (g_present_inflight.load(std::memory_order_acquire)) return PictureAdmission::pending;
+    if (!host_presentation::boundary.ready()) return PictureAdmission::deferred;
+    post::drain();
+    // All frames have the same ordinary submission budget. Complete only
+    // the oldest necessary GPU work before acquiring an output image.
+    g_live_submissions.admit("visual",g_picture.frame);
     At1HalSurfaceTexture drawable=AT1_HAL_SURFACE_TEXTURE_INIT;
-    const bool trace_surface=tail_trace::includes(pair.after);
-    const auto acquire_begin=trace_surface ? PresentationClock::now() : PresentationClock::time_point{};
-    at1HalSurfaceGetCurrentTexture(g_surface,false,&drawable);
-    if (trace_surface)
-        tail_trace::event("motion-surface-acquire",pair.after,requested.ordinal,drawable.status,
-                          acquire_begin,PresentationClock::now());
+    const auto acquire_begin=PresentationClock::now();
+    {
+        const LiveStep step{LiveStep::acquire,"visual",g_picture.frame,0,g_live_submissions.size};
+        wt::Scope timing(wt::kAcquire);
+        at1HalSurfaceGetCurrentTexture(g_surface,true,&drawable);
+    }
     require_live_device();
-    note_surface_acquire(drawable.status);
+    const bool reconfigure=note_acquire(drawable.status,
+        std::chrono::duration<double,std::milli>(PresentationClock::now()-acquire_begin).count());
     if (!drawable.texture || (drawable.status!=At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal &&
                               drawable.status!=At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal)) {
         if (drawable.texture) at1HalTextureRelease(drawable.texture);
-        motion::output->release_claim(slot);
+        if (reconfigure) configure_surface();
+        host_presentation::completed(false);
         return PictureAdmission::rejected;
     }
     const auto view=at1HalTextureCreateView(drawable.texture,nullptr);
     require_live_device();
     if (!view) {
         at1HalTextureRelease(drawable.texture);
-        motion::output->release_claim(slot);
+        host_presentation::completed(false);
         return PictureAdmission::rejected;
     }
-    now=PresentationClock::now();
-    if (now>=pair.after_deadline && g_picture.frame==pair.after) {
-        // The replay no longer has a surface turn. Its untouched drawable
-        // can carry this exact source once the ordinary original gate opens.
-        const AcquiredDrawable acquired{drawable,view};
-        const auto admission=present_retained(true,&acquired);
-        if (!drawable.texture) {
-            motion::output->release_claim(slot);
-            return admission;
-        }
+    if (!host_presentation::boundary.begin()) {
+        at1HalTextureViewRelease(view);at1HalTextureRelease(drawable.texture);
+        return PictureAdmission::deferred;
     }
-    slot.now_ns=motion::ns(now);
-    const auto pending=pending_original_frame();
-    const auto *pending_middle=motion::held_world.find(pending);
-    const bool middle_due=pending_middle &&
-        motion::owns_held_source(pending,now);
-    const auto &right=motion::right.picture;
-    slot.spare=motion::held(right,now) && preview(now)==now &&
-        (pending==pair.after || middle_due);
-    const auto &left=motion::left.picture;
-    auto *middle=motion::held_world.at(requested.deadline);
-    // Retire the exact FIFO source at most once. A late grid turn cannot skip
-    // an older held HUD and attest a newer overlay out of source order.
-    if (middle && pending_middle && middle->frame>pending_middle->frame) middle=pending_middle;
-    // A successful acquisition has to complete its swapchain lifecycle.
-    // After expiry close it with the last shown original, not stale motion
-    // and not an early first ACK of the held successor.
-    const auto interior=motion::output->eligible(slot) &&
-        motion_window_pair(left,motion::right.picture,at1::window_ui::display()) &&
-        host_presentation::boundary.begin(now) ? motion::output->group(bank) : nullptr;
-    const bool show_middle=middle && middle_due;
-    const auto &last=motion::last_interior;
-    const bool use_last=last.binding() && motion_window_aperture(left,last.picture,at1::window_ui::display());
-    post::write_picture_uniform(left.blit);
-    const auto enc=at1HalBeginEncoding(g_device);
-    WindowReceipts receipts{};
-    const bool fresh=encode_motion_picture(enc,view,left,right,motion::left.binding(),interior,middle,
-        show_middle ? &receipts : nullptr,use_last ? &last : nullptr);
-    bool sampled=false;
-    if (fresh && motion_witness().requested(pair.before,pair.after)) [[unlikely]] {
-        const auto &a=motion::output->left(), &b=motion::output->right();
-        if (const auto sample=motion::output->claimed_sample(slot))
-            sampled=motion_witness().encode(g_device,enc,{a.target->color(),bank->color(),b.target->color()},
-                g_video_limits.maxBufferSize,a.token,b.token,requested.ordinal,
-                sample->offset_ns,sample->span_ns,bool((middle ? *middle : left).window.visible_hud()),
-                bool(middle && middle->window.visible_hud()));
+    // Sample after drawable acquisition so a blocking FIFO wait never makes
+    // the camera/pose older before recording starts. There is one sampled
+    // game time for the complete image, including all skeleton joints.
+    const auto sample=visual::clock.sample(PresentationClock::now(),!exact_time);
+    VisualSceneOutput::Recording recording;
+    At1HalDescriptorSet group=g_scene_texture.group;
+    const auto encode_begin=PresentationClock::now();
+    if (visual::output && visual::output->available()) {
+        visual::output->ensure_banks(visual::completed(),[](At1HalTextureView texture) {
+            return make_blit_group(texture);
+        });
+        recording=visual::output->record_at(sample.time_ns,visual::completed());
+        if (!recording) throw std::runtime_error("visual scene recording failed");
+        group=visual::output->group(recording.target);
     }
-    motion::output->release_claim(slot);
-    const auto cmd=at1HalEncoderFinish(enc);
+    VisualSceneOutput::Encoder image_encoder(recording ? recording.encoder.release() : at1HalBeginEncoding(g_device));
+    if (!image_encoder || !group) throw std::runtime_error("visual presentation has no owned image");
+    std::uint32_t words[8];
+    retained_blit_words(g_picture,words);
+    post::write_picture_uniform(words);
+    if (recording.target) {
+        const auto color=recording.target->views().color;
+        // The display samples the scene just rendered in this command
+        // buffer. Publish the attachment-to-sampled dependency before the
+        // swapchain scope opens; Vulkan cannot insert it inside that scope.
+        at1HalEncoderPrepareReads(image_encoder.get(),0,nullptr,1,&color);
+    }
+    auto content=recording.scene ? recording.scene->content_key() : 0;
+    g_encoded_window_receipts=encode_picture(image_encoder.get(),drawable.texture,view,g_picture,words,group,content);
+    const auto pending=g_pending_present_source.exchange(0);
+    const auto frame=std::uint64_t(native_pointer_source_frame(pending));
+    desktop_input::VisualCamera camera;
+    if (recording.scene) if (const auto sampled=recording.scene->camera_at(sample.time_ns))
+        camera={sampled->identity,sampled->generation,sampled->source_sample,sampled->world_to_screen,sampled->x_scale};
+    start_present(pending,g_picture.pointer_source,camera);
+    const auto cmd=draw_trace::finish(image_encoder.get());
     require_live_device();
-    const auto index=g_live_submissions.submit(cmd,"motion-blit",pair.after);
-    motion::totals.blit_submitted+=fresh && index!=0;
-    if (fresh) motion::output->consumed(bank,{g_live_submissions.epoch,index});
-    else if (use_last) motion::output->consumed(motion::last_interior_target,{g_live_submissions.epoch,index});
+    const auto index=g_live_submissions.submit(cmd,"visual",g_picture.frame);
+    if (recording.target) visual::output->consumed(recording.target,{g_live_submissions.epoch,index});
     at1HalCommandBufferRelease(cmd);
-    at1HalEncoderRelease(enc);
-    const auto present_begin=trace_surface ? PresentationClock::now() : PresentationClock::time_point{};
-    const auto result=at1HalSurfacePresent(g_surface);
-    if (trace_surface)
-        tail_trace::event("motion-surface-present",pair.after,requested.ordinal,result,
-                          present_begin,PresentationClock::now());
-    if (!require_presented(result,"motion-blit",pair.after)) {
-        host_presentation::completed(false,0);
-        at1::window_ui::commit_presented(receipts,false);
-        if (sampled) motion_witness().presented(result,index);
-        at1HalTextureViewRelease(view);
-        at1HalTextureRelease(drawable.texture);
-        poll_finished_present<true>();
-        return PictureAdmission::rejected;
+    image_encoder.reset();
+    const auto submitted_at=PresentationClock::now();
+    ++visual::rendered;
+    ++g_submits;
+    session_timing::session.rendered(visual::rendered,sample.epoch,encode_begin,submitted_at);
+    session_timing::session.phase({"visual-record-submit","window",g_picture.frame,
+        sample.epoch,std::uint64_t(std::max<std::int64_t>(0,sample.time_ns)),encode_begin,submitted_at});
+    static const bool queue_timing=[] {
+        const auto *v=std::getenv("AT1_HAL_QUEUE_TIMING");return v && std::strcmp(v,"1")==0;
+    }();
+    if(queue_timing)std::fprintf(stderr,"[visual-gpu-submit] output=%llu submit=%llu game_ns=%lld epoch=%llu\n",
+        static_cast<unsigned long long>(visual::rendered),static_cast<unsigned long long>(index),
+        static_cast<long long>(sample.time_ns),static_cast<unsigned long long>(sample.epoch));
+    At1HalStatus result;
+    {
+        const LiveStep step{LiveStep::present,"visual",g_picture.frame,0,g_live_submissions.size};
+        wt::Scope timing(wt::kPresent);
+        result=at1HalSurfacePresent(g_surface);
     }
-    // A mixed replay can name its endpoint sources. Field input qualifies
-    // both original cameras before using a click made on the replay.
-    auto visible_ui=left.pointer_geometry;
-    if (fresh) {
-        if (!desktop_input::same_visible_ui(left.pointer_geometry,right.pointer_geometry) ||
-            (middle && !desktop_input::same_visible_ui(left.pointer_geometry,middle->pointer_geometry))) visible_ui.reset();
-    } else if (use_last) visible_ui=last.picture.pointer_geometry;
-    if (left.pointer_source) {
-        const auto timeline=native_pointer_source_timeline(left.pointer_source);
-        const auto world_right=(fresh || use_last) && right.pointer_source &&
-            native_pointer_source_timeline(right.pointer_source)==timeline ?
-            native_pointer_source_frame(right.pointer_source) : 0;
-        desktop_input::pointer_bridge().shown_optional_scene(timeline,
-            native_pointer_source_frame(left.pointer_source),fresh || use_last,visible_ui,world_right);
+    const bool shown=require_presented(result,"visual",g_picture.frame);
+    const auto returned_at=PresentationClock::now();
+    if(auto *journal=host_presentation::visual_journal()) {
+        const auto ns=[](auto value) {return std::chrono::duration_cast<std::chrono::nanoseconds>(value.time_since_epoch()).count();};
+        journal->push({visual::rendered,g_picture.frame,sample.epoch,content,index,sample.time_ns,
+            ns(encode_begin),ns(submitted_at),ns(returned_at),shown});
     }
-    host_presentation::completed(true,0); // host present count only, never a world source receipt
-    if (sampled) motion_witness().presented(result,index);
+    acknowledge_present(frame,shown,g_encoded_window_receipts,g_picture.source_viewport_matches,
+        g_picture.side_balloon,g_picture.pointer_geometry);
+    if (shown) {
+        ++visual::shown;
+        session_timing::session.visual_presented(visual::rendered,sample.epoch,
+            content,submitted_at,returned_at);
+    }
+    if (g_present_capture.pending()) g_present_capture.complete(g_device,index,shown);
     at1HalTextureViewRelease(view);
     at1HalTextureRelease(drawable.texture);
-    if (fresh) {
-        const auto shown_ns=motion::ns(PresentationClock::now());
-        g_motion_shown_successor_revision=right.revision;
-        auto &latest=motion::last_interior;
-        latest.picture=middle ? *middle : left;
-        latest.picture.pointer_geometry=visible_ui;
-        at1HalDescriptorSetAddRef(interior);
-        latest.group.reset(interior);
-        motion::last_interior_target=std::move(bank);
-        if (adaptive) motion::midpoint.presented=true;
-        const bool account_middle=show_middle && g_delayed_count && pending_original_frame()==middle->frame;
-        ++motion::shown;
-        if (account_middle) at1::window_ui::commit_presented(receipts,true);
-        const motion::PresentedPose receipt{pair.before,pair.after,account_middle ? middle->frame : 0,
-            motion::ns(requested.deadline),shown_ns,requested.hz,requested.ordinal};
-        if (auto *journal=motion::presented_pose_journal()) journal->push(receipt);
-        else if (motion::shown<=8 || motion::trace(pair.before) || (account_middle && motion::trace(middle->frame)))
-            motion::write_presented_pose(receipt);
-        if (account_middle)
-            retire_delayed_source("retire-held-composite",pair.after); // H's HUD, without certifying its old world camera
-    } else ++motion::expired_acquire;
-    // Deliver exact draw/consumer completions after releasing the acquired
-    // image, as on the source and retained-present paths. Leave those polls
-    // outside the next acquire/deadline decision and retire no source ACK.
     poll_finished_present<true>();
-    return PictureAdmission::completed;
+    return shown ? PictureAdmission::completed : PictureAdmission::rejected;
 }
 } // namespace
-
-ScheduledMotionPair scheduled_motion_pair() {
-    if (retained_acquire.active() || retained_acquire.needs_configuration() ||
-        !motion::enabled() || !g_surface || !g_surface_width || !g_surface_height ||
-        g_device_lost.load(std::memory_order_acquire)) return {};
-    if (!post::try_idle()) {
-        return {};
-    }
-    if (g_present_inflight.load(std::memory_order_acquire)) return {};
-    refresh_motion_receipt();
-    const auto &right=motion::right.picture;
-    const auto &left=motion::left.picture;
-    const auto now=PresentationClock::now();
-    if (!motion::output || !motion::output->paired() || !motion::held(right,now)) {
-        return {};
-    }
-    const auto &a=motion::output->left(), &b=motion::output->right();
-    const auto pending=pending_original_frame();
-    if (g_last_native_source!=a.token || b.token!=right.frame ||
-        (pending!=b.token && !motion::owns_held_source(pending,now)) ||
-        host_presentation::source_edge.motion_deadline(a.token)!=left.motion_deadline ||
-        left.motion_timeline.epoch!=right.motion_timeline.epoch ||
-        !motion_window_pair(left,right,at1::window_ui::display())) {
-        return {};
-    }
-    const auto &turn=motion::midpoint;
-    if (turn.after==b.token && turn.plan) {
-        if (turn.presented || PresentationClock::now()>=turn.plan.expires) return {};
-        return {a.token,b.token,left.motion_deadline,right.motion_deadline,g_last_native_shown,
-                turn.plan.due,turn.plan.expires};
-    }
-    return {a.token,b.token,left.motion_deadline,right.motion_deadline,g_last_native_shown,{},{},
-            motion::held_world.deadlines()};
-}
-
-PresentationClock::time_point scheduled_source_deadline() {
-    refresh_motion_receipt();
-    const auto &picture=scheduled_picture();
-    if (pending_original_frame()==picture.frame && clocked_original(picture)) {
-        // The global cadence now belongs to the next admission. Keep the
-        // current drawable eligible at the deadline it already claimed.
-        if (retained_acquire.active() && retained_acquire.key()==retained_acquire_key(picture,true)) {
-            return retained_acquire.source_cap();
-        }
-        return original_surface_deadline(picture);
-    }
-    if (!motion::enabled() || !scheduled_picture_needs_present()) return {};
-    const auto now=PresentationClock::now();
-    if (motion::owns_held_source(pending_original_frame(),now))
-        return motion::last_interior.binding() ? motion::right.picture.motion_deadline :
-            picture.motion_deadline+host_presentation::motion_grid(host_presentation::source_edge.motion_hz());
-    const auto deadline=host_presentation::source_edge.motion_deadline(picture.frame);
-    if (deadline==picture.motion_deadline || (motion::recipe && motion::recipe->picture==picture.frame)) return deadline;
-    return {};
-}
-
-bool pending_midpoint_turn() {
-    // Never hold the native queue for a planned/missing GPU receipt. An already
-    // drawable midpoint gets at most one turn for this source pair, only
-    // while both queue and presentation clocks have spare source capacity.
-    if (retained_acquire.active() || motion::midpoint.yielded || (!motion::recipe && !motion::midpoint.plan)) return false;
-    const auto pair=scheduled_motion_pair();
-    const auto now=PresentationClock::now();
-    if (pair.midpoint==PresentationClock::time_point{} || now<pair.midpoint ||
-        now>=pair.midpoint_expires || now>=pair.after_deadline ||
-        !host_presentation::boundary.ready(now) ||
-        !host_presentation::boundary.spare_before(now,pair.after_deadline) ||
-        !g_live_submissions.try_spare(/*refresh_completion=*/true)) return false;
-    const ::at1::vulkan_scene::MotionSlot slot{&motion::output->right(),motion::completed(),pair.before,
-        motion::ns(pair.shown),motion::ns(now),motion::ns(pair.midpoint),motion::ns(pair.midpoint_expires),true,1};
-    if (!motion::output->ready(slot)) return false;
-    motion::midpoint.yielded=true;
-    return true;
-}
-
-PictureAdmission present_scheduled_picture(bool allow_idle_repeat,bool redraw,const ScheduledMotionSlot *slot) {
-    if (!slot || redraw || scheduled_picture_available())
-        return present_scheduled_picture(allow_idle_repeat,redraw);
-    return present_motion(*slot);
-}
 
 #ifdef _WIN32
 void save_vulkan_pipeline_cache() {
@@ -5343,31 +3994,16 @@ void save_vulkan_pipeline_cache() {
 }
 #endif
 
-void finish_motion_output() {
-    motion_witness().finish(g_device);
-    if (auto *journal=motion::presented_pose_journal()) journal->finish();
-    source_ledger.finish();
+void finish_visual_output() {
     at1HalFinishQueueTiming(g_device);
-    const auto originals=g_motion_native_shown.load(std::memory_order_relaxed);
-    if (originals || motion::offered || motion::admitted || motion::refused) {
-        std::fprintf(stderr,"[motion-output] source=%llu admitted=%llu refused=%llu interior=%llu acquire_fallback=%llu offered=%llu no_candidate=%llu seal_refused=%llu\n",
-            (unsigned long long)originals,(unsigned long long)motion::admitted,(unsigned long long)motion::refused,
-            (unsigned long long)motion::shown,(unsigned long long)motion::expired_acquire,
-            (unsigned long long)motion::offered,(unsigned long long)motion::no_candidate,(unsigned long long)motion::seal_refused);
-        const auto &n=motion::totals;
-        using T=motion::ReceiptTotals;
-        const auto turn=[&](T::Turn reason) { return static_cast<unsigned long long>(n.turns[reason]); };
-        std::fprintf(stderr,"[motion-output] certified=%llu paired=%llu missed_natural=%llu published_late=%llu spare_midpoints=%llu slots=%llu record_attempted=%llu record_expired=%llu draw_submitted=%llu blit_submitted=%llu cap_blocked=%llu queue_blocked=%llu source_fence=%llu draw_not_ready=%llu\n",
-            (unsigned long long)n.certified,(unsigned long long)n.paired,(unsigned long long)n.missed_natural,
-            (unsigned long long)n.published_late,(unsigned long long)n.spare_midpoints,turn(T::offered_turn),
-            (unsigned long long)n.record_attempted,(unsigned long long)n.record_expired,(unsigned long long)n.draw_submitted,(unsigned long long)n.blit_submitted,
-            turn(T::cap_blocked),turn(T::queue_blocked),turn(T::source_fence),turn(T::draw_fence));
-    }
+    host_presentation::finish_visual_journal();
+    std::fprintf(stderr,"[visual-output] evaluated=%llu presented=%llu owner_history_ns=%lld\n",
+        static_cast<unsigned long long>(visual::rendered),static_cast<unsigned long long>(visual::shown),
+        static_cast<long long>(visual::clock.history_ns()));
 }
 
 bool present_overlay_change() {
-    // An asynchronous present can finish after the caller returns. Check
-    // its exact overlay revision instead of submitting the same redraw again.
+    // A redraw is complete only when this overlay revision was shown.
     const auto target=g_overlay_revision;
     const auto displayed=[target] {
         return g_presented_overlay_revision.load(std::memory_order_acquire)==target;
@@ -5376,13 +4012,12 @@ bool present_overlay_change() {
     if (g_present_inflight.load(std::memory_order_acquire)) return false;
     post::drain();
     if (displayed()) return true;
-    return present_retained(true)==PictureAdmission::completed && displayed();
+    return present_visual()==PictureAdmission::completed && displayed();
 }
 
 bool present_again() {
-    // Report completion of this invocation; acquiring a picture only admits
-    // its later presentation to the worker.
-    return present_retained()==PictureAdmission::completed;
+    // The result covers this same render and presentation invocation.
+    return present_visual()==PictureAdmission::completed;
 }
 
 bool display(const DisplaySource &src,std::vector<std::uint32_t> &rgba,std::uint32_t &width,std::uint32_t &height) {
@@ -5400,13 +4035,11 @@ bool display(const DisplaySource &src,std::vector<std::uint32_t> &rgba,std::uint
 static void shutdown_native(bool process_exit) noexcept {
     if (!g_device) return;
     post::drain();
-    retained_acquire.stop();
     post::render_wake=nullptr;
     at1HalDevicePoll(g_device,true,nullptr);
 
-    motion::clear();
-    motion::output.reset();
-    retire_delayed_sources("shutdown");
+    visual::reset();
+    visual::output.reset();
     retire_pending_picture();
     retire_scene_texture();
     g_picture={};

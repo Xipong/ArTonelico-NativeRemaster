@@ -221,6 +221,8 @@ struct Group {
     std::vector<Pass> passes; // author order across all surfaces and consumers
     std::uint64_t owner{},lifetime{}; // source allocation and world-resource generation
     std::uint64_t generation{}; // witnessed reset/retirement generation of this effect instance
+    std::int64_t time_ns{-1};
+    std::uint64_t visual_epoch{};
 };
 
 } // namespace at1::effect_author

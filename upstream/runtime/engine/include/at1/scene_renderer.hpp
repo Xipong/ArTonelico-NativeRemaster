@@ -35,8 +35,10 @@ struct EffectPlan {
     struct Sprite {
         SpriteState state;
         std::uint64_t owner{},lifetime{};
-        std::uint32_t author{},part{};
+        std::uint32_t author{};
+        std::uint64_t part{};
         bool authored_clip{};
+        std::uint64_t incarnation{}; // witnessed primitive reset, within the world generation
     };
     std::vector<Vertex> vertices;
     std::vector<Sprite> sprites;
@@ -126,7 +128,7 @@ private:
     At1HalBuffer stream(std::span<const Vertex>,std::uint64_t max_buffer_size,std::uint64_t &offset);
 
     struct SpriteKey {
-        std::uint64_t owner{};std::uint32_t author{},part{};
+        std::uint64_t owner{};std::uint32_t author{};std::uint64_t part{};
         auto operator<=>(const SpriteKey &) const=default;
     };
     struct ResidentSprite {
@@ -134,6 +136,7 @@ private:
         std::uint64_t lifetime{};
         bool authored_clip{};
         std::shared_ptr<const SpriteParameters> parameters;
+        std::uint64_t incarnation{};
     };
     std::map<SpriteKey,ResidentSprite> sprites_;
     At1HalBuffer unit_quad_{},sprite_page_{};

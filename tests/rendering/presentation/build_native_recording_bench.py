@@ -49,8 +49,8 @@ def main():
     undefined = subprocess.check_output(['nm', '-u', obj], text=True)
     observers = sorted(set(re.findall(r'\b__real_(at1Hal\w+)\b', undefined)))
     names = ('at1_hd_textures', 'authored_painter', 'boundaries', 'hse_geometry', 'material_pipeline',
-             'motion_presenter', 'scene_motion', 'scene_renderer', 'shaders', 'texture_resource_manager',
-             'vulkan_effect', 'vulkan_scene', 'vulkan_scene_playback')
+             'visual_scene', 'scene_renderer', 'shaders', 'texture_resource_manager',
+             'vulkan_effect', 'vulkan_scene')
     support = [(objects / (name + '.o')).resolve(strict=True) for name in names]
     subprocess.run([args.compiler, obj, *support, '-Wl,--gc-sections',
                     *['-Wl,--wrap=' + name for name in observers], '-pthread', library,

@@ -143,7 +143,7 @@ void publish_render_work();
 void report_render_statistics();
 void post_present();
 std::uint32_t picture_frame();  // the emulation frame of the picture render_pending is presenting now
-enum class Rendered { idle, presented, busy, source_turn };
+enum class Rendered { idle, presented, busy };
 Rendered render_pending(bool surface, const std::function<void(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height)> &copy,
                         const std::function<void()> &before_present, double budget_ms);
 void wait_render_work(int timeout_ms);
@@ -159,10 +159,10 @@ std::uint64_t primitives_drawn();
 // pad 0 is the first controller port, pad 1 the second, which starts unplugged
 // Host adapters submit accepted edges; native consumers receive the exact ordered
 // frame. The original controller adapter projects it once per simulation tick.
-void submit_native_input(at1::input::Event event);
-void revoke_native_input(at1::input::Source source, int port);
+void submit_native_input(::at1::input::Event event);
+void revoke_native_input(::at1::input::Source source, int port);
 void reset_native_input();
-at1::input::Frame native_input_frame();
+::at1::input::Frame native_input_frame();
 // Take the keyboard-only movie intent from the current simulation tick.
 bool take_native_movie_skip();
 bool native_input_replaying();

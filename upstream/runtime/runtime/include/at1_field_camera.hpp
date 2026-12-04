@@ -3,8 +3,10 @@
 // Their temporary camera-world matrix is the source of pose; context +144
 // is a separate projection and is never decomposed to invent a camera.
 #include "at1_scene_source.hpp"
+#include "at1_visual_state.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/system.hpp"
 #include <array>
 #include <bit>
 #include <cstring>
@@ -114,6 +116,7 @@ struct Publication {
     unsigned context{}, source{};
     scene_source::Camera camera{};
     std::shared_ptr<const scene_source::Camera> lease{};
+    visual_state::CameraOwner visual{};
 };
 inline std::array<Publication,16> cameras{};
 inline std::uint64_t producer_epoch{}, publication_serial{};
@@ -193,7 +196,12 @@ inline void publish(const Cpu &cpu,unsigned context,unsigned source,unsigned wor
     }
     if(publication_serial==UINT64_MAX)return;
     value.sample=++publication_serial;
-    *slot={context,source,value};
+    value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
+    // Rebinding the source within one render context is a discrete camera
+    // event. Keep its preceding coefficients until the new source activates.
+    if(slot->context!=context)slot->visual.reset();
+    slot->context=context;slot->source=source;slot->camera=value;slot->lease.reset();
+    slot->visual.publish(value);
 }
 
 inline Publication *find_publication(unsigned context) noexcept {
@@ -252,7 +260,10 @@ inline void publish_look_at(const Cpu &cpu) noexcept {
     }
     if(publication_serial==UINT64_MAX)return;
     value.sample=++publication_serial;
-    *slot={context,source,value};
+    value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
+    if(slot->context!=context)slot->visual.reset();
+    slot->context=context;slot->source=source;slot->camera=value;slot->lease.reset();
+    slot->visual.publish(value);
 }
 // Other authored contexts (battle, orthographic background and interface
 // scenes) already publish an exact view/projection pair in the same source
@@ -278,7 +289,10 @@ inline Publication *hold_matrix_publication(unsigned context,const scene_source:
     for(auto &entry:cameras)if(entry.context==context){slot=&entry;break;}
     if(!slot)for(auto &entry:cameras)if(!entry.context){slot=&entry;break;}
     if(!slot)slot=&cameras[next++%cameras.size()];
-    *slot={context,0,value};return slot;
+    value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
+    if(slot->context!=context)slot->visual.reset();
+    slot->context=context;slot->source=0;slot->camera=value;slot->lease.reset();
+    slot->visual.publish(value,true);return slot;
 }
 inline const scene_source::Camera *hold_matrices(unsigned context,const scene_source::Matrix &view,
                                                const scene_source::Matrix &projection) noexcept {
@@ -303,6 +317,23 @@ inline const std::shared_ptr<const scene_source::Camera> *camera_lease(Publicati
     if(!publication.lease || publication.lease->sample!=publication.camera.sample)
         publication.lease=std::make_shared<const scene_source::Camera>(publication.camera);
     return &publication.lease;
+}
+inline std::shared_ptr<const visual_state::CameraCurve> visual_lease(const scene_source::Camera &camera) {
+    for(auto &publication:cameras) {
+        if(publication.camera.identity!=camera.identity || publication.camera.generation!=camera.generation ||
+           publication.camera.sample!=camera.sample)continue;
+        return publication.visual.current();
+    }
+    // An explicitly retained publication can outlive its owner's fixed table
+    // slot. Its value remains a valid constant camera, with no newer curve.
+    return std::make_shared<const visual_state::CameraCurve>(camera,camera,true);
+}
+inline std::shared_ptr<const visual_state::CoefficientChannel<visual_state::CameraCurve>>
+visual_updates(const scene_source::Camera &camera) noexcept {
+    for(const auto &publication:cameras)
+        if(publication.camera.identity==camera.identity && publication.camera.generation==camera.generation &&
+           publication.camera.sample==camera.sample)return publication.visual.updates();
+    return {};
 }
 inline const std::shared_ptr<const scene_source::Camera> *hold_matrices_lease(
     unsigned context,const scene_source::Matrix &view,const scene_source::Matrix &projection) {

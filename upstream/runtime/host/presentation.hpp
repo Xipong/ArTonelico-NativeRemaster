@@ -12,21 +12,20 @@
 #include <mutex>
 #include <string_view>
 #include <vector>
-#include "../engine/include/at1/scene_motion.hpp"
-#include "../runtime/include/at1_source_playout.hpp"
 #include "../runtime/include/ps2/at1_session_timing.hpp"
 
 namespace host_presentation {
 using Clock = std::chrono::steady_clock;
 
-inline Clock::duration motion_grid(int hz,unsigned step=1) {
-    return std::chrono::ceil<Clock::duration>(std::chrono::nanoseconds((step * 1'000'000'000ll + hz - 1) / hz));
-}
-// The launcher/settings transaction publishes a validated request, not an
-// achieved frame rate. Native motion decides whether each draw can use it.
-inline std::atomic<int> requested_interpolation_hz{0};
-inline void set_interpolation_hz(int hz) { requested_interpolation_hz.store(hz, std::memory_order_relaxed); }
-inline int interpolation_hz() { return requested_interpolation_hz.load(std::memory_order_relaxed); }
+// The EE stages its own paced edge immediately before publishing a source.
+// This stamp travels inside the ordered publication; no display gate feeds
+// back into the simulation or keeps a queue of mandatory pictures.
+struct SourceStamp {
+    std::uint64_t token{};
+    Clock::time_point deadline{};
+    Clock::duration period{};
+};
+inline thread_local SourceStamp source_stamp;
 
 inline bool parse_limit(const char *text, int &fps) {
     fps = 60;
@@ -81,66 +80,13 @@ public:
         deadline_resyncs_ = 0;
         next_.store(unarmed,std::memory_order_release);
     }
-    // Equal-nominal originals use the simulation clock's audio-steered edge.
-    // Render or drawable delays can age a picture without moving later edges.
-    Clock::time_point original_deadline(Clock::time_point stamp,Clock::duration nominal,std::uint64_t epoch) const {
-        std::lock_guard lock(mutex_);
-        return original_deadline_locked(stamp,nominal,epoch);
-    }
-    bool begin_original(Clock::time_point stamp,Clock::duration nominal,std::uint64_t epoch,
-                        Clock::time_point now=Clock::now()) {
-        std::lock_guard lock(mutex_);
-        const auto due=original_deadline_locked(stamp,nominal,epoch);
-        if (now<due) { ++capped_; return false; }
-        if (!matches_original_rate(nominal,epoch)) return begin_locked(now);
-        record_deadline(due,now);
-        // An ordinary picture must still respect a full hard-cap period
-        // after the most recently admitted original.
-        phase_=1%unsigned(rate_);
-        next_.store(now+cap_offset(1),std::memory_order_release);
-        return true;
-    }
     bool ready(Clock::time_point now = Clock::now()) const {
         return now >= observed_deadline();
-    }
-    // Predict begin() without spending the slot: an optional present must
-    // leave the exact succeeding original an open slot at its own deadline.
-    bool spare_before(Clock::time_point now,Clock::time_point original) const {
-        std::lock_guard lock(mutex_);
-        const auto next=next_.load(std::memory_order_relaxed);
-        return now<original && now>=next && leaves_original_turn(now,next,original);
-    }
-    // A draw may finish before the cap opens. Predict the legal present time
-    // without spending it, and still stop work at the exact source deadline.
-    Clock::time_point preview_motion(Clock::time_point earliest,Clock::time_point expires,
-                                     Clock::time_point original,unsigned nominal_hz) const {
-        std::lock_guard lock(mutex_);
-        const auto next=next_.load(std::memory_order_relaxed);
-        const auto when=std::max(earliest,next);
-        if (when>=expires || when>=original || !leaves_original_turn(when,next,original,nominal_hz))
-            return {};
-        return when;
     }
     // Optional trace of the existing cap; does not reserve a slot.
     Clock::time_point deadline() const {
         const auto next=observed_deadline();
         return next!=unarmed ? next : Clock::time_point{};
-    }
-    int effective_motion_rate(int requested) const {
-        if (!requested || !::at1::scene_motion::supported_rate(requested)) return 0;
-        std::lock_guard lock(mutex_);
-        const auto hz = rate_ ? std::min(requested, rate_) : requested;
-        // No interior can fit a <=20 Hz grid inside the 50 ms guard.
-        return hz>20 ? hz : 0;
-    }
-    // Only a faster presenter can spend a recovery slot without competing
-    // with the next nominal simulation picture. This does not reserve it.
-    Clock::time_point nearby_source_slot(unsigned source_hz,Clock::time_point now,bool clocked_original=false) const {
-        std::lock_guard lock(mutex_);
-        if (!source_hz || (rate_ && (unsigned(rate_)<source_hz || (unsigned(rate_)==source_hz && !clocked_original))))
-            return {};
-        const auto slot = std::max(next_.load(std::memory_order_relaxed), now);
-        return slot - now <= std::chrono::milliseconds(2) ? slot : Clock::time_point{};
     }
     // Render-owner waits must wake for the next presentation deadline even if
     // the EE/VU queues are empty. Round DOWN: the final sub-ms tail is yielded,
@@ -218,14 +164,6 @@ private:
         if (next==unarmed) return unarmed;
         return next+(cap_offset(phase_+1)-cap_offset(phase_));
     }
-    bool matches_original_rate(Clock::duration nominal,std::uint64_t epoch) const {
-        return epoch && rate_ && nominal==cap_offset(1);
-    }
-    Clock::time_point original_deadline_locked(Clock::time_point stamp,Clock::duration nominal,
-                                                std::uint64_t epoch) const {
-        if (matches_original_rate(nominal,epoch)) return stamp;
-        return std::max(stamp,next_.load(std::memory_order_relaxed));
-    }
     void record_deadline(Clock::time_point due,Clock::time_point now) {
         deadline_late_[deadline_write_++ % deadline_late_.size()]=
             std::chrono::duration<double,std::milli>(now-due).count();
@@ -245,18 +183,6 @@ private:
         if (++phase_==unsigned(rate_)) phase_=0;
         next_.store(resync ? now+cap_offset(1) : following,std::memory_order_release);
         return true;
-    }
-    bool leaves_original_turn(Clock::time_point when,Clock::time_point next,
-                              Clock::time_point original,unsigned nominal_hz=0) const {
-        if (!rate_) return true;
-        const auto following=phase_successor(next);
-        if (when<following) {
-            // On the matching nominal grid, this unbroken cap phase owns B's first legal
-            // turn at or after its source deadline. Never grant this allowance
-            // when an optional present would resync the cap after a stall.
-            return following<=original || (nominal_hz && unsigned(rate_)==nominal_hz);
-        }
-        return cap_offset(1)<=original-when;
     }
     // The planner sees one whole deadline without contending with the
     // submit worker's native completion counters. Only begin/configure
@@ -305,310 +231,6 @@ private:
 // asynchronous submit thread. Do NOT replace with one TU-local instance.
 inline Boundary boundary;
 inline bool begin() { return boundary.begin(); }
-
-// One simulation producer may give the renderer an exact future source to
-// prepare. This gate controls acquisition only: preparation and retirement
-// remain owned by the render thread, and this never counts an ACK.
-using ::at1::scene_motion::max_motion_playout_ticks;
-using ::at1::scene_motion::retained_source_capacity;
-
-class SourceEdge {
-public:
-    struct MotionTiming {
-        Clock::time_point deadline{};
-        Clock::duration nominal_period{};
-        Clock::time_point natural{};
-        std::uint64_t epoch{};
-        unsigned playout_ticks{};
-    };
-    void defer(std::uint64_t source) noexcept { held_.store(source,std::memory_order_release); }
-    bool eligible(std::uint64_t source) const noexcept {
-        return !source || held_.load(std::memory_order_acquire)!=source;
-    }
-    bool release(std::uint64_t source) noexcept {
-        return source && held_.compare_exchange_strong(source,0,std::memory_order_acq_rel);
-    }
-    // Give the render owner bounded lookahead without extending held_ or
-    // changing when simulation ticks or publishes any source.
-    void configure_motion(int hz,unsigned playout_ticks=1,bool clock_originals=false) {
-        const bool motion=hz>0 && hz<=::at1::scene_motion::max_rate_hz;
-        const auto delay=std::clamp(playout_ticks,motion ? 1u : 0u,max_motion_playout_ticks)<<16;
-        const unsigned config=motion ? unsigned(hz)|delay : clock_originals ? original_clock|delay : 0u;
-        if (motion_config_.load(std::memory_order_relaxed)==config) return;
-        std::lock_guard lock(motion_mutex_);
-        if (motion_config_.load(std::memory_order_relaxed)==config) return;
-        ++motion_epoch_;
-        timings_ = {};
-        last_post_source_=0;
-        last_post_={};
-        pressure_until_.store({},std::memory_order_release);
-        motion_config_.store(config,std::memory_order_relaxed);
-    }
-    int motion_hz() const noexcept { return int(motion_config_.load(std::memory_order_relaxed)&0xffffu); }
-    bool original_clocked() const noexcept { return (motion_config_.load(std::memory_order_relaxed)&original_clock)!=0; }
-    std::uint64_t motion_epoch() const {
-        std::lock_guard lock(motion_mutex_);
-        return motion_hz() ? motion_epoch_ : 0;
-    }
-    std::uint64_t timing_epoch() const {
-        if (!motion_config_.load(std::memory_order_relaxed)) return 0;
-        std::lock_guard lock(motion_mutex_);
-        return motion_config_.load(std::memory_order_relaxed) ? motion_epoch_ : 0;
-    }
-    void time_motion_source(std::uint64_t epoch, std::uint64_t source, Clock::time_point natural,
-                            Clock::duration nominal_source_period,Clock::time_point observed={}) {
-        if (!epoch || !source || natural <= Clock::time_point{} || nominal_source_period <= Clock::duration{}) return;
-        std::lock_guard lock(motion_mutex_);
-        const auto config=motion_config_.load(std::memory_order_relaxed);
-        const auto delay_ticks=(config>>16)&3u;
-        if (!config || epoch!=motion_epoch_ ||
-            (delay_ticks && nominal_source_period>(Clock::time_point::max()-natural)/delay_ticks)) return;
-        timings_[source % timings_.size()] = {
-            source,{natural+nominal_source_period*delay_ticks,nominal_source_period,natural,epoch,delay_ticks}};
-        // Only observe the producer here. Compare both actual spacing and
-        // the stamp, since the EE clock can legitimately reset after a stall.
-        if ((config&0xffffu) && observed>Clock::time_point{} && observed>last_post_) {
-            const bool missed=observed-natural>nominal_source_period/2;
-            const bool stretched=last_post_source_ && source>last_post_source_ && source-last_post_source_==1 &&
-                observed-last_post_>nominal_source_period+nominal_source_period/2;
-            if (missed || stretched)
-                pressure_until_.store(observed+std::chrono::milliseconds(250),std::memory_order_release);
-            last_post_source_=source;
-            last_post_=observed;
-        }
-    }
-    bool producer_ready_for_motion(Clock::time_point now) const noexcept {
-        return now>=pressure_until_.load(std::memory_order_acquire);
-    }
-    MotionTiming motion_timing(std::uint64_t source) const {
-        if (!source || !motion_hz()) return {};
-        std::lock_guard lock(motion_mutex_);
-        return motion_hz() ? timing_locked(source) : MotionTiming{};
-    }
-    MotionTiming original_timing(std::uint64_t source) const {
-        if (!source || !original_clocked()) return {};
-        std::lock_guard lock(motion_mutex_);
-        return original_clocked() ? timing_locked(source) : MotionTiming{};
-    }
-    Clock::time_point motion_deadline(std::uint64_t source) const { return motion_timing(source).deadline; }
-
-private:
-    MotionTiming timing_locked(std::uint64_t source) const {
-        const auto &entry=timings_[source%timings_.size()];
-        return entry.source==source ? entry.timing : MotionTiming{};
-    }
-    struct Timing { std::uint64_t source{}; MotionTiming timing{}; };
-    static constexpr unsigned original_clock=1u<<18;
-    std::atomic<std::uint64_t> held_{0};
-    std::atomic<unsigned> motion_config_{0};
-    mutable std::mutex motion_mutex_;
-    std::uint64_t motion_epoch_{},last_post_source_{};
-    Clock::time_point last_post_{};
-    std::atomic<Clock::time_point> pressure_until_{};
-    std::array<Timing, 8> timings_{}; // timing evidence, never source pixels or an ACK
-};
-inline SourceEdge source_edge;
-
-inline constexpr auto motion_record_lead = std::chrono::milliseconds(1);
-inline constexpr auto slow_motion_record_lead = std::chrono::milliseconds(8);
-inline constexpr auto slow_motion_limit = std::chrono::nanoseconds(::at1::scene_motion::measured_pair_limit_ns);
-inline constexpr auto nominal_motion_limit = std::chrono::nanoseconds(::at1::scene_motion::nominal_pair_limit_ns);
-inline unsigned motion_ordinals(int hz,Clock::duration span,unsigned held_sources=0) {
-    if (hz<=0 || hz>::at1::scene_motion::max_rate_hz || span<=Clock::duration{} || span>nominal_motion_limit) return 0;
-    if (held_sources>::at1::scene_motion::max_held_sources) return 0;
-    const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(span).count();
-    const auto nominal=((held_sources+1)*unsigned(hz)-1)/::at1::scene_motion::nominal_source_rate_hz;
-    const auto limit=held_sources ? nominal : std::max(3u,nominal);
-    return std::min(limit,unsigned((ns*hz-1)/1'000'000'000));
-}
-
-// At multiples of the 60 Hz transport, the middle turn belongs to the
-// held source's exact deadline. Keep its neighbours on the original grid.
-// Other rates take the held layers on their first grid turn at or after it.
-inline Clock::duration motion_offset(int hz,unsigned ordinal,Clock::time_point first,
-                                    std::span<const Clock::time_point> held_deadlines) {
-    constexpr auto source_rate=::at1::scene_motion::nominal_source_rate_hz;
-    for (unsigned i=0;i<held_deadlines.size();++i) {
-        const auto held_offset=held_deadlines[i]-first;
-        if (held_deadlines[i]!=Clock::time_point{} && held_offset>Clock::duration{} &&
-            hz%source_rate==0 && ordinal==(i+1)*unsigned(hz)/source_rate &&
-            held_offset>motion_grid(hz,ordinal-1) && held_offset<motion_grid(hz,ordinal+1))
-            return held_offset;
-    }
-    return motion_grid(hz,ordinal);
-}
-inline bool valid_motion_holds(Clock::time_point first,Clock::time_point next,
-                               std::span<const Clock::time_point> held_deadlines) {
-    if (held_deadlines.size()>::at1::scene_motion::max_held_sources) return false;
-    auto previous=first;
-    bool ended=false;
-    for (const auto held:held_deadlines) {
-        if (held==Clock::time_point{}) { ended=true; continue; }
-        if (ended || !(previous<held && held<next)) return false;
-        previous=held;
-    }
-    return true;
-}
-
-// Could the ordinary, unextended interval still fund a nominal interior?
-// Keep one grid turn for the exact successor and one nominal lead for encode
-// and completion. As in motion_window(), the slot budget is bounded.
-inline bool nominal_motion_room(int hz, Clock::time_point first, Clock::time_point next, Clock::time_point ready,
-                                Clock::time_point shown, std::span<const Clock::time_point> held_deadlines) {
-    if (hz<=0 || hz>::at1::scene_motion::max_rate_hz || first<=Clock::time_point{} ||
-        next<=first || next-first>nominal_motion_limit ||
-        !valid_motion_holds(first,next,held_deadlines)) return false;
-    const auto held_sources=unsigned(std::count_if(held_deadlines.begin(),held_deadlines.end(),
-        [](auto deadline){return deadline!=Clock::time_point{};}));
-    const auto span=next-first;
-    for (unsigned i=1;i<=motion_ordinals(hz,span,held_sources);++i) {
-        const auto offset=motion_offset(hz,i,first,held_deadlines), following=motion_offset(hz,i+1,first,held_deadlines);
-        if (following>span) break;
-        if (first+offset<=shown) continue;
-        const auto latest=first+std::min(following,span-(following-offset));
-        if (ready<latest-motion_record_lead) return true;
-    }
-    return false;
-}
-inline bool nominal_motion_room(int hz, Clock::time_point first, Clock::time_point next, Clock::time_point ready,
-                                Clock::time_point shown, Clock::time_point held_deadline={}) {
-    return nominal_motion_room(hz,first,next,ready,shown,std::span(&held_deadline,1));
-}
-
-// Only a certified exact pair with an actual A ACK may use one short spare
-// turn. This plans transport only, not a fixed geometry midpoint. The
-// already-established exact B deadline never moves.
-struct PairMidpoint {
-    Clock::time_point due{}, expires{};
-    explicit operator bool() const noexcept { return due!=Clock::time_point{}; }
-};
-inline PairMidpoint pair_midpoint(int hz, Clock::duration nominal, Clock::time_point left_produced,
-        Clock::time_point right_produced, Clock::time_point shown, Clock::time_point now,
-        Clock::time_point natural, Clock::time_point cap_deadline) {
-    using namespace std::chrono;
-    if (hz<=0 || hz>::at1::scene_motion::max_rate_hz || nominal<=Clock::duration{} || left_produced<=Clock::time_point{} ||
-        right_produced<=left_produced || now<right_produced || now-right_produced>slow_motion_limit ||
-        shown<left_produced || shown>now || now-shown>slow_motion_limit) return {};
-    const auto grid=motion_grid(hz), gap=right_produced-left_produced;
-    // Near-nominal source production can still miss the nominal display
-    // window. Only actual output turns and the unchanged B deadline matter.
-    if (gap<2*grid+2ms || gap>slow_motion_limit) return {};
-    const auto lead=std::clamp<Clock::duration>(gap/3,5ms,slow_motion_record_lead);
-    constexpr auto grace=2ms;
-    // Final submit/receipt publication is mandatory work, not optional
-    // display residency. Spend at most one measured source interval
-    // after the exact moving pair is available to the render owner.
-    const auto bound=std::min<Clock::duration>(gap,gap/2+nanoseconds(::at1::scene_motion::adaptive_slack_ns));
-    if (now>Clock::time_point::max()-bound) return {};
-    const auto limit=now+bound;
-    const auto due=std::max(now+lead,cap_deadline);
-    if (due-now>slow_motion_record_lead || due>limit || limit-due<grace+grid) return {};
-    const auto expires=due+grace;
-    if (natural<=expires || natural-expires<grid) return {};
-    return {due,expires};
-}
-
-struct MotionWindow {
-    Clock::time_point deadline{}, expires{};
-    unsigned ordinal{};
-};
-// Anchor to the first exact display deadline, not the end of rendering or a
-// late host poll. Select a still-live window directly, never a catch-up burst.
-inline MotionWindow motion_window(int hz, Clock::time_point first, Clock::time_point next,
-                                  Clock::time_point shown, Clock::time_point now,
-                                  unsigned consumed, std::span<const Clock::time_point> held_deadlines) {
-    if (hz <= 0 || hz > ::at1::scene_motion::max_rate_hz) return {};
-    if (first<=Clock::time_point{} || next<=first) return {};
-    const auto held_sources=unsigned(std::count_if(held_deadlines.begin(),held_deadlines.end(),
-        [](auto deadline){return deadline!=Clock::time_point{};}));
-    if (!valid_motion_holds(first,next,held_deadlines)) return {};
-    const auto ordinals=motion_ordinals(hz,next-first,held_sources);
-    if (shown < first || shown > now || now >= next || consumed >= ordinals) return {};
-
-    if (next - first > nominal_motion_limit) return {};
-    const auto offset = [hz,first,held_deadlines](unsigned step) { return motion_offset(hz,step,first,held_deadlines); };
-    for (unsigned ordinal = consumed + 1; ordinal <= ordinals; ++ordinal) {
-        if (offset(ordinal) >= next - first) break;
-        const auto due = first + offset(ordinal);
-        const auto expires = first + std::min(offset(ordinal + 1), next - first);
-        if (shown < due && now < expires) return {due,expires,ordinal};
-    }
-    return {};
-}
-inline MotionWindow motion_window(int hz, Clock::time_point first, Clock::time_point next,
-                                  Clock::time_point shown, Clock::time_point now,
-                                  unsigned consumed = 0, Clock::time_point held_deadline={}) {
-    return motion_window(hz,first,next,shown,now,consumed,std::span(&held_deadline,1));
-}
-
-// Presentation turns leave the next native work item in the ring. An expired
-// marker or an attempted handoff must let the queue progress.
-class SourceTurn {
-public:
-    enum class WorkTurn { proceed, wait, present };
-
-    WorkTurn before_work(std::uint64_t token, Clock::time_point deadline,
-                       Clock::time_point now, bool producer_waiting) {
-        if (!token || token == work_turn_) return WorkTurn::proceed;
-        if (now >= deadline) {
-            // A refused admission must leave the native queue able to progress.
-            work_turn_ = token;
-            return WorkTurn::present;
-        }
-        if (!producer_waiting && deadline - now <= std::chrono::milliseconds(2))
-            return WorkTurn::wait;
-        return WorkTurn::proceed;
-    }
-
-    void observe_world_seal(std::uint64_t source,std::size_t draws,Clock::duration wall) {
-        const auto timing=source_edge.original_timing(source);
-        if (timing.epoch && draws>=128) measured_={source,timing.epoch,draws,wall};
-    }
-    bool yield(std::uint64_t next_source,unsigned source_hz,Clock::time_point now,
-               Clock::time_point original_due={},std::size_t next_world_draws=0) {
-        const bool clocked=source_edge.original_clocked();
-        const auto timing=original_due!=Clock::time_point{} && clocked && next_source>1
-            ? source_edge.original_timing(next_source-1) : SourceEdge::MotionTiming{};
-        // Use the same deadline that would admit this prepared original.
-        // Bound the hold before the successor by half its nominal period.
-        const auto slot=timing.epoch ? std::max(original_due,now) : boundary.nearby_source_slot(source_hz,now,clocked);
-        auto lookahead=timing.nominal_period/2;
-        if (timing.epoch && next_world_draws>=128 && measured_.epoch==timing.epoch &&
-            measured_.source<next_source && next_source-measured_.source<=2 &&
-            next_world_draws<=measured_.draws+measured_.draws/4 &&
-            source_edge.original_timing(next_source).epoch==timing.epoch) {
-            // The measured successor still has room after preserving the
-            // due original. Include time for its final native hand-off.
-            constexpr auto handoff=std::chrono::milliseconds(2);
-            const auto fastest=timing.nominal_period-timing.nominal_period/100;
-            if (measured_.wall>Clock::duration{} && measured_.wall+handoff<fastest)
-                lookahead=std::max(lookahead,std::min(fastest,measured_.wall+handoff));
-        }
-        const bool within_lookahead=!timing.epoch || slot-now<=lookahead;
-        if (next_source != source_) {
-            source_ = next_source;
-            timing_epoch_ = timing.epoch;
-            deadline_ = within_lookahead ? slot : Clock::time_point{};
-        }
-        const auto expires=deadline_+retry_grace;
-        return within_lookahead && deadline_ != Clock::time_point{} && slot != Clock::time_point{} &&
-               timing.epoch == timing_epoch_ && now < expires && slot < expires;
-    }
-    // Valid after yield() grants the clocked original's turn.
-    Clock::time_point clocked_deadline() const {
-        return timing_epoch_ ? deadline_ : Clock::time_point{};
-    }
-private:
-    static constexpr auto retry_grace=std::chrono::microseconds(250);
-    std::uint64_t source_{}, timing_epoch_{};
-    std::uint64_t work_turn_{};
-    Clock::time_point deadline_{};
-    struct WorldSeal {
-        std::uint64_t source{}, epoch{};
-        std::size_t draws{};
-        Clock::duration wall{};
-    } measured_;
-};
 
 struct SourceAckWindow {
     std::uint64_t first{}, last{};

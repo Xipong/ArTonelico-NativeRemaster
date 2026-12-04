@@ -1,6 +1,8 @@
 #define PS2_GPU 1
 #include "at1_geometry.hpp"
 #include "at1_scene_source.hpp"
+#include "at1_visual_state.hpp"
+#include "at1_field_camera.hpp"
 #include "at1_room_visibility.hpp"
 #include "at1_screen_source.hpp"
 #include "at1_tim2_transfer.hpp"
@@ -13,6 +15,7 @@
 #include "presentation.hpp"
 #include "ps2/at1_draw_trace.hpp"
 #include "ps2/at1_tail_trace.hpp"
+#include "ps2/at1_hitch_history.hpp"
 
 #include <algorithm>
 #include <array>
@@ -25,6 +28,7 @@
 #include <variant>
 
 namespace ps2 {
+std::uint64_t now() {return kEeClock/60;}
 namespace renderer {
 State g_state{};
 namespace {
@@ -49,7 +53,6 @@ struct Placement {
 };
 std::vector<Placement> observed_placements;
 std::vector<std::uint32_t> observed_room_tints;
-std::vector<std::uint64_t> room_texture_binds;
 std::vector<Observation> *world_batch_draws{};
 struct RetainedObservation {
     unsigned id,material;
@@ -105,10 +108,6 @@ std::array<std::uint8_t, 32> image_pixels(unsigned id) {
 }
 
 namespace gpu {
-std::optional<scene_source::RoomViewport> room_viewport(const Context &context) {
-    if(!context.native_width || !context.native_height)return {};
-    return scene_source::RoomViewport{context.native_width,context.native_height,1.f};
-}
 display::CapturedTiles capture_span(const display::CaptureSpan &source) {
     assert(source.valid() && source.resources->object==capture_resources.object &&
         source.resources->epoch==capture_resources.epoch && source.resources->lifetime==capture_resources.lifetime &&
@@ -166,14 +165,15 @@ void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &value) 
     assert(value->source && value->source->frame == value->frame);
     record(Operation::uv, value->frame);
 }
-void retire_world_geometry(std::uint32_t begin, unsigned bytes) {
+void retire_world_geometry(std::uint32_t begin, unsigned bytes,scene_source::VisualTime retired) {
     assert(bytes == 1);
+    assert(retired.epoch==scene_source::visual_epoch && retired.time_ns==16'666'666);
     record(Operation::retire, begin);
 }
 } // namespace gpu
 
 void draw_world(const scene_source::WorldDraw &source,bool raster,const scene_source::Camera *camera,
-                std::optional<std::uint64_t> frame) {
+                std::optional<std::uint64_t> frame,std::shared_ptr<const scene_source::VisualWorldState>) {
     if(camera) {
         assert(frame);
         if(source.material)material_id=source.material->values.fog_color_value;
@@ -206,14 +206,9 @@ void draw_world(const scene_source::WorldDraw &source,bool raster,const scene_so
     record(Operation::draw, source.instance, raster);
 }
 
-void bind_field_placement_texture(const scene_source::WorldDraw &instance,bool load_palette) {
-    assert(!load_palette);
-    room_texture_binds.push_back(instance.instance);
-}
-
 void draw_field_placement(const scene_source::WorldDraw &instance,const scene_source::Camera &camera,
                           std::uint64_t frame,bool raster,const scene_source::WorldActorPose *actor,
-                          const scene_source::WorldRoomView *room) {
+                          const scene_source::WorldRoomView *room,std::shared_ptr<const scene_source::VisualWorldState>) {
     auto sampled=instance;
     if (actor) scene_source::apply_actor_pose(sampled,*actor);
     if (room) observed_room_tints.push_back(room->rgba);
@@ -223,7 +218,7 @@ void draw_field_placement(const scene_source::WorldDraw &instance,const scene_so
     }
     sampled.frame=frame;
     sampled.source.camera=camera;
-    draw_world(sampled,raster,nullptr,{});
+    draw_world(sampled,raster,nullptr,{},{});
 }
 
 void draw_screen(const screen_source::Draw &,bool) {std::abort();}
@@ -552,7 +547,7 @@ void owned_room_batches() {
     assert((observed_room_tints==std::vector<std::uint32_t>{0x50607080u}));
     observed_room_tints.clear();
     assert(roster_lifetime.expired() && camera_lifetime.expired());
-    assert(ring.empty() && room_texture_binds.empty());
+    assert(ring.empty());
 }
 
 void retained_world_batches() {

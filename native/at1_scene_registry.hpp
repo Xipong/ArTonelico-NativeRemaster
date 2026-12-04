@@ -94,6 +94,14 @@ public:
 };
 
 inline Registry actors;
+// Presentation observers receive the actual simulation membership event.
+// They never control the registry, guest schedule or its checkpoint state.
+inline void (*source_membership)(unsigned,ActorRegistration,ActorRegistration){};
+inline void set_source(unsigned slot,std::uint32_t address) {
+    const auto previous=actors.registration(slot);
+    actors.set(slot,address);
+    if(source_membership)source_membership(slot,previous,actors.registration(slot));
+}
 
 inline std::uint32_t actor_at(unsigned slot) noexcept {
     return actors.registration(slot).address;
@@ -110,7 +118,7 @@ inline std::uint32_t source_actor(std::uint32_t address) noexcept {
     return actor_at(source_slot(address));
 }
 inline void source_register(std::uint32_t address, std::uint32_t actor) {
-    actors.set(source_slot(address), actor);
+    set_source(source_slot(address), actor);
 }
 
 // Skip vacant slots (or occupied slots while allocating), preserving the
@@ -144,7 +152,7 @@ inline bool initialize(Cpu &c) {
         const unsigned until_yield = c.budget < 0 ? 1u : unsigned(c.budget) / 7 + 1;
         const unsigned removed = std::min(slot_count - first, until_yield);
         const unsigned end = first + removed;
-        actors.clear(first, end);
+        for(auto slot=actors.next(first);slot<end;slot=actors.next(slot+1))set_source(slot,0);
         first = end;
         set32(c.r[14], first);
         c.budget -= int(7 * removed);
@@ -156,7 +164,7 @@ inline bool initialize(Cpu &c) {
     return false;
 }
 inline void publish_player(Cpu &c) {
-    actors.set(0, c.r[4].w[0]);
+    set_source(0, c.r[4].w[0]);
     c.budget -= 3;
     c.pc = c.r[31].w[0];
 }

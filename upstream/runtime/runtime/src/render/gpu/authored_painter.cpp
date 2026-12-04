@@ -8,12 +8,11 @@ namespace {
 ::at1::vulkan_scene::EffectRenderer authored_renderer;
 }
 bool authored_scene_init(At1HalDevice device) {
-    return authored_renderer.init(device,::at1::vulkan_scene::NearDepth::large,
-        ::at1::vulkan_scene::Interpolation::enabled);
+    return authored_renderer.init(device,::at1::vulkan_scene::NearDepth::large);
 }
-::at1::vulkan_scene::EffectRenderer &scene_motion_renderer() noexcept { return authored_renderer; }
+::at1::vulkan_scene::EffectRenderer &visual_effect_renderer() noexcept { return authored_renderer; }
 void authored_scene_device_reset() {
-    scene_motion_capture(false);
+    scene_visual_reset();
     authored_renderer.reset();
 }
 

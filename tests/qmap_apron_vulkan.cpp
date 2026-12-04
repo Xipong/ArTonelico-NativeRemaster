@@ -898,6 +898,49 @@ void ordinary_feedback_pixels() {
     }
 }
 
+
+// A simulated tick publishes author coefficients, not a finished image.
+// Divisible by 4, 6, 33 and 61 so the pixel controls use the exact sample.
+constexpr std::int64_t apron_tick_ns=132*61*2069;
+std::int64_t apron_time(std::uint64_t token) {return std::int64_t(token)*apron_tick_ns;}
+struct ApronPhase {
+    std::int64_t n,d;
+    double alpha() const {return double(n)/double(d);}
+    std::int64_t between(std::uint64_t a,std::uint64_t b) const {
+        return apron_time(a)+n*(apron_time(b)-apron_time(a))/d;
+    }
+};
+
+struct ApronWorldOwner {
+    struct Placement {
+        scene_source::VisualTime birth;
+        visual_state::ObjectOwner object;
+        std::shared_ptr<scene_source::VisualWorldChannel> updates=std::make_shared<scene_source::VisualWorldChannel>();
+    };
+    visual_state::CameraOwner camera;
+    std::map<std::pair<std::uint64_t,std::uint64_t>,Placement> placement;
+    void publish(scene_source::WorldDraw &draw) {
+        const scene_source::VisualTime now{1,apron_time(draw.frame)};
+        draw.source.camera.time=now;
+        const auto key=std::pair{draw.lifetime,draw.instance};
+        auto [it,born]=placement.try_emplace(key);
+        auto &owner=it->second;
+        if(born)owner.birth=now;
+        draw.birth_time=owner.birth;
+        auto state=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
+            now,owner.object.publish(draw,now),{},camera.publish(draw.source.camera),camera.updates()});
+        owner.updates->publish(state);
+        draw.visual=std::move(state);
+        draw.visual_updates=owner.updates;
+    }
+};
+
+// A sealed bank carries a visual owner, not necessarily rasterized pixels.
+void resolve_apron_pixels() {
+    need(bool(hw::scene_read_surface(fixture_color)),"request the sealed apron color/depth");
+    submit();
+}
+
 void complete_motion_regression() {
     namespace a=::at1::effect_author;
     namespace s=::at1::vulkan_scene;
@@ -905,7 +948,6 @@ void complete_motion_regression() {
     constexpr std::uint64_t first=52401;
     constexpr unsigned clear_rgba=0x80603040u;
     reset_apron_scene(); hw::scene_extent(w,h,w,h);
-    hw::scene_motion_capture(true);
     const auto layout=authored_scene::layout.load();
     auto gs=state(0,PSMCT32);
     gs.ctx[0].zbuf=0x80; // independent, fully writable Z32 plane
@@ -918,53 +960,47 @@ void complete_motion_regression() {
         return std::make_shared<const a::RgbaImage>(a::RgbaImage{1,1,{rgba}});
     };
     const auto red=image({255,0,0,255}), blue=image({0,0,255,255});
-    const auto append=[&](int x,bool valid=true,bool flush=true) {
-        const auto make_v=[](int x,int y,float u,float v) {
-            return a::MeshVertex{{2.f*x/w-1.f,1.f-2.f*y/h,0.25f,1.f},{u,v}};
-        };
-        const auto geom=std::make_shared<const a::MeshGeometry>(a::MeshGeometry{{
-            make_v(x,12,0,0),make_v(x+8,12,1,0),make_v(x,24,0,1),make_v(x+8,24,1,1)},{0,1,2,1,3,2}});
+    const auto append=[&](std::uint64_t token,int x,bool flush=true) {
         a::Material depth; depth.depth_write=true;
-        const a::MeshDraw mesh{0,7,geom,0,6,depth,{},valid ? 31u : 0u,19};
-        auto group=a::Group{{{{0,0,w,h}}},{{7,red,11,false}},{mesh}};
-        need(hw::append_authored_scene(hw::scene_attachment(),group),"canonical authored mesh");
+        // Projected owner input, as for a real HSE part. Local quad, model,
+        // view and projection are separate; the scissor of the later
+        // producer must still cut the resulting source-time motion.
+        a::ImageQuad moving{0,7,{},depth,{},31,19};
+        auto &part=moving.source.emplace();
+        part.x={4,4,0,0};part.y={6,0,6,0};part.uv16={0,0,16,16};part.rectangle=true;
+        for(unsigned i=0;i<4;++i)part.model[i][i]=part.view[i][i]=part.projection[i][i]=1;
+        part.model[3][0]=float(x);part.model[3][1]=12;part.projection[3][2]=262144;
+        auto group=a::Group{{{{0,0,w,h}}},{{7,red,11,false}},{moving}};
+        group.owner=101;group.lifetime=19;group.generation=1;
+        group.time_ns=apron_time(token);group.visual_epoch=1;
+        need(hw::append_authored_scene(hw::scene_attachment(),group),"canonical authored projected part");
         if (flush) submit();
 
         // A second producer reuses the local ordinal with another version,
-        // its own origin and different scissor. It occludes the moving mesh.
+        // its own origin and different scissor. It occludes the moving part.
         const auto v=[](int x,int y,int u,int v){return a::SpriteVertex{16*x+16,16*y+32,8388608,u,v};};
         const a::ImageQuad hud{0,7,{v(0,0,0,0),v(w,0,16,0),v(0,h,0,16),v(w,h,16,16)},
-            depth,a::Scissor{28,16,33,21},62,valid ? 23u : 0u};
+            depth,a::Scissor{28,16,33,21},62,23};
         group={{{{16,32,w,h}}},{{7,blue,12,false}},{hud}};
         need(hw::append_authored_scene(hw::scene_attachment(),group),"canonical authored HUD");
         if (flush) submit();
     };
-    const auto seal=[&](std::uint64_t token,bool expect,bool movie=false,bool maybe=false) {
+    const auto seal=[&](std::uint64_t token,bool expect,bool movie=false) {
         const auto scene=hw::scene_picture({fixture_color,w,h,token},!movie,true);
         need(scene.width==w && scene.height==h,"production display lost mixed-source scene");
-        auto canonical=hw::scene_seal_texture();
+        const auto canonical=hw::scene_seal_texture();
         need(bool(canonical),"canonical texture seal failed");
-        if(canonical.motion_candidate!=(expect || maybe ? token : 0))
-            std::cerr<<"source "<<token<<" candidate="<<canonical.motion_candidate<<" expect="<<(expect||maybe)<<'\n';
-        need(canonical.motion_candidate==(expect || maybe ? token : 0),"incorrect typed draw preflight for exact scanout");
-        need(!hw::take_scene_motion(token,layout),"motion recipe escaped before the seal encoder");
+        need(!hw::take_visual_scene(token,layout,apron_time(token)),"scene escaped before its seal encoder");
         submit();
-        need(!hw::take_scene_motion(token+1000,layout),"recipe offered for a different source token");
-        auto motion=hw::take_scene_motion(token,layout);
-        need(bool(motion)==expect,"complete recipe admission/refusal mismatch");
-        need(!hw::take_scene_motion(token,layout),"recipe reused after consumption");
-        if (motion) {
-            need(motion->target->color()==canonical.color && motion->parts.size()==2 &&
-                 motion->group.passes.size()==3 && motion->group.images.size()==2,
-                 "recipe does not cover the exact sealed color and all ordered contributors");
-            need(motion->parts[0].part==31 && motion->parts[1].part==62 &&
-                 motion->group.images[0].generation==11 && motion->group.images[1].generation==12,
-                 "mixed producer identity, order or image remap changed");
-        }
-        // Selecting next source starts a new draw interval but cannot
-        // release the tested seal's shared motion lease.
+        need(!hw::take_visual_scene(token+1000,layout,apron_time(token)),"scene offered for a different source token");
+        auto visual=hw::take_visual_scene(token,layout,apron_time(token));
+        need(bool(visual)==expect,"visual owner publication mismatch");
+        need(!hw::take_visual_scene(token,layout,apron_time(token)),"scene publication reused after consumption");
+        if(visual)need(visual->target && visual->scene && visual->target->color()==canonical.color,
+                       "scene publication does not own the sealed color");
+        if(visual)resolve_apron_pixels();
         hw::scene_extent(w,h,w,h);
-        return motion;
+        return visual;
     };
     const auto read_color=[&](At1HalTexture tex) {
         const auto buffer=make_buffer(w*h*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
@@ -981,33 +1017,21 @@ void complete_motion_regression() {
         at1HalBufferRelease(buffer);
         return out;
     };
-    seed(); append(12); const auto left=seal(first,true);
+    seed(); append(first,12); const auto left=seal(first,true);
     const auto frozen=read_color(left->target->color());
     need(frozen[0]==clear_rgba,"ordinary CT32 clear color/alpha not reproduced");
-    seed(); append(36,true,false); const auto right=seal(first+1,true); // only pending typed draws
+    seed(); append(first+1,36,false); const auto right=seal(first+1,true); // only pending typed draws
     need(left->continuity==right->continuity && left->target->disjoint(*right->target),"source continuity or immutable banks");
     need(read_color(left->target->color())==frozen,"future canonical color overwrote the retained source");
     ApronDepthProbe probe;
 
-    const auto &renderer=hw::scene_motion_renderer();
-    s::ScenePlayback playback(g_device,16'666'667); // two 120 Hz cadence periods, rounded up
-    need(playback.configure(120),"configure mixed-source interpolation");
-    const auto publish=[&](const hw::SceneMotionFrame &frame,std::int64_t ns) {
-        const auto target=frame.target->layout();
-        return playback.publish_authored(renderer,{frame.picture,frame.continuity,ns,target,frame.parts,s::TargetCoverage::complete},
-            frame.group,frame.target->views(),{0,255,255});
-    };
-    // Use an exact 60 Hz interval aligned to this fixture's cadence.
-    constexpr std::int64_t time=50'000'000,step=16'666'666;
-    const auto left_draw=publish(*left,time);
-    need(bool(left_draw) && bool(publish(*right,time+step)),"consumer refused complete producer frames");
     auto td=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
     td.size={w,h,1}; td.format=s::Painter::color_format;
     td.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc|At1HalTextureUsage_CopyDst|At1HalTextureUsage_StorageBinding;
     const auto out=at1HalDeviceCreateTexture(g_device,&td);
     td.format=s::Painter::depth_format; td.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst;
     const auto depth=at1HalDeviceCreateTexture(g_device,&td);
-    const auto target=s::HeldSceneTarget::retain(left->target->layout(),UINT64_MAX,out,depth,0xffffff);
+    const auto target=s::VisualTarget::retain(left->target->layout(),UINT64_MAX,out,depth,0xffffff);
     need(bool(target),"independent intermediate target");
     const auto encode=[&](auto record) {
         const auto encoder=at1HalBeginEncoding(g_device);
@@ -1016,13 +1040,12 @@ void complete_motion_regression() {
         at1HalSubmit(g_device,1,&cmd);
         at1HalCommandBufferRelease(cmd); at1HalEncoderRelease(encoder);
     };
-    encode([&](auto encoder){return left_draw->record(renderer,encoder,target->layout(),target->views());});
+    encode([&](auto encoder){return left->scene->record_at(apron_time(first),encoder,*target);});
     need(read_color(out)==frozen,"left source replay does not match exact producer pixels");
     const auto replayed_z=probe.read(target->views().depth,w,h);
     need(replayed_z[14*w+14]==std::bit_cast<unsigned>(.25f) && replayed_z[14*w+38]==0,
          "later Z writer changed replay of the held endpoint");
-    encode([&](auto encoder){return playback.record_intermediate(time+25'000'000,
-         renderer,encoder,target->layout(),target->views());});
+    encode([&](auto encoder){return right->scene->record_at(ApronPhase{1,2}.between(first,first+1),encoder,*target);});
     const auto result=read_color(out);
     const auto expected=[&](unsigned x,unsigned y){
         if (x>=28 && x<=33 && y>=16 && y<=21) return 0xffff0000u;
@@ -1034,18 +1057,14 @@ void complete_motion_regression() {
                  <<" expected="<<expected(x,y)<<std::dec<<'\n';
         throw std::runtime_error("midpoint pixels differ from independent geometry, clear or foreground occlusion");
     }
-    // Ordinary valid canonical raster after the clear still paints, but an
-    // authored suffix cannot claim it or revive that expired proof.
-    seed(); queue_state(gs,make_sprite({40,4,6,6},0x20a0c0),0); submit();
-    append(12,true,false); seal(first+2,false,false,true); // pending typed draw isn't coverage
-    seed(); append(12,false,false); seal(first+3,false); // no IDs; old tape ordinals may be reused
-    seed(); append(12); seal(first+4,false,true); // movie/transition ownership
-    seed(); append(12); const auto restarted=seal(first+5,true);
-    need(restarted->continuity!=left->continuity,"producer paired across refused sources");
-    seal(first+6,false); // repeat bank without a new clear
+    // A repeat may present the existing color but must not publish
+    // fresh coefficients. A movie supplies no owner-time scene.
+    const auto held=seal(first+2,true);
+    need(held->scene==right->scene,"repeated bank invented a new visual scene");
+    seed();append(first+3,12);seal(first+3,false,true);
 
     at1HalTextureRelease(depth);at1HalTextureRelease(out);
-    hw::scene_motion_capture(false);
+    hw::scene_visual_reset();
     std::cout<<"Complete authored source: exact source seal and ordered foreground coverage across submissions\n";
 }
 
@@ -1145,7 +1164,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         }
         return result;
     };
-    const auto model_state=[&](const Qmap &q,Matrix &model) {
+    const auto model_state=[multiply,model_program](const Qmap &q,Matrix &model) {
         auto p=std::make_shared<WorldModelState>();
         p->program=unsigned(model_program);
         for(unsigned column=0;column<4;++column)p->camera[column]=multiply(q.camera.projection,q.camera.view[column]);
@@ -1165,6 +1184,26 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         }
         return p;
     };
+    // A skinned mesh receives its 4 joint matrices from an author. The
+    // unclaimed reference below independently computes skinning and raster.
+    class SkinJoints final : public WorldAnimation {
+        const std::uint64_t begin_,end_;
+        const decltype(source) source_;
+        const decltype(model_state) state_;
+    public:
+        SkinJoints(std::uint64_t begin,std::uint64_t end,decltype(source) source,decltype(model_state) state)
+            :begin_(begin),end_(end),source_(source),state_(state) {}
+        bool sample(std::int64_t time,unsigned joint,Matrix &matrix,Matrix &normal) const override {
+            if(joint>=4)return false;
+            const auto t=std::clamp(double(time-apron_time(begin_))/double(apron_time(end_)-apron_time(begin_)),0.,1.);
+            const auto q=source_(t);
+            Matrix model{{{1,0,0,0},{0,1,0,0},{0,0,1,0},q.anchor}};
+            const auto pose=state_(q,model);
+            matrix=pose->blend[joint];normal=pose->normal;
+            return true;
+        }
+    };
+    const auto skin=skinned ? std::make_shared<const SkinJoints>(first,first+1+verify_held_source,source,model_state) : nullptr;
     if(modeled) {
         float residual=1;Vector prefix{};
         for(unsigned i=0;i<4;++i) {
@@ -1195,10 +1234,10 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     }
     const auto source_image=apron_image(2,2,PSMCT32,texels.data(),sizeof texels);
     flush_all(); submit();
-    hw::scene_motion_capture(true);
+    ApronWorldOwner owner;
     const auto layout=authored_scene::layout.load();
     const auto frame=[&](std::uint64_t token,const Qmap &q,bool claimed,double time=0) {
-        hw::scene_motion_audit(token);
+        hw::scene_visual_audit(token);
         const unsigned color_psm=right_panorama ? PSMCT32 : PSMCT24;
         auto ground=state(0,color_psm,w,h);
         ground.ctx[0].frame=std::uint64_t(w/64)<<16|std::uint64_t(color_psm)<<24;
@@ -1263,6 +1302,24 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             expression->frame=token;expression->lifetime=first;expression->instance=first+0x100000000ull;
             expression->resource=first|0x5500000000000000ull;expression->geometry=uv_geometry;
             expression->camera=q.camera;expression->model=model;expression->program=producer;
+            if(claimed && time==0) {
+                // HiP retains a camera channel alongside the immutable UV
+                // expression. Give it the same independently published keys.
+                auto camera=q.camera;
+                camera.time={1,apron_time(token)};
+                expression->visual=std::make_shared<const VisualWorldState>(VisualWorldState{
+                    camera.time,{},{},owner.camera.publish(camera),owner.camera.updates()});
+                auto later=source(1).camera;
+                later.time={1,apron_time(token+1+verify_held_source)};
+                WorldDraw begin,end;
+                begin.model=model;end.model=model;end.model[3]=source(1).anchor;
+                model_state(source(1),end.model);
+                visual_state::ObjectOwner local;
+                local.publish(begin,camera.time);
+                auto authored=*expression->visual;
+                authored.object=local.publish(end,later.time);
+                expression->visual=std::make_shared<const VisualWorldState>(std::move(authored));
+            }
             program->uv=std::make_shared<WorldUvValue>();program->uv->frame=token;program->uv->source=expression;
         }
         if(world_fan && !panorama) {
@@ -1376,6 +1433,11 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             }
         }
         if (claimed) {
+            if(skin) {
+                constexpr Matrix inverse_bind{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+                for(unsigned joint=0;joint<4;++joint)
+                    program->blend_animation[joint]={skin,joint,inverse_bind,{1,apron_time(token)}};
+            }
             if(program && program->uv) {
                 emit_all();hw::scene_position(g_commands.size());hw::scene_world_uv_prepare(program->uv);
             }
@@ -1391,6 +1453,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
                 if(panorama)object.panorama_edge=right_panorama ? PanoramaEdge::right : PanoramaEdge::left;
             }
             if(image) {
+                owner.publish(object);
                 emit_all();
                 hw::SceneWorldDraw native;
                 native.object=object;
@@ -1404,6 +1467,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             } else for(unsigned i=0;i<instances;++i) {
                 object.instance=first+i;
                 if(affine)object.tint=tint_for(i);
+                owner.publish(object);
                 draw_world_geometry(field,object);
             }
         } else if(particle==1) {
@@ -1479,9 +1543,9 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         blocker[0].z=blocker[1].z=affine ? 4060 : 1411;
         queue_state(near,blocker,0);
         flush_all(); submit();
-        hw::scene_motion_audit(token);
+        hw::scene_visual_audit(token);
         const auto depth_view=hw::scene_attachment().depth;
-        const auto picture=hw::scene_picture({fixture_color,w,h,token},true,true);
+        const auto picture=hw::scene_picture({fixture_color,w,h,token},claimed,true);
         if (picture.width!=w || picture.height!=h) {
             std::cerr<<"Qmap picture "<<token<<" "<<picture.reason<<" "<<picture.width<<'x'<<picture.height<<" detail";
             for (auto d:picture.detail) std::cerr<<' '<<std::hex<<d;
@@ -1491,7 +1555,8 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         need(bool(target) && depth_view,"Qmap source seal");
         ApronDepthProbe probe;
         submit();
-        auto pose=hw::take_scene_motion(token,layout);
+        auto pose=hw::take_visual_scene(token,layout,apron_time(token));
+        resolve_apron_pixels();
         const auto depth=probe.read(depth_view,w,h);
         hw::scene_extent(w,h,w,h,true,x_scale);
         return std::tuple{std::move(target),std::move(pose),depth};
@@ -1523,23 +1588,23 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     const auto uploaded_camera=world_camera_writes,uploaded_object=world_parameter_writes;
     hw::SceneTexture held_source;
     if (verify_held_source) {
-        hw::scene_motion_audit(first+1);
+        hw::scene_visual_audit(first+1);
         const auto picture=hw::scene_picture({fixture_color,w,h,first+1},true,true);
         held_source=hw::scene_seal_texture();
-        need(picture.width==w && bool(held_source) && !held_source.motion_candidate,
+        need(picture.width==w && bool(held_source),
              "world hold did not publish the retained source");
         submit();
         need(read_color(held_source.color)==read_color(left.color),"world hold changed the retained source pixels");
-        need(!hw::take_scene_motion(first+1,layout),"world hold invented a pose");
+        auto retained=hw::take_visual_scene(first+1,layout,apron_time(first+1));
+        need(retained && left_pose && retained->scene==left_pose->scene,
+             "repeated display bank invented a new authored scene");
         hw::scene_extent(w,h,w,h,true,x_scale);
     }
     const auto right_token=first+1+verify_held_source;
     const auto [right,right_pose,right_z]=frame(right_token,source(1),true,1);
-    if (verify_held_source) need(right_pose && right_pose->held_world_source==first+1,
-        "next world pose lost its intervening immutable color proof");
 
     need(left_pose && right_pose && left_pose->scene && right_pose->scene &&
-        left_pose->scene->moves_to(*right_pose->scene),"no persistent Qmap scene states");
+        left_pose->continuity==right_pose->continuity,"no persistent Qmap scene states");
     const auto rgba_a=read_color(left.color),rgba_b=read_color(right.color);
     need(rgba_a!=rgba_b && left_z!=right_z,"Qmap source images were stationary");
     const auto make=[&](At1HalTextureFormat fmt,At1HalTextureUsage usage) {
@@ -1550,14 +1615,14 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         At1HalTextureUsage_CopySrc|At1HalTextureUsage_CopyDst|At1HalTextureUsage_StorageBinding);
     const auto z=make(scene::Painter::depth_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|
         At1HalTextureUsage_CopyDst);
-    const auto target=scene::HeldSceneTarget::retain(left_pose->target->layout(),UINT64_MAX-2,out,z,0xffffff,x_scale);
+    const auto target=scene::VisualTarget::retain(left_pose->target->layout(),UINT64_MAX-2,out,z,0xffffff,x_scale);
     need(bool(target),"world Qmap motion output");
     ApronDepthProbe probe;
     std::vector<unsigned> midpoint_color,midpoint_depth;
     unsigned n=0;
-    for (const auto sample:{::at1::scene_motion::Sample{1,4},{1,2},{3,4},{23,61}}) {
+    for (const auto sample:{ApronPhase{1,4},{1,2},{3,4},{23,61}}) {
         const auto enc=at1HalBeginEncoding(g_device);
-        need(left_pose->scene->record_to(*right_pose->scene,sample,enc,*target),"GPU Qmap camera sample");
+        need(right_pose->scene->record_at(sample.between(first,right_token),enc,*target),"GPU Qmap camera sample");
         const auto cmd=at1HalEncoderFinish(enc);
         at1HalSubmit(g_device,1,&cmd);at1HalCommandBufferRelease(cmd);at1HalEncoderRelease(enc);
         const auto rgba=read_color(out);
@@ -1585,7 +1650,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         need(rgba==expected_rgba && depth==expected_z,"Qmap GPU sample differs from independent source camera/raster");
         need(rgba!=rgba_a && rgba!=rgba_b,"Qmap sample repeated a source image");
         if(mirrored) need(depth!=left_z && depth!=right_z,"mirrored particle sample repeated an endpoint depth plane");
-        if (sample.offset_ns*2==sample.span_ns) {
+        if (sample.n*2==sample.d) {
             midpoint_color=std::move(expected_rgba);
             midpoint_depth=std::move(expected_z);
         }
@@ -1609,12 +1674,11 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     need(control_rgba_a==rgba_a && control_rgba_b==rgba_b &&
         control_z_a==left_z && control_z_b==right_z,"native Qmap changed an original endpoint");
 
-    // The live queue admits at most three optional submissions with its
-    // four-slot override. Give this throughput probe the same fence bound.
+    // Bound the standalone workload to three submissions in flight.
     std::array<At1HalSubmissionIndex,3> pending{};
     unsigned next_submission=0;
     std::chrono::steady_clock::duration record_submit{};
-    const auto record=[&](::at1::scene_motion::Sample sample,bool queued=true) {
+    const auto record=[&](ApronPhase sample,bool queued=true) {
         auto &slot=pending[next_submission];
         if (queued && slot>at1HalDeviceGetCompletedSubmissionIndex(g_device)) {
             at1HalDevicePoll(g_device,true,&slot);
@@ -1622,7 +1686,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         }
         const auto begin=std::chrono::steady_clock::now();
         const auto enc=at1HalBeginEncoding(g_device);
-        need(left_pose->scene->record_to(*right_pose->scene,sample,enc,*target),"resident scene sample");
+        need(right_pose->scene->record_at(sample.between(first,right_token),enc,*target),"resident scene sample");
         const auto command=at1HalEncoderFinish(enc);
         need(command,"finish resident scene sample");
         if (queued) {
@@ -1692,7 +1756,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
              "retired particle source lost its original or intervening held image");
     }
     at1HalTextureRelease(z);at1HalTextureRelease(out);
-    hw::scene_motion_capture(false);
+    hw::scene_visual_reset();
     std::cout<<(particle ? "Resident particle center/size/rotation" : skinned ? "Resident HiP skin and lighting" : modeled ? "Resident HiP source clip guard" : discrete ? "GPU logical cells" : replacement ? "Resident DDS material" : panorama ? "Reflected panorama" : world_fan ? "World STQ fan" : "Qmap local strip")
              <<": exact source controls and four intermediate poses (RGBA and depth), projection "
              <<x_scale<<'\n';
@@ -1707,7 +1771,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
     constexpr unsigned bg=0x80362412,left_ink=0x802080d0,right_ink=0x80e06010,front=0x80784a12;
     constexpr std::uint64_t part=a::actor_namespace,life=41;
     reset_apron_scene(); hw::scene_extent(w,h,w,h);
-    hw::scene_motion_capture(true);
+    ApronWorldOwner owner;
     const auto layout=authored_scene::layout.load();
     const auto fpsm=ordinary ? PSMCT24 : PSMCT32;
     auto gs=state(0,fpsm);
@@ -1755,8 +1819,9 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
     };
     auto ink_state=gs;
     ink_state.ctx[0].xyoffset=std::uint64_t(1728*16)|(std::uint64_t(1824*16)<<32);
-    const auto draw_dialogue=[&](unsigned reveal) {
+    const auto draw_dialogue=[&](unsigned reveal,bool authored) {
         ::at1::native_ui::Canvas canvas;
+        if(authored)canvas.visual_owner={::at1::native_ui::VisualProducer::dialogue,1,0};
         canvas.x=18;canvas.y=14;canvas.width=12;canvas.height=2;canvas.raster_scale=4;
         const auto stride=canvas.width*canvas.raster_scale;
         canvas.rgba.resize(stride*canvas.height*canvas.raster_scale);
@@ -1774,8 +1839,8 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
     std::vector<unsigned> reference_depth;
     if (dialogue) depth_probe.emplace();
     const auto frame=[&](std::uint64_t token,float x,unsigned ink,std::uint64_t name,std::uint64_t lifetime,
-                         float span=6,unsigned uv=8,unsigned reveal=0,bool expect_refusal=false) {
-        if (ordinary) hw::scene_motion_audit(token);
+                         float span=6,unsigned uv=8,unsigned reveal=0) {
+        if (ordinary) hw::scene_visual_audit(token);
         upload_cel(ink);
         queue_state(gs,make_sprite({0,0,w,h},bg),0);submit();
         // A nearer stationary object wins depth at one of the midpoint samples.
@@ -1799,6 +1864,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
             camera.projection=camera.view;camera.axes=object.source.billboard;camera.eye={0,0,0,1};camera.bias_zoom={0,0,1,0};
             object.model[0][0]=span/2;object.model[1][1]=3;
             object.uv_transform={4,4,float(uv)/16.f,0.5f};
+            owner.publish(object);
             draw_world_geometry(material,object);
         } else {
             // Independent ordinary raster control at the requested sampled
@@ -1815,19 +1881,20 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
             apron_draw(material,stock.data(),int(stock.size()),cel,palette_source);
         }
         if (dialogue) {
-            if (reveal) draw_dialogue(reveal);
+            if (reveal) draw_dialogue(reveal,bool(name));
             else flush_all();
             queue_state(gs,occluder,0);
         }
         flush_all();submit();
         if (dialogue && !name)
             reference_depth=depth_probe->read(hw::scene_attachment().depth,w,h);
-        hw::scene_picture({fixture_color,w,h,token},true,true);
+        hw::scene_picture({fixture_color,w,h,token},bool(name),true);
         const auto seal=hw::scene_seal_texture();
         need(bool(seal),"actor native color seal");submit();
-        auto motion=hw::take_scene_motion(token,layout);
-        need(bool(motion)==(bool(name) && !expect_refusal) && (!motion || motion->scene),
+        auto motion=hw::take_visual_scene(token,layout,apron_time(token));
+        need(bool(motion)==bool(name) && (!motion || motion->scene),
              "actor motion endpoint retention");
+        resolve_apron_pixels();
         auto pixels=read_color(seal.color);
         hw::scene_extent(w,h,w,h);
         return std::pair{std::move(motion),std::move(pixels)};
@@ -1835,7 +1902,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
     if (dialogue) {
         auto [left,left_rgb]=frame(52601,18.25f,1,part,life,6,8,1);
         auto [right,right_rgb]=frame(52602,24.25f,2,part,life,6,8,2);
-        need(left->scene->moves_to(*right->scene),"dialogue or changed reveal broke the moving world pair");
+        need(left->continuity==right->continuity,"dialogue or changed reveal broke the moving world pair");
         const auto pixel=[&](const auto &rgb,unsigned x,unsigned y){return rgb[y*w+x]&0xffffffu;};
         need(pixel(left_rgb,18,14)!=(left_ink&0xffffffu) && pixel(left_rgb,21,14)==(front&0xffffffu),
              "left native ink and subsequently drawn foreground must both be visible");
@@ -1851,12 +1918,12 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
         desc.format=s::Painter::depth_format;
         desc.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst;
         const auto depth=at1HalDeviceCreateTexture(g_device,&desc);
-        const auto target=s::HeldSceneTarget::retain(left->target->layout(),UINT64_MAX,color,depth,0xffffff,
+        const auto target=s::VisualTarget::retain(left->target->layout(),UINT64_MAX,color,depth,0xffffff,
                                                      left->target->views().x_scale);
         need(bool(target),"dialogue interpolation target");
         const auto record=[&](const auto &a,const auto &b,unsigned step) {
             const auto encoder=at1HalBeginEncoding(g_device);
-            need(a->scene->record_to(*b->scene,{step,6},encoder,*target),"ordered dialogue sample refused");
+            need(b->scene->record_at(ApronPhase{step,6}.between(a->picture,b->picture),encoder,*target),"ordered dialogue sample refused");
             const auto commands=at1HalEncoderFinish(encoder);
             at1HalSubmit(g_device,1,&commands);
             at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
@@ -1877,7 +1944,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
         auto open_before=frame(52609,18.25f,1,part,life).first;
         auto opens=frame(52610,24.25f,1,part,life,6,8,1).first;
         auto closes=frame(52611,18.25f,1,part,life).first;
-        need(open_before->scene->moves_to(*opens->scene) && opens->scene->moves_to(*closes->scene),
+        need(open_before->continuity==opens->continuity && opens->continuity==closes->continuity,
              "opening or closing the canvas broke a moving world pair");
         record(open_before,opens,3);
         const auto before_open=read_color(color);
@@ -1889,21 +1956,24 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
              "a dialogue open or close escaped its source boundary");
         open_before.reset();opens.reset();closes.reset();
 
-        hw::scene_motion_capture(false);
-        hw::scene_motion_capture(true); // no compatible ink lease for the forced failed allocation
+        hw::scene_visual_reset(); // no cached ink for the forced failed allocation
         refuse_held_canvas=true;
-        const auto [refused,canonical]=frame(52620,18.25f,1,part,life,6,8,1,true);
-        need(!refuse_held_canvas && !refused && canonical==left_rgb,
-             "optional capture failure changed the required native canvas");
+        bool refused=false;
+        try {
+            frame(52620,18.25f,1,part,life,6,8,1);
+        } catch(const std::runtime_error &error) {
+            refused=std::string_view(error.what())=="cannot allocate native canvas storage";
+        }
+        need(!refuse_held_canvas && refused,"native canvas allocation failure was swallowed");
         at1HalTextureRelease(depth);at1HalTextureRelease(color);
-        hw::scene_motion_capture(false);
+        hw::scene_visual_reset();
         std::cout<<"Ordered dialogue "<<(ordinary ? "CT24" : "CT32")
                  <<": five exact interior poses, held reveal and open/close, depth/foreground order, unchanged endpoints and refusal\n";
         return;
     }
     auto [left,left_rgb]=frame(52601,18.25f,1,part,life);
     auto [right,right_rgb]=frame(52602,22.25f,2,part,life);
-    need(left->scene->moves_to(*right->scene),"same actor cannot move through a decoded cel replacement");
+    need(left->continuity==right->continuity,"same actor cannot move through a decoded cel replacement");
     const auto [unmarked,reference]=frame(52603,20.25f,1,0,0);
     const auto pixel=[](const auto &rgb,unsigned x,unsigned y){return rgb[y*w+x]&0xffffffu;};
     need(pixel(left_rgb,18,13)==(left_ink&0xffffffu) && pixel(right_rgb,22,13)==(right_ink&0xffffffu),
@@ -1921,35 +1991,47 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
     td.format=s::Painter::depth_format;
     td.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst;
     const auto depth=at1HalDeviceCreateTexture(g_device,&td);
-    const auto target=s::HeldSceneTarget::retain(left->target->layout(),UINT64_MAX,out,depth,0xffffff,left->target->views().x_scale);
+    const auto target=s::VisualTarget::retain(left->target->layout(),UINT64_MAX,out,depth,0xffffff,left->target->views().x_scale);
     need(bool(target),"actor midpoint target");
     upload_cel(0); // the new source publication cannot replace either retained cel
     const auto enc=at1HalBeginEncoding(g_device);
-    need(left->scene->record_to(*right->scene,{1,2},enc,*target),"actor-only midpoint encode");
+    need(right->scene->record_at(ApronPhase{1,2}.between(left->picture,right->picture),enc,*target),"actor-only midpoint encode");
     const auto commands=at1HalEncoderFinish(enc);
     at1HalSubmit(g_device,1,&commands);
     at1HalCommandBufferRelease(commands);at1HalEncoderRelease(enc);
     need(read_color(out)==reference,"midpoint does not match independently drawn left cel at the new origin");
-    at1HalTextureRelease(depth);at1HalTextureRelease(out);
     // Keep each actual pair through its final assertion, then return its seed
     // lease before the next source. Cuts cannot reset the bounded pool while
     // its prior endpoints are still owned.
+    const auto sample_after=[&](const auto &before,const auto &after) {
+        const auto encoder=at1HalBeginEncoding(g_device);
+        need(after->scene->record_at(ApronPhase{1,2}.between(before->picture,after->picture),encoder,*target),
+             "actor boundary sample unavailable");
+        const auto commands=at1HalEncoderFinish(encoder);
+        at1HalSubmit(g_device,1,&commands);
+        at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
+        return read_color(out);
+    };
     left.reset();
-    auto cut=frame(52604,18.25f,1,part,life+1).first;
-    need(!right->scene->moves_to(*cut->scene),"recycled actor lifetime admitted");
+    auto [cut,cut_rgb]=frame(52604,18.25f,1,part,life+1);
+    need(sample_after(right,cut)==right_rgb,"recycled actor lifetime borrowed the next pose");
     right.reset();
-    auto other=frame(52605,22.25f,2,part+4,life+1).first;
-    need(!cut->scene->moves_to(*other->scene),"different actor part admitted");
+    auto [other,other_rgb]=frame(52605,22.25f,2,part+4,life+1);
+    need(sample_after(cut,other)==cut_rgb,"unrelated actor part borrowed the next pose");
     cut.reset();
-    auto resized=frame(52606,18.25f,1,part+4,life+1,5).first;
-    need(other->scene->moves_to(*resized->scene),"actor scale must sample instance transform without replacing the mesh");
+    auto [resized,resized_rgb]=frame(52606,18.25f,1,part+4,life+1,5);
+    const auto scaled=sample_after(other,resized);
+    need(scaled!=other_rgb && scaled!=resized_rgb,"actor scale stayed at an endpoint");
     other.reset();
-    auto jump=frame(52607,40.25f,2,part+4,life+1,5).first;
-    need(resized->scene->moves_to(*jump->scene),"world actor translation must not depend on screen-space bounds");
+    auto [jump,jump_rgb]=frame(52607,40.25f,2,part+4,life+1,5);
+    const auto translated=sample_after(resized,jump);
+    need(translated!=resized_rgb && translated!=jump_rgb,"world actor translation stayed at an endpoint");
     resized.reset();
-    const auto changed_uv=frame(52608,38.25f,1,part+4,life+1,5,24).first;
-    need(jump->scene->moves_to(*changed_uv->scene),"actor UV updates retain the resident mesh and discrete source cel");
-    hw::scene_motion_capture(false);
+    auto [changed_uv,changed_rgb]=frame(52608,38.25f,1,part+4,life+1,5,24);
+    const auto uv_sample=sample_after(jump,changed_uv);
+    need(uv_sample!=jump_rgb && uv_sample!=changed_rgb,"actor UV and translation stayed at an endpoint");
+    at1HalTextureRelease(depth);at1HalTextureRelease(out);
+    hw::scene_visual_reset();
     std::cout<<(ordinary ? "Ordinary bilinear field" : "Point atlas")
         <<" actor world scene: immutable mesh/cels, sampled transforms, vacated coverage, nearer occluder, allocation/part cuts\n";
 }

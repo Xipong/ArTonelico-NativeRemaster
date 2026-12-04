@@ -86,7 +86,7 @@ fitted и соседние lossless-захваты. Повторный blit од
 Маршрут приёмки: поле → диалог → бой → меню → переход и поздняя карта,
 16:9 и контрольный 4:3, 100% и 125%, вход/выход из видео. Компонентные
 проверки Linux Vulkan не заменяют этот прогон Windows PLAYER.
-Тайминг снимайте [отдельно](presentation-timing.md#как-снимать-время),
+Тайминг снимайте [отдельно](presentation-timing.md#что-измерять-отдельно),
 без scene audit и readback в измеряемом окне.
 
 [`test_video_options.py`](../../../tests/rendering/presentation/test_video_options.py)

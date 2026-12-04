@@ -12,7 +12,7 @@
 namespace ps2::at1_system_menu {
 // Value 34 was the retired PC volume command; never reinterpret it on restore.
 enum class Command : std::uint32_t {
-    begin, resolution, fullscreen, fps, cursor, render_percent, apply, cancel, advanced, basic, present_mode, frame_latency, audio_mode, audio, background_audio, audio_buffer, audio_output, display, aspect, language, wall_textures, soundtrack, controls, key_edit, key_page, key_save, controls_back, packs, packs_back, choose_textures, clear_textures, choose_music, clear_music, audio_levels, interpolation_hz=35, finish
+    begin, resolution, fullscreen, fps, cursor, render_percent, apply, cancel, advanced, basic, present_mode, frame_latency, audio_mode, audio, background_audio, audio_buffer, audio_output, display, aspect, language, wall_textures, soundtrack, controls, key_edit, key_page, key_save, controls_back, packs, packs_back, choose_textures, clear_textures, choose_music, clear_music, audio_levels, finish=35
 };
 struct HostView {
     bool available = false, preview = false, recovery = false;
@@ -21,7 +21,7 @@ struct HostView {
     int width = 0, height = 0, fps = 60, cursor = 100;
     // Actual fullscreen drawable, not the saved windowed restore size.
     int desktop_width = 0, desktop_height = 0;
-    int render_percent = 100, interpolation_hz = 0;
+    int render_percent = 100;
     bool next_widescreen = false, aspect_pending = false;
     bool language_managed = false, next_russian = false, language_pending = false, russian_available = false;
     // Display locale is a cold-start property, not the pending Language choice.
@@ -88,7 +88,7 @@ inline constexpr Layout layout(const View &v) {
             for(auto c:{Command::choose_textures,Command::clear_textures,Command::choose_music,Command::clear_music})p.add(c);
             if(v.walls_available)p.add(Command::wall_textures);
         } else if(v.advanced&&v.audio) {
-            for(auto c:{Command::resolution,Command::fullscreen,Command::render_percent,Command::fps,Command::interpolation_hz})p.add(c);
+            for(auto c:{Command::resolution,Command::fullscreen,Command::render_percent,Command::fps})p.add(c);
         } else if(v.audio) {
             p.add(Command::audio_output);p.add(Command::background_audio);
             if(v.soundtrack_available)p.add(Command::soundtrack);
@@ -120,7 +120,6 @@ inline std::string context_note(const View &v,unsigned selected) {
     case Command::fullscreen:return v.fullscreen?"Borderless desktop fullscreen":"Windowed; size is adjustable";
     case Command::render_percent:return v.render_percent>100?"Larger image, scaled down":v.render_percent<100?"Smaller image, scaled up":"Matches the game view";
     case Command::fps:return v.fps?"Output cap; game speed fixed":"No cap; game speed unchanged";
-    case Command::interpolation_hz:return "Where motion data is available";
     case Command::audio:return "Playback and output settings";
     case Command::controls: case Command::key_edit:return v.key_capture?"Press a key; Esc cancels":"Select a binding to change";
     case Command::key_page:return "Left/right: next key page";
@@ -163,7 +162,6 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
         case Command::fullscreen:fmt("Fullscreen: %s",view.fullscreen?"ON":"OFF");break;
         case Command::fps:if(view.fps)fmt("Present cap: %d FPS",view.fps);else label("Present cap: Unlimited");break;
         case Command::render_percent:fmt("Render: %d%% (%s)",view.render_percent,view.render_percent>100?"SS target":view.render_percent<100?"upscale":"output");break;
-        case Command::interpolation_hz:if(view.interpolation_hz)fmt("Interpolation: %d Hz",view.interpolation_hz);else label("Interpolation: OFF");break;
         case Command::aspect:fmt("Aspect: %s%s",view.next_widescreen?"Match window":"4:3 (classic)",view.aspect_pending?" *":"");break;
         case Command::language:fmt("Language: %s%s",!view.language_managed?"unavailable":view.next_russian?"Russian opening":"Japanese",view.language_pending?" *":"");break;
         case Command::cursor:if(view.cursor)fmt("Cursor size: %d%%",view.cursor);else label("Cursor size: Auto");break;
@@ -255,7 +253,6 @@ inline constexpr Message note_translations[]{
     {"Language unavailable", "language.unavailable_hint", U"Выбор языка недоступен", U"言語を変更できません"},
     {"Open game and display first.", "language.open_display", U"Откройте настройки игры", U"ゲームと画面の設定を先に開きます"},
     {"Language: next launch", "language.next_launch", U"Язык меняется при запуске", U"次回起動時に言語を変更"},
-    {"Where motion data is available", "display.interpolation.hint", U"Где есть данные о движении", U"動きデータがある場面のみ"},
     {"Open Content packs first.", "walls.open_packs", U"Откройте пакеты ресурсов", U"追加データ設定を開く"},
     {"Wall textures: next launch", "walls.next_launch", U"Стены меняются при запуске", U"次回起動時に壁の絵柄を変更"},
     {"Soundtrack: next launch", "soundtrack.next_launch", U"Музыка меняется при запуске", U"次回起動時に曲を変更"},
@@ -326,7 +323,6 @@ inline constexpr Message settings_labels[]{
     {"Mode: Immediate", "display.mode.immediate", U"Вывод: Immediate", U"画面出力: Immediate"},
     {"Mode: Relaxed", "display.mode.relaxed", U"Вывод: Relaxed", U"画面出力: Relaxed"},
     {"Mode: INVALID", "display.mode.invalid", U"Вывод: INVALID", U"画面出力: 無効"},
-    {"Interpolation: OFF", "display.interpolation.off", U"Интерполяция: выкл.", U"動き補間: オフ"},
     {"Queue: Auto", "display.queue.auto", U"Очередь: авто", U"待ち画像数: 自動"},
     {"Desktop: Auto", "display.resolution.desktop_auto", U"Экран: авто", U"画面: 自動"},
     {"Fullscreen: ON", "display.fullscreen.on", U"Полный экран: вкл.", U"全画面: ON"},
@@ -351,7 +347,6 @@ inline constexpr std::array percent_fields{"percent"sv};
 inline constexpr std::array render_fields{"percent"sv, "pending"sv};
 inline constexpr std::array pending_fields{"pending"sv};
 inline constexpr std::array fps_fields{"fps"sv};
-inline constexpr std::array hz_fields{"hz"sv};
 inline constexpr std::array frames_fields{"frames"sv};
 inline constexpr std::array seconds_fields{"seconds"sv};
 inline constexpr std::array value_fields{"value"sv};
@@ -368,7 +363,6 @@ inline std::optional<at1::pc_settings_text::Fields> text_fields(std::string_view
         key == "walls.original" || key == "walls.installed" ||
         key == "soundtrack.original" || key == "soundtrack.installed" || key == "packs.texture_choose" || key == "packs.music_choose") return Fields(pending_fields);
     if (key == "display.fps.cap") return Fields(fps_fields);
-    if (key == "display.interpolation.hz") return Fields(hz_fields);
     if (key == "audio.buffer.frames" || key == "display.queue.frames") return Fields(frames_fields);
     if (key == "cursor.size.percent") return Fields(percent_fields);
     if (key == "preview.countdown") return Fields(seconds_fields);
@@ -498,12 +492,6 @@ inline bool localized_line(unsigned index, std::string_view source, std::u32stri
     if (body.size() > 17 && body.starts_with("Present cap: ") && body.ends_with(" FPS")) {
         const auto fps = ascii(body.substr(13, body.size() - 17));
         return append("display.fps.cap", U"Лимит FPS: " + fps, U"表示上限: " + fps + U" FPS", {fps});
-    }
-    constexpr auto interpolation_prefix = "Interpolation: "sv, interpolation_units = " Hz"sv;
-    if (body.starts_with(interpolation_prefix) && body.ends_with(interpolation_units) &&
-        body.size() > interpolation_prefix.size() + interpolation_units.size()) {
-        const auto hz = ascii(body.substr(interpolation_prefix.size(), body.size()-interpolation_prefix.size()-interpolation_units.size()));
-        return append("display.interpolation.hz", U"Интерполяция: " + hz + U" Гц", U"動き補間: " + hz + U" Hz", {hz});
     }
     constexpr auto queue_prefix = "Queue: "sv, queue_units = " frames"sv;
     if (body.starts_with(queue_prefix) && body.ends_with(queue_units) && body.size() > queue_prefix.size() + queue_units.size()) {

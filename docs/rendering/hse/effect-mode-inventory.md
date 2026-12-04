@@ -212,7 +212,7 @@ spawn в тот же слот — новая жизнь. Один адрес и�
 
 [Проверка источника](../../../tests/rendering/effects/test_battle_particle_source.py)
 сравнивает исходный writer с native publication. [`tests/run_qmap_apron_vulkan.py --particle-motion-only`](../../../tests/run_qmap_apron_vulkan.py)
-сравнивает исходные и промежуточные состояния RGBA/depth. Это не доказательство
+сравнивает RGBA/depth на авторских отметках и дробном игровом времени. Это не доказательство
 покрытия всех атак или выигрыша каденса в окне PLAYER.
 
 ### Оставшиеся границы этих семейств

@@ -1,5 +1,6 @@
 #include "at1/vulkan_effect.hpp"
-#include "../runtime/include/at1_scene_camera.hpp"
+#include "at1/effect_visual_state.hpp"
+#include "at1/visual_content.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -10,43 +11,35 @@ namespace {
 using namespace effect_author;
 using Rect = std::array<std::uint32_t,4>;
 
-std::uint64_t sprite_identity(const EffectPlan::Sprite &sprite) noexcept {
-    return (std::uint64_t{sprite.author}<<32)|sprite.part;
-}
-
-template<class Visitor>
-bool matching_sprites(std::span<const EffectPlan::Sprite> left,std::span<const std::uint32_t> left_order,
-                      std::span<const EffectPlan::Sprite> right,std::span<const std::uint32_t> right_order,
-                      bool all_candidates,Visitor visit) {
-    std::size_t i=0,j=0;
-    while (i<left_order.size() && j<right_order.size()) {
-        const auto key=sprite_identity(left[left_order[i]]);
-        const auto other=sprite_identity(right[right_order[j]]);
-        if (key<other) { ++i;continue; }
-        if (other<key) { ++j;continue; }
-        auto end_left=i+1,end_right=j+1;
-        while(end_left<left_order.size() && sprite_identity(left[left_order[end_left]])==key) ++end_left;
-        while(end_right<right_order.size() && sprite_identity(right[right_order[end_right]])==key) ++end_right;
-        // Authored identities are unique. Preserve the existing generic
-        // behavior for duplicates too: matching takes the first right part,
-        // while the movement query can accept any compatible right part.
-        for (auto l=i;l<end_left;++l)
-            for (auto r=j;r<(all_candidates ? end_right : j+1);++r)
-                if (visit(left_order[l],right_order[r]))return true;
-        i=end_left;j=end_right;
-    }
-    return false;
-}
 } // namespace
+
+// Immutable resources of one authored effect update. The owner retains its
+// activation keys so material/cel/part changes are not visible ahead of game
+// time. Numeric sprite channels are sampled separately from these resources.
+struct EffectRenderer::Resources {
+    std::weak_ptr<const void> owner_;
+    At1HalBuffer vertices_{};
+    std::uint64_t vertex_offset_{},resource_content_key_{};
+    std::uint32_t vertex_count_{};
+    bool writes_scene_depth_{},supports_paired_depth_{},main_scene_load_only_{};
+    EffectTarget scene_{};
+    At1HalDescriptorSet scene_sample_{};
+    std::vector<EffectPlan::Sprite> sprites_;
+    std::vector<EffectPlan::Batch> batches_;
+    std::vector<ScenePass> passes_;
+    ~Resources();
+};
 
 struct EffectRenderer::Storage {
     Storage(At1HalDevice device) : geometry(device) {}
     Painter painter;
     At1HalDevice device{};
     NearDepth depth{};
-    Interpolation interpolation{};
     std::unique_ptr<TextureResourceManager> textures;
     mutable SceneRenderer geometry;
+    std::map<SpriteKey,EffectVisualState> visual_states;
+    std::map<std::uint64_t,std::vector<ResourceEvent>> resource_events;
+    std::uint64_t visual_epoch{};
     mutable At1HalTextureView sampled_scene{};
     mutable At1HalDescriptorSet sampled_material{};
     ~Storage() {
@@ -68,7 +61,16 @@ struct EffectRenderer::Storage {
 EffectRenderer::EffectRenderer()=default;
 EffectRenderer::~EffectRenderer()=default;
 
-EffectRenderer::Recording::~Recording() {
+EffectRenderer::Recording::~Recording()=default;
+
+const EffectRenderer::Resources *EffectRenderer::Recording::resources_at(std::int64_t time_ns) const noexcept {
+    if(events_.empty())return source_.get();
+    const auto after=std::upper_bound(events_.begin(),events_.end(),time_ns,
+        [](auto time,const auto &event){return time<event.time_ns;});
+    return after==events_.begin() ? nullptr : (after-1)->value.get();
+}
+
+EffectRenderer::Resources::~Resources() {
     for (const auto &p:passes_) {
         for (const auto &d:p.draws) {
             at1HalDescriptorSetRelease(d.material);
@@ -80,71 +82,24 @@ EffectRenderer::Recording::~Recording() {
     if (vertices_) at1HalBufferRelease(vertices_);
 }
 
-bool EffectRenderer::init(At1HalDevice device,NearDepth depth,Interpolation interpolation) {
+bool EffectRenderer::init(At1HalDevice device,NearDepth depth) {
     if (!device) return false;
-    if (storage_ && storage_->device==device && storage_->depth==depth &&
-        storage_->interpolation==interpolation) return true;
+    if (storage_ && storage_->device==device && storage_->depth==depth) return true;
     auto next=std::make_shared<Storage>(device);
     if (at1HalDeviceGetLimits(device,&next->limits)!=At1HalStatus_Success) return false;
-    if (!next->painter.init(device,depth,interpolation)) return false;
+    if (!next->painter.init(device,depth)) return false;
     next->textures=std::make_unique<TextureResourceManager>(next->painter.materials(),device);
     if (!next->textures->ready()) return false;
     next->device=device;
     next->depth=depth;
-    next->interpolation=interpolation;
     storage_=std::move(next);
     return true;
 }
 
 void EffectRenderer::reset() { storage_.reset(); }
 
-const Painter *EffectRenderer::painter_on(At1HalDevice device) const noexcept {
-    return storage_ && storage_->device==device ? &storage_->painter : nullptr;
-}
-
 At1HalBuffer EffectRenderer::upload_geometry(std::vector<Vertex> &vertices,std::uint64_t &offset) const {
     return storage_ ? storage_->geometry.upload(vertices,storage_->limits.maxBufferSize,offset) : nullptr;
-}
-
-std::optional<EffectRenderer::DirectPlan> EffectRenderer::prepare_direct(const Group &source,
-        EffectTarget scene, hse_source::Opacity opacity) const {
-    if (!storage_ || source.surfaces.size()!=1 || source.passes.size()>128 || !SceneRenderer::accepts_direct(source)) return {};
-    // The direct compiler checks the clear and every author before exposing
-    // its exact position. No material matching is used to infer identities.
-    auto &s=*storage_;
-    if (scene.width>s.limits.maxTextureDimension2D || scene.height>s.limits.maxTextureDimension2D) return {};
-    std::array<EffectImage,64> bindings;
-    std::array<std::shared_ptr<ImageMaterial>,64> owned;
-    if (!s.own_images(source.images,opacity,bindings,owned)) return {};
-    const auto images=std::span(bindings).first(source.images.size());
-    std::array<std::size_t,127> author_indices{};
-    auto plan=SceneRenderer::compile_direct(source,std::span(&scene,1),images,author_indices);
-    if (!plan || plan->batches.front().target.load!=At1HalLoadOp_Clear) return {};
-    // A single target can change scissors throughout alpha/depth composition.
-    // Flatten in author order; use one explicit nonempty rect per draw.
-    DirectPlan direct{std::move(plan->vertices),{},{},plan->batches.front().target.clear};
-    const auto count=source.passes.size()-1;
-    direct.parts.reserve(count);
-    direct.clips.reserve(count);
-    for (const auto &batch:plan->batches) {
-        if (!batch.sampled_views.empty() || (direct.parts.size() && batch.target.load!=At1HalLoadOp_Load)) return {};
-        const auto rect=batch.target.scissor[2] ? batch.target.scissor : Rect{0,0,scene.width,scene.height};
-        for (const auto &item:batch.draws) {
-            const auto i=direct.parts.size();
-            if (i>=count) return {};
-            const auto author=author_indices[i];
-            if (!author || author>=source.passes.size()) return {};
-            const auto &pass=source.passes[author];
-            const auto ordinal=std::holds_alternative<MeshDraw>(pass) ? std::get<MeshDraw>(pass).image :
-                                                                       std::get<ImageQuad>(pass).image;
-            const auto m=std::ranges::find(images,ordinal,&EffectImage::ordinal);
-            if (m==images.end() || m->sampled!=item.material) return {};
-            const auto index=m-images.begin();
-            direct.parts.push_back({owned[index],source.images[index].generation,item,author});
-            direct.clips.push_back(rect);
-        }
-    }
-    return direct;
 }
 
 std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &source, EffectTarget scene,
@@ -212,6 +167,13 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
     auto plan=SceneRenderer::compile(source,std::span(targets).first(source.surfaces.size()),
         std::span(materials).first(source.images.size()),trig,std::span(snapshots).first(source.surfaces.size()));
     if (!plan) return {};
+    std::vector<SpriteKey> identities;identities.reserve(plan->sprites.size());
+    for(const auto &sprite:plan->sprites)
+        identities.push_back({sprite.owner,sprite.lifetime,sprite.author,sprite.part,sprite.incarnation});
+    std::ranges::sort(identities);
+    // An authored part offset identifies one state owner. Ambiguous source
+    // identities cannot silently select another part's transform.
+    if(std::adjacent_find(identities.begin(),identities.end())!=identities.end())return {};
 
     const auto chart=std::span(targets).first(source.surfaces.size());
     for (auto &batch:plan->batches) {
@@ -226,19 +188,24 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
         pass.scissor={0,0,target->width,target->height};
     }
 
-    auto out=std::unique_ptr<Recording>(new Recording);
+    auto out=std::make_shared<Resources>();
     out->owner_=storage_;
     out->scene_=scene;out->scene_sample_=bindings.source[0];
-    out->source_owner_=plan->sprites.empty() || !source.generation ? 0 : source.owner;
-    out->source_lifetime_=source.generation;
     out->vertex_count_=static_cast<std::uint32_t>(plan->vertices.size());
+    VisualContent content;
+    content.bytes(std::as_bytes(std::span(plan->vertices)));
+    for (const auto &image:source.images) {content.add(image.ordinal);content.add(image.generation);}
+    for (const auto &batch:plan->batches) {
+        content.add(batch.target.load);content.add(batch.target.clear);content.add(batch.target.scissor);
+        for (const auto &draw:batch.draws) {
+            content.add(draw.material);content.add(draw.backdrop);content.add(draw.paint);
+            content.add(MaterialPipeline::packed_policy(draw.policy));
+            content.add(draw.first);content.add(draw.count);content.add(draw.instances);content.add(draw.sprite_index);
+        }
+    }
+    out->resource_content_key_=content.key();
     if(!s.geometry.prepare_instances(*plan,s.painter.materials()))return {};
     out->sprites_=std::move(plan->sprites);
-    out->sprite_order_.resize(out->sprites_.size());
-    std::iota(out->sprite_order_.begin(),out->sprite_order_.end(),0u);
-    const auto identity=[&](std::uint32_t i) { return std::pair{sprite_identity(out->sprites_[i]),i}; };
-    if (!std::ranges::is_sorted(out->sprite_order_,{},identity))
-        std::ranges::sort(out->sprite_order_,{},identity);
     out->batches_=std::move(plan->batches);
     out->passes_.reserve(out->batches_.size());
     if(!plan->vertices.empty()) {
@@ -267,106 +234,104 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
     }
     if (!s.painter.valid_passes({.vertices=out->vertices_,.vertex_offset=out->vertex_offset_},
                                out->vertex_count_,out->passes_)) return {};
-    return out;
+    if(s.visual_epoch!=source.visual_epoch) {
+        s.visual_states.clear();s.resource_events.clear();s.visual_epoch=source.visual_epoch;
+    }
+    if(const auto prior=s.resource_events.find(source.owner);prior!=s.resource_events.end() &&
+        !prior->second.empty() && prior->second.back().time_ns<=source.time_ns) {
+        for(const auto &sprite:prior->second.back().value->sprites_) {
+            const SpriteKey key{sprite.owner,sprite.lifetime,sprite.author,sprite.part,sprite.incarnation};
+            if(std::binary_search(identities.begin(),identities.end(),key))continue;
+            if(const auto channels=s.visual_states.find(key);channels!=s.visual_states.end())
+                channels->second.retire(source.time_ns);
+        }
+    }
+    for(const auto &sprite:out->sprites_) {
+        auto &owner=s.visual_states[{sprite.owner,sprite.lifetime,sprite.author,sprite.part,sprite.incarnation}];
+        owner.publish(sprite.state,source.visual_epoch,source.generation,source.time_ns);
+    }
+    auto recording=std::unique_ptr<Recording>(new Recording);
+    recording->source_=out;
+    recording->source_owner_=source.generation ? source.owner : 0;
+    recording->source_lifetime_=source.generation;
+    if(source.owner && source.generation && source.visual_epoch && source.time_ns>=0) {
+        auto &events=s.resource_events[source.owner];
+        if(!events.empty() && source.time_ns<events.back().time_ns)events.clear();
+        if(events.empty() || source.time_ns>events.back().time_ns)events.push_back({source.time_ns,out});
+        else events.back().value=out;
+        const auto oldest=source.time_ns-ps2::scene_source::visual_history_ns;
+        auto keep=std::upper_bound(events.begin(),events.end(),oldest,
+            [](auto value,const auto &event){return value<event.time_ns;});
+        if(keep!=events.begin())events.erase(events.begin(),keep-1);
+        recording->events_=events;
+    }
+    recording->supports_paired_depth_=out->supports_paired_depth_;
+    recording->main_scene_load_only_=out->main_scene_load_only_;
+    const auto retain_channels=[&](const Resources &resource,std::int64_t time_ns) {
+        recording->writes_scene_depth_|=resource.writes_scene_depth_;
+        recording->supports_paired_depth_&=resource.supports_paired_depth_;
+        recording->main_scene_load_only_&=resource.main_scene_load_only_;
+        auto &channels=recording->visual_channels_[&resource];channels.reserve(resource.sprites_.size());
+        for(const auto &sprite:resource.sprites_) {
+            const SpriteKey key{sprite.owner,sprite.lifetime,sprite.author,sprite.part,sprite.incarnation};
+            auto [channel,added]=recording->visual_states_.try_emplace(key);
+            if(added) {
+                if(const auto owner=s.visual_states.find(key);owner!=s.visual_states.end())channel->second=owner->second;
+                else {
+                // A retired sprite has no future numeric key. Its last
+                // authored values remain valid until the roster removes it.
+                    channel->second.publish(sprite.state,source.visual_epoch,source.generation,time_ns);
+                }
+            }
+            channels.push_back(&channel->second);
+        }
+    };
+    if(recording->events_.empty())retain_channels(*out,source.time_ns);
+    else for(const auto &event:recording->events_)retain_channels(*event.value,event.time_ns);
+    // Mutable publication caches are bounded by the same formal time window;
+    // already queued recordings own their resources and numeric keys.
+    if(source.time_ns>=0) {
+        const auto oldest=source.time_ns-ps2::scene_source::visual_history_ns;
+        std::erase_if(s.visual_states,[&](const auto &entry) {
+            return entry.second.current_ns>=0 && entry.second.current_ns<oldest;
+        });
+        std::erase_if(s.resource_events,[&](const auto &entry) {
+            return !entry.second.empty() && entry.second.back().time_ns<oldest;
+        });
+    }
+    return recording;
 }
 
 bool EffectRenderer::record(At1HalEncoder encoder,const Recording &recording,At1HalTextureView exact_depth,
                             At1HalRenderPass scene_pass) const {
-    if (!storage_ || !encoder || recording.owner_.lock().get()!=storage_.get() ||
-        (exact_depth && !recording.supports_paired_depth()) ||
-        (scene_pass && (!exact_depth || !recording.shares_scene_pass()))) return false;
+    const auto &resource=*recording.source_;
+    if (!storage_ || !encoder || resource.owner_.lock().get()!=storage_.get() ||
+        (exact_depth && !resource.supports_paired_depth_) ||
+        (scene_pass && (!exact_depth || !resource.supports_paired_depth_ || !resource.main_scene_load_only_))) return false;
     const Painter::RecordingView view{
-        {.vertices=recording.vertices_,.vertex_offset=recording.vertex_offset_},
-        recording.vertex_count_,recording.passes_};
-    return storage_->painter.encode_recordings(encoder,std::span(&view,1),recording.scene_.depth,exact_depth,scene_pass);
+        {.vertices=resource.vertices_,.vertex_offset=resource.vertex_offset_},
+        resource.vertex_count_,resource.passes_};
+    return storage_->painter.encode_recordings(encoder,std::span(&view,1),resource.scene_.depth,exact_depth,scene_pass);
 }
 
-namespace {
-using Matrix=ps2::scene_source::Matrix;
-bool sprite_motion(const SpriteState &a,const SpriteState &b) noexcept {
-    return a.x!=b.x || a.y!=b.y || a.axis!=b.axis || a.tint!=b.tint ||
-        a.model!=b.model || a.view!=b.view || a.projection!=b.projection || a.params[2]!=b.params[2] ||
-        a.wave!=b.wave || a.box!=b.box;
-}
-std::optional<SpriteState> sample_sprite(const SpriteState &a,const SpriteState &b,double alpha) noexcept {
-    if(alpha==0)return a;
-    if(alpha==1)return b;
-    if((a.params[3]!=b.params[3] && (a.params[3]>=2 || b.params[3]>=2)) || a.chart!=b.chart || a.params[0]!=b.params[0] || a.params[1]!=b.params[1])return {};
-    auto out=a;const auto t=static_cast<float>(alpha);
-    const auto mix=[&](float x,float y){return x+t*(y-x);};
-    const auto local=[](const SpriteState &s) {
-        if(s.params[3]==0)return Matrix{{{float(s.axis[2]),0,0,0},{0,float(s.axis[3]),0,0},
-            {0,0,1,0},{float(s.axis[0]),float(s.axis[1]),0,1}}};
-        return Matrix{{{s.x[1],s.y[1],0,0},{s.x[2],s.y[2],0,0},
-            {0,0,1,0},{s.x[0],s.y[0],0,1}}};
-    };
-    if(a.params[3]>=6) {
-        if(a.params[3]>=10 || a.wave[3]!=b.wave[3])return {};
-        constexpr float period=6.283184051513672f;
-        const auto delta=std::remainder(b.wave[0]-a.wave[0],period);
-        out.wave[0]=a.wave[0]+t*delta;
-        for(unsigned i=1;i<3;++i)out.wave[i]=mix(a.wave[i],b.wave[i]);
-        for(unsigned i=0;i<4;++i)out.box[i]=mix(a.box[i],b.box[i]);
-        out.x[3]=mix(a.x[3],b.x[3]);
-    } else {
-    const auto transform=ps2::scene_camera::evaluate_transform(local(a),local(b),alpha);
-    if(!transform)return {};
-    out.x={(*transform)[3][0],(*transform)[0][0],(*transform)[1][0],mix(a.x[3],b.x[3])};
-    out.y={(*transform)[3][1],(*transform)[0][1],(*transform)[1][1],a.y[3]};
-    if(out.params[3]==0)out.params[3]=1; // retain source integer quantization after parameter sampling
+bool EffectRenderer::record_at(At1HalEncoder encoder,const Recording &recording,std::int64_t game_time_ns,
+                                EffectTarget output,At1HalTextureView exact_depth,At1HalRenderPass scene_pass) const {
+    if (!encoder || game_time_ns<0) return false;
+    const auto selected=recording.resources_at(game_time_ns);
+    if(!selected) {
+        // This effect has not been born at the sampled game time.
+        VisualContent content;content.add(recording.source_owner_);content.add(false);
+        recording.sampled_content_key_=content.key();return true;
     }
-    for(unsigned i=0;i<4;++i)out.tint[i]=mix(a.tint[i],b.tint[i]);
-    out.params[2]=mix(a.params[2],b.params[2]);
-    if(a.params[3]>=2) {
-        const auto model=ps2::scene_camera::evaluate_transform(a.model,b.model,alpha);
-        const auto view=ps2::scene_camera::evaluate_transform(a.view,b.view,alpha);
-        if(!model || !view)return {};
-        out.model=*model;out.view=*view;
-        for(unsigned col=0;col<4;++col)for(unsigned row=0;row<4;++row)
-            out.projection[col][row]=mix(a.projection[col][row],b.projection[col][row]);
-    }
-    // Atlas cel/flip changes are discrete. The left material and its exact
-    // UV interval remain together until the next original source sample.
-    return out;
-}
-}
-
-bool EffectRenderer::moves_to(const Recording &a,const Recording &b) const noexcept {
-    if(!a.source_owner_ || a.source_owner_!=b.source_owner_ || a.source_lifetime_!=b.source_lifetime_ ||
-       a.owner_.expired() || a.owner_.lock()!=b.owner_.lock())return false;
-    return matching_sprites(a.sprites_,a.sprite_order_,b.sprites_,b.sprite_order_,true,[&](auto i,auto j) {
-        const auto &left=a.sprites_[i].state,&right=b.sprites_[j].state;
-        return sprite_motion(left,right) && sample_sprite(left,right,0.5).has_value();
-    });
-}
-
-EffectRenderer::Transition EffectRenderer::match(const Recording &left,const Recording *right) const {
-    Transition result;
-    result.left_=&left;
-    result.right_=right;
-    if (!right || !left.source_owner_ || left.source_owner_!=right->source_owner_ ||
-        left.source_lifetime_!=right->source_lifetime_ || left.owner_.lock()!=right->owner_.lock()) return result;
-    matching_sprites(left.sprites_,left.sprite_order_,right->sprites_,right->sprite_order_,false,[&](auto i,auto j) {
-        if (sprite_motion(left.sprites_[i].state,right->sprites_[j].state)) result.moving_sprites_.emplace_back(i,j);
-        return false;
-    });
-    return result;
-}
-
-bool EffectRenderer::record_sample(At1HalEncoder encoder,const Recording &left,const Transition &transition,
-                                  double alpha,EffectTarget output,At1HalTextureView exact_depth,At1HalRenderPass scene_pass) const {
-    if (!encoder || !std::isfinite(alpha) || alpha<0 || alpha>1 ||
-        (transition.left_ && transition.left_!=&left)) return false;
-    const auto *right=transition.right_;
-    if (alpha==1 && right) return record_sample(encoder,*right,{},0,output,exact_depth,scene_pass);
-    if ((exact_depth && !left.supports_paired_depth()) ||
-        (scene_pass && (!exact_depth || !left.shares_scene_pass()))) return false;
-    const auto owner=std::static_pointer_cast<const Storage>(left.owner_.lock());
-    if(!owner || !output.color || !output.depth || output.width!=left.scene_.width ||
-       output.height!=left.scene_.height || output.depth_max!=left.scene_.depth_max ||
-       output.x_scale!=left.scene_.x_scale)return false;
+    const auto &resource=*selected;
+    if ((exact_depth && !resource.supports_paired_depth_) ||
+        (scene_pass && (!exact_depth || !resource.supports_paired_depth_ || !resource.main_scene_load_only_))) return false;
+    const auto owner=std::static_pointer_cast<const Storage>(resource.owner_.lock());
+    if(!owner || !output.color || !output.depth || output.width!=resource.scene_.width ||
+       output.height!=resource.scene_.height || output.depth_max!=resource.scene_.depth_max ||
+       output.x_scale!=resource.scene_.x_scale)return false;
     At1HalDescriptorSet scene_material{};
-    if(left.scene_sample_ && output.color!=left.scene_.color) {
+    if(resource.scene_sample_ && output.color!=resource.scene_.color) {
         if(owner->sampled_scene!=output.color) {
             const auto material=owner->painter.create_material(owner->device,output.color,false);
             if(!material)return false;
@@ -376,34 +341,36 @@ bool EffectRenderer::record_sample(At1HalEncoder encoder,const Recording &left,c
         }
         scene_material=owner->sampled_material;
     }
-    // The source recording owns the pass order and draw ranges. A sample
-    // provides new attachments and only the sprite parameters that changed.
-    std::span<const std::shared_ptr<const SpriteParameters>> sprites;
-    if (alpha>0 && !transition.moving_sprites_.empty()) {
-        auto &prepared=transition.sampled_sprites_;
-        if (transition.sampled_alpha_!=alpha) {
-            transition.sampled_alpha_=-1;
-            prepared.clear();
-            auto upload=owner->geometry.sprite_batch(owner->painter.materials());
-            for (const auto &[i,j]:transition.moving_sprites_) {
-                auto sampled=left.sprites_[i];
-                const auto state=sample_sprite(sampled.state,right->sprites_[j].state,alpha);
-                if (!state) continue;
-                sampled.state=*state;
-                // Only an original source tick has a chart authored at that pose.
-                sampled.authored_clip=false;sampled.state.clip={};
-                if (prepared.empty()) prepared.resize(left.sprites_.size());
-                prepared[i]=upload.prepare(sampled,true);
-                if (!prepared[i]) return false;
-            }
-            transition.sampled_alpha_=alpha;
+    // Discrete resource/roster events choose their authored plan. Continuous
+    // sprite channels independently choose the numeric segment for this time.
+    auto &prepared=recording.sampled_sprites_;
+    if (recording.sampled_time_ns_!=game_time_ns || recording.sampled_resources_!=selected) {
+        recording.sampled_time_ns_=-1;
+        prepared.clear();
+        const auto channels=recording.visual_channels_.find(selected);
+        if(channels==recording.visual_channels_.end())return false;
+        auto upload=owner->geometry.sprite_batch(owner->painter.materials());
+        VisualContent content;content.add(resource.resource_content_key_);
+        for (std::size_t i=0;i<resource.sprites_.size();++i) {
+            const auto &sprite=resource.sprites_[i];
+            const auto state=channels->second[i]->evaluate(game_time_ns);
+            content.add(state);
+            if (state==sprite.state) continue;
+            auto sampled=sprite;
+            sampled.state=state;sampled.authored_clip=false;sampled.state.clip={};
+            if(prepared.empty())prepared.resize(resource.sprites_.size());
+            prepared[i]=upload.prepare(sampled,true);
+            if(!prepared[i])return false;
         }
-        sprites=prepared;
+        recording.sampled_content_key_=content.key();
+        recording.sampled_time_ns_=game_time_ns;
+        recording.sampled_resources_=selected;
     }
-    const Painter::DrawSubstitutions substitutions{scene_material ? left.scene_sample_ : nullptr,scene_material,sprites};
+    const std::span<const std::shared_ptr<const SpriteParameters>> sprites=prepared;
+    const Painter::DrawSubstitutions substitutions{scene_material ? resource.scene_sample_ : nullptr,scene_material,sprites};
     const Painter::RecordingView view{
-        {.vertices=left.vertices_,.vertex_offset=left.vertex_offset_},left.vertex_count_,left.passes_,
-        left.scene_.color,left.scene_.depth,output.color,output.depth,
+        {.vertices=resource.vertices_,.vertex_offset=resource.vertex_offset_},resource.vertex_count_,resource.passes_,
+        resource.scene_.color,resource.scene_.depth,output.color,output.depth,
         scene_material || !sprites.empty() ? &substitutions : nullptr};
     return owner->painter.encode_recordings(encoder,std::span(&view,1),output.depth,exact_depth,scene_pass);
 }
@@ -412,14 +379,17 @@ bool EffectRenderer::record_batch(At1HalEncoder encoder,std::span<const Recordin
                                   At1HalTextureView exact_depth,At1HalRenderPass scene_pass) const {
     if (!storage_ || !encoder || ordered.empty() || ordered.size()>max_recordings) return false;
     std::array<Painter::RecordingView,max_recordings> views;
-    const auto scene_depth=ordered.front() ? ordered.front()->scene_.depth : nullptr;
-    const auto scene_color=ordered.front() ? ordered.front()->scene_.color : nullptr;
+    const auto scene_depth=ordered.front() ? ordered.front()->source_->scene_.depth : nullptr;
+    const auto scene_color=ordered.front() ? ordered.front()->source_->scene_.color : nullptr;
     for (std::size_t i=0;i<ordered.size();++i) {
         const auto *r=ordered[i];
-        if (!r || r->owner_.lock().get()!=storage_.get() ||
-            (exact_depth && (r->scene_.depth!=scene_depth || !r->supports_paired_depth())) ||
-            (scene_pass && (!exact_depth || r->scene_.color!=scene_color || !r->shares_scene_pass()))) return false;
-        views[i]={{.vertices=r->vertices_,.vertex_offset=r->vertex_offset_},r->vertex_count_,r->passes_};
+        if(!r)return false;
+        const auto &resource=*r->source_;
+        if (resource.owner_.lock().get()!=storage_.get() ||
+            (exact_depth && (resource.scene_.depth!=scene_depth || !resource.supports_paired_depth_)) ||
+            (scene_pass && (!exact_depth || resource.scene_.color!=scene_color ||
+                           !resource.supports_paired_depth_ || !resource.main_scene_load_only_))) return false;
+        views[i]={{.vertices=resource.vertices_,.vertex_offset=resource.vertex_offset_},resource.vertex_count_,resource.passes_};
     }
     return storage_->painter.encode_recordings(encoder,std::span(views).first(ordered.size()),scene_depth,exact_depth,scene_pass);
 }

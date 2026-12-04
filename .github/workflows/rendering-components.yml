@@ -105,7 +105,10 @@ jobs:
             tests/ui/test_native_utf8.py
             tests/input/test_native_battle_initiative.py
             tests/rendering/effects/test_effect_hse_geometry.py
-            tests/rendering/presentation/test_engine_scene_motion.py
+            tests/rendering/presentation/test_visual_state.py
+            tests/rendering/presentation/test_visual_clock.py
+            tests/rendering/geometry/test_continuous_animation.py
+            tests/rendering/effects/test_effect_visual_state.py
             tests/rendering/geometry/test_native_scene_cull.py
             tests/rendering/geometry/test_world_mesh_cache.py
             tests/rendering/textures/test_native_image_resources.py
@@ -182,6 +185,8 @@ jobs:
               tests/ui/test_native_pc_window.py
               tests/test_host_presentation.py
               tests/rendering/presentation/test_runtime_scene_motion.py
+              tests/rendering/presentation/test_visual_lifecycle.py
+              tests/rendering/presentation/test_visual_timing.py
               tests/resources/test_native_disc_transfer.py
               tests/runtime/test_graphics_sync.py
               tests/ui/test_native_text_bootstrap.py
@@ -485,7 +490,7 @@ jobs:
           python -m pytest -q tests/rendering/textures/test_scene_texture_seal.py tests/rendering/materials/test_engine_vertex_reuse.py \
             tests/rendering/materials/test_engine_scene_material_vulkan.py \
             tests/rendering/presentation/test_native_rgb_surface_vulkan.py \
-            tests/rendering/presentation/test_engine_scene_motion.py::test_engine_scene_motion_vulkan \
+            tests/rendering/presentation/test_visual_scene.py::test_visual_target_leases_vulkan \
             --junitxml="$RUNNER_TEMP/native-gpu.xml" &
           material_pid=$!
           python -m pytest -q tests/rendering/resources/test_native_resource_runtime.py \
@@ -495,7 +500,7 @@ jobs:
           wait "$material_pid" || status=1
           wait "$resource_pid" || status=1
           exit "$status"
-      - name: Verify retained prefix and motion pixels
+      - name: Verify continuous scene and resource dependency pixels
         if: matrix.group == 'motion-prefix'
         env:
           AT1_TEST_CASE_JOBS: 2

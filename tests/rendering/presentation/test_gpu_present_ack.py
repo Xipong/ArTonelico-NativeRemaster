@@ -1,9 +1,8 @@
-"""CPU-only acknowledgement scope test; no GPU SDK library, window or game.
+"""Production visual presentation with controlled source raster and native GPU APIs.
 
-Keep production present(), post::Job/run/loop/drain and the submit handover block.
-Replace only unrelated draw/display recording with empty CPU stand-ins. The
-separate test_shader_startup.py compiles the complete, unmodified gpu.cpp.
-Run through scripts/agent-storage; overrides match test_shader_startup.py.
+Publication, the submit worker, VisualSceneOutput, the clock, indexed completion,
+surface recovery and the single display path retain production code. Full gpu.cpp
+syntax is checked separately by test_shader_startup.py. No hardware FPS claim.
 """
 from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
@@ -14,17 +13,14 @@ import re
 import shlex
 import subprocess
 import unittest
-from unittest.mock import patch
 
 PROJECT = Path(__file__).resolve().parents[3]
 RUNTIME = Path(os.environ.get('AT1_RUNTIME_ROOT', PROJECT / 'upstream/runtime'))
 VULKAN = Path(os.environ.get('AT1_VULKAN_ROOT', PROJECT / 'native/hal'))
-RUNTIME_MOTION_CASES = (
-    'slots', 'source-fence', 'draw-fence', 'expired', 'acquire-failure',
-    'acquire-expiry', 'acquire-resize', 'completion-poll', 'reset', 'cut', 'epoch-cut',
-    'hz120', 'hz144', 'hz165', 'hz200', 'hz240', 'hz360', 'hz360-phase-offset',
-)
-OLDER_SOURCE_CASES = ('older-acquire-failure', 'older-superseded', 'older-cap', 'older-successor-gate')
+VISUAL_RUNTIME_CASES = ('hz70', 'hz170', 'stall-pause', 'epoch-reset', 'resize', 'resources')
+PRESENTATION_CASES = ('ack', 'acquire-retry', 'replace-unseen', 'surface-outdated', 'surface-lost', 'visual-ownership')
+TERMINAL_CASES = ('lose-on-submit', 'lose-on-present', 'lose-on-acquire', 'lose-on-view',
+                  'lose-on-oldest-fence', 'surface-error')
 
 
 def scope(source: str, marker: str) -> str:
@@ -43,47 +39,30 @@ def scope(source: str, marker: str) -> str:
 
 
 def presentation_scopes(source: str) -> str:
-    submit = scope(source, 'void submit(At1HalTextureView present_view, std::uint64_t present_frame, At1HalTexture present_texture) {')
-    handover = submit[submit.index('    if (!present_view && !capture)'):submit.index('    g_commands.clear();')]
-    encode_begin = submit.index('    g_encoded_window_receipts=')
-    encode = submit[encode_begin:submit.index('    if (trace)', encode_begin)]
-    standin = '''void submit(At1HalTextureView present_view, std::uint64_t present_frame, At1HalTexture present_texture) {
+    original = scope(source, 'void submit() {')
+    handover = original[original.index('    g_live_submissions.admit("resource"'):original.index('    post::go();')+len('    post::go();')]
+    # Replace only the authored GPU raster, retaining production publication,
+    # worker submission and presentation receipts.
+    standin = '''void submit() {
     post::drain();
-    const bool capture = g_present_capture.armed();
-    if (!present_view && capture) g_live_submissions.admit();
-    const bool card_work = false;
-    write_blit();
-    // Controlled raster boundary; real immutable picture selection and receipt
-    // handover/completion remain below. No test treats submit as presentation.
-    const auto motion_seal = std::exchange(motion::request,0);
-    if (motion_seal) motion::recipe=fake::take_scene(motion_seal,motion::layout);
-
-    const EncodeFrontierTrace *trace = nullptr;
-    const std::uint64_t trace_frame = 0;
-    At1HalEncoder enc = reinterpret_cast<At1HalEncoder>(11);
-''' + encode + handover + '''}'''
-    source = source.replace(submit, standin, 1)
-
-    for marker, body in [
+    const auto trace_frame=g_picture.frame;
+    const bool card_work=false;
+    const EncodeFrontierTrace *trace=nullptr;
+    const auto enc=at1HalBeginEncoding(g_device);
+    visual::publish();
+    ''' + handover + '\n}'
+    source = source.replace(original, standin, 1)
+    for marker, body in (
         ('void flush_all() {', '{}'),
         ('bool seal_pc_scene(', '''{
-            (void)src; (void)rect; (void)blit; (void)source_frame; (void)non_movie_source; (void)target_wide; (void)next_scene_aspect;
-            ++fake::seal_calls;
-            if(fake::scene_wide) {
-                target_wide=*fake::scene_wide;
-                if(!target_wide){rect=original_output_rect();blit[5]=rect.width;blit[6]=rect.height;}
-            }
-            if (fake::stage_scene(source_frame)) return true;
+            (void)src;(void)rect;(void)blit;(void)non_movie_source;
+            (void)target_wide;(void)next_scene_aspect;
+            fake::stage_scene(source_frame);
             g_picture.texture_scene=true;
             g_scene_texture.group=reinterpret_cast<At1HalDescriptorSet>(89);
-            if (fake::native_texture_without_motion) {
-                g_picture.texture_scene=true; // exact texture seal, no candidate token
-                g_scene_texture.texture.encounter_field=fake::encounter_field;
-                return true;
-            }
             return true;
         }'''),
-    ]:
+    ):
         original = scope(source, marker)
         source = source.replace(original, original[:original.index('{')] + body, 1)
     return source
@@ -112,31 +91,25 @@ def run_presentation_compile(command, *, timeout=180):
 
 
 def compile_presentation_support(out: Path):
-    # Compile unchanged production support once for the scenario fixture.
-    # The generated scope replaces only the controlled raster boundary.
     command, _ = presentation_compile_flags(out)
     sources = (RUNTIME / 'runtime/src/render/gpu/at1_hd_textures.cpp',
-               RUNTIME / 'runtime/src/os.cpp', RUNTIME / 'engine/motion_presenter.cpp',
-               RUNTIME / 'engine/scene_motion.cpp')
+               RUNTIME / 'runtime/src/os.cpp', RUNTIME / 'engine/visual_scene.cpp')
 
     def compile_one(source):
         obj = out / (source.stem + '.o')
         run_presentation_compile([*command, '-c', str(source), '-o', str(obj)])
         return obj
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=3) as pool:
         return list(pool.map(compile_one, sources))
 
 
 def compile_presentation_fixture(source: str, out: Path, name: str, support=None) -> Path:
+    out.mkdir(parents=True, exist_ok=True)
     if support is None:
         support = compile_presentation_support(out)
     generated = out / 'gpu_present_scopes.cpp'
     generated.write_text(source)
-    host = (RUNTIME / 'host/window.cpp').read_text()
-    motion = 'struct WindowMotion' + host.split('struct WindowMotion',1)[1].split('\n#endif',1)[0]
-    (out/'gpu_present_window.hpp').write_text(motion+'\n'+scope(host,'void service_gpu_presentation(')+
-        '\n'+scope(host,'void service_midpoint_before_native('))
     binary = out / name
     command, link = presentation_compile_flags(out)
     run_presentation_compile([*command, str(PROJECT / 'tests/rendering/presentation/gpu_present_ack_cpu.cpp'),
@@ -144,17 +117,18 @@ def compile_presentation_fixture(source: str, out: Path, name: str, support=None
     return binary
 
 
-def run_presentation_case(binary: Path, *args, diagnostics=None):
+def run_presentation_case(binary: Path, *args, visual_timing=False):
     env = os.environ.copy()
-    for key in ('PS2_PRESENT_FAKE', 'PS2_PRESENT_LOG', 'PS2_HITCH_LOG'):
+    for key in ('PS2_PRESENT_FAKE', 'PS2_PRESENT_LOG', 'PS2_HITCH_LOG',
+                'AT1_VISUAL_TIMING'):
         env.pop(key, None)
-    if diagnostics:
-        env.update(diagnostics)
+    if visual_timing:
+        env['AT1_VISUAL_TIMING'] = '1'
     try:
         return subprocess.run([str(binary), *args], env=env, capture_output=True, text=True, timeout=20)
     except subprocess.TimeoutExpired as exc:
         # TimeoutExpired carries bytes even with text=True. Report the failing
-        # scenario and the child output in the portable runner's JUnit diagnostics.
+        # mode and the child output in the portable runner's JUnit diagnostics.
         output = b'\n'.join(part for part in (exc.stdout, exc.stderr) if part)
         details = output.decode(errors='replace')
         raise AssertionError(f'presentation case {args or ("default",)} timed out\n{details}') from None
@@ -166,197 +140,44 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         out = os.environ.get('AGENT_OUT_DIR')
         if not out:
             raise RuntimeError('Run through scripts/agent-storage: AGENT_OUT_DIR required')
-        out = Path(out)
         source = (RUNTIME / 'runtime/src/render/gpu/gpu.cpp').read_text()
-        support = compile_presentation_support(out)
-        directory = out / 'gpu-present-ack'
-        directory.mkdir()
-        cls.binary = compile_presentation_fixture(presentation_scopes(source), directory,
-                                                  'gpu-present-ack', support)
+        cls.binary = compile_presentation_fixture(presentation_scopes(source),
+                                                  Path(out) / 'gpu-present-ack', 'gpu-present-ack')
 
-    def run_case(self, binary, *args):
-        return run_presentation_case(binary, *args)
-
-    def test_submission_worker_acknowledgement(self):
-        proc = self.run_case(self.binary)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn('GPU presentation acknowledgement CPU: PASS', proc.stdout)
-        print(proc.stdout.strip())
-
-    def test_late_sources_keep_their_deadline_on_real_host_and_submit_owners(self):
-        proc = self.run_case(self.binary, 'slow-motion')
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn('40/60/80 ms: no late midpoint hold; source ACK, recovery and cut PASS', proc.stdout)
-        self.assertIn('spare midpoint: completed exact fence, one native turn, canonical deadline unchanged PASS', proc.stdout)
-        self.assertIn('nominal motion: exact original precedes an eligible next source PASS', proc.stdout)
-
-    def test_older_original_leaves_the_successor_its_own_turn(self):
-        for scenario in OLDER_SOURCE_CASES:
-            with self.subTest(scenario=scenario):
-                proc = self.run_case(self.binary, 'slow-motion', scenario)
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertIn(f"overlapping seals: {scenario} cannot take successor's turn PASS", proc.stdout)
-
-    def test_due_canonical_worker_turn_preserves_the_exact_source(self):
-        proc = self.run_case(self.binary, 'canonical-worker-turn')
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn('canonical worker turn: completed handoff and exact source ACK PASS', proc.stdout)
-
-    def test_retained_worker_preserves_pending_next_source_recording(self):
-        proc = self.run_case(self.binary, 'retained-pending-source')
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn('worker handoff, exact ACK and next-source ownership PASS', proc.stdout)
-
-    def test_logging_preserves_the_native_submit_owner(self):
-        for option in ('PS2_PRESENT_LOG', 'PS2_HITCH_LOG'):
-            for scenario in ('retained-pending-source', 'vulkan-fifo-acquire'):
-                with self.subTest(diagnostic=option, scenario=scenario):
-                    proc = run_presentation_case(self.binary, scenario, diagnostics={option: '1'})
+    def test_exact_receipts_and_recovery(self):
+        for mode in ("native",):
+            for case in PRESENTATION_CASES:
+                with self.subTest(submit_thread=mode, case=case):
+                    proc = run_presentation_case(self.binary, case)
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                    self.assertIn('exact ACK', proc.stdout)
+                    self.assertIn(f'visual presentation {case}: PASS', proc.stdout)
 
-    def test_vulkan_fifo_acquire_releases_render_owner_until_the_exact_drawable(self):
-        for scenario in ('vulkan-fifo-acquire', 'vulkan-fifo-acquire-resize',
-                         'vulkan-fifo-acquire-older', 'vulkan-fifo-acquire-reset'):
-            with self.subTest(scenario=scenario):
-                proc = self.run_case(self.binary, scenario)
+    def test_terminal_failure_retires_the_exact_pending_source_once(self):
+        for mode in ("native",):
+            for case in TERMINAL_CASES:
+                with self.subTest(submit_thread=mode, case=case):
+                    proc = run_presentation_case(self.binary, case)
+                    self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                    self.assertEqual(re.findall(r'terminal source ACK (\d+) (\d+)', proc.stderr), [('99', '0')])
+                    self.assertIn('terminal surface present failure' if case == 'surface-error'
+                                  else 'terminal device loss', proc.stderr)
+
+    def test_changed_content_includes_window_ui_and_overlay_without_source_receipts(self):
+        for mode in ("native",):
+            with self.subTest(submit_thread=mode):
+                proc = run_presentation_case(self.binary, 'composite-content', visual_timing=True)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertIn('independent queue, exact ACK and drawable retirement PASS', proc.stdout)
-
-    def test_vulkan_fifo_acquire_preserves_native_motion_turns(self):
-        proc = self.run_case(self.binary, 'runtime-motion', 'hz240-vulkan-fifo')
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn('native runtime motion hz240-vulkan-fifo: PASS', proc.stdout)
-
-    def test_clocked_win32_vulkan_originals_preserve_cadence_during_acquire(self):
-        proc = self.run_case(self.binary, 'clocked-originals-win32-vulkan')
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn('clocked Win32 Vulkan FIFO: acquire delay preserves all three source turns PASS', proc.stdout)
-
-    def test_device_loss_during_worker_acquire_fails_its_exact_source(self):
-        proc = self.run_case(self.binary, 'vulkan-fifo-acquire-device-lost')
-        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn('terminal device loss', proc.stderr)
-        self.assertEqual(re.findall(r'terminal source ACK (\d+) (\d+)', proc.stderr), [('140', '0')])
-
-    def test_worker_timing_is_opt_in(self):
-        for enabled in (False, True):
-            with self.subTest(enabled=enabled), patch.dict(os.environ):
-                os.environ.pop('AT1_VULKAN_CPU_TRACE_FRAMES', None)
-                if enabled:
-                    os.environ['AT1_VULKAN_CPU_TRACE_FRAMES'] = '300'
-                proc = self.run_case(self.binary, 'canonical-worker-turn')
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                pattern = r'worker jobs=[1-9][0-9]*\b' if enabled else r'worker jobs=0\b'
-                self.assertRegex(proc.stdout, pattern)
-
-    def test_bounded_trace_identifies_the_submission_that_blocks_a_source(self):
-        with patch.dict(os.environ, {'AT1_RENDER_TAIL_TRACE': '100:101'}):
-            proc = run_presentation_case(self.binary, 'submission-index')
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        receipt = re.search(r'waited fence=(\d+) epoch=(\d+)', proc.stdout)
-        self.assertIsNotNone(receipt, proc.stdout)
-        fence, epoch = receipt.groups()
-        self.assertIn(f'kind=submission-index frame=100 a={fence} b={epoch} ', proc.stderr)
-        self.assertIn(f'kind=oldest-fence-index frame=101 a={fence} b={epoch} ', proc.stderr)
-
-    def test_clocked_originals_keep_their_deadlines_and_fifo(self):
-        proc = self.run_case(self.binary, 'clocked-originals')
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn('immutable FIFO, exact deadlines and retirement PASS', proc.stdout)
-
-    def test_held_transport_keeps_exact_hud_and_stages_future_pair(self):
-        proc = self.run_case(self.binary, 'held-transport')
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn('exact HUD, ordered original ACKs and future-pair isolation PASS', proc.stdout)
-
-
-    def test_source_ledger_distinguishes_composite_and_retained_success(self):
-        with patch.dict(os.environ, {'AT1_HELD_SOURCE_LEDGER':'2001:2003'}):
-            proc = self.run_case(self.binary, 'held-transport')
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn('[source-ledger] frame=2002 phase=retire-held-composite related=2003', proc.stderr)
-        self.assertNotIn('[source-ledger] frame=2002 phase=ack-shown', proc.stderr)
-        self.assertIn('[source-ledger] frame=2003 phase=retained-attempt', proc.stderr)
-        self.assertIn('frame=2003 phase=surface-post ', proc.stderr)
-        self.assertIn('[source-ledger] frame=2003 phase=ack-shown', proc.stderr)
-        self.assertNotIn('[source-ledger] frame=2004 ', proc.stderr)
-        self.assertRegex(proc.stderr, r'\[source-ledger-end\] records=[1-9][0-9]* omitted=0')
-
-    def test_motion_without_typed_author_preserves_source_ack_and_deadline(self):
-        proc = self.run_case(self.binary, 'uncaptured-source')
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn('uncaptured world source: three paced original ACKs PASS', proc.stdout)
-        for scenario in ('motion-no-candidate', 'clocked-source'):
-            with self.subTest(scenario=scenario):
-                proc = self.run_case(self.binary, scenario)
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertIn('source without motion candidate: exact original ACK PASS', proc.stdout)
-                if scenario == 'clocked-source':
-                    self.assertIn('source lock: exact native source deadline PASS', proc.stdout)
-
-    def test_expired_vulkan_drawable_follows_original_admission_at_depth_two(self):
-        for scenario in ('acquire-cross-source', 'acquire-cross-capped', 'acquire-expiry'):
-            with self.subTest(scenario=scenario):
-                proc = run_presentation_case(self.binary, 'runtime-motion', scenario)
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertIn(f'native runtime motion {scenario}: PASS', proc.stdout)
-
-    def test_idle_repeats_preserve_source_ownership_and_last_queue_credit(self):
-        proc = run_presentation_case(self.binary, 'retained-visibility')
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-
-    def test_source_retention_handles_duplicate_skipped_and_rewound_frames(self):
-        proc = self.run_case(self.binary, 'source-history')
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn('source retention: duplicate, skipped, rewind, progressive and reset PASS', proc.stdout)
-
-
-    def test_multiple_confirmed_holds_preserve_each_source_receipt_at_supported_rates(self):
-        for hz in (120, 144, 165, 200, 240, 360):
-            with self.subTest(hz=hz):
-                proc = self.run_case(self.binary, 'held-chain', str(hz), '0')
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertIn('ordered HUDs, exact B and bounded horizon PASS', proc.stdout)
-        proc = self.run_case(self.binary, 'held-chain', '360', '1')
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-
-
-    def test_recoverable_native_present_retires_source_and_preserves_owned_surface(self):
-        for where in ('surface-outdated', 'surface-lost'):
-            with self.subTest(status=where):
-                proc = self.run_case(self.binary, where)
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertIn('Vulkan surface recovery: PASS', proc.stdout)
-
-    def test_returned_device_loss_retires_exact_source_negatively(self):
-        for where in ('lose-on-submit', 'lose-on-present', 'lose-on-acquire', 'lose-on-retained-acquire',
-                      'lose-on-view', 'lose-on-retained-view', 'lose-on-oldest-fence'):
-            with self.subTest(error=where):
-                proc = self.run_case(self.binary, where)
-                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-                self.assertEqual([line for line in proc.stderr.splitlines() if line.startswith('terminal source ACK')],
-                                 ['terminal source ACK 99 0'])
-                self.assertIn('terminal device loss', proc.stderr)
-
-    def test_surface_error_without_callback_never_discards_or_acks_success(self):
-        for where in ('surface-error', 'retained-surface-error'):
-            with self.subTest(error=where):
-                proc = self.run_case(self.binary, where)
-                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-                self.assertEqual([line for line in proc.stderr.splitlines() if line.startswith('terminal source ACK')],
-                                 ['terminal source ACK 99 0'])
-                self.assertIn('terminal surface present failure', proc.stderr)
-                self.assertNotIn('invalid post-error discard', proc.stderr)
-                self.assertNotIn('device lost reason', proc.stderr)
-
-    def test_fatal_callback_cannot_teardown_live_game_threads(self):
-        proc = self.run_case(self.binary, 'fatal-callback')
-        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn('[gpu] fatal error', proc.stderr)
-        self.assertIn('host retained complete terminal line', proc.stdout)
-        self.assertIn('host retained session timing', proc.stdout)
-        self.assertNotIn('ran live-thread shutdown handlers', proc.stderr)
+                keys = [int(value) for value in re.findall(r'\[visual-sample\].*? content=(\d+)', proc.stderr)]
+                self.assertEqual(len(keys), 9, proc.stderr)
+                self.assertNotEqual(keys[0], 0)
+                self.assertEqual(keys[0], keys[1], 'a repeated world image changed the fingerprint')
+                self.assertNotEqual(keys[1], keys[2], 'new window UI was invisible to telemetry')
+                self.assertEqual(keys[2], keys[3], 'a new source receipt changed identical window content')
+                self.assertNotEqual(keys[3], keys[4], 'updated window ink did not change content')
+                self.assertNotEqual(keys[4], keys[5], 'visible overlay was absent from content')
+                self.assertEqual(keys[5], keys[6], 'identical overlay upload changed content')
+                self.assertEqual(keys[4], keys[7], 'hiding the overlay did not restore the visible content')
+                self.assertEqual(keys[8], 0, 'known UI incorrectly certified unknown world content')
 
 
 if __name__ == '__main__':

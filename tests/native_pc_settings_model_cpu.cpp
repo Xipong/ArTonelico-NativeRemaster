@@ -39,13 +39,13 @@ int main() {
     view.packs_available=true;
     expect(view,{Cmd::display,Cmd::audio,Cmd::controls,Cmd::advanced,Cmd::packs,Cmd::cancel});
     view.advanced=view.audio=true;
-    expect(view,{Cmd::resolution,Cmd::fullscreen,Cmd::render_percent,Cmd::fps,Cmd::interpolation_hz,Cmd::basic});
+    expect(view,{Cmd::resolution,Cmd::fullscreen,Cmd::render_percent,Cmd::fps,Cmd::basic});
     std::u32string ru;
-    view.unchanged=false;view.interpolation_hz=240;
-    auto page=model::build(view,4);
-    assert(page.rows[4]=="> Interpolation: 240 Hz"&&page.note=="Where motion data is available");
-    assert(model::russian_line(5,page.rows[4],ru)&&ru==U"> Интерполяция: 240 Гц");
-    assert(model::localized_line(5,page.rows[4],ru,nullptr,true)&&ru==U"> 動き補間: 240 Hz");
+    view.unchanged=false;view.fps=117;
+    auto page=model::build(view,3);
+    assert(page.rows[3]=="> Present cap: 117 FPS"&&page.note=="Output cap; game speed fixed");
+    assert(model::russian_line(4,page.rows[3],ru)&&ru==U"> Лимит FPS: 117");
+    assert(model::localized_line(4,page.rows[3],ru,nullptr,true)&&ru==U"> 表示上限: 117 FPS");
     view.fps=0;assert(model::build(view,3).rows[3]=="> Present cap: Unlimited");
     view.fullscreen=true;view.desktop_width=2560;view.desktop_height=1440;
     assert(model::build(view,0).rows[0]=="> Desktop: 2560 x 1440");
@@ -99,7 +99,9 @@ int main() {
     // Every newly authored setting value/help/action fits both source and
     // native glyph budgets; no clipped suffix is needed to interpret a row.
     view={};view.width=3840;view.height=2160;
-    for(const auto fps:{0,60,165,INT_MAX}) {view.fps=fps;fits(view);}
+    view.advanced=view.audio=true;
+    for(const auto fps:{0,60,70,117,165,239,INT_MAX}) {view.fps=fps;fits(view);}
+    view.advanced=view.audio=false;
     view.fullscreen=true;fits(view);
     view.advanced=true;
     for(int mode=0;mode<5;++mode)for(int queue=0;queue<=8;++queue) {

@@ -1,0 +1,280 @@
+#include "at1_hip_game_pose.hpp"
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+using namespace ps2::hip_pose;
+unsigned checks{};
+void near(float actual,double expected,const char *label) {
+    ++checks;
+    if(std::abs(actual-expected)>2e-5*std::max(1.,std::abs(expected))) {
+        std::cerr<<label<<": "<<actual<<" != "<<expected<<'\n';
+        throw std::runtime_error(label);
+    }
+}
+LocalJoint initial() {return {{13,17,19,1},{0,0,0,0},{1,1,1,0}};}
+Track translation(Interpolation mode) {
+    Track out;
+    out.interpolation=mode;out.group={true,false,false};out.ordered=true;
+    out.times={0,4};out.keys={{0,0,0,1},{8,-4,12,1}};
+    return out;
+}
+void curves() {
+    auto linear=translation(Interpolation::linear);
+    auto step=translation(Interpolation::step);
+    auto hermite=translation(Interpolation::hermite);
+    auto bezier=translation(Interpolation::bezier);
+    hermite.keys={{0,8,2,4},{0,0,0,0},{0,0,0,0}};
+    bezier.keys={{0,2,6,8},{0,0,0,0},{0,0,0,0}};
+    for(double frame:{0.,.125,.7,1.,1.5,2.,2.875,3.9,4.}) {
+        auto value=initial();linear.sample(value,frame);
+        near(value.translation[0],2*frame,"fractional linear translation");
+        near(value.translation[1],-frame,"fractional linear signed translation");
+        near(value.euler[0],0,"unkeyed Euler channel");
+        near(value.scale[0],1,"unkeyed scale channel");
+        step.sample(value,frame);near(value.translation[0],0,"authored step stays discrete");
+        const auto t=frame/4.,u=1.-t;
+        hermite.sample(value,frame);
+        near(value.translation[0],8*(-2*t*t*t+3*t*t)+2*(t*t*t-2*t*t+t)+4*(t*t*t-t*t),
+             "fractional authored Hermite tangents");
+        bezier.sample(value,frame);
+        near(value.translation[0],6*u*u*t+18*u*t*t+8*t*t*t,"fractional authored Bezier controls");
+    }
+}
+void arbitrary_rates() {
+    AnimationClip clip;
+    clip.tracks={translation(Interpolation::linear)};clip.destinations={0};
+    for(double rate:{70.,73.,117.,144.,165.,170.,239.76}) {
+        for(unsigned output=0;output<1000;++output) {
+            const auto time=output/rate,frame=time*60.;
+            std::array joints{initial()};clip.sample(frame,joints);
+            near(joints[0].translation[0],2*std::fmod(frame,4.),"render frequency changed game speed");
+        }
+    }
+    std::array joints{initial()};clip.sample(-.25,joints);
+    near(joints[0].translation[0],7.5,"previous time wraps within the authored clip");
+}
+void source_order() {
+    AnimationClip clip;
+    auto first=translation(Interpolation::linear);
+    first.times={0,10};first.keys={{0,0,0,1},{10,0,0,1}};
+    auto second=first;second.joint=1;second.times={0,6};second.keys[1][0]=6;
+    auto last=first;last.group={false,false,true};last.keys={{1,1,1,0},{11,11,11,0}};
+    clip.tracks={first,second,last};clip.destinations={0,1};
+    std::array joints{initial(),initial()};clip.sample(17.5,joints);
+    near(joints[0].translation[0],7.5,"first track receives first cursor reduction");
+    near(joints[1].translation[0],1.5,"later joint receives the authored reduced cursor");
+    near(joints[0].scale[0],2.5,"later channel keeps graph ordering");
+}
+
+void hierarchy() {
+    constexpr double pi=3.14159265358979323846;
+    auto clip=std::make_shared<AnimationClip>();
+    auto turn=translation(Interpolation::linear);
+    turn.joint=1;turn.group={false,true,false};turn.times={0,120};
+    turn.keys={{0,0,0,0},{0,0,float(2*pi),0}};
+    clip->tracks={turn};clip->destinations={1};
+    const auto order=std::make_shared<const std::vector<HierarchyJoint>>(
+        std::initializer_list<HierarchyJoint>{{1,~0u,{1,0,0,1}},{0,1,{}}});
+    std::vector<LocalJoint> local(2,LocalJoint{{0,0,0,1},{0,0,0,0},{1,1,1,0}});
+    local[0].translation={2,0,0,1};clip->sample(30u,local);
+    std::vector<JointTransform> exact(2,JointTransform{identity,identity});
+    exact[0].world[3]={1,1,0,1};exact[1].world[3]={1,-1,0,1};
+    AnimationClock clock{clip,{1,500'000'000},0,30,60.};
+    VisualSkeletonPose pose(order,local,exact,identity,512,clock,{1,500'000'000});
+    Matrix world{},normal{};
+    for(double rate:{70.,117.,144.,165.,170.}) {
+        for(unsigned sample=0;sample<60;++sample) {
+            const auto ns=std::int64_t(sample*1.e9/rate);
+            if(!pose.sample(ns,0,world,normal))throw std::runtime_error("lost visual skeleton joint");
+            const auto angle=pi*double(ns)/1.e9;
+            near(world[3][0],1+std::cos(angle),"hierarchy follows rotation around the author pivot");
+            near(world[3][1],std::sin(angle),"child follows curved skeletal motion");
+            near(std::hypot(world[3][0]-1.f,world[3][1]),1,"bone length is independent of output rate");
+        }
+    }
+    if(!pose.sample(500'000'000,0,world,normal) || world!=exact[0].world || normal!=exact[0].normal)
+        throw std::runtime_error("source pose is not bit-exact");
+    if(pose.sample(500'000'000,9,world,normal))throw std::runtime_error("invalid joint accepted");
+    clock.rate=0.;VisualSkeletonPose paused(order,local,exact,identity,512,clock,{1,500'000'000});
+    paused.sample(9'000'000'000,0,world,normal);
+    if(world!=exact[0].world)throw std::runtime_error("paused source clock advanced on render");
+    clock.rate=60.;clock.start_ns=500'000'000;
+    VisualSkeletonPose seek(order,local,exact,identity,512,clock,{2,500'000'000});
+    seek.sample(0,0,world,normal);
+    if(world!=exact[0].world)throw std::runtime_error("seek evaluated before the new author origin");
+    // Both the clip and local input outlive neither the publication nor the
+    // renderer. A later source edit cannot change an already queued pose.
+    local[0].translation[0]=100;
+    pose.sample(250'000'000,0,world,normal);
+    near(world[3][0],1+std::cos(pi/4),"source mutation changed a retained visual binding");
+}
+
+void clip_events() {
+    constexpr auto tick=ps2::scene_source::nominal_tick_ns;
+    const auto clip=[](float origin) {
+        auto out=std::make_shared<AnimationClip>();
+        auto track=translation(Interpolation::linear);
+        track.times={0,60};track.keys={{origin,0,0,1},{origin+60,0,0,1}};
+        out->tracks={track};out->destinations={0};return out;
+    };
+    const auto a=clip(0),b=clip(100),c=clip(200),d=clip(300),e=clip(400);
+    const auto order=std::make_shared<const std::vector<HierarchyJoint>>(
+        std::initializer_list<HierarchyJoint>{{0,~0u,{}}});
+    SkeletonEvents events;AnimationClock clock;
+    std::shared_ptr<const VisualSkeletonPose> leaf;
+    std::shared_ptr<const ps2::scene_source::WorldAnimation> publication;
+    auto root=identity;
+    ps2::scene_source::VisualTime previous{7,0};
+    const auto publish=[&](auto authored,Word frame,std::int64_t ns,bool external=false,std::uint64_t epoch=7) {
+        const ps2::scene_source::VisualTime time{epoch,ns};
+        auto parent=identity;parent[3][0]=float(double(ns)*10./tick);
+        const ParentMotion motion{previous,time,ps2::visual_state::TransformKey(root),
+                                  ps2::visual_state::TransformKey(parent)};
+        clock.publish(authored,frame,time,external);
+        std::vector<LocalJoint> local{initial()};authored->sample(frame,local);
+        auto exact=identity;exact[3][0]=parent[3][0]+local[0].translation[0];
+        leaf=std::make_shared<VisualSkeletonPose>(order,local,
+            std::vector<JointTransform>{{exact,identity}},parent,0,clock,time,motion);
+        publication=events.publish(leaf,clock,time,motion,false);
+        root=parent;previous=time;
+    };
+    Matrix world{},normal{};
+    const auto at=[&](std::int64_t ns,double x,const char *label) {
+        if(!publication->sample(ns,0,world,normal))throw std::runtime_error("clip event lost a valid joint");
+        near(world[3][0],x,label);
+    };
+    publish(a,0,0);publish(a,1,tick);
+    const std::weak_ptr<const VisualSkeletonPose> old_a=leaf;
+    publish(b,0,2*tick);
+    auto retained=publication;
+    at(tick+tick/2,16.5,"new clip appeared before its source activation or froze the moving root");
+    at(2*tick,120,"clip activation did not keep its exact source pose");
+    for(double rate:{70.,117.,165.,239.76})for(unsigned output=1;output<100;++output) {
+        const auto ns=std::int64_t(output*1.e9/rate);
+        if(ns>tick && ns<2*tick)
+            at(ns,1.+double(ns-tick)*60./1.e9+double(ns)*10./tick,
+               "arbitrary output rate advanced a clip event early");
+    }
+    publish(b,1,3*tick);at(2*tick+tick/2,125.5,"continued clip lost its activation history");
+    publish(b,1,4*tick,true);
+    at(3*tick+tick/2,136.5,"forced clock paused before its authored event");
+    at(4*tick,141,"forced clock pause lost its source pose");
+    publish(b,2,5*tick,true);
+    at(4*tick+tick/2,146,"forced clock resumed before its authored event");
+    at(5*tick,152,"forced clock resume lost its source pose");
+    publish(b,8,6*tick);
+    at(5*tick+tick/2,157.5,"seek rewrote the preceding animation interval");
+    at(6*tick,168,"seek activation did not select the new cursor");
+    publish(c,0,6*tick+tick/4);
+    publish(d,0,6*tick+tick/2);
+    publish(e,0,6*tick+tick/2); // final author at the same timestamp wins
+    at(6*tick+3*tick/8,263.875,"multiple clip events in one EE interval lost their order");
+    at(6*tick+tick/2,465,"same-time author values were not coalesced");
+    publish(e,9,12*tick);
+    if(old_a.expired())throw std::runtime_error("source compaction mutated an in-flight animation publication");
+    retained->sample(tick+tick/2,0,world,normal);
+    near(world[3][0],16.5,"retained animation changed after source event compaction");
+    retained.reset();
+    if(!old_a.expired())throw std::runtime_error("animation events retained data outside the supported history");
+    publish(c,0,0,false,8);
+    at(0,200,"new timeline reused a previous epoch's animation event");
+}
+
+void early_publication() {
+    constexpr auto tick=ps2::scene_source::nominal_tick_ns;
+    const auto clip=std::make_shared<AnimationClip>(); // procedural local channel, no authored track
+    const auto order=std::make_shared<const std::vector<HierarchyJoint>>(
+        std::initializer_list<HierarchyJoint>{{0,~0u,{}}});
+    SkeletonEvents events;AnimationClock clock;
+    auto channel=std::make_shared<SkeletonChannel>();
+    std::shared_ptr<SkeletonBinding> retained;
+    auto old_root=identity;
+    auto old_local=initial();old_local.translation={0,0,0,1};
+    ps2::scene_source::VisualTime previous{11,0};
+    for(unsigned source=0;source<24;++source) {
+        const ps2::scene_source::VisualTime time{11,source*tick};
+        auto root=identity;root[3][0]=float(double(time.time_ns)*100./1.e9);
+        auto local=old_local;local.translation[0]=float(double(time.time_ns)*30./1.e9);
+        auto exact=identity;exact[3][0]=root[3][0]+local.translation[0];
+        const ParentMotion motion{previous,time,ps2::visual_state::TransformKey(old_root),
+                                  ps2::visual_state::TransformKey(root)};
+        clock.publish(clip,source,time,false);
+        auto pose=std::make_shared<VisualSkeletonPose>(order,std::vector{local},
+            std::vector<JointTransform>{{exact,identity}},root,0,clock,time,motion,
+            std::vector{old_local},previous);
+        const auto publication=events.publish(std::move(pose),clock,time,motion,false);
+        const auto snapshot=std::make_shared<const SkeletonPublication>(SkeletonPublication{time,publication});
+        channel->publish(snapshot);
+        if(source==1)retained=std::make_shared<SkeletonBinding>(channel,snapshot);
+        if(source>=2)for(double fraction:{0.,.125,.4,.75,1.,1.5,2.}) {
+            // A producer may post before its paced deadline. VisualClock can
+            // request up to two known EE periods behind the newest key.
+            const auto ns=time.time_ns-std::int64_t(fraction*tick);
+            Matrix world{},normal{};
+            if(!publication->sample(ns,0,world,normal))throw std::runtime_error("early visual key unavailable");
+            near(world[3][0],double(ns)*130./1.e9,
+                 "early publication clamped a root/procedural channel to the newest segment");
+            if(!retained->sample(ns,0,world,normal))throw std::runtime_error("omitted draw lost its hierarchy owner");
+            near(world[3][0],double(ns)*130./1.e9,
+                 "a culled hierarchy update did not reach its retained resource binding");
+        }
+        old_root=root;old_local=local;previous=time;
+    }
+    Matrix world{},normal{};
+    retained->sample(tick/2,0,world,normal);
+    near(world[3][0],double(tick/2)*130./1.e9,
+         "a producer stall replaced the retained image's earlier immutable animation");
+    channel->publish(std::make_shared<const SkeletonPublication>(SkeletonPublication{
+        {12,0},channel->lease()->pose}));
+    retained->sample(tick/3,0,world,normal);
+    near(world[3][0],double(tick/3)*130./1.e9,
+         "a new epoch replaced an already retained skeleton binding");
+}
+
+void same_time_publications() {
+    // Deterministically interleave a source publication with the model draw.
+    // Its skin entries must use the same acquired pose, while a later draw
+    // at the identical game time must observe the final source publication.
+    struct PublishingPose final : ps2::scene_source::WorldAnimation {
+        float x;
+        std::shared_ptr<SkeletonChannel> channel;
+        std::shared_ptr<const SkeletonPublication> next;
+        mutable bool published{};
+        explicit PublishingPose(float value):x(value) {}
+        bool sample(std::int64_t,unsigned joint,Matrix &world,Matrix &normal) const override {
+            if(joint)return false;
+            world=normal=identity;world[3][0]=x;
+            if(next && !published) {published=true;channel->publish(next);}
+            return true;
+        }
+    };
+    constexpr ps2::scene_source::VisualTime time{19,10'000'000};
+    auto channel=std::make_shared<SkeletonChannel>();
+    auto before=std::make_shared<PublishingPose>(1),after=std::make_shared<PublishingPose>(2);
+    const auto first=std::make_shared<const SkeletonPublication>(SkeletonPublication{time,before});
+    before->channel=channel;
+    before->next=std::make_shared<const SkeletonPublication>(SkeletonPublication{time,after});
+    channel->publish(first);
+    const auto binding=std::make_shared<SkeletonBinding>(channel,first);
+    auto program=std::make_shared<ps2::scene_source::WorldModelState>();
+    for(unsigned i=0;i<2;++i) {
+        auto inverse=identity;inverse[3][0]=10.f*(i+1);
+        program->blend_animation[i]={binding,0,inverse,{19,0}};
+    }
+    ps2::scene_source::WorldDraw draw;draw.animation=binding;draw.program=program;
+    const auto a=ps2::visual_state::evaluate(draw,time);
+    near(a.model[3][0],1,"model did not acquire its initial owner publication");
+    near((*a.visual_blend)[0][3][0],11,"a mid-draw publication split the model and skin pose");
+    near((*a.visual_blend)[1][3][0],21,"skin entries acquired different owner publications");
+    const auto b=ps2::visual_state::evaluate(draw,time);
+    near(b.model[3][0],2,"same-time source coalescing retained a stale cached pose");
+    near((*b.visual_blend)[0][3][0],12,"same-time source coalescing retained a stale skin pose");
+    near((*b.visual_blend)[1][3][0],22,"repeated game time did not refresh the complete skin palette");
+}
+}
+int main() {
+    curves();arbitrary_rates();source_order();hierarchy();clip_events();early_publication();same_time_publications();
+    std::cout<<checks<<" authored fractional animation checks passed\n";
+}

@@ -56,7 +56,7 @@ int main() {
         bridge.publish_environment(environment);
         const auto displayed = picture(11, 111, 7, scale);
         assert(displayed);
-        bridge.shown_scene(0, 11, false, displayed);
+        bridge.shown_scene(0, 11,{}, displayed);
         bridge.publish(menu(99, 11), displayed);
         expect_click(bridge, 12, 99, 11, displayed);
 
@@ -74,17 +74,17 @@ int main() {
         assert(!bridge.take(33, 99, command));
 
         // A successful image without complete geometry must not reuse old hits.
-        bridge.shown_optional_scene(0, 30, true, {});
+        bridge.shown_scene(0, 30,{}, {});
         assert(!bridge.image_current(displayed));
         assert(!bridge.click(30, 20000, 20000, false).generation);
         assert(!bridge.take(30, 99, command));
-        bridge.shown_optional_scene(0, 30, false, displayed);
+        bridge.shown_scene(0, 30,{}, displayed);
         expect_click(bridge, 30, 99, 11, displayed);
 
         // Unchanged UI can remain clickable on an interpolated world image.
         auto same_ui = std::make_shared<PresentedGeometry>(*displayed);
         same_ui->image = 999;
-        bridge.shown_optional_scene(0, 30, true, same_ui);
+        bridge.shown_scene(0, 30,{}, same_ui);
         assert(bridge.image_current(displayed));
         expect_click(bridge, 30, 99, 11, displayed);
         for (unsigned fault = 0; fault < 6; ++fault) {
@@ -95,12 +95,12 @@ int main() {
             if (fault == 3) ++foreign->actions_revision;
             if (fault == 4) ++foreign->bounds[0].left;
             if (fault == 5) foreign->count = 0;
-            bridge.shown_optional_scene(0, 30, true, foreign);
+            bridge.shown_scene(0, 30,{}, foreign);
             assert(!bridge.image_current(displayed));
             bridge.click(30, 20000, 20000, false);
             assert(!bridge.take(30, 99, command));
         }
-        bridge.shown_optional_scene(0, 30, false, displayed);
+        bridge.shown_scene(0, 30,{}, displayed);
         // Outside the actual drawn region is never a valid menu action.
         bridge.click(30, 0, 0, false);
         assert(!bridge.take(30, 99, command));
@@ -109,7 +109,7 @@ int main() {
         const auto next = picture(31, 131, 8, scale);
         bridge.click(30, int(displayed->bounds[0].left + 1),
                      int(displayed->bounds[0].top + 1), false);
-        bridge.shown_scene(0, 31, false, next);
+        bridge.shown_scene(0, 31,{}, next);
         bridge.publish(menu(100, 31), next);
         assert(!bridge.take(31, 100, command)); // previous modal's click was retired
         expect_click(bridge, 31, 100, 31, next);

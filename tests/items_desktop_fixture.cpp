@@ -102,7 +102,7 @@ int main(int argc,char **argv){try{
  // Independently exercise invalidation AFTER focus setter staged a confirm.
  birth_items();present_items();click_items();tick+=2;run_mapping();++tick;
  check(run_input()!=1,"Items staging renewed the original click's event age");
- birth_items();present_items();click_items();run_mapping();transport.shown_optional_scene(0,tick,true,{});
+ birth_items();present_items();click_items();run_mapping();transport.shown_scene(0,tick,{},{});
  check(run_input()!=1,"Items staged action survived loss of its displayed geometry");
  for(int fault=0;fault<9;++fault){
   birth_items();present_items();click_items();run_mapping();

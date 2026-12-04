@@ -61,7 +61,7 @@ def native_runtime(tmp_path_factory):
     sources = [bound / inputs[0], bounds, shaders, runtime / 'src/render/renderer.cpp', runtime / 'src/graphics_sync.cpp',
                *(bound / GPU / f'{name}.cpp' for name in ('hwdraw', 'at1_hd_textures', 'authored_painter')),
                *(engine / f'{name}.cpp' for name in ('vulkan_scene', 'material_pipeline', 'texture_resource_manager',
-                                                     'vulkan_effect', 'scene_renderer', 'hse_geometry', 'scene_motion', 'vulkan_scene_playback', 'motion_presenter'))]
+                                                     'vulkan_effect', 'scene_renderer', 'hse_geometry', 'visual_scene'))]
     cxx = os.environ.get('CXX', 'clang++')
     flags = ['-std=c++20', '-DPS2_GPU', '-O0', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections', '-pthread',
              *['-I' + str(p) for p in (runtime / 'src', runtime / 'include', engine / 'include', bound / 'native', sdk / 'include')]]

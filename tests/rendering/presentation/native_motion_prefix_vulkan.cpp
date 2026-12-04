@@ -213,7 +213,7 @@ extern "C" At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice d,const A
 namespace ps2::renderer::gpu::hw {
 namespace {
 #ifndef AT1_NATIVE_PC_ONLY
-using live::OrderedSceneFrame;
+using live::OwnedScene;
 
 void native_depth_owner_fixture() {
     using namespace live;
@@ -269,7 +269,7 @@ void native_depth_owner_fixture() {
     encoder=at1HalBeginEncoding(g_device);
     surface_resampler.restore(g_device,encoder,
         {scratch->color_view,scratch->depth_owner->integer_view,scratch->depth_view},width,height,color,raw,floating);
-    const auto output=::at1::vulkan_scene::HeldSceneTarget::retain({77,width,height},77,
+    const auto output=::at1::vulkan_scene::VisualTarget::retain({77,width,height},77,
         target->color,target->depth,0xffffffu);
     need(bool(output) && record_motion_seed(encoder,*target->motion->native->seed,*output,*scratch->depth_owner),
          "restore canonical native prefix into reused raw storage");
@@ -316,7 +316,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
     constexpr float shift=24.f;
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     hw::scene_reset(true);
-    hw::scene_motion_capture(false);
+
     hw::scene_extent(width,height,width,height);
     auto state=gpu::state(0,PSMCT32,width,height);
     state.prim=3;
@@ -410,8 +410,10 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         if(depth_format==0x32u || depth_format==0x3au)target->depth_owner->native_clear();
         SceneRenderPass world;
         SceneBindings bindings;
+        OwnedScene::Geometry geometry;
+        VisualWorldUploads uploads(g_device,encoder,geometry,0);
         need(record_world_instance(encoder,world,bindings,node,node.source,*target,
-                target->color,target->color_view,target->depth_view,false),"render a retained source pose");
+                target->color,target->color_view,target->depth_view,false,world_model_uniform(node.source.object),uploads),"render a retained source pose");
         need(world.finish(),"finish retained source draw");
         return read(encoder,*target);
     };
@@ -540,10 +542,14 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
     // The presenter retains both endpoints while the next source is
     // admitted. Keep that overlap through several retirements, plus the
     // independently held first pose above, and replay every old endpoint.
-    hw::scene_motion_capture(true);
-    std::array<std::shared_ptr<const OrderedSceneFrame>,2> endpoints;
+
+    std::array<std::shared_ptr<const OwnedScene>,2> endpoints;
     std::array<Pixels,2> endpoint_pixels{};
-    const OrderedSceneFrame::WorldKey key{source.lifetime,source.instance};
+    const auto world_node=[](const OwnedScene &scene) {
+        for(const auto &action:scene.actions)
+            if(const auto *world=std::get_if<OwnedScene::World>(&action))return world->object;
+        throw std::runtime_error("published scene lost its world instance");
+    };
     constexpr std::array tints{0x80000080u,0x80008000u,0x80800000u,0x80808080u};
     for(unsigned frame=0;frame<12;++frame) {
         source.resource=frame<6 ? 177 : 178;
@@ -560,19 +566,19 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         motion_begin_native(*draw.g,draw);
         submitted();
         need(SC.gen->motion && SC.gen->motion->native,"source captured its native motion tape");
-        std::shared_ptr<const OrderedSceneFrame> next=std::move(SC.gen->motion->native);
+        std::shared_ptr<const OwnedScene> next=std::move(SC.gen->motion->native);
         SC.gen->motion.reset();
         const auto current=expected_pose(source.tint,source.model[3][0],mask);
-        expect_pixels(replayed(*next->world_nodes.at(key)),current,
+        expect_pixels(replayed(*world_node(*next)),current,
                       "captured pose uses its current transform, material and both depths");
         if(frame==6) hw::scene_world_retire_range(177,1);
         for(unsigned endpoint=0;endpoint<endpoints.size();++endpoint) if(endpoints[endpoint])
-            need(replayed(*endpoints[endpoint]->world_nodes.at(key))==endpoint_pixels[endpoint],
+            need(replayed(*world_node(*endpoints[endpoint]))==endpoint_pixels[endpoint],
                  "both retained endpoints stay pixel exact across reuse, material replacement and resource retirement");
         endpoints[frame%endpoints.size()]=std::move(next);
         endpoint_pixels[frame%endpoints.size()]=current;
     }
-    hw::scene_motion_capture(false);
+
     hw::scene_world_retire_range(77,1);
     hw::scene_world_retire_range(177,2);
     need(replayed(*held)==original_pose,
@@ -829,11 +835,11 @@ void split_z16s_seed_fixture() {
     using namespace live;
     constexpr unsigned w=64,h=8,layout=411;
     constexpr unsigned pixels=w*h,color_bytes=pixels*4;
-    using Target=::at1::vulkan_scene::HeldSceneTarget;
+    using Target=::at1::vulkan_scene::VisualTarget;
     const At1HalExtent3D extent{w,h,1};
     hw::scene_reset(true);
     hw::scene_extent(w,h,w,h);
-    hw::scene_motion_capture(true);
+
     auto source=make_gen(w,h,w,h);
     auto &z=*source->depth_owner;
     const auto texture=[&](At1HalTextureFormat format,At1HalTextureUsage usage) {
@@ -856,7 +862,7 @@ void split_z16s_seed_fixture() {
     };
     using Image=std::array<unsigned,pixels>;
     struct Captured {
-        std::shared_ptr<OrderedSceneFrame::Seed> seed;
+        std::shared_ptr<OwnedScene::Seed> seed;
         Image rgba,raw,depth;
     };
     const auto capture=[&](unsigned tag,std::optional<SeedDepthValue> known,bool stale=false,bool admitted=true) {
@@ -931,12 +937,13 @@ void split_z16s_seed_fixture() {
     const auto endpoint=capture(2,SeedDepthValue{517,true});
     const auto unused=capture(3,SeedDepthValue{109,false});
     std::vector<Captured> future;
-    for (unsigned i=1;i<host_presentation::retained_source_capacity;++i)
+    for (unsigned i=1;i<6u;++i)
         future.push_back(capture(10+i,SeedDepthValue{std::uint16_t(200+i),true}));
     const auto before_overflow=seed_allocations;
-    const auto overflow=capture(4,SeedDepthValue{63,true},true,false);
-    need(!overflow.seed && seed_allocations==before_overflow,
-         "leased seeds exhaust the pool without overflow allocations");
+    const auto overflow=capture(4,SeedDepthValue{63,true},true);
+    need(overflow.seed && seed_allocations>before_overflow,
+         "a live scene allocates an independent prefix rather than replacing a leased one");
+    replay(overflow);
     replay(unknown); replay(endpoint);
     // This endpoint had no reader before the pool filled. Its first reader
     // still sees the original raw and independently copied float Z.
@@ -952,12 +959,12 @@ void split_z16s_seed_fixture() {
     const auto full=capture(7,{});
     replay(full);
     replay(endpoint); replay(unused);
-    hw::scene_motion_capture(false);
+
     std::puts("split Z16S seed: exact unknown/pair/raw transitions, unclaimed old endpoints and CT24 alpha");
 }
 
 void seed_pool_fixture() {
-    hw::scene_motion_capture(true);
+
     const auto submit=[](At1HalEncoder encoder) {
         const auto command=at1HalEncoderFinish(encoder);
         at1HalSubmit(g_device,1,&command);
@@ -993,20 +1000,20 @@ void seed_pool_fixture() {
         instance->source.object.instance=1;
         instance->source.object.lifetime=1;
         instance->source.object.source.camera.identity=1;
-        t.world_nodes.emplace(OrderedSceneFrame::WorldKey{1,1},std::move(instance));
+        t.actions.emplace_back(OwnedScene::World{std::move(instance)});
         return op;
     };
     const auto capture=[&](At1HalEncoder encoder,live::Gen &g,unsigned token,std::uint64_t layout) {
         const auto lease=std::make_shared<int>();
         g.sealed_color=lease;
         const auto op=begin_prefix(encoder,g,token,layout);
-        live::seal_motion(encoder,op);
-        auto frame=hw::take_scene_motion(token,layout);
+        live::publish_visual_scene(encoder,op);
+        auto frame=hw::take_visual_scene(token,layout,std::int64_t(token)*16'666'666);
         need(frame && frame->scene && frame->target,"real sealed native endpoint");
         return std::move(*frame);
     };
-    const auto seed=[](const auto &frame) -> const OrderedSceneFrame::Seed & {
-        return *static_cast<const OrderedSceneFrame &>(*frame.scene).seed;
+    const auto seed=[](const auto &frame) -> const OwnedScene::Seed & {
+        return *static_cast<const OwnedScene &>(*frame.scene).seed;
     };
     {
         using namespace live;
@@ -1029,7 +1036,7 @@ void seed_pool_fixture() {
             const At1HalExtent3D extent{w,h,1};
             at1HalEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
         };
-        const auto read_seed=[&](const OrderedSceneFrame::Seed &value) {
+        const auto read_seed=[&](const OwnedScene::Seed &value) {
             read_plane(value.color);
             read_plane(value.exact);
             read_plane(value.depth,At1HalTextureAspect_DepthOnly);
@@ -1084,18 +1091,18 @@ void seed_pool_fixture() {
         left.reset();
         enc=at1HalBeginEncoding(g_device);
         // Fill the transport lookahead alongside the two visible endpoints.
-        std::vector<SceneMotionFrame> queued;
+        std::vector<VisualPublication> queued;
         unsigned next=20;
-        for (unsigned i=3;i<host_presentation::retained_source_capacity+2;++i)
+        for (unsigned i=3;i<6u+2;++i)
             queued.push_back(capture(enc,*a,next++,53));
         std::optional pending=capture(enc,*a,next++,53);
 
         pending.reset();
         // This capture has not reached scene_submitted: even without a CPU
         // lease its encoder may still need this storage.
-        const auto refused=begin_prefix(enc,*a,next,53,false);
-        live::seal_motion(enc,refused);
-        need(!hw::take_scene_motion(next++,53),"pending and leased seeds refuse another capture");
+        const auto extra=capture(enc,*a,next++,53);
+        need(extra.target && seed(extra).color && seed(extra).color!=seed(queued.front()).color,
+             "a serialized new prefix cannot alias another publication's lease");
         submit(enc);
         std::array<unsigned,64*8*3> pixels{};
         need(read_replay_buffer(read,sizeof pixels,pixels.data()),"read exact old prefix");
@@ -1109,7 +1116,6 @@ void seed_pool_fixture() {
         submit(enc);
     }
 
-    hw::scene_motion_capture(false);
 }
 
 void scene_fork_liveness_fixture() {
@@ -1150,11 +1156,11 @@ void scene_fork_liveness_fixture() {
         const At1HalExtent3D size{width,height,1};
         at1HalEncoderCopyTextureToBuffer(encoder,&src,&dst,&size);
     };
-    for(bool capture:{false,true}) for(const auto mode:{Case::opaque,Case::rebound,Case::prefix,Case::rgb24,Case::depth}) {
+    for(constexpr bool capture=true;const auto mode:{Case::opaque,Case::rebound,Case::prefix,Case::rgb24,Case::depth}) {
         scene_reset(true);
         scene_surface_bindings({});
         scene_extent(width,height,width,height);
-        scene_motion_capture(capture);
+
         auto seed=gpu::state(0,PSMCT32,width,height);
         seed.ctx[0].zbuf=0x80u;seed.ctx[0].test=0x30000u;
         emit(seed,{0,0,width,height},old_color,old_z,0);
@@ -1266,7 +1272,7 @@ void scene_fork_liveness_fixture() {
         At1HalBuffer output;
         std::array<At1HalTexture,3> planes;
     };
-    for(bool capture:{false,true}) for(auto mode:{ScreenCase::full,ScreenCase::clipped,ScreenCase::prefix,ScreenCase::following}) {
+    for(constexpr bool capture=true;auto mode:{ScreenCase::full,ScreenCase::clipped,ScreenCase::prefix,ScreenCase::following}) {
         // Use the entire Z16 and byte RGB range in the consecutive-writer
         // case. Its second sprite must use the ordinary material layout.
         const unsigned screen_color=mode==ScreenCase::following ? 0x7f00ff80u : next_color;
@@ -1283,7 +1289,7 @@ void scene_fork_liveness_fixture() {
             seed.depth.push_back(z_bits(z_at(x,y)));
         }
         scene_restore_surface_values({std::move(seed)});
-        scene_motion_capture(capture);
+
         auto draw=gpu::state(0,PSMCT24,width,height);
         draw.ctx[0].zbuf=0x80u|(std::uint64_t(PSMZ16S&15u)<<24);
         draw.ctx[0].test=0x30000u; // depth test always passes and writes
@@ -1366,7 +1372,7 @@ void scene_fork_liveness_fixture() {
                      pixels[6*plane+i]==z_bits(z_at(x,y)),"earlier CT24 reader did not see the original planes");
         }
     }
-    scene_motion_capture(false);
+
     std::puts("PASS SceneFork: full and clipped CT24 Screen preserve stored alpha, both Z planes, ordered readers, and held color");
 }
 

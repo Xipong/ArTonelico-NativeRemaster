@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <compare>
 #include <cstdint>
 #include <cstring>
 #include <span>
@@ -81,6 +82,16 @@ struct ColorRect {
     unsigned x0{}, y0{}, x1{}, y1{};
     std::uint32_t rgba{};
 };
+enum class VisualProducer : std::uint8_t { none, dialogue, menu_label, inventory_label, system_menu,
+    texture_label, battle_numbers, party, speaker_name };
+// Stable identity comes from the native author. It never contains image
+// content, screen coordinates, a source frame number or a renderer ordinal.
+struct VisualOwner {
+    VisualProducer producer{};
+    std::uint64_t object{},part{};
+    explicit operator bool() const noexcept { return producer!=VisualProducer::none; }
+    auto operator<=>(const VisualOwner &) const = default;
+};
 struct Canvas {
     int x{}, y{};
     unsigned width{}, height{};
@@ -108,6 +119,7 @@ struct Canvas {
     std::uint32_t ink_rgb{};
     // Ordered, untextured chrome behind the glyphs. Both share the canvas fade.
     std::vector<ColorRect> chrome{};
+    VisualOwner visual_owner{};
 };
 // The source transfers the completed canvas to the ordered renderer.
 using Submit = bool (*)(Canvas);

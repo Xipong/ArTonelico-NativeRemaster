@@ -504,6 +504,7 @@ int draw_high(Cpu &c) {
     require(bool(submit),"owned native speaker renderer is unavailable");
     const auto density=canvas->raster_scale;
     const auto ink_x=canvas->x,ink_y=canvas->y;
+    scratch.visual_owner={ui::VisualProducer::speaker_name,slot,entry};
     require(submit(std::move(scratch)),"owned native speaker submission refused");
     ++stats.matched;++stats.native_draws;
     if(wider) {

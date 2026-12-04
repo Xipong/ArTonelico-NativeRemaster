@@ -1,6 +1,7 @@
 // CPU-only: actual production GPU initialization with a fake HAL entrypoints.
 // Linker GC discards the game and draw paths. No GPU/SDK library.
 #include "shader_startup_gpu.inc"
+#include "visual_scene.cpp"
 #include <condition_variable>
 #include <deque>
 #include <future>
@@ -125,14 +126,14 @@ void native_pointer_presented(std::uint64_t frame, bool success, bool) { native_
 void native_pointer_presented(std::uint64_t frame, bool success, bool viewport, const ::at1::dialogue_scene::Receipt &) {
     native_pointer_presented(frame,success,viewport);
 }
+void native_pointer_presented(std::uint64_t frame, bool success, bool viewport,
+                              const ::at1::dialogue_scene::Receipt &side,desktop_input::GeometryReceipt) {
+    native_pointer_presented(frame,success,viewport,side);
+}
 }
 const char kBlitShader[] = "fake blit WGSL";
 const char kNativeCanvasShader[] = "fake native canvas WGSL";
 const char kWindowUiShader[] = "fake window UI WGSL";
-namespace at1::vulkan_scene {
-ScenePlayback::~ScenePlayback() = default;
-void MotionPresenter::reset() noexcept { std::abort(); } // no presenter can be live during this test
-}
 namespace ps2::renderer::gpu::hw {
 bool scene_init(Context &ctx) {
     fake::check(ctx.canvas_shader==kNativeCanvasShader,"scene startup did not receive native canvas program");
@@ -174,7 +175,7 @@ void scene_surface_binding(const SceneSurfaceBinding &) {}
 void scene_surface_owner(std::uint64_t,std::weak_ptr<const void>) {}
 std::vector<SceneSurfaceBinding> scene_surface_bindings() {return {};}
 void scene_reset(bool) { std::abort(); }
-void scene_motion_capture(bool enabled) noexcept { if (enabled) std::abort(); }
+void scene_visual_reset() noexcept {}
 }
 namespace at1::hd {
 // No decoder or worker is started by this startup fixture.

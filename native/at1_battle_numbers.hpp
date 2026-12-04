@@ -109,6 +109,7 @@ struct Draw {
     bool wide{};
     hud_source::ScenePartyTicket party{};
     unsigned party_ordinal{};
+    std::uint64_t source_owner{};
 };
 using Submit = bool (*)(const Draw &);
 // Publication transfers the exact raster and ordered material retirement.

@@ -36,7 +36,6 @@ using Settings = std::map<std::string, std::string>;
 inline const std::vector<std::string> presentation_modes{"auto","fifo","mailbox","immediate","relaxed"};
 inline const std::vector<int> audio_buffers{256,512,1024,2048};
 inline const std::vector<int> presentation_rates{30, 60, 90, 120, 144, 165, 200, 240, 360, 0};
-inline const std::vector<int> interpolation_rates{0,120,144,165,200,240,360};
 inline constexpr int default_render_percent=100;
 inline const std::vector<int> render_percentages{50,75,100,125,150,200};
 template<class Char> inline int parse_render_percent(std::basic_string_view<Char> text) {
@@ -46,22 +45,8 @@ template<class Char> inline int parse_render_percent(std::basic_string_view<Char
     return std::find(render_percentages.begin(),render_percentages.end(),value)!=render_percentages.end()?value:0;
 }
 inline void require(bool ok, const std::string &why) { if (!ok) throw std::runtime_error(why); }
-inline bool valid_interpolation_hz(int value) {
-    return std::find(interpolation_rates.begin(),interpolation_rates.end(),value)!=interpolation_rates.end();
-}
-inline constexpr auto interpolation_hz_error = "interpolation_hz must be 0, 120, 144, 165, 200, 240, or 360";
-inline int parse_interpolation_hz(std::string_view text) {
-    require(!text.empty() && text.size()<=3 && (text.size()==1 || text.front()!='0'),interpolation_hz_error);
-    int value=0;
-    for (const char c:text) {
-        require(c>='0' && c<='9',interpolation_hz_error);
-        value=value*10+(c-'0');
-    }
-    require(valid_interpolation_hz(value),interpolation_hz_error);
-    return value;
-}
-inline const std::set<std::string> player_keys{"game_data","textures","music_pack","resource_pack","audio_mode","master_volume","audio_device","background_audio","audio_buffer","profile","width","height","render_percent","widescreen","fullscreen","language","wall_textures","soundtrack","fps_limit","interpolation_hz","present_mode","frame_latency","cursor_scale","no_limit"};
-inline const std::set<std::string> ini_keys{"textures","music_pack","resource_pack","audio_mode","master_volume","audio_device","background_audio","audio_buffer","profile","width","height","render_percent","fullscreen","user_data","language","wall_textures","soundtrack","text_package","ui_text_package","text_edits","battle_text","native_labels_package","native_battle_names","native_battle_commands","text_mode","text_font_profile","text_proportional","widescreen","skip_opening","game_data","cursor_scale","fps_limit","interpolation_hz","present_mode","frame_latency","no_limit"};
+inline const std::set<std::string> player_keys{"game_data","textures","music_pack","resource_pack","audio_mode","master_volume","audio_device","background_audio","audio_buffer","profile","width","height","render_percent","widescreen","fullscreen","language","wall_textures","soundtrack","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
+inline const std::set<std::string> ini_keys{"textures","music_pack","resource_pack","audio_mode","master_volume","audio_device","background_audio","audio_buffer","profile","width","height","render_percent","fullscreen","user_data","language","wall_textures","soundtrack","text_package","ui_text_package","text_edits","battle_text","native_labels_package","native_battle_names","native_battle_commands","text_mode","text_font_profile","text_proportional","widescreen","skip_opening","game_data","cursor_scale","fps_limit","present_mode","frame_latency","no_limit"};
 inline void valid_utf8(const std::string &s);
 // Exact enumerated device names, never driver-specific paths/network endpoints.
 // Empty explicitly requests SDL's default. Bound and validate both frontend
@@ -156,7 +141,6 @@ inline Settings parse(std::string text) {
         // to detect duplicates, never as a setting available for launch/save.
         if(key=="iso")require(value.empty(),"iso= is retired; remove it and use game-data beside the launcher or --game-data DIR");
         require((key=="iso"||ini_keys.count(key))&&result.emplace(key,value).second,"unknown/duplicate INI key: "+key);
-        if(key=="interpolation_hz")(void)parse_interpolation_hz(value);
     }
     result.erase("iso");
     return result;
@@ -244,7 +228,6 @@ struct Video {
     int width=1920,height=1080,fps=60,cursor=0;
     bool fullscreen=false;
     int render_percent=default_render_percent;
-    int interpolation_hz=0;
     bool widescreen=false;
     int present_mode=-1,frame_latency=-1; // -1 preserves unknown keys; host startup supplies requested values
     int audio_mode=-1; // -1 preserves unknown legacy setting; 0 adaptive, 1 direct
@@ -259,7 +242,6 @@ struct Video {
 };
 inline Settings video_patch(const Video &v) {
     require(v.width>0&&v.height>0&&v.fps>=0,"invalid video setting");
-    require(valid_interpolation_hz(v.interpolation_hz),interpolation_hz_error);
     require(std::find(render_percentages.begin(),render_percentages.end(),v.render_percent)!=render_percentages.end(),"invalid render percentage");
     require(v.cursor==0||v.cursor==100||v.cursor==150||v.cursor==200,"invalid cursor setting");
     require(v.present_mode>=-1&&v.present_mode<int(presentation_modes.size())&&v.frame_latency>=-1&&v.frame_latency<=8,"invalid presentation setting");
@@ -268,7 +250,6 @@ inline Settings video_patch(const Video &v) {
     require(v.audio_buffer==-1||std::find(audio_buffers.begin(),audio_buffers.end(),v.audio_buffer)!=audio_buffers.end(),"invalid audio buffer");
     Settings patch{{"profile","custom"},{"width",std::to_string(v.width)},{"height",std::to_string(v.height)},{"fullscreen",v.fullscreen?"1":"0"},{"fps_limit",std::to_string(v.fps)},{"cursor_scale",v.cursor?std::to_string(v.cursor):"auto"},{"widescreen",v.widescreen?"1":"0"}};
     patch["render_percent"]=std::to_string(v.render_percent);
-    patch["interpolation_hz"]=std::to_string(v.interpolation_hz);
     if(v.texture_pack)patch["textures"]=*v.texture_pack;
     if(v.music_pack)patch["music_pack"]=*v.music_pack;
     if(v.audio_device_known){valid_audio_device(v.audio_device);patch["audio_device"]=v.audio_device;}

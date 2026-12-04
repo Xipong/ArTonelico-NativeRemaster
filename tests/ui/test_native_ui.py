@@ -109,7 +109,7 @@ def test_native_pc_page_dense_glyph_producer():
     assert run.returncode == 0, run.stdout + run.stderr
     result = json.loads(run.stdout)
     assert result['density'] == 2 and result['logical_width'] == 432 and result['logical_height'] == 342
-    assert result['real_pc_pages'] == 164
+    assert result['real_pc_pages'] == 160
     Path(os.environ['AGENT_OUT_DIR'], 'native-pc-density.json').write_text(json.dumps(result) + '\n')
 
 

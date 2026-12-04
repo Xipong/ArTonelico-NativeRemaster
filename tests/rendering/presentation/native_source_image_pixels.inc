@@ -49,7 +49,7 @@ void native_source_image_pixels() {
     };
     for(bool indexed:{false,true}) {
         gpu::wait_idle();gpu::restore_display(nullptr);gpu::reset_native_images();
-        hw::scene_reset(true);hw::scene_motion_capture(false);
+        hw::scene_reset(true);
         hw::scene_extent(width,height,width,height);hw::scene_surface_bindings({});
         display::Owner owner;
         const auto resources=owner.initialize(0xade000,1,{width,height,display::ColorFormat::rgb8,display::DepthFormat::unsigned16},

@@ -1,6 +1,8 @@
 #include "at1_dialogue_scene.hpp"
 #include "at1_geometry.hpp"
 #include "at1_scene_source.hpp"
+#include "at1_field_camera.hpp"
+#include "at1_visual_state.hpp"
 #include "at1_native_capture_source.hpp"
 #include "at1_backdrop_source.hpp"
 #include "at1_fmv_hooks.hpp"
@@ -55,6 +57,7 @@
 #include <exception>
 #include <variant>
 #include <vector>
+#include <unordered_map>
 
 
 namespace ps2::renderer {
@@ -98,6 +101,7 @@ struct FieldPlacementRun {
     std::size_t count=1;
     std::optional<std::uint64_t> frame;
     unsigned owner{};
+    std::shared_ptr<const scene_source::VisualWorldState> visual;
 };
 struct ActorPlacementRun {
     FieldPlacementRun placements;
@@ -108,12 +112,99 @@ struct RoomPlacementRun {
     std::shared_ptr<const at1_geometry::WorldRoomRoster> roster;
     unsigned first{},count{};
     scene_source::WorldRoomView view;
+    std::shared_ptr<const scene_source::VisualWorldState> visual;
 };
 struct RetainedWorldBatch {
     std::shared_ptr<const at1_geometry::WorldBatchLease> lease;
     scene_source::Camera camera;
     std::uint64_t frame{};
+    std::shared_ptr<const scene_source::VisualWorldState> visual;
 };
+
+scene_source::VisualTime visual_time() noexcept {
+    return {scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
+}
+// The EE publication boundary owns semantic object channels. Retained rosters
+// share camera/parent channels without rebuilding their static local meshes.
+struct VisualOwners {
+    struct Key {
+        std::uint64_t lifetime{},instance{};
+        bool operator==(const Key &) const=default;
+    };
+    struct Hash {std::size_t operator()(Key value) const noexcept {
+        return std::hash<std::uint64_t>{}(value.instance^(value.lifetime*0x9e3779b97f4a7c15ull));
+    }};
+    struct Object {
+        std::uint64_t resource{};
+        visual_state::ObjectOwner owner;
+        std::shared_ptr<const scene_source::VisualWorldState> state;
+    };
+    struct Actor {
+        visual_state::ActorOwner owner;
+        std::uint64_t frame{};
+        std::shared_ptr<const scene_source::VisualWorldState> state;
+    };
+    std::uint64_t epoch{},world{};
+    std::unordered_map<Key,Object,Hash> objects;
+    std::unordered_map<Key,Actor,Hash> actors;
+    std::unordered_map<std::uint64_t,std::shared_ptr<const scene_source::VisualWorldState>> cameras;
+    void current() {
+        const auto next=scene_source::world_epoch.load(std::memory_order_relaxed);
+        if(epoch==scene_source::visual_epoch && world==next)return;
+        epoch=scene_source::visual_epoch;world=next;
+        objects.clear();actors.clear();cameras.clear();
+    }
+    std::shared_ptr<const scene_source::VisualWorldState> camera(const scene_source::Camera &source) {
+        current();
+        auto &state=cameras[source.identity];
+        if(!state || state->time!=source.time || !state->camera ||
+           state->camera->sample(INT64_MAX).sample!=source.sample)
+            state=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
+                source.time,{},{},field_camera::visual_lease(source),field_camera::visual_updates(source)});
+        return state;
+    }
+    void publish(scene_source::WorldDraw &source,scene_source::VisualTime time) {
+        current();
+        const auto fields=source.visual && source.visual->object ?
+            (visual_state::ObjectCurve::all&~source.visual->object->fields) : visual_state::ObjectCurve::all;
+        if(!fields)return; // its native owner has already published every channel
+        auto &entry=objects[{source.lifetime,source.instance}];
+        entry.resource=source.resource;
+        const auto curve=entry.owner.publish(source,time,false,source.frame+1,fields);
+        const auto view=camera(source.source.camera)->camera;
+        if(!entry.state || entry.state->object!=curve || entry.state->camera!=view)
+            entry.state=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
+                time,curve,{},view,field_camera::visual_updates(source.source.camera)});
+        if(source.visual)source.placement_visual=entry.state;
+        else source.visual=entry.state;
+    }
+    std::shared_ptr<const scene_source::VisualWorldState> actor(const scene_source::WorldDraw &first,
+            const scene_source::Camera &view,const scene_source::WorldActorPose &pose,std::uint64_t frame) {
+        current();
+        auto &entry=actors[{first.lifetime,std::uint32_t(first.resource)}];
+        const auto view_state=camera(view);
+        if(!entry.state || entry.frame!=frame || entry.state->camera!=view_state->camera) {
+            const auto time=visual_time();
+            entry.state=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
+                time,{},entry.owner.publish(pose,time),view_state->camera,view_state->camera_updates});
+            entry.frame=frame;
+        }
+        return entry.state;
+    }
+    void retire(std::uint32_t begin,unsigned bytes) {
+        std::erase_if(objects,[=](const auto &entry) {
+            const auto address=std::uint32_t(entry.second.resource);
+            return address>=begin && std::uint64_t(address)-begin<bytes;
+        });
+        // Actor registration changes create a new identity. Its shared
+        // current state is tiny, but old registrations must not accumulate.
+        if(!bytes)return;
+        std::erase_if(actors,[=](const auto &entry) {
+            const auto address=std::uint32_t(entry.first.instance);
+            return address>=begin && std::uint64_t(address)-begin<bytes;
+        });
+    }
+} g_visual_owners;
 using WorldWork=std::variant<scene_source::WorldDraw,std::vector<scene_source::WorldDraw>,
     FieldPlacementRun,ActorPlacementRun,RoomPlacementRun,RetainedWorldBatch,screen_source::Draw,scene_source::WorldMaterial>;
 // Emulation-only cursor. The stream owns the run until the marker is retired.
@@ -198,12 +289,12 @@ using WorldPreparation=std::variant<std::shared_ptr<scene_source::WorldUvValue>,
 authored_scene::transport::WorkStream<512,WorldWork> g_world_draws{queue::notify};
 authored_scene::transport::WorkStream<1024,WorldPreparation> g_world_preparations{queue::notify};
 void apply_world_material(const scene_source::WorldMaterial &);
-void bind_field_placement_texture(const scene_source::WorldDraw &,bool load_palette);
 void draw_world(const scene_source::WorldDraw &,bool raster=true,const scene_source::Camera *camera=nullptr,
-                std::optional<std::uint64_t> frame={});
+                std::optional<std::uint64_t> frame={},std::shared_ptr<const scene_source::VisualWorldState> visual={});
 void draw_field_placement(const scene_source::WorldDraw &,const scene_source::Camera &,
                           std::uint64_t frame,bool raster=true,const scene_source::WorldActorPose *actor=nullptr,
-                          const scene_source::WorldRoomView *room=nullptr);
+                          const scene_source::WorldRoomView *room=nullptr,
+                          std::shared_ptr<const scene_source::VisualWorldState> visual={});
 void draw_screen(const screen_source::Draw &, bool raster=true);
 void apply_native_display(const ::at1::display_resources::Turn &);
 void apply_native_surface(const ::at1::surface_resources::Turn &);
@@ -256,13 +347,15 @@ bool submit_world_work(authored_scene::transport::WorkStream<Capacity,Work> &str
 
 bool submit_world_geometry(Cpu &,unsigned,const scene_source::WorldDraw &source) {
     if (!gpu_on() || !scene_source::valid(source)) return false;
+    auto publication=source;
+    g_visual_owners.publish(publication,visual_time());
     if (!queue::active()) {
         if (tail_trace::range().first) draw_trace::begin_source(last_draw_seal+1);
         const draw_trace::Current trace(draw_trace::source_frame);
-        draw_world(source);
+        draw_world(publication);
         return true;
     }
-    return submit_world_work(g_world_draws,0,WorldWork{source});
+    return submit_world_work(g_world_draws,0,WorldWork{std::move(publication)});
 }
 
 bool submit_world_batch(Cpu &cpu,unsigned writer,std::vector<scene_source::WorldDraw> &&draws) {
@@ -270,6 +363,8 @@ bool submit_world_batch(Cpu &cpu,unsigned writer,std::vector<scene_source::World
     if (!gpu_on() || draws.empty() || !std::ranges::all_of(draws,[](const auto &draw) {
         return scene_source::valid(draw);
     })) return false;
+    const auto time=visual_time();
+    for(auto &draw:draws)g_visual_owners.publish(draw,time);
     if (!queue::active()) {
         if (tail_trace::range().first) draw_trace::begin_source(last_draw_seal+1);
         const draw_trace::Current trace(draw_trace::source_frame);
@@ -281,13 +376,13 @@ bool submit_world_batch(Cpu &cpu,unsigned writer,std::vector<scene_source::World
 
 void draw_retained_world_batch(const RetainedWorldBatch &work,bool raster) {
     for(const auto &draw:work.lease->draws())
-        draw_world(*draw,raster,&work.camera,work.frame);
+        draw_world(*draw,raster,&work.camera,work.frame,work.visual);
 }
 
 bool submit_world_retained(Cpu &,unsigned,const std::shared_ptr<const at1_geometry::WorldBatchLease> &lease,
                            const scene_source::Camera &camera,std::uint64_t frame) {
     if(!gpu_on() || !lease || !frame || !scene_source::valid(camera))return false;
-    RetainedWorldBatch work{lease,camera,frame};
+    RetainedWorldBatch work{lease,camera,frame,g_visual_owners.camera(camera)};
     if(!queue::active()) {
         if(tail_trace::range().first)draw_trace::begin_source(last_draw_seal+1);
         const draw_trace::Current trace(draw_trace::source_frame);
@@ -310,11 +405,11 @@ void draw_placement_run(const FieldPlacementRun &run,bool raster,const scene_sou
         }
     }
     if (!run.schedule) {
-        draw_field_placement(*run.first,camera,frame,raster,actor);
+        draw_field_placement(*run.first,camera,frame,raster,actor,nullptr,run.visual);
         return;
     }
     for (const auto &instance:std::span(*run.schedule).first(run.count))
-        draw_field_placement(*instance,camera,frame,raster,actor);
+        draw_field_placement(*instance,camera,frame,raster,actor,nullptr,run.visual);
 }
 
 void draw_placement_run(const ActorPlacementRun &run,bool raster) {
@@ -322,51 +417,14 @@ void draw_placement_run(const ActorPlacementRun &run,bool raster) {
 }
 
 void draw_placement_run(const RoomPlacementRun &run,bool raster) {
-    const auto &visibility=run.view.visibility;
-    const auto draw=[&](unsigned index) {
-        draw_field_placement((*run.roster)[index],*run.camera,run.camera->sample,raster,nullptr,&run.view);
-    };
-    unsigned draws=run.count;
-    bool bounded=false;
-    if(raster && visibility && !host_presentation::source_edge.motion_hz()) {
-        struct CachedAperture {
-            std::shared_ptr<const scene_source::Camera> camera;
-            scene_source::Basis billboard{};
-            scene_source::RoomViewport viewport;
-            std::array<unsigned,2> origin{};
-            std::optional<scene_source::RoomAperture> aperture;
-        };
-        static thread_local std::array<CachedAperture,2> cached;
-        scene_source::RoomVisibility::Apertures apertures;
-        using Visibility=scene_source::RoomVisibility;
-        const auto terminal=visibility->last(run.first,run.count);
-        for(unsigned index=0;index<2;++index) {
-            if(terminal[index]==Visibility::absent)continue;
-            const auto &ctx=g_state.ctx[index];
-            const auto aperture=gpu::room_viewport(ctx);
-            if(!aperture)continue;
-            const std::array origin{unsigned(ctx.xyoffset&65535u),unsigned((ctx.xyoffset>>32)&65535u)};
-            auto &known=cached[index];
-            if(known.camera!=run.camera || known.billboard!=run.view.billboard ||
-               known.viewport!=*aperture || known.origin!=origin)
-                known={run.camera,run.view.billboard,*aperture,origin,
-                       scene_source::RoomAperture::make(*run.camera,run.view.billboard,*aperture,origin)};
-            apertures[index]=known.aperture;
-        }
-        // Every used context must match the current target. Otherwise a
-        // visible context switch could make an earlier aperture stale.
-        bounded=(terminal[0]==Visibility::absent || apertures[0]) &&
-                (terminal[1]==Visibility::absent || apertures[1]);
-        if(bounded)
-            draws=visibility->consume(run.first,run.count,apertures,draw,[&](unsigned index) {
-                bind_field_placement_texture((*run.roster)[index],false);
-            });
-    }
-    if(!bounded)
-        for(unsigned index=run.first;index<run.first+run.count;++index)draw(index);
+    // Visibility belongs to the sampled render camera. Retain the room's
+    // authored roster instead of deleting nodes with the last EE aperture.
+    for(unsigned index=run.first;index<run.first+run.count;++index)
+        draw_field_placement((*run.roster)[index],*run.camera,run.camera->sample,raster,
+                             nullptr,&run.view,run.visual);
     if(auto *trace=draw_trace::current) [[unlikely]] {
         ++trace->placement_rosters;
-        trace->placement_roster_draws+=draws;
+        trace->placement_roster_draws+=run.count;
     }
 }
 
@@ -385,7 +443,7 @@ bool submit_world_placement_batch(Cpu &,unsigned,
                                   const std::shared_ptr<const at1_geometry::WorldPlacementRoster> &roster,
                                   const std::shared_ptr<const scene_source::Camera> &camera,std::uint64_t frame) {
     if (!gpu_on() || !roster || roster->empty() || !camera) return false;
-    return submit_placement_run(FieldPlacementRun{camera,{},roster,roster->size(),frame});
+    return submit_placement_run(FieldPlacementRun{camera,{},roster,roster->size(),frame,0,g_visual_owners.camera(*camera)});
 }
 
 bool submit_world_room(Cpu &,const std::shared_ptr<const at1_geometry::WorldRoomRoster> &roster,
@@ -393,14 +451,15 @@ bool submit_world_room(Cpu &,const std::shared_ptr<const at1_geometry::WorldRoom
                        unsigned count,const scene_source::WorldRoomView &view) {
     if(!gpu_on() || !roster || !camera || first>roster->size() || !count ||
        count>roster->size()-first || !scene_source::finite(view.billboard))return false;
-    return submit_placement_run(RoomPlacementRun{camera,roster,first,count,view});
+    return submit_placement_run(RoomPlacementRun{camera,roster,first,count,view,g_visual_owners.camera(*camera)});
 }
 
 bool submit_world_actor(Cpu &,unsigned,const std::shared_ptr<const at1_geometry::WorldPlacementRoster> &roster,
                         const std::shared_ptr<const scene_source::Camera> &camera,std::uint64_t frame,
                         const scene_source::WorldActorPose &pose) {
     if (!gpu_on() || !roster || roster->empty() || !camera || !scene_source::valid(pose)) return false;
-    return submit_placement_run(ActorPlacementRun{{camera,{},roster,roster->size(),frame},pose});
+    const auto visual=g_visual_owners.actor(*roster->front(),*camera,pose,frame);
+    return submit_placement_run(ActorPlacementRun{{camera,{},roster,roster->size(),frame,0,visual},pose});
 }
 
 void finish_field_placements() {
@@ -440,14 +499,15 @@ bool submit_ordered_placement(const std::shared_ptr<const scene_source::WorldDra
     // The author validates the instance at replacement and leases the matching
     // camera publication independently.
     if (!gpu_on() || !instance || !camera) return false;
+    const auto visual=g_visual_owners.camera(*camera);
     if (!queue::active()) {
         if (tail_trace::range().first) draw_trace::begin_source(last_draw_seal+1);
         const draw_trace::Current trace(draw_trace::source_frame);
-        draw_field_placement(*instance,*camera,frame.value_or(camera->sample));
+        draw_field_placement(*instance,*camera,frame.value_or(camera->sample),true,nullptr,nullptr,visual);
         return true;
     }
     if (!coalesce)
-        return submit_world_work(g_world_draws,0,WorldWork{FieldPlacementRun{camera,instance,{},1,frame,owner}});
+        return submit_world_work(g_world_draws,0,WorldWork{FieldPlacementRun{camera,instance,{},1,frame,owner,visual}});
     if (queue::role()!=queue::Role::Emulation) return false;
     auto &ring=queue::render();
     const auto stamp=world_stamp(0);
@@ -461,7 +521,7 @@ bool submit_ordered_placement(const std::shared_ptr<const scene_source::WorldDra
     finish_field_placements();
     g_field_schedules.admit(stamp.scene);
     DeferredWorldWork<WorldWork> deferred;
-    const FieldPlacementRun run{camera,instance,{},1,frame,owner};
+    const FieldPlacementRun run{camera,instance,{},1,frame,owner,visual};
     if (!submit_world_work(g_world_draws,0,WorldWork{run},&deferred)) return false;
     g_field_placements={&ring,std::get_if<FieldPlacementRun>(deferred.item),stamp,deferred.receipt,{}};
     return true;
@@ -829,8 +889,10 @@ void retire_world_geometry(std::uint32_t begin,unsigned bytes) {
     if (!bytes || !gpu_on()) return;
     finish_field_placements();
     g_field_schedules.retire(begin,bytes);
-    if (queue::active()) queue::post(queue::kWorldRetire,begin,bytes,nullptr,0);
-    else gpu::retire_world_geometry(begin,bytes);
+    g_visual_owners.retire(begin,bytes);
+    const auto retired=visual_time();
+    if (queue::active()) queue::post(queue::kWorldRetire,begin,bytes,&retired,sizeof retired);
+    else gpu::retire_world_geometry(begin,bytes,retired);
 }
 
 using NativeUiWork=std::variant<at1::native_ui::Canvas,at1::window_ui::Canvas,at1::battle_numbers::Draw>;
@@ -1094,13 +1156,17 @@ void bind_field_placement_texture(const scene_source::WorldDraw &instance,bool l
 
 void draw_field_placement(const scene_source::WorldDraw &instance,const scene_source::Camera &camera,
                           std::uint64_t frame,bool raster,const scene_source::WorldActorPose *actor,
-                          const scene_source::WorldRoomView *room) {
+                          const scene_source::WorldRoomView *room,std::shared_ptr<const scene_source::VisualWorldState> visual) {
     bind_field_placement_texture(instance,!raster);
-    if (raster) gpu::draw_world_geometry(g_state,instance,&camera,frame,actor,room);
+    if (raster) {
+        auto publication=instance;
+        publication.placement_visual=std::move(visual);
+        gpu::draw_world_geometry(g_state,publication,&camera,frame,actor,room);
+    }
 }
 
 void draw_world(const scene_source::WorldDraw &draw,bool raster,const scene_source::Camera *camera,
-                std::optional<std::uint64_t> frame) {
+                std::optional<std::uint64_t> frame,std::shared_ptr<const scene_source::VisualWorldState> visual) {
     if (draw.material) apply_world_material(*draw.material);
     if (draw.material_only) return;
     const auto context=(draw.prim>>9)&1u;
@@ -1124,12 +1190,13 @@ void draw_world(const scene_source::WorldDraw &draw,bool raster,const scene_sour
         if(palette)binding.palette=palette;
     }
     if (!raster) return;
-    if (draw.tex0 && !draw.material) {
+    if (draw.tex0 && !draw.material && !visual) {
         // A complete authored selection already matches the binding above.
         gpu::draw_world_geometry(g_state,draw,camera,frame);
         return;
     }
     auto resolved=draw;
+    if(visual)resolved.placement_visual=std::move(visual);
     resolved.image_source=binding.image;resolved.palette_source=binding.palette;resolved.mip_sources=binding.mips;
     gpu::draw_world_geometry(g_state,resolved,camera,frame);
 }
@@ -1250,7 +1317,7 @@ void init() { init_for_window(nullptr); }
 void render_reset() {
 
     init();
-    std::memset(&g_state, 0, sizeof g_state);
+    g_state={};
     g_world_material_bindings={};
     g_native_display_render.reset();g_native_surface.reset();
     if(gpu_on())gpu::restore_display(nullptr);
@@ -1261,7 +1328,7 @@ void render_reset() {
 // A source reset discards material and surface ownership.
 void soft_reset() {
 
-    std::memset(&g_state, 0, sizeof g_state);
+    g_state={};
     g_world_material_bindings={};
     g_native_display_render.reset();g_native_surface.reset();
     if(gpu_on())gpu::restore_display(nullptr);
@@ -1483,15 +1550,6 @@ struct QueuedPicture {
     DisplayPicture scanout;
     ::at1::camera::AspectRatio next_scene_aspect;
 };
-// Decompose the conversion so the EE cycle count can never overflow a
-// multiplication by one billion. Unrepresentable time disables motion only.
-std::int64_t source_time_ns(std::uint64_t cycles) noexcept {
-    constexpr std::uint64_t second=1'000'000'000;
-    static_assert(kEeClock<=UINT64_MAX/second);
-    const auto fraction=(cycles%kEeClock)*second/kEeClock;
-    const auto seconds=cycles/kEeClock;
-    return seconds>(INT64_MAX-fraction)/second ? -1 : std::int64_t(seconds*second+fraction);
-}
 // EE only. Guest clocks are serialized; this host generation never is.
 struct SourceAspectTimeline {
     std::uint64_t sealed_frame{};
@@ -1511,7 +1569,8 @@ std::uint32_t reset_source_timeline(std::uint64_t next_frame) {
         throw std::runtime_error("invalid native presentation timeline start");
     g_source_aspect.sealed_frame=0;
     g_source_aspect.queued_aspect=0;
-    return ++g_source_aspect.generation;
+    scene_source::visual_epoch=++g_source_aspect.generation;
+    return g_source_aspect.generation;
 }
 
 std::uint32_t present_frame() { return g_source_frame.token; }
@@ -1557,15 +1616,17 @@ static std::uint32_t submit_source_aspect(std::uint64_t frame) {
     // may queue a 4:3 surface while the host normalizes clicks for 16:9.
     const bool pointer_viewport_matches = native_pointer_viewport_matches(
         g_options.widescreen, wide.enabled(), queued_aspect);
-    native_pointer_submitted(frame,pointer_viewport_matches,
-        host_presentation::source_edge.motion_timing(frame).playout_ticks);
+    native_pointer_submitted(frame,pointer_viewport_matches,1);
     return queued_aspect;
 }
 
 static void stamp_direct_present() {
     const auto frame = frame_count();
     const auto aspect = submit_source_aspect(frame);
-    g_source_frame = {static_cast<std::uint32_t>(frame),g_source_aspect.generation};
+    g_source_frame = {static_cast<std::uint32_t>(frame),g_source_aspect.generation,
+        scene_source::source_time_ns(ps2::now(),kEeClock),
+        std::chrono::duration_cast<std::chrono::nanoseconds>(host_presentation::Clock::now().time_since_epoch()).count(),
+        1'000'000'000/(g_options.pal ? 50 : 60)};
     session_timing::session.ready(g_source_frame.token, g_source_frame.epoch);
     session_timing::session.published(g_source_frame.token, g_source_frame.epoch);
     session_timing::session.received(g_source_frame.token, g_source_frame.epoch);
@@ -1578,7 +1639,13 @@ void post_present() {
     const auto frame = frame_count();
     const auto queued_aspect = submit_source_aspect(frame);
     const auto movie = at1_widescreen::session().take_movie_packet();
-    const scene_source::Frame source{static_cast<std::uint32_t>(frame),g_source_aspect.generation,source_time_ns(ps2::now())};
+    const auto &stamp=host_presentation::source_stamp;
+    const auto host=stamp.token==frame ? stamp.deadline : host_presentation::Clock::now();
+    const auto period=stamp.token==frame ? stamp.period : std::chrono::nanoseconds(1'000'000'000/(g_options.pal ? 50 : 60));
+    const scene_source::Frame source{static_cast<std::uint32_t>(frame),g_source_aspect.generation,
+        scene_source::source_time_ns(ps2::now(),kEeClock),
+        std::chrono::duration_cast<std::chrono::nanoseconds>(host.time_since_epoch()).count(),
+        std::chrono::duration_cast<std::chrono::nanoseconds>(period).count()};
     const QueuedPicture picture{source,display_picture(),::at1::camera::latch_aspect()};
     session_timing::session.ready(source.token, source.epoch);
     {
@@ -1589,12 +1656,7 @@ void post_present() {
     session_timing::session.published(source.token, source.epoch);
     hitch_history::observe(hitch_history::Counter::source_publish, source.token);
     ++g_published_sources;
-    for (auto received = g_received_sources.load(std::memory_order_acquire);
-         g_published_sources - received > 2; received = g_received_sources.load(std::memory_order_acquire)) {
-        tail_trace::Scope span("ee-ack-wait", frame, g_published_sources-2, received);
-        const hitch_history::Scope wait("source-receipt-wait", "ee", frame, g_published_sources-2, received);
-        queue::wait(g_received_sources, received);
-    }
+
 }
 
 Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_present, double budget_ms) {
@@ -1602,8 +1664,6 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
     // A diagnostic selected the exact retained source. Yield to the host's
     // ordinary deadline pump before later screen/display work can replace it.
     if (gpu_on() && gpu::capture_source_pending()) return Rendered::busy;
-    static host_presentation::SourceTurn source_turn; // one render owner
-    std::optional<gpu::PreparedOriginal> original_before_work;
     queue::Header h;
     const std::uint8_t *payload = nullptr;
     const auto start = std::chrono::steady_clock::now();
@@ -1615,44 +1675,11 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
     const bool hitch_on = hitch::on();
     const bool hitch_history_on = hitch_history::enabled();
     for (std::uint32_t n = 1; queue::render().peek(h, payload); ++n) {
-        // One native item can consume the entire host slice. Checking only
-        // every eighth message let six more expensive items cross a source
-        // or motion deadline before the host could present its ready image.
-        // Once the first item starts, return only between complete FIFO messages.
+        // One native item can consume the entire host slice. Check between
+        // every complete FIFO message so the single display deadline stays
+        // independent of source publication frequency.
         const auto now = n == 1 ? start : std::chrono::steady_clock::now();
         if (n > 1 && std::chrono::duration<double, std::milli>(now - start).count() >= budget_ms) return Rendered::busy;
-        // An atomic native draw can cross the source deadline even when it
-        // is the first item in the slice. Interpolation also has exact originals.
-        if (const bool motion=host_presentation::source_edge.motion_hz()!=0;
-            (h.type == queue::kWorldScene || h.type == queue::kAuthoredScene || h.type == queue::kNativeUi ||
-             (motion && h.type==queue::kPresent)) &&
-            (motion || host_presentation::source_edge.original_clocked())) {
-            if (!original_before_work) original_before_work = gpu::prepared_original();
-            const auto &original = *original_before_work;
-            if (original.token) {
-                using Turn = host_presentation::SourceTurn::WorkTurn;
-                const auto turn = source_turn.before_work(original.token, original.deadline, now,
-                    queue::render().producer_waiting_for_space());
-                if (turn == Turn::wait) return Rendered::source_turn;
-                if (turn == Turn::present) return Rendered::busy;
-            }
-        }
-        if (h.type == queue::kPresent && gpu::hold_for_canonical_present()) return Rendered::busy;
-        // Keep the future marker at the head, before the next scene seal can replace the
-        // eligible predecessor. Return to the normal host pump, not an EE
-        // fence, capture hold, sleep or new presentation slot.
-        const auto world_draws=h.type==queue::kPresent && host_presentation::source_edge.original_clocked()
-            ? gpu::pending_world_draws() : 0;
-        bool exact_original=false;
-        if (h.type == queue::kPresent && gpu::pending_source_precedes(h.arg0,&exact_original)) {
-            const auto original_due=host_presentation::source_edge.original_clocked()
-                ? gpu::scheduled_source_deadline() : host_presentation::Clock::time_point{};
-            const auto now=std::chrono::steady_clock::now();
-            const auto forecast=exact_original && !queue::render().producer_waiting_for_space() ? world_draws : 0;
-            if (source_turn.yield(h.arg0,g_options.pal ? 50 : 60,now,original_due,forecast))
-                return source_turn.clocked_deadline()>now ? Rendered::source_turn : Rendered::busy;
-        }
-        if (h.type != queue::kPresent && gpu::pending_midpoint_turn()) return Rendered::busy;
         bool presented = false;
         hitch::Clock::time_point step_start{};
         double step_cpu = 0;
@@ -1685,9 +1712,13 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
             consume_native_capture(h,payload);
             break;
 
-        case queue::kWorldRetire:
-            gpu::retire_world_geometry(h.arg0,h.arg1);
+        case queue::kWorldRetire: {
+            scene_source::VisualTime retired;
+            if(h.bytes!=sizeof retired)throw std::runtime_error("invalid world retirement event");
+            std::memcpy(&retired,payload,sizeof retired);
+            gpu::retire_world_geometry(h.arg0,h.arg1,retired);
             break;
+        }
         case queue::kAuthoredScene: {
             authored_scene::Command command{};
             {
@@ -1725,12 +1756,9 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
                 g_present_aspect = aspect == 1 ? 0 : aspect == 2 ? 1 : -1;
                 g_present_movie = (h.arg1 & 4u) != 0;
             }
-            const auto seal_begin=world_draws>=128 ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             on_present(picture.scanout);
             draw_trace::seal_source(h.arg0);
             last_draw_seal=h.arg0;
-            if (world_draws>=128)
-                source_turn.observe_world_seal(h.arg0,world_draws,std::chrono::steady_clock::now()-seal_begin);
             presented = true;
             break;
         }

@@ -49,7 +49,7 @@ int main() {
     host.fps=0;host.desktop_width=2560;host.desktop_height=1440;views.push_back(host);
     auto windowed=host;windowed.fullscreen=false;views.push_back(windowed);
     auto more=host;more.advanced=true;more.cursor=0;views.push_back(more);
-    more.cursor=200;more.present_mode=3;more.frame_latency=8;more.interpolation_hz=240;views.push_back(more);
+    more.cursor=200;more.present_mode=3;more.frame_latency=8;more.fps=117;views.push_back(more);
     auto walls=more;walls.audio=walls.packs=walls.packs_available=walls.walls_available=true;views.push_back(walls);
     walls.next_installed_walls=walls.walls_pending=true;views.push_back(walls);
     auto audio=host;audio.audio=true;audio.audio_mode=1;audio.audio_background=1;views.push_back(audio);
@@ -59,11 +59,11 @@ int main() {
     auto display=host;display.advanced=display.audio=true;display.next_widescreen=true;
     display.aspect_pending=true;display.render_percent=150;views.push_back(display);
     display.save_for_restart=true;views.push_back(display);
-    g_ram[owner+20]=5;menu::host_publish(display);menu::decorate_page(c,binding);
-    assert(line(6)=="> Save for restart" && line(8)=="Applies on next launch");
+    g_ram[owner+20]=4;menu::host_publish(display);menu::decorate_page(c,binding);
+    assert(line(5)=="> Save for restart" && line(8)=="Applies on next launch");
     display.save_for_restart=false;display.unchanged=true;views.push_back(display);
     menu::host_publish(display);menu::decorate_page(c,binding);
-    assert(line(6)=="> Back to basic" && line(7).empty()); // The * stays as next-boot information, not a dirty bit.
+    assert(line(5)=="> Back to basic" && line(6).empty()); // The * stays as next-boot information, not a dirty bit.
     auto preview=host;preview.preview=true;views.push_back(preview);
     preview.recovery=true;views.push_back(preview);
     std::snprintf(preview.note.data(),preview.note.size(),"REVERT FAILED: source fixture refused");views.push_back(preview);
@@ -84,7 +84,7 @@ int main() {
         for(unsigned i=0;i<7;++i)assert(half(chrome+i*48+8)==(i<layout.count?0:0xffff));
         const auto cmd=layout.actions[selected];using C=menu::Command;
         const bool adjust=!candidate.preview&&!candidate.recovery&&
-            (cmd==C::fullscreen||cmd==C::render_percent||cmd==C::fps||cmd==C::interpolation_hz||
+            (cmd==C::fullscreen||cmd==C::render_percent||cmd==C::fps||
              (cmd==C::resolution&&!candidate.fullscreen)||cmd==C::aspect||cmd==C::cursor||cmd==C::language||
               cmd==C::audio_output||cmd==C::background_audio||cmd==C::soundtrack||cmd==C::wall_textures);
         assert(half(left+8)==(adjust?0:0xffff) && half(right+8)==half(left+8));
@@ -202,7 +202,7 @@ int main() {
         candidate.generation=1;candidate.frame=10;candidate.viewport=1;
         candidate.epoch=menu::view().epoch;candidate.owner=owner;candidate.header=h;
         candidate.audio=host.audio;candidate.advanced=host.advanced;candidate.layout=at1::pc_settings::layout(host);candidate.selected=3;candidate.completed=menu::view().completed;
-        candidate.bounds[input==6?6:5]={0,0,640*menu::pointer_units,448*menu::pointer_units}; // Apply hit, independent of selected FPS
+        candidate.bounds[input==6?5:4]={0,0,640*menu::pointer_units,448*menu::pointer_units}; // Apply hit, independent of selected FPS
         for(unsigned i=0;i<7;++i)
             std::copy_n(g_ram+h+menu::strings_offset+(i+1)*menu::string_bytes,61,candidate.text[i].begin());
         menu::pointer_draw=candidate;menu::pointer_binding=binding;menu::pointer_pending_draw=true;

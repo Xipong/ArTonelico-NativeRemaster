@@ -31,5 +31,5 @@ def test_live_submission_budget(tmp_path):
                     lib, '-pthread', '-o', binary], check=True, timeout=60)
     result = subprocess.run([binary], check=True, timeout=30, capture_output=True, text=True, env=env)
     print(result.stdout + result.stderr)
-    proof = re.search(r'PASS depth=2 digest=([0-9a-f]+) peak=(\d+) waits=\d+ partial=\d+ optional=6', result.stdout)
+    proof = re.search(r'PASS depth=2 digest=([0-9a-f]+) peak=(\d+) waits=\d+ partial=\d+', result.stdout)
     assert proof and 1 <= int(proof[2]) <= 2

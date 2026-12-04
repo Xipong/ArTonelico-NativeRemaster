@@ -70,113 +70,7 @@ class CompareFrameTiming(unittest.TestCase):
             self.assertEqual(report['gpu']['gpu_queue_ms_per_ee_frame'], 2)
             self.assertEqual(report['gpu']['gpu_submit_p95_ms'], 3)
 
-    def test_motion_comparison_joins_real_present_records_not_submissions(self):
-        with tempfile.TemporaryDirectory() as folder:
-            directory = Path(folder)
-            before, after, output = (directory / n for n in ('before.zip', 'after.zip', 'out.json'))
-            frames = ' '.join(timing.ARCHIVED_COLUMNS) + '\n' + ''.join(
-                f'{i} 16 3 1 1 100 0 20\n' for i in range(10, 13))
-            source = ('[native-source-ack-route] begin\n' + ''.join(
-                f'[native-source-ack] frame={i} nanoseconds={ns}\n'
-                for i, ns in [(10, 1_000_000), (11, 17_000_000), (12, 33_000_000)]) +
-                '[native-source-ack-route] end records=3\n')
 
-            def write(path, records, total):
-                with ZipFile(path, 'w') as z:
-                    z.writestr('frame-timing.txt', frames)
-                    z.writestr('native.log', source + records +
-                        f'[motion-output] source=3 admitted=3 refused=0 interior={total} acquire_fallback=0\n' +
-                        '[motion-output] certified=3 paired=2 draw_submitted=7 blit_submitted=5\n')
-
-            def compare(*extra, returncode=0):
-                result = subprocess.run([sys.executable, str(TOOL), '--before', str(before),
-                    '--after', str(after), '--output', str(output), '--range', '10:12',
-                    '--source-acks', '--motion-presents', *extra], text=True, capture_output=True, timeout=30)
-                self.assertEqual(result.returncode, returncode, result.stderr)
-                return json.loads(output.read_text())['ranges']['10:12']
-
-            first = '[motion-output] hz=240 before=10 after=11 slot=1 deadline_ns=5000000 shown_ns=5000000\n'
-            second = '[motion-output] hz=240 before=11 after=12 slot=1 deadline_ns=21000000 shown_ns=21000000\n'
-            write(before, '', 0)
-            write(after, second + first, 2)  # log delivery order is not clock order
-            records = compare()['motion_presents']
-            b, c = records['before'], records['after']
-            self.assertEqual((b['source_hz'], b['distinct_hz'], c['distinct_hz']), (62.5, 62.5, 125.0))
-            self.assertEqual((c['motion_presents'], c['p95_ms'], c['one_percent_low_hz']), (2, 12., 1000./12.))
-            self.assertEqual(c['p999_ms'], 12)
-            cadence = c['source_cadence']
-            self.assertEqual((cadence['observed_sources'], cadence['p999_ms']), (3, 16))
-            self.assertEqual(c['status'], 'complete')
-            self.assertEqual(compare('--require-motion-budget', '125', '12')['motion_budget']['status'], 'passed')
-            self.assertEqual(compare('--require-motion-budget', '125', '4', returncode=1)['motion_budget']['status'],
-                             'over_budget')
-            self.assertEqual(compare('--require-motion-budget', '126', '12', returncode=1)['motion_budget']['status'],
-                             'over_budget')
-
-            write(after, first, 2)  # first-eight logging or an incomplete capture
-            c = compare()['motion_presents']['after']
-            self.assertEqual(compare('--require-motion-budget', '125', '12', returncode=1)['motion_budget']['status'],
-                             'incomplete')
-            self.assertEqual((c['status'], c['motion_presents'], c['distinct_hz']), ('incomplete', 1, None))
-            write(after, first + first, 2)  # duplicate optical pose is not a new timestamp
-            self.assertEqual(compare()['motion_presents']['after']['status'], 'invalid')
-            write(after, first.replace('shown_ns=5000000', 'shown_ns=18000000'), 1)
-            self.assertEqual(compare()['motion_presents']['after']['status'], 'invalid')
-
-    def test_held_composite_accounts_for_its_exact_token_once(self):
-        with tempfile.TemporaryDirectory() as folder:
-            directory = Path(folder)
-            before, after, output = (directory / n for n in ('before.zip', 'after.zip', 'out.json'))
-            frames = ' '.join(timing.ARCHIVED_COLUMNS) + '\n' + ''.join(
-                f'{i} 16 3 1 1 100 0 20\n' for i in range(10, 13))
-            start = 1_000_000
-            shown = lambda i: start + i * 1_000_000_000 // 360
-            source = [(10, start), (12, shown(12))]
-            interiors = ''.join(
-                f'[motion-output] hz=360 before=10 after=12 slot={i} deadline_ns={shown(i)} shown_ns={shown(i)}\n'
-                for i in range(1, 12))
-            held = f'[motion-output] held=11 before=10 after=12 slot=6 deadline_ns={shown(6)} shown_ns={shown(6)}\n'
-
-            def write(path, acknowledgements, records, total):
-                journal = '[native-source-ack-route] begin\n' + ''.join(
-                    f'[native-source-ack] frame={i} nanoseconds={ns}\n' for i, ns in acknowledgements)
-                journal += f'[native-source-ack-route] end records={len(acknowledgements)}\n'
-                summary = f'[motion-output] source={len(acknowledgements)} admitted=2 refused=0 interior={total}\n'
-                with ZipFile(path, 'w') as z:
-                    z.writestr('frame-timing.txt', frames)
-                    z.writestr('native.log', journal + records + summary)
-
-            def compare(expected, bounds='10:12', min_rate=360):
-                result = subprocess.run([sys.executable, str(TOOL), '--before', str(before), '--after', str(after),
-                    '--output', str(output), '--range', bounds, '--source-acks', '--motion-presents',
-                    '--require-motion-budget', str(min_rate), '4'], text=True, capture_output=True, timeout=30)
-                self.assertEqual(result.returncode, int(expected != 'passed'), result.stderr)
-                report = json.loads(output.read_text())['ranges'][bounds]
-                self.assertEqual(report['motion_budget']['status'], expected)
-                return report['motion_presents']['after']
-
-            write(before, [*source, (11, shown(6))], '', 0)
-            write(after, source, held + interiors, 11)  # emission order need not match
-            candidate = compare('passed')
-            self.assertEqual((candidate['source_presents'], candidate['motion_presents']), (2, 11))
-            self.assertEqual((candidate['accounted_source_tokens'], candidate['held_source_receipts']), (3, 1))
-            self.assertAlmostEqual(candidate['distinct_hz'], 360., places=4)
-            self.assertAlmostEqual(candidate['source_hz'], 30., places=4)
-            self.assertAlmostEqual(candidate['p99_ms'], 1000/360, places=4)
-            self.assertEqual(compare('passed', '11:12', min_rate=359.9)['motion_presents'], 6)
-
-            write(after, source, interiors, 11)
-            self.assertEqual(compare('incomplete')['accounted_source_tokens'], 2)
-            for receipt in (held + held, held.replace('held=11', 'held=10'), held.replace('slot=6', 'slot=5'),
-                            held.replace(f'shown_ns={shown(6)}', f'shown_ns={shown(6)+1}'),
-                            held.replace(f'deadline_ns={shown(6)}', f'deadline_ns={shown(6)-1}')):
-                with self.subTest(receipt=receipt):
-                    write(after, source, interiors + receipt, 11)
-                    self.assertEqual(compare('incomplete')['status'], 'invalid')
-            write(after, [*source, (11, shown(6) + 1)], interiors + held, 11)
-            self.assertEqual(compare('incomplete')['status'], 'invalid')
-            write(after, source[:1], interiors + held, 11)
-            self.assertTrue(compare('incomplete')['missing_motion_endpoint_ack'])
 
     def test_novel_presents_count_drop_gap_and_exclude_repeats(self):
         with tempfile.TemporaryDirectory(prefix='frame-source-acks-') as folder:
@@ -363,8 +257,8 @@ class CompareFrameTiming(unittest.TestCase):
             directory=Path(folder)
             before,after,output=(directory/name for name in ('before.zip','after.zip','result.json'))
             settings={
-                'presentation_settings': {'requested_cap':60,'requested_motion_hz':0,'motion_grid_hz':0},
-                'interpolation_hz': {'planned':0},'speed_limiter':'enabled',
+                'presentation_settings': {'requested_cap':60,'owner_history_ticks':1},
+                'speed_limiter':'enabled',
                 'audio_output': {'requested':'normal','driver':'wasapi'},
                 'hd_disabled':True,'resource_pack':None,'renderer':'native','exit_code':0,
                 'gpu_backend': {'actual':'Vulkan'},
@@ -408,7 +302,7 @@ class CompareFrameTiming(unittest.TestCase):
             compare('over_budget')
             for details in (
                 {'receipt':False},{'missing':500},{'raster':75},
-                {'updates': {'interpolation_hz': {'planned':240}}},
+                {'updates': {'presentation_settings': {'requested_cap':240}}},
                 {'updates': {'hd_disabled':False}},
                 {'updates': {'capture': {'path':'frame.png'}}},
                 {'updates': {'audio_output': {'requested':'dummy','driver':'dummy'}}},
@@ -440,13 +334,6 @@ class ExactQhdEvidence(unittest.TestCase):
             self.assertTrue(timing.exact_qhd_settings(run,text.replace('100%','125%'))[1])
             self.assertTrue(timing.exact_qhd_settings(run,text.replace('RX 6800 XT','llvmpipe'))[1])
             receipt={'settings': {'qhd': settings},'exe_sha256': run['runner_sha256']}
-            witness={'left': 150,'right': 151,'format':'at1-motion-witness-v1',
-                     'stage':'native-scene-before-window-hud','presented': True,
-                     'width':2560,'height':1440,'numerator':1,'denominator':4,
-                     'rgb_sha256': {f'motion-{kind}.ppm': char*64
-                                    for kind,char in zip(('left','middle','right'),'def')}}
-            motion=run|{'motion_witness':witness,'interpolation_hz':{'planned':240},
-                        'presentation_settings':{'requested_motion_hz':240}}
             def write(report, image=False):
                 with ZipFile(path,'w') as archive:
                     archive.writestr('public-probe.json',json.dumps(report))
@@ -455,21 +342,18 @@ class ExactQhdEvidence(unittest.TestCase):
                         archive.writestr('present_00150.png',
                             b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR'+
                             (2560).to_bytes(4,'big')+(1440).to_bytes(4,'big'))
-            write(motion)
-            self.assertEqual(timing.qhd_capture_evidence(path,receipt,[(100,200)],motion=True)['status'],'complete')
-            write(motion|{'runner_sha256':'d'*64,'launcher_sha256':'d'*64})
-            self.assertEqual(timing.qhd_capture_evidence(path,receipt,[(100,200)],motion=True)['status'],'incomplete')
-            write(motion|{'route':run['route']|{'inputs':['different']}})
-            self.assertEqual(timing.qhd_capture_evidence(path,receipt,[(100,200)],motion=True)['status'],'incomplete')
-            write(motion|{'motion_witness':witness|{'right':300}})
-            self.assertEqual(timing.qhd_capture_evidence(path,receipt,[(100,200)],motion=True)['status'],'incomplete')
-            visual=run|{'interpolation_hz':{'planned':0},'presentation_settings':{'requested_motion_hz':0},
+            visual=run|{'presentation_settings':{'requested_cap':60},
                         'presented_frames':[{'source_frame':150,'size':[2560,1440],
                                               'source_size':[2560,1440],'file':'present_00150.png'}]}
             write(visual,True)
-            self.assertEqual(timing.qhd_capture_evidence(path,receipt,[(100,200)],motion=False)['status'],'complete')
+            self.assertEqual(timing.qhd_capture_evidence(path,receipt,[(100,200)])['status'],'complete')
+            for updates in ({'runner_sha256':'d'*64,'launcher_sha256':'d'*64},
+                            {'route':run['route']|{'inputs':['different']}},
+                            {'presented_frames':visual['presented_frames']+[visual['presented_frames'][0]]}):
+                write(visual|updates,True)
+                self.assertEqual(timing.qhd_capture_evidence(path,receipt,[(100,200)])['status'],'incomplete')
             write(visual)
-            self.assertEqual(timing.qhd_capture_evidence(path,receipt,[(100,200)],motion=False)['status'],'incomplete')
+            self.assertEqual(timing.qhd_capture_evidence(path,receipt,[(100,200)])['status'],'incomplete')
 
 
 class StrictSourceAckRoute(unittest.TestCase):

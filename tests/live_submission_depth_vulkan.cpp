@@ -115,30 +115,21 @@ int main() {
         at1HalCommandBufferRelease(cmd);
         at1HalEncoderRelease(enc);
     };
-    unsigned peak = 0, spare = 0;
+    unsigned peak = 0;
     for (unsigned frame=0; frame<frames; ++frame) {
         const bool capture = frame % 8 == 7;
         g_present_capture.active = capture;
         // Reuse the same range while older submissions may still read it.
         for (unsigned word=0; word<bytes/4; ++word) data[word]=pattern(frame, word);
         at1HalUploadBuffer(g_device, src, 0, data.data(), bytes);
-        if (frame % 8 == 0) {
-            // Fixed optional workload, after the prior capture retired.
-            // Optional submit must itself leave room for the canonical one.
-            require(g_live_submissions.try_spare(), "idle optional credit unavailable");
-            submit(frame, 1);
-            require(g_live_submissions.size < LiveSubmissions::limit, "optional work consumed canonical reserve");
-            ++spare;
-        }
-        const bool overlap = !capture;
-        if (!overlap) g_live_submissions.admit();
-        submit(frame, 64, overlap);
+        // All output/resource work uses the same ordinary admission. An
+        // encoder can be prepared before its actual indexed queue admission.
+        submit(frame, 64, true);
         const auto pending = g_live_submissions.size;
         require(pending <= (capture ? LiveSubmissions::capture_limit : LiveSubmissions::limit),
                 "capacity or exact-capture admission exceeded budget");
         peak = std::max(peak, pending);
         if (capture) {
-            require(!g_live_submissions.try_spare(), "optional work admitted during capture");
             // Complete the captured source's exact physical submission, not
             // a later credit. The native readback consumes this exact receipt.
             const auto fence = g_live_submissions.last;
@@ -152,7 +143,7 @@ int main() {
     at1HalDevicePoll(g_device, true, &producing);
     require(at1HalBufferInvalidate(dst, 0, bd.size), "invalidate native readback");
     g_live_submissions.poll();
-    require(!g_live_submissions.size && spare == frames/8, "no spare observed, or queue not drained");
+    require(!g_live_submissions.size, "queue not drained");
     auto actual = static_cast<const std::uint32_t *>(at1HalBufferHostPointer(dst));
     require(actual, "missing mapped readback");
     std::uint64_t digest = 14695981039346656037ull;
@@ -170,9 +161,8 @@ int main() {
 
     at1HalInstanceRelease(instance);
     require_live_device();
-    std::printf("PASS depth=%u digest=%llx peak=%u waits=%llu partial=%llu optional=%u\n",
+    std::printf("PASS depth=%u digest=%llx peak=%u waits=%llu partial=%llu\n",
                 LiveSubmissions::limit, static_cast<unsigned long long>(digest), peak,
                 static_cast<unsigned long long>(g_live_submissions.waits.load()),
-                static_cast<unsigned long long>(g_live_submissions.partial_retirements.load()),
-                spare);
+                static_cast<unsigned long long>(g_live_submissions.partial_retirements.load()));
 }

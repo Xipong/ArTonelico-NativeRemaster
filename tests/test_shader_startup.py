@@ -334,6 +334,7 @@ class ShaderStartupCPU(unittest.TestCase):
         cmd = [*shlex.split(os.environ.get('CXX', 'g++')), *flags,
                '-I' + str(RUNTIME / 'runtime/src'), '-I' + str(RUNTIME / 'runtime/include'),
                '-I' + str(PROJECT / 'native'), '-I' + str(RUNTIME / 'engine/include'),
+               '-I' + str(RUNTIME / 'engine'),
                '-I' + str(Path(out)), '-I' + str(gpu.parent),
                '-I' + str(VULKAN / 'include'), str(PROJECT / 'tests/shader_startup_cpu.cpp'),
                '-o', str(cls.binary)]

@@ -60,10 +60,11 @@ def main():
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj/'cache'), PS2_GPU_BACKEND='vulkan',
                AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0')
     cases = ['stock-stream', 'world-qmap-motion', 'world-uv-motion', 'particle-motion', 'complete-motion', 'actor-cel-motion', 'ordinary-actor-cel-motion']
-    cases += ['mirrored-particle-motion', 'dialogue-motion', 'ordinary-dialogue-motion']
-    if not args.complete_motion_only:
-        cases += ['center-clip', 'alpha-edge', 'depth-layers', 'ordinary-discrete', 'ordinary-feedback']
-    if args.world_motion_only:
+    cases += ['mirrored-particle-motion', 'dialogue-motion', 'ordinary-dialogue-motion',
+              'center-clip', 'alpha-edge', 'depth-layers', 'ordinary-discrete', 'ordinary-feedback']
+    if args.complete_motion_only:
+        cases = ['complete-motion']
+    elif args.world_motion_only:
         cases = ['world-qmap-motion']
     if args.particle_motion_only:
         cases = ['particle-motion']

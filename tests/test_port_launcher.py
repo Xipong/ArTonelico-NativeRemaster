@@ -90,15 +90,14 @@ int observe_game(int argc, char **argv) {
     std::vector<port::W> args;
     for (int i = 0; i < argc; ++i) args.push_back(port::wide(argv[i]));
     port::W cwd(32768, L'\0'); DWORD n = GetCurrentDirectoryW(DWORD(cwd.size()), cwd.data()); cwd.resize(n);
-    std::string out = "{\"cwd\":" + port::json(cwd) +
-        ",\"interpolation_hz\":" + std::to_string(host_presentation::interpolation_hz()) + ",\"argv\":[";
+    std::string out = "{\"cwd\":" + port::json(cwd) + ",\"argv\":[";
     bool first = true;
     for (auto &arg : args) { if (!first) out += ','; first = false; out += port::json(arg); }
     out += "],\"environment\":{"; first = true;
     for (auto key : {L"PS2_GS", L"PS2_GPU_BACKEND", L"PS2_NATIVE_SNAPSHOT", L"PS2_NATIVE_TEXTURES", L"PS2_AT1_TEXTURE_LOCALE_ROOT", L"PS2_GS_BACKEND", L"PS2_PCSX2_GS_DLL", L"PS2_PCSX2_GS_RESOURCES", L"PS2_PCSX2_GS_CACHE",
                     L"PS2_PCSX2_GS_TEXTURES", L"PS2_EE_LIVE", L"PS2_VU_LIVE", L"PS2_WINDOW_WIDTH", L"PS2_WINDOW_HEIGHT",
                     L"PS2_FULLSCREEN", L"PS2_SCALE", L"PS2_RENDER_PERCENT", L"PS2_WINDOW_TITLE", L"PS2_PCSX2_GS_SNAPSHOT",
-                    L"PS2_PLAYER_SETTINGS", L"PS2_PLAYER_MENU", L"PS2_PRESENT_FPS", L"PS2_GPU_MIDPOINT_PRESENT", L"PS2_CURSOR_SCALE", L"PS2_NO_LIMIT", L"PS2_PC_DEFAULT_CARD", L"PS2_VU_CXX", L"PS2_PAD_SCRIPT", L"DOD_TEST", L"SDL_AUDIODRIVER", L"SDL_VIDEODRIVER", L"AT1_LOSSLESS_MUSIC",
+                    L"PS2_PLAYER_SETTINGS", L"PS2_PLAYER_MENU", L"PS2_PRESENT_FPS", L"PS2_FRAME_LATENCY", L"PS2_PRESENT_MODE", L"PS2_CURSOR_SCALE", L"PS2_NO_LIMIT", L"PS2_PC_DEFAULT_CARD", L"PS2_VU_CXX", L"PS2_PAD_SCRIPT", L"DOD_TEST", L"SDL_AUDIODRIVER", L"SDL_VIDEODRIVER", L"AT1_LOSSLESS_MUSIC",
                     L"PS2_AT1_TEXT_PACKAGE", L"PS2_AT1_TEXT_SOURCE", L"PS2_AT1_TEXT_MODE", L"PS2_AT1_TEXT_FONT_PROFILE",
                     L"PS2_AT1_TEXT_FONT", L"PS2_AT1_TEXT_PROPORTIONAL", L"PS2_AT1_UI_PACKAGE", L"PS2_AT1_NATIVE_LABELS",
                     L"PS2_AT1_NATIVE_BATTLE_NAMES", L"PS2_AT1_NATIVE_BATTLE_COMMANDS",
@@ -242,81 +241,77 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(diagnostic.returncode, 0, plan)
         self.assertFalse(plan['launched'])
 
-    def test_saved_interpolation_is_a_host_request_not_an_environment_mode(self):
-        data = self.root / 'motion-settings'
+    def test_saved_arbitrary_output_limit_preserves_game_speed(self):
+        data = self.root / 'output-settings'
         data.mkdir()
         data_arg = ('--user-data', builder.winpath(data))
         ini = data / 'player-settings.ini'
         env = self.winenv.copy()
-        env['PS2_GPU_MIDPOINT_PRESENT'] = '1'  # inherited QA flag is stripped
-        env['WSLENV'] += ':PS2_GPU_MIDPOINT_PRESENT'
         r, plan = self.call('--dry-run', *data_arg, env=env)
         self.assertEqual(r.returncode, 0, plan)
-        self.assertEqual(plan['interpolation_hz'], 0)
-        bad = '[launcher]\ninterpolation_hz=60\n'
+        self.assertEqual(plan['environment']['PS2_PRESENT_FPS'], '60')
+        self.assertEqual(plan['environment']['PS2_NO_LIMIT'], '0')
+        bad = '[launcher]\nfps_limit=-1\n'
         ini.write_text(bad, encoding='utf-8')
         r, plan = self.call('--dry-run', *data_arg, env=env)
         self.assertEqual(r.returncode, 2, plan)
-        self.assertIn('interpolation_hz', plan['error'])
+        self.assertIn('fps_limit', plan['error'])
         self.assertEqual(ini.read_text(encoding='utf-8'), bad)
-        good = '[launcher]\ninterpolation_hz=240\nfps_limit=60\n'
+        good = '[launcher]\nfps_limit=117\nframe_latency=2\n'
         ini.write_text(good, encoding='utf-8')
         r, plan = self.call('--dry-run', *data_arg, env=env)
         self.assertEqual(r.returncode, 0, plan)
-        self.assertEqual(plan['interpolation_hz'], 240)
-        self.assertEqual(plan['environment']['PS2_PRESENT_FPS'], '60')
-        self.assertNotIn('PS2_GPU_MIDPOINT_PRESENT', plan['environment'])
+        self.assertEqual(plan['environment']['PS2_PRESENT_FPS'], '117')
+        self.assertEqual(plan['environment']['PS2_FRAME_LATENCY'], '2')
+        self.assertEqual(plan['environment']['PS2_NO_LIMIT'], '0')
         self.assertEqual(list(data.iterdir()), [ini])
         r, payload = self.call(*data_arg, env=env)
         self.assertEqual(r.returncode, 37, payload)
         log = data / 'logs' / Path(payload['log'].replace('\\', '/')).name
         observation = json.loads(log.read_text(encoding='utf-8'))
-        self.assertEqual(observation['interpolation_hz'], 240)
-        self.assertEqual(observation['environment']['PS2_PRESENT_FPS'], '60')
-        self.assertEqual(observation['environment']['PS2_GPU_MIDPOINT_PRESENT'], '')
+        self.assertEqual(observation['environment']['PS2_PRESENT_FPS'], '117')
+        self.assertEqual(observation['environment']['PS2_FRAME_LATENCY'], '2')
+        self.assertEqual(observation['environment']['PS2_NO_LIMIT'], '0')
         self.assertEqual(ini.read_text(encoding='utf-8'), good)
 
-    def test_interpolation_cli_dry_run_overrides_without_persisting(self):
-        data = self.root / 'A B interpolation данные'
+    def test_output_limit_cli_dry_run_overrides_without_persisting(self):
+        data = self.root / 'A B output данные'
         data.mkdir()
         ini = data / 'player-settings.ini'
-        original = b'[launcher]\ninterpolation_hz=240\nfps_limit=60\n'
+        original = b'[launcher]\nfps_limit=117\nframe_latency=2\n'
         ini.write_bytes(original)
         args = ('--dry-run', '--frames', '10', '--user-data', builder.winpath(data))
-        for rate in (0, 144, 360):
-            r, plan = self.call(*args, '--interpolation-hz', str(rate))
+        for rate in (0, 70, 117, 165, 239, 360):
+            r, plan = self.call(*args, '--fps-limit', str(rate))
             self.assertEqual(r.returncode, 0, plan)
             self.assertFalse(plan['launched'])
-            self.assertEqual(plan['interpolation_hz'], rate)
-            self.assertEqual(plan['environment']['PS2_PRESENT_FPS'], '60')
-        r, plan = self.call(*args, '--interpolation-hz', '60')
-        self.assertEqual(r.returncode, 2, plan)
-        self.assertIn('interpolation_hz', plan['error'])
+            self.assertEqual(plan['environment']['PS2_PRESENT_FPS'], str(rate))
+            self.assertEqual(plan['environment']['PS2_FRAME_LATENCY'], '2')
+            self.assertEqual(plan['environment']['PS2_NO_LIMIT'], '0')
+        for invalid in ('-1', '2147483648', '117 Hz', '117.0'):
+            r, plan = self.call(*args, '--fps-limit', invalid)
+            self.assertEqual(r.returncode, 2, plan)
+            self.assertIn('fps_limit', plan['error'])
         self.assertEqual(ini.read_bytes(), original)
         self.assertEqual(list(data.iterdir()), [ini])
 
-    def test_motion_witness_dry_run_is_private_and_bounded(self):
-        data = self.root / 'motion witness данные'
+    def test_queue_latency_cli_preserves_arbitrary_output_limit(self):
+        data = self.root / 'latency данные'
         data.mkdir()
-        options = ('--dry-run', '--frames', '90', '--interpolation-hz', '240')
-        user = ('--user-data', builder.winpath(data))
-        witness = ('--qa-motion-witness', '70,90')
-        r, plan = self.call(*options, *user, *witness)
-        self.assertEqual(r.returncode, 0, plan)
-        self.assertFalse(plan['launched'])
-        self.assertEqual(plan['environment']['PS2_QA_MOTION_WITNESS'], '70,90')
-        self.assertNotIn('PS2_PRESENT_CAPTURE_FRAMES', plan['environment'])
-        for args in [witness, (*user, '--qa-motion-witness', '70,91'),
-                     (*user, '--qa-motion-witness', '70,70'),
-                     (*user, *witness, '--present-frame', '70', '--present-dir', builder.winpath(data))]:
-            r, refusal = self.call(*options, *args)
-            self.assertEqual(r.returncode, 2, refusal)
-        self.assertEqual(list(data.iterdir()), [])
-        existing = data / 'motion-middle.ppm'
-        existing.write_bytes(b'original')
-        r, refusal = self.call(*options, *user, *witness)
-        self.assertEqual(r.returncode, 2, refusal)
-        self.assertEqual(existing.read_bytes(), b'original')
+        ini = data / 'player-settings.ini'
+        original = b'[launcher]\nfps_limit=137\nframe_latency=2\n'
+        ini.write_bytes(original)
+        options = ('--dry-run', '--frames', '90', '--user-data', builder.winpath(data))
+        for latency in range(9):
+            r, plan = self.call(*options, '--frame-latency', str(latency))
+            self.assertEqual(r.returncode, 0, plan)
+            self.assertFalse(plan['launched'])
+            self.assertEqual(plan['environment']['PS2_PRESENT_FPS'], '137')
+            self.assertEqual(plan['environment']['PS2_FRAME_LATENCY'] if latency else
+                             plan['environment'].get('PS2_FRAME_LATENCY', '0'), str(latency))
+            self.assertEqual(plan['environment']['PS2_NO_LIMIT'], '0')
+        self.assertEqual(ini.read_bytes(), original)
+        self.assertEqual(list(data.iterdir()), [ini])
 
     def test_atomic_player_settings_commit_failure_and_reparse(self):
         data = self.root / 'atomic-player'; data.mkdir()
