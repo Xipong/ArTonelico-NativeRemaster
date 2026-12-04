@@ -5025,7 +5025,9 @@ live::WorldModelUniform world_model_uniform(const scene_source::WorldDraw &sourc
     if(source.visual_blend)result.blend=*source.visual_blend;
     if(source.visual || source.visual_updates || source.placement_visual || source.placement_updates) {
         result.camera=scene_camera::multiply(source.source.camera.projection,source.source.camera.view);
-        result.eye=source.source.camera.eye;
+        // Only the gloss programs read the camera position here. The UV
+        // programs use the same authored field for their texture offset.
+        if (p.program==3 || p.program==4) result.eye=source.source.camera.eye;
     }
     if(p.uv) {
         std::lock_guard lock(p.uv->mutex);

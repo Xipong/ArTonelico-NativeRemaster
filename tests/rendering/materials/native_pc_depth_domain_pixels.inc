@@ -68,6 +68,62 @@ Pixels sample_material_endpoints(const MaterialEndpoint &left,const MaterialEndp
     return MaterialSample(left,right,output,phase).read_output(output);
 }
 
+void authored_uv_during_camera_motion() {
+    // All vertices share an unshifted UV. The authored shift picks an
+    // unambiguous texel; the camera changes placement but not the texel.
+    constexpr unsigned ink=0x80913256u;
+    initialize_material_motion(PSMCT24);
+    std::vector<Recipe> draws;
+    for (unsigned shader:{7u,8u,10u}) {
+        Layer layer;
+        layer.x=4+20*draws.size();layer.y=16;layer.w=12;layer.h=12;layer.z=200;
+        layer.image=at1_tim2_transfer::kNativeSourceBit|0x5043555600ull|shader;
+        layer.texels={0x801727a4u,ink,0x806bbf28u,0x804883b2u};
+        auto draw=recipe(layer,PSMCT24,100+shader);
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*draw.source.geometry);
+        for (auto &vertex:mesh->vertices) {
+            vertex.uv={0,0};
+            vertex.extra={128,128,128,128};
+        }
+        draw.source.geometry=std::move(mesh);
+        auto program=std::make_shared<scene_source::WorldModelState>();
+        program->program=shader;
+        program->normal=identity;program->clip={0,0,0,1000};program->color={1,1,1,1};
+        program->eye={.75f,.25f,0,0}; // Authored ST offset in these modes.
+        draw.source.program=std::move(program);
+        draws.push_back(std::move(draw));
+    }
+    const auto endpoint=[&](unsigned picture,float camera_y) {
+        scene_extent(width,height,width,height);
+        screen_prefix(PSMCT24,background,0);
+        for (auto &draw:draws) {
+            auto &camera=draw.source.source.camera;
+            camera.eye={0,camera_y,0,1};
+            camera.view=identity;camera.view[3][1]=-camera_y;
+            camera.sample=draw.source.frame=picture;
+            auto authored=std::make_shared<scene_source::WorldModelState>(*draw.source.program);
+            authored->camera=camera.view;
+            draw.source.program=std::move(authored);
+            gpu::draw_world_geometry(draw.state,draw.source);
+        }
+        return seal_material_endpoint(picture);
+    };
+    const auto a=endpoint(1,2.f), b=endpoint(2,10.f);
+    const auto output=material_sample_target(a);
+    for (unsigned numerator:{0u,1u,2u,3u,4u}) {
+        std::vector<Layer> expected;
+        for (const auto &draw:draws) {
+            auto layer=draw.layer;
+            layer.y-=2.f+2.f*numerator;
+            layer.texels.fill(ink);
+            expected.push_back(layer);
+        }
+        oracle(sample_material_endpoints(a,b,*output,{numerator,4}),expected,
+            PSMCT24,"camera motion retains the authored HiP texture-coordinate shift",0);
+    }
+    std::puts("PASS HiP authored UV: exact texel and depth at five camera poses for all three UV modes.");
+}
+
 void flat_screen_depth_before_world() {
     initialize(PSMCT32);
     Layer prefix;prefix.x=prefix.y=0;prefix.w=width;prefix.h=height;

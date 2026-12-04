@@ -1561,6 +1561,7 @@ int main(int argc,char **argv) try {
     }
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-depth-domain") {
         hw::pc_material_test::depth_domain();
+        hw::pc_material_test::authored_uv_during_camera_motion();
         hw::pc_material_test::flat_screen_depth_before_world();
         hw::pc_material_test::narrow_depth_pixels();
         hw::pc_material_test::filtered_coverage_pixels();
