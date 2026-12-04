@@ -78,8 +78,6 @@
 #include <pthread.h>
 #endif
 
-#include "trusted.hpp"
-
 extern const char kNativeCanvasShader[];
 extern const char kBlitShader[];
 extern const char kWindowUiShader[];
@@ -211,7 +209,6 @@ constexpr std::uint32_t kPrimWords = 28;
 constexpr std::uint32_t kSetupWords = hw::kSceneRasterWords;
 constexpr std::uint32_t kMipWords = hw::kSceneMipWords;
 
-
 Mode g_mode = Mode::off;
 // Only the synchronous startup owner may unwind to the player launcher. A
 // driver callback or background worker must keep its existing fatal policy.
@@ -226,11 +223,10 @@ std::uint64_t g_mip_setups = 0, g_mip_shapes = 0, g_filter_setups = 0, g_filter_
 // A spontaneous callback can run on a driver/library thread. Publish only a
 // terminal flag and bounded diagnostics: no exception, Vulkan call or teardown.
 std::atomic<bool> g_device_lost{false};
-void on_device_lost(At1HalDevice const *, At1HalDeviceLostReason reason, At1HalStringView message, void *) {
-    if (reason == At1HalDeviceLostReason_CallbackCancelled || reason == At1HalDeviceLostReason_FailedCreation) return;
+void on_device_lost(At1HalDevice , At1HalStringView message, void *) {
     g_device_lost.store(true, std::memory_order_release);
     const auto length = message.data ? (message.length == AT1_HAL_STRLEN ? std::strlen(message.data) : message.length) : 0;
-    std::fprintf(stderr, "[gpu] device lost reason=%d: %.*s\n", int(reason), int(std::min<std::size_t>(length, 2048)), message.data ? message.data : "");
+    std::fprintf(stderr, "[gpu] device lost: %.*s\n", int(std::min<std::size_t>(length, 2048)), message.data ? message.data : "");
 }
 [[noreturn]] void exit_failed_presentation() {
     fail_lost_presentation(); // no retained source or queued native attempt survives
@@ -282,8 +278,7 @@ bool require_presented(At1HalStatus status, const char *route, std::uint64_t fra
     exit_failed_presentation();
 }
 
-At1HalContext g_instance = nullptr;
-At1HalAdapter g_adapter = nullptr;
+At1HalInstance g_instance = nullptr;
 At1HalSurface g_surface = nullptr;
 #ifdef _WIN32
 bool g_save_vulkan_pipeline_cache = false;
@@ -295,25 +290,31 @@ At1HalPresentMode g_present_mode = At1HalPresentMode_Fifo;
 int g_boot_present_request = 0;
 std::uint32_t g_frame_latency = 0;  // pictures the swap chain may keep in flight; 0 = the library's default (2)
 std::uint32_t g_surface_width = 0, g_surface_height = 0;
+struct SurfacePrograms {
+    At1HalTextureFormat format{};
+    At1HalRenderPipeline blit{},window{},overlay{};
+};
+// One device owns every advertised output-format program and each compositor's
+// canonical descriptor layout. Active handles below borrow from this table.
+std::vector<SurfacePrograms> g_surface_programs;
 At1HalRenderPipeline g_blit = nullptr;
 At1HalBuffer g_blit_params = nullptr;
 bool g_pc_scene = false;
-At1HalBindGroupLayout g_blit_layout = nullptr;
+At1HalDescriptorSetLayout g_blit_layout = nullptr;
 struct RetainedSceneTexture {
     hw::SceneTexture texture;
-    At1HalBindGroup group{};
+    At1HalDescriptorSet group{};
 } g_scene_texture;
 void retire_scene_texture() {
-    if (g_scene_texture.group) at1HalBindGroupRelease(g_scene_texture.group);
+    if (g_scene_texture.group) at1HalDescriptorSetRelease(g_scene_texture.group);
     g_scene_texture = {};
 }
 // The overlay (overlay.hpp): the quick menu's panel, drawn over the game's picture in the present pass with alpha blending. Its pixels
 // sit in a storage buffer like everything else here (no texture: the same code on every native backend).
 struct Overlay {
     At1HalRenderPipeline pipeline = nullptr;
-    At1HalTextureFormat format = At1HalTextureFormat_Undefined;
-    At1HalBindGroupLayout layout = nullptr;
-    At1HalBindGroup group = nullptr;
+    At1HalDescriptorSetLayout layout = nullptr;
+    At1HalDescriptorSet group = nullptr;
     At1HalBuffer pixels = nullptr, rect = nullptr;
     std::uint64_t capacity = 0;  // bytes of `pixels`
     std::uint32_t x = 0, y = 0, width = 0, height = 0;
@@ -328,11 +329,11 @@ struct WindowLayer {
     std::uint64_t content_revision{};
     // Presentation tickets belong to a source frame; unchanged GPU data does not.
     struct Payload {
-        At1HalBindGroup group=nullptr;
+        At1HalDescriptorSet group=nullptr;
         At1HalBuffer surface=nullptr,draws=nullptr,atlas=nullptr;
         std::size_t draw_capacity{},atlas_capacity{};
         ~Payload() {
-            if(group)at1HalBindGroupRelease(group);
+            if(group)at1HalDescriptorSetRelease(group);
             if(surface)at1HalBufferRelease(surface);
             if(draws)at1HalBufferRelease(draws);
             if(atlas)at1HalBufferRelease(atlas);
@@ -398,8 +399,7 @@ at1::window_ui::Pictures<WindowLayer> g_window_pictures;
 WindowLayer::Pool g_window_payload_pool;
 std::uint64_t g_window_content_revision{};
 At1HalRenderPipeline g_window_pipeline=nullptr;
-At1HalTextureFormat g_window_format=At1HalTextureFormat_Undefined;
-At1HalBindGroupLayout g_window_layout=nullptr;
+At1HalDescriptorSetLayout g_window_layout=nullptr;
 WindowReceipts encode_window_ui(At1HalRenderPass pass,const WindowPicture &window,
                                 at1::window_ui::FittedViewport fitted,std::uint64_t *content_key=nullptr);
 WindowReceipts g_encoded_window_receipts{}; // sync completion only; async copies into its job
@@ -411,11 +411,10 @@ bool g_discrete_adapter = false;
 std::uint32_t g_vendor_id = 0;  // PCI vendor id of the chosen adapter (0x8086 Intel), 0 when unknown
 At1HalDevice g_device = nullptr;
 At1HalLimits g_video_limits = AT1_HAL_LIMITS_INIT;
-At1HalQueue g_queue = nullptr;
 At1HalBuffer g_params = nullptr, g_data = nullptr;
 std::uint64_t g_params_size = 0, g_data_size = 0;
-At1HalBindGroupLayout g_layout = nullptr;
-At1HalBindGroup g_group = nullptr;
+At1HalDescriptorSetLayout g_layout = nullptr;
+At1HalDescriptorSet g_group = nullptr;
 struct Command {
     Pipeline pipeline;
     std::uint32_t x, y;
@@ -438,7 +437,7 @@ Why g_why = kWhyFlush;
 std::uint32_t g_why_runs[kWhys] = {}, g_why_prims[kWhys] = {};
 const bool g_batch_log = std::getenv("PS2_BATCH_LOG") != nullptr;
 const unsigned long long g_batch_log_frame = std::getenv("PS2_BATCH_LOG") ? std::strtoull(std::getenv("PS2_BATCH_LOG"), nullptr, 10) : 0;  // >1: print every "drawn-under" end of that frame
-// PS2_GPU_WGPU_TIME=<frames>: the drawing thread's time inside each kind of wgpu call (wall clock, so the waits show as waits), and the
+// AT1_VULKAN_CPU_TRACE_FRAMES=<frames>: the drawing thread's time inside each kind of vulkan call (wall clock, so the waits show as waits), and the
 // calls, per frame, printed every <frames> vblanks (default 300). Off: one predictable branch per call site.
 namespace wt {
 enum Kind { kEncoder, kBeginPass, kSetPipeline, kSetGroup, kDispatch, kEndPass, kRenderPass, kFinish, kSubmit, kWrite, kPoll, kAcquire, kPresent,
@@ -449,7 +448,7 @@ const char *const kName[kKinds] = {"create encoder", "begin compute pass", "set 
 std::uint64_t g_post_ns = 0, g_post_jobs = 0;  // the submit thread's totals at the block's start (post::State)
 bool post_totals(std::uint64_t &ns, std::uint64_t &jobs);
 const unsigned g_every = [] {
-    const char *v = std::getenv("PS2_GPU_WGPU_TIME");
+    const char *v = std::getenv("AT1_VULKAN_CPU_TRACE_FRAMES");
     return v ? std::max(1u, static_cast<unsigned>(std::strtoul(v, nullptr, 10) ? std::strtoul(v, nullptr, 10) : 300)) : 0u;
 }();
 const bool g_on = g_every != 0;
@@ -528,7 +527,7 @@ void frame() {
         sum += static_cast<double>(g_ns[k]) / 1e6 / f;
         sum_cpu += kClocked[k] ? static_cast<double>(g_cpu[k]) / rate / 1e6 / f : static_cast<double>(g_ns[k]) / 1e6 / f;
     }
-    std::fprintf(stderr, "[wgpu-time] %u vblanks: %.2f ms a vblank, thread processor %.2f ms, in wgpu %.3f ms (processor %.3f), own work %.2f ms, %.1f submits, %.0f KiB written;",
+    std::fprintf(stderr, "[vulkan-time] %u vblanks: %.2f ms a vblank, thread processor %.2f ms, in vulkan %.3f ms (processor %.3f), own work %.2f ms, %.1f submits, %.0f KiB written;",
                  g_every, wall, thread, sum, sum_cpu, thread - sum_cpu, static_cast<double>(g_submits) / f, static_cast<double>(g_bytes) / 1024.0 / f);
     for (int k = 0; k < kKinds; ++k) {
         if (!g_calls[k]) continue;
@@ -542,10 +541,10 @@ void frame() {
     std::fprintf(stderr, "\n");
     restart();
 }
-inline void write(At1HalQueue queue, At1HalBuffer buffer, std::uint64_t offset, const void *data, std::size_t size) {
+inline void write(At1HalDevice device, At1HalBuffer buffer, std::uint64_t offset, const void *data, std::size_t size) {
     Scope s(kWrite);
     if (g_on) g_bytes += size;
-    at1HalQueueWriteBuffer(queue, buffer, offset, data, size);
+    at1HalUploadBuffer(device, buffer, offset, data, size);
 }
 }  // namespace wt
 
@@ -658,7 +657,7 @@ public:
     void flush() {
         for(const auto &upload:pending) {
             const auto &samples=upload.ink->samples;
-            wt::write(g_queue,upload.target.get(),upload.byte,samples.data(),samples.size()*4);
+            wt::write(g_device,upload.target.get(),upload.byte,samples.data(),samples.size()*4);
         }
         g_resident_cold.fetch_add(pending.size(),std::memory_order_relaxed);
         pending.clear();
@@ -728,11 +727,12 @@ using native_storage::Words;
 
 static constexpr const char *g_shader_backend = "vulkan";
 
-// The submit thread stages resource data and submits actual producer work.
-// Presentation belongs to the single display renderer. One resource handoff
-// can be in flight; queue writes and readbacks drain it before reusing data.
-// PS2_GPU_SUBMIT_THREAD=1 turns it on (see platform defaults in mode()).
-// Diagnostics that time the owning thread still use synchronous submission.
+// Source uploads are staged before recording. The submit owner finishes the
+// command list, submits and presents while the render owner begins the next
+// frame. The handoff carries the command list and its exact surface receipt.
+// Exactness: the queue sees the same operations in the same order. Only one hand-over is in flight, and every other queue or surface
+// operation (a buffer write, a read-back, the next acquire, a resize) waits for it first (drain()), so nothing can slip in between.
+// Diagnostics observe these owners without changing their scheduling.
 namespace post {
 struct Job {
     At1HalEncoder enc = nullptr;
@@ -741,43 +741,20 @@ struct Job {
     const char *trace_route = "source-post";
     void (*render_wake)(){}; // captured before handing off this job
 
-    At1HalBuffer data = nullptr, params = nullptr;
-    bool writes = false;  // writes: the job writes the arena and parameter records first
-    Arena arena;
-    std::vector<std::array<std::uint32_t, kParamStride / 4>> records;
 };
 struct State {
     // Single render producer and submit worker own one handoff at a time.
     static constexpr std::uint32_t working=1, notify_render=2;
     std::atomic<std::uint32_t> busy{0};
     Job job;
-    std::atomic<std::uint64_t> ns{0}, jobs{0};  // the thread's time in jobs, for PS2_GPU_WGPU_TIME
+    std::atomic<std::uint64_t> ns{0}, jobs{0};  // the thread's time in jobs, for AT1_VULKAN_CPU_TRACE_FRAMES
 };
 State *g_state = nullptr;  // made at the first hand-over and never freed (a detached thread may still wait on it at exit)
 void (*render_wake)(){}; // render owner only; copied into each native job
 void drain();
-// 0 inline, 1 queue writes and submission on the worker, 2 only finish/submit.
-// Linux keeps queue work on its submission owner. Windows records and
-// submits inline by default; diagnostics may choose any of the three modes.
-int mode() {
-    static const int m = [] {
-        const char *v = std::getenv("PS2_GPU_SUBMIT_THREAD");
-        if (std::getenv("PS2_PRESENT_LOG")) return 0;
-#ifdef __linux__
-        const int def = 1;
-#else
-        const int def = 0;
-#endif
-        const int r = v ? std::atoi(v) : def;
-        if (r != 0 && !v) std::fprintf(stderr, "[gpu] submit thread mode=%d by default (PS2_GPU_SUBMIT_THREAD=0 turns it off)\n", r);
-        return r;
-    }();
-    return m;
-}
-bool enabled() { return mode() != 0; }
+std::uint32_t g_blit_written[8] = {};
+bool g_blit_valid = false;
 }  // namespace post
-
-
 
 struct SpriteImageMaterial {
     scene_source::ImageSource image;
@@ -889,7 +866,7 @@ Range g_cache_dirty[2];
 void cache_flush_writes() {
     for (Range &r : g_cache_dirty) {
         if (r.lo < r.hi) {
-            wt::write(g_queue, g_cache, r.lo, g_cache_copy.data() + r.lo / 4, r.hi - r.lo);
+            wt::write(g_device, g_cache, r.lo, g_cache_copy.data() + r.lo / 4, r.hi - r.lo);
         }
         r = Range{};
     }
@@ -1057,7 +1034,7 @@ void flush_all() {
     emit_all();
 }
 
-void on_error(At1HalDevice const *, At1HalErrorType type, At1HalStringView message, void *) {
+void on_error(At1HalDevice , At1HalErrorType type, At1HalStringView message, void *) {
     const auto bytes = message.data ? (message.length == AT1_HAL_STRLEN ? std::strlen(message.data) : message.length) : 0;
     ::ps2::terminal_log::report("[gpu] fatal error %d: %.*s\n", static_cast<int>(type), static_cast<int>(std::min<std::size_t>(bytes, 2048)), message.data ? message.data : "");
     // The native callback can run during a queue call while the game/submit
@@ -1076,8 +1053,7 @@ void wait_until(const bool &flag) {
     while (!flag) pump();
 }
 
-// Independent of PS2_HITCH_LOG/PS2_PRESENT_LOG: observe the shipping sync or
-// worker route without opting into their synchronous diagnostic submission mode.
+// Observe native owners without changing submission or presentation scheduling.
 struct LiveStep {
     using Clock = std::chrono::steady_clock;
     enum Phase { drain, fence, finish, queue, acquire, present, count };
@@ -1125,25 +1101,9 @@ struct LiveStep {
 // admits live work before submitting or handing a slot to the single post
 // worker. The next owner drains before reusing queue or CPU bookkeeping.
 struct LiveSubmissions {
-    static constexpr unsigned default_limit = 2, max_limit = 4, capture_limit = 1;
-    // Private same-binary QA selection, fixed before first admission. Invalid
-    // values never silently opt into a different latency/memory budget.
-    static unsigned limit() {
-        static const unsigned depth = [] {
-            const char *value = std::getenv("AT1_GPU_SUBMISSION_DEPTH_QA");
-            if (!value || !*value) return default_limit;
-            if (value[0] >= '2' && value[0] <= '4' && value[1] == '\0') {
-                const auto selected = static_cast<unsigned>(value[0] - '0');
-                std::fprintf(stderr, "[gpu] qualification: live submission depth=%u\n", selected);
-                return selected;
-            }
-            std::fprintf(stderr, "[gpu] invalid AT1_GPU_SUBMISSION_DEPTH_QA; using depth=%u (expected 2, 3 or 4)\n",
-                         default_limit);
-            return default_limit;
-        }();
-        return depth;
-    }
-    std::array<At1HalSubmissionIndex, max_limit> fences{};
+    static constexpr unsigned limit = 2, capture_limit = 1;
+
+    std::array<At1HalSubmissionIndex, limit> fences{};
     At1HalSubmissionIndex last{}, completed{};
     std::uint64_t epoch{};
     unsigned size = 0, next = 0;
@@ -1160,7 +1120,7 @@ struct LiveSubmissions {
         // A successful completion for this queue also completes its prefix.
         if (index<=completed || index>last) return;
         completed=index;
-        while (size && fences[(next+max_limit-size)%max_limit]<=completed) --size;
+        while (size && fences[(next+limit-size)%limit]<=completed) --size;
     }
 
     void collect() {
@@ -1177,7 +1137,7 @@ struct LiveSubmissions {
         // A source-bound capture can allocate a full drawable readback.
         // Keep less overlapping work from attach until its exact capture(s)
         // retire. This is independent of the driver's swapchain image hint.
-        const unsigned budget = g_present_capture.armed() ? capture_limit : limit();
+        const unsigned budget = g_present_capture.armed() ? capture_limit : limit;
         if (size>=budget) {
             collect();
             // Refresh the actual completed prefix without waiting before
@@ -1186,7 +1146,7 @@ struct LiveSubmissions {
         }
         while (size >= budget) {
             const LiveStep step{LiveStep::fence, route, frame, 0, size};
-            const auto oldest = fences[(next + max_limit - size) % max_limit];
+            const auto oldest = fences[(next + limit - size) % limit];
             hitch_history::mark("wait-for-submission", route, frame, oldest, epoch);
             at1HalDevicePoll(g_device, true, &oldest);
             require_live_device();
@@ -1211,7 +1171,7 @@ struct LiveSubmissions {
         // HAL owns the submission fence. An error may have executed part of
         // the batch, so it cannot be retried or acknowledged as a picture.
         const LiveStep step{LiveStep::queue, route, frame, commands, size};
-        const auto fence = at1HalSubmit(g_queue,batch.size(),batch.data());
+        const auto fence = at1HalSubmit(g_device,batch.size(),batch.data());
         hitch_history::mark("submission-index", route, frame, fence, epoch);
         require_live_device(); // a returned submit may have reported terminal loss via its callback
         if (!fence) {
@@ -1221,11 +1181,11 @@ struct LiveSubmissions {
         }
         if (step.tail.begin != tail_trace::Clock::time_point{})
             tail_trace::event("submission-index",frame,fence,epoch,step.tail.begin,tail_trace::Clock::now());
-        if (tail_trace::range().first) [[unlikely]] draw_trace::pending().submit(batch);
+        if (tail_trace::range().first) [[unlikely]] draw_trace::pending().submit(g_device,fence,batch);
         last=fence;
         g_window_payload_pool.submitted(fence);
         fences[next] = fence;
-        next = (next + 1) % max_limit;
+        next = (next + 1) % limit;
         ++size;
         collect();
         return fence;
@@ -1250,28 +1210,24 @@ void poll_finished_present() {
     }
 }
 
-At1HalTexture g_present_texture{};
-std::uint32_t g_blit_written[8]{};
-bool g_blit_valid{};
+namespace post {
+
+// The render owner publishes picture parameters before recording the reader.
+// Reuse the exact queued uniform; compute-only submissions never consume it.
 void write_picture_uniform(const std::uint32_t (&words)[8]) {
     if (g_blit_valid && std::memcmp(g_blit_written, words, sizeof words) == 0) return;
-    wt::write(g_queue, g_blit_params, 0, words, sizeof words);
+    wt::write(g_device, g_blit_params, 0, words, sizeof words);
     std::memcpy(g_blit_written, words, sizeof words);
     g_blit_valid = true;
 }
 
-namespace post {
-
-// Ordered uploads, encoder finish, submission and resource release.
+// Encoder finish and submit, optional timestamp map, and
+// present/release. Deliver opportunistic GPU receipts before CPU handoff;
+// for a surface job they are not a dependency of the actual present.
 void run(Job &j) {
     const hitch_history::Scope job("submit-owner", j.trace_route, j.trace_frame, j.trace_commands);
     require_live_device();
     const auto from = wt::g_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-
-    if (j.writes) {
-        if(!j.arena.empty())at1HalQueueWriteBuffer(g_queue,j.data,0,j.arena.data(),j.arena.size()*4);
-        at1HalQueueWriteBuffer(g_queue, j.params, 0, j.records.data(), j.records.size() * kParamStride);
-    }
 
 
     const auto frontier_begin = j.frontier_frame ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
@@ -1290,8 +1246,6 @@ void run(Job &j) {
 
     g_live_submissions.poll();
     j.enc = nullptr;
-    j.arena.clear();
-    j.records.clear();
     if (j.frontier_frame) {
         const auto ns=[](auto d) { return static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(d).count()); };
         std::fprintf(stderr,"[at1-gpu-frontier-post] frame=%llu serial=%llu begin=%lld end=%lld finish_ns=%lld queue_ns=%lld\n",
@@ -1429,24 +1383,24 @@ At1HalBuffer make_buffer(std::uint64_t size, At1HalBufferUsage usage) {
     return buffer;
 }
 
-At1HalBindGroup make_group(At1HalBuffer params, At1HalBuffer data) {
-    At1HalBindGroupEntry entries[3]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+At1HalDescriptorSet make_group(At1HalBuffer params, At1HalBuffer data) {
+    At1HalDescriptorSetEntry entries[3]{AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
     entries[0].binding=2;entries[0].buffer=params;entries[0].size=kParamStride;
     entries[1].binding=3;entries[1].buffer=data;entries[1].size=AT1_HAL_WHOLE_SIZE;
-    At1HalBindGroupDescriptor descriptor=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+    At1HalDescriptorSetDescriptor descriptor=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     entries[2].binding=6;entries[2].buffer=g_cache;entries[2].size=AT1_HAL_WHOLE_SIZE;
     descriptor.layout=g_layout;descriptor.entryCount=3;descriptor.entries=entries;
-    return at1HalDeviceCreateBindGroup(g_device,&descriptor);
+    return at1HalDeviceCreateDescriptorSet(g_device,&descriptor);
 }
 
 void rebuild_group() {
-    if (g_group) at1HalBindGroupRelease(g_group);
+    if (g_group) at1HalDescriptorSetRelease(g_group);
     g_group = make_group(g_params, g_data);
 }
 
 // Stage shader-readable source and material data. Native shape inputs are CPU-only.
 void upload_data() {
-    if(!g_arena.empty())wt::write(g_queue,g_data,0,g_arena.data(),g_arena.size()*4);
+    if(!g_arena.empty())wt::write(g_device,g_data,0,g_arena.data(),g_arena.size()*4);
 }
 
 void ensure_capacity() {
@@ -1468,22 +1422,22 @@ void ensure_capacity() {
     if (changed || !g_group) rebuild_group();
 }
 
-At1HalBindGroup make_blit_group(At1HalTextureView texture) {
+At1HalDescriptorSet make_blit_group(At1HalTextureView texture) {
     if (!texture) return nullptr;
-    At1HalBindGroupEntry entries[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+    At1HalDescriptorSetEntry entries[]{AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
     entries[0].binding=1;entries[0].buffer=g_blit_params;entries[0].size=32;
     entries[1].binding=2;entries[1].textureView=texture;
-    auto descriptor=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+    auto descriptor=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     descriptor.layout=g_blit_layout;descriptor.entryCount=2;descriptor.entries=entries;
-    return at1HalDeviceCreateBindGroup(g_device,&descriptor);
+    return at1HalDeviceCreateDescriptorSet(g_device,&descriptor);
 }
 
 namespace visual {
 std::unique_ptr<VisualSceneOutput> output;
 host_presentation::VisualClock clock;
 std::uint64_t request{}, layout{}, rendered{}, shown{};
-::at1::wgpu_scene::VisualTarget::Lease source_target;
-using Fence=::at1::wgpu_scene::VisualFence;
+::at1::vulkan_scene::VisualTarget::Lease source_target;
+using Fence=::at1::vulkan_scene::VisualFence;
 Fence completed() { return {g_live_submissions.epoch,g_live_submissions.completed}; }
 void reset() {
     if (output) output->reset();
@@ -1494,7 +1448,7 @@ void reset() {
 void publish() {
     if (const auto frame=std::exchange(request,0)) {
         if (auto publication=hw::take_visual_scene(frame,layout,g_picture.publication.time_ns)) {
-            if (!output) output=std::make_unique<VisualSceneOutput>(g_device,std::max(3u,LiveSubmissions::limit()));
+            if (!output) output=std::make_unique<VisualSceneOutput>(g_device,std::max(3u,LiveSubmissions::limit));
             source_target=publication->target;
             if (!output->publish(std::move(publication->scene),publication->target))
                 throw std::runtime_error("invalid visual scene publication");
@@ -1521,8 +1475,8 @@ bool window_fits_drawable(at1::ui_coordinates::DisplayMetrics display) {
         display.drawable_width==int(g_surface_width) && display.drawable_height==int(g_surface_height);
 }
 
-WindowReceipts encode_picture(At1HalEncoder enc,At1HalTextureView present_view,const RetainedPicture &picture,
-                              const std::uint32_t (&words)[8],At1HalBindGroup retained_group,
+WindowReceipts encode_picture(At1HalEncoder enc,At1HalTexture present_texture,At1HalTextureView present_view,const RetainedPicture &picture,
+                              const std::uint32_t (&words)[8],At1HalDescriptorSet retained_group,
                               std::uint64_t &content_key) {
     wt::Scope s(wt::kRenderPass);
     At1HalRenderPassColorAttachment color = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
@@ -1540,7 +1494,7 @@ WindowReceipts encode_picture(At1HalEncoder enc,At1HalTextureView present_view,c
     at1HalRenderPassSetViewport(rp, static_cast<float>(rect.x), static_cast<float>(rect.y),
                                     static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
     at1HalRenderPassSetPipeline(rp, g_blit);
-    at1HalRenderPassSetBindGroup(rp, 0, retained_group ? retained_group :
+    at1HalRenderPassSetDescriptorSet(rp, 0, retained_group ? retained_group :
         g_scene_texture.group, 0, nullptr);
     at1HalRenderPassDraw(rp, 3, 1, 0, 0);
     std::uint64_t window_content{};
@@ -1559,19 +1513,15 @@ WindowReceipts encode_picture(At1HalEncoder enc,At1HalTextureView present_view,c
         at1HalRenderPassSetScissorRect(rp, 0, 0, g_surface_width, g_surface_height); // independent of the HUD aperture
         at1HalRenderPassSetViewport(rp, static_cast<float>(ox), static_cast<float>(oy), static_cast<float>(ow), static_cast<float>(oh), 0.0f, 1.0f);
         at1HalRenderPassSetPipeline(rp, g_overlay.pipeline);
-        at1HalRenderPassSetBindGroup(rp, 0, g_overlay.group, 0, nullptr);
+        at1HalRenderPassSetDescriptorSet(rp, 0, g_overlay.group, 0, nullptr);
         at1HalRenderPassDraw(rp, 3, 1, 0, 0);
     }
     at1HalRenderPassEnd(rp);
     at1HalRenderPassRelease(rp);
     content_key=content_key && window_content && (!overlay_drawn || g_overlay.content_key) ? content.key() : 0;
     if (&picture==&g_picture && g_present_capture.armed())
-        g_present_capture.encode(g_device,enc,g_present_texture,picture.capture_frame,words,g_video_limits.maxBufferSize);
+        g_present_capture.encode(g_device,enc,present_texture,picture.capture_frame,words,g_video_limits.maxBufferSize);
     return receipts;
-}
-
-bool can_post() {
-    return post::enabled() && !ps2::hitch::on() && !hw::g_memlog;
 }
 
 // Opt-in CPU wall-clock census for at most three adjacent native source markers.
@@ -1662,10 +1612,8 @@ void submit() {
         LiveStep::threshold_ms() ? frame_count() : 0;
     const tail_trace::Scope source_submit("host-submit",trace_frame,g_commands.size());
 
-    post::drain(); // resource recording follows the preceding queue handoff
-    // Queue writes only stage copies. The HAL keeps staging pages and
-    // command buffer resources live until their own fence, and the next
-    // submit orders these copies after all older reads.
+    post::drain(); // reuse shared GPU command and surface state only after handoff
+    hw::memlog_tick(g_device,g_live_submissions.last,frame_count());
     cache_flush_writes();
     g_layered_ink.flush();
     bool card_work;
@@ -1681,27 +1629,22 @@ void submit() {
         }
         g_hitch_now.arena_bytes += g_arena.size() * 4;
     }
-    const bool async = can_post();
-    const bool post_writes = async && post::mode() == 1;
     std::optional<EncodeFrontierTrace> frontier;
     const auto source = tail_trace::source_frame;
     if (EncodeFrontierTrace::admit(source)) frontier.emplace(source,g_serial);
     auto *const trace = frontier ? &*frontier : nullptr;
-    if (!post_writes) {
-        upload_data();
-        wt::write(g_queue, g_params, 0, g_param_records.data(), g_param_records.size() * kParamStride);
-    }
+    upload_data();
+    wt::write(g_device, g_params, 0, g_param_records.data(), g_param_records.size() * kParamStride);
     At1HalEncoder enc;
     {
         wt::Scope s(wt::kEncoder);
-        enc = at1HalBeginEncoding(g_device, nullptr);
+        enc = at1HalBeginEncoding(g_device);
     }
     const auto tail_encode_from = tail_trace::includes(trace_frame) ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
-    if (trace) { trace->async=async; trace->begin=EncodeFrontierTrace::Clock::now(); }
+    if (trace) { trace->async=true; trace->begin=EncodeFrontierTrace::Clock::now(); }
     const auto scene_begin=trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
     if(card_work) {
-        auto pass=hw::scene_encode(enc,~0u,nullptr,g_group);
-        if(pass) {at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
+        hw::scene_encode(enc,~0u,g_group);
     }
     for(const auto &command:g_commands) {
         ++g_dispatches[command.pipeline];
@@ -1731,55 +1674,15 @@ void submit() {
     ++g_submits;
     if(wt::g_on)++wt::g_submits;
     if(ps2::hitch::on())++g_hitch_now.submits;
-    if (async) {
-        // All native passes have ended. Their encoder owns the WGPU refs;
-        // clear only the recording owner's book-keeping and user refs here.
-        // The next submit drains this job before writing shared GPU buffers.
-        if (card_work) hw::scene_submitted();
-        post::Job &j = post::slot();
-        j.enc = enc;
-        j.trace_route = card_work ? "source-scene-post" : "source-post";
-        j.trace_frame = trace_frame;
-        j.trace_commands = g_commands.size();
-        j.frontier_frame = trace ? trace->frame : 0;
-        j.frontier_serial = trace ? trace->serial : 0;
-
-        j.data = g_data;
-        j.params = g_params;
-        j.writes = post_writes;
-        if (post_writes) {
-        if (wt::g_on) wt::g_bytes += g_arena.size() * 4 +
-            g_param_records.size() * kParamStride;
-        // the frame's words go with the job and the drawing thread goes on with the job's emptied ones from last time
-        std::swap(j.arena, g_arena);
-        std::swap(j.records, g_param_records);
-        }
-        post::go();
-    } else {
-
-    At1HalCommandBuffer cmd;
-    {
-        const LiveStep step{LiveStep::finish, "source", trace_frame, g_commands.size(), g_live_submissions.size};
-        wt::Scope s(wt::kFinish);
-        cmd = draw_trace::finish(enc);
-    }
-    {
-        wt::Scope s(wt::kSubmit);
-        require_live_device();
-        g_live_submissions.submit(cmd, "source", trace_frame, g_commands.size());
-
-    }
-    {
-        wt::Scope s(wt::kSubmit);  // the releases belong to the submit's cost (wgpu frees the recorded commands here)
-        at1HalCommandBufferRelease(cmd);
-        at1HalEncoderRelease(enc);
-    }
-
-    if (wt::g_on) --wt::g_calls[wt::kSubmit];
     if (card_work) hw::scene_submitted();
-    hw::memlog_tick(g_device, g_queue, frame_count());  // PS2_GPU_MEMLOG=<n>
-    { wt::Scope s(wt::kPoll); g_live_submissions.poll(); }
-    }
+    auto &j=post::slot();
+    j.enc=enc;
+    j.trace_route="source-scene-post";
+    j.trace_frame=trace_frame;
+    j.trace_commands=g_commands.size();
+    j.frontier_frame=trace ? trace->frame : 0;
+    j.frontier_serial=trace ? trace->serial : 0;
+    post::go();
     g_commands.clear();
     ++g_serial;
     g_param_records.clear();
@@ -1865,8 +1768,7 @@ std::uint32_t make_setup(const State &st, std::uint64_t attr, std::uint32_t *w, 
 // Mipmap sampling policy; all level images have explicit immutable source owners.
 std::uint32_t make_mip(const State &st, std::uint64_t attr, std::uint32_t *m, const Context *material = nullptr) {
     std::fill(m, m + kMipWords, 0u);
-    static const bool off = std::getenv("PS2_MIPMAP") && std::getenv("PS2_MIPMAP")[0] == '0';  // PS2_MIPMAP=0: level 0 and MMAG's filter, as before (an A/B aid)
-    if (!(attr & 0x10u) || off) return 0;
+    if (!(attr & 0x10u)) return 0;
     const Context &c = material ? *material : st.ctx[(attr >> 9) & 1u];
     const std::uint32_t lcm = c.tex1 & 1u, mxl = std::min<std::uint32_t>(static_cast<std::uint32_t>(c.tex1 >> 2) & 7u, 6u), mmag = static_cast<std::uint32_t>(c.tex1 >> 5) & 1u;
     const std::uint32_t mmin = static_cast<std::uint32_t>(c.tex1 >> 6) & 7u, l = static_cast<std::uint32_t>(c.tex1 >> 19) & 3u, kraw = static_cast<std::uint32_t>(c.tex1 >> 32) & 0xFFFu;
@@ -1952,13 +1854,13 @@ Mode g_current_mode = Mode::off;
 
 static bool prepare_surface(const SurfaceTarget &target);
 static void shutdown_native(bool process_exit) noexcept;
-static bool build_surface_pipelines();
-static bool rebuild_overlay_pipeline();
+static bool prepare_surface_programs(std::span<const At1HalTextureFormat>);
+static bool select_surface_programs();
 static At1HalPresentMode choose_surface_mode(const At1HalSurfaceCapabilities &, int request, bool allow_auto);
 static bool window_scene_extents_fit(std::uint32_t width, std::uint32_t height, int percent);
 
-static bool surface_capabilities(At1HalAdapter adapter, At1HalSurfaceCapabilities &caps) {
-    const auto status = at1HalSurfaceGetCapabilities(g_surface, adapter, &caps);
+static bool surface_capabilities(At1HalDevice device, At1HalSurfaceCapabilities &caps) {
+    const auto status = at1HalSurfaceGetCapabilities(g_surface, device, &caps);
     if (status == At1HalStatus_Success && caps.formatCount && caps.presentModeCount &&
         (caps.usages & At1HalTextureUsage_RenderAttachment)) return true;
     std::fprintf(stderr, "[gpu] surface incompatible: capabilities status=%d formats=%zu presentModes=%zu usages=%llu\n",
@@ -1969,10 +1871,7 @@ static bool surface_capabilities(At1HalAdapter adapter, At1HalSurfaceCapabilitie
 // Startup either creates the complete native Vulkan device or releases all
 // resources. Headless probes may explicitly request a CPU Vulkan adapter.
 static bool open_vulkan(const SurfaceTarget *target = nullptr) {
-    constexpr const char *name = "Vulkan";
     const bool software_probe = !target && std::getenv("AT1_TEST_SOFTWARE_ADAPTER") != nullptr;
-    auto id = AT1_HAL_CONTEXT_DESCRIPTOR_INIT;
-    id.backends = At1HalInstanceBackend_Vulkan;
     if (os::env("PS2_GPU_VULKAN_LOG")=="1") {
         at1HalSetLogCallback(+[](At1HalLogLevel level,At1HalStringView message,void *) {
             if (!message.data) return;
@@ -1982,97 +1881,55 @@ static bool open_vulkan(const SurfaceTarget *target = nullptr) {
         },nullptr);
         at1HalSetLogLevel(At1HalLogLevel_Warn);
     }
-    g_instance = at1HalCreateContext(&id);
+    g_instance = at1HalCreateInstance(nullptr);
     if (!g_instance) {
-        std::fprintf(stderr, "[gpu] %s: no instance\n", name);
+        std::fprintf(stderr, "[gpu] Vulkan instance creation failed\n");
         return false;
     }
-    At1HalAdapter adapter = nullptr;
     const auto give_up = [&] {
         if (g_device) at1HalDeviceRelease(g_device);
-        if (adapter) at1HalAdapterRelease(adapter);
         if (g_surface) at1HalSurfaceRelease(g_surface);
-        at1HalContextRelease(g_instance);
+        at1HalInstanceRelease(g_instance);
         g_device = nullptr;
-        g_adapter = nullptr;
         g_surface = nullptr;
         g_surface_target = {};
         g_instance = nullptr;
         return false;
     };
-    // A compute-capable adapter may not support this native window. Select
-    // against the instance-owned surface before creating any device or shaders.
     if (target && !prepare_surface(*target)) return give_up();
-    At1HalAdapterOptions options = AT1_HAL_ADAPTER_OPTIONS_INIT;
-    options.powerPreference = std::getenv("PS2_GPU_LOW_POWER") ? At1HalPowerPreference_LowPower : At1HalPowerPreference_HighPerformance;
-    options.forceFallbackAdapter = software_probe;
-    options.compatibleSurface = g_surface;
-    adapter = at1HalSelectAdapter(g_instance, &options);
-    if (!adapter) {
-        std::fprintf(stderr, "[gpu] no adapter for %s\n", name);
+    auto descriptor = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
+    descriptor.surface = g_surface;
+    descriptor.preference = software_probe ? At1HalDevicePreference_Software :
+        std::getenv("PS2_GPU_LOW_POWER") ? At1HalDevicePreference_LowPower : At1HalDevicePreference_HighPerformance;
+    descriptor.uncapturedErrorCallbackInfo.callback = on_error;
+    descriptor.deviceLostCallbackInfo.callback = on_device_lost;
+    g_device = at1HalCreateDevice(g_instance, &descriptor);
+    if (!g_device) {
+        std::fprintf(stderr, "[gpu] Vulkan device creation failed\n");
         return give_up();
     }
-    g_vendor_id = 0;
-    At1HalAdapterInfo info = AT1_HAL_ADAPTER_INFO_INIT;
-    if (at1HalAdapterGetInfo(adapter, &info) != At1HalStatus_Success) {
-        std::fprintf(stderr, "[gpu] cannot verify selected adapter/backend for %s\n", name);
+    auto info = AT1_HAL_DEVICE_INFO_INIT;
+    if (at1HalDeviceGetInfo(g_device, &info) != At1HalStatus_Success) return give_up();
+    g_vendor_id = info.vendorID;
+    g_discrete_adapter = info.deviceType == At1HalDeviceType_DiscreteGPU;
+    const bool software = info.deviceType == At1HalDeviceType_CPU;
+    if (software && !software_probe) {
+        std::fprintf(stderr, "[gpu] Vulkan CPU device refused (%.*s): native graphics requires a hardware GPU\n",
+                     int(info.device.length), info.device.data);
         return give_up();
     }
-    {
-        if (info.backendType != At1HalBackendType_Vulkan) {
-            std::fprintf(stderr, "[gpu] native Vulkan context returned an incompatible API (%d)\n", static_cast<int>(info.backendType));
-            at1HalAdapterInfoFreeMembers(info);
-            return give_up();
-        }
-        g_vendor_id = info.vendorID;
-        g_discrete_adapter = info.adapterType == At1HalAdapterType_DiscreteGPU;
-        const bool software = info.adapterType == At1HalAdapterType_CPU;
-        if (software && !software_probe)
-            std::fprintf(stderr, "[gpu] %s CPU adapter refused (%.*s): native graphics requires a hardware adapter\n",
-                name, static_cast<int>(info.device.length), info.device.data);
-        else
-            std::fprintf(stderr, "[gpu] %.*s (%.*s) on %s%s\n", static_cast<int>(info.device.length), info.device.data, static_cast<int>(info.description.length), info.description.data, name, software ? " (software adapter)" : "");
-        at1HalAdapterInfoFreeMembers(info);
-        if (software && !software_probe) return give_up();
-    }
+    std::fprintf(stderr, "[gpu] Vulkan: %.*s (%.*s)%s\n", int(info.device.length), info.device.data,
+                 int(info.description.length), info.description.data, software ? " (software device)" : "");
     if (g_surface) {
-        At1HalSurfaceCapabilities caps = AT1_HAL_SURFACE_CAPABILITIES_INIT;
-        const bool compatible = surface_capabilities(adapter, caps);
+        auto caps = AT1_HAL_SURFACE_CAPABILITIES_INIT;
+        const bool compatible = surface_capabilities(g_device, caps);
         at1HalSurfaceCapabilitiesFreeMembers(caps);
         if (!compatible) return give_up();
     }
-    At1HalLimits supported = AT1_HAL_LIMITS_INIT;
-    if (at1HalAdapterGetLimits(adapter, &supported) != At1HalStatus_Success) {
-        std::fprintf(stderr, "[gpu] cannot query adapter limits\n");
-        return give_up();
-    }
-    At1HalLimits limits = AT1_HAL_LIMITS_INIT;
-    limits.maxStorageBufferBindingSize = supported.maxStorageBufferBindingSize;
-    limits.maxBufferSize = supported.maxBufferSize;
-    limits.maxTextureDimension2D = supported.maxTextureDimension2D;
-    At1HalDeviceDescriptor dd = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
-    dd.requiredLimits = &limits;
-    At1HalFeatureName features[2];
-    if (at1HalAdapterHasFeature(adapter, At1HalFeatureName_DualSourceBlending)) features[dd.requiredFeatureCount++] = At1HalFeatureName_DualSourceBlending;  // exact native scene alpha when the adapter provides it
-    if (at1HalAdapterHasFeature(adapter,At1HalFeatureName_TextureCompressionBC))
-        features[dd.requiredFeatureCount++]=At1HalFeatureName_TextureCompressionBC;
-    dd.requiredFeatures = features;
-    dd.uncapturedErrorCallbackInfo.callback = on_error;
-    dd.deviceLostCallbackInfo = AT1_HAL_DEVICE_LOST_CALLBACK_INFO_INIT;
-    dd.deviceLostCallbackInfo.callback = on_device_lost;
-    g_device = at1HalOpenDevice(adapter, &dd);
-    if (!g_device) {
-        std::fprintf(stderr, "[gpu] no device on %s\n", name);
-        return give_up();
-    }
-    if (at1HalDeviceGetLimits(g_device, &g_video_limits) != At1HalStatus_Success) {
-        std::fprintf(stderr, "[gpu] cannot query granted device limits\n");
-        return give_up();
-    }
+    if (at1HalDeviceGetLimits(g_device, &g_video_limits) != At1HalStatus_Success) return give_up();
 #ifdef _WIN32
     g_save_vulkan_pipeline_cache = target && vulkan_pipeline_cache::enable(g_device);
 #endif
-    g_adapter = adapter;
     return true;
 }
 
@@ -2153,7 +2010,6 @@ bool init(Mode m, const SurfaceTarget *target) {
                      target->width, target->height, g_video_limits.maxTextureDimension2D);
         return false;
     }
-    g_queue = at1HalDeviceGetQueue(g_device);
     g_live_submissions.bind_queue();
     g_capture_readback.prepare(g_device);
 
@@ -2182,36 +2038,25 @@ bool init(Mode m, const SurfaceTarget *target) {
     g_cache=make_buffer(std::uint64_t(kCacheWords)*4,At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst);
     g_cache_copy.assign(kCacheWords,0);
 
-    At1HalBindGroupLayoutEntry le[3]{AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT,AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT,AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    At1HalDescriptorSetLayoutEntry le[3]{AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
     constexpr unsigned binding[]{2,3,6};
     for(unsigned i=0;i<3;++i) {
         le[i].binding=binding[i];le[i].visibility=At1HalShaderStage_Compute;
         le[i].buffer.type=i ? At1HalBufferBindingType_ReadOnlyStorage : At1HalBufferBindingType_Uniform;
         le[i].buffer.hasDynamicOffset=i==0;le[i].buffer.minBindingSize=i==0 ? kParamStride : 0;
     }
-    At1HalBindGroupLayoutDescriptor ld=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-    ld.entryCount=3;ld.entries=le;g_layout=at1HalDeviceCreateBindGroupLayout(g_device,&ld);
+    At1HalDescriptorSetLayoutDescriptor ld=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+    ld.entryCount=3;ld.entries=le;g_layout=at1HalDeviceCreateDescriptorSetLayout(g_device,&ld);
 
     // Native text coverage has its own immutable-buffer composition program.
     At1HalShaderModuleDescriptor md = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
     md.code = view(kNativeCanvasShader);
     const auto compile_start = std::chrono::steady_clock::now();
-    // Naga adds bounds and bounded-loop checks to ordinary shaders. The
-    // built-in canvas has explicit bounds and finite loops; its measured
-    // trusted mode can omit those additional checks (trusted.hpp).
-#ifdef _WIN32
-    const bool is_windows = true;
-#else
-    const bool is_windows = false;
-#endif
-    const char *trusted_why = "";
-    const bool trusted = trusted_shader(g_vendor_id, is_windows, os::env("PS2_GPU_TRUSTED"), &trusted_why);
-    if (trusted) std::fprintf(stderr, "[gpu] draw program without additional Naga run-time checks (%s)\n", trusted_why);
     // All compiler lanes join before this module can be released.
     const auto module = std::unique_ptr<std::remove_pointer_t<At1HalShaderModule>, decltype([](At1HalShaderModule value) {
         at1HalShaderModuleRelease(value);
     })>(
-        trusted ? at1HalCompileTrustedShader(g_device, &md, At1HalShaderRuntimeChecks_None) : at1HalCompileShader(g_device, &md));
+        at1HalCompileShader(g_device, &md));
     if (!module) {
         std::fprintf(stderr, "[gpu] shader module creation failed on %s; refusing partial renderer\n", g_shader_backend);
         throw std::runtime_error("GPU shader module creation failed");
@@ -2226,14 +2071,12 @@ bool init(Mode m, const SurfaceTarget *target) {
     ensure_capacity();
 
     if (window_scene) {
-        hw::Context hc{g_device, g_queue, g_layout, g_scale, kNativeCanvasShader, true, post::drain, g_discrete_adapter};
-        // The canvas uses the checked native canvas shader. A trusted
-        // transfer module must never silently relax canvas runtime checks.
-        hc.startup_canvas_module=trusted ? nullptr : module.get();
+        hw::Context hc{g_device, g_layout, g_scale, kNativeCanvasShader, post::drain, g_discrete_adapter};
+        hc.startup_canvas_module=module.get();
         g_pc_scene = hw::scene_init(hc);
         if (!g_pc_scene) throw std::runtime_error("native PC scene initialization failed");
         hw::scene_visual_reset();
-        const auto authored_ready=hw::authored_scene_init(g_device,g_queue);
+        const auto authored_ready=hw::authored_scene_init(g_device);
         if (!authored_ready)
             throw std::runtime_error("native scene material pipeline initialization failed");
         const auto aspect = ::at1::camera::drawable_aspect(target ? int(target->width) : 0, target ? int(target->height) : 0, g_options.widescreen);
@@ -2423,38 +2266,48 @@ bool draw_battle_numbers(const State &state, const at1::battle_numbers::Draw &dr
 }
 
 namespace {
-bool make_window_ui_pipeline() {
-    if(g_window_pipeline)return true;
-    At1HalShaderModuleDescriptor md=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
-    md.code = view(kWindowUiShader);
-    const auto module=at1HalCompileShader(g_device,&md);
+bool create_surface_programs(const char *shader,At1HalDescriptorSetLayout bindings,
+        std::span<SurfacePrograms> programs,At1HalRenderPipeline SurfacePrograms::*slot,bool blending) {
+    auto module_desc=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+    module_desc.code=view(shader);
+    const auto module=at1HalCompileShader(g_device,&module_desc);
     if(!module)return false;
-    At1HalBindGroupLayoutEntry entries[3]={AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT,AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT,AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    auto layout_desc=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    layout_desc.descriptorSetLayoutCount=1;layout_desc.descriptorSetLayouts=&bindings;
+    const auto layout=at1HalDeviceCreatePipelineLayout(g_device,&layout_desc);
+    if(!layout) {at1HalShaderModuleRelease(module);return false;}
+    auto blend=AT1_HAL_BLEND_STATE_INIT;
+    blend.color.operation=blend.alpha.operation=At1HalBlendOperation_Add;
+    blend.color.srcFactor=At1HalBlendFactor_SrcAlpha;blend.color.dstFactor=At1HalBlendFactor_OneMinusSrcAlpha;
+    blend.alpha.srcFactor=At1HalBlendFactor_One;blend.alpha.dstFactor=At1HalBlendFactor_OneMinusSrcAlpha;
+    auto color=AT1_HAL_COLOR_TARGET_STATE_INIT;color.blend=blending ? &blend : nullptr;
+    auto fragment=AT1_HAL_FRAGMENT_STATE_INIT;
+    fragment.module=module;fragment.entryPoint=view("fs");fragment.targetCount=1;fragment.targets=&color;
+    auto descriptor=AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    descriptor.layout=layout;descriptor.vertex.module=module;descriptor.vertex.entryPoint=view("vs");
+    descriptor.fragment=&fragment;
+    bool ready=true;
+    for(auto &program:programs) {
+        color.format=program.format;
+        program.*slot=at1HalDeviceCreateRenderPipeline(g_device,&descriptor);
+        if(!(program.*slot)) {ready=false;break;}
+    }
+    at1HalPipelineLayoutRelease(layout);at1HalShaderModuleRelease(module);
+    return ready;
+}
+
+bool prepare_window_ui_programs(std::span<SurfacePrograms> programs) {
+    At1HalDescriptorSetLayoutEntry entries[3]={AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
     for(unsigned i=0;i<3;++i) {
         entries[i].binding=i;
         entries[i].visibility=i==2?At1HalShaderStage_Fragment:At1HalShaderStage_Vertex|At1HalShaderStage_Fragment;
         entries[i].buffer.type=i?At1HalBufferBindingType_ReadOnlyStorage:At1HalBufferBindingType_Uniform;
     }
     entries[0].buffer.minBindingSize=16;
-    At1HalBindGroupLayoutDescriptor ld=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;ld.entryCount=3;ld.entries=entries;
-    const auto layout=at1HalDeviceCreateBindGroupLayout(g_device,&ld);
-    if(!layout){at1HalShaderModuleRelease(module);return false;}
-    At1HalPipelineLayoutDescriptor pld=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pld.bindGroupLayoutCount=1;pld.bindGroupLayouts=&layout;
-    const auto pipeline_layout=at1HalDeviceCreatePipelineLayout(g_device,&pld);
-    if(!pipeline_layout){at1HalBindGroupLayoutRelease(layout);at1HalShaderModuleRelease(module);return false;}
-    At1HalBlendState blend=AT1_HAL_BLEND_STATE_INIT;
-    blend.color.operation=blend.alpha.operation=At1HalBlendOperation_Add;
-    blend.color.srcFactor=At1HalBlendFactor_SrcAlpha;blend.color.dstFactor=At1HalBlendFactor_OneMinusSrcAlpha;
-    blend.alpha.srcFactor=At1HalBlendFactor_One;blend.alpha.dstFactor=At1HalBlendFactor_OneMinusSrcAlpha;
-    At1HalColorTargetState color=AT1_HAL_COLOR_TARGET_STATE_INIT;color.format=g_surface_format;color.blend=&blend;
-    At1HalFragmentState fragment=AT1_HAL_FRAGMENT_STATE_INIT;fragment.module=module;fragment.entryPoint=view("fs");fragment.targetCount=1;fragment.targets=&color;
-    At1HalRenderPipelineDescriptor rd=AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
-    rd.layout=pipeline_layout;rd.vertex.module=module;rd.vertex.entryPoint=view("vs");rd.fragment=&fragment;
-    rd.primitive.topology=At1HalPrimitiveTopology_TriangleList;rd.primitive.cullMode=At1HalCullMode_None;
-    g_window_pipeline=at1HalDeviceCreateRenderPipeline(g_device,&rd);
-    at1HalPipelineLayoutRelease(pipeline_layout);at1HalShaderModuleRelease(module);
-    if(!g_window_pipeline){at1HalBindGroupLayoutRelease(layout);return false;}
-    g_window_layout=layout;return true;
+    auto descriptor=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+    descriptor.entryCount=std::size(entries);descriptor.entries=entries;
+    g_window_layout=at1HalDeviceCreateDescriptorSetLayout(g_device,&descriptor);
+    return g_window_layout && create_surface_programs(kWindowUiShader,g_window_layout,programs,&SurfacePrograms::window,true);
 }
 WindowReceipts encode_window_ui(At1HalRenderPass pass,const WindowPicture &window,
                                 at1::window_ui::FittedViewport fitted,std::uint64_t *content_key) {
@@ -2466,7 +2319,7 @@ WindowReceipts encode_window_ui(At1HalRenderPass pass,const WindowPicture &windo
        !g_window_pipeline || !window_fits_drawable(window.display) ||
        !at1::window_ui::same_display(window.display,at1::window_ui::display()))return receipts;
     std::optional<bool> previous_hud;
-    At1HalBindGroup previous_group{};
+    At1HalDescriptorSet previous_group{};
     const auto draw=[&](const WindowLayer &layer,unsigned draws) {
         if (!draws || !layer.gpu || !layer.gpu->group) return false;
         const bool hud=layer.packet.layer==at1::window_ui::Layer::hud;
@@ -2484,7 +2337,7 @@ WindowReceipts encode_window_ui(At1HalRenderPass pass,const WindowPicture &windo
             previous_hud=hud;
         }
         if(previous_group!=layer.gpu->group)
-            at1HalRenderPassSetBindGroup(pass,0,previous_group=layer.gpu->group,0,nullptr);
+            at1HalRenderPassSetDescriptorSet(pass,0,previous_group=layer.gpu->group,0,nullptr);
         g_window_payload_pool.record(layer.gpu.get());
         at1HalRenderPassDraw(pass,6,draws,0,*instances);
         known=known && layer.content_revision;
@@ -2537,10 +2390,10 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
             const auto draws=pending->packet.draws.size(),pixels=pending->packet.atlas.size();
             const auto draw_offset=draws*sizeof(at1::window_ui::Draw);
             const auto atlas_offset=pixels*sizeof(std::uint32_t);
-            at1HalQueueWriteBuffer(g_queue,pending->gpu->draws,draw_offset,packet.draws.data()+draws,draw_bytes-draw_offset);
+            at1HalUploadBuffer(g_device,pending->gpu->draws,draw_offset,packet.draws.data()+draws,draw_bytes-draw_offset);
             if(atlas_bytes>atlas_offset)
                 packet.atlas.visit(pixels,[&](std::size_t offset,std::span<const std::uint32_t> block){
-                    at1HalQueueWriteBuffer(g_queue,pending->gpu->atlas,offset*sizeof(std::uint32_t),block.data(),block.size_bytes());
+                    at1HalUploadBuffer(g_device,pending->gpu->atlas,offset*sizeof(std::uint32_t),block.data(),block.size_bytes());
                 });
             pending->packet=std::move(packet);
             pending->content_revision=++g_window_content_revision;return true;
@@ -2557,7 +2410,7 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
             const auto capacity=[&](std::size_t bytes,std::size_t floor) {
                 if(!pooled)return bytes;
                 // Window UI validity bounds both requested sizes well below
-                // size_t max. Round up for amortized growth, but never past WGPU.
+                // size_t max. Round up for amortized growth, but never past Vulkan.
                 return std::size_t(std::min<std::uint64_t>(std::bit_ceil(std::max(bytes,floor)),limit));
             };
             gpu.draw_capacity=capacity(draw_bytes,256);gpu.atlas_capacity=capacity(atlas_bytes,1024);
@@ -2569,20 +2422,20 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
             gpu.draws=buffer(gpu.draw_capacity,At1HalBufferUsage_Storage);
             gpu.atlas=buffer(gpu.atlas_capacity,At1HalBufferUsage_Storage);
             if(!gpu.surface || !gpu.draws || !gpu.atlas)return refuse("window-buffer-allocation");
-            At1HalBindGroupEntry entries[3]={AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+            At1HalDescriptorSetEntry entries[3]={AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
             const At1HalBuffer buffers[]{gpu.surface,gpu.draws,gpu.atlas};
             for(unsigned i=0;i<3;++i){entries[i].binding=i;entries[i].buffer=buffers[i];entries[i].size=AT1_HAL_WHOLE_SIZE;}
-            At1HalBindGroupDescriptor desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;desc.layout=g_window_layout;desc.entryCount=3;desc.entries=entries;
-            gpu.group=at1HalDeviceCreateBindGroup(g_device,&desc);
+            At1HalDescriptorSetDescriptor desc=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;desc.layout=g_window_layout;desc.entryCount=3;desc.entries=entries;
+            gpu.group=at1HalDeviceCreateDescriptorSet(g_device,&desc);
             if(!gpu.group)return refuse("window-group-allocation");
             if(pooled)g_window_payload_pool.remember(payload,completed);
         }
         auto &gpu=*payload;
         const float surface[]{float(current.drawable_width),float(current.drawable_height),float(canvas.space.width),float(canvas.space.height)};
-        at1HalQueueWriteBuffer(g_queue,gpu.surface,0,surface,sizeof surface);
-        at1HalQueueWriteBuffer(g_queue,gpu.draws,0,layer->packet.draws.data(),draw_bytes);
+        at1HalUploadBuffer(g_device,gpu.surface,0,surface,sizeof surface);
+        at1HalUploadBuffer(g_device,gpu.draws,0,layer->packet.draws.data(),draw_bytes);
         layer->packet.atlas.visit(0,[&](std::size_t offset,std::span<const std::uint32_t> block){
-            at1HalQueueWriteBuffer(g_queue,gpu.atlas,offset*sizeof(std::uint32_t),block.data(),block.size_bytes());
+            at1HalUploadBuffer(g_device,gpu.atlas,offset*sizeof(std::uint32_t),block.data(),block.size_bytes());
         });
         // A late/dropped source cannot overwrite a retained page. Once sealed
         // a layer is immutable; an encoded async job owns its references.
@@ -2688,10 +2541,6 @@ static bool draw_native_unclipped(const State &st, std::uint64_t attr, const Set
     reset_batch(); // discard the temporary shape; canonical queue is unchanged
     return true;
 }
-
-
-
-
 
 static std::optional<hw::ScenePartySprite> scene_party_sprite(const Vertex *v,unsigned primitive) {
     namespace packets = at1::hud_source;
@@ -3195,7 +3044,7 @@ void publish_surface(const ::at1::surface_resources::Turn &turn) {
 }
 
 static bool authored_scene_frontier() {
-    if (!g_pc_scene || g_mode==Mode::off || !hw::scene_authored_room()) return false;
+    if (!g_pc_scene || g_mode==Mode::off) return false;
     // Complete preceding native batches before appending the authored group.
     if (!g_batch.prims.empty())
         flush_all();
@@ -3235,12 +3084,10 @@ void wait_idle() {
     flush_all();
     submit();
     post::drain();
-    bool done = false;
-    At1HalQueueWorkDoneCallbackInfo cb = AT1_HAL_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
-    cb.callback = [](At1HalQueueWorkDoneStatus, At1HalStringView, void *flag) { *static_cast<bool *>(flag) = true; };
-    cb.userdata1 = &done;
-    at1HalQueueOnSubmittedWorkDone(g_queue, cb);
-    wait_until(done);
+    const auto submission=g_live_submissions.last;
+    if (submission) at1HalDevicePoll(g_device,true,&submission);
+    require_live_device();
+    g_live_submissions.collect();
 }
 
 #include "native_surface_capture.inc"
@@ -3265,12 +3112,19 @@ void stats() {
     for (int i = 0; i < kPipelines; ++i) std::fprintf(stderr, " %s %llu", kEntryPoints[i], static_cast<unsigned long long>(g_dispatches[i]));
     std::fprintf(stderr, "\n");
     std::fprintf(stderr, "[gpu] live submission limit=%u capture limit=%u oldest-fence waits=%llu partial-completions=%llu\n",
-                 LiveSubmissions::limit(), LiveSubmissions::capture_limit,
+                 LiveSubmissions::limit, LiveSubmissions::capture_limit,
                  static_cast<unsigned long long>(g_live_submissions.waits.load(std::memory_order_relaxed)),
                  static_cast<unsigned long long>(g_live_submissions.partial_retirements.load(std::memory_order_relaxed)));
     std::fprintf(stderr, "[gpu] mipmaps: %llu setups (%llu shapes) read levels above 0, %llu setups (%llu shapes) only pick the filter per pixel\n",
                  static_cast<unsigned long long>(g_mip_setups), static_cast<unsigned long long>(g_mip_shapes), static_cast<unsigned long long>(g_filter_setups),
                  static_cast<unsigned long long>(g_filter_shapes));
+}
+
+namespace {
+// Waiting for an available FIFO image stays off the render and submit
+// owners. Only the render owner touches live credits or presents.
+
+
 }
 
 void configure_surface() {
@@ -3290,19 +3144,21 @@ void configure_surface() {
             exit_failed_presentation();
         }
         At1HalSurfaceCapabilities caps=AT1_HAL_SURFACE_CAPABILITIES_INIT;
-        if (!surface_capabilities(g_adapter,caps)) {
+        if (!surface_capabilities(g_device,caps)) {
             at1HalSurfaceCapabilitiesFreeMembers(caps);
             ::ps2::terminal_log::report("%s","[gpu] recreated surface is incompatible with the active Vulkan adapter\n");
             exit_failed_presentation();
         }
         const auto formats=std::span(caps.formats,caps.formatCount);
         if (std::find(formats.begin(),formats.end(),g_surface_format)==formats.end()) {
-            g_surface_format=caps.formats[0];
-            for (const auto format:formats)
-                if (format==At1HalTextureFormat_BGRA8Unorm || format==At1HalTextureFormat_RGBA8Unorm) {
-                    g_surface_format=format;
-                    break;
+            g_surface_format=At1HalTextureFormat_Undefined;
+            for(const auto format:formats) {
+                if(std::ranges::find(g_surface_programs,format,&SurfacePrograms::format)==g_surface_programs.end())continue;
+                if(g_surface_format==At1HalTextureFormat_Undefined)g_surface_format=format;
+                if(format==At1HalTextureFormat_BGRA8Unorm || format==At1HalTextureFormat_RGBA8Unorm) {
+                    g_surface_format=format;break;
                 }
+            }
             format_changed=true;
         }
         const auto modes=std::span(caps.presentModes,caps.presentModeCount);
@@ -3310,8 +3166,8 @@ void configure_surface() {
             g_present_mode=choose_surface_mode(caps,0,true);
         g_present_capture.configure(caps.usages,g_surface_format);
         at1HalSurfaceCapabilitiesFreeMembers(caps);
-        if (g_present_mode==At1HalPresentMode_Undefined) {
-            ::ps2::terminal_log::report("%s","[gpu] recreated Vulkan surface has no compatible presentation mode\n");
+        if (g_present_mode==At1HalPresentMode_Undefined || g_surface_format==At1HalTextureFormat_Undefined) {
+            ::ps2::terminal_log::report("%s","[gpu] recreated Vulkan surface is outside the initialized output contract\n");
             exit_failed_presentation();
         }
     }
@@ -3337,8 +3193,8 @@ void configure_surface() {
     if (g_frame_latency) config.maximumFrameLatency = g_frame_latency;
     require_live_device();
     at1HalSurfaceConfigure(g_surface, &config);
-    if (format_changed && !build_surface_pipelines()) {
-        ::ps2::terminal_log::report("%s","[gpu] cannot rebuild presentation pipelines for the recreated surface\n");
+    if (format_changed && !select_surface_programs()) {
+        ::ps2::terminal_log::report("%s","[gpu] recreated surface has no prepared presentation program\n");
         exit_failed_presentation();
     }
 }
@@ -3433,7 +3289,7 @@ bool attach_surface(const SurfaceTarget &target) {
     post::drain();
     if (!prepare_surface(target)) return false;
     At1HalSurfaceCapabilities caps = AT1_HAL_SURFACE_CAPABILITIES_INIT;
-    if (!surface_capabilities(g_adapter, caps)) {
+    if (!surface_capabilities(g_device, caps)) {
         at1HalSurfaceCapabilitiesFreeMembers(caps);
         at1HalSurfaceRelease(g_surface);
         g_surface = nullptr;
@@ -3472,79 +3328,23 @@ bool attach_surface(const SurfaceTarget &target) {
         std::fprintf(stderr, "[gpu] presenting with %s (the surface offers %s), frame latency %s\n", present_mode_name(g_present_mode), offers.c_str(),
                      g_frame_latency ? std::to_string(g_frame_latency).c_str() : "default");
     }
+    const bool programs_ready=!g_surface_programs.empty() ||
+        prepare_surface_programs(std::span(caps.formats,caps.formatCount));
     at1HalSurfaceCapabilitiesFreeMembers(caps);
+    if(!programs_ready || !select_surface_programs())return false;
+    if(!prepare_overlay_resources(1u<<20))return false;
     g_surface_width = target.width;
     g_surface_height = target.height;
     configure_surface();
 
-    return build_surface_pipelines();
+    return true;
 }
 
-static bool build_surface_pipelines() {
-    At1HalShaderModuleDescriptor md = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
-    md.code = view(kBlitShader);
-    At1HalShaderModule module = at1HalCompileShader(g_device, &md);
-    At1HalBindGroupLayoutEntry le[2] = {AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT, AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
-    le[0].binding=1;le[0].visibility=At1HalShaderStage_Fragment;le[0].buffer.type=At1HalBufferBindingType_Uniform;
-    le[1].binding=2;le[1].visibility=At1HalShaderStage_Fragment;
-    le[1].texture.sampleType=At1HalTextureSampleType_UnfilterableFloat;
-    le[1].texture.viewDimension=At1HalTextureViewDimension_2D;
-    At1HalBindGroupLayoutDescriptor ld=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-    ld.entryCount=2;ld.entries=le;
-    At1HalBindGroupLayout layout=at1HalDeviceCreateBindGroupLayout(g_device,&ld);
-    At1HalPipelineLayoutDescriptor pld = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-    pld.bindGroupLayoutCount = 1;
-    pld.bindGroupLayouts = &layout;
-    At1HalPipelineLayout pipeline_layout = at1HalDeviceCreatePipelineLayout(g_device, &pld);
-    At1HalColorTargetState color = AT1_HAL_COLOR_TARGET_STATE_INIT;
-    color.format = g_surface_format;
-    At1HalFragmentState fragment = AT1_HAL_FRAGMENT_STATE_INIT;
-    fragment.module = module;
-    fragment.entryPoint = view("fs");
-    fragment.targetCount = 1;
-    fragment.targets = &color;
-    At1HalRenderPipelineDescriptor rd = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
-    rd.layout = pipeline_layout;
-    rd.vertex.module = module;
-    rd.vertex.entryPoint = view("vs");
-    rd.fragment = &fragment;
-    if (g_blit) at1HalRenderPipelineRelease(g_blit);
-    g_blit = at1HalDeviceCreateRenderPipeline(g_device, &rd);
-    at1HalShaderModuleRelease(module);
-    at1HalPipelineLayoutRelease(pipeline_layout);
-    if (!g_blit_params) g_blit_params = make_buffer(32, At1HalBufferUsage_Uniform | At1HalBufferUsage_CopyDst);
-    g_blit_valid = false;
-    if (g_blit_layout) at1HalBindGroupLayoutRelease(g_blit_layout);
-    g_blit_layout = layout;
-    if (!g_blit || !g_blit_params) {
-        std::fprintf(stderr,"[gpu] surface attach refused: blit pipeline creation failed\n");
-        return false;
-    }
-    // The first authored HUD must not compile shaders inside a queue message.
-    // Resolve the attachment format and prepare both window compositors here.
-    if (g_window_format != g_surface_format) {
-        // Only the attachment format changes. Identical descriptor layouts
-        // keep the retained HUD buffers, their source snapshots and receipts
-        // valid across native surface recreation.
-        if (g_window_pipeline) at1HalRenderPipelineRelease(g_window_pipeline);
-        if (g_window_layout) at1HalBindGroupLayoutRelease(g_window_layout);
-        g_window_pipeline = nullptr;
-        g_window_layout = nullptr;
-        g_window_format = g_surface_format;
-    }
-    const auto begin = std::chrono::steady_clock::now();
-    const bool window_ready = make_window_ui_pipeline();
-    const auto ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
-    std::fprintf(stderr,"[gpu] window UI pipeline prepared in %.2f ms (%s)\n",ms,window_ready ? "ready" : "unavailable");
-    if (!window_ready || !rebuild_overlay_pipeline()) return false;
-    // Prepare the settings compositor before its first open, without
-    // discarding retained overlay resources during a WSI format change.
-    const auto overlay_begin=std::chrono::steady_clock::now();
-    const bool overlay_ready=prepare_overlay_resources(1u<<20);
-    std::fprintf(stderr,"[gpu] settings overlay prepared in %.2f ms (%s)\n",
-        std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-overlay_begin).count(),
-        overlay_ready ? "ready" : "unavailable");
-    return true;
+static bool select_surface_programs() {
+    const auto program=std::ranges::find(g_surface_programs,g_surface_format,&SurfacePrograms::format);
+    if(program==g_surface_programs.end())return false;
+    g_blit=program->blit;g_window_pipeline=program->window;g_overlay.pipeline=program->overlay;
+    return g_blit && g_window_pipeline && g_overlay.pipeline;
 }
 
 void resize_surface(std::uint32_t width, std::uint32_t height) {
@@ -3570,7 +3370,7 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
     if (!window_scene_extents_fit(width, height, checked)) return "Render scale exceeds GPU limits";
     if (surface_recovery_pending()) configure_surface();
     At1HalSurfaceCapabilities caps=AT1_HAL_SURFACE_CAPABILITIES_INIT;
-    const auto mode=surface_capabilities(g_adapter,caps) ? choose_surface_mode(caps,present_mode,present_mode==g_boot_present_request)
+    const auto mode=surface_capabilities(g_device,caps) ? choose_surface_mode(caps,present_mode,present_mode==g_boot_present_request)
                                                         : At1HalPresentMode_Undefined;
     at1HalSurfaceCapabilitiesFreeMembers(caps);
     if (mode==At1HalPresentMode_Undefined) return "Presentation mode not supported by this surface";
@@ -3721,7 +3521,6 @@ static void audit_scene(std::uint64_t frame, bool sealed, bool non_movie_source,
                  unsigned(non_movie_source), detail[0], detail[1], detail[2], detail[3], detail[4], detail[5], reason);
 }
 
-
 void advance_blank_source(::at1::camera::AspectRatio next_aspect) {
     if (!g_pc_scene || g_hardware_scene_aspect == next_aspect) return;
     // Finish preceding work in its old chart even if a blank scanout has no
@@ -3746,11 +3545,11 @@ bool seal_pc_scene(const DisplaySource &src,native_video::Rect rect,std::uint32_
     bool sealed=false;
     if (scene_extent_fits(produced) && g_blit_layout) {
         hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-        At1HalBindGroup group=nullptr;
+        At1HalDescriptorSet group=nullptr;
         auto owned=hw::scene_seal_texture([](At1HalTextureView view,void *out) {
-            auto &result=*static_cast<At1HalBindGroup *>(out);
+            auto &result=*static_cast<At1HalDescriptorSet *>(out);
             if (g_scene_texture.group && g_scene_texture.texture.view==view) {
-                at1HalBindGroupAddRef(g_scene_texture.group);result=g_scene_texture.group;
+                at1HalDescriptorSetAddRef(g_scene_texture.group);result=g_scene_texture.group;
             } else result=make_blit_group(view);
             return result!=nullptr;
         },&group);
@@ -3760,7 +3559,7 @@ bool seal_pc_scene(const DisplaySource &src,native_video::Rect rect,std::uint32_
             g_scene_texture={std::move(owned),group};
             blit[0]=produced.width;blit[1]=produced.height;blit[2]=blit[3]=blit[4]=0;
             g_picture.texture_scene=true;sealed=true;
-        } else if (group) at1HalBindGroupRelease(group);
+        } else if (group) at1HalDescriptorSetRelease(group);
     }
     if (!sealed) retire_scene_texture();
     if (audit) audit_scene(source_frame,sealed,non_movie_source,blit,
@@ -3894,23 +3693,13 @@ fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
 }
 )";
 
-// Optional presentation resources: a rejected allocation is not a failure
-// to initialize the machine. This scope owns everything until commit.
+// A panel resize publishes its new buffer and descriptor together.
 struct OverlayAllocation {
-    At1HalShaderModule module{};
-    At1HalPipelineLayout pipeline_layout{};
-    At1HalRenderPipeline pipeline{};
-    At1HalBindGroupLayout layout{};
-    At1HalBindGroup group{};
-    At1HalBuffer rect{},pixels{};
+    At1HalDescriptorSet group{};
+    At1HalBuffer pixels{};
     ~OverlayAllocation() {
-        if (group) at1HalBindGroupRelease(group);
-        if (pixels) at1HalBufferRelease(pixels);
-        if (rect) at1HalBufferRelease(rect);
-        if (pipeline) at1HalRenderPipelineRelease(pipeline);
-        if (pipeline_layout) at1HalPipelineLayoutRelease(pipeline_layout);
-        if (layout) at1HalBindGroupLayoutRelease(layout);
-        if (module) at1HalShaderModuleRelease(module);
+        if(group)at1HalDescriptorSetRelease(group);
+        if(pixels)at1HalBufferRelease(pixels);
     }
 };
 
@@ -3920,98 +3709,63 @@ At1HalBuffer make_optional_overlay_buffer(std::uint64_t size,At1HalBufferUsage u
     return at1HalDeviceCreateBuffer(g_device,&desc);
 }
 
-bool make_overlay_pipeline(OverlayAllocation &pending,bool allocate_rect=true) {
-    At1HalShaderModuleDescriptor md = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
-    md.code = view(kOverlayShader);
-    pending.module = at1HalCompileShader(g_device, &md);
-    if (!pending.module) return false;
-    At1HalBindGroupLayoutEntry le[2] = {AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT, AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
-    le[0].binding = 0;
-    le[0].visibility = At1HalShaderStage_Fragment;
-    le[0].buffer.type = At1HalBufferBindingType_ReadOnlyStorage;
-    le[1].binding = 1;
-    le[1].visibility = At1HalShaderStage_Fragment;
-    le[1].buffer.type = At1HalBufferBindingType_Uniform;
-    At1HalBindGroupLayoutDescriptor ld = AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-    ld.entryCount = 2;
-    ld.entries = le;
-    pending.layout = at1HalDeviceCreateBindGroupLayout(g_device, &ld);
-    if (!pending.layout) return false;
-    At1HalPipelineLayoutDescriptor pld = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-    pld.bindGroupLayoutCount = 1;
-    pld.bindGroupLayouts = &pending.layout;
-    pending.pipeline_layout = at1HalDeviceCreatePipelineLayout(g_device, &pld);
-    if (!pending.pipeline_layout) return false;
-    At1HalBlendState blend = AT1_HAL_BLEND_STATE_INIT;
-    blend.color.operation = At1HalBlendOperation_Add;
-    blend.color.srcFactor = At1HalBlendFactor_SrcAlpha;
-    blend.color.dstFactor = At1HalBlendFactor_OneMinusSrcAlpha;
-    blend.alpha.operation = At1HalBlendOperation_Add;
-    blend.alpha.srcFactor = At1HalBlendFactor_One;
-    blend.alpha.dstFactor = At1HalBlendFactor_OneMinusSrcAlpha;
-    At1HalColorTargetState color = AT1_HAL_COLOR_TARGET_STATE_INIT;
-    color.format = g_surface_format;
-    color.blend = &blend;
-    At1HalFragmentState fragment = AT1_HAL_FRAGMENT_STATE_INIT;
-    fragment.module = pending.module;
-    fragment.entryPoint = view("fs");
-    fragment.targetCount = 1;
-    fragment.targets = &color;
-    At1HalRenderPipelineDescriptor rd = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
-    rd.layout = pending.pipeline_layout;
-    rd.vertex.module = pending.module;
-    rd.vertex.entryPoint = view("vs");
-    rd.fragment = &fragment;
-    pending.pipeline = at1HalDeviceCreateRenderPipeline(g_device, &rd);
-    if (!pending.pipeline) return false;
-    if (allocate_rect)
-        pending.rect = make_optional_overlay_buffer(16,At1HalBufferUsage_Uniform|At1HalBufferUsage_CopyDst);
-    return !allocate_rect || pending.rect != nullptr;
-}
-
 bool prepare_overlay_resources(std::uint64_t bytes) {
-    if (!g_device || !g_surface || !bytes) return false;
+    if (!g_device || !g_surface || !g_overlay.pipeline || !bytes) return false;
     const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize);
     if (bytes>limit) return false;
-    const bool new_pipeline=!g_overlay.pipeline || g_overlay.format!=g_surface_format;
-    if (new_pipeline || bytes>g_overlay.capacity || !g_overlay.group) {
+    if (bytes>g_overlay.capacity || !g_overlay.group) {
         // Commit the replacement only when every native resource exists.
         OverlayAllocation pending;
-        if (new_pipeline && !make_overlay_pipeline(pending)) return false;
         const auto capacity=std::min(limit,std::max<std::uint64_t>(bytes,1u<<20));
         pending.pixels=make_optional_overlay_buffer(capacity,At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst);
         if (!pending.pixels) return false;
-        At1HalBindGroupEntry be[2] = {AT1_HAL_BIND_GROUP_ENTRY_INIT, AT1_HAL_BIND_GROUP_ENTRY_INIT};
+        At1HalDescriptorSetEntry be[2] = {AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT, AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
         be[0].binding=0;be[0].buffer=pending.pixels;be[0].size=AT1_HAL_WHOLE_SIZE;
-        be[1].binding=1;be[1].buffer=new_pipeline?pending.rect:g_overlay.rect;be[1].size=16;
-        auto bd=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
-        bd.layout=new_pipeline?pending.layout:g_overlay.layout;bd.entryCount=2;bd.entries=be;
-        pending.group=at1HalDeviceCreateBindGroup(g_device,&bd);
+        be[1].binding=1;be[1].buffer=g_overlay.rect;be[1].size=16;
+        auto bd=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+        bd.layout=g_overlay.layout;bd.entryCount=2;bd.entries=be;
+        pending.group=at1HalDeviceCreateDescriptorSet(g_device,&bd);
         if (!pending.group) return false;
         std::swap(g_overlay.group,pending.group);
         std::swap(g_overlay.pixels,pending.pixels);
         g_overlay.capacity=capacity;
-        if (new_pipeline) {
-            std::swap(g_overlay.pipeline,pending.pipeline);
-            std::swap(g_overlay.layout,pending.layout);
-            std::swap(g_overlay.rect,pending.rect);
-            g_overlay.format=g_surface_format;
-        }
     }
     return true;
 }
 
 }  // namespace
 
-static bool rebuild_overlay_pipeline() {
-    if (!g_overlay.pipeline || g_overlay.format==g_surface_format) return true;
-    OverlayAllocation pending;
-    if (!make_overlay_pipeline(pending,false)) return false;
-    // The overlay's pixel/rectangle buffers and compatible descriptor set
-    // still describe the exact visible menu. Replace only its target pipeline.
-    std::swap(g_overlay.pipeline,pending.pipeline);
-    std::swap(g_overlay.layout,pending.layout);
-    g_overlay.format=g_surface_format;
+static bool prepare_surface_programs(std::span<const At1HalTextureFormat> formats) {
+    for(const auto format:formats)
+        if(std::ranges::find(g_surface_programs,format,&SurfacePrograms::format)==g_surface_programs.end())
+            g_surface_programs.push_back({format});
+    At1HalDescriptorSetLayoutEntry blit[2]={AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
+    blit[0].binding=1;blit[0].visibility=At1HalShaderStage_Fragment;blit[0].buffer.type=At1HalBufferBindingType_Uniform;
+    blit[1].binding=2;blit[1].visibility=At1HalShaderStage_Fragment;
+    blit[1].texture.sampleType=At1HalTextureSampleType_UnfilterableFloat;
+    blit[1].texture.viewDimension=At1HalTextureViewDimension_2D;
+    auto layout=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;layout.entryCount=std::size(blit);layout.entries=blit;
+    g_blit_layout=at1HalDeviceCreateDescriptorSetLayout(g_device,&layout);
+    At1HalDescriptorSetLayoutEntry overlay[2]={AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
+    overlay[0].binding=0;overlay[0].visibility=At1HalShaderStage_Fragment;overlay[0].buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
+    overlay[1].binding=1;overlay[1].visibility=At1HalShaderStage_Fragment;overlay[1].buffer.type=At1HalBufferBindingType_Uniform;
+    layout.entryCount=std::size(overlay);layout.entries=overlay;
+    g_overlay.layout=at1HalDeviceCreateDescriptorSetLayout(g_device,&layout);
+    if(!g_blit_layout || !g_overlay.layout)return false;
+    const auto started=std::chrono::steady_clock::now();
+    auto blit_programs=std::async(std::launch::async,[] {
+        return create_surface_programs(kBlitShader,g_blit_layout,g_surface_programs,&SurfacePrograms::blit,false);
+    });
+    auto window_programs=std::async(std::launch::async,[] {return prepare_window_ui_programs(g_surface_programs);});
+    const bool overlay_ready=create_surface_programs(kOverlayShader,g_overlay.layout,g_surface_programs,&SurfacePrograms::overlay,true);
+    const bool blit_ready=blit_programs.get(),window_ready=window_programs.get();
+    if(!blit_ready || !window_ready || !overlay_ready)return false;
+    g_blit_params=make_buffer(32,At1HalBufferUsage_Uniform|At1HalBufferUsage_CopyDst);
+    post::g_blit_valid=false;
+    g_overlay.rect=make_optional_overlay_buffer(16,At1HalBufferUsage_Uniform|At1HalBufferUsage_CopyDst);
+    if(!g_blit_params || !g_overlay.rect)return false;
+    std::fprintf(stderr,"[gpu] surface programs=%zu prepared in %.2f ms\n",g_surface_programs.size()*3,
+        std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count());
     return true;
 }
 
@@ -4028,9 +3782,9 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
     if (texels>limit/4) { hide(); return; }
     const std::uint64_t bytes=texels*4;
     if (!prepare_overlay_resources(bytes)) { hide(); return; }
-    at1HalQueueWriteBuffer(g_queue,g_overlay.pixels,0,rgba,bytes);
+    at1HalUploadBuffer(g_device,g_overlay.pixels,0,rgba,bytes);
     const std::uint32_t rect[4]={x,y,width,height};
-    at1HalQueueWriteBuffer(g_queue,g_overlay.rect,0,rect,sizeof rect);
+    at1HalUploadBuffer(g_device,g_overlay.rect,0,rect,sizeof rect);
     at1::VisualContent content;
     content.add(rect);content.bytes(std::as_bytes(std::span(rgba,std::size_t(texels))));
     g_overlay.content_key=content.key();
@@ -4157,7 +3911,7 @@ PictureAdmission present_visual(bool exact_time) {
     // game time for the complete image, including all skeleton joints.
     const auto sample=visual::clock.sample(PresentationClock::now(),!exact_time);
     VisualSceneOutput::Recording recording;
-    At1HalBindGroup group=g_scene_texture.group;
+    At1HalDescriptorSet group=g_scene_texture.group;
     const auto encode_begin=PresentationClock::now();
     if (visual::output && visual::output->available()) {
         visual::output->ensure_banks(visual::completed(),[](At1HalTextureView texture) {
@@ -4167,15 +3921,20 @@ PictureAdmission present_visual(bool exact_time) {
         if (!recording) throw std::runtime_error("visual scene recording failed");
         group=visual::output->group(recording.target);
     }
-    VisualSceneOutput::Encoder image_encoder(recording ? recording.encoder.release() : at1HalBeginEncoding(g_device,nullptr));
+    VisualSceneOutput::Encoder image_encoder(recording ? recording.encoder.release() : at1HalBeginEncoding(g_device));
     if (!image_encoder || !group) throw std::runtime_error("visual presentation has no owned image");
     std::uint32_t words[8];
     retained_blit_words(g_picture,words);
-    write_picture_uniform(words);
-    g_present_texture=drawable.texture;
+    post::write_picture_uniform(words);
+    if (recording.target) {
+        const auto color=recording.target->views().color;
+        // The display samples the scene just rendered in this command
+        // buffer. Publish the attachment-to-sampled dependency before the
+        // swapchain scope opens; Vulkan cannot insert it inside that scope.
+        at1HalEncoderPrepareReads(image_encoder.get(),0,nullptr,1,&color);
+    }
     auto content=recording.scene ? recording.scene->content_key() : 0;
-    g_encoded_window_receipts=encode_picture(image_encoder.get(),view,g_picture,words,group,content);
-    g_present_texture=nullptr;
+    g_encoded_window_receipts=encode_picture(image_encoder.get(),drawable.texture,view,g_picture,words,group,content);
     const auto pending=g_pending_present_source.exchange(0);
     const auto frame=std::uint64_t(native_pointer_source_frame(pending));
     desktop_input::VisualCamera camera;
@@ -4220,7 +3979,7 @@ PictureAdmission present_visual(bool exact_time) {
         session_timing::session.visual_presented(visual::rendered,sample.epoch,
             content,submitted_at,returned_at);
     }
-    if (g_present_capture.pending()) g_present_capture.complete(g_device,shown);
+    if (g_present_capture.pending()) g_present_capture.complete(g_device,index,shown);
     at1HalTextureViewRelease(view);
     at1HalTextureRelease(drawable.texture);
     poll_finished_present<true>();
@@ -4292,7 +4051,7 @@ static void shutdown_native(bool process_exit) noexcept {
     g_capture_readback.reset();
     g_layered_ink={};
     reset_batch();
-    if (g_present_capture.pending()) g_present_capture.complete(g_device,false);
+    if (g_present_capture.pending()) g_present_capture.complete(g_device,0,false);
     g_present_capture.discard_all("renderer stopped");
     hw::authored_scene_device_reset();
     hw::scene_shutdown(!process_exit);
@@ -4301,32 +4060,27 @@ static void shutdown_native(bool process_exit) noexcept {
     const auto release=[](auto &handle,auto destroy) {
         if (handle) destroy(std::exchange(handle,nullptr));
     };
-    release(g_overlay.group,at1HalBindGroupRelease);
-    release(g_overlay.pipeline,at1HalRenderPipelineRelease);
-    release(g_overlay.layout,at1HalBindGroupLayoutRelease);
+    for(auto &program:g_surface_programs)
+        for(auto *handle:{&program.blit,&program.window,&program.overlay})release(*handle,at1HalRenderPipelineRelease);
+    g_surface_programs.clear();g_blit=g_window_pipeline=g_overlay.pipeline=nullptr;
+    release(g_overlay.group,at1HalDescriptorSetRelease);
+    release(g_overlay.layout,at1HalDescriptorSetLayoutRelease);
     release(g_overlay.pixels,at1HalBufferRelease);
     release(g_overlay.rect,at1HalBufferRelease);
-    release(g_window_pipeline,at1HalRenderPipelineRelease);
-    release(g_window_layout,at1HalBindGroupLayoutRelease);
-    release(g_blit,at1HalRenderPipelineRelease);
-    release(g_blit_layout,at1HalBindGroupLayoutRelease);
+    release(g_window_layout,at1HalDescriptorSetLayoutRelease);
+    release(g_blit_layout,at1HalDescriptorSetLayoutRelease);
     release(g_blit_params,at1HalBufferRelease);
-    release(g_group,at1HalBindGroupRelease);
-    release(g_layout,at1HalBindGroupLayoutRelease);
+    release(g_group,at1HalDescriptorSetRelease);
+    release(g_layout,at1HalDescriptorSetLayoutRelease);
     for (auto *buffer:{&g_params,&g_data,&g_cache}) release(*buffer,at1HalBufferRelease);
     if (g_surface) at1HalSurfaceUnconfigure(g_surface);
     release(g_surface,at1HalSurfaceRelease);
-    release(g_queue,at1HalQueueRelease);
     release(g_device,at1HalDeviceRelease);
-    release(g_adapter,at1HalAdapterRelease);
-    release(g_instance,at1HalContextRelease);
+    release(g_instance,at1HalInstanceRelease);
     g_pc_scene=false;
     g_mode=g_current_mode=Mode::off;
 }
 
 void shutdown() noexcept { shutdown_native(false); }
 
-
 }
-
-

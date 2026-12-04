@@ -46,52 +46,16 @@ pub(super) unsafe fn texture_barrier(
         &vk::DependencyInfo::default().image_memory_barriers(&barriers),
     );
 }
-pub(super) unsafe fn clear_image(
-    raw: &ash::Device,
-    command: vk::CommandBuffer,
-    texture: &Texture,
-    mut range: vk::ImageSubresourceRange,
-    from: TextureState,
-    aspects: vk::ImageAspectFlags,
-) -> TextureState {
-    let to = image_access(
-        vk::PipelineStageFlags2::CLEAR,
-        vk::AccessFlags2::TRANSFER_WRITE,
-        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-    );
-    texture_barrier(raw, command, texture, range, from, to);
-    range.aspect_mask = aspects;
-    if aspects.intersects(vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL) {
-        raw.cmd_clear_depth_stencil_image(
-            command,
-            texture.raw,
-            to.layout,
-            &vk::ClearDepthStencilValue {
-                depth: 0.0,
-                stencil: 0,
-            },
-            &[range],
-        );
-    } else {
-        raw.cmd_clear_color_image(
-            command,
-            texture.raw,
-            to.layout,
-            &vk::ClearColorValue { uint32: [0; 4] },
-            &[range],
-        );
-    }
-    to
-}
-
 impl Encoder {
-    pub(super) fn outside_pass(&self) -> Option<parking_lot::MutexGuard<'_, EncoderState>> {
-        let mut state = self.state.lock();
+    pub(super) unsafe fn state_mut(&self) -> &mut EncoderState {
+        &mut *self.state.get()
+    }
+    pub(super) unsafe fn outside_pass(&self) -> Option<&mut EncoderState> {
+        let state = self.state_mut();
         if state.native.is_some() && !state.active && !state.failed {
             return Some(state);
         }
         state.failed = true;
-        drop(state);
         fail(
             &self.device,
             "Command requires a recording encoder outside a pass",
@@ -108,141 +72,69 @@ impl EncoderState {
     }
     pub(super) unsafe fn use_buffer(
         &mut self,
-        buffer: &Arc<Buffer>,
+        buffer: &Buffer,
         mut next: BufferState,
-        full_overwrite: bool,
     ) {
         let native = self.native.as_mut().unwrap();
-        let key = Arc::as_ptr(buffer) as usize;
+        let key = buffer as *const Buffer as usize;
         if let Some(old) = native.buffers.get_mut(&key) {
+            if writes(old.last.access) && !writes(next.access) {
+                let boundary = buffer.boundary();
+                next.stage |= boundary.stage;
+                next.access |= boundary.access;
+            }
             if buffer_hazard(old.last, next) {
                 buffer_barrier(&self.raw, native.command, buffer, old.last, next);
             } else {
                 next.stage |= old.last.stage;
                 next.access |= old.last.access;
-                if !writes(old.first.access) {
-                    old.first.stage |= next.stage;
-                    old.first.access |= next.access;
-                }
             }
             old.last = next;
         } else {
-            native.buffers.insert(
-                key,
-                BufferUse {
-                    buffer: buffer.clone(),
-                    first: next,
-                    last: next,
-                    first_initializes: full_overwrite,
-                },
-            );
+            // Earlier lists published their writes to the declared read scopes.
+            // Only a new writer needs to order those outstanding readers here.
+            if writes(next.access) {
+                buffer_barrier(&self.raw, native.command, buffer, buffer.boundary(), next);
+            }
+            native.buffers.insert(key, BufferUse { buffer: retain(buffer), last: next, render_scope: 0 });
         }
     }
     pub(super) unsafe fn use_texture(
         &mut self,
-        texture: &Arc<Texture>,
+        texture: &Texture,
         range: vk::ImageSubresourceRange,
         next: TextureState,
-        overwritten: vk::ImageAspectFlags,
     ) {
-        if texture.surface_is_retired() {
-            self.failed = true;
-            fail(
-                &texture.device,
-                "Command refers to a retired swapchain image",
-            );
-            return;
-        }
         let native = self.native.as_mut().unwrap();
         for mip in range.base_mip_level..range.base_mip_level + range.level_count {
             for layer in range.base_array_layer..range.base_array_layer + range.layer_count {
-                let key = (Arc::as_ptr(texture) as usize, mip, layer);
-                let needed = range.aspect_mask & !overwritten;
-                let discarded = native
-                    .textures
-                    .get(&key)
-                    .map_or(vk::ImageAspectFlags::empty(), |old| {
-                        old.discarded_after & needed
-                    });
-                if !discarded.is_empty() {
-                    let mut old = native.textures.remove(&key).unwrap();
-                    let command = native.command;
-                    match queue::initialize_image(
-                        &texture.device,
-                        native,
-                        &old,
-                        old.last,
-                        discarded,
-                        command,
-                    ) {
-                        Ok(initialized) => old.last = initialized,
-                        Err(message) => {
-                            native.textures.insert(key, old);
-                            self.failed = true;
-                            fail(&texture.device, message);
-                            return;
+                let key = (texture as *const Texture as usize, mip, layer);
+                let old = match native.textures.entry(key) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        let mut entry = texture.entry();
+                        if texture.is_surface() {
+                            entry.stage = next.stage;
+                            native.acquired_images.push(key.0);
                         }
+                        slot.insert(TextureUse { texture: retain(texture), mip, layer,
+                            first_stage: next.stage, last: entry, render_scope: 0 })
                     }
-                    native.textures.insert(key, old);
+                };
+                let mut next = next;
+                if writes(old.last.access) && !writes(next.access) {
+                    let boundary = texture.boundary();
+                    next.stage |= boundary.stage;
+                    next.access |= boundary.access;
                 }
-                if let Some(old) = native.textures.get_mut(&key) {
-                    old.initialize_before |= needed & !old.initialized_after & !old.discarded_after;
-                    old.initialized_after |= range.aspect_mask;
-                    old.discarded_after &= !range.aspect_mask;
-                    let mut next = next;
-                    if image_hazard(old.last, next) {
-                        texture_barrier(
-                            &self.raw,
-                            native.command,
-                            texture,
-                            image_range(texture, mip, layer),
-                            old.last,
-                            next,
-                        );
-                    } else {
-                        next.stage |= old.last.stage;
-                        next.access |= old.last.access;
-                        if old.first.layout == next.layout && !writes(old.first.access) {
-                            old.first.stage |= next.stage;
-                            old.first.access |= next.access;
-                        }
-                    }
-                    old.last = next;
+                if image_hazard(old.last, next) {
+                    texture_barrier(&self.raw, native.command, texture,
+                        image_range(texture, mip, layer), old.last, next);
                 } else {
-                    native.textures.insert(
-                        key,
-                        TextureUse {
-                            texture: texture.clone(),
-                            mip,
-                            layer,
-                            first: next,
-                            last: next,
-                            initialize_before: needed,
-                            initialized_after: range.aspect_mask,
-                            discarded_after: vk::ImageAspectFlags::empty(),
-                        },
-                    );
+                    next.stage |= old.last.stage;
+                    next.access |= old.last.access;
                 }
-            }
-        }
-    }
-    pub(super) fn discard(
-        &mut self,
-        texture: &Arc<Texture>,
-        range: vk::ImageSubresourceRange,
-        aspects: vk::ImageAspectFlags,
-    ) {
-        let native = self.native.as_mut().unwrap();
-        for mip in range.base_mip_level..range.base_mip_level + range.level_count {
-            for layer in range.base_array_layer..range.base_array_layer + range.layer_count {
-                if let Some(old) =
-                    native
-                        .textures
-                        .get_mut(&(Arc::as_ptr(texture) as usize, mip, layer))
-                {
-                    old.initialized_after &= !aspects;
-                    old.discarded_after |= aspects;
-                }
+                old.last = next;
             }
         }
     }
@@ -250,7 +142,41 @@ impl EncoderState {
         if self.failed || self.active {
             return Err(vk::Result::ERROR_VALIDATION_FAILED_EXT);
         }
-        let native = self.native.take().unwrap();
+        let mut native = self.native.take().unwrap();
+        // Publish writes once, to the resource owner's declared consumers.
+        // Vulkan entry/exit states make lists independently recordable without
+        // a reconciliation command buffer or speculative global state.
+        native.buffer_barriers.clear();
+        for use_ in native.buffers.values() {
+            if writes(use_.last.access) {
+                let boundary = use_.buffer.boundary();
+                native.buffer_barriers.push(vk::BufferMemoryBarrier2::default()
+                    .src_stage_mask(use_.last.stage).src_access_mask(use_.last.access)
+                    .dst_stage_mask(boundary.stage).dst_access_mask(boundary.access)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .buffer(use_.buffer.raw).offset(0).size(vk::WHOLE_SIZE));
+            }
+        }
+        native.image_barriers.clear();
+        for use_ in native.textures.values() {
+            let boundary = use_.texture.boundary();
+            if image_hazard(use_.last, boundary) {
+                native.image_barriers.push(vk::ImageMemoryBarrier2::default()
+                    .src_stage_mask(use_.last.stage).src_access_mask(use_.last.access)
+                    .dst_stage_mask(boundary.stage).dst_access_mask(boundary.access)
+                    .old_layout(use_.last.layout).new_layout(boundary.layout)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(use_.texture.raw)
+                    .subresource_range(image_range(&use_.texture, use_.mip, use_.layer)));
+            }
+        }
+        if !native.buffer_barriers.is_empty() || !native.image_barriers.is_empty() {
+            self.raw.cmd_pipeline_barrier2(native.command,
+                &vk::DependencyInfo::default().buffer_memory_barriers(&native.buffer_barriers)
+                    .image_memory_barriers(&native.image_barriers));
+        }
         if let Err(error) = self.raw.end_command_buffer(native.command) {
             self.native = Some(native);
             return Err(error);
@@ -280,7 +206,7 @@ pub(super) unsafe fn new_state(device: &Device) -> Result<EncoderState, vk::Resu
                 &vk::CommandBufferAllocateInfo::default()
                     .command_pool(pool)
                     .level(vk::CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(2),
+                    .command_buffer_count(1),
             ) {
                 Ok(value) => value,
                 Err(error) => {
@@ -292,11 +218,15 @@ pub(super) unsafe fn new_state(device: &Device) -> Result<EncoderState, vk::Resu
             PooledEncoder {
                 pool,
                 command: buffers[0],
-                prepare: buffers[1],
                 buffers: FastMap::default(),
                 textures: FastMap::default(),
+                acquired_images: Vec::new(),
                 keep: Vec::new(),
-                prefixes: Vec::new(),
+                uploads: Vec::new(),
+                compute: compute::ComputeBindings::default(),
+                resources: PassResources::default(),
+                buffer_barriers: Vec::new(),
+                image_barriers: Vec::new(),
             }
         }
     };
@@ -306,6 +236,7 @@ pub(super) unsafe fn new_state(device: &Device) -> Result<EncoderState, vk::Resu
         raw: device.raw.clone(),
         active: false,
         failed: false,
+        render_scope: 0,
     };
     if let Err(error) = device.raw.begin_command_buffer(
         state.command(),
@@ -319,16 +250,14 @@ pub(super) unsafe fn new_state(device: &Device) -> Result<EncoderState, vk::Resu
 
 #[no_mangle]
 pub unsafe extern "C" fn at1HalBeginEncoding(
-    device: At1HalDevice,
-    _: *const At1HalCommandEncoderDescriptor,
-) -> At1HalEncoder {
+    device: At1HalDevice) -> At1HalEncoder {
     if device.is_null() {
         return ptr::null_mut();
     }
     let device = clone_handle::<Device, _>(device);
     match new_state(&device) {
         Ok(state) => arc_handle(Arc::new(Encoder {
-            state: Mutex::new(state),
+            state: UnsafeCell::new(state),
             device,
         })),
         Err(error) => {
@@ -339,28 +268,26 @@ pub unsafe extern "C" fn at1HalBeginEncoding(
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1HalEncoderFinish(
-    handle: At1HalEncoder,
-    _: *const At1HalCommandBufferDescriptor,
-) -> At1HalCommandBuffer {
+    handle: At1HalEncoder) -> At1HalCommandBuffer {
     if handle.is_null() {
         return ptr::null_mut();
     }
     let encoder = ref_handle::<Encoder, _>(handle);
-    let Some(mut locked) = encoder.outside_pass() else {
+    let Some(locked) = encoder.outside_pass() else {
         return ptr::null_mut();
     };
     if locked
         .native
         .as_ref()
         .unwrap()
-        .prefixes
+        .uploads
         .iter()
         .any(|upload| upload.bytes.is_none())
     {
         locked.failed = true;
         fail(
             &encoder.device,
-            "Encoder contains an unsealed upload prefix",
+            "Encoder contains an unpublished upload page",
         );
         return ptr::null_mut();
     }
@@ -370,11 +297,11 @@ pub unsafe extern "C" fn at1HalEncoderFinish(
         raw: locked.raw.clone(),
         active: false,
         failed: false,
+        render_scope: 0,
     };
-    drop(locked);
     match state.finish() {
         Ok(recorded) => arc_handle(Arc::new(CommandBuffer {
-            recorded: Mutex::new(Some(recorded)),
+            recorded: UnsafeCell::new(Some(recorded)),
             device: encoder.device.clone(),
         })),
         Err(error) => {
@@ -392,30 +319,30 @@ pub unsafe extern "C" fn at1HalCommandBufferRelease(handle: At1HalCommandBuffer)
     release::<CommandBuffer, _>(handle);
 }
 
-pub(super) fn validate_group(
+pub(super) fn validate_set(
     device: &Device,
     layout: &PipelineLayout,
-    groups: &[Option<BoundGroup>],
+    sets: &[Option<BoundDescriptorSet>],
     index: usize,
 ) -> bool {
-    let Some(Some(bound)) = groups.get(index) else {
+    let Some(Some(bound)) = sets.get(index) else {
         fail(device, "Pipeline bind group is missing");
         return false;
     };
-    let Some(expected) = layout.groups.get(index) else {
+    let Some(expected) = layout.sets.get(index) else {
         return false;
     };
-    if !same_device(device, &bound.group.device)
-        || !pipeline::compatible_layouts(expected, &bound.group.layout)
+    if !same_device(device, &bound.set.device)
+        || !Arc::ptr_eq(expected, &bound.set.layout)
     {
         fail(device, "Bind group does not match pipeline layout/device");
         return false;
     }
-    if bound.offsets.len() != bound.group.dynamic.len() {
+    if bound.offsets.len() != bound.set.dynamic.len() {
         fail(device, "Dynamic offset count mismatch");
         return false;
     }
-    for (&offset, &(base, size, total, alignment)) in bound.offsets.iter().zip(&bound.group.dynamic)
+    for (&offset, &(base, size, total, alignment)) in bound.offsets.iter().zip(&bound.set.dynamic)
     {
         if u64::from(offset) % alignment.max(1) != 0
             || base
@@ -430,58 +357,58 @@ pub(super) fn validate_group(
     true
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum GroupChange {
+pub(super) enum DescriptorChange {
     Unchanged,
     Offsets,
     Resources,
 }
-pub(super) unsafe fn update_group(
-    groups: &mut [Option<BoundGroup>],
+pub(super) unsafe fn update_set(
+    sets: &mut [Option<BoundDescriptorSet>],
     index: u32,
-    handle: At1HalBindGroup,
+    handle: At1HalDescriptorSet,
     offsets: &[u32],
-) -> Option<GroupChange> {
-    let slot = groups.get_mut(index as usize)?;
+) -> Option<DescriptorChange> {
+    let slot = sets.get_mut(index as usize)?;
     let change = if handle.is_null() {
         if slot.take().is_some() {
-            GroupChange::Resources
+            DescriptorChange::Resources
         } else {
-            GroupChange::Unchanged
+            DescriptorChange::Unchanged
         }
     } else if let Some(old) = slot {
-        let changed = Arc::as_ptr(&old.group) != handle.cast();
+        let changed = Arc::as_ptr(&old.set) != handle.cast();
         if !changed && old.offsets == offsets {
-            return Some(GroupChange::Unchanged);
+            return Some(DescriptorChange::Unchanged);
         }
         if changed {
-            old.group = clone_handle::<BindGroup, _>(handle);
+            old.set = clone_handle::<DescriptorSet, _>(handle);
             old.retained = false;
         }
         old.offsets.clear();
         old.offsets.extend_from_slice(offsets);
         if changed {
-            GroupChange::Resources
+            DescriptorChange::Resources
         } else {
-            GroupChange::Offsets
+            DescriptorChange::Offsets
         }
     } else {
-        *slot = Some(BoundGroup {
-            group: clone_handle::<BindGroup, _>(handle),
+        *slot = Some(BoundDescriptorSet {
+            set: clone_handle::<DescriptorSet, _>(handle),
             offsets: offsets.to_vec(),
             retained: false,
         });
-        GroupChange::Resources
+        DescriptorChange::Resources
     };
     Some(change)
 }
 impl Timestamps {
     pub(super) unsafe fn read(pointer: *const At1HalPassTimestampWrites) -> Option<Self> {
         let desc = pointer.as_ref()?;
-        if desc.querySet.is_null() {
+        if desc.timestampPool.is_null() {
             return None;
         }
         Some(Self {
-            set: clone_handle::<QuerySet, _>(desc.querySet),
+            set: clone_handle::<TimestampPool, _>(desc.timestampPool),
             begin: (desc.beginningOfPassWriteIndex != u32::MAX)
                 .then_some(desc.beginningOfPassWriteIndex),
             end: (desc.endOfPassWriteIndex != u32::MAX).then_some(desc.endOfPassWriteIndex),

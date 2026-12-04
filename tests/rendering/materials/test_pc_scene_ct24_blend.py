@@ -65,14 +65,17 @@ class CT24Blend(unittest.TestCase):
         cpp = HW.read_text()
         begin = cpp.index("enum Factor {")
         end = cpp.index("struct Rect {", begin)
-        src = "#include <algorithm>\n#include <cstdint>\nfloat g_round=1.0f;\n"
+        src = "#include <at1/hal.h>\n#include <algorithm>\n#include <cstdint>\nfloat g_round=1.0f;\n"
+        renderer = (ROOT / "upstream/runtime/runtime/src/render/renderer.hpp").read_text()
+        first = renderer.index("enum Psm :")
+        src += renderer[first:renderer.index("};", first)+2] + "\n"
         src += cpp[begin:end] + CHECKS
         with tempfile.TemporaryDirectory() as td:
             path = Path(td)
             (path/"test.cpp").write_text(src)
             subprocess.run([os.environ.get("CXX", "g++"), "-std=c++20", "-O2",
                             "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
-                            "-fno-sanitize-recover=all", "-no-pie",
+                            "-fno-sanitize-recover=all", "-no-pie", "-I" + str(ROOT / "native/hal/include"),
                             str(path/"test.cpp"), "-o", str(path/"test")], check=True)
             subprocess.run([str(path/"test")], check=True,
                            env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"))

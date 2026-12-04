@@ -23,30 +23,32 @@ struct VertexRange {
     size: u64,
 }
 struct RenderState {
-    colors: Vec<Option<ColorAttachment>>,
+    colors: [Option<ColorAttachment>; 8],
+    color_count: usize,
     pad_colorless: bool,
     depth: Option<DepthAttachment>,
     extent: vk::Extent2D,
     samples: u32,
     timestamps: Option<Timestamps>,
     pipeline: Option<Arc<RenderPipeline>>,
-    groups: Vec<Option<BoundGroup>>,
-    vertices: Vec<Option<VertexRange>>,
+    sets: [Option<BoundDescriptorSet>; MAX_DESCRIPTOR_SETS as usize],
+    vertices: [Option<VertexRange>; MAX_VERTEX_BUFFERS as usize],
     indirect: [Option<Arc<Buffer>>; 2],
     viewport: vk::Viewport,
     scissor: vk::Rect2D,
     blend: [f32; 4],
     stencil: u32,
     dependencies: PassResources,
-    segment_buffers: HashSet<usize>,
-    segment_images: HashSet<(usize, u32, u32)>,
-    dependencies_dirty: bool,
+    scope: u64,
+    resource_groups: u64,
+    resource_vertices: u32,
+    indirect_dirty: bool,
     pipeline_dirty: bool,
-    groups_dirty: u64,
-    applied_groups: u64,
+    material_dirty: bool,
+    sets_dirty: u64,
+    applied_sets: u64,
     vertices_dirty: u32,
     native_open: bool,
-    continued: bool,
     ended: bool,
 }
 pub(crate) struct RenderPass {
@@ -60,6 +62,10 @@ fn load_op(value: u32) -> vk::AttachmentLoadOp {
         At1HalLoadOp_Load => vk::AttachmentLoadOp::LOAD,
         _ => vk::AttachmentLoadOp::DONT_CARE,
     }
+}
+fn store_op(value: u32) -> vk::AttachmentStoreOp {
+    if value == At1HalStoreOp_Discard { vk::AttachmentStoreOp::DONT_CARE }
+    else { vk::AttachmentStoreOp::STORE }
 }
 fn overlap(a: &TextureView, b: &TextureView) -> bool {
     Arc::ptr_eq(&a.texture, &b.texture)
@@ -85,20 +91,19 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
     let Some(desc) = desc.as_ref() else {
         return ptr::null_mut();
     };
-    let Some(mut locked) = encoder.outside_pass() else {
+    let Some(locked) = encoder.outside_pass() else {
         return ptr::null_mut();
     };
-    if desc.colorAttachmentCount > 8 || !desc.occlusionQuerySet.is_null() {
+    if desc.colorAttachmentCount > 8 {
         render_error(
             &encoder.device,
-            &mut locked,
-            "Invalid render attachment count or unsupported occlusion query scope",
+            locked,
+            "Invalid native render attachment count",
         );
         return ptr::null_mut();
     }
-    let colors: Vec<_> = slice(desc.colorAttachments, desc.colorAttachmentCount)
-        .iter()
-        .map(|a| {
+    let attachments = slice(desc.colorAttachments, desc.colorAttachmentCount);
+    let colors = std::array::from_fn(|i| attachments.get(i).and_then(|a| {
             (!a.view.is_null()).then(|| ColorAttachment {
                 view: clone_handle::<TextureView, _>(a.view),
                 resolve: (!a.resolveTarget.is_null())
@@ -107,8 +112,7 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
                 store: a.storeOp,
                 clear: a.clearValue,
             })
-        })
-        .collect();
+        }));
     let depth = desc.depthStencilAttachment.as_ref().and_then(|a| {
         (!a.view.is_null()).then(|| DepthAttachment {
             view: clone_handle::<TextureView, _>(a.view),
@@ -125,47 +129,41 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
             },
             stencil_store: a.stencilStoreOp,
             clear: vk::ClearDepthStencilValue {
-                depth: if a.depthClearValue.is_finite() {
-                    a.depthClearValue
-                } else {
-                    0.0
-                },
+                depth: a.depthClearValue,
                 stencil: a.stencilClearValue,
             },
             depth_readonly: a.depthReadOnly != 0,
             stencil_readonly: a.stencilReadOnly != 0,
         })
     });
-    let views: Vec<_> = colors
+    let views = colors
         .iter()
         .flatten()
         .flat_map(|a| std::iter::once(&a.view).chain(a.resolve.iter()))
-        .chain(depth.iter().map(|a| &a.view))
-        .collect();
-    for (i, view) in views.iter().enumerate() {
+        .chain(depth.iter().map(|a| &a.view));
+    for (i, view) in views.clone().enumerate() {
         if !same_device(&encoder.device, &view.texture.device)
             || view.range.level_count != 1
             || view.range.layer_count != 1
-            || views[i + 1..].iter().any(|b| overlap(view, b))
+            || views.clone().skip(i + 1).any(|b| overlap(view, b))
         {
             render_error(
                 &encoder.device,
-                &mut locked,
+                locked,
                 "Render attachments alias or have incompatible device/subresources",
             );
             return ptr::null_mut();
         }
     }
-    let targets: Vec<_> = colors
+    let targets = colors
         .iter()
         .flatten()
         .map(|a| &a.view)
-        .chain(depth.iter().map(|a| &a.view))
-        .collect();
-    let Some(first) = targets.first() else {
+        .chain(depth.iter().map(|a| &a.view));
+    let Some(first) = targets.clone().next() else {
         render_error(
             &encoder.device,
-            &mut locked,
+            locked,
             "Render pass requires an attachment",
         );
         return ptr::null_mut();
@@ -175,11 +173,11 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
         height: u32::MAX,
     };
     let samples = first.texture.sample_count;
-    for view in &targets {
+    for view in targets {
         if view.texture.sample_count != samples {
             render_error(
                 &encoder.device,
-                &mut locked,
+                locked,
                 "Render attachment sample counts differ",
             );
             return ptr::null_mut();
@@ -199,7 +197,7 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
             {
                 render_error(
                     &encoder.device,
-                    &mut locked,
+                    locked,
                     "Invalid multisample resolve target",
                 );
                 return ptr::null_mut();
@@ -207,20 +205,23 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
         }
     }
     locked.active = true;
-    drop(locked);
+    locked.render_scope += 1;
+    let scope = locked.render_scope;
+    let dependencies = std::mem::take(&mut locked.native.as_mut().unwrap().resources);
     let pad_colorless = encoder.device.adapter.driver_id == vk::DriverId::MESA_LLVMPIPE;
     arc_handle(Arc::new(RenderPass {
         encoder,
         state: UnsafeCell::new(RenderState {
             colors,
+            color_count: desc.colorAttachmentCount,
             pad_colorless,
             depth,
             extent,
             samples,
             timestamps: Timestamps::read(desc.timestampWrites),
             pipeline: None,
-            groups: vec![None; MAX_BIND_GROUPS as usize],
-            vertices: (0..MAX_VERTEX_BUFFERS).map(|_| None).collect(),
+            sets: std::array::from_fn(|_| None),
+            vertices: std::array::from_fn(|_| None),
             indirect: [None, None],
             viewport: vk::Viewport {
                 x: 0.,
@@ -236,16 +237,17 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
             },
             blend: [0.; 4],
             stencil: 0,
-            dependencies: PassResources::default(),
-            segment_buffers: HashSet::new(),
-            segment_images: HashSet::new(),
-            dependencies_dirty: true,
+            dependencies,
+            scope,
+            resource_groups: 0,
+            resource_vertices: 0,
+            indirect_dirty: true,
             pipeline_dirty: true,
-            groups_dirty: 0,
-            applied_groups: 0,
+            material_dirty: true,
+            sets_dirty: 0,
+            applied_sets: 0,
             vertices_dirty: u32::MAX,
             native_open: false,
-            continued: false,
             ended: false,
         }),
     }))
@@ -258,10 +260,10 @@ unsafe fn with_render(
         return;
     }
     let pass = ref_handle::<RenderPass, _>(handle);
-    let mut encoder = pass.encoder.state.lock();
+    let encoder = pass.encoder.state_mut();
     let state = &mut *pass.state.get();
     if !state.ended && !encoder.failed {
-        operation(&pass.encoder.device, &mut encoder, state);
+        operation(&pass.encoder.device, encoder, state);
     }
 }
 unsafe fn set_pipeline(
@@ -287,7 +289,7 @@ unsafe fn set_pipeline(
         return;
     }
     if pipeline.sample_count != state.samples
-        || pipeline.color_formats.len() != state.colors.len()
+        || pipeline.color_formats.len() != state.color_count
         || pipeline
             .color_formats
             .iter()
@@ -307,24 +309,32 @@ unsafe fn set_pipeline(
         );
         return;
     }
+    let program_changed = state.pipeline.as_ref()
+        .is_none_or(|old| !Arc::ptr_eq(&old.program, &pipeline.program));
+    let layout_changed = state.pipeline.as_ref()
+        .is_none_or(|old| !Arc::ptr_eq(&old.layout, &pipeline.layout));
     state.pipeline = Some(pipeline);
-    state.pipeline_dirty = true;
-    state.dependencies_dirty = true;
-    state.applied_groups = 0;
+    state.pipeline_dirty |= program_changed;
+    state.material_dirty = true;
+    if program_changed {
+        state.resource_groups |= state.pipeline.as_ref().unwrap().used_sets;
+        state.resource_vertices |= state.pipeline.as_ref().unwrap().used_vertex_slots;
+    }
+    if layout_changed { state.applied_sets = 0; }
 }
 unsafe fn set_group(
     device: &Device,
     encoder: &mut EncoderState,
     state: &mut RenderState,
     index: u32,
-    handle: At1HalBindGroup,
+    handle: At1HalDescriptorSet,
     offsets: &[u32],
 ) {
-    match update_group(&mut state.groups, index, handle, offsets) {
+    match update_set(&mut state.sets, index, handle, offsets) {
         Some(changed) => {
-            state.dependencies_dirty |= changed == GroupChange::Resources;
-            if changed != GroupChange::Unchanged {
-                state.groups_dirty |= 1u64 << index;
+            if changed == DescriptorChange::Resources { state.resource_groups |= 1u64 << index; }
+            if changed != DescriptorChange::Unchanged {
+                state.sets_dirty |= 1u64 << index;
             }
         }
         None => render_error(device, encoder, "Render bind group index out of bounds"),
@@ -344,7 +354,8 @@ unsafe fn set_vertex(
         return;
     };
     if handle.is_null() {
-        state.dependencies_dirty |= slot.take().is_some();
+        *slot = None;
+        state.resource_vertices |= 1 << index;
         state.vertices_dirty |= 1 << index;
         return;
     }
@@ -377,7 +388,7 @@ unsafe fn set_vertex(
             offset,
             size,
         });
-        state.dependencies_dirty = true;
+        state.resource_vertices |= 1 << index;
     }
     state.vertices_dirty |= 1 << index;
 }
@@ -412,10 +423,10 @@ pub unsafe extern "C" fn at1HalRenderPassSetPipeline(h: At1HalRenderPass, p: At1
     with_render(h, |d, e, s| set_pipeline(d, e, s, p));
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalRenderPassSetBindGroup(
+pub unsafe extern "C" fn at1HalRenderPassSetDescriptorSet(
     h: At1HalRenderPass,
     i: u32,
-    g: At1HalBindGroup,
+    g: At1HalDescriptorSet,
     n: usize,
     offsets: *const u32,
 ) {
@@ -521,10 +532,6 @@ pub unsafe extern "C" fn at1HalRenderPassSetStencilReference(h: At1HalRenderPass
 }
 
 impl RenderState {
-    fn covers_view(&self, view: &TextureView) -> bool {
-        self.extent.width == (view.texture.size.width >> view.range.base_mip_level).max(1)
-            && self.extent.height == (view.texture.size.height >> view.range.base_mip_level).max(1)
-    }
     unsafe fn begin_native(&mut self, encoder: &mut EncoderState) -> bool {
         let color_access = image_access(
             vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
@@ -532,48 +539,20 @@ impl RenderState {
             vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
         );
         for color in self.colors.iter().flatten() {
-            let full = !self.continued
-                && color.load == At1HalLoadOp_Clear
-                && self.covers_view(&color.view);
             encoder.use_texture(
                 &color.view.texture,
                 color.view.range,
-                color_access,
-                if full {
-                    vk::ImageAspectFlags::COLOR
-                } else {
-                    vk::ImageAspectFlags::empty()
-                },
-            );
-            if !self.continued {
-                encoder.keep(Keep::View(color.view.clone()));
-            }
+                color_access);
+            encoder.keep(Keep::View(color.view.clone()));
             if let Some(resolve) = &color.resolve {
                 encoder.use_texture(
                     &resolve.texture,
                     resolve.range,
-                    color_access,
-                    if self.covers_view(resolve) {
-                        vk::ImageAspectFlags::COLOR
-                    } else {
-                        vk::ImageAspectFlags::empty()
-                    },
-                );
-                if !self.continued {
-                    encoder.keep(Keep::View(resolve.clone()));
-                }
+                    color_access);
+                encoder.keep(Keep::View(resolve.clone()));
             }
         }
         if let Some(depth) = &self.depth {
-            let mut overwritten = vk::ImageAspectFlags::empty();
-            if !self.continued && self.covers_view(&depth.view) {
-                if depth.depth_load == At1HalLoadOp_Clear {
-                    overwritten |= vk::ImageAspectFlags::DEPTH;
-                }
-                if depth.stencil_load == At1HalLoadOp_Clear {
-                    overwritten |= vk::ImageAspectFlags::STENCIL;
-                }
-            }
             let readonly = depth.depth_readonly
                 && (!depth
                     .view
@@ -599,28 +578,19 @@ impl RenderState {
             encoder.use_texture(
                 &depth.view.texture,
                 depth.view.range,
-                usage,
-                overwritten & depth.view.range.aspect_mask,
-            );
-            if !self.continued {
-                encoder.keep(Keep::View(depth.view.clone()));
-            }
+                usage);
+            encoder.keep(Keep::View(depth.view.clone()));
         }
-        if !self.continued {
-            if let Some(t) = &self.timestamps {
-                t.prepare(encoder);
-                if !encoder.failed {
-                    t.write_begin(encoder);
-                }
-            }
+        if let Some(t) = &self.timestamps {
+            t.prepare(encoder);
+            if !encoder.failed { t.write_begin(encoder); }
         }
         if encoder.failed {
             return false;
         }
-        let mut colors: Vec<_> = self
-            .colors
-            .iter()
-            .map(|color| match color {
+        let mut colors = [vk::RenderingAttachmentInfo::default(); 8];
+        for (native, color) in colors.iter_mut().zip(&self.colors[..self.color_count]) {
+            *native = match color {
                 None => vk::RenderingAttachmentInfo::default(),
                 Some(color) => {
                     let clear = if matches!(
@@ -656,12 +626,8 @@ impl RenderState {
                     let mut info = vk::RenderingAttachmentInfo::default()
                         .image_view(color.view.raw)
                         .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                        .load_op(if self.continued {
-                            vk::AttachmentLoadOp::LOAD
-                        } else {
-                            load_op(color.load)
-                        })
-                        .store_op(vk::AttachmentStoreOp::STORE)
+                        .load_op(load_op(color.load))
+                        .store_op(store_op(color.store))
                         .clear_value(clear);
                     if let Some(resolve) = &color.resolve {
                         info = info
@@ -684,13 +650,12 @@ impl RenderState {
                     }
                     info
                 }
-            })
-            .collect();
+            };
+        }
         // Match the unused native slot in pipeline.rs without adding a logical
         // attachment or a resource dependency to the depth-only pass.
-        if colors.is_empty() && self.pad_colorless {
-            colors.push(vk::RenderingAttachmentInfo::default());
-        }
+        let native_colors = if self.color_count == 0 && self.pad_colorless { 1 }
+            else { self.color_count };
         let depth_info;
         let stencil_info;
         let mut info = vk::RenderingInfo::default()
@@ -699,7 +664,7 @@ impl RenderState {
                 extent: self.extent,
             })
             .layer_count(1)
-            .color_attachments(&colors);
+            .color_attachments(&colors[..native_colors]);
         if let Some(depth) = &self.depth {
             let readonly = depth.depth_readonly
                 && (!depth
@@ -722,12 +687,8 @@ impl RenderState {
                 depth_info = vk::RenderingAttachmentInfo::default()
                     .image_view(depth.view.raw)
                     .image_layout(layout)
-                    .load_op(if self.continued {
-                        vk::AttachmentLoadOp::LOAD
-                    } else {
-                        load_op(depth.depth_load)
-                    })
-                    .store_op(vk::AttachmentStoreOp::STORE)
+                    .load_op(load_op(depth.depth_load))
+                    .store_op(store_op(depth.depth_store))
                     .clear_value(vk::ClearValue {
                         depth_stencil: depth.clear,
                     });
@@ -742,12 +703,8 @@ impl RenderState {
                 stencil_info = vk::RenderingAttachmentInfo::default()
                     .image_view(depth.view.raw)
                     .image_layout(layout)
-                    .load_op(if self.continued {
-                        vk::AttachmentLoadOp::LOAD
-                    } else {
-                        load_op(depth.stencil_load)
-                    })
-                    .store_op(vk::AttachmentStoreOp::STORE)
+                    .load_op(load_op(depth.stencil_load))
+                    .store_op(store_op(depth.stencil_store))
                     .clear_value(vk::ClearValue {
                         depth_stencil: depth.clear,
                     });
@@ -771,11 +728,12 @@ impl RenderState {
         let pipeline = self.pipeline.as_ref().unwrap();
         self.dependencies.clear();
         for (index, positions) in &pipeline.used_bindings {
+            if self.resource_groups & (1 << index) == 0 { continue; }
             self.dependencies
-                .add_group(&self.groups[*index].as_ref().unwrap().group, positions);
+                .add_set(&self.sets[*index].as_ref().unwrap().set, positions);
         }
         for slot in 0..self.vertices.len() {
-            if pipeline.used_vertex_slots & (1 << slot) != 0 {
+            if (self.resource_vertices & pipeline.used_vertex_slots) & (1 << slot) != 0 {
                 let Some(stream) = &self.vertices[slot] else {
                     render_error(device, encoder, "Missing vertex stream");
                     return false;
@@ -789,7 +747,7 @@ impl RenderState {
                 );
             }
         }
-        for buffer in self.indirect.iter().flatten() {
+        for buffer in self.indirect.iter().flatten().filter(|_| self.indirect_dirty) {
             self.dependencies.add_buffer(
                 buffer,
                 buffer_access(
@@ -799,6 +757,7 @@ impl RenderState {
             );
         }
         if self.dependencies.textures.iter().any(|(view, _)| {
+            let view = &**view;
             self.colors.iter().flatten().any(|color| {
                 overlap(view, &color.view)
                     || color.resolve.as_ref().is_some_and(|r| overlap(view, r))
@@ -807,94 +766,54 @@ impl RenderState {
             render_error(device, encoder, "Render shader aliases an attachment");
             return false;
         }
-        let native = encoder.native.as_ref().unwrap();
-        let mut barrier = false;
         for (buffer, usage) in &self.dependencies.buffers {
-            let key = Arc::as_ptr(buffer) as usize;
-            if let Some(old) = native.buffers.get(&key) {
-                let same = old.last.stage == usage.stage && old.last.access == usage.access;
-                barrier |= buffer_hazard(old.last, *usage)
-                    && !(same && self.segment_buffers.contains(&key));
+            let key = *buffer as usize;
+            let buffer = &**buffer;
+            let native = encoder.native.as_mut().unwrap();
+            if let Some(old) = native.buffers.get_mut(&key) {
+                if old.render_scope == self.scope {
+                    old.last.stage |= usage.stage;
+                    old.last.access |= usage.access;
+                    continue;
+                }
             }
+            let prior = native.buffers.get(&key).map_or(buffer.boundary(), |old| old.last);
+            if self.native_open && buffer_hazard(prior, *usage) {
+                render_error(device, encoder, "Render input must be prepared by its producer before rendering");
+                return false;
+            }
+            encoder.use_buffer(buffer, *usage);
+            encoder.native.as_mut().unwrap().buffers.get_mut(&key).unwrap().render_scope = self.scope;
         }
         for (view, usage) in &self.dependencies.textures {
-            for mip in view.range.base_mip_level..view.range.base_mip_level + view.range.level_count
-            {
-                for layer in view.range.base_array_layer
-                    ..view.range.base_array_layer + view.range.layer_count
-                {
+            let view = &**view;
+            for mip in view.range.base_mip_level..view.range.base_mip_level + view.range.level_count {
+                for layer in view.range.base_array_layer..view.range.base_array_layer + view.range.layer_count {
                     let key = (Arc::as_ptr(&view.texture) as usize, mip, layer);
-                    if let Some(old) = native.textures.get(&key) {
-                        let same = old.last.layout == usage.layout
-                            && old.last.access == usage.access
-                            && old.last.stage == usage.stage;
-                        barrier |= old.discarded_after.intersects(view.range.aspect_mask)
-                            || (image_hazard(old.last, *usage)
-                                && !(same && self.segment_images.contains(&key)));
+                    let native = encoder.native.as_mut().unwrap();
+                    if let Some(old) = native.textures.get_mut(&key) {
+                        if old.render_scope == self.scope && old.last.layout == usage.layout {
+                            old.last.stage |= usage.stage;
+                            old.last.access |= usage.access;
+                            continue;
+                        }
                     }
+                    let prior = native.textures.get(&key).map_or(view.texture.entry(), |old| old.last);
+                    if self.native_open && image_hazard(prior, *usage) {
+                        render_error(device, encoder, "Render image must be prepared by its producer before rendering");
+                        return false;
+                    }
+                    let mut range = image_range(&view.texture, mip, layer);
+                    range.aspect_mask = view.range.aspect_mask;
+                    encoder.use_texture(&view.texture, range, *usage);
+                    encoder.native.as_mut().unwrap().textures.get_mut(&key).unwrap().render_scope = self.scope;
                 }
             }
         }
-        if barrier && self.native_open {
-            encoder.raw.cmd_end_rendering(encoder.command());
-            self.native_open = false;
-            self.continued = true;
-            self.pipeline_dirty = true;
-            self.applied_groups = 0;
-            self.vertices_dirty = u32::MAX;
-            self.segment_buffers.clear();
-            self.segment_images.clear();
-        }
-        for (buffer, usage) in &self.dependencies.buffers {
-            let key = Arc::as_ptr(buffer) as usize;
-            let same = encoder
-                .native
-                .as_ref()
-                .unwrap()
-                .buffers
-                .get(&key)
-                .is_some_and(|old| {
-                    old.last.stage == usage.stage && old.last.access == usage.access
-                });
-            if !same || !self.segment_buffers.contains(&key) {
-                encoder.use_buffer(buffer, *usage, false);
-                self.segment_buffers.insert(key);
-            }
-        }
-        for (view, usage) in &self.dependencies.textures {
-            for mip in view.range.base_mip_level..view.range.base_mip_level + view.range.level_count
-            {
-                for layer in view.range.base_array_layer
-                    ..view.range.base_array_layer + view.range.layer_count
-                {
-                    let key = (Arc::as_ptr(&view.texture) as usize, mip, layer);
-                    let same = encoder
-                        .native
-                        .as_ref()
-                        .unwrap()
-                        .textures
-                        .get(&key)
-                        .is_some_and(|old| {
-                            old.last.stage == usage.stage
-                                && old.last.access == usage.access
-                                && old.last.layout == usage.layout
-                                && old.discarded_after.is_empty()
-                        });
-                    if !same || !self.segment_images.contains(&key) {
-                        let mut range = image_range(&view.texture, mip, layer);
-                        range.aspect_mask = view.range.aspect_mask;
-                        encoder.use_texture(
-                            &view.texture,
-                            range,
-                            *usage,
-                            vk::ImageAspectFlags::empty(),
-                        );
-                        self.segment_images.insert(key);
-                    }
-                }
-            }
-        }
-        self.dependencies_dirty = false;
+        self.resource_groups &= !pipeline.used_sets;
+        self.resource_vertices &= !pipeline.used_vertex_slots;
+        self.indirect_dirty = false;
+        self.dependencies.clear();
         !encoder.failed
     }
     unsafe fn ready(&mut self, device: &Device, encoder: &mut EncoderState) -> bool {
@@ -903,14 +822,16 @@ impl RenderState {
             return false;
         };
         for (index, _) in &pipeline.used_bindings {
-            if (self.groups_dirty | !self.applied_groups) & (1 << index) != 0
-                && !validate_group(device, &pipeline.layout, &self.groups, *index)
+            if (self.sets_dirty | !self.applied_sets) & (1 << index) != 0
+                && !validate_set(device, &pipeline.layout, &self.sets, *index)
             {
                 encoder.failed = true;
                 return false;
             }
         }
-        if self.dependencies_dirty && !self.record_dependencies(device, encoder) {
+        let resources_changed = self.resource_groups & pipeline.used_sets != 0
+            || self.resource_vertices & pipeline.used_vertex_slots != 0 || self.indirect_dirty;
+        if resources_changed && !self.record_dependencies(device, encoder) {
             return false;
         }
         if !self.native_open && !self.begin_native(encoder) {
@@ -925,24 +846,45 @@ impl RenderState {
             encoder.keep(Keep::Render(pipeline.clone()));
             self.pipeline_dirty = false;
         }
+        if self.material_dirty {
+            if let Some(material) = &pipeline.raster {
+                let parameters = std::slice::from_raw_parts(
+                    material.parameters.as_ptr().cast::<u8>(),
+                    std::mem::size_of_val(&material.parameters));
+                device.raw.cmd_push_constants(command, pipeline.layout.raw,
+                    vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                    0, parameters);
+                device.raw.cmd_set_depth_test_enable(command, material.depth_test);
+                device.raw.cmd_set_depth_write_enable(command, material.depth_write);
+                device.raw.cmd_set_depth_compare_op(command, material.depth_compare);
+                if let Some(color) = &device.dynamic_color {
+                    if !material.blend_enable.is_empty() {
+                        color.cmd_set_color_blend_enable(command, 0, &material.blend_enable);
+                        color.cmd_set_color_blend_equation(command, 0, &material.blend_equations);
+                        color.cmd_set_color_write_mask(command, 0, &material.write_masks);
+                    }
+                }
+            }
+            self.material_dirty = false;
+        }
         for (index, _) in &pipeline.used_bindings {
             let bit = 1 << index;
-            if (self.groups_dirty | !self.applied_groups) & bit != 0 {
-                let bound = self.groups[*index].as_mut().unwrap();
+            if (self.sets_dirty | !self.applied_sets) & bit != 0 {
+                let bound = self.sets[*index].as_mut().unwrap();
                 device.raw.cmd_bind_descriptor_sets(
                     command,
                     vk::PipelineBindPoint::GRAPHICS,
                     pipeline.layout.raw,
                     *index as u32,
-                    &[bound.group.raw],
+                    &[bound.set.raw],
                     &bound.offsets,
                 );
                 if !bound.retained {
-                    encoder.keep(Keep::Group(bound.group.clone()));
+                    encoder.keep(Keep::Group(bound.set.clone()));
                     bound.retained = true;
                 }
-                self.applied_groups |= bit;
-                self.groups_dirty &= !bit;
+                self.applied_sets |= bit;
+                self.sets_dirty &= !bit;
             }
         }
         let mut slots = self.vertices_dirty & pipeline.used_vertex_slots;
@@ -970,7 +912,7 @@ unsafe fn apply_state(
     let Some(p) = pending.as_ref() else {
         return;
     };
-    if (p.groupMask | p.vertexMask) & !3 != 0 {
+    if (p.setMask | p.vertexMask) & !3 != 0 {
         render_error(device, encoder, "Invalid batched draw slots");
         return;
     }
@@ -978,8 +920,8 @@ unsafe fn apply_state(
         set_pipeline(device, encoder, state, p.pipeline);
     }
     for index in 0..2 {
-        if p.groupMask & (1 << index) != 0 {
-            let binding = &p.groups[index];
+        if p.setMask & (1 << index) != 0 {
+            let binding = &p.sets[index];
             if binding.offsetCount > 2 {
                 render_error(device, encoder, "Too many dynamic offsets");
                 return;
@@ -989,7 +931,7 @@ unsafe fn apply_state(
                 encoder,
                 state,
                 index as u32,
-                binding.group,
+                binding.set,
                 &binding.offsets[..binding.offsetCount as usize],
             );
         }
@@ -1037,7 +979,7 @@ unsafe fn set_indirect(state: &mut RenderState, handles: [At1HalBuffer; 2]) {
     for (slot, handle) in state.indirect.iter_mut().zip(handles) {
         if slot.as_ref().map_or(ptr::null(), Arc::as_ptr) != handle.cast() {
             *slot = (!handle.is_null()).then(|| clone_handle::<Buffer, _>(handle));
-            state.dependencies_dirty = true;
+            state.indirect_dirty = true;
         }
     }
 }
@@ -1163,49 +1105,36 @@ pub unsafe extern "C" fn at1HalRenderPassEnd(h: At1HalRenderPass) {
         return;
     }
     let pass = ref_handle::<RenderPass, _>(h);
-    let mut encoder = pass.encoder.state.lock();
+    let encoder = pass.encoder.state_mut();
     let state = &mut *pass.state.get();
     if state.ended {
         return;
     }
-    if state.native_open || (!encoder.failed && state.begin_native(&mut encoder)) {
+    if state.native_open || (!encoder.failed && state.begin_native(encoder)) {
         encoder.raw.cmd_end_rendering(encoder.command());
         state.native_open = false;
         if let Some(t) = &state.timestamps {
             t.write_end(&encoder);
         }
-        for color in state.colors.iter().flatten() {
-            if color.store == At1HalStoreOp_Discard {
-                encoder.discard(
-                    &color.view.texture,
-                    color.view.range,
-                    vk::ImageAspectFlags::COLOR,
-                );
-            }
-        }
-        if let Some(depth) = &state.depth {
-            let mut discard = vk::ImageAspectFlags::empty();
-            if depth.depth_store == At1HalStoreOp_Discard && !depth.depth_readonly {
-                discard |= vk::ImageAspectFlags::DEPTH;
-            }
-            if depth.stencil_store == At1HalStoreOp_Discard && !depth.stencil_readonly {
-                discard |= vk::ImageAspectFlags::STENCIL;
-            }
-            encoder.discard(&depth.view.texture, depth.view.range, discard);
-        }
     }
+    state.dependencies.clear();
+    encoder.native.as_mut().unwrap().resources = std::mem::take(&mut state.dependencies);
     state.ended = true;
     encoder.active = false;
 }
 impl Drop for RenderPass {
     fn drop(&mut self) {
-        let mut encoder = self.encoder.state.lock();
+        let encoder = unsafe { self.encoder.state_mut() };
         let state = self.state.get_mut();
         if !state.ended {
             if state.native_open {
                 unsafe {
                     encoder.raw.cmd_end_rendering(encoder.command());
                 }
+            }
+            state.dependencies.clear();
+            if let Some(native) = &mut encoder.native {
+                native.resources = std::mem::take(&mut state.dependencies);
             }
             encoder.failed = true;
             encoder.active = false;

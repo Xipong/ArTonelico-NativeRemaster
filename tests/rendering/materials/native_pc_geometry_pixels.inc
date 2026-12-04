@@ -70,11 +70,11 @@ void floor_clips() {
     frame.world_nodes.emplace(key,left);frame.actions.emplace_back(left);
     auto next=frame;next.identity=std::make_shared<const unsigned>(0);next.picture=2;
     next.world_nodes.at(key)=right;
-    const auto output=::at1::wgpu_scene::HeldSceneTarget::retain({0x504347,width,height},0x504347,
+    const auto output=::at1::vulkan_scene::HeldSceneTarget::retain({0x504347,width,height},0x504347,
         staging->color,staging->depth,0xffffffu);
     need(bool(output),"retain clipped floor motion target");
     const auto sample=[&](::at1::scene_motion::Sample phase,float distance) {
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device);
         need(frame.prepare_pair(next,encoder),"prepare floor clipping pair");
         need(frame.record_sample(next,phase,encoder,*output),"sample floor clipping pair");
         const auto pixels=read(encoder,output->color(),output->depth());
@@ -120,10 +120,10 @@ void authored_depth() {
         need(bool(authored),"prepare authored depth writer");
         frame.actions.emplace_back(OrderedSceneFrame::Authored{{},std::move(authored)});
         append(probe);
-        const auto output=::at1::wgpu_scene::HeldSceneTarget::retain({0x504347,width,height},0x504347,
+        const auto output=::at1::vulkan_scene::HeldSceneTarget::retain({0x504347,width,height},0x504347,
             staging->color,staging->depth,0xffffffu);
         need(bool(output),"retain mixed authored and World target");
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device);
         need(frame.prepare_pair(frame,encoder),"prepare mixed authored and World replay");
         need(frame.record_sample(frame,{1,2},encoder,*output),"sample mixed authored and World replay");
         check(read(encoder,output->color(),output->depth()),[&](float x,float y) {

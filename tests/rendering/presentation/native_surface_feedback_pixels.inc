@@ -30,7 +30,7 @@ void native_surface_feedback_pixels() {
             auto layout=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;
             layout.bytesPerRow=width*4;layout.rowsPerImage=height;
             const At1HalExtent3D extent{width,height,1};
-            at1HalQueueWriteTexture(g_queue,&to,pixels[bank].data(),pixels[bank].size()*4,&layout,&extent);
+            at1HalUploadTexture(g_device,&to,pixels[bank].data(),pixels[bank].size()*4,&layout,&extent);
             SceneDisplay request{resources->colors[bank].value,logical_w,logical_h,bank+1u};
             need(hw::scene_picture(request,true,true).width==width,"select physical feedback source");
         }
@@ -38,17 +38,15 @@ void native_surface_feedback_pixels() {
             hw::scene_prepare();
             std::vector<unsigned> result(std::size_t(width)*height);
             const auto buffer=gpu::make_buffer(result.size()*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-            const auto encoder=at1HalBeginEncoding(g_device,nullptr);
-            if(const auto pass=hw::scene_encode(encoder,~0u,nullptr,nullptr)) {
-                at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
-            }
+            const auto encoder=at1HalBeginEncoding(g_device);
+            hw::scene_encode(encoder,~0u,nullptr);
             auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=SC.gen->color;
             auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;
             to.layout={0,width*4,height};
             const At1HalExtent3D extent{width,height,1};
             at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
-            const auto command=at1HalEncoderFinish(encoder,nullptr);
-            need(command && at1HalSubmit(g_queue,1,&command),"submit native feedback pixels");
+            const auto command=at1HalEncoderFinish(encoder);
+            need(command && at1HalSubmit(g_device,1,&command),"submit native feedback pixels");
             at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);hw::scene_submitted();
             need(read_replay_buffer(buffer,result.size()*4,result.data()),"read native feedback pixels");
             at1HalBufferRelease(buffer);return result;

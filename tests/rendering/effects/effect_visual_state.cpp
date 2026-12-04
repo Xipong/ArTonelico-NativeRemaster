@@ -3,7 +3,7 @@
 #include <cmath>
 #include <cstdint>
 
-using namespace at1::wgpu_scene;
+using namespace at1::vulkan_scene;
 static void close(float a,float b,float tolerance=0.0002f) { assert(std::abs(a-b)<tolerance); }
 static SpriteState sprite(float x=0) {
     SpriteState s{};

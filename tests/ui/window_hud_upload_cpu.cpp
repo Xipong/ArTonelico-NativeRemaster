@@ -1,4 +1,4 @@
-// Production GPU staging, with an in-memory WebGPU transport. No real GPU.
+// Production GPU staging, with an in-memory Vulkan transport. No real GPU.
 #include <at1/hal.h>
 #include "at1_window_ui.hpp"
 #include <atomic>
@@ -9,7 +9,7 @@
 
 namespace ui=at1::window_ui;
 struct At1HalBufferImpl { std::vector<std::uint8_t> bytes; };
-struct At1HalBindGroupImpl {};
+struct At1HalDescriptorSetImpl {};
 namespace {
 std::uint64_t bytes_written=0, creates=0, writes=0;
 bool fail_group=false;
@@ -19,11 +19,11 @@ extern "C" At1HalBuffer at1HalDeviceCreateBuffer(At1HalDevice,const At1HalBuffer
     ++creates;return new At1HalBufferImpl{std::vector<std::uint8_t>(d->size)};
 }
 extern "C" void at1HalBufferRelease(At1HalBuffer b) {delete b;}
-extern "C" At1HalBindGroup at1HalDeviceCreateBindGroup(At1HalDevice,const At1HalBindGroupDescriptor *) {
-    return fail_group?nullptr:new At1HalBindGroupImpl;
+extern "C" At1HalDescriptorSet at1HalDeviceCreateDescriptorSet(At1HalDevice,const At1HalDescriptorSetDescriptor *) {
+    return fail_group?nullptr:new At1HalDescriptorSetImpl;
 }
-extern "C" void at1HalBindGroupRelease(At1HalBindGroup g) {delete g;}
-extern "C" void at1HalQueueWriteBuffer(At1HalQueue,At1HalBuffer b,std::uint64_t off,const void *data,std::size_t bytes) {
+extern "C" void at1HalDescriptorSetRelease(At1HalDescriptorSet g) {delete g;}
+extern "C" void at1HalUploadBuffer(At1HalDevice,At1HalBuffer b,std::uint64_t off,const void *data,std::size_t bytes) {
     assert(bytes && !(bytes%4) && !(off%4) && off<=b->bytes.size() && bytes<=b->bytes.size()-off);
     std::memcpy(b->bytes.data()+off,data,bytes);bytes_written+=bytes;++writes;
 }
@@ -38,8 +38,7 @@ enum class Mode { primary };
 constexpr auto g_mode=Mode::primary;
 const auto g_device=reinterpret_cast<At1HalDevice>(1);
 const auto g_surface=reinterpret_cast<At1HalSurface>(1);
-At1HalQueue g_queue=nullptr;
-At1HalBindGroupLayout g_window_layout=nullptr;
+At1HalDescriptorSetLayout g_window_layout=nullptr;
 std::atomic<bool> g_device_lost=false;
 unsigned g_surface_width=1920,g_surface_height=1080;
 struct {std::uint64_t maxBufferSize=1<<20,maxStorageBufferBindingSize=1<<20;} g_video_limits;

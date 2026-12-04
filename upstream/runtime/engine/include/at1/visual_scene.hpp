@@ -1,12 +1,12 @@
 #pragma once
 
-#include "at1/wgpu_effect.hpp"
+#include "at1/vulkan_effect.hpp"
 #include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
 
-namespace at1::wgpu_scene {
+namespace at1::vulkan_scene {
 
 struct VisualLayout {
     std::uint64_t generation{};
@@ -68,4 +68,4 @@ struct VisualFence {
     }
 };
 
-} // namespace at1::wgpu_scene
+} // namespace at1::vulkan_scene

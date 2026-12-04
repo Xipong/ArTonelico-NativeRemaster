@@ -12,17 +12,8 @@ def visual_presenter(tmp_path_factory):
                                                      'visual-runtime')
 
 
-@pytest.mark.parametrize('mode', (0, 1, 2))
 @pytest.mark.parametrize('case', presentation.VISUAL_RUNTIME_CASES)
-def test_current_world_at_absolute_game_time(visual_presenter: Path, mode: int, case: str):
-    result = presentation.run_presentation_case(visual_presenter, mode, case)
+def test_current_world_at_absolute_game_time(visual_presenter: Path, case: str):
+    result = presentation.run_presentation_case(visual_presenter, case)
     assert result.returncode == 0, result.stdout + result.stderr
     assert f'visual presentation {case}: PASS' in result.stdout
-
-
-@pytest.mark.parametrize('mode', (0, 1, 2))
-@pytest.mark.parametrize('depth', (2, 4))
-def test_target_lifetime_uses_the_ordinary_queue_budget(visual_presenter: Path, mode: int, depth: int):
-    result = presentation.run_presentation_case(visual_presenter, mode, 'resources', depth=depth)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert 'visual presentation resources: PASS' in result.stdout

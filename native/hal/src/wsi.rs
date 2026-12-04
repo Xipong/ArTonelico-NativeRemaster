@@ -9,7 +9,6 @@ use crate::*;
 use ash::{ext, khr, vk, vk::TaggedStructure};
 use ffi::*;
 use std::{
-    cell::UnsafeCell,
     ffi::CStr,
     ptr,
     sync::{
@@ -999,7 +998,7 @@ fn srgb_formats(formats: &[vk::SurfaceFormatKHR]) -> Vec<u32> {
 
 #[no_mangle]
 pub unsafe extern "C" fn at1HalCreateSurface(
-    context: At1HalContext,
+    context: At1HalInstance,
     descriptor: *const At1HalSurfaceDescriptor,
 ) -> At1HalSurface {
     if context.is_null() {
@@ -1095,18 +1094,18 @@ pub unsafe extern "C" fn at1HalCreateSurface(
 #[no_mangle]
 pub unsafe extern "C" fn at1HalSurfaceGetCapabilities(
     surface: At1HalSurface,
-    adapter: At1HalAdapter,
+    device: At1HalDevice,
     output: *mut At1HalSurfaceCapabilities,
 ) -> At1HalStatus {
     let Some(out) = output.as_mut() else {
         return At1HalStatus_Error;
     };
     *out = At1HalSurfaceCapabilities::default();
-    if surface.is_null() || adapter.is_null() {
+    if surface.is_null() || device.is_null() {
         return At1HalStatus_Error;
     }
     let surface = ref_handle::<Surface, _>(surface);
-    let adapter = ref_handle::<Adapter, _>(adapter);
+    let adapter = &ref_handle::<Device, _>(device).adapter;
     if !Arc::ptr_eq(&surface.instance, &adapter.instance) {
         return At1HalStatus_Error;
     }
@@ -1466,7 +1465,7 @@ pub unsafe extern "C" fn at1HalSurfaceGetCurrentTexture(
                 format_c: generation.format_c,
                 usage: generation.usage,
                 view_formats: vec![generation.format],
-                states: UnsafeCell::new(vec![TextureState::NEW]),
+                boundary: TextureState::NEW,
                 storage: TextureStorage::Surface(SurfaceFrame {
                     surface: Arc::downgrade(&surface),
                     public_refs: AtomicUsize::new(1),
@@ -1609,9 +1608,7 @@ mod tests {
     // recording modules, without changing their Rust visibility for tests.
     extern "C" {
         fn at1HalBeginEncoding(
-            device: At1HalDevice,
-            desc: *const At1HalCommandEncoderDescriptor,
-        ) -> At1HalEncoder;
+            device: At1HalDevice) -> At1HalEncoder;
         fn at1HalEncoderBeginRenderPass(
             encoder: At1HalEncoder,
             desc: *const At1HalRenderPassDescriptor,
@@ -1619,18 +1616,16 @@ mod tests {
         fn at1HalRenderPassEnd(pass: At1HalRenderPass);
         fn at1HalRenderPassRelease(pass: At1HalRenderPass);
         fn at1HalEncoderFinish(
-            encoder: At1HalEncoder,
-            desc: *const At1HalCommandBufferDescriptor,
-        ) -> At1HalCommandBuffer;
+            encoder: At1HalEncoder) -> At1HalCommandBuffer;
         fn at1HalEncoderRelease(encoder: At1HalEncoder);
         fn at1HalCommandBufferRelease(command: At1HalCommandBuffer);
         fn at1HalSubmit(
-            queue: At1HalQueue,
+            queue: At1HalDevice,
             count: usize,
             commands: *const At1HalCommandBuffer,
         ) -> At1HalSubmissionIndex;
-        fn at1HalQueueWriteTexture(
-            queue: At1HalQueue,
+        fn at1HalUploadTexture(
+            queue: At1HalDevice,
             destination: *const At1HalTexelCopyTextureInfo,
             data: *const c_void,
             data_size: usize,
@@ -1775,10 +1770,10 @@ mod tests {
         acquired.texture
     }
 
-    unsafe fn clear_submit(device: At1HalDevice, queue: At1HalQueue, texture: At1HalTexture) {
+    unsafe fn clear_submit(device: At1HalDevice, queue: At1HalDevice, texture: At1HalTexture) {
         let view = at1HalTextureCreateView(texture, ptr::null());
         assert!(!view.is_null());
-        let encoder = at1HalBeginEncoding(device, ptr::null());
+        let encoder = at1HalBeginEncoding(device);
         assert!(!encoder.is_null());
         let attachment = At1HalRenderPassColorAttachment {
             view,
@@ -1803,7 +1798,7 @@ mod tests {
         assert!(!pass.is_null());
         at1HalRenderPassEnd(pass);
         at1HalRenderPassRelease(pass);
-        let command = at1HalEncoderFinish(encoder, ptr::null());
+        let command = at1HalEncoderFinish(encoder);
         assert!(!command.is_null());
         let submitted = at1HalSubmit(queue, 1, &command);
         assert_ne!(submitted, 0);
@@ -1838,25 +1833,23 @@ mod tests {
             let (instance, surface, validation) =
                 test_surface(errors.clone(), api_version, maintenance);
             let context = arc_handle(instance.clone());
-            let adapter = at1HalSelectAdapter(
+            let device = at1HalCreateDevice(
                 context,
-                &At1HalAdapterOptions {
-                    compatibleSurface: surface,
+                &At1HalDeviceDescriptor {
+                    surface,
                     ..Default::default()
                 },
             );
-            assert!(!adapter.is_null());
-            let device = at1HalOpenDevice(adapter, ptr::null());
             assert!(!device.is_null());
             assert_eq!(
                 ref_handle::<Device, _>(device).swapchain_maintenance1,
                 maintenance,
                 "the integration run must exercise its requested WSI capability path"
             );
-            let queue = at1HalDeviceGetQueue(device);
+            let queue = device;
             let mut capabilities = At1HalSurfaceCapabilities::default();
             assert_eq!(
-                at1HalSurfaceGetCapabilities(surface, adapter, &mut capabilities),
+                at1HalSurfaceGetCapabilities(surface, device, &mut capabilities),
                 At1HalStatus_Success
             );
             let formats = slice(capabilities.formats, capabilities.formatCount);
@@ -1928,7 +1921,7 @@ mod tests {
                 // The first upload only initializes one texel. The untouched
                 // image area must be cleared without using an attachment.
                 let texel = [17u8, 34, 51, 255];
-                at1HalQueueWriteTexture(
+                at1HalUploadTexture(
                     queue,
                     &At1HalTexelCopyTextureInfo {
                         texture: transfer_only,
@@ -2025,10 +2018,9 @@ mod tests {
             at1HalTextureRelease(retained);
             at1HalTextureViewRelease(retained_view);
             assert_ne!(at1HalDevicePoll(device, 1, ptr::null()), 0);
-            at1HalQueueRelease(queue);
+
             at1HalDeviceRelease(device);
-            at1HalAdapterRelease(adapter);
-            at1HalContextRelease(context);
+            at1HalInstanceRelease(context);
             drop(validation);
             drop(instance);
             assert_eq!(

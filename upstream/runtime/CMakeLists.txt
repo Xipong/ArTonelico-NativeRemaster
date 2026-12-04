@@ -326,9 +326,6 @@ target_link_libraries(ps2savetest PRIVATE ps2runtime)
 if(WIN32)
     target_link_libraries(ps2savetest PRIVATE synchronization)
 endif()
-# which graphics chips get the draw program without additional Naga run-time checks by default (no game, no graphics): ninja ps2trustedtest
-add_executable(ps2trustedtest EXCLUDE_FROM_ALL tests/trusted_shader.cpp)
-target_include_directories(ps2trustedtest PRIVATE runtime/src)
 
 include(cmake/hal.cmake)
 
@@ -352,7 +349,7 @@ add_custom_command(OUTPUT "${PS2_HW_WGSL}"
     DEPENDS runtime/src/render/gpu/hwdraw.wgsl cmake/embed.cmake)
 list(APPEND PS2_HW_SOURCES "${PS2_HW_WGSL}" engine/visual_scene.cpp)
 if(NOT PS2_PREBUILT)
-    target_sources(ps2runtime PRIVATE engine/wgpu_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/wgpu_effect.cpp runtime/src/render/gpu/authored_painter.cpp runtime/src/render/gpu/at1_hd_textures.cpp runtime/src/render/gpu/gpu.cpp "${PS2_NATIVE_CANVAS_WGSL}" "${PS2_BLIT_WGSL}" "${PS2_WINDOW_UI_WGSL}" ${PS2_HW_SOURCES})
+    target_sources(ps2runtime PRIVATE engine/vulkan_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/vulkan_effect.cpp runtime/src/render/gpu/authored_painter.cpp runtime/src/render/gpu/at1_hd_textures.cpp runtime/src/render/gpu/gpu.cpp "${PS2_NATIVE_CANVAS_WGSL}" "${PS2_BLIT_WGSL}" "${PS2_WINDOW_UI_WGSL}" ${PS2_HW_SOURCES})
 endif()
 target_compile_definitions(ps2runtime ${PS2_API} PS2_GPU)
 target_link_libraries(ps2runtime ${PS2_API} at1_vulkan_hal)

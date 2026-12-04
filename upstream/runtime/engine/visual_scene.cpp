@@ -2,7 +2,7 @@
 #include <cmath>
 #include <new>
 
-namespace at1::wgpu_scene {
+namespace at1::vulkan_scene {
 namespace {
 bool texture_matches(At1HalTexture texture,VisualLayout layout,At1HalTextureFormat format) {
     return texture && at1HalTextureGetFormat(texture)==format &&
@@ -58,4 +58,4 @@ bool VisualTarget::disjoint(const VisualTarget &other) const noexcept {
         generation_!=other.generation_;
 }
 
-} // namespace at1::wgpu_scene
+} // namespace at1::vulkan_scene

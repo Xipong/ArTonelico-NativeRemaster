@@ -1,12 +1,12 @@
 #pragma once
-#include "at1/wgpu_scene.hpp"
+#include "at1/vulkan_scene.hpp"
 #include "../../../runtime/include/at1_scene_camera.hpp"
 #include <algorithm>
 #include <cmath>
 #include <optional>
 #include <vector>
 
-namespace at1::wgpu_scene {
+namespace at1::vulkan_scene {
 namespace effect_visual_detail {
 using Matrix=ps2::scene_source::Matrix;
 inline std::optional<SpriteState> sample_sprite(const SpriteState &a,const SpriteState &b,double alpha) noexcept {
@@ -94,4 +94,4 @@ struct EffectVisualState {
         return effect_visual_detail::sample_sprite(left.value,right->value,phase).value_or(left.value);
     }
 };
-} // namespace at1::wgpu_scene
+} // namespace at1::vulkan_scene

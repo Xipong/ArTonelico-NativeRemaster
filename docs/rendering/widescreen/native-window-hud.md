@@ -117,7 +117,7 @@ UV на каждой оси равна `−0.5 * UV_span / original_XY_span`; з
 в [UI source fixture](../../../tests/ui/test_native_ui_texture_source.py).
 Проверка `battle-party-layout` сравнивает пиксели рамки, локализованного
 имени и наложенных полос с исходной композицией в форматах 4:3, 16:10
-и 16:9. [Проверка на Vulkan](../../../tests/rendering/presentation/run_native_motion_prefix_wgpu.py).
+и 16:9. [Проверка на Vulkan](../../../tests/rendering/presentation/run_native_motion_prefix_vulkan.py).
 Нативные наблюдатели получают завершённые Draw и опубликованные владельцами ресурсы.
 
 EE передаёт оконный холст, боевые числа и холсты текста по общей упорядоченной
@@ -155,7 +155,7 @@ metadata TIM2 не заменяет материал конкретного draw
 конечный drawable через [точный захват](../presentation/native-present-capture.md).
 [Исходные записи](../../../tests/test_encounter_source.py),
 [типизированный consumer](../../../tests/rendering/geometry/test_screen_source_draw.py)
-и [оконный Vulkan readback](../../../tests/run_native_hud_window_wgpu.py)
+и [оконный Vulkan readback](../../../tests/run_native_hud_window_vulkan.py)
 проверяют разные части этого контракта.
 
 Для оценки интерполяции нужны два последовательных токена одного

@@ -4,9 +4,9 @@ use crate::ffi::*;
 use crate::*;
 use ash::vk::{self, TaggedStructure};
 use naga::back::{spv, PipelineConstants};
-use std::{collections::BTreeMap, ffi::CString, ptr};
+use std::{collections::BTreeMap, ffi::CString, ptr, sync::OnceLock};
 
-type ShaderBindings = Vec<(u32, At1HalBindGroupLayoutEntry)>;
+type ShaderBindings = Vec<(u32, At1HalDescriptorSetLayoutEntry)>;
 type UsedBindings = Vec<(usize, Vec<usize>)>;
 type StageConstants = Vec<(String, u64)>;
 struct ShaderEntry {
@@ -16,7 +16,7 @@ struct ShaderEntry {
     // Owned by the caller's WGSL module. On a device without maintenance5,
     // each specialized entry also caches its native shader module, avoiding
     // repeated driver-object creation for fixed-function pipeline variants.
-    spirv: Mutex<BTreeMap<StageConstants, Arc<ShaderBinary>>>,
+    spirv: Mutex<BTreeMap<StageConstants, Arc<OnceLock<Result<Arc<ShaderBinary>, String>>>>>,
 }
 struct ShaderBinary {
     words: Box<[u32]>,
@@ -54,44 +54,36 @@ pub(crate) struct ShaderModule {
     source: interlock::Shader,
     ordered_fragment: bool,
     entries: Vec<ShaderEntry>,
-    checks: u64,
 }
 struct DescriptorPage {
     raw: vk::DescriptorPool,
     free: u32,
 }
-pub(crate) struct BindGroupLayout {
+pub(crate) struct DescriptorSetLayout {
     pub device: Arc<Device>,
     pub raw: vk::DescriptorSetLayout,
-    pub entries: Vec<At1HalBindGroupLayoutEntry>,
+    pub entries: Vec<At1HalDescriptorSetLayoutEntry>,
     pools: Mutex<Vec<DescriptorPage>>,
 }
 pub(crate) struct PipelineLayout {
     pub device: Arc<Device>,
     pub raw: vk::PipelineLayout,
-    pub groups: Vec<Arc<BindGroupLayout>>,
+    pub sets: Vec<Arc<DescriptorSetLayout>>,
+    pub push_constant_bytes: u32,
 }
-pub(crate) struct BindGroup {
+pub(crate) struct DescriptorSet {
     pub device: Arc<Device>,
     pub raw: vk::DescriptorSet,
-    pub layout: Arc<BindGroupLayout>,
+    pub layout: Arc<DescriptorSetLayout>,
     pool: vk::DescriptorPool,
-    buffers: Vec<(Arc<Buffer>, vk::PipelineStageFlags2, vk::AccessFlags2)>,
-    textures: Vec<(
-        Arc<TextureView>,
-        vk::PipelineStageFlags2,
-        vk::AccessFlags2,
-        vk::ImageLayout,
-    )>,
-    samplers: Vec<Arc<Sampler>>,
     resources: Vec<BindingResource>,
     /// Dynamic buffer bounds in ascending binding-number order.
     pub dynamic: Vec<(u64, u64, u64, u64)>,
 }
 enum BindingResource {
-    Buffer(usize),
-    Texture(usize),
-    Sampler,
+    Buffer(Arc<Buffer>, vk::PipelineStageFlags2, vk::AccessFlags2),
+    Texture(Arc<TextureView>, vk::PipelineStageFlags2, vk::AccessFlags2, vk::ImageLayout),
+    Sampler(Arc<Sampler>),
 }
 pub(crate) enum BindingResourceRef<'a> {
     Buffer(&'a Arc<Buffer>, vk::PipelineStageFlags2, vk::AccessFlags2),
@@ -102,23 +94,21 @@ pub(crate) enum BindingResourceRef<'a> {
         vk::ImageLayout,
     ),
 }
-impl BindGroup {
+impl DescriptorSet {
     pub fn dependencies<'a>(
         &'a self,
         positions: &'a [usize],
     ) -> impl Iterator<Item = BindingResourceRef<'a>> + 'a {
         positions
             .iter()
-            .filter_map(|&position| match self.resources[position] {
-                BindingResource::Buffer(index) => {
-                    let (buffer, stage, access) = &self.buffers[index];
+            .filter_map(|&position| match &self.resources[position] {
+                BindingResource::Buffer(buffer, stage, access) => {
                     Some(BindingResourceRef::Buffer(buffer, *stage, *access))
                 }
-                BindingResource::Texture(index) => {
-                    let (view, stage, access, layout) = &self.textures[index];
+                BindingResource::Texture(view, stage, access, layout) => {
                     Some(BindingResourceRef::Texture(view, *stage, *access, *layout))
                 }
-                BindingResource::Sampler => None,
+                BindingResource::Sampler(_) => None,
             })
     }
 }
@@ -127,18 +117,74 @@ pub(crate) struct ComputePipeline {
     pub raw: vk::Pipeline,
     pub layout: Arc<PipelineLayout>,
     pub used_bindings: UsedBindings,
-    pub used_groups: u64,
+    pub used_sets: u64,
 }
-pub(crate) struct RenderPipeline {
+pub(crate) struct RenderProgram {
     pub device: Arc<Device>,
     pub raw: vk::Pipeline,
     pub layout: Arc<PipelineLayout>,
     pub used_bindings: UsedBindings,
-    pub used_groups: u64,
+    pub used_sets: u64,
     pub used_vertex_slots: u32,
     pub color_formats: Vec<vk::Format>,
     pub depth_format: Option<vk::Format>,
     pub sample_count: u32,
+}
+
+#[derive(Clone)]
+pub(crate) struct RasterState {
+    pub parameters: [u32; AT1_HAL_RASTER_PARAMETER_WORDS as usize],
+    pub depth_test: bool,
+    pub depth_write: bool,
+    pub depth_compare: vk::CompareOp,
+    pub blend_enable: Vec<vk::Bool32>,
+    pub blend_equations: Vec<vk::ColorBlendEquationEXT>,
+    pub write_masks: Vec<vk::ColorComponentFlags>,
+}
+impl RasterState {
+    fn new(
+        colors: &[vk::PipelineColorBlendAttachmentState],
+        depth: &vk::PipelineDepthStencilStateCreateInfo,
+    ) -> Self {
+        let mut parameters = [0; AT1_HAL_RASTER_PARAMETER_WORDS as usize];
+        parameters[15] = 4; // Generic authored vertex path; every material sets its own value.
+        Self {
+            parameters,
+            depth_test: depth.depth_test_enable != 0,
+            depth_write: depth.depth_write_enable != 0,
+            depth_compare: depth.depth_compare_op,
+            blend_enable: colors.iter().map(|c| c.blend_enable).collect(),
+            blend_equations: colors
+                .iter()
+                .map(|c| vk::ColorBlendEquationEXT {
+                    src_color_blend_factor: c.src_color_blend_factor,
+                    dst_color_blend_factor: c.dst_color_blend_factor,
+                    color_blend_op: c.color_blend_op,
+                    src_alpha_blend_factor: c.src_alpha_blend_factor,
+                    dst_alpha_blend_factor: c.dst_alpha_blend_factor,
+                    alpha_blend_op: c.alpha_blend_op,
+                })
+                .collect(),
+            write_masks: colors.iter().map(|c| c.color_write_mask).collect(),
+        }
+    }
+}
+pub(crate) struct RenderPipeline {
+    pub program: Arc<RenderProgram>,
+    pub raster: Option<RasterState>,
+}
+impl std::ops::Deref for RenderPipeline {
+    type Target = RenderProgram;
+    fn deref(&self) -> &RenderProgram {
+        &self.program
+    }
+}
+impl Drop for RenderProgram {
+    fn drop(&mut self) {
+        unsafe {
+            self.device.raw.destroy_pipeline(self.raw, None);
+        }
+    }
 }
 
 macro_rules! reference_api {
@@ -151,9 +197,9 @@ macro_rules! reference_api {
 }
 reference_api!(ShaderModule, at1HalShaderModuleRelease, At1HalShaderModule);
 reference_api!(
-    BindGroupLayout,
-    at1HalBindGroupLayoutRelease,
-    At1HalBindGroupLayout
+    DescriptorSetLayout,
+    at1HalDescriptorSetLayoutRelease,
+    At1HalDescriptorSetLayout
 );
 reference_api!(
     PipelineLayout,
@@ -161,10 +207,10 @@ reference_api!(
     At1HalPipelineLayout
 );
 reference_api!(
-    BindGroup,
-    at1HalBindGroupRelease,
-    At1HalBindGroup,
-    at1HalBindGroupAddRef
+    DescriptorSet,
+    at1HalDescriptorSetRelease,
+    At1HalDescriptorSet,
+    at1HalDescriptorSetAddRef
 );
 reference_api!(
     ComputePipeline,
@@ -187,7 +233,7 @@ impl Drop for ShaderModule {
             .fetch_sub(1, Ordering::Relaxed);
     }
 }
-impl Drop for BindGroupLayout {
+impl Drop for DescriptorSetLayout {
     fn drop(&mut self) {
         unsafe {
             for page in self.pools.get_mut().drain(..) {
@@ -198,7 +244,7 @@ impl Drop for BindGroupLayout {
                 .destroy_descriptor_set_layout(self.raw, None);
             self.device
                 .counters
-                .bind_group_layouts
+                .descriptor_set_layouts
                 .fetch_sub(1, Ordering::Relaxed);
         }
     }
@@ -214,7 +260,7 @@ impl Drop for PipelineLayout {
         }
     }
 }
-impl Drop for BindGroup {
+impl Drop for DescriptorSet {
     fn drop(&mut self) {
         unsafe {
             let mut pools = self.layout.pools.lock();
@@ -230,7 +276,7 @@ impl Drop for BindGroup {
             }
             self.device
                 .counters
-                .bind_groups
+                .descriptor_sets
                 .fetch_sub(1, Ordering::Relaxed);
         }
     }
@@ -248,15 +294,13 @@ impl Drop for ComputePipeline {
 }
 impl Drop for RenderPipeline {
     fn drop(&mut self) {
-        unsafe {
-            self.device.raw.destroy_pipeline(self.raw, None);
-            self.device
-                .counters
-                .render_pipelines
-                .fetch_sub(1, Ordering::Relaxed);
-        }
+        self.device
+            .counters
+            .render_pipelines
+            .fetch_sub(1, Ordering::Relaxed);
     }
 }
+
 fn created<T, H>(device: &Device, result: Result<Arc<T>, String>) -> *mut H {
     match result {
         Ok(value) => arc_handle(value),
@@ -275,7 +319,7 @@ fn same_device(device: &Arc<Device>, other: &Arc<Device>) -> Result<(), String> 
 }
 fn naga_capabilities(device: &Device) -> naga::valid::Capabilities {
     use naga::valid::Capabilities as C;
-    let mut caps = C::SHADER_FLOAT16_IN_FLOAT32;
+    let mut caps = C::SHADER_FLOAT16_IN_FLOAT32 | C::IMMEDIATES;
     if device.vk_features.sample_rate_shading != 0 {
         caps |= C::MULTISAMPLED_SHADING;
     }
@@ -290,7 +334,6 @@ fn naga_capabilities(device: &Device) -> naga::valid::Capabilities {
 unsafe fn create_shader(
     device: Arc<Device>,
     descriptor: *const At1HalShaderModuleDescriptor,
-    checks: u64,
 ) -> Result<Arc<ShaderModule>, String> {
     let desc = descriptor.as_ref().ok_or("null shader descriptor")?;
     let source = str_view(desc.code);
@@ -321,7 +364,6 @@ unsafe fn create_shader(
         source: interlock::Shader { module, info },
         entries,
         ordered_fragment: false,
-        checks,
     }))
 }
 #[no_mangle]
@@ -333,26 +375,7 @@ pub unsafe extern "C" fn at1HalCompileShader(
         return ptr::null_mut();
     }
     let device = clone_handle::<Device, _>(device);
-    created(
-        &device,
-        create_shader(
-            device.clone(),
-            descriptor,
-            At1HalShaderRuntimeChecks_BoundsChecks | At1HalShaderRuntimeChecks_ForceLoopBounding,
-        ),
-    )
-}
-#[no_mangle]
-pub unsafe extern "C" fn at1HalCompileTrustedShader(
-    device: At1HalDevice,
-    descriptor: *const At1HalShaderModuleDescriptor,
-    checks: u64,
-) -> At1HalShaderModule {
-    if device.is_null() {
-        return ptr::null_mut();
-    }
-    let device = clone_handle::<Device, _>(device);
-    created(&device, create_shader(device.clone(), descriptor, checks))
+    created(&device, create_shader(device.clone(), descriptor))
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1HalCompileOrderedFragmentShader(
@@ -394,22 +417,12 @@ pub unsafe extern "C" fn at1HalCompileOrderedFragmentShader(
                     bindings,
                     spirv: Mutex::new(BTreeMap::new()),
                 }],
-                checks: 0,
             }))
         })(),
     )
 }
 
-impl BindGroupLayout {
-    /// Vulkan set compatibility includes stages, types and binding numbers.
-    pub fn compatible(&self, other: &Self) -> bool {
-        self.entries.len() == other.entries.len()
-            && self.entries.iter().zip(&other.entries).all(|(a, b)| {
-                a.binding == b.binding
-                    && a.visibility == b.visibility
-                    && convert::descriptor_type(a).ok() == convert::descriptor_type(b).ok()
-            })
-    }
+impl DescriptorSetLayout {
     unsafe fn allocate(&self) -> Result<(vk::DescriptorPool, vk::DescriptorSet), String> {
         const SETS: u32 = 64;
         let layouts = [self.raw];
@@ -469,7 +482,7 @@ impl BindGroupLayout {
         }
     }
 }
-fn normalize_binding(entry: &mut At1HalBindGroupLayoutEntry) -> Result<(), String> {
+fn normalize_binding(entry: &mut At1HalDescriptorSetLayoutEntry) -> Result<(), String> {
     let types = usize::from(entry.buffer.type_ != At1HalBufferBindingType_BindingNotUsed)
         + usize::from(entry.sampler.type_ != At1HalSamplerBindingType_BindingNotUsed)
         + usize::from(entry.texture.sampleType != At1HalTextureSampleType_BindingNotUsed)
@@ -509,8 +522,8 @@ fn normalize_binding(entry: &mut At1HalBindGroupLayoutEntry) -> Result<(), Strin
 
 unsafe fn make_bgl(
     device: Arc<Device>,
-    mut entries: Vec<At1HalBindGroupLayoutEntry>,
-) -> Result<Arc<BindGroupLayout>, String> {
+    mut entries: Vec<At1HalDescriptorSetLayoutEntry>,
+) -> Result<Arc<DescriptorSetLayout>, String> {
     for entry in &mut entries {
         normalize_binding(entry)?;
     }
@@ -518,7 +531,7 @@ unsafe fn make_bgl(
     if entries.windows(2).any(|p| p[0].binding == p[1].binding) {
         return Err("duplicate descriptor binding".into());
     }
-    if entries.len() > device.limits.maxBindingsPerBindGroup as usize {
+    if entries.len() > device.limits.maxBindingsPerDescriptorSet as usize {
         return Err("descriptor layout exceeds device limit".into());
     }
     let bindings = entries
@@ -540,9 +553,9 @@ unsafe fn make_bgl(
         .map_err(|e| format!("Vulkan descriptor layout: {e}"))?;
     device
         .counters
-        .bind_group_layouts
+        .descriptor_set_layouts
         .fetch_add(1, Ordering::Relaxed);
-    Ok(Arc::new(BindGroupLayout {
+    Ok(Arc::new(DescriptorSetLayout {
         device,
         raw,
         entries,
@@ -550,10 +563,10 @@ unsafe fn make_bgl(
     }))
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceCreateBindGroupLayout(
+pub unsafe extern "C" fn at1HalDeviceCreateDescriptorSetLayout(
     device: At1HalDevice,
-    descriptor: *const At1HalBindGroupLayoutDescriptor,
-) -> At1HalBindGroupLayout {
+    descriptor: *const At1HalDescriptorSetLayoutDescriptor,
+) -> At1HalDescriptorSetLayout {
     if device.is_null() {
         return ptr::null_mut();
     }
@@ -573,19 +586,34 @@ pub unsafe extern "C" fn at1HalDeviceCreateBindGroupLayout(
 }
 unsafe fn make_layout(
     device: Arc<Device>,
-    groups: Vec<Arc<BindGroupLayout>>,
+    sets: Vec<Arc<DescriptorSetLayout>>,
+    push_constant_bytes: u32,
 ) -> Result<Arc<PipelineLayout>, String> {
-    if groups.len() > device.limits.maxBindGroups.min(64) as usize {
+    if sets.len() > device.limits.maxDescriptorSets.min(64) as usize {
         return Err("pipeline layout exceeds descriptor-set limit".into());
     }
-    for group in &groups {
+    for group in &sets {
         same_device(&device, &group.device)?;
     }
-    let raw_groups: Vec<_> = groups.iter().map(|g| g.raw).collect();
+    if push_constant_bytes % 4 != 0
+        || push_constant_bytes > device.adapter.properties.limits.max_push_constants_size
+    {
+        return Err("invalid native push constant range".into());
+    }
+    let ranges = [vk::PushConstantRange::default()
+        .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
+        .size(push_constant_bytes)];
+    let raw_groups: Vec<_> = sets.iter().map(|g| g.raw).collect();
     let raw = device
         .raw
         .create_pipeline_layout(
-            &vk::PipelineLayoutCreateInfo::default().set_layouts(&raw_groups),
+            &vk::PipelineLayoutCreateInfo::default()
+                .set_layouts(&raw_groups)
+                .push_constant_ranges(if push_constant_bytes == 0 {
+                    &[]
+                } else {
+                    &ranges
+                }),
             None,
         )
         .map_err(|e| format!("Vulkan pipeline layout: {e}"))?;
@@ -596,7 +624,8 @@ unsafe fn make_layout(
     Ok(Arc::new(PipelineLayout {
         device,
         raw,
-        groups,
+        sets,
+        push_constant_bytes,
     }))
 }
 #[no_mangle]
@@ -614,26 +643,26 @@ pub unsafe extern "C" fn at1HalDeviceCreatePipelineLayout(
             let desc = descriptor
                 .as_ref()
                 .ok_or("null pipeline layout descriptor")?;
-            let groups = slice(desc.bindGroupLayouts, desc.bindGroupLayoutCount)
+            let sets = slice(desc.descriptorSetLayouts, desc.descriptorSetLayoutCount)
                 .iter()
                 .map(|&h| {
                     if h.is_null() {
                         Err("null descriptor set layout".to_owned())
                     } else {
-                        Ok(clone_handle::<BindGroupLayout, _>(h))
+                        Ok(clone_handle::<DescriptorSetLayout, _>(h))
                     }
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            make_layout(device.clone(), groups)
+            make_layout(device.clone(), sets, desc.pushConstantBytes)
         })(),
     )
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceCreateBindGroup(
+pub unsafe extern "C" fn at1HalDeviceCreateDescriptorSet(
     device: At1HalDevice,
-    descriptor: *const At1HalBindGroupDescriptor,
-) -> At1HalBindGroup {
+    descriptor: *const At1HalDescriptorSetDescriptor,
+) -> At1HalDescriptorSet {
     if device.is_null() {
         return ptr::null_mut();
     }
@@ -645,15 +674,15 @@ pub unsafe extern "C" fn at1HalDeviceCreateBindGroup(
             if desc.layout.is_null() {
                 return Err("descriptor layout is required".into());
             }
-            let layout = clone_handle::<BindGroupLayout, _>(desc.layout);
+            let layout = clone_handle::<DescriptorSetLayout, _>(desc.layout);
             same_device(&device, &layout.device)?;
             let mut source: Vec<_> = slice(desc.entries, desc.entryCount).iter().collect();
             source.sort_unstable_by_key(|e| e.binding);
             if source.len() != layout.entries.len() {
                 return Err("descriptor count differs from layout".into());
             }
-            let (mut buffers, mut textures, mut samplers, mut resources, mut dynamic) =
-                (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            let mut resources = Vec::with_capacity(source.len());
+            let mut dynamic = Vec::new();
             let mut buffer_infos = Vec::new();
             let mut image_infos = Vec::new();
             // Values are stored first so pointers in VkWriteDescriptorSet stay
@@ -735,8 +764,6 @@ pub unsafe extern "C" fn at1HalDeviceCreateBindGroup(
                             vk::AccessFlags2::SHADER_STORAGE_READ
                                 | vk::AccessFlags2::SHADER_STORAGE_WRITE
                         };
-                        resources.push(BindingResource::Buffer(buffers.len()));
-                        buffers.push((buffer.clone(), stage, access));
                         let index = buffer_infos.len();
                         buffer_infos.push(
                             vk::DescriptorBufferInfo::default()
@@ -744,6 +771,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateBindGroup(
                                 .offset(input.offset)
                                 .range(size),
                         );
+                        resources.push(BindingResource::Buffer(buffer, stage, access));
                         (true, index)
                     }
                     vk::DescriptorType::SAMPLER => {
@@ -752,10 +780,9 @@ pub unsafe extern "C" fn at1HalDeviceCreateBindGroup(
                         }
                         let sampler = clone_handle::<Sampler, _>(input.sampler);
                         same_device(&device, &sampler.device)?;
-                        resources.push(BindingResource::Sampler);
                         let index = image_infos.len();
                         image_infos.push(vk::DescriptorImageInfo::default().sampler(sampler.raw));
-                        samplers.push(sampler);
+                        resources.push(BindingResource::Sampler(sampler));
                         (false, index)
                     }
                     vk::DescriptorType::SAMPLED_IMAGE | vk::DescriptorType::STORAGE_IMAGE => {
@@ -814,7 +841,9 @@ pub unsafe extern "C" fn at1HalDeviceCreateBindGroup(
                             (
                                 binding.texture.viewDimension,
                                 vk::AccessFlags2::SHADER_SAMPLED_READ,
-                                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                                if view.texture.usage & At1HalTextureUsage_StorageBinding != 0 {
+                                    vk::ImageLayout::GENERAL
+                                } else { vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL },
                             )
                         };
                         let dimension = if dimension == At1HalTextureViewDimension_Undefined {
@@ -825,14 +854,13 @@ pub unsafe extern "C" fn at1HalDeviceCreateBindGroup(
                         if view.dimension != dimension {
                             return Err("image view dimension differs from layout".into());
                         }
-                        resources.push(BindingResource::Texture(textures.len()));
                         let index = image_infos.len();
                         image_infos.push(
                             vk::DescriptorImageInfo::default()
                                 .image_view(view.raw)
                                 .image_layout(image_layout),
                         );
-                        textures.push((view, stage, access, image_layout));
+                        resources.push(BindingResource::Texture(view, stage, access, image_layout));
                         (false, index)
                     }
                     _ => return Err("unsupported native descriptor type".into()),
@@ -855,15 +883,12 @@ pub unsafe extern "C" fn at1HalDeviceCreateBindGroup(
                 })
                 .collect();
             device.raw.update_descriptor_sets(&writes, &[]);
-            device.counters.bind_groups.fetch_add(1, Ordering::Relaxed);
-            Ok(Arc::new(BindGroup {
+            device.counters.descriptor_sets.fetch_add(1, Ordering::Relaxed);
+            Ok(Arc::new(DescriptorSet {
                 device: device.clone(),
                 raw,
                 layout,
                 pool,
-                buffers,
-                textures,
-                samplers,
                 resources,
                 dynamic,
             }))
@@ -966,7 +991,7 @@ fn reflect(
         let Some(binding) = &variable.binding else {
             continue;
         };
-        let mut entry = At1HalBindGroupLayoutEntry {
+        let mut entry = At1HalDescriptorSetLayoutEntry {
             binding: binding.binding,
             visibility,
             ..Default::default()
@@ -1046,8 +1071,8 @@ fn reflect(
     Ok(bindings)
 }
 fn binding_compatible(
-    layout: &At1HalBindGroupLayoutEntry,
-    shader: &At1HalBindGroupLayoutEntry,
+    layout: &At1HalDescriptorSetLayoutEntry,
+    shader: &At1HalDescriptorSetLayoutEntry,
 ) -> bool {
     if layout.buffer.type_ != At1HalBufferBindingType_BindingNotUsed {
         return layout.buffer.type_ == shader.buffer.type_;
@@ -1073,7 +1098,7 @@ unsafe fn pipeline_layout(
     explicit: At1HalPipelineLayout,
     stages: &[(&ShaderModule, usize)],
 ) -> Result<(Arc<PipelineLayout>, UsedBindings), String> {
-    let mut entries = BTreeMap::<(u32, u32), At1HalBindGroupLayoutEntry>::new();
+    let mut entries = BTreeMap::<(u32, u32), At1HalDescriptorSetLayoutEntry>::new();
     for &(shader, index) in stages {
         for &(group, next) in shader.entries[index]
             .bindings
@@ -1098,72 +1123,39 @@ unsafe fn pipeline_layout(
             }
         }
     }
-    if !explicit.is_null() {
-        let layout = clone_handle::<PipelineLayout, _>(explicit);
-        same_device(&device, &layout.device)?;
-        let mut used = UsedBindings::new();
-        for ((group, binding), required) in entries {
-            let group = group as usize;
-            let actual = layout
-                .groups
-                .get(group)
-                .and_then(|g| {
-                    g.entries
-                        .binary_search_by_key(&binding, |e| e.binding)
-                        .ok()
-                        .map(|i| (i, &g.entries[i]))
-                })
-                .ok_or_else(|| format!("pipeline layout missing binding {group}:{binding}"))?;
-            if actual.1.visibility & required.visibility != required.visibility
-                || !binding_compatible(actual.1, &required)
-            {
-                return Err(format!(
-                    "pipeline layout binding {group}:{binding} differs from shader"
-                ));
-            }
-            if used.last().is_none_or(|(index, _)| *index != group) {
-                used.push((group, Vec::new()));
-            }
-            used.last_mut().unwrap().1.push(actual.0);
+    if explicit.is_null() {
+        return Err("native pipeline requires its owner's explicit layout".into());
+    }
+    let layout = clone_handle::<PipelineLayout, _>(explicit);
+    same_device(&device, &layout.device)?;
+    let mut used = UsedBindings::new();
+    for ((group, binding), required) in entries {
+        let group = group as usize;
+        let actual = layout
+            .sets
+            .get(group)
+            .and_then(|g| {
+                g.entries
+                    .binary_search_by_key(&binding, |e| e.binding)
+                    .ok()
+                    .map(|i| (i, &g.entries[i]))
+            })
+            .ok_or_else(|| format!("pipeline layout missing binding {group}:{binding}"))?;
+        if actual.1.visibility & required.visibility != required.visibility
+            || !binding_compatible(actual.1, &required)
+        {
+            return Err(format!(
+                "pipeline layout binding {group}:{binding} differs from shader"
+            ));
         }
-        return Ok((layout, used));
+        if used.last().is_none_or(|(index, _)| *index != group) {
+            used.push((group, Vec::new()));
+        }
+        used.last_mut().unwrap().1.push(actual.0);
     }
-    let count = entries.keys().next_back().map_or(0, |(g, _)| g + 1);
-    if count > device.limits.maxBindGroups.min(64) {
-        return Err("shader exceeds descriptor set limit".into());
-    }
-    let mut groups = Vec::with_capacity(count as usize);
-    for group in 0..count {
-        let bindings = entries
-            .range((group, 0)..=(group, u32::MAX))
-            .map(|(_, e)| *e)
-            .collect();
-        groups.push(make_bgl(device.clone(), bindings)?);
-    }
-    let used = groups
-        .iter()
-        .enumerate()
-        .filter(|(_, g)| !g.entries.is_empty())
-        .map(|(i, g)| (i, (0..g.entries.len()).collect()))
-        .collect();
-    Ok((make_layout(device, groups)?, used))
+    Ok((layout, used))
 }
 
-pub(crate) fn compatible_layouts(a: &BindGroupLayout, b: &BindGroupLayout) -> bool {
-    a.compatible(b)
-        && a.entries.iter().zip(&b.entries).all(|(a, b)| {
-            a.buffer.type_ == b.buffer.type_
-                && a.buffer.hasDynamicOffset == b.buffer.hasDynamicOffset
-                && a.buffer.minBindingSize == b.buffer.minBindingSize
-                && a.sampler.type_ == b.sampler.type_
-                && a.texture.sampleType == b.texture.sampleType
-                && a.texture.viewDimension == b.texture.viewDimension
-                && a.texture.multisampled == b.texture.multisampled
-                && a.storageTexture.access == b.storageTexture.access
-                && a.storageTexture.format == b.storageTexture.format
-                && a.storageTexture.viewDimension == b.storageTexture.viewDimension
-        })
-}
 unsafe fn constants(
     values: *const At1HalConstantEntry,
     count: usize,
@@ -1190,12 +1182,20 @@ fn emit_stage(
         .map(|(name, value)| (name.clone(), value.to_bits()))
         .collect();
     key.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    // Serialize only identical WGSL entry owners. No queue/cache ownership lock
-    // is held, and failures reach callbacks after this guard has been dropped.
-    let mut cache = entry.spirv.lock();
-    if let Some(words) = cache.get(&key) {
-        return Ok(words.clone());
-    }
+    // The map publishes a compilation owner for exactly one specialization.
+    // Distinct variants of the same shader can compile concurrently; identical
+    // requests share the result, including a deterministic compilation error.
+    let variant = entry.spirv.lock().entry(key).or_default().clone();
+    variant
+        .get_or_init(|| compile_stage(shader, entry, constants))
+        .clone()
+}
+
+fn compile_stage(
+    shader: &ShaderModule,
+    entry: &ShaderEntry,
+    constants: &PipelineConstants,
+) -> Result<Arc<ShaderBinary>, String> {
     let mut binding_map = spv::BindingMap::new();
     // HAL descriptors use the shader's group/binding numbers without remapping.
     // The pipeline layout is validated before reaching this point; extra unused
@@ -1254,11 +1254,7 @@ fn emit_stage(
                 return Err("specialized workgroup exceeds device limits".into());
             }
         }
-        let policy = if shader.checks & At1HalShaderRuntimeChecks_BoundsChecks != 0 {
-            naga::proc::BoundsCheckPolicy::ReadZeroSkipWrite
-        } else {
-            naga::proc::BoundsCheckPolicy::Unchecked
-        };
+        let policy = naga::proc::BoundsCheckPolicy::Unchecked;
         let options = spv::Options {
             // Naga 30 shares decorated array/struct types between buffer
             // storage and Function/Private values. Vulkan permits that only
@@ -1278,8 +1274,8 @@ fn emit_stage(
                 image_load: policy,
                 binding_array: policy,
             },
-            force_loop_bounding: shader.checks & At1HalShaderRuntimeChecks_ForceLoopBounding != 0,
-            zero_initialize_workgroup_memory: spv::ZeroInitializeWorkgroupMemoryMode::Polyfill,
+            force_loop_bounding: false,
+            zero_initialize_workgroup_memory: spv::ZeroInitializeWorkgroupMemoryMode::None,
             ..Default::default()
         };
         spv::write_vec(
@@ -1322,7 +1318,6 @@ fn emit_stage(
         words: words.into_boxed_slice(),
         module,
     });
-    cache.insert(key, binary.clone());
     Ok(binary)
 }
 fn pipeline_result(
@@ -1385,7 +1380,15 @@ pub unsafe extern "C" fn at1HalDeviceCreateComputePipeline(
             let info = vk::ComputePipelineCreateInfo::default()
                 .stage(stage)
                 .layout(layout.raw);
-            let cache = device.pipeline_cache.lock();
+            // The cache is immutable after setup and lives with this Device.
+            // Ordinary VkPipelineCache access is internally synchronized by
+            // Vulkan; holding the host mutex across compilation serializes
+            // otherwise independent worker jobs for no correctness benefit.
+            let cache = device
+                .pipeline_cache
+                .lock()
+                .as_ref()
+                .map_or(vk::PipelineCache::null(), |c| c.raw);
             if trace_vulkan_enabled() {
                 trace_vulkan(format_args!(
                     "begin vkCreateComputePipelines label={:?} entry={:?} words={} inline={}",
@@ -1395,13 +1398,11 @@ pub unsafe extern "C" fn at1HalDeviceCreateComputePipeline(
                     device.maintenance5
                 ));
             }
-            let result = device.raw.create_compute_pipelines(
-                cache.as_ref().map_or(vk::PipelineCache::null(), |c| c.raw),
-                &[info],
-                None,
-            );
-            trace_vulkan(format_args!("end vkCreateComputePipelines result={:?}", result));
-            drop(cache);
+            let result = device.raw.create_compute_pipelines(cache, &[info], None);
+            trace_vulkan(format_args!(
+                "end vkCreateComputePipelines result={:?}",
+                result
+            ));
             let raw = pipeline_result(&device, result)?;
             if let Some(label) = label_view(desc.label) {
                 device.debug_name(raw, &label);
@@ -1414,7 +1415,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateComputePipeline(
                 device: device.clone(),
                 raw,
                 layout,
-                used_groups: used_bindings
+                used_sets: used_bindings
                     .iter()
                     .fold(0, |mask, (index, _)| mask | 1 << index),
                 used_bindings,
@@ -1636,9 +1637,9 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                 depth_state = depth_state
                     .depth_test_enable(
                         depth.depthCompare != At1HalCompareFunction_Undefined
-                            || depth.depthWriteEnabled == At1HalOptionalBool_True,
+                            || depth.depthWriteEnabled != 0,
                     )
-                    .depth_write_enable(depth.depthWriteEnabled == At1HalOptionalBool_True)
+                    .depth_write_enable(depth.depthWriteEnabled != 0)
                     .depth_compare_op(convert::compare(depth.depthCompare))
                     .stencil_test_enable(
                         has_stencil && (depth.stencilReadMask != 0 || depth.stencilWriteMask != 0),
@@ -1666,12 +1667,34 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                     .depth_bias_slope_factor(depth.depthBiasSlopeScale)
                     .depth_bias_clamp(depth.depthBiasClamp);
             }
-            let dynamic_states = [
+            let mut dynamic_states = vec![
                 vk::DynamicState::VIEWPORT,
                 vk::DynamicState::SCISSOR,
                 vk::DynamicState::BLEND_CONSTANTS,
                 vk::DynamicState::STENCIL_REFERENCE,
             ];
+            let raster_state = if desc.nativeRaster != 0 {
+                if layout.push_constant_bytes != AT1_HAL_RASTER_PARAMETER_WORDS * 4 {
+                    return Err(
+                        "native raster program requires its 64-byte push constant layout".into(),
+                    );
+                }
+                dynamic_states.extend([
+                    vk::DynamicState::DEPTH_TEST_ENABLE,
+                    vk::DynamicState::DEPTH_WRITE_ENABLE,
+                    vk::DynamicState::DEPTH_COMPARE_OP,
+                ]);
+                if !blend_attachments.is_empty() && device.dynamic_color.is_some() {
+                    dynamic_states.extend([
+                        vk::DynamicState::COLOR_BLEND_ENABLE_EXT,
+                        vk::DynamicState::COLOR_BLEND_EQUATION_EXT,
+                        vk::DynamicState::COLOR_WRITE_MASK_EXT,
+                    ]);
+                }
+                Some(RasterState::new(&blend_attachments, &depth_state))
+            } else {
+                None
+            };
             let dynamic =
                 vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
             // Lavapipe 25.0.7 and 26.1.6 clear independent_blend_enable when a
@@ -1704,7 +1727,15 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
             if !color_formats.is_empty() {
                 info = info.color_blend_state(&blend);
             }
-            let cache = device.pipeline_cache.lock();
+            // The cache is immutable after setup and lives with this Device.
+            // Ordinary VkPipelineCache access is internally synchronized by
+            // Vulkan; holding the host mutex across compilation serializes
+            // otherwise independent worker jobs for no correctness benefit.
+            let cache = device
+                .pipeline_cache
+                .lock()
+                .as_ref()
+                .map_or(vk::PipelineCache::null(), |c| c.raw);
             if trace_vulkan_enabled() {
                 trace_vulkan(format_args!(
                     "begin vkCreateGraphicsPipelines label={:?} vs={:?} fs={:?} words={}/{} inline={} colors={:?} depth={:?}",
@@ -1718,13 +1749,11 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                     depth_format
                 ));
             }
-            let result = device.raw.create_graphics_pipelines(
-                cache.as_ref().map_or(vk::PipelineCache::null(), |c| c.raw),
-                &[info],
-                None,
-            );
-            trace_vulkan(format_args!("end vkCreateGraphicsPipelines result={:?}", result));
-            drop(cache);
+            let result = device.raw.create_graphics_pipelines(cache, &[info], None);
+            trace_vulkan(format_args!(
+                "end vkCreateGraphicsPipelines result={:?}",
+                result
+            ));
             let raw = pipeline_result(&device, result)?;
             if let Some(label) = label_view(desc.label) {
                 device.debug_name(raw, &label);
@@ -1734,56 +1763,66 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                 .render_pipelines
                 .fetch_add(1, Ordering::Relaxed);
             Ok(Arc::new(RenderPipeline {
-                device: device.clone(),
-                raw,
-                layout,
-                used_vertex_slots,
-                color_formats,
-                depth_format,
-                sample_count,
-                used_groups: used_bindings
-                    .iter()
-                    .fold(0, |mask, (index, _)| mask | 1 << index),
-                used_bindings,
+                raster: raster_state,
+                program: Arc::new(RenderProgram {
+                    device: device.clone(),
+                    raw,
+                    layout,
+                    used_vertex_slots,
+                    color_formats,
+                    depth_format,
+                    sample_count,
+                    used_sets: used_bindings
+                        .iter()
+                        .fold(0, |mask, (index, _)| mask | 1 << index),
+                    used_bindings,
+                }),
             }))
         })(),
     )
 }
+
 #[no_mangle]
-pub unsafe extern "C" fn at1HalComputePipelineGetBindGroupLayout(
-    pipeline: At1HalComputePipeline,
-    index: u32,
-) -> At1HalBindGroupLayout {
-    if pipeline.is_null() {
-        return ptr::null_mut();
-    }
-    let pipeline = ref_handle::<ComputePipeline, _>(pipeline);
+pub unsafe extern "C" fn at1HalCreateRasterMaterial(
+    program: At1HalRenderPipeline,
+    descriptor: *const At1HalRasterMaterialState,
+) -> At1HalRenderPipeline {
+    let program = ref_handle::<RenderPipeline, _>(program);
     created(
-        &pipeline.device,
-        pipeline
-            .layout
-            .groups
-            .get(index as usize)
-            .cloned()
-            .ok_or_else(|| "compute descriptor set index out of range".into()),
-    )
-}
-#[no_mangle]
-pub unsafe extern "C" fn at1HalRenderPipelineGetBindGroupLayout(
-    pipeline: At1HalRenderPipeline,
-    index: u32,
-) -> At1HalBindGroupLayout {
-    if pipeline.is_null() {
-        return ptr::null_mut();
-    }
-    let pipeline = ref_handle::<RenderPipeline, _>(pipeline);
-    created(
-        &pipeline.device,
-        pipeline
-            .layout
-            .groups
-            .get(index as usize)
-            .cloned()
-            .ok_or_else(|| "graphics descriptor set index out of range".into()),
+        &program.device,
+        (|| {
+            let desc = descriptor.as_ref().ok_or("null raster material state")?;
+            let mut state = program
+                .raster
+                .clone()
+                .ok_or("material requires a native raster program")?;
+            if desc.colorCount != program.color_formats.len() {
+                return Err("material attachment signature differs from its program".into());
+            }
+            state.parameters = desc.parameters;
+            state.depth_test = desc.depthTestEnabled != 0;
+            state.depth_write = desc.depthWriteEnabled != 0;
+            state.depth_compare = convert::compare(desc.depthCompare);
+            if program.device.dynamic_color.is_some() {
+                let colors: Vec<_> = slice(desc.colors, desc.colorCount)
+                    .iter()
+                    .map(convert::color_blend)
+                    .collect();
+                let color =
+                    RasterState::new(&colors, &vk::PipelineDepthStencilStateCreateInfo::default());
+                state.blend_enable = color.blend_enable;
+                state.blend_equations = color.blend_equations;
+                state.write_masks = color.write_masks;
+            }
+            program
+                .device
+                .counters
+                .render_pipelines
+                .fetch_add(1, Ordering::Relaxed);
+            Ok(Arc::new(RenderPipeline {
+                program: program.program.clone(),
+                raster: Some(state),
+            }))
+        })(),
     )
 }

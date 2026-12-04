@@ -319,7 +319,7 @@ class ExactQhdEvidence(unittest.TestCase):
     def test_exact_target_and_capture_provenance(self):
         with tempfile.TemporaryDirectory(prefix='qhd-proof-') as folder:
             path=Path(folder)/'probe.zip'
-            adapter='[gpu] AMD Radeon RX 6800 XT on Vulkan'
+            adapter='[gpu] Vulkan: AMD Radeon RX 6800 XT (RADV NAVI21)'
             raster='[video] native PC scene: render 100%, fitted 2560x1440, raster target 2560x1440'
             run={'adapter': adapter, 'route': {'boot_manifest_sha256': 'a'*64, 'inputs': ['10:1:up'],
                         'viewport': [2560,1440,100,'1','0'], 'skip_opening': '1'},

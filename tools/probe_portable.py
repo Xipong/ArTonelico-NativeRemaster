@@ -209,7 +209,7 @@ def retain_frame_timing(source: Path, saved: Path, frames: int, generated: list[
 def present_capture_info(path: Path, frame: int) -> dict:
     with path.open('rb') as source:
         magic, metadata, dimensions, depth = (source.readline(256).rstrip(b'\n') for _ in range(4))
-        fields = re.fullmatch(rb'# native-wgpu-drawable source_frame=(\d+) source=(\d+)x(\d+) viewport=(\d+),(\d+),(\d+),(\d+) blit_flags=0x([0-9a-fA-F]{1,8})', metadata)
+        fields = re.fullmatch(rb'# native-vulkan-drawable source_frame=(\d+) source=(\d+)x(\d+) viewport=(\d+),(\d+),(\d+),(\d+) blit_flags=0x([0-9a-fA-F]{1,8})', metadata)
         extent = re.fullmatch(rb'(\d+) (\d+)', dimensions)
         if magic != b'P6' or not fields or not extent or depth != b'255':
             raise ValueError(f'invalid native drawable header: {path.name}')
@@ -229,7 +229,7 @@ def native_failure_lines(text: str, *, include_notices: bool = True) -> list[str
     messages = re.compile(r'^(?:\[crash\] |\[ee\] session aborted:|'
                           r'\[gpu\] (?:terminal device loss:|terminal surface present failure:|'
                           + notices + r'fatal error \d+:)|'
-                          r'Error in (?:at1Hal|wgpu)\w+:|[ \t]+(?:Parent device is lost|Not enough memory left\.)\s*$)')
+                          r'Error in at1Hal\w+:|[ \t]+(?:Parent device is lost|Not enough memory left\.)\s*$)')
     return [line.strip()[:512] for line in text.splitlines() if messages.match(line)][-12:]
 
 
@@ -570,7 +570,7 @@ def main() -> int:
         'skip_opening': a.skip_opening,
     }
     adapter = next((line for line in text.splitlines()
-                    if line.startswith('[gpu] ') and (' on Vulkan' in line or ' on Direct3D 12' in line)), None)
+                    if line.startswith('[gpu] Vulkan: ')), None)
     pipeline_timing = None
     if a.pipeline_timing:
         pipeline_timing = route | {

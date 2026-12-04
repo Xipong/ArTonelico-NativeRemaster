@@ -38,13 +38,13 @@ std::uintptr_t encoder_id=20000;
 bool queue_empty=true;
 At1HalSubmissionIndex poll_completed_index{},completed_index{};
 std::vector<At1HalSubmissionIndex> waited;
-struct WorkDone {At1HalSubmissionIndex index;At1HalQueueWorkDoneCallbackInfo callback;};
+struct WorkDone {At1HalSubmissionIndex index;At1HalSubmissionCallbackInfo callback;};
 std::vector<WorkDone> completion;
 void complete_work(At1HalSubmissionIndex through) {
     completed_index=std::max(completed_index,through);
     while(!completion.empty() && completion.front().index<=through) {
         const auto callback=completion.front().callback;completion.erase(completion.begin());
-        callback.callback(At1HalQueueWorkDoneStatus_Success,{},callback.userdata1);
+        callback.callback(At1HalSubmissionStatus_Success,{},callback.userdata1);
     }
 }
 bool outstanding_image{},missing_texture{},missing_view{};
@@ -52,7 +52,7 @@ At1HalSurfaceGetCurrentTextureStatus acquire=At1HalSurfaceGetCurrentTextureStatu
 At1HalStatus present_status=At1HalStatus_Success;
 std::function<void()> after_acquire;
 bool lose_on_submit{},lose_on_present{},lose_on_acquire{},lose_on_view{},lose_on_oldest_fence{};
-struct Draw {At1HalBindGroup group{};std::array<unsigned,4> viewport{},scissor{};unsigned vertices{},instances{},first_instance{};};
+struct Draw {At1HalDescriptorSet group{};std::array<unsigned,4> viewport{},scissor{};unsigned vertices{},instances{},first_instance{};};
 Draw current_draw;
 std::vector<Draw> encoded_draws;
 std::uint64_t latest_ee_frame{};
@@ -114,14 +114,14 @@ void at1HalSurfaceGetCurrentTexture(At1HalSurface, At1HalBool, At1HalSurfaceText
     fake::outstanding_image = out->texture && (out->status == At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal ||
                                                out->status == At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal);
     if (fake::lose_on_acquire)
-        ps2::renderer::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
+        ps2::renderer::gpu::on_device_lost(nullptr, {}, nullptr);
     if (auto callback=std::exchange(fake::after_acquire,{})) callback();
 }
 At1HalTextureView at1HalTextureCreateView(At1HalTexture texture, const At1HalTextureViewDescriptor *) {
     fake::check(!fake::lose_on_acquire, "texture-view creation after terminal acquire callback");
     fake::check(texture != nullptr, "creating a view without an acquired texture");
     if (fake::lose_on_view) {
-        ps2::renderer::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
+        ps2::renderer::gpu::on_device_lost(nullptr, {}, nullptr);
         return nullptr;
     }
     if (texture!=fake::texture) {
@@ -139,15 +139,15 @@ At1HalStatus at1HalSurfacePresent(At1HalSurface) {
 
     fake::inside_present = false;
     if (fake::lose_on_present)
-        ps2::renderer::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
+        ps2::renderer::gpu::on_device_lost(nullptr, {}, nullptr);
     return fake::present_status;
 }
-At1HalSurface at1HalCreateSurface(At1HalContext,const At1HalSurfaceDescriptor *) {
+At1HalSurface at1HalCreateSurface(At1HalInstance,const At1HalSurfaceDescriptor *) {
     ++fake::surface_creates;
     return reinterpret_cast<At1HalSurface>(500+fake::surface_creates);
 }
 void at1HalSurfaceRelease(At1HalSurface) { ++fake::surface_releases; }
-At1HalStatus at1HalSurfaceGetCapabilities(At1HalSurface,At1HalAdapter,At1HalSurfaceCapabilities *caps) {
+At1HalStatus at1HalSurfaceGetCapabilities(At1HalSurface,At1HalDevice,At1HalSurfaceCapabilities *caps) {
     static At1HalPresentMode modes[]{At1HalPresentMode_Fifo,At1HalPresentMode_Mailbox};
     *caps=AT1_HAL_SURFACE_CAPABILITIES_INIT;
     caps->formats=&fake::offered_surface_format;caps->formatCount=1;
@@ -167,9 +167,9 @@ void at1HalTextureViewRelease(At1HalTextureView view) {
     if(fake::views.erase(view)) {fake::release_overlay(view);return;}
     ++fake::view_releases;
 }
-void at1HalBindGroupAddRef(At1HalBindGroup) {}
-void at1HalBindGroupRelease(At1HalBindGroup handle) { if (reinterpret_cast<std::uintptr_t>(handle)>1000) fake::release_overlay(handle); }
-void at1HalBindGroupLayoutRelease(At1HalBindGroupLayout handle) { fake::release_overlay(handle); }
+void at1HalDescriptorSetAddRef(At1HalDescriptorSet) {}
+void at1HalDescriptorSetRelease(At1HalDescriptorSet handle) { if (reinterpret_cast<std::uintptr_t>(handle)>1000) fake::release_overlay(handle); }
+void at1HalDescriptorSetLayoutRelease(At1HalDescriptorSetLayout handle) { fake::release_overlay(handle); }
 void at1HalComputePipelineRelease(At1HalComputePipeline) { std::abort(); }
 void at1HalRenderPipelineRelease(At1HalRenderPipeline handle) { fake::release_overlay(handle); }
 void at1HalDeviceAddRef(At1HalDevice) {}
@@ -191,11 +191,11 @@ void at1HalTextureRelease(At1HalTexture texture) {
     ++fake::texture_releases;
 
 }
-void at1HalQueueWriteBuffer(At1HalQueue, At1HalBuffer, std::uint64_t, const void *, std::size_t) {}
-At1HalEncoder at1HalBeginEncoding(At1HalDevice, const At1HalCommandEncoderDescriptor *) {
+void at1HalUploadBuffer(At1HalDevice, At1HalBuffer, std::uint64_t, const void *, std::size_t) {}
+At1HalEncoder at1HalBeginEncoding(At1HalDevice) {
     return reinterpret_cast<At1HalEncoder>(++fake::encoder_id);
 }
-At1HalCommandBuffer at1HalEncoderFinish(At1HalEncoder enc, const At1HalCommandBufferDescriptor *) {
+At1HalCommandBuffer at1HalEncoderFinish(At1HalEncoder enc) {
     (void)enc;
     return reinterpret_cast<At1HalCommandBuffer>(12);
 }
@@ -212,7 +212,7 @@ void at1HalRenderPassSetScissorRect(At1HalRenderPass,std::uint32_t x,std::uint32
     fake::current_draw.scissor={x,y,w,h};
 }
 void at1HalRenderPassSetPipeline(At1HalRenderPass,At1HalRenderPipeline) {}
-void at1HalRenderPassSetBindGroup(At1HalRenderPass,std::uint32_t,At1HalBindGroup group,std::size_t,const std::uint32_t *) {
+void at1HalRenderPassSetDescriptorSet(At1HalRenderPass,std::uint32_t,At1HalDescriptorSet group,std::size_t,const std::uint32_t *) {
     fake::current_draw.group=group;
 }
 void at1HalRenderPassDraw(At1HalRenderPass,std::uint32_t n,std::uint32_t count,std::uint32_t,std::uint32_t first_instance) {
@@ -222,22 +222,23 @@ void at1HalRenderPassDraw(At1HalRenderPass,std::uint32_t n,std::uint32_t count,s
 void at1HalRenderPassEnd(At1HalRenderPass) {}
 void at1HalRenderPassRelease(At1HalRenderPass) {}
 
+void at1HalEncoderPrepareReads(At1HalEncoder,std::size_t,const At1HalBuffer *,std::size_t,const At1HalTextureView *) {}
 void at1HalEncoderCopyTextureToBuffer(At1HalEncoder,const At1HalTexelCopyTextureInfo *,
                                            const At1HalTexelCopyBufferInfo *,const At1HalExtent3D *) { std::abort(); }
-At1HalSubmissionIndex at1HalSubmit(At1HalQueue, std::size_t count, const At1HalCommandBuffer *commands) {
+At1HalSubmissionIndex at1HalSubmit(At1HalDevice, std::size_t count, const At1HalCommandBuffer *commands) {
 
     ++fake::submissions;
     if (const auto target=std::exchange(fake::recorded_target,nullptr))
         fake::last_use[target]=At1HalSubmissionIndex(fake::submissions);
     fake::submitted_commands.insert(fake::submitted_commands.end(), commands, commands + count);
     if (fake::lose_on_submit)
-        ps2::renderer::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
+        ps2::renderer::gpu::on_device_lost(nullptr, {}, nullptr);
     return At1HalSubmissionIndex(fake::submissions);
 }
 void at1HalCommandBufferRelease(At1HalCommandBuffer) {}
 void at1HalEncoderRelease(At1HalEncoder) {}
-void at1HalQueueOnSubmittedWorkDone(At1HalQueue, At1HalQueueWorkDoneCallbackInfo callback) {
-    fake::completion.push_back({At1HalSubmissionIndex(fake::submissions),callback});
+void at1HalOnSubmissionComplete(At1HalDevice, At1HalSubmissionIndex submission, At1HalSubmissionCallbackInfo callback) {
+    fake::completion.push_back({submission,callback});
 }
 void at1HalFinishQueueTiming(At1HalDevice) {}
 At1HalSubmissionIndex at1HalDeviceGetCompletedSubmissionIndex(At1HalDevice) { return fake::completed_index; }
@@ -245,7 +246,7 @@ At1HalBool at1HalDevicePoll(At1HalDevice, At1HalBool sync, const At1HalSubmissio
     if (sync && index) fake::waited.push_back(*index);
     if (sync && index && fake::lose_on_oldest_fence) {
 
-        ps2::renderer::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
+        ps2::renderer::gpu::on_device_lost(nullptr, {}, nullptr);
         return false;
     }
     // The recording stand-in never emits a dependent prefix under acquire.
@@ -256,9 +257,8 @@ At1HalBool at1HalDevicePoll(At1HalDevice, At1HalBool sync, const At1HalSubmissio
     else if (fake::poll_completed_index) fake::complete_work(std::exchange(fake::poll_completed_index,0));
     return fake::queue_empty;
 }
-void at1HalBufferMapAsync(At1HalBuffer, At1HalMapMode, std::size_t, std::size_t, At1HalBufferMapCallbackInfo) { std::abort(); }
-const void *at1HalBufferGetConstMappedRange(At1HalBuffer, std::size_t, std::size_t) { std::abort(); }
-void at1HalBufferUnmap(At1HalBuffer) { std::abort(); }
+void *at1HalBufferHostPointer(At1HalBuffer) { std::abort(); }
+At1HalBool at1HalBufferInvalidate(At1HalBuffer, std::uint64_t, std::uint64_t) { std::abort(); }
 // Native resource destructors stay linked with the production display owner.
 void at1HalBufferRelease(At1HalBuffer handle) { fake::release_overlay(handle); }
 // GCC sanitizer metadata may retain the unused mip compiler worker thunk.
@@ -270,11 +270,11 @@ At1HalRenderPipeline at1HalDeviceCreateRenderPipeline(At1HalDevice,const At1HalR
     if (std::exchange(fake::fail_overlay_pipeline, false)) return nullptr;
     return fake::overlay_resource<At1HalRenderPipeline>();
 }
-At1HalBindGroupLayout at1HalDeviceCreateBindGroupLayout(At1HalDevice,const At1HalBindGroupLayoutDescriptor *) { return fake::overlay_resource<At1HalBindGroupLayout>(); }
+At1HalDescriptorSetLayout at1HalDeviceCreateDescriptorSetLayout(At1HalDevice,const At1HalDescriptorSetLayoutDescriptor *) { return fake::overlay_resource<At1HalDescriptorSetLayout>(); }
 At1HalPipelineLayout at1HalDeviceCreatePipelineLayout(At1HalDevice,const At1HalPipelineLayoutDescriptor *) { return fake::overlay_resource<At1HalPipelineLayout>(); }
 void at1HalPipelineLayoutRelease(At1HalPipelineLayout handle) { fake::release_overlay(handle); }
-At1HalBindGroup at1HalDeviceCreateBindGroup(At1HalDevice,const At1HalBindGroupDescriptor *) {
-    return fake::fail_overlay_group ? nullptr : fake::overlay_resource<At1HalBindGroup>();
+At1HalDescriptorSet at1HalDeviceCreateDescriptorSet(At1HalDevice,const At1HalDescriptorSetDescriptor *) {
+    return fake::fail_overlay_group ? nullptr : fake::overlay_resource<At1HalDescriptorSet>();
 }
 void at1HalDeviceDestroy(At1HalDevice) { std::abort(); }
 
@@ -298,7 +298,7 @@ At1HalTextureUsage at1HalTextureGetUsage(At1HalTexture t) {return fake::textures
 
 namespace fake {
 using namespace ps2::renderer::gpu;
-namespace scene=::at1::wgpu_scene;
+namespace scene=::at1::vulkan_scene;
 constexpr std::int64_t second=1'000'000'000,period=second/60,origin=10*second,game_origin=second;
 struct Evaluation {std::int64_t time;std::uint64_t generation;At1HalTexture target;};
 std::vector<Evaluation> evaluations;
@@ -383,13 +383,15 @@ PictureAdmission display() {
 }
 void initialize() {
     g_device=reinterpret_cast<At1HalDevice>(33);
-    g_queue=reinterpret_cast<At1HalQueue>(34);
-    g_instance=reinterpret_cast<At1HalContext>(31);
-    g_adapter=reinterpret_cast<At1HalAdapter>(32);
+    g_instance=reinterpret_cast<At1HalInstance>(31);
     g_surface=reinterpret_cast<At1HalSurface>(1);
     g_surface_width=1280;g_surface_height=720;
     g_surface_target={SurfaceTarget::X11,reinterpret_cast<void *>(35),36,nullptr,1280,720};
     g_surface_format=At1HalTextureFormat_BGRA8Unorm;
+    for (const auto format:{At1HalTextureFormat_BGRA8Unorm,At1HalTextureFormat_RGBA8Unorm})
+        g_surface_programs.push_back({format,fake::overlay_resource<At1HalRenderPipeline>(),
+            fake::overlay_resource<At1HalRenderPipeline>(),fake::overlay_resource<At1HalRenderPipeline>()});
+    check(select_surface_programs(),"fixture startup did not select its prepared surface programs");
     g_video_limits.maxTextureDimension2D=16384;
     g_video_limits.maxBufferSize=g_video_limits.maxStorageBufferBindingSize=1u<<28;
     fake::surface_owner=std::this_thread::get_id();
@@ -413,8 +415,7 @@ void stage_window(std::uint64_t frame) {
     layer->packet.owner_epoch=77;layer->packet.layer=at1::window_ui::Layer::modal;
     layer->packet.draws.resize(1);
     auto payload=std::make_shared<WindowLayer::Payload>();
-    payload->group=reinterpret_cast<At1HalBindGroup>(83);layer->gpu=std::move(payload);
-    g_window_pipeline=fake::overlay_resource<At1HalRenderPipeline>();g_window_format=g_surface_format;
+    payload->group=reinterpret_cast<At1HalDescriptorSet>(83);layer->gpu=std::move(payload);
     check(g_window_pictures.stage(layer),"source window UI could not be staged");
     fake::ui_frame=frame;
 }
@@ -423,7 +424,6 @@ void composite_content() {
     // Exercise publication/reuse and the production final presentation pass.
     fake::certified_content=0x314159;
     g_mode=Mode::primary;
-    g_window_pipeline=fake::overlay_resource<At1HalRenderPipeline>();g_window_format=g_surface_format;
     const auto show=[] {
         fake::time_ns+=2'000'000;
         check(display()==PictureAdmission::completed,"composite content was not presented");
@@ -640,7 +640,7 @@ void terminal(std::string_view scenario) {
     else if(scenario=="surface-error")fake::present_status=At1HalStatus_Error;
     else if(scenario=="lose-on-oldest-fence") {
         fake::queue_empty=false;
-        for(unsigned n=0;n<LiveSubmissions::limit();++n)
+        for(unsigned n=0;n<LiveSubmissions::limit;++n)
             g_live_submissions.submit(reinterpret_cast<At1HalCommandBuffer>(12));
         fake::lose_on_oldest_fence=true;
     } else throw std::runtime_error("unknown terminal case");

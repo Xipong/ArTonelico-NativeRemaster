@@ -488,9 +488,9 @@ jobs:
         if: matrix.group == 'hal-and-resources'
         run: |
           python -m pytest -q tests/rendering/textures/test_scene_texture_seal.py tests/rendering/materials/test_engine_vertex_reuse.py \
-            tests/rendering/materials/test_engine_scene_material_wgpu.py \
-            tests/rendering/presentation/test_native_rgb_surface_wgpu.py \
-            tests/rendering/presentation/test_visual_scene.py::test_visual_target_leases_wgpu \
+            tests/rendering/materials/test_engine_scene_material_vulkan.py \
+            tests/rendering/presentation/test_native_rgb_surface_vulkan.py \
+            tests/rendering/presentation/test_visual_scene.py::test_visual_target_leases_vulkan \
             --junitxml="$RUNNER_TEMP/native-gpu.xml" &
           material_pid=$!
           python -m pytest -q tests/rendering/resources/test_native_resource_runtime.py \
@@ -504,16 +504,20 @@ jobs:
         if: matrix.group == 'motion-prefix'
         env:
           AT1_TEST_CASE_JOBS: 2
+          VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
+          VK_VALIDATION_VALIDATE_SYNC: 1
         run: |
           mkdir -p "$RUNNER_TEMP/at1-portrait-dialogue"
-          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-portrait-dialogue" python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py scene-fork-liveness scene-fork-recycled-color qhd-portrait-dialogue battle-party-layout world-persistent-source world-native-images native-display-surfaces native-surface-feedback world-source-images native-source-sprites native-surface-capture native-surface-capture-2x native-pc-materials native-hip-snapshot-bounds native-pc-depth-domain native-pc-transitions native-pc-translation native-pc-indirect native-pc-limited-storage native-pc-no-dynamic-storage native-pc-no-indirect native-pc-indirect-minimum native-pc-batching native-pc-sections native-draw-frame native-draw-sample native-world-pso-serial native-world-pso-parallel native-world-pso-serial-retry native-world-pso-parallel-retry native-world-pso-diagnostics world-floor-clip split-z16s-seed native-depth-owner native-depth-owner-snapshot partial-replay-snapshots authored-depth recycled-motion-history recycled-color-scratch resident-materials
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-portrait-dialogue" python -B tests/rendering/presentation/run_native_motion_prefix_vulkan.py scene-fork-liveness scene-fork-recycled-color qhd-portrait-dialogue battle-party-layout world-persistent-source world-native-images native-display-surfaces native-surface-feedback world-source-images native-source-sprites native-surface-capture native-surface-capture-2x native-pc-materials native-map-interlock native-hip-snapshot-bounds native-pc-depth-domain native-pc-transitions native-pc-translation native-pc-indirect native-pc-limited-storage native-pc-no-dynamic-storage native-pc-no-indirect native-pc-indirect-minimum native-pc-batching native-pc-sections native-draw-frame native-draw-sample native-program-closure native-program-immutable-color native-program-init-failure world-floor-clip split-z16s-seed native-depth-owner partial-replay-snapshots authored-depth recycled-motion-history recycled-color-scratch resident-materials
+          mkdir -p "$RUNNER_TEMP/at1-field"
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-field" AGENT_OUT_DIR="$RUNNER_TEMP/at1-field" python -B tests/run_native_hw_z_vulkan.py --field
       - name: Verify Qmap, HD aliasing and native blit
         if: matrix.group == 'qmap-hd'
         env:
           AT1_TEST_CASE_JOBS: 2
         run: |
           mkdir -p "$RUNNER_TEMP/at1-qmap"
-          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-qmap" python -B tests/run_qmap_apron_wgpu.py
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-qmap" python -B tests/run_qmap_apron_vulkan.py
           mkdir -p "$RUNNER_TEMP/at1-hd-alias"
           AGENT_OUT_DIR="$RUNNER_TEMP/at1-hd-alias" python -m pytest -q \
             tests/test_native_hd.py \
@@ -548,12 +552,12 @@ jobs:
       - name: Compare native effects and coverage with source and pixel oracles
         if: matrix.group == 'effects'
         run: |
-          python -m pytest -q tests/rendering/effects/test_effect_renderer_wgpu.py \
-            tests/rendering/effects/test_surface_compositor_wgpu.py \
+          python -m pytest -q tests/rendering/effects/test_effect_renderer_vulkan.py \
+            tests/rendering/effects/test_surface_compositor_vulkan.py \
             --junitxml="$RUNNER_TEMP/native-effect-gpu.xml" &
           surface_pid=$!
-          python -m pytest -q tests/rendering/effects/test_effect_wave_family_wgpu.py \
-            tests/rendering/effects/test_effect_plain_family_wgpu.py \
+          python -m pytest -q tests/rendering/effects/test_effect_wave_family_vulkan.py \
+            tests/rendering/effects/test_effect_plain_family_vulkan.py \
             --junitxml="$RUNNER_TEMP/native-effect-family-gpu.xml" &
           family_pid=$!
           status=0
@@ -734,8 +738,12 @@ jobs:
           CXX: clang++-22
           LP_NUM_THREADS: 2
           AT1_TEST_CASE_JOBS: 2
+          VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
+          VK_VALIDATION_VALIDATE_SYNC: 1
         run: |
-          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-world-indirect" python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py native-pc-indirect native-pc-limited-storage native-pc-no-dynamic-storage native-pc-no-indirect native-pc-indirect-minimum native-pc-batching native-pc-sections native-draw-frame native-draw-sample native-pc-translation native-pc-materials native-hip-snapshot-bounds native-pc-depth-domain native-pc-transitions scene-fork-liveness world-persistent-source world-native-images native-world-pso-serial native-world-pso-parallel native-world-pso-serial-retry native-world-pso-parallel-retry native-world-pso-diagnostics
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-world-indirect" python -B tests/rendering/presentation/run_native_motion_prefix_vulkan.py native-pc-indirect native-pc-limited-storage native-pc-no-dynamic-storage native-pc-no-indirect native-pc-indirect-minimum native-pc-batching native-pc-sections native-draw-frame native-draw-sample native-pc-translation native-pc-materials native-map-interlock native-hip-snapshot-bounds native-pc-depth-domain native-pc-transitions scene-fork-liveness world-persistent-source world-native-images native-program-closure native-program-immutable-color native-program-init-failure
+          mkdir -p "$RUNNER_TEMP/at1-field"
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-field" AGENT_OUT_DIR="$RUNNER_TEMP/at1-field" python -B tests/run_native_hw_z_vulkan.py --field
       - name: Preserve smoke results
         if: always() && needs.ui-source-xrefs.outputs.full == 'false'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

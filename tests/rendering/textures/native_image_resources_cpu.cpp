@@ -261,7 +261,6 @@ static void invalidity() {
 
 // Run the production decoder with observable HAL texture storage.
 struct At1HalDeviceImpl {};
-struct At1HalQueueImpl {};
 struct At1HalSamplerImpl {};
 struct At1HalTextureImpl {
     std::vector<std::vector<std::uint32_t>> mips;
@@ -307,7 +306,7 @@ void at1HalTextureViewRelease(At1HalTextureView view) {
     at1HalTextureRelease(view->texture);
     delete view;
 }
-At1HalBool at1HalQueueWriteRgba8MipChain(At1HalQueue,At1HalTexture texture,
+At1HalBool at1HalUploadRgba8MipChain(At1HalDevice,At1HalTexture texture,
         std::uint32_t count,const At1HalRgba8MipData *mips) {
     check(count==texture->mips.size(),"native upload did not cover the mip chain");
     for(unsigned i=0;i<count;++i) {
@@ -320,9 +319,8 @@ At1HalBool at1HalQueueWriteRgba8MipChain(At1HalQueue,At1HalTexture texture,
 
 static void decoder_reuse() {
     At1HalDeviceImpl device;
-    At1HalQueueImpl queue;
     ps2::renderer::gpu::hw::TextureDecoder decoder;
-    check(decoder.init(&device,&queue), "decoder init failed");
+    check(decoder.init(&device), "decoder init failed");
     Registry owner;
     std::array<std::uint8_t,1> indices{0};
     std::array<std::uint8_t,4> colors{7,0,0,128};
@@ -352,9 +350,8 @@ static void decoder_reuse() {
 // Exercise both directly uploadable rows and shapes that must be repacked.
 static void direct_upload() {
     At1HalDeviceImpl device;
-    At1HalQueueImpl queue;
     ps2::renderer::gpu::hw::TextureDecoder decoder;
-    check(decoder.init(&device,&queue),"decoder init failed");
+    check(decoder.init(&device),"decoder init failed");
     for(auto format:{0u,0x30u}) {
         Registry owner;
         const std::array<std::uint32_t,9> texels{
@@ -399,9 +396,8 @@ static void direct_upload() {
 
 static void decoder_eviction() {
     At1HalDeviceImpl device;
-    At1HalQueueImpl queue;
     ps2::renderer::gpu::hw::TextureDecoder decoder;
-    check(decoder.init(&device,&queue), "decoder init failed");
+    check(decoder.init(&device), "decoder init failed");
     constexpr unsigned size=1024;
     Registry owner;
     std::vector<std::uint8_t> indices(size*size,0);
@@ -469,9 +465,9 @@ static void ordered_upload() {
 static void benchmark_changed_ct32() {
     using namespace std::chrono;
     constexpr unsigned w=1024,h=512,warm=16,count=96;
-    Registry owner;At1HalDeviceImpl device;At1HalQueueImpl queue;
+    Registry owner;At1HalDeviceImpl device;
     ps2::renderer::gpu::hw::TextureDecoder decoder;
-    check(decoder.init(&device,&queue),"decoder init failed");
+    check(decoder.init(&device),"decoder init failed");
     std::vector<std::uint8_t> data(4*w*h);
     for(unsigned i=0;i<data.size();++i)data[i]=static_cast<std::uint8_t>((i*1664525u+1013904223u)>>17);
     std::uint64_t checksum=0;std::array<double,count> times;

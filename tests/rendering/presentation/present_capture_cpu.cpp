@@ -13,8 +13,10 @@ struct Texture {
     At1HalTextureUsage usage=At1HalTextureUsage_CopySrc;
     std::array<std::uint8_t,8> pixels{30,20,10,255,60,50,40,255};
 } texture;
-struct Buffer { std::vector<std::uint8_t> bytes; bool mapped=false; };
-unsigned buffers{}, maps{}, devices{};
+struct Buffer { std::vector<std::uint8_t> bytes; bool invalidated=false; };
+unsigned buffers{}, reads{}, devices{};
+constexpr At1HalSubmissionIndex submission=71;
+At1HalSubmissionIndex waited{};
 }
 
 extern "C" {
@@ -26,6 +28,7 @@ std::uint32_t at1HalTextureGetSampleCount(At1HalTexture) { return 1; }
 void at1HalDeviceAddRef(At1HalDevice) { ++fake::devices; }
 void at1HalDeviceRelease(At1HalDevice) { --fake::devices; }
 At1HalBuffer at1HalDeviceCreateBuffer(At1HalDevice, const At1HalBufferDescriptor *descriptor) {
+    assert(descriptor->memory==At1HalMemory_Readback);
     auto *buffer=new fake::Buffer;
     buffer->bytes.resize(descriptor->size);
     ++fake::buffers;
@@ -37,17 +40,19 @@ void at1HalEncoderCopyTextureToBuffer(At1HalEncoder, const At1HalTexelCopyTextur
     const auto &pixels=reinterpret_cast<const fake::Texture *>(source->texture)->pixels;
     std::copy(pixels.begin(),pixels.end(),buffer->bytes.begin());
 }
-void at1HalBufferMapAsync(At1HalBuffer buffer,At1HalMapMode,std::size_t,std::size_t,At1HalBufferMapCallbackInfo callback) {
-    ++fake::maps;
-    reinterpret_cast<fake::Buffer*>(buffer)->mapped=true;
-    callback.callback(At1HalMapAsyncStatus_Success,{},callback.userdata1);
+At1HalBool at1HalDevicePoll(At1HalDevice,At1HalBool wait,const At1HalSubmissionIndex *submission) {
+    assert(wait && submission && *submission==fake::submission);
+    fake::waited=*submission;return true;
 }
-At1HalBool at1HalDevicePoll(At1HalDevice,At1HalBool,const At1HalSubmissionIndex *) { return true; }
-const void *at1HalBufferGetConstMappedRange(At1HalBuffer buffer,std::size_t,std::size_t) {
-    const auto *value=reinterpret_cast<fake::Buffer*>(buffer);
-    assert(value->mapped);return value->bytes.data();
+At1HalBool at1HalBufferInvalidate(At1HalBuffer buffer,std::uint64_t offset,std::uint64_t size) {
+    auto *value=reinterpret_cast<fake::Buffer*>(buffer);
+    assert(fake::waited==fake::submission && !offset && size==value->bytes.size());
+    ++fake::reads;value->invalidated=true;return true;
 }
-void at1HalBufferUnmap(At1HalBuffer buffer) { reinterpret_cast<fake::Buffer*>(buffer)->mapped=false; }
+void *at1HalBufferHostPointer(At1HalBuffer buffer) {
+    auto *value=reinterpret_cast<fake::Buffer*>(buffer);
+    assert(value->invalidated);return value->bytes.data();
+}
 void at1HalBufferRelease(At1HalBuffer buffer) {
     assert(buffer && fake::buffers);delete reinterpret_cast<fake::Buffer*>(buffer);--fake::buffers;
 }
@@ -73,10 +78,10 @@ int main(int argc,char **argv) {
     assert(capture.pending());
     capture.encode(nullptr,nullptr,texture,43,blit,1024);
     assert(capture.pending()); // cannot overwrite a queued owner
-    capture.complete(nullptr,false);
+    capture.complete(nullptr,0,false);
     assert(!capture.pending()&&capture.requested(42)&&!fs::exists(output/"present_00042.ppm"));
     capture.encode(nullptr,nullptr,texture,42,blit,1024);
-    capture.complete(nullptr,true);
+    capture.complete(nullptr,fake::submission,true);
     assert(!capture.pending()&&!capture.requested(42)&&capture.requested(43));
     std::ifstream file(output/"present_00042.ppm",std::ios::binary);
     const std::string bytes{std::istreambuf_iterator<char>(file),{}};
@@ -90,7 +95,7 @@ int main(int argc,char **argv) {
     assert(!capture.armed());
     capture.configure(At1HalTextureUsage_CopySrc,At1HalTextureFormat_BGRA8Unorm);
     capture.encode(nullptr,nullptr,texture,42,blit,1024);
-    capture.complete(nullptr,true);
+    capture.complete(nullptr,fake::submission,true);
     std::ifstream unchanged(output/"present_00042.ppm",std::ios::binary);
     assert((std::string{std::istreambuf_iterator<char>(unchanged),{}})==bytes);
     assert(!capture.requested(42)); // existing evidence is never overwritten/retried forever

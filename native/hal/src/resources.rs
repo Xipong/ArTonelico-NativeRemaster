@@ -7,16 +7,13 @@ use gpu_allocator::{
     MemoryLocation,
 };
 use std::{
-    cell::UnsafeCell,
     ptr::{self, NonNull},
-    sync::atomic::AtomicU64,
 };
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct BufferState {
     pub stage: vk::PipelineStageFlags2,
     pub access: vk::AccessFlags2,
-    pub initialized: bool,
 }
 
 pub(crate) struct Buffer {
@@ -25,29 +22,16 @@ pub(crate) struct Buffer {
     pub size: u64,
     pub allocation_size: u64,
     pub usage: u64,
+    pub memory: u32,
     pub allocation: Option<Allocation>,
-    // Queue state serializes global last-use transitions. Encoders keep private
-    // first/last states until submission, so recording never invents queue order.
-    pub state: UnsafeCell<BufferState>,
-    pub map_generation: AtomicU64,
-    cpu_owned: AtomicBool,
-    pub mapping: Mutex<commands::Mapping>,
-    pub prefix_staging: Mutex<Option<Arc<commands::PrefixStaging>>>,
+    boundary: BufferState,
+    pub upload_reserved: AtomicBool,
 }
 unsafe impl Sync for Buffer {}
 impl Buffer {
+    pub fn boundary(&self) -> BufferState { self.boundary }
     pub fn raw(&self) -> vk::Buffer {
         self.raw
-    }
-    pub fn can_be_cpu_owned(&self) -> bool {
-        self.usage & (At1HalBufferUsage_MapRead | At1HalBufferUsage_MapWrite) != 0
-            || self.is_cpu_owned()
-    }
-    pub fn is_cpu_owned(&self) -> bool {
-        self.cpu_owned.load(Ordering::Acquire)
-    }
-    pub fn set_cpu_owned(&self, value: bool) {
-        self.cpu_owned.store(value, Ordering::Release)
     }
     pub fn mapped_ptr(&self) -> Option<NonNull<u8>> {
         self.allocation.as_ref()?.mapped_ptr().map(NonNull::cast)
@@ -119,7 +103,6 @@ impl Buffer {
 impl Drop for Buffer {
     fn drop(&mut self) {
         unsafe {
-            commands::cleanup_mapping(self);
             self.device.raw.destroy_buffer(self.raw, None);
         }
         if let Some(allocation) = self.allocation.take() {
@@ -143,14 +126,12 @@ pub(crate) struct TextureState {
     pub stage: vk::PipelineStageFlags2,
     pub access: vk::AccessFlags2,
     pub layout: vk::ImageLayout,
-    pub initialized: vk::ImageAspectFlags,
 }
 impl TextureState {
     pub const NEW: Self = Self {
         stage: vk::PipelineStageFlags2::NONE,
         access: vk::AccessFlags2::NONE,
         layout: vk::ImageLayout::UNDEFINED,
-        initialized: vk::ImageAspectFlags::empty(),
     };
 }
 pub(crate) struct Texture {
@@ -165,10 +146,19 @@ pub(crate) struct Texture {
     pub format_c: u32,
     pub usage: u64,
     pub view_formats: Vec<vk::Format>,
-    pub states: UnsafeCell<Vec<TextureState>>,
+    pub boundary: TextureState,
 }
 unsafe impl Sync for Texture {}
 impl Texture {
+    pub fn boundary(&self) -> TextureState {
+        if self.is_surface() { TextureState {
+            stage: vk::PipelineStageFlags2::NONE, access: vk::AccessFlags2::NONE,
+            layout: vk::ImageLayout::PRESENT_SRC_KHR,
+        } } else { self.boundary }
+    }
+    pub fn entry(&self) -> TextureState {
+        if self.is_surface() { TextureState::NEW } else { self.boundary }
+    }
     pub fn raw(&self) -> vk::Image {
         self.raw
     }
@@ -250,25 +240,89 @@ impl Drop for Sampler {
         unsafe { self.device.raw.destroy_sampler(self.raw, None) }
     }
 }
-pub(crate) struct QuerySet {
+pub(crate) struct TimestampPool {
     pub raw: vk::QueryPool,
     pub device: Arc<Device>,
     pub count: u32,
-    pub ty: u32,
 }
-impl QuerySet {
+impl TimestampPool {
     pub fn raw(&self) -> vk::QueryPool {
         self.raw
     }
 }
-impl Drop for QuerySet {
+impl Drop for TimestampPool {
     fn drop(&mut self) {
         unsafe { self.device.raw.destroy_query_pool(self.raw, None) }
         self.device
             .counters
-            .query_sets
+            .timestamp_pools
             .fetch_sub(1, Ordering::Relaxed);
     }
+}
+
+/// Native command-list entry/exit contract. Upload writes are made available
+/// by vkQueueSubmit2; device writes publish to these declared reader roles.
+fn buffer_read_scope(usage: u64, memory: u32) -> BufferState {
+    let mut state = BufferState::default();
+    let shaders = vk::PipelineStageFlags2::VERTEX_SHADER
+        | vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::COMPUTE_SHADER;
+    if usage & At1HalBufferUsage_Uniform != 0 {
+        state.stage |= shaders; state.access |= vk::AccessFlags2::UNIFORM_READ;
+    }
+    if usage & At1HalBufferUsage_Storage != 0 {
+        state.stage |= shaders; state.access |= vk::AccessFlags2::SHADER_STORAGE_READ;
+    }
+    if usage & At1HalBufferUsage_Vertex != 0 {
+        state.stage |= vk::PipelineStageFlags2::VERTEX_INPUT;
+        state.access |= vk::AccessFlags2::VERTEX_ATTRIBUTE_READ;
+    }
+    if usage & At1HalBufferUsage_Index != 0 {
+        state.stage |= vk::PipelineStageFlags2::INDEX_INPUT;
+        state.access |= vk::AccessFlags2::INDEX_READ;
+    }
+    if usage & At1HalBufferUsage_Indirect != 0 {
+        state.stage |= vk::PipelineStageFlags2::DRAW_INDIRECT;
+        state.access |= vk::AccessFlags2::INDIRECT_COMMAND_READ;
+    }
+    if usage & At1HalBufferUsage_CopySrc != 0 {
+        state.stage |= vk::PipelineStageFlags2::COPY;
+        state.access |= vk::AccessFlags2::TRANSFER_READ;
+    }
+    if memory == At1HalMemory_Readback {
+        state.stage |= vk::PipelineStageFlags2::HOST;
+        state.access |= vk::AccessFlags2::HOST_READ;
+    }
+    // Copy-only destinations have no shader reader. Their transfer scope also
+    // forms the execution chain for a later overwrite of the same allocation.
+    if state.stage.is_empty() {
+        state.stage = vk::PipelineStageFlags2::COPY;
+        state.access = vk::AccessFlags2::TRANSFER_READ;
+    }
+    state
+}
+fn image_read_scope(usage: u64, aspects: vk::ImageAspectFlags) -> TextureState {
+    let shaders = vk::PipelineStageFlags2::VERTEX_SHADER
+        | vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::COMPUTE_SHADER;
+    let (stage, access, layout) = if usage & At1HalTextureUsage_StorageBinding != 0 {
+        (shaders, vk::AccessFlags2::SHADER_STORAGE_READ
+            | if usage & At1HalTextureUsage_TextureBinding != 0 {
+                vk::AccessFlags2::SHADER_SAMPLED_READ
+            } else { vk::AccessFlags2::empty() }, vk::ImageLayout::GENERAL)
+    } else if usage & At1HalTextureUsage_TextureBinding != 0 {
+        (shaders, vk::AccessFlags2::SHADER_SAMPLED_READ, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+    } else if usage & At1HalTextureUsage_RenderAttachment != 0 {
+        if aspects.intersects(vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL) {
+            (vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
+             vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ, vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+        } else {
+            (vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_READ,
+             vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+        }
+    } else {
+        (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_READ,
+         vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+    };
+    TextureState { stage, access, layout }
 }
 
 // Copy-only uploads are consumed once by the transfer engine. Prefer system
@@ -279,9 +333,9 @@ fn buffer_memory_policy(
     properties: &vk::PhysicalDeviceMemoryProperties,
     compatible: u32,
     usage: u64,
-    mapped: bool,
+    memory: u32,
 ) -> (u32, MemoryLocation) {
-    if !mapped && usage & (At1HalBufferUsage_MapRead | At1HalBufferUsage_MapWrite) == 0 {
+    if memory == At1HalMemory_Device {
         return (compatible, MemoryLocation::GpuOnly);
     }
     let mut visible = 0;
@@ -308,9 +362,9 @@ fn buffer_memory_policy(
             host_only |= bit;
         }
     }
-    let readback = usage & At1HalBufferUsage_MapRead != 0;
+    let readback = memory == At1HalMemory_Readback;
     let copy_only =
-        !readback && usage & !(At1HalBufferUsage_MapWrite | At1HalBufferUsage_CopySrc) == 0;
+        !readback && usage == At1HalBufferUsage_CopySrc;
     let selected = if copy_only && host_only != 0 {
         host_only
     } else {
@@ -338,19 +392,11 @@ fn buffer_memory_policy(
     }
 }
 
-pub(crate) fn create_buffer(
+pub(crate) fn create_buffer_named(
     device: Arc<Device>,
     size: u64,
     usage: u64,
-    mapped: bool,
-) -> Result<Arc<Buffer>, String> {
-    create_buffer_named(device, size, usage, mapped, "AT1 buffer")
-}
-fn create_buffer_named(
-    device: Arc<Device>,
-    size: u64,
-    usage: u64,
-    mapped: bool,
+    memory: u32,
     label: &str,
 ) -> Result<Arc<Buffer>, String> {
     if device.lost.load(Ordering::Acquire) {
@@ -363,9 +409,14 @@ fn create_buffer_named(
     if actual_size > device.limits.maxBufferSize {
         return Err("aligned buffer exceeds device limit".into());
     }
-    let host = mapped || usage & (At1HalBufferUsage_MapRead | At1HalBufferUsage_MapWrite) != 0;
-    // TRANSFER_DST supports the renderer's explicit initial clear and uploads.
-    let buffer_usage = convert::buffer_usage(usage) | vk::BufferUsageFlags::TRANSFER_DST;
+    if !matches!(
+        memory,
+        At1HalMemory_Device | At1HalMemory_Upload | At1HalMemory_Readback
+    ) {
+        return Err("invalid Vulkan buffer memory class".into());
+    }
+    let host = memory != At1HalMemory_Device;
+    let buffer_usage = convert::buffer_usage(usage);
     unsafe {
         let raw = device
             .raw
@@ -388,7 +439,7 @@ fn create_buffer_named(
             &device.adapter.memory_properties,
             requirements.memory_type_bits,
             usage,
-            mapped,
+            memory,
         );
         if memory_types == 0 {
             device.raw.destroy_buffer(raw, None);
@@ -445,32 +496,11 @@ fn create_buffer_named(
             size,
             allocation_size: actual_size,
             usage,
+            memory,
             allocation: Some(allocation),
-            state: UnsafeCell::new(BufferState::default()),
-            map_generation: AtomicU64::new(1),
-            cpu_owned: AtomicBool::new(mapped),
-            mapping: Mutex::new(if mapped {
-                commands::Mapping::initial(size as usize)
-            } else {
-                commands::Mapping::default()
-            }),
-            prefix_staging: Mutex::new(None),
+            boundary: buffer_read_scope(usage, memory),
+            upload_reserved: AtomicBool::new(false),
         });
-        if mapped {
-            ptr::write_bytes(
-                buffer.mapped_ptr().unwrap().as_ptr(),
-                0,
-                actual_size as usize,
-            );
-            buffer
-                .flush(0, actual_size)
-                .map_err(|e| format!("flush initial mapped buffer: {e}"))?;
-            *buffer.state.get() = BufferState {
-                stage: vk::PipelineStageFlags2::HOST,
-                access: vk::AccessFlags2::HOST_WRITE,
-                initialized: true,
-            };
-        }
         Ok(buffer)
     }
 }
@@ -490,13 +520,78 @@ pub unsafe extern "C" fn at1HalDeviceCreateBuffer(
         device.clone(),
         d.size,
         d.usage,
-        d.mappedAtCreation != 0,
+        d.memory,
         &label,
     ) {
         Ok(buffer) => arc_handle(buffer),
         Err(e) => {
             device.report_error(At1HalErrorType_Validation, &e);
             ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1HalBufferHostPointer(handle: At1HalBuffer) -> *mut std::ffi::c_void {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let buffer = ref_handle::<Buffer, _>(handle);
+    if buffer.memory == At1HalMemory_Device {
+        return ptr::null_mut();
+    }
+    buffer
+        .mapped_ptr()
+        .map_or(ptr::null_mut(), |p| p.as_ptr().cast())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1HalBufferFlush(
+    handle: At1HalBuffer,
+    offset: u64,
+    size: u64,
+) -> At1HalBool {
+    if handle.is_null() {
+        return 0;
+    }
+    let buffer = ref_handle::<Buffer, _>(handle);
+    if buffer.memory != At1HalMemory_Upload || offset > buffer.size || size > buffer.size - offset {
+        return 0;
+    }
+    match buffer.flush(offset, size) {
+        Ok(()) => 1,
+        Err(error) => {
+            buffer.device.report_error(
+                At1HalErrorType_Internal,
+                &format!("flush upload memory: {error}"),
+            );
+            0
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1HalBufferInvalidate(
+    handle: At1HalBuffer,
+    offset: u64,
+    size: u64,
+) -> At1HalBool {
+    if handle.is_null() {
+        return 0;
+    }
+    let buffer = ref_handle::<Buffer, _>(handle);
+    if buffer.memory != At1HalMemory_Readback || offset > buffer.size || size > buffer.size - offset
+    {
+        return 0;
+    }
+    match buffer.invalidate(offset, size) {
+        Ok(()) => 1,
+        Err(error) => {
+            buffer.device.report_error(
+                At1HalErrorType_Internal,
+                &format!("invalidate readback memory: {error}"),
+            );
+            0
         }
     }
 }
@@ -551,17 +646,7 @@ unsafe fn create_texture(
         return Err("texture dimensions/mip levels exceed limits".into());
     }
     let samples = sample_flags(d.sampleCount).ok_or("invalid texture sample count")?;
-    let scratch = d.usage & At1HalTextureUsage_ScratchWriteBeforeRead != 0;
-    let usage = d.usage & !At1HalTextureUsage_ScratchWriteBeforeRead;
-    if scratch
-        && (usage != (At1HalTextureUsage_StorageBinding | At1HalTextureUsage_CopySrc)
-            || format != vk::Format::R8G8B8A8_UNORM
-            || d.sampleCount != 1
-            || d.mipLevelCount != 1
-            || size.depth != 1)
-    {
-        return Err("invalid write-before-read scratch texture".into());
-    }
+    let usage = d.usage;
     let aspects = convert::aspects(format);
     let depth = aspects.intersects(vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL);
     let mut vk_usage = convert::texture_usage(usage);
@@ -570,9 +655,6 @@ unsafe fn create_texture(
         vk_usage |= vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
     } else if d.sampleCount > 1 {
         vk_usage |= vk::ImageUsageFlags::COLOR_ATTACHMENT;
-    }
-    if d.sampleCount == 1 && !scratch {
-        vk_usage |= vk::ImageUsageFlags::TRANSFER_DST;
     }
     if vk_usage.is_empty() {
         return Err("texture has no Vulkan usage".into());
@@ -679,11 +761,10 @@ unsafe fn create_texture(
     }
     device.debug_name(raw, &label);
     device.counters.textures.fetch_add(1, Ordering::Relaxed);
-    let count = u64::from(d.mipLevelCount) * u64::from(size.depth);
-    Ok(Arc::new(Texture {
+    let texture = Arc::new(Texture {
         raw,
         storage: TextureStorage::Owned(Some(allocation)),
-        device,
+        device: device.clone(),
         size,
         mip_count: d.mipLevelCount,
         sample_count: d.sampleCount,
@@ -691,18 +772,10 @@ unsafe fn create_texture(
         format_c: d.format,
         usage,
         view_formats,
-        states: UnsafeCell::new(vec![
-            if scratch {
-                TextureState {
-                    initialized: aspects,
-                    ..TextureState::NEW
-                }
-            } else {
-                TextureState::NEW
-            };
-            count as usize
-        ]),
-    }))
+        boundary: image_read_scope(usage, aspects),
+    });
+    commands::initialize_texture(&device, &texture)?;
+    Ok(texture)
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1HalDeviceCreateTexture(
@@ -800,16 +873,19 @@ unsafe fn create_view(
     // its ordinary 2D view for the whole generation instead of allocating and
     // destroying a driver object on every presentation. Other view shapes or
     // usage restrictions keep their independent native ownership.
-    let shared = texture.surface_frame().filter(|_| {
-        view_type == vk::ImageViewType::TYPE_2D
-            && format == texture.format
-            && aspects == vk::ImageAspectFlags::COLOR
-            && d.baseMipLevel == 0
-            && mips == 1
-            && d.baseArrayLayer == 0
-            && layers == 1
-            && (d.usage == 0 || d.usage == texture.usage)
-    }).and_then(|frame| frame.default_view());
+    let shared = texture
+        .surface_frame()
+        .filter(|_| {
+            view_type == vk::ImageViewType::TYPE_2D
+                && format == texture.format
+                && aspects == vk::ImageAspectFlags::COLOR
+                && d.baseMipLevel == 0
+                && mips == 1
+                && d.baseArrayLayer == 0
+                && layers == 1
+                && (d.usage == 0 || d.usage == texture.usage)
+        })
+        .and_then(|frame| frame.default_view());
     let mut info = vk::ImageViewCreateInfo::default()
         .image(texture.raw)
         .view_type(view_type)
@@ -952,32 +1028,26 @@ pub unsafe extern "C" fn at1HalDeviceCreateSampler(
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceCreateQuerySet(
+pub unsafe extern "C" fn at1HalDeviceCreateTimestampPool(
     device: At1HalDevice,
-    desc: *const At1HalQuerySetDescriptor,
-) -> At1HalQuerySet {
+    desc: *const At1HalTimestampPoolDescriptor,
+) -> At1HalTimestampPool {
     if device.is_null() || desc.is_null() {
         return ptr::null_mut();
     }
     let device = clone_handle::<Device, _>(device);
     let d = &*desc;
-    let ty = match d.type_ {
-        At1HalQueryType_Timestamp if device.has_feature(At1HalFeatureName_TimestampQuery) => {
-            vk::QueryType::TIMESTAMP
-        }
-        At1HalQueryType_Occlusion => vk::QueryType::OCCLUSION,
-        _ => {
-            device.report_error(At1HalErrorType_Validation, "unsupported query type");
-            return ptr::null_mut();
-        }
-    };
+    if !device.has_feature(At1HalFeatureName_TimestampQuery) {
+        device.report_error(At1HalErrorType_Validation, "device has no timestamp capability");
+        return ptr::null_mut();
+    }
     if d.count == 0 {
         device.report_error(At1HalErrorType_Validation, "query count is zero");
         return ptr::null_mut();
     }
     match device.raw.create_query_pool(
         &vk::QueryPoolCreateInfo::default()
-            .query_type(ty)
+            .query_type(vk::QueryType::TIMESTAMP)
             .query_count(d.count),
         None,
     ) {
@@ -985,12 +1055,11 @@ pub unsafe extern "C" fn at1HalDeviceCreateQuerySet(
             if let Some(label) = label_view(d.label) {
                 device.debug_name(raw, &label);
             }
-            device.counters.query_sets.fetch_add(1, Ordering::Relaxed);
-            arc_handle(Arc::new(QuerySet {
+            device.counters.timestamp_pools.fetch_add(1, Ordering::Relaxed);
+            arc_handle(Arc::new(TimestampPool {
                 raw,
                 device,
                 count: d.count,
-                ty: d.type_,
             }))
         }
         Err(e) => {
@@ -1034,10 +1103,10 @@ refs!(
     at1HalSamplerRelease
 );
 refs!(
-    QuerySet,
-    At1HalQuerySet,
-    at1HalQuerySetAddRef,
-    at1HalQuerySetRelease
+    TimestampPool,
+    At1HalTimestampPool,
+    at1HalTimestampPoolAddRef,
+    at1HalTimestampPoolRelease
 );
 #[no_mangle]
 pub unsafe extern "C" fn at1HalTextureAddRef(h: At1HalTexture) {

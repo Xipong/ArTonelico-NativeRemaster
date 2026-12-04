@@ -405,7 +405,7 @@ class ShaderStartupCPU(unittest.TestCase):
         self.assertNotIn('Direct3D', proc.stderr)
         self.assertIn('startup refusal returned to caller', proc.stderr)
 
-    def test_explicit_surface_incompatibility_refuses_before_device_and_cleans_up(self):
+    def test_explicit_surface_incompatibility_releases_native_owners(self):
         for mode in ('surface-unavailable', 'surface-empty-caps'):
             with self.subTest(mode=mode):
                 proc = self.run_case(mode)
@@ -423,7 +423,7 @@ class ShaderStartupCPU(unittest.TestCase):
         self.assertIn('startup refusal returned to caller', proc.stderr)
 
     def test_explicit_backend_does_not_silently_accept_software_adapter(self):
-        self.assert_refusal('software-only', 'Vulkan CPU adapter refused')
+        self.assert_refusal('software-only', 'Vulkan CPU device refused')
 
     def test_missing_required_native_canvas_refuses_renderer(self):
         proc = self.run_case('init-canvas-null')
@@ -435,7 +435,7 @@ class ShaderStartupCPU(unittest.TestCase):
             with self.subTest(mode=mode):
                 result = self.run_case(mode)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn('device lost reason=', result.stderr)
+                self.assertIn('device lost:', result.stderr)
                 self.assertIn('terminal device loss: refusing further native GPU work', result.stderr)
                 self.assertNotIn('terminal device loss returned to caller', result.stderr)
 

@@ -120,7 +120,7 @@ M PLUS Rounded 1c. У каждого пункта есть приглушённ�
   проверяет источник снимка для перехода.
 - [`test_native_resource_runtime.py`](../../../tests/rendering/resources/test_native_resource_runtime.py)
   проверяет material pixels, сохранение revisions и нативный feedback.
-- `tests/rendering/presentation/test_native_rgb_surface_wgpu.py` проверяет RGB-only запись,
+- `tests/rendering/presentation/test_native_rgb_surface_vulkan.py` проверяет RGB-only запись,
   сохранение альфы, обеих плоскостей глубины и ранее удержанных изображений.
 
 В PLAYER отдельно проверяются фаза анимации, все стыки, логотип, Press Start,

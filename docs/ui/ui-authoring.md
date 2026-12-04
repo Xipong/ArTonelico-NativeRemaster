@@ -175,7 +175,7 @@ letterbox/pillarbox и внеэкранных координат. Для про�
 [SDK игрового HAL](../../SOURCE-BUILD.md#прямой-hal).
 
 ```sh
-python tests/run_hud_layout_wgpu.py --backend vulkan-cpu --work-dir /tmp/hud-layout-wgpu
+python tests/run_hud_layout_vulkan.py --backend vulkan-cpu --work-dir /tmp/hud-layout-vulkan
 ```
 
 Параметр `--backend` выбирает доступный бэкенд. Программный llvmpipe проверяет

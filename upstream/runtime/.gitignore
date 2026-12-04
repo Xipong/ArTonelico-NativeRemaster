@@ -14,7 +14,7 @@
 *.wav
 __pycache__/
 
-/third_party/wgpu-native/
+/third_party/vulkan-native/
 /third_party/sdl2/
 /third_party/dxc/
 

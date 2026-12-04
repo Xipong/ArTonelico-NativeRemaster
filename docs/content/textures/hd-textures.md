@@ -111,9 +111,9 @@ python tools/index_hd_pack.py verify "$OUT" --pack-root "$PACK" --source-elf "$E
 
 [`test_hd_quality.py`](../../../tests/rendering/textures/test_hd_quality.py) сверяет
 CPU-декодирование и адресацию с независимо декодированным Pillow-изображением.
-[`run_scene_bc_wgpu.py`](../../../tests/run_scene_bc_wgpu.py) проверяет
+[`run_scene_bc_vulkan.py`](../../../tests/run_scene_bc_vulkan.py) проверяет
 нативные compressed и uncompressed texture на реальном HAL-устройстве.
-[`run_texture_style_wgpu.py`](../../../tests/run_texture_style_wgpu.py)
+[`run_texture_style_vulkan.py`](../../../tests/run_texture_style_vulkan.py)
 проверяет точечную и билинейную выборку, альфу и профиль painted2d.
 `AT1_HD_READONLY_PACK` разрешает один неизменяемый DDS из выбранного пака
 для CPU-проверки. Сравнение полного draw и сцены выполняется отдельно в PLAYER.

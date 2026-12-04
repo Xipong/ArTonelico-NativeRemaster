@@ -179,7 +179,7 @@ At1HalLimits g_video_limits=AT1_HAL_LIMITS_INIT;
 int g_boot_present_request=0, g_render_percent=100;
 unsigned g_surface_width=2560,g_surface_height=1440,g_frame_latency=0;
 auto g_present_mode=At1HalPresentMode_Mailbox;
-bool g_surface=true,g_blit=true,g_pc_scene=true,g_adapter=true,lose_on_drain=false;
+bool g_surface=true,g_blit=true,g_pc_scene=true,lose_on_drain=false;
 std::atomic<bool> g_device_lost{false};
 struct { bool widescreen=true; } g_options;
 bool surface_recovery_pending(){return false;}

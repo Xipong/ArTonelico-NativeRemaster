@@ -3,10 +3,16 @@
 #define main material_fixture_main
 #include AT1_BENCH_FIXTURE
 #undef main
+#include <time.h>
 
 namespace ps2::renderer::gpu::hw {
 namespace {
 namespace pc_batching_test {
+std::uint64_t thread_cpu_ns() {
+    timespec stamp{};
+    need(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&stamp)==0,"recording thread CPU clock");
+    return std::uint64_t(stamp.tv_sec)*1'000'000'000u+std::uint64_t(stamp.tv_nsec);
+}
 int recording_benchmark(int argc,char **argv) {
     const unsigned samples=argc>1 ? unsigned(std::stoul(argv[1])) : 50;
     const unsigned warmup=argc>2 ? unsigned(std::stoul(argv[2])) : 16;
@@ -52,15 +58,15 @@ int recording_benchmark(int argc,char **argv) {
     append(frame,left);
     auto next=frame;next.identity=std::make_shared<const unsigned>(0);next.picture=2;
     next.world_nodes.clear();next.actions.clear();append(next,right);
-    const auto output=::at1::wgpu_scene::HeldSceneTarget::retain({0x504342,width,height},0x504342,
+    const auto output=::at1::vulkan_scene::HeldSceneTarget::retain({0x504342,width,height},0x504342,
         staging->color,staging->depth,0xffffffu);
     need(bool(output),"benchmark retained target");
-    auto preparation=at1HalBeginEncoding(g_device,nullptr);
+    auto preparation=at1HalBeginEncoding(g_device);
     need(frame.prepare_pair(next,preparation),"benchmark source pair preparation");
     submit(preparation);fence();
     const auto verify=[&] {
         for(unsigned quarter=1;quarter<=3;++quarter) {
-            const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+            const auto encoder=at1HalBeginEncoding(g_device);
             need(frame.record_sample(next,{quarter,4},encoder,*output),"benchmark oracle sample");
             oracle(read(encoder,output->color(),output->depth()),expected,PSMCT32,
                 "benchmark independent sampled color and depth",3,float(quarter)*2);
@@ -68,17 +74,29 @@ int recording_benchmark(int argc,char **argv) {
     };
     verify();
     const auto record=[&](unsigned index,bool timed) {
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device);
         const unsigned quarter=1+index%3;
+        const auto cpu_begin=thread_cpu_ns();
         const auto begin=std::chrono::steady_clock::now();
         const bool ok=frame.record_sample(next,{quarter,4},encoder,*output);
         const auto end=std::chrono::steady_clock::now();
+        const auto cpu_end=thread_cpu_ns();
         need(ok,"benchmark sample recording");
-        const auto us=std::chrono::duration<double,std::micro>(end-begin).count();
-        // Finish, submit and all GPU retirement are deliberately outside the
-        // timer, with one completed sample before admitting the next one.
-        submit(encoder);fence();
-        if(timed)std::printf("BENCH_RECORD index=%u quarter=%u us=%.3f\n",index,quarter,us);
+        // Measure the full CPU publication path as well as command recording:
+        // native resource publication can live in Finish. GPU retirement stays
+        // outside both timers, with one completed sample before the next one.
+        const auto cpu_submit_begin=thread_cpu_ns();
+        const auto submit_begin=std::chrono::steady_clock::now();
+        submit(encoder);
+        const auto submitted=std::chrono::steady_clock::now();
+        const auto cpu_submitted=thread_cpu_ns();
+        const auto record_us=std::chrono::duration<double,std::micro>(end-begin).count();
+        const auto finish_submit_us=std::chrono::duration<double,std::micro>(submitted-submit_begin).count();
+        const auto record_cpu_us=double(cpu_end-cpu_begin)/1000.;
+        const auto finish_submit_cpu_us=double(cpu_submitted-cpu_submit_begin)/1000.;
+        fence();
+        if(timed)std::printf("BENCH_RECORD index=%u quarter=%u record_us=%.3f finish_submit_us=%.3f record_cpu_us=%.3f finish_submit_cpu_us=%.3f\n",
+            index,quarter,record_us,finish_submit_us,record_cpu_us,finish_submit_cpu_us);
     };
     for(unsigned i=0;i<warmup;++i)record(i,false);
     world_indirect_calls=world_indirect_capacity=0;

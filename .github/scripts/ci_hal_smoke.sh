@@ -5,7 +5,7 @@ set -euo pipefail
 # ignored here means runtime-dependent, not optional in the GPU gate.
 "$AT1_LINUX_VULKAN_ROOT/bin/at1-hal-tests" --include-ignored --test-threads=1
 
-if xvfb-run -a python tests/rendering/source_memory/run_wgpu_compute_order.py --surface-x11 --resource-rounds 20 --backend vulkan-cpu --work-dir "$RUNNER_TEMP/hal-compute"; then
+if xvfb-run -a python tests/rendering/source_memory/run_vulkan_compute_order.py --surface-x11 --resource-rounds 20 --backend vulkan-cpu --work-dir "$RUNNER_TEMP/hal-compute"; then
     :
 else
     status=$?
@@ -26,4 +26,4 @@ else
     exit "$status"
 fi
 python tests/rendering/hal/run_hal_pipeline.py --library "$AT1_LINUX_VULKAN_ROOT/lib/libat1_vulkan_hal.so" --work-dir "$RUNNER_TEMP/hal-pipelines"
-python tests/run_native_hud_window_wgpu.py --work-dir "$RUNNER_TEMP/hal-hud"
+python tests/run_native_hud_window_vulkan.py --work-dir "$RUNNER_TEMP/hal-hud"

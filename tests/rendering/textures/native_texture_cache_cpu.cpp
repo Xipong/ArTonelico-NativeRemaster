@@ -7,7 +7,6 @@
 #include <string_view>
 
 struct At1HalDeviceImpl {};
-struct At1HalQueueImpl {};
 struct At1HalSamplerImpl {};
 struct At1HalTextureImpl {
     At1HalTextureDescriptor desc;
@@ -59,7 +58,7 @@ void at1HalTextureRelease(At1HalTexture texture) {
 void at1HalTextureViewRelease(At1HalTextureView view) {
     at1HalTextureRelease(view->texture);delete view;
 }
-At1HalBool at1HalQueueWriteRgba8MipChain(At1HalQueue,At1HalTexture texture,
+At1HalBool at1HalUploadRgba8MipChain(At1HalDevice,At1HalTexture texture,
                                       std::uint32_t count,const At1HalRgba8MipData *mips) {
     require(count==texture->desc.mipLevelCount,"upload covers the declared mip chain");
     allocated_bytes-=bytes(texture);
@@ -69,7 +68,7 @@ At1HalBool at1HalQueueWriteRgba8MipChain(At1HalQueue,At1HalTexture texture,
     allocated_bytes+=bytes(texture);++uploads;
     return true;
 }
-void at1HalQueueWriteTexture(At1HalQueue,const At1HalTexelCopyTextureInfo *destination,
+void at1HalUploadTexture(At1HalDevice,const At1HalTexelCopyTextureInfo *destination,
                             const void *data,std::size_t count,const At1HalTexelCopyBufferLayout*,
                             const At1HalExtent3D *extent) {
     auto texture=destination->texture;
@@ -89,10 +88,9 @@ namespace hw=ps2::renderer::gpu::hw;
 namespace source=hw::native_image;
 struct Fixture {
     At1HalDeviceImpl device;
-    At1HalQueueImpl queue;
     source::Registry images;
     hw::TextureDecoder decoder;
-    Fixture() {require(decoder.init(&device,&queue),"initialize decoder");}
+    Fixture() {require(decoder.init(&device),"initialize decoder");}
     source::Texture native(std::uint64_t object,unsigned width,unsigned height,std::uint32_t color) {
         const std::vector<std::uint32_t> pixels(std::size_t(width)*height,color);
         source::Texture texture;

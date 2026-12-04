@@ -1,5 +1,6 @@
-//! Driver-bound Vulkan pipeline cache. Compilation and export share the device's
-//! mutex because VkPipelineCache is externally synchronized by the application.
+//! Driver-bound Vulkan pipeline cache, fixed for the device lifetime.
+//! Vulkan synchronizes concurrent pipeline creation internally. The setup lock
+//! only publishes the handle; export is called after compilation workers stop.
 use crate::{ffi::*, ref_handle, slice, trace_vulkan, Device, Ordering};
 use ash::vk;
 use std::{ffi::c_void, time::Instant};
@@ -60,8 +61,8 @@ pub unsafe extern "C" fn at1HalDeviceEnablePipelineCache(
         return 1;
     }
     let identity = Identity::for_device(device);
-    let ignore_seed = std::env::var_os("AT1_HAL_IGNORE_PIPELINE_CACHE_SEED")
-        .is_some_and(|v| v == "1");
+    let ignore_seed =
+        std::env::var_os("AT1_HAL_IGNORE_PIPELINE_CACHE_SEED").is_some_and(|v| v == "1");
     let input = if ignore_seed {
         eprintln!("[at1-vulkan-cache] ignoring persisted seed for diagnostic run");
         None

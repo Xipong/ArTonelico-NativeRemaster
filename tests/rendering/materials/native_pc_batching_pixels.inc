@@ -136,12 +136,12 @@ void retained_descriptors() {
         "next original distinct material descriptors",3,camera_shift);
     const auto right=take_world_capture(recipes.front().source.frame);
     const auto staging=make_gen(width,height,width,height);
-    const auto output=::at1::wgpu_scene::HeldSceneTarget::retain({picture_layout,width,height},picture_layout,
+    const auto output=::at1::vulkan_scene::HeldSceneTarget::retain({picture_layout,width,height},picture_layout,
         staging->color,staging->depth,0xffffffu);
     need(bool(output),"retain multi-material motion target");
     const auto sample=[&](::at1::scene_motion::Sample phase) {
         const auto shift=float(camera_shift)*float(phase.offset_ns)/float(phase.span_ns);
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device);
         need(left->prepare_pair(*right,encoder),"prepare multi-material camera pair");
         need(left->record_sample(*right,phase,encoder,*output),"sample retained multi-material pair");
         oracle(read(encoder,output->color(),output->depth()),expected,PSMCT32,

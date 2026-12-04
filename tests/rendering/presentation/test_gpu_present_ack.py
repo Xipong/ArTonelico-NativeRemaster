@@ -40,25 +40,17 @@ def scope(source: str, marker: str) -> str:
 
 def presentation_scopes(source: str) -> str:
     original = scope(source, 'void submit() {')
-    handover = scope(original, 'if (async) {')
-    # Only source raster is controlled. Owner publication and the actual
-    # source submit worker handover/completion retain their production code.
+    handover = original[original.index('    g_live_submissions.admit("resource"'):original.index('    post::go();')+len('    post::go();')]
+    # Replace only the authored GPU raster, retaining production publication,
+    # worker submission and presentation receipts.
     standin = '''void submit() {
     post::drain();
-    g_live_submissions.admit("source",g_picture.frame);
-    const bool async=can_post(),card_work=false,post_writes=post::mode()==1;
     const auto trace_frame=g_picture.frame;
+    const bool card_work=false;
     const EncodeFrontierTrace *trace=nullptr;
-    const auto enc=at1HalBeginEncoding(g_device,nullptr);
+    const auto enc=at1HalBeginEncoding(g_device);
     visual::publish();
-    ''' + handover + ''' else {
-        const auto cmd=draw_trace::finish(enc);
-        g_live_submissions.submit(cmd,"source",trace_frame);
-        at1HalCommandBufferRelease(cmd);
-        at1HalEncoderRelease(enc);
-        g_live_submissions.poll();
-    }
-}'''
+    ''' + handover + '\n}'
     source = source.replace(original, standin, 1)
     for marker, body in (
         ('void flush_all() {', '{}'),
@@ -67,7 +59,7 @@ def presentation_scopes(source: str) -> str:
             (void)target_wide;(void)next_scene_aspect;
             fake::stage_scene(source_frame);
             g_picture.texture_scene=true;
-            g_scene_texture.group=reinterpret_cast<At1HalBindGroup>(89);
+            g_scene_texture.group=reinterpret_cast<At1HalDescriptorSet>(89);
             return true;
         }'''),
     ):
@@ -125,16 +117,13 @@ def compile_presentation_fixture(source: str, out: Path, name: str, support=None
     return binary
 
 
-def run_presentation_case(binary: Path, mode: int, *args, depth=None, visual_timing=False):
+def run_presentation_case(binary: Path, *args, visual_timing=False):
     env = os.environ.copy()
     for key in ('PS2_PRESENT_FAKE', 'PS2_PRESENT_LOG', 'PS2_HITCH_LOG',
-                'AT1_GPU_SUBMISSION_DEPTH_QA', 'AT1_VULKAN_SOURCE_LEAD_QA'):
+                'AT1_VISUAL_TIMING'):
         env.pop(key, None)
-    env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
     if visual_timing:
         env['AT1_VISUAL_TIMING'] = '1'
-    if depth is not None:
-        env['AT1_GPU_SUBMISSION_DEPTH_QA'] = str(depth)
     try:
         return subprocess.run([str(binary), *args], env=env, capture_output=True, text=True, timeout=20)
     except subprocess.TimeoutExpired as exc:
@@ -142,7 +131,7 @@ def run_presentation_case(binary: Path, mode: int, *args, depth=None, visual_tim
         # mode and the child output in the portable runner's JUnit diagnostics.
         output = b'\n'.join(part for part in (exc.stdout, exc.stderr) if part)
         details = output.decode(errors='replace')
-        raise AssertionError(f'presentation case {args or ("default",)} timed out in mode {mode}\n{details}') from None
+        raise AssertionError(f'presentation case {args or ("default",)} timed out\n{details}') from None
 
 
 class GPUPresentAcknowledgementCPU(unittest.TestCase):
@@ -155,28 +144,28 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         cls.binary = compile_presentation_fixture(presentation_scopes(source),
                                                   Path(out) / 'gpu-present-ack', 'gpu-present-ack')
 
-    def test_exact_receipts_and_recovery_with_all_source_submission_modes(self):
-        for mode in (0, 1, 2):
+    def test_exact_receipts_and_recovery(self):
+        for mode in ("native",):
             for case in PRESENTATION_CASES:
                 with self.subTest(submit_thread=mode, case=case):
-                    proc = run_presentation_case(self.binary, mode, case)
+                    proc = run_presentation_case(self.binary, case)
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                     self.assertIn(f'visual presentation {case}: PASS', proc.stdout)
 
     def test_terminal_failure_retires_the_exact_pending_source_once(self):
-        for mode in (0, 1, 2):
+        for mode in ("native",):
             for case in TERMINAL_CASES:
                 with self.subTest(submit_thread=mode, case=case):
-                    proc = run_presentation_case(self.binary, mode, case)
+                    proc = run_presentation_case(self.binary, case)
                     self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
                     self.assertEqual(re.findall(r'terminal source ACK (\d+) (\d+)', proc.stderr), [('99', '0')])
                     self.assertIn('terminal surface present failure' if case == 'surface-error'
                                   else 'terminal device loss', proc.stderr)
 
     def test_changed_content_includes_window_ui_and_overlay_without_source_receipts(self):
-        for mode in (0, 1, 2):
+        for mode in ("native",):
             with self.subTest(submit_thread=mode):
-                proc = run_presentation_case(self.binary, mode, 'composite-content', visual_timing=True)
+                proc = run_presentation_case(self.binary, 'composite-content', visual_timing=True)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 keys = [int(value) for value in re.findall(r'\[visual-sample\].*? content=(\d+)', proc.stderr)]
                 self.assertEqual(len(keys), 9, proc.stderr)

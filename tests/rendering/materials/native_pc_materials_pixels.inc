@@ -25,25 +25,19 @@ struct Recipe {
     scene_source::WorldDraw source;
 };
 
+At1HalSubmissionIndex last_submission{};
 void submit(At1HalEncoder encoder) {
     flush_world_parameters();
     const auto command=draw_trace::finish(encoder);
     need(command,"finish PC material frame");
-    need(at1HalSubmit(g_queue,1,&command)!=0,"submit PC material frame");
-    if(tail_trace::range().first)draw_trace::pending().submit(std::span(&command,1));
+    last_submission=at1HalSubmit(g_device,1,&command);
+    need(last_submission!=0,"submit PC material frame");
+    if(tail_trace::range().first)draw_trace::pending().submit(g_device,last_submission,std::span(&command,1));
     at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
     hw::scene_submitted();
 }
 void fence() {
-    std::atomic_int done{};
-    auto callback=AT1_HAL_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
-    callback.userdata1=&done;
-    callback.callback=[](At1HalQueueWorkDoneStatus status,At1HalStringView,void *data) {
-        *static_cast<std::atomic_int *>(data)=status==At1HalQueueWorkDoneStatus_Success?1:-1;
-    };
-    at1HalQueueOnSubmittedWorkDone(g_queue,callback);
-    while(!done)at1HalDevicePoll(g_device,true,nullptr);
-    need(done==1,"PC material queue completed");
+    need(last_submission && at1HalDevicePoll(g_device,true,&last_submission),"PC material submission completed");
 }
 void clear(At1HalEncoder encoder,live::Gen &target,unsigned color=background) {
     std::array<At1HalRenderPassColorAttachment,2> colors{
@@ -99,10 +93,8 @@ void initialize(unsigned format,unsigned physical_w=width,unsigned physical_h=he
     // Let the surface owner perform its cold initialization before the
     // fixture clears the known background for the measured source recipe.
     hw::scene_prepare();
-    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
-    if(const auto compute=hw::scene_encode(encoder,~0u,nullptr,nullptr)) {
-        at1HalComputePassEnd(compute);at1HalComputePassRelease(compute);
-    }
+    const auto encoder=at1HalBeginEncoding(g_device);
+    hw::scene_encode(encoder,~0u,nullptr);
     submit(encoder);
 }
 void publish(const Layer &layer) {
@@ -154,11 +146,9 @@ std::shared_ptr<const live::WorldInstance> queue(Recipe &recipe) {
 }
 At1HalEncoder encode(bool clear_target=true,unsigned clear_color=background) {
     hw::scene_prepare();
-    auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    auto encoder=at1HalBeginEncoding(g_device);
     if(clear_target)clear(encoder,*SC.gen,clear_color);
-    if(const auto compute=hw::scene_encode(encoder,~0u,nullptr,nullptr)) {
-        at1HalComputePassEnd(compute);at1HalComputePassRelease(compute);
-    }
+    hw::scene_encode(encoder,~0u,nullptr);
     return encoder;
 }
 Pixels render(const std::vector<Recipe> &recipes) {
@@ -561,14 +551,14 @@ void draw_sample_telemetry(unsigned frame_id) {
     };
     publish_turn(left,before);publish_turn(right,after);
 
-    const auto target=::at1::wgpu_scene::HeldSceneTarget::retain({0x504357,width,height},0x504357,
+    const auto target=::at1::vulkan_scene::HeldSceneTarget::retain({0x504357,width,height},0x504357,
         staging->color,staging->depth,0xffffffu);
     need(bool(target),"retain telemetry sample target");
-    const auto preparation=at1HalBeginEncoding(g_device,nullptr);
+    const auto preparation=at1HalBeginEncoding(g_device);
     need(left.prepare_pair(right,preparation),"prepare telemetry sample pair");
     submit(preparation);
 
-    const std::array encoders{at1HalBeginEncoding(g_device,nullptr),at1HalBeginEncoding(g_device,nullptr)};
+    const std::array encoders{at1HalBeginEncoding(g_device),at1HalBeginEncoding(g_device)};
     std::vector<IndirectCall> calls;
     capture_indirect_calls=&calls;
     world_raster_draws=0;measure_world=true;
@@ -688,10 +678,10 @@ void pooled_geometry_pixels() {
     hw::scene_world_retire_range(first_resource,topologies.size());
 
     const auto staging=make_gen(width,height,width,height);
-    const auto target=::at1::wgpu_scene::HeldSceneTarget::retain({picture_layout,width,height},picture_layout,
+    const auto target=::at1::vulkan_scene::HeldSceneTarget::retain({picture_layout,width,height},picture_layout,
         staging->color,staging->depth,0xffffffu);
     need(bool(target),"retain World geometry replay target");
-    const auto sample=at1HalBeginEncoding(g_device,nullptr);
+    const auto sample=at1HalBeginEncoding(g_device);
     need(frame->prepare_pair(*frame,sample),"prepare captured World geometry");
     need(frame->record_sample(*frame,{1,2},sample,*target),"sample captured World geometry");
     oracle(read(sample,target->color(),target->depth()),expected,PSMCT24,
@@ -876,13 +866,13 @@ void check_map_feedback_target_changes(Recipe item,const Pixels &original) {
     initialize_fixture_target(item.state);
     submit(encode(false));
     need(SC.gen->depth_owner!=previous_depth,"rebinding a Z resource uses a separate owner");
-    const auto seed=read(at1HalBeginEncoding(g_device,nullptr),SC.gen->color,
+    const auto seed=read(at1HalBeginEncoding(g_device),SC.gen->color,
         SC.gen->depth,width,height,SC.gen->depth_owner->integer);
     const auto new_depth=next_triangle(300);
     need(new_depth.color[at]==blend(seed.color[at]) && new_depth.exact[at]==300 && new_depth.depth[at]==300*depth_unit,
          "feedback uses the replacement integer Z rather than the old plane with depth 500");
 
-    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    const auto encoder=at1HalBeginEncoding(g_device);
     const auto previous=read(encoder,held.color,previous_depth->texture,width,height,previous_depth->integer);
     need(previous.color==original.color && previous.exact==current.exact && previous.depth==current.depth,
          "held color and retired depth retain their last written pixels");
@@ -899,7 +889,6 @@ void map_ordered_feedback() {
         {0xd304d020u,425}, // later primitive at equal Z
     };
     const auto interlock=g_gpu.map_ordered_pipeline;
-    const bool coalesce=ps2::os::env("AT1_VULKAN_MAP_PASS_COALESCE_QA")=="1";
     need(at1HalDeviceHasOrderedFragmentInterlock(g_device) && interlock,
          "map feedback fixture requires Vulkan ordered fragment support");
     for (const bool paletted:{false,true})
@@ -960,21 +949,19 @@ void map_ordered_feedback() {
                 ++item.source.instance;
             }
             hw::scene_prepare();
-            const auto enc=at1HalBeginEncoding(g_device,nullptr);
+            const auto enc=at1HalBeginEncoding(g_device);
             clear(enc,*SC.gen);
             // Model a target whose current integer plane cannot be replaced
             // by a hardware D32 compare in the ordinary effect path.
             SC.gen->depth_owner->exact_float_view=false;
             world_color_copies=world_depth_copies=world_map_passes=0;
             measure_world=true;
-            if (const auto compute=hw::scene_encode(enc,~0u,nullptr,nullptr)) {
-                at1HalComputePassEnd(compute);at1HalComputePassRelease(compute);
-            }
+            hw::scene_encode(enc,~0u,nullptr);
             measure_world=false;
             if (ordered) {
                 need(!world_color_copies && !world_depth_copies,
                      "modeled ordered feedback requires no pre-draw snapshots");
-                need(world_map_passes==(series && coalesce ? 2u : meshes),
+                need(world_map_passes==(series ? 2u : meshes),
                      "only consecutive interlock meshes share the ordered pass");
             }
             else need(world_color_copies && world_depth_copies,
@@ -1278,13 +1265,14 @@ void hip_snapshot_bounds() {
          baseline.color[rejected]!=without_model.color[rejected] && baseline.color[occluded]==without_model.color[occluded],
          "fixture exercises overbright RGB, conditional depth and a nearer occluder");
     constexpr auto bytes=2ull*width*height*4;
-    need(full==std::array<std::uint64_t,2>{bytes,bytes},"fixture baseline copies two full-frame RGB and raw Z frontiers");
+    need(full==std::array<std::uint64_t,2>{bytes,0},
+         "fixture baseline copies two RGB frontiers and compares certified depth in its attachment");
     auto hip=model;
     hip.source.instance=101;hip.source.resource=(1ull<<63)|101;
     const auto [candidate,bounded]=render_model(hip);
     need(depth_equal(candidate,baseline),"HiP snapshot ROI retains exact RGBA8 and D32 at overlap and alpha edges");
-    need(bounded[0]>0 && bounded[0]<full[0]/4 && bounded[1]==bounded[0],
-        "shared-edge triangle pair uses one bounded copy per plane");
+    need(bounded[0]>0 && bounded[0]<full[0]/4 && !bounded[1],
+        "shared-edge triangle pair uses one bounded RGB copy and no redundant raw depth copy");
 
     // Identical screen coverage is not a shared-edge separation proof:
     // the second translucent primitive must see the first primitive's RGB/Z.
@@ -1297,8 +1285,8 @@ void hip_snapshot_bounds() {
     const auto [overlap_baseline,overlap_full]=render_model(overlap_model);
     const auto [overlap_candidate,overlap_copy]=render_model(overlap_hip);
     need(depth_equal(overlap_candidate,overlap_baseline) && overlap_full==full &&
-         overlap_copy[0]==2*bounded[0] && overlap_copy[1]==overlap_copy[0],
-        "overlapping triangles retain separate ordered RGB and raw Z frontiers");
+         overlap_copy[0]==2*bounded[0] && !overlap_copy[1],
+        "overlapping triangles retain separate ordered RGB frontiers and the live depth attachment");
 
     // The packed strip expands to the same two triangles; its shared source
     // indices also exercise the rolling projection cache.
@@ -1340,7 +1328,8 @@ void hip_snapshot_bounds() {
     const auto [pole_candidate,pole_copy]=render_model(hip);
     need(depth_equal(pole_candidate,pole_baseline) && pole_copy==pole_full && pole_full==full,
         "an unproved clip W retains the full snapshots and exact planes");
-    std::cout<<"PASS HiP primitive snapshots exact RGBA8 and D32; bytes per plane "<<full[0]<<" -> "<<bounded[0]<<'\n';
+    std::cout<<"PASS HiP primitive snapshots exact RGBA8 and D32; RGB copy bytes "<<full[0]<<" -> "<<bounded[0]
+        <<", certified depth copy bytes=0\n";
 }
 
 void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physical_h) {
@@ -1394,14 +1383,12 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
          baseline.color[blocked]==without_sprite.color[blocked],
          "fixture exercises both color outcomes and an occluded overlap");
 
-    const auto *enabled=std::getenv("AT1_QMAP_RASTER_DEPTH_QA");
-    const unsigned expected=enabled && std::string_view(enabled)=="1" ? 2 : 0;
     for (const unsigned kind:{0u,2u,4u}) {
         sprite.source.instance+=1;
         sprite.source.resource=scene_source::field_qmap_resource|(std::uint64_t(kind)<<48)|100u;
         const auto count=pc_qmap_raster_draws;
         need(compare(draw(&sprite),baseline),"Qmap raster and exported depth must match RGBA8 and D32 bitwise");
-        need(pc_qmap_raster_draws-count==expected,"verified both Qmap coverage draws use the selected route");
+        need(pc_qmap_raster_draws-count==2,"both certified Qmap coverage draws use native raster depth");
     }
 
     auto &projection=sprite.source.source.camera.projection;
@@ -1413,8 +1400,8 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
     need(pc_qmap_raster_draws==count,"a rectangle crossing W=0 retains fragment depth");
     g_gpu.world_indirect=indirect;
     pc_track_materials=tracking;
-    std::cout<<"PASS Qmap kinds 0/2/4, two coverage draws per sprite, bitwise RGBA8/D32, near-plane exclusion; raster="
-             <<expected<<" dual="<<(format==PSMCT32)<<" extent="<<physical_w<<"x"<<physical_h<<'\n';
+    std::cout<<"PASS Qmap kinds 0/2/4, two coverage draws per sprite, bitwise RGBA8/D32, near-plane exclusion; dual="
+             <<(format==PSMCT32)<<" extent="<<physical_w<<"x"<<physical_h<<'\n';
 }
 
 void qmap_raster_depth() {
@@ -1654,11 +1641,11 @@ void texture_motion() {
     const OrderedSceneFrame::WorldKey key{recipe0.source.lifetime,recipe0.source.instance};
     frame.world_nodes.emplace(key,left);frame.actions.emplace_back(left);
     auto next=frame;next.identity=std::make_shared<const unsigned>(0);next.picture=2;next.world_nodes.at(key)=right;
-    const auto output=::at1::wgpu_scene::HeldSceneTarget::retain({0x50434d,width,height},0x50434d,
+    const auto output=::at1::vulkan_scene::HeldSceneTarget::retain({0x50434d,width,height},0x50434d,
         staging->color,staging->depth,0xffffffu);
     need(bool(output),"retain PC material motion target");
     const auto sample=[&](::at1::scene_motion::Sample phase) {
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device);
         need(frame.prepare_pair(next,encoder),"prepare PC material camera pair");
         need(frame.record_sample(next,phase,encoder,*output),"sample PC material camera pair");
         return read(encoder,output->color(),output->depth());
@@ -1755,7 +1742,7 @@ void texture_motion() {
            PSMCT32,"replacement atlas at the moved endpoint",0,travel);
 
     for(const auto weight:{::at1::scene_motion::Sample{1,2},{3,4}}) {
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device);
         need(after.prepare_pair(moved,encoder),"prepare moving atlas pair");
         need(after.record_sample(moved,weight,encoder,*output),"record moving atlas sample");
         const auto pixels=read(encoder,output->color(),output->depth());
@@ -1763,7 +1750,7 @@ void texture_motion() {
                0,travel*float(weight.alpha()));
     }
     const auto verify_source=[&](const SceneTexture &texture,const Pixels &expected) {
-        const auto pixels=read(at1HalBeginEncoding(g_device,nullptr),texture.color,output->depth());
+        const auto pixels=read(at1HalBeginEncoding(g_device),texture.color,output->depth());
         need(pixels.color==expected.color,"new atlas publication changed retained original RGBA");
     };
     verify_source(original_texture,original_pixels);

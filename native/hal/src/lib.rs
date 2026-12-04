@@ -34,10 +34,13 @@ pub(crate) use resources::*;
 pub(crate) unsafe fn ref_handle<T, H>(handle: *mut H) -> &'static T {
     &*handle.cast::<T>()
 }
-pub(crate) unsafe fn clone_handle<T, H>(handle: *mut H) -> Arc<T> {
-    let ptr = handle.cast::<T>();
+pub(crate) unsafe fn retain<T>(value: &T) -> Arc<T> {
+    let ptr = value as *const T;
     Arc::increment_strong_count(ptr);
     Arc::from_raw(ptr)
+}
+pub(crate) unsafe fn clone_handle<T, H>(handle: *mut H) -> Arc<T> {
+    retain(&*handle.cast::<T>())
 }
 pub(crate) fn arc_handle<T, H>(value: Arc<T>) -> *mut H {
     Arc::into_raw(value).cast_mut().cast()
@@ -92,10 +95,4 @@ pub(crate) fn trace_vulkan(args: std::fmt::Arguments<'_>) {
     if trace_vulkan_enabled() {
         eprintln!("[at1-vulkan-trace] {args}");
     }
-}
-
-/// Identifies the declaration layout used by standalone GPU fixtures.
-#[no_mangle]
-pub extern "C" fn at1HalAbiVersion() -> u32 {
-    3
 }

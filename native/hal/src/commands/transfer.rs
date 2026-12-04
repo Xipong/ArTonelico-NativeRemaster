@@ -17,9 +17,6 @@ fn copy_destination() -> BufferState {
         vk::AccessFlags2::TRANSFER_WRITE,
     )
 }
-pub(super) fn host_write() -> BufferState {
-    buffer_access(vk::PipelineStageFlags2::HOST, vk::AccessFlags2::HOST_WRITE)
-}
 fn image_source() -> TextureState {
     image_access(
         vk::PipelineStageFlags2::COPY,
@@ -43,7 +40,7 @@ pub unsafe extern "C" fn at1HalEncoderClearBuffer(
     size: u64,
 ) {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(mut state) = encoder.outside_pass() else {
+    let Some(state) = encoder.outside_pass() else {
         return;
     };
     let buffer = clone_handle::<Buffer, _>(b);
@@ -70,9 +67,7 @@ pub unsafe extern "C" fn at1HalEncoderClearBuffer(
         buffer_access(
             vk::PipelineStageFlags2::CLEAR,
             vk::AccessFlags2::TRANSFER_WRITE,
-        ),
-        offset == 0 && size == buffer.size,
-    );
+        ));
     state
         .raw
         .cmd_fill_buffer(state.command(), buffer.raw, offset, size, 0);
@@ -87,7 +82,7 @@ pub unsafe extern "C" fn at1HalEncoderCopyBufferToBuffer(
     bytes: u64,
 ) {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(mut state) = encoder.outside_pass() else {
+    let Some(state) = encoder.outside_pass() else {
         return;
     };
     let source = clone_handle::<Buffer, _>(src);
@@ -108,12 +103,10 @@ pub unsafe extern "C" fn at1HalEncoderCopyBufferToBuffer(
     if bytes == 0 {
         return;
     }
-    state.use_buffer(&source, copy_source(), false);
+    state.use_buffer(&source, copy_source());
     state.use_buffer(
         &destination,
-        copy_destination(),
-        dst_offset == 0 && bytes == destination.size,
-    );
+        copy_destination());
     state.raw.cmd_copy_buffer(
         state.command(),
         source.raw,
@@ -129,7 +122,6 @@ struct ImageRegion {
     texture: Arc<Texture>,
     range: vk::ImageSubresourceRange,
     region: vk::BufferImageCopy,
-    full: bool,
 }
 unsafe fn image_region(
     info: &At1HalTexelCopyTextureInfo,
@@ -212,10 +204,7 @@ unsafe fn image_region(
         texture,
         range,
         region,
-        full: info.origin.x == 0
-            && info.origin.y == 0
-            && extent.width == width
-            && extent.height == height,
+
     })
 }
 fn copy_layout(
@@ -283,7 +272,7 @@ pub unsafe extern "C" fn at1HalEncoderCopyBufferToTexture(
     size: *const At1HalExtent3D,
 ) {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(mut state) = encoder.outside_pass() else {
+    let Some(state) = encoder.outside_pass() else {
         return;
     };
     let (Some(src), Some(dst), Some(size)) = (src.as_ref(), dst.as_ref(), size.as_ref()) else {
@@ -301,17 +290,11 @@ pub unsafe extern "C" fn at1HalEncoderCopyBufferToTexture(
         {
             return Err("Invalid buffer-to-image copy resources");
         }
-        state.use_buffer(&buffer, copy_source(), false);
+        state.use_buffer(&buffer, copy_source());
         state.use_texture(
             &region.texture,
             region.range,
-            image_destination(),
-            if region.full {
-                region.range.aspect_mask
-            } else {
-                vk::ImageAspectFlags::empty()
-            },
-        );
+            image_destination());
         state.raw.cmd_copy_buffer_to_image(
             state.command(),
             buffer.raw,
@@ -334,7 +317,7 @@ pub unsafe extern "C" fn at1HalEncoderCopyTextureToBuffer(
     size: *const At1HalExtent3D,
 ) {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(mut state) = encoder.outside_pass() else {
+    let Some(state) = encoder.outside_pass() else {
         return;
     };
     let (Some(src), Some(dst), Some(size)) = (src.as_ref(), dst.as_ref(), size.as_ref()) else {
@@ -344,7 +327,7 @@ pub unsafe extern "C" fn at1HalEncoderCopyTextureToBuffer(
     let buffer = clone_handle::<Buffer, _>(dst.buffer);
     let result = (|| {
         let mut region = image_region(src, size)?;
-        let bytes = copy_layout(&mut region, &dst.layout, buffer.size)?;
+        copy_layout(&mut region, &dst.layout, buffer.size)?;
         if !same_device(&encoder.device, &buffer.device)
             || !same_device(&encoder.device, &region.texture.device)
             || buffer.usage & At1HalBufferUsage_CopyDst == 0
@@ -355,20 +338,10 @@ pub unsafe extern "C" fn at1HalEncoderCopyTextureToBuffer(
         state.use_texture(
             &region.texture,
             region.range,
-            image_source(),
-            vk::ImageAspectFlags::empty(),
-        );
-        // Pitched copies leave padding untouched; initialize it only on first use.
-        let (bw, bh, block) = convert::block_info(region.texture.format);
-        let packed = u64::from(size.width.div_ceil(bw))
-            * u64::from(size.height.div_ceil(bh))
-            * u64::from(size.depthOrArrayLayers)
-            * u64::from(block);
+            image_source());
         state.use_buffer(
             &buffer,
-            copy_destination(),
-            dst.layout.offset == 0 && bytes == buffer.size && packed == bytes,
-        );
+            copy_destination());
         state.raw.cmd_copy_image_to_buffer(
             state.command(),
             region.texture.raw,
@@ -391,7 +364,7 @@ pub unsafe extern "C" fn at1HalEncoderCopyTextureToTexture(
     size: *const At1HalExtent3D,
 ) {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(mut state) = encoder.outside_pass() else {
+    let Some(state) = encoder.outside_pass() else {
         return;
     };
     let (Some(src), Some(dst), Some(size)) = (src.as_ref(), dst.as_ref(), size.as_ref()) else {
@@ -424,19 +397,11 @@ pub unsafe extern "C" fn at1HalEncoderCopyTextureToTexture(
         state.use_texture(
             &source.texture,
             source.range,
-            image_source(),
-            vk::ImageAspectFlags::empty(),
-        );
+            image_source());
         state.use_texture(
             &dest.texture,
             dest.range,
-            image_destination(),
-            if dest.full {
-                dest.range.aspect_mask
-            } else {
-                vk::ImageAspectFlags::empty()
-            },
-        );
+            image_destination());
         let copy = vk::ImageCopy::default()
             .src_subresource(source.region.image_subresource)
             .src_offset(source.region.image_offset)
@@ -459,51 +424,33 @@ pub unsafe extern "C" fn at1HalEncoderCopyTextureToTexture(
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalEncoderPrepareSampledView(h: At1HalEncoder, v: At1HalTextureView) {
+pub unsafe extern "C" fn at1HalEncoderPrepareReads(h: At1HalEncoder,
+    buffer_count: usize, buffers: *const At1HalBuffer,
+    view_count: usize, views: *const At1HalTextureView) {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(mut state) = encoder.outside_pass() else {
-        return;
-    };
-    let view = clone_handle::<TextureView, _>(v);
-    if !same_device(&encoder.device, &view.texture.device) {
-        state.failed = true;
-        return;
+    let Some(state) = encoder.outside_pass() else { return; };
+    for &handle in slice(buffers, buffer_count) {
+        let buffer = ref_handle::<Buffer, _>(handle);
+        state.use_buffer(buffer, buffer.boundary());
     }
-    let layout = if view
-        .range
-        .aspect_mask
-        .intersects(vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL)
-    {
-        vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL
-    } else {
-        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
-    };
-    state.use_texture(
-        &view.texture,
-        view.range,
-        image_access(
-            vk::PipelineStageFlags2::ALL_GRAPHICS | vk::PipelineStageFlags2::COMPUTE_SHADER,
-            vk::AccessFlags2::SHADER_SAMPLED_READ,
-            layout,
-        ),
-        vk::ImageAspectFlags::empty(),
-    );
-    state.keep(Keep::View(view));
+    for &handle in slice(views, view_count) {
+        let view = ref_handle::<TextureView, _>(handle);
+        state.use_texture(&view.texture, view.range, view.texture.boundary());
+    }
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1HalEncoderWriteTimestamp(
     h: At1HalEncoder,
-    q: At1HalQuerySet,
+    q: At1HalTimestampPool,
     index: u32,
 ) {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(mut state) = encoder.outside_pass() else {
+    let Some(state) = encoder.outside_pass() else {
         return;
     };
-    let set = clone_handle::<QuerySet, _>(q);
+    let set = clone_handle::<TimestampPool, _>(q);
     if !same_device(&encoder.device, &set.device)
         || index >= set.count
-        || set.ty != At1HalQueryType_Timestamp
     {
         state.failed = true;
         fail(&encoder.device, "Invalid timestamp query");
@@ -521,19 +468,19 @@ pub unsafe extern "C" fn at1HalEncoderWriteTimestamp(
     state.keep(Keep::Query(set));
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalEncoderResolveQuerySet(
+pub unsafe extern "C" fn at1HalEncoderResolveTimestampPool(
     h: At1HalEncoder,
-    q: At1HalQuerySet,
+    q: At1HalTimestampPool,
     first: u32,
     count: u32,
     b: At1HalBuffer,
     offset: u64,
 ) {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(mut state) = encoder.outside_pass() else {
+    let Some(state) = encoder.outside_pass() else {
         return;
     };
-    let set = clone_handle::<QuerySet, _>(q);
+    let set = clone_handle::<TimestampPool, _>(q);
     let buffer = clone_handle::<Buffer, _>(b);
     let bytes = u64::from(count) * 8;
     if !same_device(&encoder.device, &set.device)
@@ -555,9 +502,7 @@ pub unsafe extern "C" fn at1HalEncoderResolveQuerySet(
         buffer_access(
             vk::PipelineStageFlags2::COPY,
             vk::AccessFlags2::TRANSFER_WRITE,
-        ),
-        offset == 0 && bytes == buffer.size,
-    );
+        ));
     state.raw.cmd_copy_query_pool_results(
         state.command(),
         set.raw,
@@ -572,98 +517,71 @@ pub unsafe extern "C" fn at1HalEncoderResolveQuerySet(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalEncoderReserveBufferPrefix(
+pub unsafe extern "C" fn at1HalEncoderReserveUpload(
     h: At1HalEncoder,
     b: At1HalBuffer,
     capacity: u64,
 ) -> *mut c_void {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(mut state) = encoder.outside_pass() else {
-        return ptr::null_mut();
-    };
+    let Some(state) = encoder.outside_pass() else { return ptr::null_mut(); };
     let buffer = clone_handle::<Buffer, _>(b);
     if !same_device(&encoder.device, &buffer.device)
-        || capacity == 0
-        || capacity > buffer.size
-        || capacity % 4 != 0
-        || buffer.usage & At1HalBufferUsage_CopyDst == 0
+        || buffer.memory != At1HalMemory_Upload || capacity == 0 || capacity > buffer.size
     {
         state.failed = true;
-        fail(&encoder.device, "Invalid prefix upload reservation");
+        fail(&encoder.device, "Upload reservation requires a native host-upload buffer");
         return ptr::null_mut();
     }
-    let mut slot = buffer.prefix_staging.lock();
-    if slot
-        .as_ref()
-        .is_some_and(|s| s.reserved.load(Ordering::Acquire))
-    {
-        return ptr::null_mut();
-    }
-    if slot.as_ref().is_none_or(|s| s.buffer.size < capacity) {
-        let staging = match resources::create_buffer(
-            encoder.device.clone(),
-            capacity,
-            At1HalBufferUsage_MapWrite | At1HalBufferUsage_CopySrc,
-            false,
-        ) {
-            Ok(b) => b,
-            Err(message) => {
-                fail(&encoder.device, message);
-                return ptr::null_mut();
-            }
-        };
-        *slot = Some(Arc::new(PrefixStaging {
-            buffer: staging,
-            reserved: AtomicBool::new(false),
-        }));
-    }
-    let staging = slot.as_ref().unwrap().clone();
-    if staging.reserved.swap(true, Ordering::AcqRel) {
-        return ptr::null_mut();
-    }
-    drop(slot);
-    let pointer = staging.buffer.mapped_ptr().unwrap().as_ptr();
-    state.native.as_mut().unwrap().prefixes.push(PrefixUpload {
-        destination: buffer,
-        staging,
-        capacity,
-        bytes: None,
-    });
+    if buffer.upload_reserved.swap(true, Ordering::AcqRel) { return ptr::null_mut(); }
+    let pointer = buffer.mapped_ptr().unwrap().as_ptr();
+    state.native.as_mut().unwrap().uploads.push(UploadLease { buffer, capacity, bytes: None });
     pointer.cast()
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalEncoderSealBufferPrefix(
+pub unsafe extern "C" fn at1HalEncoderSealUpload(
     h: At1HalEncoder,
     b: At1HalBuffer,
     bytes: u64,
 ) -> At1HalBool {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(mut state) = encoder.outside_pass() else {
-        return 0;
+    let Some(state) = encoder.outside_pass() else { return 0; };
+    let Some(upload) = state.native.as_mut().unwrap().uploads.iter_mut()
+        .find(|p| Arc::as_ptr(&p.buffer) == b.cast()) else {
+        fail(&encoder.device, "Upload page has no recording owner"); return 0;
     };
-    let Some(upload) = state
-        .native
-        .as_mut()
-        .unwrap()
-        .prefixes
-        .iter_mut()
-        .find(|p| Arc::as_ptr(&p.destination) == b.cast())
-    else {
-        fail(&encoder.device, "No reservation for prefix");
-        return 0;
-    };
-    if upload.bytes.is_some() || bytes > upload.capacity || bytes % 4 != 0 {
+    if upload.bytes.is_some() || bytes > upload.capacity {
         state.failed = true;
-        fail(&encoder.device, "Invalid sealed prefix");
-        return 0;
+        fail(&encoder.device, "Invalid upload publication"); return 0;
     }
-    if let Err(error) = upload.staging.buffer.flush(0, bytes) {
-        driver_error(&encoder.device, error);
-        state.failed = true;
-        return 0;
+    if let Err(error) = upload.buffer.flush(0, bytes) {
+        driver_error(&encoder.device, error); state.failed = true; return 0;
     }
     upload.bytes = Some(bytes);
     1
+}
+
+/// The allocation owner establishes its native image layout once. Contents are
+/// undefined until the engine explicitly uploads, clears or writes them.
+pub(crate) unsafe fn initialize_texture(device: &Arc<Device>, texture: &Arc<Texture>) -> Result<(), String> {
+    let mut queue = device.state.lock();
+    if queue.pending.is_none() {
+        queue.pending = Some(new_state(device).map_err(|e| format!("Image initialization commands: {e}"))?);
+    }
+    let state = queue.pending.as_mut().unwrap();
+    let native = state.native.as_mut().unwrap();
+    let boundary = texture.boundary();
+    let range = vk::ImageSubresourceRange::default()
+        .aspect_mask(convert::aspects(texture.format)).base_mip_level(0)
+        .level_count(texture.mip_count).base_array_layer(0).layer_count(texture.layers());
+    texture_barrier(&device.raw, native.command, texture, range, TextureState::NEW, boundary);
+    for mip in 0..texture.mip_count {
+        for layer in 0..texture.layers() {
+            native.textures.insert((Arc::as_ptr(texture) as usize, mip, layer), TextureUse {
+                texture: texture.clone(), mip, layer, first_stage: boundary.stage, last: boundary, render_scope: 0,
+            });
+        }
+    }
+    Ok(())
 }
 
 impl QueueState {
@@ -698,11 +616,12 @@ impl QueueState {
                     .max(1024 * 1024)
                     .checked_next_power_of_two()
                     .ok_or("Upload page size overflow")?;
-                let buffer = resources::create_buffer(
+                let buffer = resources::create_buffer_named(
                     device.clone(),
                     capacity,
-                    At1HalBufferUsage_MapWrite | At1HalBufferUsage_CopySrc,
-                    false,
+                    At1HalBufferUsage_CopySrc,
+                    At1HalMemory_Upload,
+                    "native transfer upload",
                 )?;
                 self.uploads.push(UploadPage {
                     buffer,
@@ -746,9 +665,7 @@ pub(super) unsafe fn record_buffer_upload(
     state.keep(Keep::Upload(staging.clone()));
     state.use_buffer(
         buffer,
-        copy_destination(),
-        offset == 0 && data.len() as u64 == buffer.size,
-    );
+        copy_destination());
     device.raw.cmd_copy_buffer(
         state.command(),
         staging.raw,
@@ -762,8 +679,8 @@ pub(super) unsafe fn record_buffer_upload(
     Ok(())
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalQueueWriteBuffer(
-    q: At1HalQueue,
+pub unsafe extern "C" fn at1HalUploadBuffer(
+    q: At1HalDevice,
     b: At1HalBuffer,
     offset: u64,
     data: *const c_void,
@@ -777,7 +694,6 @@ pub unsafe extern "C" fn at1HalQueueWriteBuffer(
         || size % 4 != 0
         || (size != 0 && data.is_null())
         || buffer.usage & At1HalBufferUsage_CopyDst == 0
-        || buffer.is_cpu_owned()
     {
         fail(&device, "Invalid queued buffer write");
         return;
@@ -818,13 +734,7 @@ unsafe fn record_image_upload(
     state.use_texture(
         &region.texture,
         region.range,
-        image_destination(),
-        if region.full {
-            region.range.aspect_mask
-        } else {
-            vk::ImageAspectFlags::empty()
-        },
-    );
+        image_destination());
     device.raw.cmd_copy_buffer_to_image(
         state.command(),
         staging.raw,
@@ -835,8 +745,8 @@ unsafe fn record_image_upload(
     Ok(())
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalQueueWriteTexture(
-    q: At1HalQueue,
+pub unsafe extern "C" fn at1HalUploadTexture(
+    q: At1HalDevice,
     dst: *const At1HalTexelCopyTextureInfo,
     data: *const c_void,
     data_size: usize,
@@ -870,8 +780,8 @@ pub unsafe extern "C" fn at1HalQueueWriteTexture(
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalQueueWriteRgba8MipChain(
-    q: At1HalQueue,
+pub unsafe extern "C" fn at1HalUploadRgba8MipChain(
+    q: At1HalDevice,
     t: At1HalTexture,
     count: u32,
     mips: *const At1HalRgba8MipData,

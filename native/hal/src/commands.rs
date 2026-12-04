@@ -1,30 +1,27 @@
-//! Native Vulkan recording and timeline ownership for the renderer's single queue.
+//! Native Vulkan command lists with stable resource boundary contracts.
 //!
-//! Recording tracks only resources actually used by a pipeline. The first use of
-//! each resource is reconciled in a small command buffer at submission, so two
-//! independently recorded lists remain correct when submitted in either order.
-//! No device-wide wait occurs in the ordinary upload/encode/submit path.
+//! Resources declare their read scopes and image layout at allocation. Each
+//! list enters and leaves that state; only dependencies inside the list are
+//! tracked. Submission never rebuilds resource histories, and cancelling an
+//! unsubmitted list cannot mutate another list's resource state.
 use crate::ffi::*;
 use crate::*;
 use std::{
     cell::UnsafeCell,
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     ffi::c_void,
     hash::{BuildHasherDefault, Hasher},
-    ops::Range,
     ptr,
 };
 
 mod compute;
-mod mapping;
 mod queue;
 mod recording;
 mod render;
 mod transfer;
-pub(crate) use mapping::cleanup_mapping;
-pub(crate) use queue::{drain, finish_timing, wait_idle};
+pub(crate) use queue::{drain, finish_timing};
 use recording::*;
-use transfer::*;
+pub(crate) use transfer::initialize_texture;
 
 #[derive(Default)]
 struct FxHasher(u64);
@@ -81,7 +78,6 @@ fn buffer_access(stage: vk::PipelineStageFlags2, access: vk::AccessFlags2) -> Bu
     BufferState {
         stage,
         access,
-        initialized: true,
     }
 }
 fn image_access(
@@ -93,7 +89,6 @@ fn image_access(
         stage,
         access,
         layout,
-        initialized: vk::ImageAspectFlags::empty(),
     }
 }
 fn subresource(texture: &Texture, mip: u32, layer: u32) -> usize {
@@ -113,26 +108,23 @@ fn same_device(device: &Device, other: &Device) -> bool {
 
 struct BufferUse {
     buffer: Arc<Buffer>,
-    first: BufferState,
     last: BufferState,
-    first_initializes: bool,
+    render_scope: u64,
 }
 struct TextureUse {
     texture: Arc<Texture>,
     mip: u32,
     layer: u32,
-    first: TextureState,
+    first_stage: vk::PipelineStageFlags2,
     last: TextureState,
-    initialize_before: vk::ImageAspectFlags,
-    initialized_after: vk::ImageAspectFlags,
-    discarded_after: vk::ImageAspectFlags,
+    render_scope: u64,
 }
 enum Keep {
-    Group(Arc<BindGroup>),
+    Group(Arc<DescriptorSet>),
     Compute(Arc<ComputePipeline>),
     Render(Arc<RenderPipeline>),
     View(Arc<TextureView>),
-    Query(Arc<QuerySet>),
+    Query(Arc<TimestampPool>),
     Upload(Arc<Buffer>),
 }
 
@@ -141,11 +133,15 @@ pub(crate) type EncoderPool = Arc<Mutex<Vec<PooledEncoder>>>;
 pub(crate) struct PooledEncoder {
     pool: vk::CommandPool,
     command: vk::CommandBuffer,
-    prepare: vk::CommandBuffer,
     buffers: FastMap<usize, BufferUse>,
     textures: FastMap<(usize, u32, u32), TextureUse>,
+    acquired_images: Vec<usize>,
     keep: Vec<Keep>,
-    prefixes: Vec<PrefixUpload>,
+    uploads: Vec<UploadLease>,
+    compute: compute::ComputeBindings,
+    resources: PassResources,
+    buffer_barriers: Vec<vk::BufferMemoryBarrier2<'static>>,
+    image_barriers: Vec<vk::ImageMemoryBarrier2<'static>>,
 }
 pub(crate) unsafe fn destroy_pool(pool: &EncoderPool, device: &Device) {
     for native in pool.lock().drain(..) {
@@ -154,20 +150,15 @@ pub(crate) unsafe fn destroy_pool(pool: &EncoderPool, device: &Device) {
     }
 }
 
-/// A staging page reserved for a late-written prefix, reused only after retirement.
-pub(crate) struct PrefixStaging {
+/// A mapped upload page has one recording/submission owner until retirement.
+struct UploadLease {
     buffer: Arc<Buffer>,
-    reserved: AtomicBool,
-}
-struct PrefixUpload {
-    destination: Arc<Buffer>,
-    staging: Arc<PrefixStaging>,
     capacity: u64,
     bytes: Option<u64>,
 }
-impl Drop for PrefixUpload {
+impl Drop for UploadLease {
     fn drop(&mut self) {
-        self.staging.reserved.store(false, Ordering::Release);
+        self.buffer.upload_reserved.store(false, Ordering::Release);
     }
 }
 struct Recorded {
@@ -185,8 +176,13 @@ impl Drop for Recorded {
             }
             native.buffers.clear();
             native.textures.clear();
+            native.acquired_images.clear();
             native.keep.clear();
-            native.prefixes.clear();
+            native.uploads.clear();
+            native.compute.reset();
+            native.resources.clear();
+            native.buffer_barriers.clear();
+            native.image_barriers.clear();
             self.recycle.lock().push(native);
         }
     }
@@ -197,9 +193,12 @@ struct EncoderState {
     raw: ash::Device,
     active: bool,
     failed: bool,
+    render_scope: u64,
 }
+/// A recorder has one CPU owner, transferred only at the engine handoff.
+/// Like VkCommandPool, its mutation is externally synchronized.
 pub(crate) struct Encoder {
-    state: Mutex<EncoderState>,
+    state: UnsafeCell<EncoderState>,
     device: Arc<Device>,
 }
 impl Drop for EncoderState {
@@ -214,52 +213,26 @@ impl Drop for EncoderState {
     }
 }
 pub(crate) struct CommandBuffer {
-    recorded: Mutex<Option<Recorded>>,
+    recorded: UnsafeCell<Option<Recorded>>,
     device: Arc<Device>,
 }
 
 #[derive(Clone)]
-struct BoundGroup {
-    group: Arc<BindGroup>,
+struct BoundDescriptorSet {
+    set: Arc<DescriptorSet>,
     offsets: Vec<u32>,
     retained: bool,
 }
 #[derive(Clone)]
 struct Timestamps {
-    set: Arc<QuerySet>,
+    set: Arc<TimestampPool>,
     begin: Option<u32>,
     end: Option<u32>,
 }
 
-pub(crate) enum Mapping {
-    Unmapped,
-    Initial(usize),
-    Pending(u64),
-    Ready { range: Range<u64>, mode: u64 },
-}
-impl Default for Mapping {
-    fn default() -> Self {
-        Self::Unmapped
-    }
-}
-impl Mapping {
-    pub(crate) fn initial(size: usize) -> Self {
-        Self::Initial(size)
-    }
-}
-
 struct DoneCallback {
     index: u64,
-    info: At1HalQueueWorkDoneCallbackInfo,
-}
-struct PendingMap {
-    index: u64,
-    generation: u64,
-    buffer: Arc<Buffer>,
-    offset: u64,
-    size: u64,
-    mode: u64,
-    info: At1HalBufferMapCallbackInfo,
+    info: At1HalSubmissionCallbackInfo,
 }
 struct Submission {
     index: u64,
@@ -278,7 +251,9 @@ pub(crate) struct QueueState {
     uploads: Vec<UploadPage>,
     inflight: VecDeque<Submission>,
     callbacks: VecDeque<DoneCallback>,
-    maps: VecDeque<PendingMap>,
+    submit_commands: Vec<vk::CommandBufferSubmitInfo<'static>>,
+    submit_waits: Vec<vk::SemaphoreSubmitInfo<'static>>,
+    submit_signals: Vec<vk::SemaphoreSubmitInfo<'static>>,
     timing: Option<queue_timing::QueueTiming>,
 }
 unsafe impl Send for QueueState {}
@@ -291,7 +266,9 @@ impl QueueState {
             uploads: Vec::new(),
             inflight: VecDeque::new(),
             callbacks: VecDeque::new(),
-            maps: VecDeque::new(),
+            submit_commands: Vec::new(),
+            submit_waits: Vec::new(),
+            submit_signals: Vec::new(),
             timing: timing.then(queue_timing::QueueTiming::default),
         }
     }
@@ -299,7 +276,6 @@ impl QueueState {
         self.pending.take();
         self.inflight.clear();
         self.uploads.clear();
-        self.maps.clear();
         self.callbacks.clear();
         if let Some(mut timing) = self.timing.take() {
             unsafe {
@@ -309,37 +285,42 @@ impl QueueState {
     }
 }
 
+/// Borrowed scratch for one dependency preparation. Bound sets/streams or the
+/// dispatch call own these resources until record() completes; the encoder then
+/// retains each actual allocation once in its existing resource-use map.
 #[derive(Default)]
 struct PassResources {
-    buffers: Vec<(Arc<Buffer>, BufferState)>,
-    textures: Vec<(Arc<TextureView>, TextureState)>,
+    buffers: Vec<(*const Buffer, BufferState)>,
+    textures: Vec<(*const TextureView, TextureState)>,
 }
 impl PassResources {
     fn clear(&mut self) {
         self.buffers.clear();
         self.textures.clear();
     }
-    fn add_buffer(&mut self, buffer: &Arc<Buffer>, usage: BufferState) {
+    fn add_buffer(&mut self, buffer: &Buffer, usage: BufferState) {
+        let buffer = buffer as *const Buffer;
         if let Some((_, old)) = self
             .buffers
             .iter_mut()
-            .find(|(b, _)| Arc::ptr_eq(b, buffer))
+            .find(|(b, _)| *b == buffer)
         {
             old.stage |= usage.stage;
             old.access |= usage.access;
         } else {
-            self.buffers.push((buffer.clone(), usage));
+            self.buffers.push((buffer, usage));
         }
     }
-    fn add_group(&mut self, group: &BindGroup, positions: &[usize]) {
+    fn add_set(&mut self, group: &DescriptorSet, positions: &[usize]) {
         for resource in group.dependencies(positions) {
             match resource {
                 BindingResourceRef::Buffer(buffer, stage, access) => {
                     self.add_buffer(buffer, buffer_access(stage, access))
                 }
                 BindingResourceRef::Texture(view, stage, access, layout) => {
+                    let view = Arc::as_ptr(view);
                     if let Some((_, old)) =
-                        self.textures.iter_mut().find(|(v, _)| Arc::ptr_eq(v, view))
+                        self.textures.iter_mut().find(|(v, _)| *v == view)
                     {
                         old.stage |= stage;
                         old.access |= access;
@@ -348,7 +329,7 @@ impl PassResources {
                         }
                     } else {
                         self.textures
-                            .push((view.clone(), image_access(stage, access, layout)));
+                            .push((view, image_access(stage, access, layout)));
                     }
                 }
             }
@@ -356,15 +337,14 @@ impl PassResources {
     }
     unsafe fn record(&self, encoder: &mut EncoderState) {
         for (buffer, usage) in &self.buffers {
-            encoder.use_buffer(buffer, *usage, false);
+            encoder.use_buffer(&**buffer, *usage);
         }
         for (view, usage) in &self.textures {
+            let view = &**view;
             encoder.use_texture(
                 &view.texture,
                 view.range,
-                *usage,
-                vk::ImageAspectFlags::empty(),
-            );
+                *usage);
         }
     }
 }

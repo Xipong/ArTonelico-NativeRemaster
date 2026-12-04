@@ -123,7 +123,8 @@ public:
         std::copy_n(blit, 8, blit_.begin());
         auto bd = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
         bd.size = size();
-        bd.usage = At1HalBufferUsage_CopyDst | At1HalBufferUsage_MapRead;
+        bd.usage = At1HalBufferUsage_CopyDst;
+        bd.memory = At1HalMemory_Readback;
         buffer_ = at1HalDeviceCreateBuffer(device, &bd);
         if (!buffer_) {
             if (!scene_name_) std::fprintf(stderr, "[present-capture] frame %llu: cannot allocate readback buffer\n", static_cast<unsigned long long>(frame_));
@@ -140,24 +141,15 @@ public:
         at1HalEncoderCopyTextureToBuffer(encoder, &from, &to, &extent);
     }
 
-    bool complete(At1HalDevice device, bool presented) {
+    bool complete(At1HalDevice device, At1HalSubmissionIndex submission, bool presented) {
         if (!buffer_) return false;
         bool saved = false;
         if (presented) {
-            auto result = At1HalMapAsyncStatus_Force32;
-            auto cb = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-            cb.userdata1 = &result;
-            cb.callback = [](At1HalMapAsyncStatus status, At1HalStringView, void *state) {
-                *static_cast<At1HalMapAsyncStatus *>(state) = status;
-            };
-            at1HalBufferMapAsync(buffer_, At1HalMapMode_Read, 0, size(), cb);
-            // Poll until this map callback has run, so its stack state cannot
-            // outlive the frame. This wait exists only on selected captures.
-            while (result == At1HalMapAsyncStatus_Force32) at1HalDevicePoll(device, true, nullptr);
-            if (result == At1HalMapAsyncStatus_Success) {
-                const auto *pixels = static_cast<const std::uint8_t *>(at1HalBufferGetConstMappedRange(buffer_, 0, size()));
-                if (pixels) saved = write(pixels);
-                at1HalBufferUnmap(buffer_);
+            // The producer passes the fence of the command containing this copy.
+            if (submission && at1HalDevicePoll(device, true, &submission) &&
+                at1HalBufferInvalidate(buffer_, 0, size())) {
+                const auto *pixels = static_cast<const std::uint8_t *>(at1HalBufferHostPointer(buffer_));
+                saved = write(pixels);
             }
             if (!scene_name_) std::fprintf(stderr, "[present-capture] frame %llu: %s (%ux%u drawable, %ux%u source)\n",
                          static_cast<unsigned long long>(frame_), saved ? "saved" : "readback/write failed (check directory and existing file)",
@@ -192,8 +184,8 @@ private:
         std::vector<std::uint8_t> row(static_cast<std::size_t>(width_) * 3);
         auto *file = os::open(path, "wbx");
         if (!file) return false;
-        bool ok = scene_name_ ? std::fprintf(file, "P6\n# native-wgpu-scene-before-window-hud\n%u %u\n255\n",width_,height_) > 0 :
-            std::fprintf(file, "P6\n# native-wgpu-drawable source_frame=%llu source=%ux%u viewport=%u,%u,%u,%u blit_flags=0x%x\n%u %u\n255\n",
+        bool ok = scene_name_ ? std::fprintf(file, "P6\n# native-vulkan-scene-before-window-hud\n%u %u\n255\n",width_,height_) > 0 :
+            std::fprintf(file, "P6\n# native-vulkan-drawable source_frame=%llu source=%ux%u viewport=%u,%u,%u,%u blit_flags=0x%x\n%u %u\n255\n",
                                static_cast<unsigned long long>(frame_), blit_[0], blit_[1], (width_ - blit_[5]) / 2,
                                (height_ - blit_[6]) / 2, blit_[5], blit_[6], blit_[7], width_, height_) > 0;
         const auto red = bgra8(format_) ? 2 : 0, blue = 2 - red;

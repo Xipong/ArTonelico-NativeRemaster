@@ -143,7 +143,7 @@ physical display timing from the separate uninstrumented run.
 - `submission-index` и `wait-for-submission` связывают отправку с ожиданием
   того же fence по индексу `a` и поколению очереди `b`. `acquire` и
   `present` показывают границы вызова HAL. Событие показа Windows берите из ETW.
-- `render-pipeline-miss` и `world-pipeline-miss` включают создание pipeline.
+- `[native-programs]` измеряет создание конечного набора Vulkan-программ до первого кадра. Материалы кадров используют готовые программы.
   Поля `a` и `b` содержат ключ и путь геометрии. Для разделения работы
   приложения и драйвера используйте CPU stacks из отдельной записи WPR.
 
@@ -222,7 +222,7 @@ GPU completion and a swapchain latency hint are distinct observations.
 ### Visual sampling evidence
 
 Use the same isolated save, input tape and raster in a separate readback run.
-`tests/run_qmap_apron_wgpu.py --world-motion-only` checks world color and depth;
+`tests/run_qmap_apron_vulkan.py --world-motion-only` checks world color and depth;
 `--complete-motion-only` checks the ordered composition. Exercise fractional
 times, source anchors, occlusion, cel/atlas changes, clip switches, births,
 retirement and pause/resume. Do not modify the source pixel oracle to match
@@ -244,13 +244,13 @@ inputs separately.
 | Boundary | Verification from the repository root |
 |---|---|
 | Authored immutable scene color, cache leases and vertices | `python -m pytest -q tests/rendering/textures/test_scene_texture_seal.py tests/rendering/materials/test_engine_vertex_reuse.py tests/rendering/textures/test_resident_texture_alias.py` |
-| Effect vertices, material, surface compositing | `python -m pytest -q tests/rendering/effects/test_effect_renderer_wgpu.py tests/rendering/materials/test_engine_scene_material_wgpu.py tests/rendering/effects/test_surface_compositor_wgpu.py` |
+| Effect vertices, material, surface compositing | `python -m pytest -q tests/rendering/effects/test_effect_renderer_vulkan.py tests/rendering/materials/test_engine_scene_material_vulkan.py tests/rendering/effects/test_surface_compositor_vulkan.py` |
 | CPU recipe / geometry / direct HSE and original source | `python -m pytest -q tests/rendering/effects/test_effect_recipe.py tests/rendering/effects/test_effect_projection.py tests/rendering/effects/test_effect_hse_source.py tests/rendering/effects/test_effect_hse_geometry.py tests/rendering/effects/test_effect_projected_hse.py` |
-| Native resource ownership, exact ACKs and worker modes 0/1/2 | `python -m pytest -q tests/rendering/resources/test_native_resource_runtime.py tests/test_live_submission_depth_wgpu.py tests/rendering/presentation/test_gpu_present_ack.py tests/rendering/presentation/test_present_capture.py` |
+| Native resource ownership, ACK credit and worker modes 0/1/2 | `python -m pytest -q tests/rendering/resources/test_native_resource_runtime.py tests/test_live_submission_depth_vulkan.py tests/rendering/presentation/test_gpu_present_ack.py tests/rendering/presentation/test_present_capture.py` |
 | HD resource residency and CPU eviction | `python -m pytest -q tests/test_native_hd.py tests/rendering/textures/test_resident_texture_alias.py` |
 | Native build optimizations and blit | `python -m pytest -q tests/build_tools/test_build_optimization.py`; `python tests/run_native_blit_linux.py --out "$AGENT_OUT_DIR/native-blit"` |
 
-The `engine_vertex_reuse_wgpu` fixture executable accepts
+The `engine_vertex_reuse_vulkan` fixture executable accepts
 `--bench 1`, `--bench 16`, `--bench 128`; repeated and changing groups
 measure CPU preparation + GPU upload work, not frame rate. Do not change
 the independent output check or treat hash equality as vertex identity.
@@ -269,7 +269,6 @@ The trace records EE World lease waits of 50 microseconds or longer.
 | `scene-world-material-direct-draws` | native material direct draws | destination effect direct draws |
 | `scene-world-effect-copy` | ordered effect snapshot copies | bytes |
 | `scene-world-depth-snapshot` | World exact-Z copy commands | World requests covered by an existing exact snapshot |
-| `scene-pipeline-miss` | exact PSO key | success |
 | `scene-native-pipeline-miss` | native blend/coverage/depth PSO key | success |
 | `scene-depth-export` | pure D32 export (1) or preserve-high-bits export (0) | pixels |
 | `scene-pipeline-validation` | same key | blocking poll count |
@@ -287,7 +286,7 @@ Join both fields to attribute an oldest-fence wait to the earlier submission's
 source frame. Include preceding source frames in the trace range. Measure frame
 pacing in a separate replay with tracing disabled. `AT1_HAL_QUEUE_TIMING=1`
 measures the whole GPU queue. The window title displays a sampled GPU-time
-estimate. Set `PS2_GPU_WGPU_TIME` to collect CPU timings, including the time
+estimate. Set `AT1_VULKAN_CPU_TRACE_FRAMES` to collect CPU timings, including the time
 spent by the submit worker.
 
 The bounded trace emits `[draw-frame]` rows for source publication work and
@@ -338,11 +337,10 @@ request an ordered snapshot. The `scene-destination-copy` and
 `scene-exact-z-copy` counters count Screen copies, and
 `scene-world-effect-copy` counts World copies.
 
-An optional startup `AT1_RENDER_WARM_KEYS` comma-separated list of up to
-32 entries isolates a PSO cold miss from ongoing work. Bare decimal or hex
-keys select the screen cache, also named explicitly with `screen:`. For World, pair the key with its recorded path,
-for example `field:0x30017a03`.
-Keep ordinary cold and warmed traces separate.
+`native-program-closure` and `native-program-immutable-color` verify that
+previously unseen material values never request driver compilation after
+startup. Program creation time is reported by `[native-programs]`; measure it
+separately from source recording and GPU execution.
 
 Set `AT1_GPU_FRONTIER_TRACE=FIRST:LAST` and leave `AT1_RENDER_TAIL_TRACE`
 unset to profile source resource work that enters GPU encoding. Join

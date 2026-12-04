@@ -19,7 +19,7 @@
 | Очередь | `renderer.cpp`, `scene_stream.hpp`, `queue.hpp` | Типизированные FIFO-слоты удерживают ресурсы до потребления маркера; заполнение ждёт освобождения конкретного слота, обычное потребление не будит автора |
 | GPU-геометрия | `hwdraw.cpp`, `hwdraw.wgsl` | Постоянные локальные атрибуты и индексы, GPU-трансформация, проекция, source clipping, аппаратная D32-глубина и материалы |
 | Материалы World | `native_pc_material.hpp` | Нативные blend, coverage и depth intentions; отдельные эффекты с реальной зависимостью от destination |
-| HSE, спрайты и волны | `engine/scene_renderer.cpp`, `wgpu_scene.cpp`, `material_pipeline.cpp` | Общие постоянные quad/strip meshes, исходные параметры позы и эффекта, обновление только изменившихся uniform ranges |
+| HSE, спрайты и волны | `engine/scene_renderer.cpp`, `vulkan_scene.cpp`, `material_pipeline.cpp` | Общие постоянные quad/strip meshes, исходные параметры позы и эффекта, обновление только изменившихся uniform ranges |
 | Визуальный вывод | `OwnedScene`, `VisualScene`, `VisualSceneOutput`, `VisualClock` | Постоянные экземпляры и ресурсы, события владельцев и один `record_at` для всего изображения; обычные GPU fences выходных целей |
 | Текстуры | `at1_texture_construction_source.hpp`, `at1_texture_manager.hpp`, `at1_hip_textures.hpp`, `native_image_resources.hpp`, `native_image_binding.hpp`, `native_texture_cache.hpp` | Исходные image/mip/palette IDs, неизменяемые revisions, resident stock/HD images и leases записанных кадров. Шесть TIM-конструкторов и преобразование палитры FONT01 при cold start сохраняют исходные CPU allocation/conversion и channel/alpha math. Initial image и palette banks публикуются прямо; готовность, retire и повторное использование принадлежат нативному владельцу, без VRAM allocation, LRU, SDK envelope, TEXFLUSH и DMA |
 | Основной дисплей | `at1_display_resources.hpp`, `at1_display_source.hpp` | Две цветовые Surface ID, общая Depth ID, исходный bank switch и типизированная очистка |
@@ -33,23 +33,45 @@ Rust-слой в [`native/hal`](../../native/hal/) выполняет коман
 Vulkan 1.3+. Игровые идентификаторы и материалы остаются у владельцев сцены;
 HAL получает явные ресурсы, зависимости и draw/dispatch. Шейдеры проходят
 Naga → SPIR-V, graphics pipelines используют dynamic rendering. Поддерживаемые
-форматы, usages и пределы проверяются явно; реализация не сохраняет весь
-набор возможностей или правила WebGPU ради совместимости.
+форматы, usages и пределы проверяются явно. C-контракт содержит операции
+нативных владельцев ресурсов и соблюдает требования Vulkan к их использованию.
+
+Устройство создаётся одной операцией для выбранной поверхности. Физический GPU
+и его очередь принадлежат устройству; вызывающие подсистемы не удерживают
+параллельные adapter/queue owners. Обязательные features проверяются при
+создании. Реальные различия аппаратуры — форматы, indirect, dynamic color,
+fragment interlock и WSI maintenance — имеют явные capability-контракты.
 
 Политикой памяти владеют [`device.rs`](../../native/hal/src/device.rs) и
 [`resources.rs`](../../native/hal/src/resources.rs) поверх `gpu-allocator`.
-Linear buffers и optimal images используют раздельные пулы, умеренные размеры
-блоков и native memory requirements. Copy-only upload предпочитает доступную
-CPU системную память; mapped uniform и device-local ресурсы выбираются отдельно.
-Readback использует подходящую host-visible память. Некогерентные диапазоны
-согласуются с `nonCoherentAtomSize` и проходят flush/invalidate.
-Загрузки объединяются в persistent mapped pages, которые возвращаются в пул
-только после завершения submission timeline.
+Linear buffers и optimal images используют раздельные пулы и native memory
+requirements. Владелец буфера сразу выбирает одну из трёх политик:
+
+| Память | Контракт владельца |
+| --- | --- |
+| `Device` | GPU-данные; обновление через явно записанную передачу или compute |
+| `Upload` | Постоянный host pointer; запись нового неизменяемого диапазона и `BufferFlush` перед отправкой |
+| `Readback` | Постоянный host pointer; ожидание конкретной producing submission, `BufferInvalidate`, чтение |
+
+Некогерентные диапазоны согласуются с `nonCoherentAtomSize`. Свободный upload
+page резервируется конкретным encoder, передаётся submission и освобождается
+по её timeline либо при отмене незаписанного кадра. Резервирование возвращает
+саму mapped allocation. Оно не создаёт вторую staging-копию. Данные и очистки
+принадлежат автору: создание буфера или изображения не обнуляет содержимое.
+
+Descriptor set содержит один неизменяемый список собственных ресурсов и
+удерживает канонический layout. Владельцы программы задают layout явно;
+reflection проверяет его при создании и сохраняет используемые bindings.
+Запись draw посещает только изменившиеся входы. Изменение dynamic offset либо
+значений материала не пересобирает зависимости. Lifetime каждой allocation
+закрепляется в записанном encoder до завершения submission; временный список
+зависимостей заимствует ресурсы без дополнительных reference-count операций.
 
 [Контракт команд и WSI](presentation/presentation-timing.md#команды-vulkan-и-владение-swapchain)
 разделяет GPU completion, владение presentation resources и физический показ.
-C ABI версии 3 находится в [`hal.h`](../../native/hal/include/at1/hal.h);
-сборка закреплена в [`Cargo.lock`](../../native/hal/Cargo.lock).
+Единственный нативный C-контракт находится в [`hal.h`](../../native/hal/include/at1/hal.h);
+SDK и все потребители собираются из одной ревизии. Зависимости закреплены в
+[`Cargo.lock`](../../native/hal/Cargo.lock).
 
 ## Подготовка и передача исходного кадра
 
@@ -57,7 +79,7 @@ C ABI версии 3 находится в [`hal.h`](../../native/hal/include/at
 
 Один исходный экземпляр HiP владеет неизменяемыми матрицами, освещением и blend-параметрами. Его меши разделяют lease до смены коэффициентов или UV-источника. Следующий экземпляр заново считывает RAM, даже если адреса прежние. Ни сравнение float, ни номер кадра не удостоверяют неизменность игровых данных.
 
-Параметры камеры, позы и модели занимают новые неизменяемые slices `NativeParameterArena`. CPU собирает соседние slices и загружает диапазон страницы перед передачей её encoder на исполнение. Ранее записанные адреса не перезаписываются; GPU-результаты UV сохраняют отдельный порядок. Даже повторное использование параметров после отказа необязательной записи требует публикации ещё не загруженного диапазона.
+Параметры камеры, позы и модели занимают новые неизменяемые slices `NativeParameterArena`. CPU записывает непосредственно mapped Upload-страницу и публикует новый диапазон перед передачей encoder на исполнение. Ранее записанные адреса не перезаписываются. GPU-результаты UV занимают Device-страницы; их владелец публикует результаты compute для известных shader readers перед raster scope. Отмена необязательной записи возвращает только её reservation, не изменяя состояние других command lists.
 
 Дескрипторы материалов занимают неизменяемые диапазоны общих storage pages.
 Точное равенство нормализованных параметров позволяет разделить один диапазон;
@@ -79,6 +101,13 @@ C ABI версии 3 находится в [`hal.h`](../../native/hal/include/at
 Нативный renderer находится в `upstream/runtime/runtime/src/render/`; `engine/` отсчитывается от `upstream/runtime/`. Адаптеры из `native/` подключаются напрямую в runtime и SOURCE, без копий в `runtime/include/`. [Точные маршруты по файлам](../PROJECT_MAP.md).
 
 ## Native jobs и граница EE
+
+Готовый native encoder переходит от владельца записи к submit worker вместе
+с конкретными texture/view поверхности и квитанцией картинки. Единственная
+передача заканчивается после finish, submit, Present и release. Следующая
+операция с общей очередью или swapchain получает CPU-владение обратно перед
+использованием. Завершение этой передачи и завершение GPU submission — разные
+события; время жизни GPU-ресурсов определяется их timeline receipt.
 
 Source authors публикуют собственные `ScreenDraw`, `WorldDraw`, материалы,
 изображения и запросы capture. Очередь удерживает значения или immutable leases;
@@ -353,9 +382,9 @@ canvas; transfer/CLUT/resolve shader и raw command execution удалены.
 
 ## Проверка
 
-- [`test_native_pc_material.py`](../../tests/rendering/materials/test_native_pc_material.py) проверяет независимую blend/coverage/depth арифметику. `run_native_motion_prefix_wgpu.py native-pc-materials` отправляет source-owned WorldDraw через штатный renderer и сравнивает RGBA/D32 с независимым эталоном, включая усиленный tint, core/fringe, порядок слоёв, depth ties и промежуточную камеру. `native-depth-owner` проверяет отложенный экспорт и переиспользование raw scratch.
+- [`test_native_pc_material.py`](../../tests/rendering/materials/test_native_pc_material.py) проверяет независимую blend/coverage/depth арифметику. `run_native_motion_prefix_vulkan.py native-pc-materials` отправляет source-owned WorldDraw через штатный renderer и сравнивает RGBA/D32 с независимым эталоном, включая усиленный tint, core/fringe, порядок слоёв, depth ties и промежуточную камеру. `native-depth-owner` проверяет отложенный экспорт и переиспользование raw scratch.
 - [Qmap и пол](widescreen/native-scene-side-clip.md), [HiP](scene/model-resource-lifetime.md) и [HSE/частицы](hse/ordered-pose-handoff.md): исходные авторы, продолжения, dirty/free/reuse и сравнение RGBA/depth с независимой арифметикой.
-- [`test_scene_transport.py`](../../tests/test_scene_transport.py) и [`test_native_resource_runtime.py`](../../tests/rendering/resources/test_native_resource_runtime.py): порядок доставки, итоговые байты и время жизни загрузок. [`test_engine_scene_material_wgpu.py`](../../tests/rendering/materials/test_engine_scene_material_wgpu.py) проверяет цвет и глубину через реальный readback, [`test_pc_scene_pabe.py`](../../tests/rendering/materials/test_pc_scene_pabe.py) — PABE.
+- [`test_scene_transport.py`](../../tests/test_scene_transport.py) и [`test_native_resource_runtime.py`](../../tests/rendering/resources/test_native_resource_runtime.py): порядок доставки, итоговые байты и время жизни загрузок. [`test_engine_scene_material_vulkan.py`](../../tests/rendering/materials/test_engine_scene_material_vulkan.py) проверяет цвет и глубину через реальный readback, [`test_pc_scene_pabe.py`](../../tests/rendering/materials/test_pc_scene_pabe.py) — PABE.
 - `--scene-audit`: `native` обозначает выбор готовой нативной цели. Метки аудита не считают draw, completion или аппаратный scanout.
 
 В [игровом прогоне](../testing/native-player-baseline.md) отдельно измеряются EE 60 Гц, CPU/GPU frame time и показы при произвольной частоте, включая 70/117/170 Гц. Физическая развёртка и FreeSync проверяются на активном дисплее.
