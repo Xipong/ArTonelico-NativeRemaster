@@ -63,8 +63,11 @@ int main(int argc,char**argv){
  assert(game.count==4 && game.actions[0]==C::aspect && game.actions[1]==C::language && game.actions[2]==C::cursor);
  view.audio=true;
  const auto screen=at1::pc_settings::layout(view);
- const std::array expected_screen{C::resolution,C::fullscreen,C::render_percent,C::fps,C::interpolation_hz,C::basic};
+ const std::array expected_screen{C::resolution,C::fullscreen,C::render_percent,C::fps,C::basic};
  assert(screen.count==expected_screen.size() && std::equal(expected_screen.begin(),expected_screen.end(),screen.actions.begin()));
+ static_assert(page::command_route(static_cast<C>(34))==page::CommandRoute::unavailable);
+ static_assert(page::command_descriptor(static_cast<C>(34))==nullptr);
+ assert(!run(static_cast<C>(34)));
  using player=at1_player_settings::Language;
  g_settings.boot.language=player::japanese;g_settings.current.language=player::japanese;
  assert(run(page::Command::begin)&&!run(page::Command::language));
@@ -118,35 +121,41 @@ int main(int argc,char**argv){
  assert(run(page::Command::cancel)&&run(page::Command::begin)&&run(page::Command::display)); g_system_packs=true;
  assert(run(page::Command::wall_textures)&&run(page::Command::apply));
  assert(at1_player_settings::read_player(g_settings.path).at("wall_textures")=="original"&&calls==4);
- // Real host route: moving in the menu edits only the draft and never the FPS cap.
+ // Queue latency remains a separate transaction from the one output FPS cap.
+ // Draft edits, preview, focus loss and cancellation cannot silently change it.
  using namespace at1_player_settings;
+ for(const int fps : {0,70,117,144,165,239}) {
+     auto video=g_settings.current;video.fps=fps;
+     assert(video_patch(video).at("fps_limit")==std::to_string(fps));
+ }
  assert(run(page::Command::cancel)&&run(page::Command::begin));
- assert(!run(page::Command::interpolation_hz));
- assert(run(page::Command::display));
+ assert(!run(page::Command::frame_latency));
+ assert(run(page::Command::advanced));
  const auto persisted = read_player(g_settings.path);
  const int cap = g_settings.current.fps;
- for (int rate : {120,144,165,200,240,360,0}) {
-     assert(run(page::Command::interpolation_hz));
-     assert(g_settings.draft.interpolation_hz==rate && g_settings.draft.fps==cap && calls==4);
+ assert(g_settings.current.frame_latency==1);
+ for (int latency : {2,3,4,5,6,7,8,0,1}) {
+     assert(run(page::Command::frame_latency));
+     assert(g_settings.draft.frame_latency==latency && g_settings.draft.fps==cap && calls==4);
  }
- assert(run(page::Command::interpolation_hz,-1) && g_settings.draft.interpolation_hz==360);
+ assert(run(page::Command::frame_latency,-1) && g_settings.draft.frame_latency==0);
  assert(run(page::Command::cancel) && calls==4 && read_player(g_settings.path)==persisted);
- assert(run(page::Command::begin)&&run(page::Command::display));
- assert(run(page::Command::interpolation_hz,-1));
- assert(run(page::Command::apply)&&g_settings.preview&&live.interpolation_hz==360&&live.fps==cap);
- assert(read_player(g_settings.path)==persisted&&!run(page::Command::interpolation_hz));
- assert(g_settings.tick(101,false,setter) && live.interpolation_hz==0 && live.fps==cap);
+ assert(run(page::Command::begin)&&run(page::Command::advanced));
+ assert(run(page::Command::frame_latency,-1));
+ assert(run(page::Command::apply)&&g_settings.preview&&live.frame_latency==0&&live.fps==cap);
+ assert(read_player(g_settings.path)==persisted&&!run(page::Command::frame_latency));
+ assert(g_settings.tick(101,false,setter) && live.frame_latency==1 && live.fps==cap);
  assert(read_player(g_settings.path)==persisted);
- assert(run(page::Command::interpolation_hz,-1));
- assert(run(page::Command::apply)&&run(page::Command::apply)&&g_settings.current.interpolation_hz==360);
- auto expected = persisted; expected["interpolation_hz"]="360";
+ assert(run(page::Command::frame_latency,-1));
+ assert(run(page::Command::apply)&&run(page::Command::apply)&&g_settings.current.frame_latency==0);
+ auto expected = persisted; expected["frame_latency"]="0";
  assert(read_player(g_settings.path)==expected);
- assert(run(page::Command::interpolation_hz) && run(page::Command::apply));
- assert(live.interpolation_hz==0 && live.fps==cap);
- assert(run(page::Command::cancel) && live.interpolation_hz==360 && read_player(g_settings.path)==expected);
- for(auto invalid : {"", "060", "0240", "60", "241", "361", "480", "-120", "+120", "120 Hz", "120.0"}) {
+ assert(run(page::Command::frame_latency) && run(page::Command::apply));
+ assert(live.frame_latency==1 && live.fps==cap);
+ assert(run(page::Command::cancel) && live.frame_latency==0 && read_player(g_settings.path)==expected);
+ for(auto invalid : {"", "00", "09", "9", "-1", "+1", "1 frame", "1.0"}) {
      bool refused = false;
-     try { (void)parse(std::string("[launcher]\ninterpolation_hz=")+invalid+"\n"); }
+     try { (void)presentation_environment(Settings{{"frame_latency",invalid}}); }
      catch(const std::runtime_error&) { refused = true; }
      assert(refused);
  }

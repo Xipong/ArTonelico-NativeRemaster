@@ -60,13 +60,11 @@ Pipe *g_pipe=&pipe_state;
 /*SETTER*/
 int main(int argc,char **argv){
     assert(argc==2);
-    g_live_video.width=1280;g_live_video.height=720;g_live_video.fps=60;
+    g_live_video.width=1280;g_live_video.height=720;g_live_video.fps=60;g_live_video.frame_latency=0;
     host_presentation::boundary.configure(60);
     const auto now=host_presentation::Clock::now();assert(host_presentation::boundary.begin(now));
-    auto target=g_live_video;target.width=1920;target.height=1080;target.fps=144;target.cursor=150;target.audio_mode=1;target.audio_background=1;
+    auto target=g_live_video;target.width=1920;target.height=1080;target.fps=117;target.cursor=150;target.audio_mode=1;target.audio_background=1;
     target.widescreen=true;target.render_percent=150;target.present_mode=2;target.frame_latency=3;
-    assert(host_presentation::interpolation_hz()==0);
-    target.interpolation_hz=240;
     std::string error;
     rejected_width=1920;
     assert(!set_player_video(target,error));
@@ -83,10 +81,12 @@ int main(int argc,char **argv){
     assert(!set_player_video(target,error)&&error=="GPU rejected video settings");
     assert(window.width==1280&&window.height==720&&!window.fullscreen);
     assert((ps2::gpu==ps2::NativePlan{})&&g_live_video.render_percent==100&&cursor_updates==0&&pipe_state.requests==0);
-    assert(host_presentation::interpolation_hz()==0); // neither SDL nor GPU failure published the rate
+    assert(!host_presentation::boundary.ready(now)&&g_live_video.frame_latency==0);
     ps2::reject_gpu=false;error.clear();assert(set_player_video(target,error));
-    assert(host_presentation::interpolation_hz()==240 && g_live_video.interpolation_hz==240);
-    assert(window.fullscreen&&g_live_video.fps==144&&g_cursor.scale==150);
+    assert(host_presentation::boundary.begin(now));
+    assert(!host_presentation::boundary.ready(now+std::chrono::milliseconds(8)));
+    assert(host_presentation::boundary.ready(now+std::chrono::milliseconds(9)));
+    assert(window.fullscreen&&g_live_video.fps==117&&g_cursor.scale==150);
     assert(!g_live_video.widescreen&&g_live_video.render_percent==150);
     assert((ps2::gpu==ps2::NativePlan{3840,2160,150,2,3}));
     assert(!pipe_state.adaptive&&pipe_state.muted);
@@ -99,7 +99,7 @@ int main(int argc,char **argv){
     // Failure leaving fullscreen must not leak cursor/FPS settings either.
     target=before;target.fullscreen=false;target.fps=30;target.cursor=200;target.audio_mode=0;
     rejected_width=0;reject_fullscreen=true;error.clear();assert(!set_player_video(target,error));
-    assert(window.fullscreen&&g_live_video.fps==144&&g_cursor.scale==150);
+    assert(window.fullscreen&&g_live_video.fps==117&&g_cursor.scale==150);
     assert(!pipe_state.adaptive&&pipe_state.muted);
     reject_fullscreen=false;
     // Apply and both restoration attempts are clamped. Keep cannot save
@@ -141,13 +141,14 @@ int main(int argc,char **argv){
     assert((ps2::gpu==ps2::NativePlan{2560,1440,200,1,8}));
     assert(session.cancel(set_player_video));
     assert((ps2::gpu==ps2::NativePlan{2560,1440,150,2,3}));
-    session.edit();session.draft.interpolation_hz=0;
-    const auto time=host_presentation::Clock::now();assert(host_presentation::boundary.begin(time));
+    session.edit();session.draft.frame_latency=0;
+    const auto time=host_presentation::boundary.deadline();assert(host_presentation::boundary.begin(time));
     assert(session.apply(400,set_player_video));
-    assert(host_presentation::interpolation_hz()==0 && g_live_video.fps==144);
-    assert(!host_presentation::boundary.ready(time)); // interpolation does not reset the armed cap
+    assert(ps2::gpu.latency==0 && g_live_video.frame_latency==0 && g_live_video.fps==117);
+    assert(!host_presentation::boundary.ready(time)); // changing queue latency cannot reset the armed output cap
     assert(session.cancel(set_player_video));
-    assert(host_presentation::interpolation_hz()==240 && g_live_video.fps==144);
+    assert(ps2::gpu.latency==3 && g_live_video.frame_latency==3 && g_live_video.fps==117);
+    assert(!host_presentation::boundary.ready(time));
     g_window=nullptr;error.clear();assert(!set_player_video(target,error)&&error=="no game window");
 }
 '''
@@ -177,12 +178,11 @@ namespace native_video=ps2::native_video;
 At1HalLimits g_video_limits=AT1_HAL_LIMITS_INIT;
 int g_boot_present_request=0, g_render_percent=100;
 unsigned g_surface_width=2560,g_surface_height=1440,g_frame_latency=0;
-unsigned g_raster_seal=43;
 auto g_present_mode=At1HalPresentMode_Mailbox;
 bool g_surface=true,g_blit=true,g_pc_scene=true,g_adapter=true,lose_on_drain=false;
 std::atomic<bool> g_device_lost{false};
 struct { bool widescreen=true; } g_options;
-namespace motion { void clear(){} }
+bool surface_recovery_pending(){return false;}
 namespace post { void drain(){if(lose_on_drain)g_device_lost=true;} }
 struct Surface {
     unsigned width=2560,height=1440,latency=0;
