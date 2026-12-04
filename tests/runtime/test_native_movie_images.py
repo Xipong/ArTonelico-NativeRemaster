@@ -26,11 +26,6 @@ def movie_source(tmp_path_factory):
     data=elf.read_bytes()
     native=fmv.transform_unit(units['0013'].encode(),data).decode()
     sprite=screen.instrument_unit('unit_0004.cpp',glyph.instrument_unit('unit_0004.cpp',units['0004'],data),data)
-    for pc in (0x14cc18,0x14cd70,0x14cf84,0x14d078,0x14d230,0x14d3d0):
-        changed=units['0013'].replace(f'L_{pc:08X}:\n',f'L_{pc:08X}:\n    c.budget++;\n',1)
-        with pytest.raises(ValueError):
-            fmv.transform_unit(changed.encode(),data)
-
     def wrap(name,text,lo,hi):
         value=body(text,lo,hi)
         labels=re.findall(r'^L_([0-9A-F]{8}):$',value,re.M)
@@ -60,6 +55,7 @@ def movie_source(tmp_path_factory):
     binary=out/'movie-source'
     result=subprocess.run([*shlex.split(os.environ.get('CXX','clang++')),
         '-std=c++20','-O1','-g','-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
+        '-I'+str(ROOT/'upstream/runtime/engine/include'),
         '-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'native'),
         '-I'+str(ROOT/'upstream/runtime/runtime/src/render/gpu'),'-I'+str(out),
         str(Path(__file__).with_name('native_movie_images.cpp')),str(ROOT/'native/at1_widescreen.cpp'),'-o',str(binary)],

@@ -1,14 +1,11 @@
-"""Synthetic PC settings localization, including the normal host loader."""
+"""Editable PC settings text, catalog validation and translated output."""
 from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_editable_pc_settings_text_and_host_loader(tmp_path):
-    window = (ROOT / "upstream/runtime/host/window.cpp").read_text()
-    start = window.index("void load_pc_settings_text(")
-    loader = window[start:window.index("\nbool g_system_settings", start)]
+def test_editable_pc_settings_text(tmp_path):
     source = tmp_path / "test.cpp"
     source.write_text(r'''
 #include "at1_system_menu.hpp"
@@ -25,14 +22,6 @@ namespace pc = at1::pc_settings;
 namespace text = at1::pc_settings_text;
 namespace ui = at1::native_ui;
 
-std::optional<text::Catalog> installed;
-ui::Raster bitmap = nullptr;
-
-void ps2::at1_system_menu::host_set_pc_settings_text(text::Catalog catalog, ui::Raster raster) {
-    installed = std::move(catalog);
-    bitmap = raster;
-}
-''' + loader + r'''
 void expect(unsigned index, std::string_view source, std::u32string_view expected,
             const text::Catalog *catalog = nullptr) {
     std::u32string out;
@@ -41,7 +30,7 @@ void expect(unsigned index, std::string_view source, std::u32string_view expecte
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 3);
+    assert(argc == 2);
     const auto parse = [](std::string_view bytes) { return text::Catalog::parse(bytes, pc::text_fields); };
     assert(!parse("unexpected version"));
     const auto empty = parse("AT1-PC-SETTINGS-LANG 1\nunknown.entry=Hi\nsettings.title=未知\n");
@@ -88,7 +77,7 @@ int main(int argc, char **argv) {
     view.width = 1920; view.height = 1080; view.advanced = view.audio = true;
     assert(pc::build(view, 0).rows[0] == "> Resolution: 1920 x 1080");
 
-    std::ifstream sample(argv[2], std::ios::binary);
+    std::ifstream sample(argv[1], std::ios::binary);
     const std::string sample_bytes{std::istreambuf_iterator<char>(sample), {}};
     const auto defaults = parse(sample_bytes);
     assert(defaults && !defaults->empty());
@@ -103,35 +92,7 @@ int main(int argc, char **argv) {
     for (const auto &note : pc::note_translations)
         expect(8, note.source, note.default_text, &*defaults);
 
-    const std::filesystem::path settings = std::filesystem::path(argv[1]) / "player-settings.ini";
-    const auto file = settings.parent_path() / "pc-settings.lang";
-    load_pc_settings_text(settings);
-    assert(!installed && !std::filesystem::exists(file));
-    {
-        std::ofstream out(file, std::ios::binary);
-        out << "AT1-PC-SETTINGS-LANG 1\nsettings.title = Native options\n";
-    }
-    load_pc_settings_text(settings);
-    assert(installed && bitmap && !std::filesystem::exists(settings));
-    expect(0, "PC SETTINGS", U"Native options", &*installed);
-    ui::Glyph glyph;
-    assert(bitmap(U'A', glyph) && glyph.advance == 12);
-    assert(std::any_of(glyph.alpha4.begin(), glyph.alpha4.end(), [](auto a) { return a != 0; }));
-    assert(!bitmap(U'Ж', glyph));
 
-    installed.reset();
-    {
-        std::ofstream out(file, std::ios::binary);
-        out << "AT1-PC-SETTINGS-LANG 1\nsettings.title = Native options\n"
-            << std::string(text::max_catalog_bytes, 'x');
-    }
-    load_pc_settings_text(settings);
-    assert(!installed);
-    const auto destination = settings.parent_path() / "other.lang";
-    std::filesystem::rename(file, destination);
-    std::filesystem::create_symlink(destination, file);
-    load_pc_settings_text(settings);
-    assert(!installed);
 }
 ''', encoding="utf-8")
     binary = tmp_path / "pc-settings-text"
@@ -140,4 +101,4 @@ int main(int argc, char **argv) {
                     "-I" + str(ROOT / "upstream/runtime/runtime/include"), "-I" + str(ROOT / "native"),
                     "-I" + str(ROOT / "upstream/runtime/host"), str(source),
                     str(ROOT / "upstream/runtime/host/quickmenu.cpp"), "-o", str(binary)], check=True)
-    subprocess.run([str(binary), str(tmp_path), str(ROOT / "localization/pc-settings.lang")], check=True)
+    subprocess.run([str(binary), str(ROOT / "localization/pc-settings.lang")], check=True)

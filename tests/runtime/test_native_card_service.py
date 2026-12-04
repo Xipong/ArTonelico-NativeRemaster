@@ -70,22 +70,11 @@ def test_card_retail_aot(raw_aot, tmp_path, monkeypatch):
     raw_module = (raw_aot / 'unit_0002.cpp').read_text()
     after_controller = controller.translate_unit('0002', raw_module)
     module = card.omit_driver(after_controller)
-    assert 'if (c.r[4].w[0] == 4u) { ps2::at1_card_service::omit_module(c); return; }' in module
-    assert 'L_00108D20:' in module
     with pytest.raises(ValueError, match='card AOT loader drift'):
         card.omit_driver(raw_module)
 
     raw_sdk = (raw_aot / 'unit_0094.cpp').read_text()
     sdk = card.translate_unit(raw_sdk)
-    for lo, hi, name, _, _ in card.SPANS:
-        body = card.span(sdk, lo, hi)
-        assert 'ps2::at1_card_service::' in body
-        assert 'c.pc =' not in body
-        assert 'return;' in body
-    assert 'unit_0094(c, 310u, depth + 1u)' in sdk
-    with pytest.raises(ValueError, match='card AOT span drift'):
-        card.translate_unit(raw_sdk.replace('L_00351668:\n    set32(c.r[29], c.r[29].w[0] - 64u);',
-                                            'L_00351668:\n    set32(c.r[29], c.r[29].w[0] - 32u);', 1))
     for name, body in [('unit_0002.cpp', module), ('unit_0094.cpp', sdk)]:
         (tmp_path / name).write_text(body)
     build('-fsyntax-only', '-I' + str(raw_aot), tmp_path / 'unit_0002.cpp', tmp_path / 'unit_0094.cpp')

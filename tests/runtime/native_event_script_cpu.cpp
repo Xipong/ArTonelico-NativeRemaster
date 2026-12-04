@@ -28,7 +28,7 @@ namespace {
 using namespace ps2;
 constexpr unsigned raw = 0x1001000, descriptor = 0x1201000, records = 0x1301000, frame = 0x1401000;
 constexpr unsigned capacity = 400, record_bytes = 24, descriptor_bytes = 818, frame_bytes = 304;
-constexpr unsigned guard = 16, return_pc = 0x195dd0, event_count = 976;
+constexpr unsigned guard = 16, return_pc = 0x195dd0;
 std::string current_path;
 std::vector<std::uint8_t> payload;
 unsigned current_id{};
@@ -59,7 +59,9 @@ Cpu prepare() {
     return cpu;
 }
 
-void original_parser(Cpu &);
+void original_parser(Cpu &c) {
+#include "retail_event_parser.inc"
+}
 
 struct Snapshot {
     std::vector<std::uint8_t> data;
@@ -183,7 +185,8 @@ std::uint32_t ps2::disc::named_resource(std::string_view path, std::size_t limit
 
 int main(int argc, char **argv) {
     try {
-        check(argc == 3, "expected retail ELF and installed Event directory");
+        check(argc == 4, "expected retail ELF, event directory and file count");
+        const unsigned event_count = std::stoul(argv[3]);
         std::ifstream input(argv[1], std::ios::binary);
         const std::vector<std::uint8_t> elf(std::istreambuf_iterator<char>(input), {});
         check(elf.size() == 9974324, "wrong ELF extent");

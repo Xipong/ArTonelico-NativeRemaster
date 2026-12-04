@@ -5,9 +5,7 @@
 #include <atomic>
 #include <thread>
 #include <vector>
-// Compile the unchanged production window adapter, not a reimplementation.
-ps2sound::SoundPipe *g_pipe{};
-#include "music_clock_window.inc"
+#include "sdl_audio_host.hpp"
 int main() {
     assert(!music_trace_pipe_clock().pipe_valid);
     ps2sound::PipeConfig config; config.stretch=false; config.restart_ms=0;

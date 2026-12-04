@@ -50,7 +50,7 @@ python3 tests/run_portable.py --suite tests/audio/test_native_spu2_contracts.py 
   --suite tests/audio/test_audio_output_recovery.py
 ```
 
-Для отдельных проверок реального SDL-адаптера нужны `AT1_SDL_INCLUDE` и `AT1_SDL_LIBRARY` при прямом запуске pytest; portable runner очищает эти переменные намеренно. Синтетические CPU-проверки при этом остаются доступными. Там же находятся `tests/audio/test_audio_cpu.py` и проверки ADX; для retail-вариантов нужны указанные в тесте исходные данные.
+Проверки вывода звука через тестовое устройство SDL2 находят заголовки и библиотеку через `pkg-config` или `sdl2-config`. Для нестандартной установки задайте `SDL2_INCLUDE_DIR` и `SDL2_LIBRARY`. При прямом запуске pytest также доступны `AT1_SDL_INCLUDE` и `AT1_SDL_LIBRARY`. Синтетические CPU-проверки при этом остаются доступными. Там же находятся `tests/audio/test_audio_cpu.py` и проверки ADX; для retail-вариантов нужны указанные в тесте исходные данные.
 
 ## Непрерывное визуальное состояние и показ
 
@@ -82,7 +82,7 @@ python3 -B tests/run_portable.py --compiler g++ \
   --suite tests/rendering/textures/test_native_image_resources.py --suite tests/ui/test_native_ui.py \
   --suite tests/ui/test_native_dialogue_ink.py --suite tests/ui/test_native_label_edits.py \
   --suite tests/ui/test_native_text_flow.py --suite tests/ui/test_native_utf8.py \
-  --suite tests/ui/test_native_battle_numbers_renderer.py \
+  --suite tests/rendering/presentation/test_native_display_control.py \
   --suite tests/rendering/geometry/test_native_scene_cull.py \
   --output "$results"
 ```

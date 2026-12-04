@@ -103,7 +103,7 @@ M PLUS Rounded 1c. У каждого пункта есть приглушённ�
 - [`test_widescreen_title.py`](../../../tests/rendering/geometry/test_widescreen_title.py)
   исполняет титульное меню из исходного AOT и проверяет девять вариантов
   подписей, оба маршрута вызова, анимационные данные и публикацию после сброса.
-- [`test_screen_source_draw.py`](../../../tests/rendering/geometry/test_screen_source_draw.py)
+- [`test_native_display_control.py`](../../../tests/rendering/presentation/test_native_display_control.py)
   проверяет материал и геометрию подписи в рендерере и восстановление
   привязки исходного изображения.
 - [`test_native_backdrop_source.py`](../../../tests/runtime/test_native_backdrop_source.py)

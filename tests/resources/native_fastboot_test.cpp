@@ -176,6 +176,34 @@ void compare_original() {
     plain_poll(a, 0); native_poll(b, 0); same_cpu(a, b);
     check(std::equal(before.begin(), before.end(), g_ram), "poll/hook wrote guest RAM");
 }
+
+void check_movie_skip_decisions() {
+    st32(CTX + 56, 1);
+    for (unsigned elapsed : {0u, 1u, 29u, 30u, 31u, 32u, 0xffffffffu}) {
+        for (unsigned edge : {0u, 1u, 8u, 9u, 0x2000u, 0x4000u, 0xffffu, 0xfffffff7u}) {
+            for (unsigned lock : {0u, 1u, 127u, 255u}) {
+                st32(CTX + 200, elapsed);
+                st32(0xadea30, edge);
+                st8(GP - 28676, lock);
+                for (unsigned previous : {0u, 1u, 2u, 0xffffffffu}) {
+                    auto original = poll();
+                    original.r[2].d[0] = previous;
+                    auto native = original;
+                    plain_poll(original, 0);
+                    native_poll(native, 0);
+                    const unsigned expected = elapsed >= 31 && (edge & 8) && lock == 0 ? 2 : 0;
+                    check(original.r[2].d[0] == expected && original.pc == 0x14d034, "movie skip result or continuation");
+                    check(original.r[29].w[0] == CTX && original.r[16].d[0] == 0x12345678 &&
+                          original.r[17].d[0] == 0x87654321, "movie skip caller registers");
+                    same_cpu(original, native);
+                    check(ld32(CTX + 200) == elapsed && ld32(0xadea30) == edge &&
+                          ld8(GP - 28676) == lock, "movie skip changed guest input");
+                }
+            }
+        }
+    }
+}
+
 int main(int argc, char **argv) { try {
     check(argc == 3, "actual ELF and mode required");
     const bool passive = std::string(argv[2]) == "passive";
@@ -183,6 +211,8 @@ int main(int argc, char **argv) { try {
     std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(stream)), {});
     check(elf.size() == 9974324, "actual ELF size");
     std::memcpy(g_ram + 0x100000, elf.data() + 0x1000, 9938616);
+    check_movie_skip_decisions();
+    st32(0xadea30, 0); st8(GP - 28676, 0);
     st32(0x592ac0, 35); st32(CTX + 56, 1); st32(CTX + 200, 31);
     auto &s = session();
     check(&s == &session() && s.phase() == Phase::disabled && !s.state_requires_cold_boot(), "default singleton");

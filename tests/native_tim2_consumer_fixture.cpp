@@ -2,7 +2,9 @@
 // are controlled boundaries; unknown edges trap. No kernel/game/GPU is launched.
 #include "at1_native_resources.hpp"
 #include "at1_native_lzr.hpp"
-#include "tim2_generated_boundary.hpp"
+#include "at1_scene_lists.hpp"
+#include "at1_room_objects_source.hpp"
+#include "ps2/generated.hpp"
 #include "at1_native_strings.hpp"
 #include "at1_native_memory.hpp"
 #include "archive_metadata_fixture.hpp"

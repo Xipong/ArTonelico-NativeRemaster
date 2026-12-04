@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare the full native Vulkan HUD renderer's offscreen pixels with a CPU reference."""
+"""Compare the native Vulkan HUD and battle-number pixels with CPU references."""
 from pathlib import Path
 import argparse
 import json
@@ -41,6 +41,7 @@ def main():
         env = {**os.environ, 'AT1_TEST_SOFTWARE_ADAPTER': '1', 'PS2_SCALE': '1',
                'XDG_RUNTIME_DIR': str(frames), 'PS2_GPU_BACKEND': 'vulkan'}
         subprocess.run([binary, frames], input=requests, text=True, env=env, check=True, timeout=150)
+        subprocess.run([binary, "--battle-numbers"], env=env, check=True, timeout=90)
         for boundary in ('--loss-on-idle', '--loss-on-resize'):
             lost = subprocess.run([binary, boundary], text=True, capture_output=True, env=env, timeout=60)
             if lost.returncode != 1 or 'fixture driver loss' not in lost.stderr or 'terminal device loss' not in lost.stderr:

@@ -4,10 +4,14 @@ from pathlib import Path
 import shlex
 import subprocess
 
+import pytest
+
 ROOT=Path(__file__).resolve().parents[3]
 
 
-def test_native_display_control_and_material_state(tmp_path):
+@pytest.fixture(scope='module')
+def renderer(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('native-display')
     runtime=ROOT/'upstream/runtime/runtime'
     binary=tmp_path/'native-display-control'
     subprocess.run([*shlex.split(os.environ.get('CXX','clang++')),'-std=c++20','-O0','-g1','-DPS2_GPU',
@@ -16,8 +20,21 @@ def test_native_display_control_and_material_state(tmp_path):
         '-I'+str(runtime/'include'),'-I'+str(runtime/'src'),'-I'+str(ROOT/'native'),
         '-I'+str(ROOT/'upstream/runtime/engine/include'),'-I'+str(ROOT/'native/hal/include'),
         Path(__file__).with_name('native_display_control_cpu.cpp'),
+        ROOT/'tests/rendering/geometry/screen_source_draw_cpu.cpp',
+        ROOT/'tests/native_battle_numbers_material_cpu.cpp',
         runtime/'src/render/renderer.cpp',runtime/'src/render/queue.cpp',runtime/'src/graphics_sync.cpp',
         ROOT/'native/at1_widescreen.cpp','-o',binary],check=True,timeout=180)
+    return binary
+
+
+@pytest.mark.parametrize("scenario", ["screen", "numbers", "queue"],
+                         ids=["screen_draw_order", "battle_number_materials", "queued_ui"])
+def test_source_draws(renderer, scenario):
+    subprocess.run([renderer, scenario], check=True, timeout=30,
+                   env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0:halt_on_error=1"))
+
+
+def test_native_display_control_and_material_state(renderer):
     elf = Path(os.environ.get("AT1_ELF", ROOT / "game-data/boot.elf"))
-    subprocess.run([binary, elf],check=True,timeout=30,
+    subprocess.run([renderer, elf],check=True,timeout=30,
         env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))

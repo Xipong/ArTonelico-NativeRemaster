@@ -1,4 +1,5 @@
 """Deterministic production clock and real host integration, no game-FPS claim."""
+import os
 import pathlib
 import subprocess
 
@@ -15,13 +16,12 @@ def test_simulation_clock(tmp_path):
 
 
 def test_host_pacing_posts_sources_and_preserves_game_cadence(tmp_path):
-    from cpp_source import scope
-    host = (HOST / 'window.cpp').read_text()
-    fixture = pathlib.Path(__file__).with_name('native_host_pacing_cpu.cpp').read_text()
-    source = tmp_path / 'host-pacing.cpp'
-    source.write_text(fixture.replace('/* PRODUCTION_PACE */', scope(host, 'void pace(')))
+    from sdl_host_build import build
     binary = tmp_path / 'host-pacing'
-    subprocess.run(['c++', '-std=c++20', '-Wall', '-Wextra', '-Werror',
-                    '-I' + str(HOST), '-I' + str(HOST.parent / 'runtime/include'),
-                    str(source), '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True, timeout=15)
+    build(binary, pathlib.Path(__file__).with_name('native_host_pacing_cpu.cpp'),
+          HOST / 'stretch.cpp', wraps=['SDL_GetPerformanceCounter',
+          'SDL_GetPerformanceFrequency', 'SDL_Delay', 'sched_yield'])
+    for mode in ('clock', 'unlimited', 'audio', 'ceiling'):
+        env = dict(os.environ, PS2_NO_LIMIT='1' if mode == 'unlimited' else '0',
+                   PS2_PACE='audio' if mode == 'audio' else 'clock')
+        subprocess.run([binary, mode], check=True, env=env, timeout=15)

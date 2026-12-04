@@ -19,17 +19,20 @@ def compile_cpp(*args):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_native_controller_host(tmp_path):
-    binary = tmp_path / 'native-controller'
+def run_controller(binary, *extra):
     compile_cpp(
         '-O2', '-g', '-Wall', '-Wextra', '-Werror', '-ffunction-sections', '-fdata-sections',
         '-Wl,--gc-sections', ROOT / 'tests/input/native_controller_cpu.cpp',
         ROOT / 'native/at1_native_controller.cpp', RUNTIME / 'runtime/src/iop/sio2.cpp',
         RUNTIME / 'runtime/src/os.cpp',
-        '-o', binary,
+        *extra, '-o', binary,
     )
     run = subprocess.run([binary], capture_output=True, text=True, timeout=20)
     assert run.returncode == 0, run.stdout + run.stderr
+
+
+def test_native_controller_host(tmp_path):
+    run_controller(tmp_path / 'native-controller')
 
 
 def test_retail_controller_aot(raw_aot, tmp_path, monkeypatch):
@@ -39,29 +42,22 @@ def test_retail_controller_aot(raw_aot, tmp_path, monkeypatch):
     elf = Path(os.environ['AT1_ELF'])
     destination = tmp_path / 'generated'
     record = source.instrument(raw_aot, destination, elf)
-    assert record['module_sources'] == source.binding_sources(ROOT)
-    assert {name for name, value in record['files'].items()
-            if record['input']['files'][name] != value} == {'unit_0001.cpp', 'unit_0002.cpp'}
+    changed_units = [destination / name for name, digest in record['files'].items()
+                     if record['input']['files'][name] != digest and name.endswith('.cpp')]
+    assert changed_units
+    # Other guest routines in these complete units are outside this transaction.
+    # Resolve their calls lazily. Entering any unavailable routine fails the run.
+    library = tmp_path / 'controller-units.so'
+    compile_cpp('-O0', '-fPIC', '-shared', '-mavx2', '-ffp-contract=off',
+                '-I' + str(destination), *changed_units, '-o', library)
+    run_controller(tmp_path / 'controller-dispatch', '-DAT1_CONTROLLER_AOT', '-I'+str(destination),
+                   library, '-Wl,--allow-shlib-undefined')
 
-    tick = (destination / 'unit_0001.cpp').read_text()
-    controls = (destination / 'unit_0002.cpp').read_text()
-    assert 'unit_0002(c, 20u, depth + 1u)' in source.span(tick, 0x107e4c, 0x107fb8)
-    assert 'unit_0002(c, 71u, depth + 1u)' in source.span(tick, 0x107e4c, 0x107fb8)
-    assert '0x00350838u' not in tick and '0x003509E0u' not in tick
-    assert '0x00350F68u' not in controls
-    assert controls.count('at1_native_controller::set_motors(c)') == 3
-    assert 'at1_native_controller::omit_controller_module(c)' in source.span(controls, 0x108c30, 0x108d20)
-    assert 'L_00108D20:' in controls
-    compile_cpp('-fsyntax-only', '-I' + str(destination),
-                destination / 'unit_0001.cpp', destination / 'unit_0002.cpp')
-
-    original = (raw_aot / 'unit_0001.cpp').read_bytes().decode()
-    changed = original.replace('L_00107E4C:\n    set32(c.r[29], c.r[29].w[0] - 80u);',
-                               'L_00107E4C:\n    set32(c.r[29], c.r[29].w[0] - 64u);', 1)
-    assert changed != original
-    with pytest.raises(ValueError, match='controller AOT span drift'):
-        source.translate_unit('0001', changed)
+    # An unsupported retail executable must leave the requested output unpublished.
     invalid = bytearray(elf.read_bytes())
     invalid[0x107e4c - 0xff000] ^= 1
+    invalid_elf = tmp_path / 'changed.elf'
+    invalid_elf.write_bytes(invalid)
     with pytest.raises(ValueError, match='unsupported retail controller ELF'):
-        source.authenticate_elf(invalid)
+        source.instrument(raw_aot, tmp_path / 'refused', invalid_elf)
+    assert not (tmp_path / 'refused').exists()

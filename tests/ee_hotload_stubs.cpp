@@ -79,7 +79,9 @@ namespace ps2::vu {void state(ps2::state::Stream&) {}}
 namespace ps2::ipu {void state(ps2::state::Stream&) {}}
 namespace ps2::renderer {void state(ps2::state::Stream&) {}}
 namespace ps2::iop {
+#ifndef AT1_STATE_FIXTURE_WITH_SPU2
 void state(ps2::state::Stream&) {}
+#endif
 void run(std::uint64_t) {}
 }
 namespace ps2::sif {
@@ -150,7 +152,9 @@ namespace ps2::at1_movie_file {
 void reset() {}
 void source_state(ps2::state::Stream &s) { s.tag("movie-io"); }
 }
+#ifndef AT1_STATE_FIXTURE_WITH_SPU2
 namespace ps2::iop::spu2 {void output_discontinuity(){++fixture::input_timeline_audio_resets;}}
+#endif
 namespace ps2 {
 bool memory_card_image(std::vector<std::uint8_t>&, bool) { return false; }
 }
