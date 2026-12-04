@@ -154,7 +154,7 @@ metadata TIM2 не заменяет материал конкретного draw
 и 4:3/100%, переходы меню и боя, форму тонких штрихов и отступы. Снимайте
 конечный drawable через [точный захват](../presentation/native-present-capture.md).
 [Исходные записи](../../../tests/test_encounter_source.py),
-[типизированный consumer](../../../tests/rendering/geometry/test_screen_source_draw.py)
+[типизированный consumer](../../../tests/rendering/presentation/test_native_display_control.py)
 и [оконный Vulkan readback](../../../tests/run_native_hud_window_vulkan.py)
 проверяют разные части этого контракта.
 

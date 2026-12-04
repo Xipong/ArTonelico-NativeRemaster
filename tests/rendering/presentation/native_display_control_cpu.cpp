@@ -114,10 +114,7 @@ std::optional<scene_source::RoomViewport> room_viewport(const Context &) {
     // Room visibility certification belongs to the GPU path, not this fixture.
     std::abort();
 }
-void draw(const State &,const Vertex *,int,std::uint32_t){std::abort();}
 bool dialogue_scope(at1::dialogue_scene::Edge,const at1::dialogue_scene::Ticket &){std::abort();}
-bool draw_native_ui(const State &,const at1::native_ui::Canvas &,const char **){std::abort();}
-bool draw_battle_numbers(const State &,const at1::battle_numbers::Draw &,const char **){std::abort();}
 bool draw_window_ui(const at1::window_ui::Canvas &,const char **){std::abort();}
 bool prepend_authored_hud(const at1::window_ui::Canvas &){std::abort();}
 }
@@ -443,9 +440,13 @@ void saved_state() {
     assert(!source_texture(0).image && !source_texture_mips(0)[2]);
 }
 }
+void check_screen_source();
+void check_battle_number_materials();
 int main(int argc,char **argv) {
     assert(argc==2);
     ps2::renderer::init();
+    if (std::string_view(argv[1])=="numbers") {check_battle_number_materials();return 0;}
+    if (std::string_view(argv[1])=="screen") {check_screen_source();return 0;}
     display_control();offscreen();materials();actor_placements();source_frames(argv[1]);saved_state();
     std::puts("native display: immutable scanout IDs, EE pacing, material inheritance, source-only selection and native resource restore passed");
 }
