@@ -2861,8 +2861,7 @@ bool motion_has_parts(const Gen::MotionHistory &h) noexcept {
     return h.native && h.native->has_parts();
 }
 
-void motion_begin(Gen &g,const ::at1::effect_author::ClipTransform &clip,
-        const ::at1::effect_author::Clear &clear,std::uint64_t layout) {
+void motion_begin(Gen &g,std::uint64_t layout) {
     g.motion=Gen::MotionHistory{};
     auto &h=*g.motion;
     h.epoch=LV.motion_epoch;
@@ -2874,8 +2873,7 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     if (g.motion && g.motion->native && g.motion->native->has_parts())
         ++g.motion_reseeded;
     const auto rgba=draw.motion_clear.value_or(std::array<std::uint8_t,4>{});
-    motion_begin(g,{0,0,static_cast<std::uint16_t>(g.logical_w),static_cast<std::uint16_t>(g.logical_h)},
-        ::at1::effect_author::Clear{0,rgba,true},draw.picture_layout);
+    motion_begin(g,draw.picture_layout);
     auto &native=g.motion->native;
     for(auto &slot:LV.visual_compositions) if(slot.use_count()==1) {native=slot;break;}
     if(!native) {native=std::make_shared<OwnedScene>();LV.visual_compositions.push_back(native);}
@@ -5309,7 +5307,7 @@ live::WorldModelUniform world_model_uniform(const scene_source::WorldDraw &sourc
     live::WorldModelUniform result{{p.program,1,0,0},p.camera,p.normal,p.eye,p.fog,p.clip,p.color,p.coefficients,p.lights,p.light_color,p.blend};
     if(source.visual_normal)result.normal=*source.visual_normal;
     if(source.visual_blend)result.blend=*source.visual_blend;
-    if(source.visual || source.placement_visual) {
+    if(source.visual || source.visual_updates || source.placement_visual) {
         result.camera=scene_camera::multiply(source.source.camera.projection,source.source.camera.view);
         result.eye=source.source.camera.eye;
     }
@@ -7422,13 +7420,13 @@ public:
         const std::array value{x,y,w,h};
         if (clip_set_ && std::equal(value.begin(),value.end(),state_.scissor)) return;
         std::ranges::copy(value,state_.scissor);
-        clip_set_=state_.setScissor=true;
+        clip_set_=true;state_.setScissor=true;
     }
     void scissor(const std::uint32_t *s) { scissor(s[0],s[1],s[2],s[3]); }
     void blend(double value) {
         if (constant_set_ && state_.blend.r==value) return;
         state_.blend={value,value,value,value};
-        constant_set_=state_.setBlend=true;
+        constant_set_=true;state_.setBlend=true;
     }
     void draw(std::uint32_t count,std::uint32_t first,std::uint32_t instance=0) {
         draw_trace::direct_draw();
@@ -9115,7 +9113,7 @@ const WorldMaterialPlan &world_pc_material(const WorldInstance &node,
             current.proof=proof;
             return current;
         }
-        if (other.material!=compiled) other=WorldMaterialPlan{compiled};
+        if (other.material!=compiled) other=WorldMaterialPlan{compiled,{}};
         other.proof=proof;
     }
     owner.pc_current=alternate;
@@ -9953,7 +9951,7 @@ bool OwnedScene::prepare_source(At1HalEncoder encoder) const noexcept try {
     for(const auto &action:actions) {
         topology.push_back(static_cast<std::uint32_t>(action.index()));
         // Time-dependent owners contribute only their selected state below.
-        if(!std::holds_alternative<Canvas>(action))content.add(action.index());
+        if(std::holds_alternative<Draw>(action) || std::holds_alternative<Copy>(action))content.add(action.index());
         if(const auto *world=std::get_if<World>(&action)) {
             topology.push_back((*world)->mesh->count);topology.push_back((*world)->mesh->arity);
         } else if(const auto *draw=std::get_if<Draw>(&action)) {
@@ -10333,7 +10331,7 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1HalEncoder encoder,
             if(!event || !event->ink)continue;
             finish_pass();
             ++binding_creates;
-            content.add(canvas->owner.producer);content.add(canvas->owner.object);content.add(canvas->owner.part);
+            content.add(action.index());content.add(canvas->owner.producer);content.add(canvas->owner.object);content.add(canvas->owner.part);
             content.add(event->ink->content_key);content.add(event->bounds);
             const Canvas selected{event->ink,event->bounds,canvas->owner,{}};
             if (!replay_held_canvas(encoder,output.color(),actual.color,selected)) return false;
@@ -10373,7 +10371,7 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1HalEncoder encoder,
             if (share && !shared) return false;
             const auto exact=share ? exact_view : depth.exact_attachment();
             if (!renderer.record_at(encoder,selected,game_time_ns,actual,exact,shared)) return false;
-            content.add(selected.content_key());
+            if(const auto key=selected.content_key()) {content.add(action.index());content.add(key);}
             depth.after(encoder);
             authored_depth_deferred+=depth.write==SceneAuthoredDepth::Write::deferred;
             continue;
@@ -10394,7 +10392,7 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1HalEncoder encoder,
                 pose.object.program=node.source.object.program;
             const auto program=world_model_uniform(pose.object);
             const auto &object=pose.object;
-            content.add(object.resource);content.add(object.lifetime);content.add(object.instance);
+            content.add(action.index());content.add(object.resource);content.add(object.lifetime);content.add(object.instance);
             content.add(object.geometry->revision);content.add(object.geometry->variant);
             content.add(object.source.local);content.add(object.source.anchor);content.add(object.source.billboard);
             content.add(object.source.camera.view);content.add(object.source.camera.projection);
@@ -11379,9 +11377,6 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 motion_prefix_before_draw(enc,op,true,close_world);
                 check_world();
             }
-            auto &z=*g.depth_owner;
-            const auto mask=material.setup[23];
-            const bool attachment_compare=z.world_attachment_compare(mask);
             if (!g.motion) {
                 motion_begin_native(g,op);
                 if (!motion_snapshot_seed(enc,g)) throw std::runtime_error("Cannot retain native surface resource");

@@ -1478,6 +1478,29 @@ void check_original_auv(const char *model_file,const char *auv_file) {
     }
 }
 
+void check_visual_uv_owner() {
+    const auto saved_cycles=visual_cycles;
+    hip_scene::UvBoundary owner;
+    const auto words=[](float u,float v) {return hip_scene::UvWord{
+        std::bit_cast<std::uint32_t>(u),std::bit_cast<std::uint32_t>(v)};};
+    const auto value=[](const auto &lease,std::int64_t time) {
+        return std::bit_cast<float>(lease->source->literal_animation->sample(time)[0]);
+    };
+    constexpr auto tick=kEeClock/60;
+    visual_cycles=0;const auto initial=owner.literal_value(20,words(0,0),true,0x151234);
+    visual_cycles=tick;const auto held=owner.literal_value(20,words(0,0),true,0x151234);
+    visual_cycles=2*tick;const auto moving=owner.literal_value(20,words(4,-2),true,0x151234);
+    const auto t1=scene_source::source_time_ns(tick,kEeClock);
+    const auto t2=scene_source::source_time_ns(2*tick,kEeClock);
+    check(value(moving,t1/2)==0 && value(moving,t1)==0,"UV owner moved before its authored interval");
+    check(std::abs(value(moving,t1+(t2-t1)/2)-2)<0.000002f,"UV owner did not evaluate its authored scroll");
+    check(value(initial,t2)==0 && value(held,t2)==0,"UV owner changed an immutable numeric history lease");
+    visual_cycles=3*tick;const auto advanced=owner.literal_value(20,words(8,-4),true,0x151234);
+    check(std::abs(value(advanced,t1+(t2-t1)/2)-2)<0.000002f,"early UV publication lost the active interval");
+    check(value(advanced,t2)==4,"UV owner did not preserve an exact authored key");
+    visual_cycles=saved_cycles;
+}
+
 void check_appearance_authors() {
     using at1_model_collection::MaterialVector;
     constexpr unsigned authored=0x5930a0, old_model=0x1800000, new_model=0x1810000;
@@ -1930,6 +1953,7 @@ int main(int argc,char**argv) { try {
         std::cout<<checks<<" retail Inventory constructor and native publication checks PASS (ASan/UBSan)\n";
         return 0;
     }
+    check_visual_uv_owner();
     check_appearance_authors();
     check_hierarchy_and_attachment();
     check_keyed_animation();

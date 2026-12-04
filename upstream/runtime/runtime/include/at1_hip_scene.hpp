@@ -1996,6 +1996,7 @@ public:
         vertex.geometry=mesh.source_geometry;vertex.model=model;vertex.program=program;vertex.camera=camera;
         auto visual=std::make_shared<scene_source::VisualWorldState>();
         visual->time=camera.time;visual->camera=field_camera::visual_lease(camera);
+        visual->camera_updates=field_camera::visual_updates(camera);
         vertex.visual=std::move(visual);vertex.animation=std::move(animation);vertex.animation_joint=joint;
         captures_[plan_.meshes[index].capture]=std::move(output);
     }
