@@ -234,8 +234,8 @@ Fingerprint включает выбранные мировые ресурсы и
 
 ## Проверки по владельцам
 
-- `test_visual_clock.py`, `test_simulation_clock.py`, `test_host_presentation.py`: EE 60 Гц и общий вывод, включая 70/117/170/239 Гц, паузы и пропуски.
+- `test_visual_clock.py` и `test_simulation_clock.py` проверяют ход симуляции на 60 Гц и визуальное время при разных частотах вывода, паузах и пропусках.
 - `test_visual_state.py`, `test_continuous_animation.py`: абсолютное время владельцев, authored tracks, иерархия, длины костей и события.
-- `test_gpu_present_ack.py`, `test_runtime_scene_motion.py`: единый путь показа, точные квитанции, восстановление поверхности и срок жизни целей при depth 2/4.
+- `test_presentation_exchange.py` проверяет принадлежность подтверждений исходным кадрам при смене временной шкалы. `test_visual_scene.py` считывает результат Vulkan, в том числе после смены цели вывода.
 - `test_session_timing.py`, `test_visual_timing.py`: повторы, неизвестные fingerprints, overflow и разделение CPU/GPU/Present.
 - `run_qmap_apron_vulkan.py`, effect и native surface fixtures: RGBA/depth, исходные точки и произвольная временная выборка на Vulkan.
