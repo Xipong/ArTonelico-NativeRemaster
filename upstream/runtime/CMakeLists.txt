@@ -191,10 +191,6 @@ target_sources(ps2runtime PRIVATE engine/vulkan_scene.cpp engine/material_pipeli
 target_compile_definitions(ps2runtime PUBLIC PS2_GPU)
 target_link_libraries(ps2runtime PUBLIC at1_vulkan)
 
-# Stand-alone measurements of what the card path asks of a graphics card: ninja ps2hwprobe. Uses the native Vulkan HAL without the runtime.
-add_executable(ps2hwprobe EXCLUDE_FROM_ALL tests/hwprobe.cpp)
-target_link_libraries(ps2hwprobe PRIVATE at1_vulkan)
-
 add_executable(ps2sifcmdtest EXCLUDE_FROM_ALL tests/sif_cmd_intr.cpp)
 target_include_directories(ps2sifcmdtest PRIVATE runtime/src)
 target_link_libraries(ps2sifcmdtest PRIVATE ps2runtime)
