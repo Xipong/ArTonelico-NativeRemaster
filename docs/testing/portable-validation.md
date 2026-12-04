@@ -55,8 +55,8 @@ python3 tests/run_portable.py --suite tests/audio/test_native_spu2_contracts.py 
 ## Непрерывное визуальное состояние и показ
 
 ```sh
-python3 tests/run_portable.py --suite tests/rendering/presentation/test_gpu_present_ack.py \
-  --suite tests/rendering/presentation/test_runtime_scene_motion.py \
+python3 tests/run_portable.py --suite tests/rendering/presentation/test_presentation_exchange.py \
+  --suite tests/rendering/presentation/test_visual_lifecycle.py \
   --suite tests/rendering/presentation/test_visual_clock.py \
   --suite tests/rendering/presentation/test_visual_timing.py
 ```
@@ -214,6 +214,6 @@ Runner по исходникам компилирует EE translator, пров�
 | Вопрос | Где проверять |
 |---|---|
 | PCM, фазировка стерео, очередь при загрузке сохранения, бинарный формат состояния | `tests/audio/test_audio_cpu.py` и `tests/runtime/test_native_state_layout.py` проверяют SPU2/SoundPipe, чтение и запись v17, отказ старых снимков и повреждённых данных. CPU-тесты изолируют устройство и планировщик. Для Windows audio предусмотрены `WINDOWS_CXX` и `WINDOWS_PYTHON`. |
-| Очередь GPU, invalidation, device loss, успешный present | [`test_gpu_present_ack.py`](../../tests/rendering/presentation/test_gpu_present_ack.py) и [`test_runtime_scene_motion.py`](../../tests/rendering/presentation/test_runtime_scene_motion.py) исполняют реального владельца с подставными GPU-вызовами. [`run_qmap_apron_vulkan.py`](../../tests/run_qmap_apron_vulkan.py) `--world-motion-only` сравнивает цвет и глубину мира на Vulkan. [Граница игрового замера](../rendering/presentation/presentation-timing.md). |
+| Завершение показа и смена визуального состояния | [Проверка квитанций](../../tests/rendering/presentation/test_presentation_exchange.py) связывает результат с показанным кадром, [проверка жизненного цикла](../../tests/rendering/presentation/test_visual_lifecycle.py) проверяет появление и удаление объектов. [Vulkan-прогон](../../tests/run_qmap_apron_vulkan.py) с `--world-motion-only` сравнивает цвет и глубину мира. [Граница игрового замера](../rendering/presentation/presentation-timing.md). |
 | Выполнение оконного UI-шейдера | `tests/run_window_ui_vulkan.py --work-dir <owned-output> --backend vulkan` проверяет штатный `window_ui.wgsl`, C++ packet encoder и пиксели при разных размерах и DPI. `tests/run_hud_layout_vulkan.py` проверяет привязку HUD и обрезку. `tests/run_native_hud_window_vulkan.py --work-dir <owned-output>` выполняет связанный путь HUD через Window UI. Все три проверки используют SDK игрового HAL. |
 | Игра, скорость, изображение, сохранения | [Обычный Windows PLAYER](../../SOURCE-BUILD.md), [изолированный прогон](native-player-baseline.md), [маршрут с русским пакетом](qa-ru-nemo-route.md). Для сравнения фиксируй данные, настройки и участок, для скорости — отдельно median/p95/p99 времени кадра, темп симуляции и показ. |

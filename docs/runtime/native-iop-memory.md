@@ -20,8 +20,6 @@ callback, RPC ACK или wakeup. Настройки диагностическо
 физический диапазон. MMIO, ROM и scratchpad не становятся EE RAM после
 применения маски. Публикация не меняет allocation lifetime; повторное чтение
 одинаковых байтов сохраняет прежнюю immutable lease.
-`tests/runtime/test_bulk_write_sources.py` проверяет реальные CDVDFSV/SIF/FILEIO
-publishers и `st8` через RAM mirrors на mesh/material/object consumers;
 `tests/runtime/test_iop_read_publication.py` проверяет новый mesh и material
 в момент исходного ACK от настоящего CDVDFSV job, включая отказ staging.
 
