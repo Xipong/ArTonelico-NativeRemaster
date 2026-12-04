@@ -41,6 +41,40 @@ int main() {
     for(int n=0;n<8;++n){send(Action::confirm,Edge::press);send(Action::confirm,Edge::release);}
     frame=input.latch(); assert(frame.count==16 && frame.buttons(0)==(1u<<13));
     for(std::size_t n=1;n<frame.count;++n)assert(frame.events[n-1].sequence<frame.events[n].sequence);
+    for(int n=1;n<8;++n) {
+        assert(input.latch().buttons(0)==0);
+        const auto next=input.latch();
+        assert(next.buttons(0)==(1u<<13) && next.count==0);
+    }
+    assert(!input.latch().buttons(0));
+    // Adjacent ticks used to turn two taps into a continuous hold.
+    send(Action::confirm,Edge::press);send(Action::confirm,Edge::release);
+    assert(input.latch().buttons(0)==(1u<<13));
+    send(Action::confirm,Edge::press);send(Action::confirm,Edge::release);
+    send(Action::cancel,Edge::press,Source::controller);
+    assert(input.latch().buttons(0)==(1u<<14));
+    assert(input.latch().buttons(0)==((1u<<13)|(1u<<14)));
+    assert(input.latch().buttons(0)==(1u<<14));
+    send(Action::cancel,Edge::release,Source::controller);input.latch();
+    // Revoking one source removes its deferred presses, not another port.
+    for(int n=0;n<3;++n) {
+        send(Action::confirm,Edge::press);send(Action::confirm,Edge::release);
+        send(Action::cancel,Edge::press,Source::controller,1);
+        send(Action::cancel,Edge::release,Source::controller,1);
+    }
+    frame=input.latch();assert(frame.buttons(0)==(1u<<13)&&frame.buttons(1)==(1u<<14));
+    input.revoke(Source::desktop,0);
+    frame=input.latch();assert(!frame.buttons(0)&&!frame.buttons(1));
+    frame=input.latch();assert(!frame.buttons(0)&&frame.buttons(1)==(1u<<14));
+    input.reset_all();frame=input.latch();assert(!frame.buttons(0)&&!frame.buttons(1));
+    assert(!input.latch().buttons(1));
+    // A rapid re-press that becomes a hold still has a visible rising edge.
+    send(Action::confirm,Edge::press);assert(input.latch().buttons(0)==(1u<<13));
+    send(Action::confirm,Edge::release);send(Action::confirm,Edge::press);
+    assert(!input.latch().buttons(0));
+    assert(input.latch().buttons(0)==(1u<<13));
+    assert(input.latch().buttons(0)==(1u<<13));
+    send(Action::confirm,Edge::release);assert(!input.latch().buttons(0));
     // Overflow is an explicit neutral barrier, never a dropped release.
     Timeline<4> small;
     small.submit({Action::confirm,Edge::press,Source::desktop});small.latch();
