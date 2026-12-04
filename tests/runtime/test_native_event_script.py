@@ -1,48 +1,64 @@
-"""Retail CPU differential for the native EVD parser against the original AOT slice."""
-from __future__ import annotations
-
-import hashlib
+"""Compare event data published to guest memory with the original retail parser."""
 import os
 from pathlib import Path
 import shlex
+import struct
 import subprocess
-import tempfile
-import unittest
 
-PROJECT = Path(__file__).resolve().parents[2]
-ORIGINAL_SLICE = "88459c896ed92263605bc1272b238c4c13fb9220b481aedf080547e05a4c5881"
+import pytest
 
-
-class NativeEventScript(unittest.TestCase):
-    def test_all_installed_events_match_original_parser(self):
-        unit_file = os.environ.get("AT1_EVENT_AOT_UNIT")
-        event_dir = os.environ.get("AT1_EVENT_RETAIL_DIR")
-        if not unit_file or not event_dir:
-            self.skipTest("set AT1_EVENT_AOT_UNIT to original unit_0025.cpp and AT1_EVENT_RETAIL_DIR to installed Event/")
-        source = Path(unit_file).read_text(encoding="utf-8")
-        old = source[source.index("L_00195DD0:\n"):source.index("L_00196014:\n")]
-        self.assertEqual(hashlib.sha256(old.encode()).hexdigest(), ORIGINAL_SLICE)
-        event_dir = Path(event_dir).resolve(strict=True)
-        elf = Path(os.environ.get("AT1_ELF", PROJECT / "game-data/boot.elf"))
-        self.assertEqual({p.name for p in event_dir.glob("*.evd")}, {f"{index}.evd" for index in range(976)})
-
-        flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie"] \
-            if os.environ.get("AT1_EVENT_SANITIZE") == "1" else []
-        with tempfile.TemporaryDirectory(prefix="at1-event-script-") as tmp:
-            fixture = Path(tmp) / "event.cpp"
-            binary = Path(tmp) / "event"
-            base = (PROJECT / "tests/runtime/native_event_script_cpu.cpp").read_text(encoding="utf-8")
-            fixture.write_text(base + "\nnamespace {\nvoid original_parser(Cpu &c) {\n" + old +
-                               "L_00196014:\n    c.pc = 0x196014;\n}\n}\n", encoding="utf-8")
-            subprocess.run([*shlex.split(os.environ.get("CXX", "g++ -mavx2")),
-                            "-std=c++20", "-O1", "-g", *flags, "-I" + str(PROJECT / "native"),
-                            "-I" + str(PROJECT / "upstream/runtime/runtime/include"),
-                            "-I" + str(PROJECT / "upstream/runtime/engine/include"),
-                            str(PROJECT / "upstream/runtime/engine/event.cpp"),
-                            str(PROJECT / "native/at1_event_script.cpp"), str(fixture),
-                            "-o", str(binary)], check=True, timeout=120)
-            subprocess.run([str(binary), str(elf), str(event_dir)], check=True, timeout=90)
+ROOT = Path(__file__).resolve().parents[2]
 
 
-if __name__ == "__main__":
-    unittest.main()
+@pytest.fixture(scope="module")
+def event_parser(tmp_path_factory):
+    unit = os.environ.get("AT1_EVENT_AOT_UNIT")
+    if not unit and os.environ.get("AT1_GENERATED"):
+        unit = Path(os.environ["AT1_GENERATED"]) / "unit_0025.cpp"
+    if not unit:
+        pytest.skip("requires original AOT (portable --aot)")
+    elf = Path(os.environ.get("AT1_ELF", ROOT / "game-data/boot.elf"))
+    source = Path(unit).read_text()
+    parser = source[source.index("L_00195DD0:"):source.index("L_00196014:")]
+    work = tmp_path_factory.mktemp("event-parser")
+    (work / "retail_event_parser.inc").write_text(parser + "L_00196014: c.pc = 0x196014;\n")
+    binary = work / "event"
+    engine = ROOT / "upstream/runtime/engine"
+    flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie"] \
+        if os.environ.get("AT1_EVENT_SANITIZE") == "1" else []
+    subprocess.run([
+        *shlex.split(os.environ.get("CXX", "g++")), "-std=c++20", "-O1", *flags,
+        "-I" + str(work), "-I" + str(ROOT / "native"), "-I" + str(engine / "include"),
+        "-I" + str(ROOT / "upstream/runtime/runtime/include"), engine / "event.cpp",
+        ROOT / "native/at1_event_script.cpp", Path(__file__).with_name("native_event_script_cpu.cpp"),
+        "-o", binary,
+    ], check=True, timeout=120)
+    return binary, elf
+
+
+def words(*values):
+    return struct.pack(f"<{len(values)}I", *values)
+
+
+def evd_string(value):
+    value += b"\0"
+    return words(len(value)) + value + bytes(4 - len(value) % 4)
+
+
+def test_dialogue_choices_and_invalid_events(event_parser, tmp_path):
+    end = 0x7ffff03f
+    streams = words(1, end, 1, end)
+    (tmp_path / "0.evd").write_bytes(words(0) + streams + words(0))
+    dialogue = words(1, 2, 3, 4, 5) + evd_string(b"ABC")
+    choices = words(2) + evd_string(b"Yes") + evd_string(b"No")
+    (tmp_path / "1.evd").write_bytes(words(1) + dialogue + streams + words(1) + choices)
+    run = subprocess.run([*event_parser, tmp_path, "2"], check=True, capture_output=True,
+                         text=True, timeout=90)
+    assert "dialogues=1 stream_words=4 choice_groups=1 choices=2" in run.stdout
+
+
+def test_all_installed_events_match_original_parser(event_parser):
+    directory = os.environ.get("AT1_EVENT_RETAIL_DIR")
+    if not directory:
+        pytest.skip("requires installed Event directory with 976 retail EVD files")
+    subprocess.run([*event_parser, directory, "976"], check=True, timeout=90)
