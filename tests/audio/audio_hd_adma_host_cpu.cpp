@@ -1,10 +1,11 @@
 // Actual production ADMA/mixer TU with bounded kernel event observers.
 // SDL dummy callback below is real; this is not a whole-game/kernel run.
-#include "sdl_audio_host.hpp"
 #include "iop/spu2.hpp"
 #include "iop/iop.hpp"
 #include "iop/kernel.hpp"
 #include "ps2/audio_clock.hpp"
+// SDL_syswm includes Xlib on desktop builds, where Status is a macro.
+#include "sdl_audio_host.hpp"
 
 namespace fixture {
 std::uint64_t clock{}, next{};
