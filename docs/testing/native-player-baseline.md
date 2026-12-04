@@ -173,8 +173,9 @@ Windows PLAYER. HAL запишет выбранные GPU, backend и драйв
 Подключите [Radeon Developer Panel](https://gpuopen.com/manuals/rdp_manual/)
 до запуска PLAYER и захватите нужный кадр в Виоле на том же сохранении и
 с теми же настройками, что и в A/B. Номер кадра драйвера не равен номеру
-исходного игрового кадра: отличайте обычный кадр от промежуточного по
-журналу показа. В RGP найдите `native resident world` и сравните время
+исходного игрового кадра: сопоставляйте его с номером вывода, игровым
+временем выборки и GPU submission по журналу показа. В RGP найдите
+`native resident world` и сравните время
 прохода, эффекты, копии, барьеры и простои. Не используйте FPS захвата как
 обычный frame timing. Для этого запустите тот же EXE без флага, readback и
 подробной трассировки.
@@ -228,7 +229,7 @@ retirement and pause/resume. Do not modify the source pixel oracle to match
 a premature discrete transition.
 
 `--present-frame` captures an exact source-time drawable for source equivalence.
-It does not prove intermediate motion or physical scanout. See
+It does not prove motion between source timestamps or physical scanout. See
 [visual owner timing](../rendering/presentation/presentation-timing.md) and
 [scene capture](../rendering/scene/native-scene-capture.md).
 
@@ -279,9 +280,6 @@ The trace records EE World lease waits of 50 microseconds or longer.
 | `scene-masked-import-copy` | ordered partial import copies | bytes |
 | `scene-masked-import-z` | partial hardware depth refreshes | scissored pixels before per-word mask |
 | `scene-alias-reclaim` | retained alias bytes | dirty planes (zero means no GPU export) |
-| `source-cpu-prepare` | command records before packing | palette loads for this source |
-| `native-scene-encoder-count` | physical prefixes plus final encoder | whether final encoder handed to worker |
-| `motion-record`, `motion-finish` | optional slot ordinal | slot expiry in steady-clock nanoseconds |
 | `submission-index` | submitted fence index | queue epoch |
 | `oldest-fence-index` | fence index the render owner waited for | queue epoch |
 
@@ -292,16 +290,21 @@ measures the whole GPU queue. The window title displays a sampled GPU-time
 estimate. Set `PS2_GPU_WGPU_TIME` to collect CPU timings, including the time
 spent by the submit worker.
 
-The bounded trace emits one `[draw-frame]` row per sealed source scene and
-per submitted interpolated scene. Source counters span ordered work between
-source seals, including early encode submissions. Sample counters cover all
-submitted command buffers of that sample. Join by `route`, `source`, `next`
-and `serial`. Sample offsets and spans are in nanoseconds. The `submissions`
-field counts contributing command buffers.
+The bounded trace emits `[draw-frame]` rows for source publication work and
+visual recordings. These routes identify work stages, not classes of
+displayed images. Source counters span ordered work between publication
+boundaries, including early encode submissions. Visual counters cover all
+submitted command buffers of one recording. Join by `route`, `source` and
+`serial`. For `route=visual`, the existing `sample_offset` field contains the
+absolute game time in nanoseconds; `next` and `sample_span` are zero.
+The `submissions` field counts contributing command buffers. The
+`visual-record-submit` session event measures CPU recording through submission;
+the visual timing journal joins output, source publication, epoch, game time,
+queue submission and Present without reconstructing scene pairs.
 
 | Field | Unit |
 |---|---|
-| `source_objects` | World source records admitted to the renderer or enumerated by the sample tape, before draw elimination |
+| `source_objects` | World records admitted at publication or enumerated by visual recording, before draw elimination |
 | `visible_objects` | World source records surviving renderer admission and coarse culling, including conservatively admitted records |
 | `direct_draw_calls` | Direct calls for the scene, including World, Screen, authored effects and native surface passes |
 | `indirect_api_calls` | HAL draw-indirect calls |
@@ -342,16 +345,17 @@ for example `field:0x30017a03`.
 Keep ordinary cold and warmed traces separate.
 
 Set `AT1_GPU_FRONTIER_TRACE=FIRST:LAST` and leave `AT1_RENDER_TAIL_TRACE`
-unset to profile dense CLUT and native draws. The renderer records a source
-in one encoder across its ordered frontiers. Join
-`[at1-gpu-frontier]` and `[at1-gpu-frontier-post]` by frame and serial to
-include recording, queue submission and worker time. The render owner may
-prepare the next source's CPU arena before the worker hands back the queue.
-The `source-cpu-prepare` span is separate from `worker-drain` and GPU
-admission. Use untraced comparisons for cadence and latency percentiles.
+unset to profile source resource work that enters GPU encoding. Join
+`[at1-gpu-frontier]` and `[at1-gpu-frontier-post]` by frame and serial when
+that work is submitted through the worker. Owner updates and composition
+publication can complete on the CPU without submitting a command buffer.
+These spans do not describe the independently scheduled visual output;
+use its timing journal for recording, submission and Present. Use untraced
+comparisons for cadence and latency percentiles.
 
 For retail comparison include 4:3, 16:9 QHD and a 16:10 fitted window,
-the supported Vulkan present modes; inspect non-interpolated visual baseline
-before motion. `PresentMon`/physical display attribution and
+the supported Vulkan present modes; compare exact source timestamps with the
+retail baseline, then validate fractional game times through the same render
+path. `PresentMon`/physical display attribution and
 source/app ACK metrics are separate: see
 [presentation timing](../rendering/presentation/presentation-timing.md).
