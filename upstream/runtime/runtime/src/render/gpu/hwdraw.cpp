@@ -1860,9 +1860,23 @@ struct OwnedScene final : ::at1::wgpu_scene::VisualScene {
     // Geometry/material resources are prepared at publication. Visual time
     // only changes the parameters supplied by the owning object channels.
     bool prepare_source(At1HalEncoder) const noexcept;
+    struct CanvasEvent {
+        std::int64_t activation_ns{};
+        std::shared_ptr<const HeldCanvasInk> ink; // empty is an authored visibility event
+        scene_snapshot_batch::Rect bounds;
+    };
+    using CanvasEvents=std::vector<CanvasEvent>;
     struct Canvas {
         std::shared_ptr<const HeldCanvasInk> ink;
         scene_snapshot_batch::Rect bounds;
+        at1::native_ui::VisualOwner owner{};
+        std::shared_ptr<const CanvasEvents> events;
+        const CanvasEvent *at(std::int64_t time_ns) const noexcept {
+            if(!events)return nullptr;
+            const auto next=std::upper_bound(events->begin(),events->end(),time_ns,
+                [](auto time,const auto &event){return time<event.activation_ns;});
+            return next==events->begin() ? nullptr : &*std::prev(next);
+        }
     };
     struct WorldResourceEvent {
         std::shared_ptr<const WorldInstance> value;
@@ -2128,6 +2142,7 @@ struct LOp {
     bool full_exact_depth_write = false; // paired native raster replaces the entire plane unconditionally
     bool motion_full_solid = false; // bounded audit of ABE/coverage, not overwrite authority
     std::uint64_t canvas_content_key{};
+    at1::native_ui::VisualOwner canvas_owner{};
     bool ui_canvas = false; // authored color-only ink, independent of packed source memory
     std::uint32_t rect[4] = {};
     bool clear = false;
@@ -2278,6 +2293,12 @@ struct SceneWork {
         std::uint64_t seen{};
     };
     std::map<std::pair<std::uint64_t,std::uint64_t>,VisualRosterEntry> visual_roster;
+    struct CanvasRosterEntry {
+        OwnedScene::Canvas canvas;
+        std::size_t ordinal{};
+        std::uint64_t seen{};
+    };
+    std::map<at1::native_ui::VisualOwner,CanvasRosterEntry> canvas_roster;
     std::uint64_t visual_roster_revision{},visual_roster_layout{};
     std::uint64_t motion_epoch{1}, motion_audit{};
     std::optional<VisualPublication> sealed_motion;
@@ -2812,7 +2833,7 @@ void reset_motion_proof() noexcept {
     for (auto *bank:retained_scenes()) if (bank->gen) reset(*bank->gen);
     for (auto &old:LV.retired) reset(*old);
     LV.visual_geometry.clear();LV.visual_compositions.clear();
-    LV.visual_roster.clear();LV.visual_roster_revision=LV.visual_roster_layout=0;
+    LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_revision=LV.visual_roster_layout=0;
 }
 
 // Advance the actual shared physical Z plane. A later draw or seal cannot
@@ -4561,7 +4582,7 @@ std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::ui
     return next;
 }
 
-At1HalBindGroup retain_motion_canvas(const LOp &op,bool spare) noexcept try {
+At1HalBindGroup retain_motion_canvas(const LOp &op,bool spare) try {
     auto &gen=*op.g;
     if (!gen.motion) return nullptr;
     const auto fail=[&](const char *reason) {
@@ -4581,7 +4602,8 @@ At1HalBindGroup retain_motion_canvas(const LOp &op,bool spare) noexcept try {
     if (!ink) return fail("canvas-motion-storage");
     ink->content_key=op.canvas_content_key;
     const auto group=ink->capture;
-    tape->actions.emplace_back(OwnedScene::Canvas{std::move(ink),{op.rect[0],op.rect[1],op.rect[2],op.rect[3]}});
+    if(!op.canvas_owner)throw std::runtime_error("native visual canvas has no author identity");
+    tape->actions.emplace_back(OwnedScene::Canvas{std::move(ink),{op.rect[0],op.rect[1],op.rect[2],op.rect[3]},op.canvas_owner,{}});
     tape->canvas_bytes+=bytes;
     return group;
 } catch (const std::bad_alloc &) {
@@ -4717,6 +4739,13 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
         content.add(layer.x);content.add(layer.y);content.add(layer.rgba);
     }
     op->canvas_content_key=content.key();
+    op->canvas_owner=canvas.visual_owner;
+    if(party) {
+        // The native party author supplies the slot; this is not an index
+        // inferred from a finished renderer composition.
+        if(!op->canvas_owner)op->canvas_owner={at1::native_ui::VisualProducer::party,unsigned(party->card),0};
+        op->canvas_owner.part=party->ordinal;
+    }
     invalidate_aliases();
     if (party && canvas.source_paint && !canvas.glyph_mode &&
         target.left==0 && target.right>=logical_w-1 && y>=target.top && y+canvas.height<=target.bottom+1 &&
@@ -9780,7 +9809,7 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
     // Chart changes retire the roster. Resource changes within a chart are
     // exact-time owner events and retain the resources needed by the clock.
     if(LV.visual_roster_layout!=continuity) {
-        LV.visual_roster.clear();LV.visual_roster_layout=continuity;
+        LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_layout=continuity;
     }
     const auto revision=++LV.visual_roster_revision;
     const auto same_resource=[](const WorldInstance &a,const WorldInstance &b) {
@@ -9823,7 +9852,36 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
         }
         LV.visual_roster.insert_or_assign(key,SceneWork::VisualRosterEntry{*world,i,revision});
     }
-    std::vector<std::pair<std::size_t,World>> retiring;
+    const auto canvas_events=[&](const std::shared_ptr<const CanvasEvents> &prior,
+                                 std::shared_ptr<const HeldCanvasInk> ink,scene_snapshot_batch::Rect bounds) {
+        const auto same=[](const CanvasEvent &a,const CanvasEvent &b) {
+            if(bool(a.ink)!=bool(b.ink))return false;
+            return !a.ink || (a.ink->content_key==b.ink->content_key &&
+                a.bounds.x==b.bounds.x && a.bounds.y==b.bounds.y && a.bounds.w==b.bounds.w && a.bounds.h==b.bounds.h);
+        };
+        const CanvasEvent next{game_ns,std::move(ink),bounds};
+        std::size_t first=0;
+        if(prior)while(first+1<prior->size() && (*prior)[first+1].activation_ns<=game_ns-history_ns)++first;
+        const bool changed=!prior || prior->empty() || !same(prior->back(),next);
+        if(!changed && !first)return prior;
+        auto events=std::make_shared<CanvasEvents>();
+        if(prior)events->assign(prior->begin()+first,prior->end());
+        if(changed) {
+            if(!events->empty() && events->back().activation_ns==game_ns)events->back()=next;
+            else events->push_back(next);
+        }
+        return std::shared_ptr<const CanvasEvents>(std::move(events));
+    };
+    for(std::size_t i=0;i<actions.size();++i) if(auto *canvas=std::get_if<Canvas>(&actions[i])) {
+        if(!canvas->owner)throw std::runtime_error("native visual canvas has no author identity");
+        const auto prior=LV.canvas_roster.find(canvas->owner);
+        if(prior!=LV.canvas_roster.end() && prior->second.seen==revision)
+            throw std::runtime_error("native visual canvas author published duplicate parts");
+        canvas->events=canvas_events(prior==LV.canvas_roster.end() ? nullptr : prior->second.canvas.events,
+            canvas->ink,canvas->bounds);
+        LV.canvas_roster.insert_or_assign(canvas->owner,SceneWork::CanvasRosterEntry{*canvas,i,revision});
+    }
+    std::vector<std::pair<std::size_t,Action>> retiring;
     for(auto at=LV.visual_roster.begin();at!=LV.visual_roster.end();) {
         auto &entry=at->second;
         if(entry.seen!=revision) {
@@ -9834,7 +9892,18 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
         }
         ++at;
     }
-    std::ranges::sort(retiring,{},[](const auto &entry){return entry.first;});
+    for(auto at=LV.canvas_roster.begin();at!=LV.canvas_roster.end();) {
+        auto &entry=at->second;
+        if(entry.seen!=revision) {
+            entry.canvas.events=canvas_events(entry.canvas.events,{},{});
+            if(entry.canvas.events->back().activation_ns<game_ns-history_ns) {
+                at=LV.canvas_roster.erase(at);continue;
+            }
+            retiring.emplace_back(entry.ordinal,entry.canvas);
+        }
+        ++at;
+    }
+    std::ranges::stable_sort(retiring,{},[](const auto &entry){return entry.first;});
     for(auto &entry:retiring)actions.insert(actions.begin()+std::min(entry.first,actions.size()),std::move(entry.second));
     geometry_current=false;
 }
@@ -9851,7 +9920,9 @@ bool OwnedScene::prepare_source(At1HalEncoder encoder) const noexcept try {
     content.bytes(std::as_bytes(std::span(held_vertices)));
     content.bytes(std::as_bytes(std::span(held_setups)));
     for(const auto &action:actions) {
-        topology.push_back(static_cast<std::uint32_t>(action.index()));content.add(action.index());
+        topology.push_back(static_cast<std::uint32_t>(action.index()));
+        // Time-dependent owners contribute only their selected state below.
+        if(!std::holds_alternative<Canvas>(action))content.add(action.index());
         if(const auto *world=std::get_if<World>(&action)) {
             topology.push_back((*world)->mesh->count);topology.push_back((*world)->mesh->arity);
         } else if(const auto *draw=std::get_if<Draw>(&action)) {
@@ -9869,8 +9940,6 @@ bool OwnedScene::prepare_source(At1HalEncoder encoder) const noexcept try {
             for(const auto count:r.counts)topology.push_back(count);
             content.add(reinterpret_cast<std::uintptr_t>(draw->texture ? draw->texture->texture : nullptr));
             content.add(draw->self_source);content.add(draw->destination);
-        } else if(const auto *canvas=std::get_if<Canvas>(&action)) {
-            content.add(canvas->ink->content_key);content.add(canvas->bounds);
         } else if(const auto *copy=std::get_if<Copy>(&action)) {
             topology.push_back(static_cast<std::uint32_t>(*copy));content.add(*copy);
         }
@@ -10229,9 +10298,14 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1HalEncoder encoder,
             !world_pass.close()) return false;
 
         if (const auto *canvas=std::get_if<Canvas>(&action)) {
+            const auto *event=canvas->at(game_time_ns);
+            if(!event || !event->ink)continue;
             finish_pass();
             ++binding_creates;
-            if (!replay_held_canvas(encoder,output.color(),actual.color,*canvas)) return false;
+            content.add(canvas->owner.producer);content.add(canvas->owner.object);content.add(canvas->owner.part);
+            content.add(event->ink->content_key);content.add(event->bounds);
+            const Canvas selected{event->ink,event->bounds,canvas->owner,{}};
+            if (!replay_held_canvas(encoder,output.color(),actual.color,selected)) return false;
             continue;
         }
         if (const auto c=std::get_if<Copy>(&action)) {
