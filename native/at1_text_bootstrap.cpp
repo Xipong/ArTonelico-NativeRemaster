@@ -41,17 +41,7 @@ std::filesystem::path distribution() {
     return std::filesystem::read_symlink("/proc/self/exe").parent_path();
 #endif
 }
-SourceReader installed_rpk_source() {
-    if (!disc::is_open()) throw std::runtime_error("AT1 text requires mounted installed game data");
-    const auto entry = disc::find("RPK.BIN");
-    if (!entry || entry->directory || !entry->component || !entry->size)
-        throw std::runtime_error("installed data has no nonempty RPK.BIN component");
-    return {entry->size, [entry = *entry](std::uint64_t offset, std::span<std::uint8_t> out) {
-        if (offset > entry.size || out.size() > entry.size - offset) return false;
-        if (!out.empty()) disc::read_native_file(entry, offset, out.data(), out.size());
-        return true;
-    }, disc::named_resource};
-}
+
 }
 bool requested() { return !os::env("PS2_AT1_TEXT_PACKAGE").empty(); }
 bool configure_from_environment(std::span<const std::uint8_t> boot_elf, std::string &error) {
@@ -80,11 +70,11 @@ bool configure_from_environment(std::span<const std::uint8_t> boot_elf, std::str
             throw std::runtime_error("PS2_AT1_TEXT_PROPORTIONAL must explicitly be 0 or 1");
         font.proportional = proportional == "1";
         const auto mode = mode_name == "present" ? Mode::present : Mode::observe_only;
-        const auto rpk = installed_rpk_source();
+        if (!disc::is_open()) throw std::runtime_error("AT1 text requires mounted installed game data");
 #ifdef _WIN32
         font_backend::ColdRasterScope cold_font;
 #endif
-        if (!configure(package, source_elf, rpk, mode, font, error, edits)) return false;
+        if (!configure(package, source_elf, disc::named_resource, mode, font, error, edits)) return false;
         if (!ui_package.empty()) {
             if (!at1_ui_text::configure(ui_package, source_elf, mode, font, error)) return false;
             // Names extend the same immutable UI pool before any guest allocation.

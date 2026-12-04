@@ -23,11 +23,6 @@ struct NativeFontConfig {
 struct Counters {
     std::uint64_t parser_entries{}, source_matches{}, substitutions{}, dialogues{}, glyphs{}, refusals{};
 };
-bool configure(const std::filesystem::path &package, const std::filesystem::path &elf,
-               const std::filesystem::path &rpk, Mode mode, const NativeFontConfig &font, std::string &error);
-// Compatibility overload is observe-only/empty-safe; never silently uses Arial.
-bool configure(const std::filesystem::path &package, const std::filesystem::path &elf,
-               const std::filesystem::path &rpk, Mode mode, std::string &error);
 // Gate startup state-load, quicksave/load AND warm reset before any EE/RAM change.
 bool state_requires_cold_boot();
 // Bind ISO-only boot bytes to the same retail ELF before enabling presentation.

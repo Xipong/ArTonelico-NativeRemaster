@@ -66,10 +66,6 @@ Hash unhex(const char *s) {
     Hash h{};for(int i=0;i<32;++i){auto v=[](char c){return c<='9'?c-'0':c-'a'+10;};h[i]=std::uint8_t(v(s[2*i])*16+v(s[2*i+1]));}return h;
 }
 void require(bool yes,const char *s){if(!yes)throw std::runtime_error(s);}
-Bytes read_source(const SourceReader &source,std::uint64_t offset,std::size_t size) {
-    require(source.read && offset<=source.size && size<=source.size-offset,"source slice bound");
-    Bytes bytes(size);require(source.read(offset,bytes),"source input read failed");return bytes;
-}
 Bytes read_file(const std::filesystem::path &p,std::size_t bound) {
     std::ifstream f;
 #ifdef _WIN32
@@ -221,31 +217,12 @@ void validate_controls(const std::vector<Bytes> &src,const std::vector<Bytes> &d
     for(auto &v:dst){if(j<src.size() && v==src[j])++j;else require(v==Bytes{'C','R'},"protected source controls changed");}
     require(j==src.size(),"protected source controls missing");
 }
-// Index offsets and sizes come from the independently verified retail ELF.
-void validate_rpk_event(std::uint32_t event,const EventSource &t,std::span<const std::uint8_t> elf,const SourceReader &rpk) {
-    const std::string name="Event/"+std::to_string(event)+".evd";
-    if (rpk.named) {
-        Bytes actual;
-        if (rpk.named(name, 1u << 20, &actual)) {
-            require(actual.size()==t.evd.size(),"RPK event size drift");
-            require(actual==t.evd,"actual RPK EVD source drift");
-            return;
-        }
-    }
-    // Contiguous RPK and sector-only sources have no authenticated named member.
-    std::size_t matched=0;
-    for(unsigned i=0;i<kMaxEvents;++i){
-        const std::size_t at=0x2e7d88+i*12;
-        const auto ptr=word(elf,at);
-        require(ptr>=0x100000&&ptr-0xff000<elf.size(),"ELF index pointer bound");
-        const std::size_t off=ptr-0xff000;
-        if(name.size()+1>elf.size()-off||std::memcmp(elf.data()+off,name.c_str(),name.size()+1))continue;
-        require(!matched,"duplicate source event index");matched=at;
-    }
-    require(matched,"event number absent from ELF index");
-    require(word(elf,matched+8)==t.evd.size(),"RPK event size drift");
-    auto actual=read_source(rpk,std::uint64_t(word(elf,matched+4))*2048,t.evd.size());
-    require(actual==t.evd,"actual RPK EVD source drift");
+void validate_event_file(std::uint32_t event, const EventSource &source, const EventFileReader &read_event) {
+    Bytes bytes;
+    const auto size = read_event("Event/" + std::to_string(event) + ".evd", 1u << 20, &bytes);
+    require(size != 0, "installed event file missing");
+    require(bytes.size() == source.evd.size(), "RPK event size drift");
+    require(bytes == source.evd, "actual RPK EVD source drift");
 }
 // One exact membership table for the authenticated FontList. A campaign can
 // contain tens of thousands of targets; rescanning all 2279 original pairs for
@@ -790,7 +767,7 @@ bool rasterize_russian(char32_t c,const NativeFontConfig &font,Tile &out,std::st
     if(russian_index(c)<0&&!(c==U' '&&metrics)){out.fill(0);error="not one of the 66 Russian letters";return false;}
     return rasterize_glyph(c,font,out,error,metrics,0);
 }
-bool configure(const std::filesystem::path &package,const ColdTextElf &source_elf,const SourceReader &rpk,Mode mode,
+bool configure(const std::filesystem::path &package,const ColdTextElf &source_elf,const EventFileReader &read_event,Mode mode,
                const NativeFontConfig &font,std::string &error,const std::filesystem::path &edit_path) {
     const auto elf=source_elf.bytes();
     error.clear();if(attempted){error="configure is cold-boot/process-once; hot toggle refused";return false;}attempted=true;
@@ -813,7 +790,6 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
         require(source_elf.supported(),"actual ELF hash drift");
         // Full archive provenance is checked at import/offline. Startup only
         // needs the source EVDs this package will actually translate.
-        require(rpk.read && rpk.size>0 && rpk.size<=(8ull<<30),"source size/reader bound");
         Config next;next.mode=mode;next.proportional=font.proportional;auto count=r.u32();
         require(count<=(compact?kMaxV4Targets:kLegacyTargets),"target count bound");
         unsigned edited_parts=0,edited_records=0;
@@ -836,7 +812,7 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
                 source.digest=hash(source.evd.data(),source.evd.size());
                 require(source.digest==expected,"V4 event table source hash drift");
                 parse_source(source);
-                validate_rpk_event(event,source,elf,rpk);
+                validate_event_file(event,source,read_event);
             }
         }
         for(unsigned ti=0;ti<count;++ti){
@@ -869,7 +845,7 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
                 auto &slot=bind_source_span(t,source);
                 require((compact||source.digest==evdhash)&&hash(t.original.data(),t.original.size())==sourcehash,"source identity hash drift");
                 require(slot==kNoTarget,"duplicate target identity");
-                if(first)validate_rpk_event(t.event,source,elf,rpk);
+                if(first)validate_event_file(t.event,source,read_event);
                 slot=static_cast<std::uint16_t>(ti);
                 if(t.is_choice())source.choice_targets.push_back(slot);
                 validate_target(t,font_index);
@@ -916,27 +892,6 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
         config=std::move(next);cold_only=count!=0;return true;
     }catch(const std::exception &e){error=e.what();return false;}
 }
-bool configure(const std::filesystem::path &p,const std::filesystem::path &e,const std::filesystem::path &r,Mode m,
-               const NativeFontConfig &font,std::string &why,const std::filesystem::path &edit_path){
-    why.clear();if(attempted){why="configure is cold-boot/process-once; hot toggle refused";return false;}
-    try{
-        auto elf=read_file(e,16u<<20);
-        auto file=std::make_shared<std::ifstream>(r,std::ios::binary|std::ios::ate);
-        require(bool(*file),"cannot open source input");auto end=file->tellg();require(end>=0,"source input size failed");
-        SourceReader reader{std::uint64_t(end),[file](std::uint64_t offset,std::span<std::uint8_t> bytes){
-            file->clear();file->seekg(std::streamoff(offset));
-            if(!*file)return false;
-            file->read(reinterpret_cast<char*>(bytes.data()),std::streamsize(bytes.size()));
-            return bool(*file);
-        }};
-        return configure(p,elf,reader,m,font,why,edit_path);
-    }catch(const std::exception &error){attempted=true;why=error.what();return false;}
-}
-bool configure(const std::filesystem::path &p, const std::filesystem::path &e,
-               const std::filesystem::path &r, Mode mode, const NativeFontConfig &font, std::string &why) {
-    return configure(p, e, r, mode, font, why, {});
-}
-bool configure(const std::filesystem::path &p,const std::filesystem::path &e,const std::filesystem::path &r,Mode m,std::string &why){return configure(p,e,r,m,NativeFontConfig{},why);}
 bool state_requires_cold_boot(){return cold_only||at1_ui_text::state_requires_cold_boot()||at1_name_text::state_requires_cold_boot();}
 bool supports_elf(std::span<const std::uint8_t> elf){return !elf.empty()&&hash(elf.data(),elf.size())==unhex(kElf);}
 // The draw adapter consumes the already-published original layout, not a

@@ -123,7 +123,7 @@ int main(int argc,char **argv){try{
     if(gdi){
         check(argc==11,"gdi args");std::string why;
         NativeFontConfig font{std::filesystem::u8path(argv[6]),argv[7],std::stoi(argv[8]),std::stoi(argv[9]),std::stoi(argv[10])};font.proportional=true;
-        check(configure(std::filesystem::u8path(argv[3]),std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[4]),Mode::present,font,why),why.c_str());
+        check(retail_story_fixture::configure(std::filesystem::u8path(argv[3]),std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[4]),Mode::present,font,why),why.c_str());
         std::ofstream tiles(std::filesystem::u8path(argv[5])/"ascii-95.tiles",std::ios::binary);
         std::ofstream owned(std::filesystem::u8path(argv[5])/"owned.tiles",std::ios::binary);
         for(auto &tile:config.tiles)owned.write(reinterpret_cast<const char*>(tile.data()),tile.size());

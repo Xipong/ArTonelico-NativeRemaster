@@ -3,6 +3,7 @@
 #define main original_ui_contract_main
 #include "native_ui_text_test.cpp"
 #undef main
+#include "retail_story_source.hpp"
 
 namespace ps2::at1_text::font_backend {
 bool rasterize(char32_t ch,const NativeFontConfig&,Tile &tile,std::string &error,
@@ -49,7 +50,7 @@ int main(int argc,char **argv) {try {
         std::copy(elf.begin()+off,elf.begin()+off+n,g_ram+va);
     }
     NativeFontConfig font; font.proportional=true;std::string why;
-    check(at1_text::configure(argv[3],argv[1],argv[4],Mode::observe_only,font,why),why.c_str());
+    check(retail_story_fixture::configure(argv[3],argv[1],argv[4],Mode::observe_only,font,why),why.c_str());
     check(config.targets.size()==8 && config.virtual_ascii,"eight native choice targets");
     // Core source/package admission above is real; only presentation font/heap
     // boundaries are controlled. UI's production configure/prewarm path runs.
