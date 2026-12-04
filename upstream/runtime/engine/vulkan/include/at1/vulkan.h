@@ -135,7 +135,7 @@ typedef enum At1HalDeviceType {
     At1HalDeviceType_IntegratedGPU = 0x00000002,
     At1HalDeviceType_CPU = 0x00000003,
     At1HalDeviceType_Unknown = 0x00000004,
-    At1HalDeviceType_Force32 = 0x7FFFFFFF
+
 } At1HalDeviceType;
 
 typedef enum At1HalAddressMode {
@@ -143,7 +143,7 @@ typedef enum At1HalAddressMode {
     At1HalAddressMode_ClampToEdge = 0x00000001,
     At1HalAddressMode_Repeat = 0x00000002,
     At1HalAddressMode_MirrorRepeat = 0x00000003,
-    At1HalAddressMode_Force32 = 0x7FFFFFFF
+
 } At1HalAddressMode;
 
 typedef enum At1HalBlendFactor {
@@ -165,7 +165,7 @@ typedef enum At1HalBlendFactor {
     At1HalBlendFactor_OneMinusSrc1 = 0x0000000F,
     At1HalBlendFactor_Src1Alpha = 0x00000010,
     At1HalBlendFactor_OneMinusSrc1Alpha = 0x00000011,
-    At1HalBlendFactor_Force32 = 0x7FFFFFFF
+
 } At1HalBlendFactor;
 
 typedef enum At1HalBlendOperation {
@@ -175,7 +175,7 @@ typedef enum At1HalBlendOperation {
     At1HalBlendOperation_ReverseSubtract = 0x00000003,
     At1HalBlendOperation_Min = 0x00000004,
     At1HalBlendOperation_Max = 0x00000005,
-    At1HalBlendOperation_Force32 = 0x7FFFFFFF
+
 } At1HalBlendOperation;
 
 typedef enum At1VkBindingKind {
@@ -206,7 +206,7 @@ typedef enum At1HalCompareFunction {
     At1HalCompareFunction_NotEqual = 0x00000006,
     At1HalCompareFunction_GreaterEqual = 0x00000007,
     At1HalCompareFunction_Always = 0x00000008,
-    At1HalCompareFunction_Force32 = 0x7FFFFFFF
+
 } At1HalCompareFunction;
 
 typedef enum At1HalCompositeAlphaMode {
@@ -215,7 +215,7 @@ typedef enum At1HalCompositeAlphaMode {
     At1HalCompositeAlphaMode_Premultiplied = 0x00000002,
     At1HalCompositeAlphaMode_Unpremultiplied = 0x00000003,
     At1HalCompositeAlphaMode_Inherit = 0x00000004,
-    At1HalCompositeAlphaMode_Force32 = 0x7FFFFFFF
+
 } At1HalCompositeAlphaMode;
 
 typedef enum At1HalCullMode {
@@ -223,18 +223,17 @@ typedef enum At1HalCullMode {
     At1HalCullMode_None = 0x00000001,
     At1HalCullMode_Front = 0x00000002,
     At1HalCullMode_Back = 0x00000003,
-    At1HalCullMode_Force32 = 0x7FFFFFFF
+
 } At1HalCullMode;
 
 typedef enum At1HalErrorType {
     At1HalErrorType_Validation = 0x00000002,
     At1HalErrorType_OutOfMemory = 0x00000003,
     At1HalErrorType_Internal = 0x00000004,
-    At1HalErrorType_Force32 = 0x7FFFFFFF
+
 } At1HalErrorType;
 
 typedef enum At1HalFeatureName {
-    At1HalFeatureName_Depth32FloatStencil8 = 0x00000003,
     At1HalFeatureName_TimestampQuery = 0x00000009,
     At1HalFeatureName_TextureCompressionBC = 0x0000000B,
     At1HalFeatureName_DualSourceBlending = 0x00000011,
@@ -242,41 +241,34 @@ typedef enum At1HalFeatureName {
     At1HalFeatureName_IndirectFirstInstance = 0x00030025,
     At1HalFeatureName_MultiDrawIndirectCount = 0x00030026,
     At1HalFeatureName_DynamicColorState = 0x00030027,
-    At1HalFeatureName_Force32 = 0x7FFFFFFF
+
 } At1HalFeatureName;
 
 typedef enum At1HalFilterMode {
     At1HalFilterMode_Undefined = 0x00000000,
     At1HalFilterMode_Nearest = 0x00000001,
     At1HalFilterMode_Linear = 0x00000002,
-    At1HalFilterMode_Force32 = 0x7FFFFFFF
+
 } At1HalFilterMode;
 
 typedef enum At1HalFrontFace {
     At1HalFrontFace_Undefined = 0x00000000,
     At1HalFrontFace_CCW = 0x00000001,
     At1HalFrontFace_CW = 0x00000002,
-    At1HalFrontFace_Force32 = 0x7FFFFFFF
-} At1HalFrontFace;
 
-typedef enum At1HalIndexFormat {
-    At1HalIndexFormat_Undefined = 0x00000000,
-    At1HalIndexFormat_Uint16 = 0x00000001,
-    At1HalIndexFormat_Uint32 = 0x00000002,
-    At1HalIndexFormat_Force32 = 0x7FFFFFFF
-} At1HalIndexFormat;
+} At1HalFrontFace;
 
 typedef enum At1HalLoadOp {
     At1HalLoadOp_Undefined = 0x00000000,
     At1HalLoadOp_Load = 0x00000001,
     At1HalLoadOp_Clear = 0x00000002,
-    At1HalLoadOp_Force32 = 0x7FFFFFFF
+
 } At1HalLoadOp;
 
 typedef enum At1HalMipmapFilterMode {
     At1HalMipmapFilterMode_Undefined = 0x00000000,
     At1HalMipmapFilterMode_Linear = 0x00000002,
-    At1HalMipmapFilterMode_Force32 = 0x7FFFFFFF
+
 } At1HalMipmapFilterMode;
 
 typedef enum At1HalDevicePreference {
@@ -291,7 +283,7 @@ typedef enum At1HalPresentMode {
     At1HalPresentMode_FifoRelaxed = 0x00000002,
     At1HalPresentMode_Immediate = 0x00000003,
     At1HalPresentMode_Mailbox = 0x00000004,
-    At1HalPresentMode_Force32 = 0x7FFFFFFF
+
 } At1HalPresentMode;
 
 typedef enum At1HalPrimitiveTopology {
@@ -301,7 +293,7 @@ typedef enum At1HalPrimitiveTopology {
     At1HalPrimitiveTopology_LineStrip = 0x00000003,
     At1HalPrimitiveTopology_TriangleList = 0x00000004,
     At1HalPrimitiveTopology_TriangleStrip = 0x00000005,
-    At1HalPrimitiveTopology_Force32 = 0x7FFFFFFF
+
 } At1HalPrimitiveTopology;
 
 
@@ -309,7 +301,7 @@ typedef enum At1HalPrimitiveTopology {
 typedef enum At1HalSubmissionStatus {
     At1HalSubmissionStatus_Success = 0x00000001,
     At1HalSubmissionStatus_Error = 0x00000003,
-    At1HalSubmissionStatus_Force32 = 0x7FFFFFFF
+
 } At1HalSubmissionStatus;
 
 
@@ -319,7 +311,7 @@ typedef enum At1HalStatus {
     At1HalStatus_Error = 0x00000002,
     At1HalStatus_Outdated = 0x00000003,
     At1HalStatus_SurfaceLost = 0x00000004,
-    At1HalStatus_Force32 = 0x7FFFFFFF
+
 } At1HalStatus;
 
 typedef enum At1HalStencilOperation {
@@ -332,7 +324,7 @@ typedef enum At1HalStencilOperation {
     At1HalStencilOperation_DecrementClamp = 0x00000006,
     At1HalStencilOperation_IncrementWrap = 0x00000007,
     At1HalStencilOperation_DecrementWrap = 0x00000008,
-    At1HalStencilOperation_Force32 = 0x7FFFFFFF
+
 } At1HalStencilOperation;
 
 
@@ -341,7 +333,7 @@ typedef enum At1HalStoreOp {
     At1HalStoreOp_Undefined = 0x00000000,
     At1HalStoreOp_Store = 0x00000001,
     At1HalStoreOp_Discard = 0x00000002,
-    At1HalStoreOp_Force32 = 0x7FFFFFFF
+
 } At1HalStoreOp;
 
 typedef enum At1HalSurfaceGetCurrentTextureStatus {
@@ -351,7 +343,8 @@ typedef enum At1HalSurfaceGetCurrentTextureStatus {
     At1HalSurfaceGetCurrentTextureStatus_Outdated = 0x00000004,
     At1HalSurfaceGetCurrentTextureStatus_Lost = 0x00000005,
     At1HalSurfaceGetCurrentTextureStatus_Error = 0x00000006,
-    At1HalSurfaceGetCurrentTextureStatus_Force32 = 0x7FFFFFFF
+    At1HalSurfaceGetCurrentTextureStatus_Occluded,
+
 } At1HalSurfaceGetCurrentTextureStatus;
 
 typedef enum At1HalTextureAspect {
@@ -359,7 +352,7 @@ typedef enum At1HalTextureAspect {
     At1HalTextureAspect_All = 0x00000001,
     At1HalTextureAspect_StencilOnly = 0x00000002,
     At1HalTextureAspect_DepthOnly = 0x00000003,
-    At1HalTextureAspect_Force32 = 0x7FFFFFFF
+
 } At1HalTextureAspect;
 
 typedef enum At1HalTextureFormat {
@@ -386,7 +379,7 @@ typedef enum At1HalTextureFormat {
     At1HalTextureFormat_BC1RGBAUnorm = 0x00000032,
     At1HalTextureFormat_BC2RGBAUnorm = 0x00000034,
     At1HalTextureFormat_BC3RGBAUnorm = 0x00000036,
-    At1HalTextureFormat_Force32 = 0x7FFFFFFF
+
 } At1HalTextureFormat;
 
 
@@ -395,7 +388,7 @@ typedef enum At1HalTextureViewDimension {
     At1HalTextureViewDimension_Undefined = 0x00000000,
     At1HalTextureViewDimension_2D = 0x00000002,
     At1HalTextureViewDimension_2DArray = 0x00000003,
-    At1HalTextureViewDimension_Force32 = 0x7FFFFFFF
+
 } At1HalTextureViewDimension;
 
 typedef enum At1HalVertexFormat {
@@ -404,14 +397,14 @@ typedef enum At1HalVertexFormat {
     At1HalVertexFormat_Float32x3 = 0x0000001E,
     At1HalVertexFormat_Float32x4 = 0x0000001F,
     At1HalVertexFormat_Uint32 = 0x00000020,
-    At1HalVertexFormat_Force32 = 0x7FFFFFFF
+
 } At1HalVertexFormat;
 
 typedef enum At1HalVertexStepMode {
     At1HalVertexStepMode_Undefined = 0x00000000,
     At1HalVertexStepMode_Vertex = 0x00000001,
     At1HalVertexStepMode_Instance = 0x00000002,
-    At1HalVertexStepMode_Force32 = 0x7FFFFFFF
+
 } At1HalVertexStepMode;
 
 /* Vulkan buffer usage, shader stage and image usage bits cross this boundary directly. */
@@ -576,11 +569,6 @@ typedef struct At1HalConstantEntry {
     double value;
 } At1HalConstantEntry;
 
-#define AT1_HAL_CONSTANT_ENTRY_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalConstantEntry, { \
-    AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
-    0. AT1_HAL_COMMA \
-})
-
 typedef struct At1HalExtent3D {
     uint32_t width;
     uint32_t height;
@@ -623,12 +611,6 @@ typedef struct At1HalPassTimestampWrites {
     uint32_t endOfPassWriteIndex;
 } At1HalPassTimestampWrites;
 
-#define AT1_HAL_PASS_TIMESTAMP_WRITES_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalPassTimestampWrites, { \
-    NULL AT1_HAL_COMMA \
-    AT1_HAL_TIMESTAMP_POOL_INDEX_UNDEFINED AT1_HAL_COMMA \
-    AT1_HAL_TIMESTAMP_POOL_INDEX_UNDEFINED AT1_HAL_COMMA \
-})
-
 typedef struct At1HalPipelineLayoutDescriptor {
     At1HalStringView label;
     size_t descriptorSetLayoutCount;
@@ -645,18 +627,14 @@ typedef struct At1HalPipelineLayoutDescriptor {
 
 typedef struct At1HalPrimitiveState {
     At1HalPrimitiveTopology topology;
-    At1HalIndexFormat stripIndexFormat;
     At1HalFrontFace frontFace;
     At1HalCullMode cullMode;
-    At1HalBool unclippedDepth;
 } At1HalPrimitiveState;
 
 #define AT1_HAL_PRIMITIVE_STATE_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalPrimitiveState, { \
     At1HalPrimitiveTopology_Undefined AT1_HAL_COMMA \
-    At1HalIndexFormat_Undefined AT1_HAL_COMMA \
     At1HalFrontFace_Undefined AT1_HAL_COMMA \
     At1HalCullMode_Undefined AT1_HAL_COMMA \
-    AT1_HAL_FALSE AT1_HAL_COMMA \
 })
 
 typedef struct At1HalTimestampPoolDescriptor {
@@ -881,9 +859,6 @@ typedef struct At1HalDepthStencilState {
     At1HalStencilFaceState stencilBack;
     uint32_t stencilReadMask;
     uint32_t stencilWriteMask;
-    int32_t depthBias;
-    float depthBiasSlopeScale;
-    float depthBiasClamp;
 } At1HalDepthStencilState;
 
 #define AT1_HAL_DEPTH_STENCIL_STATE_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalDepthStencilState, { \
@@ -894,9 +869,6 @@ typedef struct At1HalDepthStencilState {
     AT1_HAL_STENCIL_FACE_STATE_INIT AT1_HAL_COMMA \
     0xFFFFFFFF AT1_HAL_COMMA \
     0xFFFFFFFF AT1_HAL_COMMA \
-    0 AT1_HAL_COMMA \
-    0.f AT1_HAL_COMMA \
-    0.f AT1_HAL_COMMA \
 })
 
 typedef struct At1HalInstanceDescriptor {
@@ -1181,12 +1153,6 @@ typedef struct At1HalRasterMaterialState {
     At1HalColorTargetState const * colors;
 } At1HalRasterMaterialState;
 
-typedef enum At1HalNativeSurfaceGetCurrentTextureStatus
-{
-    At1HalSurfaceGetCurrentTextureStatus_Occluded = 0x00030001,
-    At1HalNativeSurfaceGetCurrentTextureStatus_Force32 = 0x7FFFFFFF
-} At1HalNativeSurfaceGetCurrentTextureStatus;
-
 typedef enum At1HalLogLevel
 {
     At1HalLogLevel_Off = 0x00000000,
@@ -1195,7 +1161,7 @@ typedef enum At1HalLogLevel
     At1HalLogLevel_Info = 0x00000003,
     At1HalLogLevel_Debug = 0x00000004,
     At1HalLogLevel_Trace = 0x00000005,
-    At1HalLogLevel_Force32 = 0x7FFFFFFF
+
 } At1HalLogLevel;
 
 typedef At1HalFlags At1HalInstanceFlag;
@@ -1288,7 +1254,6 @@ void at1HalEncoderClearBuffer(At1HalEncoder commandEncoder, At1HalBuffer buffer,
 void *at1HalEncoderReserveUpload(At1HalEncoder encoder, At1HalBuffer buffer, uint64_t capacity);
 At1HalBool at1HalEncoderSealUpload(At1HalEncoder encoder, At1HalBuffer buffer, uint64_t bytes);
 void at1HalEncoderCopyBufferToBuffer(At1HalEncoder commandEncoder, At1HalBuffer source, uint64_t sourceOffset, At1HalBuffer destination, uint64_t destinationOffset, uint64_t size);
-void at1HalEncoderCopyBufferToTexture(At1HalEncoder commandEncoder, At1HalTexelCopyBufferInfo const * source, At1HalTexelCopyTextureInfo const * destination, At1HalExtent3D const * copySize);
 void at1HalEncoderCopyTextureToBuffer(At1HalEncoder commandEncoder, At1HalTexelCopyTextureInfo const * source, At1HalTexelCopyBufferInfo const * destination, At1HalExtent3D const * copySize);
 void at1HalEncoderCopyTextureToTexture(At1HalEncoder commandEncoder, At1HalTexelCopyTextureInfo const * source, At1HalTexelCopyTextureInfo const * destination, At1HalExtent3D const * copySize);
 /* Prepare a producer's sampled output after its final copy and before the consumer pass. */
@@ -1301,7 +1266,6 @@ At1HalCommandBuffer at1HalEncoderFinish(At1HalEncoder commandEncoder);
 void at1HalEncoderResolveTimestampPool(At1HalEncoder commandEncoder, At1HalTimestampPool timestampPool, uint32_t firstQuery, uint32_t queryCount, At1HalBuffer destination, uint64_t destinationOffset);
 void at1HalEncoderWriteTimestamp(At1HalEncoder commandEncoder, At1HalTimestampPool timestampPool, uint32_t queryIndex);
 void at1HalEncoderRelease(At1HalEncoder commandEncoder);
-void at1HalComputePipelineAddRef(At1HalComputePipeline computePipeline);
 void at1HalComputePipelineRelease(At1HalComputePipeline computePipeline);
 At1HalDescriptorSet at1HalDeviceCreateDescriptorSet(At1HalDevice device, At1HalDescriptorSetDescriptor const * descriptor);
 At1HalDescriptorSetLayout at1HalDeviceCreateDescriptorSetLayout(At1HalDevice device, At1HalDescriptorSetLayoutDescriptor const * descriptor);

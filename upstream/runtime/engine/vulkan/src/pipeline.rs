@@ -187,14 +187,6 @@ impl Drop for RenderProgram {
     }
 }
 
-macro_rules! reference_api {
-    ($ty:ident, $release:ident, $handle:ty $(,$add:ident)?) => {
-        #[no_mangle]
-        pub unsafe extern "C" fn $release(handle: $handle) { release::<$ty,_>(handle); }
-        $(#[no_mangle]
-        pub unsafe extern "C" fn $add(handle: $handle) { add_ref::<$ty,_>(handle); })?
-    };
-}
 reference_api!(ShaderModule, at1HalShaderModuleRelease, At1HalShaderModule);
 reference_api!(
     DescriptorSetLayout,
@@ -215,8 +207,7 @@ reference_api!(
 reference_api!(
     ComputePipeline,
     at1HalComputePipelineRelease,
-    At1HalComputePipeline,
-    at1HalComputePipelineAddRef
+    At1HalComputePipeline
 );
 reference_api!(
     RenderPipeline,
@@ -1510,15 +1501,12 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
             let viewport = vk::PipelineViewportStateCreateInfo::default()
                 .viewport_count(1)
                 .scissor_count(1);
-            if desc.primitive.unclippedDepth != 0 && device.vk_features.depth_clamp == 0 {
-                return Err("depth clamp is unsupported".into());
-            }
             let cull = match desc.primitive.cullMode {
                 At1HalCullMode_Front => vk::CullModeFlags::FRONT,
                 At1HalCullMode_Back => vk::CullModeFlags::BACK,
                 _ => vk::CullModeFlags::NONE,
             };
-            let mut raster = vk::PipelineRasterizationStateCreateInfo::default()
+            let raster = vk::PipelineRasterizationStateCreateInfo::default()
                 .polygon_mode(vk::PolygonMode::FILL)
                 .cull_mode(cull)
                 .front_face(if desc.primitive.frontFace == At1HalFrontFace_CW {
@@ -1526,8 +1514,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                 } else {
                     vk::FrontFace::COUNTER_CLOCKWISE
                 })
-                .line_width(1.0)
-                .depth_clamp_enable(desc.primitive.unclippedDepth != 0);
+                .line_width(1.0);
             let sample_count = desc.multisample.count.max(1);
             if !sample_count.is_power_of_two() || sample_count > 64 {
                 return Err("invalid sample count".into());
@@ -1608,18 +1595,6 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                         depth.stencilReadMask,
                         depth.stencilWriteMask,
                     ));
-                if depth.depthBiasClamp != 0.0 && device.vk_features.depth_bias_clamp == 0 {
-                    return Err("depth bias clamp is unsupported".into());
-                }
-                raster = raster
-                    .depth_bias_enable(
-                        depth.depthBias != 0
-                            || depth.depthBiasSlopeScale != 0.0
-                            || depth.depthBiasClamp != 0.0,
-                    )
-                    .depth_bias_constant_factor(depth.depthBias as f32)
-                    .depth_bias_slope_factor(depth.depthBiasSlopeScale)
-                    .depth_bias_clamp(depth.depthBiasClamp);
             }
             let mut dynamic_states = vec![
                 vk::DynamicState::VIEWPORT,

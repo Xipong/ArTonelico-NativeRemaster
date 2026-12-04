@@ -265,51 +265,6 @@ fn copy_layout(
     Ok(bytes)
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalEncoderCopyBufferToTexture(
-    h: At1HalEncoder,
-    src: *const At1HalTexelCopyBufferInfo,
-    dst: *const At1HalTexelCopyTextureInfo,
-    size: *const At1HalExtent3D,
-) {
-    let encoder = ref_handle::<Encoder, _>(h);
-    let Some(state) = encoder.outside_pass() else {
-        return;
-    };
-    let (Some(src), Some(dst), Some(size)) = (src.as_ref(), dst.as_ref(), size.as_ref()) else {
-        state.failed = true;
-        return;
-    };
-    let buffer = clone_handle::<Buffer, _>(src.buffer);
-    let result = (|| {
-        let mut region = image_region(dst, size)?;
-        copy_layout(&mut region, &src.layout, buffer.size)?;
-        if !same_device(&encoder.device, &buffer.device)
-            || !same_device(&encoder.device, &region.texture.device)
-            || buffer.usage & At1HalBufferUsage_CopySrc == 0
-            || region.texture.usage & At1HalTextureUsage_CopyDst == 0
-        {
-            return Err("Invalid buffer-to-image copy resources");
-        }
-        state.use_buffer(&buffer, copy_source());
-        state.use_texture(
-            &region.texture,
-            region.range,
-            image_destination());
-        state.raw.cmd_copy_buffer_to_image(
-            state.command(),
-            buffer.raw,
-            region.texture.raw,
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-            &[region.region],
-        );
-        Ok(())
-    })();
-    if let Err(message) = result {
-        state.failed = true;
-        fail(&encoder.device, message);
-    }
-}
-#[no_mangle]
 pub unsafe extern "C" fn at1HalEncoderCopyTextureToBuffer(
     h: At1HalEncoder,
     src: *const At1HalTexelCopyTextureInfo,

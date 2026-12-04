@@ -18,6 +18,14 @@ pub mod ffi {
     include!(concat!(env!("OUT_DIR"), "/ffi.rs"));
 }
 
+macro_rules! reference_api {
+    ($ty:ident, $release:ident, $handle:ty $(,$add:ident)?) => {
+        #[no_mangle]
+        pub unsafe extern "C" fn $release(handle: $handle) { release::<$ty,_>(handle); }
+        $(#[no_mangle]
+        pub unsafe extern "C" fn $add(handle: $handle) { add_ref::<$ty,_>(handle); })?
+    };
+}
 mod commands;
 mod convert;
 mod device;

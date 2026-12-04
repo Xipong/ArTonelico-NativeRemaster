@@ -962,42 +962,10 @@ pub unsafe extern "C" fn at1HalDeviceCreateTimestampPool(
     }
 }
 
-macro_rules! refs {
-    ($ty:ty, $h:ty, $add:ident, $release:ident) => {
-        #[no_mangle]
-        pub unsafe extern "C" fn $add(h: $h) {
-            add_ref::<$ty, _>(h)
-        }
-        #[no_mangle]
-        pub unsafe extern "C" fn $release(h: $h) {
-            release::<$ty, _>(h)
-        }
-    };
-}
-refs!(
-    Buffer,
-    At1HalBuffer,
-    at1HalBufferAddRef,
-    at1HalBufferRelease
-);
-refs!(
-    TextureView,
-    At1HalTextureView,
-    at1HalTextureViewAddRef,
-    at1HalTextureViewRelease
-);
-refs!(
-    Sampler,
-    At1HalSampler,
-    at1HalSamplerAddRef,
-    at1HalSamplerRelease
-);
-refs!(
-    TimestampPool,
-    At1HalTimestampPool,
-    at1HalTimestampPoolAddRef,
-    at1HalTimestampPoolRelease
-);
+reference_api!(Buffer, at1HalBufferRelease, At1HalBuffer, at1HalBufferAddRef);
+reference_api!(TextureView, at1HalTextureViewRelease, At1HalTextureView, at1HalTextureViewAddRef);
+reference_api!(Sampler, at1HalSamplerRelease, At1HalSampler);
+reference_api!(TimestampPool, at1HalTimestampPoolRelease, At1HalTimestampPool);
 #[no_mangle]
 pub unsafe extern "C" fn at1HalTextureAddRef(h: At1HalTexture) {
     if h.is_null() {

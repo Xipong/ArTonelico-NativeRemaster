@@ -574,14 +574,6 @@ unsafe fn inspect_adapter(
             At1HalFeatureName_MultiDrawIndirectCount,
         ),
         (timestamp_valid_bits != 0, At1HalFeatureName_TimestampQuery),
-        (
-            instance
-                .raw
-                .get_physical_device_format_properties(physical, vk::Format::D32_SFLOAT_S8_UINT)
-                .optimal_tiling_features
-                .contains(vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT),
-            At1HalFeatureName_Depth32FloatStencil8,
-        ),
     ] {
         if supported {
             features.push(name);
@@ -737,8 +729,6 @@ unsafe fn open_device(
         .dual_src_blend(supported.dual_src_blend != 0)
         .multi_draw_indirect(supported.multi_draw_indirect != 0)
         .draw_indirect_first_instance(supported.draw_indirect_first_instance != 0)
-        .depth_clamp(supported.depth_clamp != 0)
-        .depth_bias_clamp(supported.depth_bias_clamp != 0)
         .sampler_anisotropy(supported.sampler_anisotropy != 0)
         .texture_compression_bc(supported.texture_compression_bc != 0)
         .fragment_stores_and_atomics(true)
