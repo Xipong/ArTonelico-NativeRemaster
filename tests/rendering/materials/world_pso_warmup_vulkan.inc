@@ -47,7 +47,9 @@ void verify_frame_masks() {
     need(output,"allocate masked native source readback");
     need(bool(scene_seal_texture()),"seal masked native source");scene_prepare();
     const auto encoder=at1HalBeginEncoding(g_device);
-    scene_encode(encoder,0,nullptr);scene_submitted();copy_scene_color(encoder,output,pitch);
+    scene_encode(encoder,0,nullptr);
+    copy_scene_color(encoder,output,pitch);
+    scene_submitted();
     const auto command=at1HalEncoderFinish(encoder);
     const auto producing=at1HalSubmit(g_device,1,&command);
     at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);

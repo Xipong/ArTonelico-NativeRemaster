@@ -84,6 +84,9 @@ void queue_state(const State &s,const Sprite &vertices,unsigned at,
 }
 void copy_scene_color(At1HalEncoder encoder,At1HalBuffer output,unsigned row_pitch,std::uint64_t resource=fixture_color) {
     const auto source=hw::scene_read_color(resource);need(bool(source),"read named native scene color");
+    // Requesting the surface enqueues a visual resolve. Record it before
+    // the HAL copies the attachment; a seal alone isn't a raster pass.
+    hw::scene_encode(encoder,~0u,nullptr);
     auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=source.color;
     auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;
     to.layout.bytesPerRow=row_pitch;to.layout.rowsPerImage=source.height;
@@ -121,8 +124,8 @@ int cold_states() {
     hw::scene_prepare();
     const auto enc=at1HalBeginEncoding(g_device);
     hw::scene_encode(enc,0,nullptr);
-    hw::scene_submitted();
     copy_scene_color(enc,output,pitch);
+    hw::scene_submitted();
     const auto buf=at1HalEncoderFinish(enc);
     at1HalSubmit(g_device,1,&buf);
     at1HalCommandBufferRelease(buf); at1HalEncoderRelease(enc);

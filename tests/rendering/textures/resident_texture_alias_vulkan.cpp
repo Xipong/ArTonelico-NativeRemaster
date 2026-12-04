@@ -123,6 +123,7 @@ void resident_material_pixels() {
     copy_scene_color(encoder, pixels, width * sizeof(unsigned));
     const auto commands = at1HalEncoderFinish(encoder);
     need(commands && at1HalSubmit(g_device, 1, &commands), "submit resident material readback");
+    hw::scene_submitted();
     at1HalCommandBufferRelease(commands);
     at1HalEncoderRelease(encoder);
     std::array<unsigned, expected.size()> actual{};

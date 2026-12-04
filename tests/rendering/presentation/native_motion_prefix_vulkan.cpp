@@ -389,6 +389,8 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         return pixels;
     };
     const auto submitted=[&] {
+        need(bool(hw::scene_read_surface(SC.gen->color_resource)),
+             "request resident World color and both depth planes");
         hw::scene_prepare();
         const auto encoder=at1HalBeginEncoding(g_device);
         hw::scene_encode(encoder,~0u,nullptr);
@@ -522,7 +524,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
     source.model[3][0]=shift;source.tint=0x80008000u;++source.frame;
     gpu::draw_world_geometry(state,source);
     paint_expected(latest,source.tint,shift);
-    need(submitted()==latest,"two queued poses of one instance preserve both colors and depths");
+    expect_pixels(submitted(),latest,"two queued poses of one instance preserve both colors and depths");
     source.tint=0x80800000u;++source.frame;
     gpu::draw_world_geometry(state,source);
     paint_expected(latest,source.tint,shift);
