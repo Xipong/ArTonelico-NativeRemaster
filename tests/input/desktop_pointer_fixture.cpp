@@ -259,8 +259,8 @@ void field_source_input(){
    ps2::scene_source::Matrix projection;
    for(unsigned col=0;col<4;++col)for(unsigned row=0;row<4;++row)
      projection[col][row]=std::bit_cast<float>(ps2::ld32(camera+960+4*(col*4+row)));
-   std::memcpy(PS2_RAM+camera+80,identity.data(),sizeof identity);
-   std::memcpy(PS2_RAM+camera+144,projection.data(),sizeof projection);
+   std::memcpy(ram.data()+camera+80,identity.data(),sizeof identity);
+   std::memcpy(ram.data()+camera+144,projection.data(),sizeof projection);
    const auto* source=ps2::field_camera::hold_matrices(camera,identity,projection);
    displayed.identity=source->identity;displayed.generation=source->generation;displayed.source_sample=source->sample;
    std::memcpy(displayed.matrix.data(),projection.data(),sizeof projection);
@@ -342,6 +342,12 @@ void field_source_input(){
  check(c.pc==0x1a3b4c,"fresh click refused after source event lockout ended");
 
  constexpr unsigned playout=1u;
+ // A fresh previously displayed camera still accepts clicks while newer EE
+ // images wait. Age it out before testing an entirely unshown source.
+ for(unsigned i=0;i<2+playout;++i) {
+   const auto f=static_cast<unsigned>(ps2::test_frame+1);
+   draw();seal(f);check(present(f,false),"failed field frame was not retired");begin(f);
+ }
  for(const unsigned age:{playout,playout+1}) {
    const auto source=static_cast<unsigned>(ps2::test_frame+1);
    const auto now=source+age;

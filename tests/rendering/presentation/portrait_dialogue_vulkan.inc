@@ -490,6 +490,8 @@ void retained_pointer_geometry_pixels() {
         return select(source);
     };
     const auto pixel=[&](const SceneTexture &sealed) {
+        // Submit the render worker's source draw before queuing the readback copy.
+        ps2::renderer::gpu::post::drain();
         const auto x=unsigned(at1::camera::project_x(200,640,scale)*width/640);
         const auto y=136u*height/448;
         const auto read=ps2::renderer::gpu::make_buffer(256,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
