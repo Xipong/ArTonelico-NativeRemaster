@@ -8,7 +8,10 @@ ROOT=Path(__file__).resolve().parents[3]
 class Pabe(unittest.TestCase):
  def test_admission(self):
   s=(ROOT/'upstream/runtime/runtime/src/render/gpu/hwdraw.cpp').read_text()
-  code='#include <algorithm>\n#include <cstdint>\n#include <cassert>\n#include <initializer_list>\nfloat g_round=.496f;\n'
+  code='#include <at1/hal.h>\n#include <algorithm>\n#include <cstdint>\n#include <cassert>\n#include <initializer_list>\nfloat g_round=.496f;\n'
+  renderer=(ROOT/'upstream/runtime/runtime/src/render/renderer.hpp').read_text()
+  first=renderer.index('enum Psm :')
+  code+=renderer[first:renderer.index('};',first)+2]+'\n'
   code+=s[s.index('enum Factor {'):s.index('struct Rect {')]+'\n'
   code+='''int main(){unsigned s[40]{};s[0]=2048|1024|8|512;s[3]=1;s[6]=0x31;s[7]=(2<<14)|(2<<16)|(1<<18)|(2<<8);s[9]=64;
  s[0]&=~(8u|1024u);const auto no_blend=classify(s,true);
@@ -36,6 +39,6 @@ class Pabe(unittest.TestCase):
  s[3]=1;s[6]=0x3f;assert(!classify(s,true).ok);
  }'''
   with tempfile.TemporaryDirectory() as d:
-   p=Path(d);(p/'t.cpp').write_text(code);subprocess.run(['g++','-std=c++20','-fsanitize=address,undefined','-no-pie',str(p/'t.cpp'),'-o',str(p/'t')],check=True);subprocess.run([str(p/'t')],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+   p=Path(d);(p/'t.cpp').write_text(code);subprocess.run(['g++','-std=c++20','-fsanitize=address,undefined','-no-pie','-I'+str(ROOT/'native/hal/include'),str(p/'t.cpp'),'-o',str(p/'t')],check=True);subprocess.run([str(p/'t')],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
 
 if __name__=='__main__':unittest.main()
