@@ -1632,6 +1632,7 @@ struct EncodeFrontierTrace {
 void submit() {
     require_live_device();
     if (g_commands.empty() && !hw::scene_pending()) {
+        visual::publish();
         return;
     }
     std::optional<draw_trace::Current> draw_scope;
@@ -1641,18 +1642,10 @@ void submit() {
         LiveStep::threshold_ms() ? frame_count() : 0;
     const tail_trace::Scope source_submit("host-submit",trace_frame,g_commands.size());
 
-    post::drain(); // reuse shared GPU command and surface state only after handoff
-    static const bool encode_before_fence = [] {
-        const auto *value = std::getenv("AT1_VULKAN_SOURCE_ENCODE_BEFORE_FENCE_QA");
-        return !value || !*value || std::strcmp(value, "1") == 0;
-    }();
-    const bool late_admission = encode_before_fence && !can_post() &&
-        g_scheduled_presentation && hw::scene_pending() &&
-        !g_present_capture.armed();
+    post::drain(); // resource recording follows the preceding queue handoff
     // Queue writes only stage copies. The HAL keeps staging pages and
     // command buffer resources live until their own fence, and the next
     // submit orders these copies after all older reads.
-    if (!late_admission) g_live_submissions.admit("source", trace_frame);
     cache_flush_writes();
     g_layered_ink.flush();
     bool card_work;
@@ -1667,8 +1660,6 @@ void submit() {
             g_hitch_now.groups[c.pipeline] += static_cast<std::uint64_t>(c.x) * c.y;
         }
         g_hitch_now.arena_bytes += g_arena.size() * 4;
-        ++g_hitch_now.submits;
-
     }
     const bool async = can_post();
     const bool post_writes = async && post::mode() == 1;
@@ -1680,7 +1671,6 @@ void submit() {
         upload_data();
         wt::write(g_queue, g_params, 0, g_param_records.data(), g_param_records.size() * kParamStride);
     }
-    if (wt::g_on) ++wt::g_submits;
     At1HalEncoder enc;
     {
         wt::Scope s(wt::kEncoder);
@@ -1688,7 +1678,6 @@ void submit() {
     }
     const auto tail_encode_from = tail_trace::includes(trace_frame) ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     if (trace) { trace->async=async; trace->begin=EncodeFrontierTrace::Clock::now(); }
-    ++g_submits;
     const auto scene_begin=trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
     if(card_work) {
         auto pass=hw::scene_encode(enc,~0u,nullptr,g_group);
@@ -1709,6 +1698,19 @@ void submit() {
         const auto end=tail_trace::Clock::now();
         tail_trace::event("host-encode",trace_frame,g_commands.size(),card_work,tail_encode_from,end);
     }
+    // Publishing owner channels and the ordered composition can be CPU-only.
+    // QueueWriteBuffer stages immutable copies for the next real submission;
+    // no empty command buffer, GPU credit or fence is needed for an EE tick.
+    if (!card_work || !hw::scene_encoded_work()) {
+        at1HalEncoderRelease(enc);
+        if(card_work)hw::scene_submitted();
+        g_commands.clear();g_param_records.clear();g_arena.clear();++g_serial;
+        return;
+    }
+    g_live_submissions.admit("resource",trace_frame);
+    ++g_submits;
+    if(wt::g_on)++wt::g_submits;
+    if(ps2::hitch::on())++g_hitch_now.submits;
     if (async) {
         // All native passes have ended. Their encoder owns the WGPU refs;
         // clear only the recording owner's book-keeping and user refs here.
@@ -1742,7 +1744,6 @@ void submit() {
         cmd = draw_trace::finish(enc);
     }
     {
-        if (late_admission) g_live_submissions.admit("source", trace_frame);
         wt::Scope s(wt::kSubmit);
         require_live_device();
         g_live_submissions.submit(cmd, "source", trace_frame, g_commands.size());
