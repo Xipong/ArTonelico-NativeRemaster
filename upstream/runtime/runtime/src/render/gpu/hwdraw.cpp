@@ -5249,7 +5249,7 @@ live::WorldModelUniform world_model_uniform(const scene_source::WorldDraw &sourc
     live::WorldModelUniform result{{p.program,1,0,0},p.camera,p.normal,p.eye,p.fog,p.clip,p.color,p.coefficients,p.lights,p.light_color,p.blend};
     if(source.visual_normal)result.normal=*source.visual_normal;
     if(source.visual_blend)result.blend=*source.visual_blend;
-    if(source.visual || source.visual_updates || source.placement_visual) {
+    if(source.visual || source.visual_updates || source.placement_visual || source.placement_updates) {
         result.camera=scene_camera::multiply(source.source.camera.projection,source.source.camera.view);
         result.eye=source.source.camera.eye;
     }
