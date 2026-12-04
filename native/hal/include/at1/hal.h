@@ -1270,7 +1270,7 @@ typedef struct At1HalRenderPipelineDescriptor {
 
 /* An immutable material value attached to an already compiled Vulkan program.
  * Creation never invokes shader or pipeline compilation. */
-#define AT1_HAL_RASTER_PARAMETER_WORDS 17
+#define AT1_HAL_RASTER_PARAMETER_WORDS 16
 typedef struct At1HalRasterMaterialState {
     uint32_t parameters[AT1_HAL_RASTER_PARAMETER_WORDS];
     At1HalBool depthTestEnabled;

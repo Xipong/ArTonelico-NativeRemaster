@@ -99,7 +99,7 @@ int main(int argc, char **argv) try {
     At1HalRenderPipeline pipes[2];
     for(unsigned i=0;i<2;++i) {
         At1HalRasterMaterialState material{};
-        material.parameters[2]=i;material.parameters[16]=4;
+        material.parameters[2]=i;material.parameters[15]=4;
         material.depthCompare=At1HalCompareFunction_Always;
         material.colorCount=std::size(colors);material.colors=colors;
         pipes[i]=at1HalCreateRasterMaterial(program,&material);

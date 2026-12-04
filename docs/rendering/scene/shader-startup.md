@@ -60,7 +60,7 @@ Vulkan компилирует независимые compute-варианты п
 Сообщение `[native-programs]` показывает фактическое число программ и время
 создания на данном устройстве.
 
-Состояние материала хранит 68 байт push constants, depth compare/write и цветовые
+Состояние материала хранит 64 байта push constants, depth compare/write и цветовые
 blend/write masks. World path, coverage gate, замена текстуры, premultiplication,
 тип integer composition и material flags передаются как значения. Материал
 удерживает общую готовую программу: создание материала не вызывает Naga или

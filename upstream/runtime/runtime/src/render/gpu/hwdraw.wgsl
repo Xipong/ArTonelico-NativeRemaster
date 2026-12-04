@@ -9,7 +9,6 @@ struct RasterParameters {
     binv:u32,
     rnd:u32,
     depth_only:u32,
-    storage_depth:u32,
     fused_afail:u32,
     hardware_z:u32,
     pc_material:u32,
@@ -1815,10 +1814,6 @@ fn shade(in: VOut) -> Shaded {
                 if ((test==2u && z<old) || (test==3u && z<=old)) { discard; }
             }
         }
-    }
-    if ((raster.storage_depth!=0u)) {
-        let old=textureLoad(dst_depth,vec2i(in.pos.xy),0).r;
-        if (source_depth(in)<old) { discard; }
     }
     let scan_mask=(modes>>28u)&3u;
     if (scan_mask>=2u) {

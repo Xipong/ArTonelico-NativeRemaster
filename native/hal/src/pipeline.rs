@@ -147,7 +147,7 @@ impl RasterState {
         depth: &vk::PipelineDepthStencilStateCreateInfo,
     ) -> Self {
         let mut parameters = [0; AT1_HAL_RASTER_PARAMETER_WORDS as usize];
-        parameters[16] = 4; // Generic authored vertex path; every material sets its own value.
+        parameters[15] = 4; // Generic authored vertex path; every material sets its own value.
         Self {
             parameters,
             depth_test: depth.depth_test_enable != 0,
@@ -1676,7 +1676,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
             let raster_state = if desc.nativeRaster != 0 {
                 if layout.push_constant_bytes != AT1_HAL_RASTER_PARAMETER_WORDS * 4 {
                     return Err(
-                        "native raster program requires its 68-byte push constant layout".into(),
+                        "native raster program requires its 64-byte push constant layout".into(),
                     );
                 }
                 dynamic_states.extend([

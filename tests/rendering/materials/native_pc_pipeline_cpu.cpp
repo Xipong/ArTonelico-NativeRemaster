@@ -98,7 +98,7 @@ int main() try {
     const auto path=WorldPath::model;
     const auto first=pc_pipeline_for(material,alpha,path,false,PipelineUse::Draw);
     const auto &draw=witness::value(first);
-    need(!draw.blend && draw.mask==8 && draw.parameters[14]==0 && draw.parameters[15]==0,
+    need(!draw.blend && draw.mask==8 && draw.parameters[13]==0 && draw.parameters[14]==0,
         "raw opacity changed its shader/blend contract");
     for(unsigned source=0;source!=6;++source)for(unsigned destination=0;destination!=6;++destination)
         for(unsigned operation=0;operation!=3;++operation)for(unsigned multiply=0;multiply!=3;++multiply) {
@@ -114,19 +114,19 @@ int main() try {
     const auto &blend=witness::value(blended);
     need(blended!=opaque && blend.program==witness::value(opaque).program && blend.blend &&
         blend.source==At1HalBlendFactor_SrcAlpha && blend.destination==At1HalBlendFactor_OneMinusSrcAlpha &&
-        blend.parameters[15]==1,"source-over must change values without compiling a program");
+        blend.parameters[14]==1,"source-over must change values without compiling a program");
     material.premultiply=Premultiply::weight;
     const auto weighted=pc_pipeline_for(material,color,path,false,PipelineUse::Draw);
-    need(witness::value(weighted).parameters[14]==1 && witness::value(weighted).program==blend.program,
+    need(witness::value(weighted).parameters[13]==1 && witness::value(weighted).program==blend.program,
         "premultiplication must be a value of the shared program");
     material.depth=DepthCompare::greater_equal;
     need(witness::value(pc_pipeline_for(material,alpha,path,false,PipelineUse::Draw)).depth==At1HalCompareFunction_GreaterEqual,
         "material depth comparison was lost");
     auto failed=alpha;failed.gate=Gate::failed;
-    need(witness::value(pc_pipeline_for(material,failed,path,false,PipelineUse::Draw)).parameters[12]==unsigned(Gate::failed),
+    need(witness::value(pc_pipeline_for(material,failed,path,false,PipelineUse::Draw)).parameters[11]==unsigned(Gate::failed),
         "opposite coverage lost its material gate");
     const auto particle=pc_pipeline_for(material,color,WorldPath::particle,true,PipelineUse::Draw);
-    need(witness::value(particle).program==blend.program && witness::value(particle).parameters[16]==2 &&
+    need(witness::value(particle).program==blend.program && witness::value(particle).parameters[15]==2 &&
         witness::value(particle).parameters[2]==1,"World path and source replacement must be material values");
     const auto indirect=pc_pipeline_for(material,color,path,false,PipelineUse::Draw,true);
     need(witness::value(indirect).program!=blend.program,"distinct native vertex input layouts require separate programs");
