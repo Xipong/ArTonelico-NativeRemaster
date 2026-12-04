@@ -11256,7 +11256,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
         }
         case LOp::SurfaceResize: {
             close();
-            surface_resampler.draw(LV.ctx.device,LV.ctx.queue,enc,
+            surface_resampler.draw(LV.ctx.device,enc,
                 {op.src->color_view,op.src->depth_owner->integer_view,op.src->depth_view},
                 {std::uint32_t(op.src->w),std::uint32_t(op.src->h),op.src->x_scale},
                 {op.g->color_view,op.g->depth_owner->integer_view,op.g->depth_view},
@@ -11273,7 +11273,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             const SurfaceResampler::Chart target{std::uint32_t(op.g->w),std::uint32_t(op.g->h),op.g->x_scale};
             if(const auto &raster=op.rgb24_raster) {
                 if(raster->color==op.g->color)throw std::logic_error("Captured color aliases the menu target");
-                surface_resampler.copy_rgb(LV.ctx.device,LV.ctx.queue,enc,raster->view,
+                surface_resampler.copy_rgb(LV.ctx.device,enc,raster->view,
                     raster->x_scale,op.g->color_view,target);
             } else {
                 surface_resampler.rgb24(LV.ctx.device,enc,op.g->color_view,target,
@@ -11285,7 +11285,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
         case LOp::SurfaceRestore: {
             close();
             const auto &value=*op.surface;
-            surface_resampler.restore(LV.ctx.device,LV.ctx.queue,enc,
+            surface_resampler.restore(LV.ctx.device,enc,
                 {op.g->color_view,op.g->depth_owner->integer_view,op.g->depth_view},
                 value.width,value.height,value.color,value.integer,value.depth);
             auto &z=*op.g->depth_owner;

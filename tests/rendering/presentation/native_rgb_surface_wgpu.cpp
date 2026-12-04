@@ -101,12 +101,12 @@ int main() {
     }
     const auto encoder=at1HalBeginEncoding(context.device,nullptr);assert(encoder);
     for(const auto *target:{&centered,&full,&surround,&fading})
-        surfaces.restore(context.device,context.queue,encoder,target->attachments(),width,height,before[0],before[1],before[2]);
+        surfaces.restore(context.device,encoder,target->attachments(),width,height,before[0],before[1],before[2]);
     auto fine=before[0];
     for(unsigned i=0;i<fine.size();++i)
         fine[i]=0xf0000080u|((73u*i)<<8)|(i%2u?0x00800000u:0x00190000u);
-    surfaces.restore(context.device,context.queue,encoder,scene.attachments(),width,height,fine,before[1],before[2]);
-    surfaces.copy_rgb(context.device,context.queue,encoder,scene.views[0],.75f,fading.views[0],{width,height,.75f});
+    surfaces.restore(context.device,encoder,scene.attachments(),width,height,fine,before[1],before[2]);
+    surfaces.copy_rgb(context.device,encoder,scene.views[0],.75f,fading.views[0],{width,height,.75f});
     const std::array<std::uint32_t,8> original{
         0x010000ffu,0x0200ff00u,0x03ff0000u,0x04010203u,
         0x052a4b6cu,0x06020180u,0x07917253u,0x08ffffffu};

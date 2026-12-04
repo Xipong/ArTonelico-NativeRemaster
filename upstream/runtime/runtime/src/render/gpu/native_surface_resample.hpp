@@ -260,7 +260,7 @@ public:
         rgb_layout_=nullptr;rgb_pipeline_=nullptr;
         capture_layout_=nullptr;capture_pipeline_=nullptr;
     }
-    void draw(At1HalDevice device,At1HalDevice queue,At1HalEncoder encoder,
+    void draw(At1HalDevice device,At1HalEncoder encoder,
               Attachments source,Chart from,Attachments destination,Chart to) {
         require_ready(device);
         const std::array<std::uint32_t,8> values{
@@ -271,7 +271,8 @@ public:
         std::array<At1HalBindGroupEntry,4> entries;
         for(unsigned i=0;i<entries.size();++i) {entries[i]=AT1_HAL_BIND_GROUP_ENTRY_INIT;entries[i].binding=i;}
         entries[0].textureView=source.color;entries[1].textureView=source.integer;entries[2].textureView=source.depth;
-        parameters_.upload(device,queue,values).bind(entries[3]);
+        parameters_.upload(device,values).bind(entries[3]);
+        parameters_.flush();
         auto descriptor=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
         descriptor.layout=layout_;descriptor.entryCount=entries.size();descriptor.entries=entries.data();
         const auto group=at1HalDeviceCreateBindGroup(device,&descriptor);
@@ -336,7 +337,7 @@ public:
     }
     // Sample the held raster at the destination's pixel centers. The RGB
     // attachment mask preserves the target's alpha, with no depth attachment.
-    void copy_rgb(At1HalDevice device,At1HalDevice queue,At1HalEncoder encoder,At1HalTextureView source,
+    void copy_rgb(At1HalDevice device,At1HalEncoder encoder,At1HalTextureView source,
                   float source_scale,At1HalTextureView destination,Chart target) {
         require_ready(device);
         const std::array<std::uint32_t,8> chart{
@@ -344,7 +345,8 @@ public:
             std::bit_cast<std::uint32_t>(source_scale),std::bit_cast<std::uint32_t>(target.x_scale)};
         std::array<At1HalBindGroupEntry,2> entries{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
         entries[0].binding=1;entries[0].textureView=source;
-        entries[1].binding=2;parameters_.upload(device,queue,chart).bind(entries[1]);
+        entries[1].binding=2;parameters_.upload(device,chart).bind(entries[1]);
+        parameters_.flush();
         auto descriptor=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
         descriptor.layout=capture_layout_;descriptor.entryCount=entries.size();descriptor.entries=entries.data();
         const auto group=at1HalDeviceCreateBindGroup(device,&descriptor);
@@ -354,7 +356,7 @@ public:
     // Recorded work retains immutable upload buffers. In particular, restoring
     // another surface before submission cannot replace the first one's data.
     // Large attachments are split into full rows at the device binding limit.
-    void restore(At1HalDevice device,At1HalDevice /*queue*/,At1HalEncoder encoder,
+    void restore(At1HalDevice device,At1HalEncoder encoder,
                  Attachments destination,std::uint32_t width,std::uint32_t height,
                  std::span<const std::uint32_t> color,
                  std::span<const std::uint32_t> raw_depth,
