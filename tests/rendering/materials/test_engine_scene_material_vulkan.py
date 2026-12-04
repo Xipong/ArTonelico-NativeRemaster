@@ -23,7 +23,6 @@ def test_engine_scene_material_vulkan(tmp_path):
     subprocess.run([
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
         '-I', ENGINE / 'include', '-I', sdk / 'include',
-        '-DAT1_COUNT_NATIVE_DRAWS','-Wl,--wrap=at1HalRenderPassDraw',
         ROOT / 'tests' / 'engine_scene_material_vulkan.cpp', ENGINE / 'vulkan_scene.cpp', ENGINE / 'material_pipeline.cpp', ENGINE / 'texture_resource_manager.cpp',
         library, f'-Wl,-rpath,{library.parent}', '-pthread', '-o', binary,
     ], check=True, timeout=90)

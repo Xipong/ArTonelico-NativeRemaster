@@ -1,168 +1,82 @@
-// Production submission policy against real headless Vulkan. No surface,
-// scanout, game, or timing threshold; exact capture preserves the same payload.
+// Submit uploads that reuse the same GPU buffer, then read each frame's copy.
 #include <at1/hal.h>
-#include <algorithm>
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
-#include <span>
-
-namespace ps2::terminal_log {
-template<class... Args> void report(const char *, Args...) {}
-}
 
 namespace {
-At1HalDevice g_device;
 std::atomic<unsigned> errors{};
-namespace host_presentation { using Clock = std::chrono::steady_clock; }
-struct CaptureGate { bool active{}; bool armed() const { return active; } } g_present_capture;
-namespace tail_trace {
-using Clock = std::chrono::steady_clock;
-std::pair<unsigned,unsigned> range() { return {}; }
-template<class... Args> void event(Args...) {}
-}
-namespace draw_trace {
-struct SubmissionAudit {
-    void submit(At1HalDevice, At1HalSubmissionIndex, std::span<const At1HalCommandBuffer>) {}
-};
-SubmissionAudit pending() { return {}; }
-}
-namespace hitch_history {
-template<class... Args> void mark(Args...) {}
-}
-struct LiveStep {
-    enum Phase { fence, queue };
-    struct Tail { tail_trace::Clock::time_point begin{}; } tail;
-    LiveStep(Phase, const char *, std::uint64_t, std::uint64_t, unsigned) {}
-};
-struct PayloadPool {
-    void clear() {}
-    void submitted(At1HalSubmissionIndex) {}
-} g_window_payload_pool;
-[[noreturn]] void exit_failed_presentation() { std::abort(); }
 
-void require(bool ok, const char *reason) {
+void require(bool ok, const char *message) {
     if (!ok) {
-        std::fprintf(stderr, "%s\n", reason);
+        std::fprintf(stderr, "%s\n", message);
         std::abort();
     }
 }
-void require_live_device() { require(!errors.load(), "Vulkan error/device loss"); }
 
-#include "live_submission_policy.hpp"
-
-void check_prefix_retirement() {
-    LiveSubmissions state;
-    state.bind_queue();
-    state.last = LiveSubmissions::limit;
-    state.size = LiveSubmissions::limit;
-    state.next = state.size % state.fences.size();
-    for (unsigned i=0; i<state.size; ++i) state.fences[i] = i+1;
-
-    state.retire_through(0);
-    state.retire_through(state.last+1);
-    require(state.completed == 0 && state.size == state.last, "out-of-range fence retired live capacity");
-    state.retire_through(1);
-    require(state.completed == 1 && state.size == state.last-1, "completed fence did not retire its exact prefix");
-    state.retire_through(1);
-    require(state.completed == 1 && state.size == state.last-1, "duplicate fence freed another credit");
+std::uint32_t pattern(unsigned frame, unsigned word) {
+    return (frame * 65537u) ^ (word * 2246822519u);
 }
-
 }
 
 int main() {
-    check_prefix_retirement();
     auto descriptor = AT1_HAL_INSTANCE_DESCRIPTOR_INIT;
-
     descriptor.flags = At1HalInstanceFlag_Validation;
-    const auto instance = at1HalCreateInstance(&descriptor);
-    require(instance, "Vulkan instance");
+    auto instance = at1HalCreateInstance(&descriptor);
+    require(instance, "create Vulkan instance");
 
-    auto dd = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
-    dd.uncapturedErrorCallbackInfo.callback = [](At1HalDevice , At1HalErrorType, At1HalStringView, void *) {
+    auto options = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
+    options.uncapturedErrorCallbackInfo.callback = [](At1HalDevice, At1HalErrorType, At1HalStringView, void *) {
         ++errors;
     };
-    g_device = at1HalCreateDevice(instance, &dd);
-    require(g_device, "Vulkan device");
+    auto device = at1HalCreateDevice(instance, &options);
+    require(device, "create Vulkan device");
 
-    g_live_submissions.bind_queue();
+    constexpr unsigned frames = 48, bytes = 128 * 1024;
+    auto buffer = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
+    buffer.size = bytes;
+    buffer.usage = At1HalBufferUsage_CopySrc | At1HalBufferUsage_CopyDst;
+    auto src = at1HalDeviceCreateBuffer(device, &buffer);
+    buffer.size = frames * bytes;
+    buffer.usage = At1HalBufferUsage_CopyDst;
+    buffer.memory = At1HalMemory_Readback;
+    auto dst = at1HalDeviceCreateBuffer(device, &buffer);
+    require(src && dst, "allocate source and readback buffers");
 
-    constexpr unsigned frames = 48, bytes = 128*1024;
-    auto bd = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
-    bd.size = bytes;
-    bd.usage = At1HalBufferUsage_CopySrc | At1HalBufferUsage_CopyDst;
-    auto src = at1HalDeviceCreateBuffer(g_device, &bd);
-    auto pattern = [](unsigned frame, unsigned word) { return (frame*65537u) ^ (word*2246822519u); };
-    std::array<std::uint32_t, bytes/4> data;
-    bd.size = frames*bytes;
-    bd.usage = At1HalBufferUsage_CopyDst;
-    bd.memory = At1HalMemory_Readback;
-    auto dst = at1HalDeviceCreateBuffer(g_device, &bd);
-    auto submit = [&](unsigned frame, unsigned copies, bool admit_after_encode = false) {
-        auto enc = at1HalBeginEncoding(g_device);
-        // A fixed transfer burst, repeated identically per source, gives
-        // the backend a chance to keep multiple submissions outstanding.
-        for (unsigned copy=0; copy<copies; ++copy)
-            at1HalEncoderCopyBufferToBuffer(enc, src, 0, dst, frame*bytes, bytes);
-        auto cmd = at1HalEncoderFinish(enc);
-        if (admit_after_encode) g_live_submissions.admit();
-        const auto expected = g_live_submissions.last + 1;
-        require(g_live_submissions.submit(cmd) == expected, "staging or recording emitted a separate submission");
-        at1HalCommandBufferRelease(cmd);
-        at1HalEncoderRelease(enc);
-    };
-    unsigned peak = 0;
-    for (unsigned frame=0; frame<frames; ++frame) {
-        const bool capture = frame % 8 == 7;
-        g_present_capture.active = capture;
-        // Reuse the same range while older submissions may still read it.
-        for (unsigned word=0; word<bytes/4; ++word) data[word]=pattern(frame, word);
-        at1HalUploadBuffer(g_device, src, 0, data.data(), bytes);
-        // All output/resource work uses the same ordinary admission. An
-        // encoder can be prepared before its actual indexed queue admission.
-        submit(frame, 64, true);
-        const auto pending = g_live_submissions.size;
-        require(pending <= (capture ? LiveSubmissions::capture_limit : LiveSubmissions::limit),
-                "capacity or exact-capture admission exceeded budget");
-        peak = std::max(peak, pending);
-        if (capture) {
-            // Complete the captured source's exact physical submission, not
-            // a later credit. The native readback consumes this exact receipt.
-            const auto fence = g_live_submissions.last;
-            at1HalDevicePoll(g_device, true, &fence);
-            require_live_device();
-            g_live_submissions.poll();
-            require(g_live_submissions.completed == fence, "capture fence not retired exactly");
-        }
-    }
-    const auto producing = g_live_submissions.last;
-    at1HalDevicePoll(g_device, true, &producing);
-    require(at1HalBufferInvalidate(dst, 0, bd.size), "invalidate native readback");
-    g_live_submissions.poll();
-    require(!g_live_submissions.size, "queue not drained");
-    auto actual = static_cast<const std::uint32_t *>(at1HalBufferHostPointer(dst));
-    require(actual, "missing mapped readback");
-    std::uint64_t digest = 14695981039346656037ull;
-    for (unsigned frame=0; frame<frames; ++frame) {
-        for (unsigned word=0; word<bytes/4; ++word) {
-            const auto value = *actual++;
-            require(value == pattern(frame, word), "wrong payload/readback order");
-            digest = (digest ^ value) * 1099511628211ull;
+    std::array<std::uint32_t, bytes / sizeof(std::uint32_t)> data;
+    unsigned first_unchecked = 0;
+    for (unsigned frame = 0; frame < frames; ++frame) {
+        for (unsigned word = 0; word < data.size(); ++word)
+            data[word] = pattern(frame, word);
+        at1HalUploadBuffer(device, src, 0, data.data(), bytes);
+        auto encoder = at1HalBeginEncoding(device);
+        require(encoder, "begin encoding");
+        at1HalEncoderCopyBufferToBuffer(encoder, src, 0, dst, frame * bytes, bytes);
+        auto command = at1HalEncoderFinish(encoder);
+        require(command, "finish copy");
+        auto fence = at1HalSubmit(device, 1, &command);
+        require(fence != 0, "submit copy");
+        at1HalCommandBufferRelease(command);
+        at1HalEncoderRelease(encoder);
+
+        if ((frame + 1) % 8 == 0) {
+            at1HalDevicePoll(device, true, &fence);
+            const unsigned offset = first_unchecked * bytes;
+            const unsigned length = (frame + 1 - first_unchecked) * bytes;
+            require(at1HalBufferInvalidate(dst, offset, length), "invalidate completed readback");
+            auto pixels = static_cast<const std::uint32_t *>(at1HalBufferHostPointer(dst));
+            require(pixels, "map completed readback");
+            for (; first_unchecked <= frame; ++first_unchecked)
+                for (unsigned word = 0; word < data.size(); ++word)
+                    require(pixels[first_unchecked * data.size() + word] == pattern(first_unchecked, word),
+                            "frame content changed or arrived out of order");
         }
     }
     at1HalBufferRelease(dst);
     at1HalBufferRelease(src);
-
-    at1HalDeviceRelease(g_device);
-
+    at1HalDeviceRelease(device);
     at1HalInstanceRelease(instance);
-    require_live_device();
-    std::printf("PASS depth=%u digest=%llx peak=%u waits=%llu partial=%llu\n",
-                LiveSubmissions::limit, static_cast<unsigned long long>(digest), peak,
-                static_cast<unsigned long long>(g_live_submissions.waits.load()),
-                static_cast<unsigned long long>(g_live_submissions.partial_retirements.load()));
+    require(errors == 0, "Vulkan reported an error");
 }

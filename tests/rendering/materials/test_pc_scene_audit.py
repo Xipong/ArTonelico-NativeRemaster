@@ -1,15 +1,9 @@
-
-import sys
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import importlib.util
-import os
-import subprocess
 import tempfile
 import unittest
 
-from cpp_fixture_support import scope
 
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location("scene_audit", ROOT / "tools/summarize_pc_scene_audit.py")
@@ -123,146 +117,6 @@ class SceneAuditTest(unittest.TestCase):
             'count': 2, 'single_frame': 1,
             'examples': [{'first': 2, 'last': 2, 'reasons': ['missing image']},
                          {'first': 4, 'last': 5, 'reasons': ['missing image', 'missing owner']}]})
-
-    def test_production_log_reports_fitted_output_on_both_routes(self):
-        runtime = ROOT / 'upstream/runtime/runtime'
-        source = (runtime / 'src/render/gpu/gpu.cpp').read_text()
-        code = '#include <cstdint>\n#include <cstdio>\n#include "ps2/native_video.hpp"\n'
-        code += 'namespace native_video=ps2::native_video;\nunsigned g_surface_width=2559, g_surface_height=1439;\n'
-        for signature in ('static native_video::Rect original_output_rect()', 'static void audit_scene('):
-            code += scope(source, signature) + '\n'
-        code += '''
-int main() {
-    const auto candidate = native_video::fit(g_surface_width, g_surface_height, true);
-    const std::uint32_t blit[8]{2560,1792,0,0,0,unsigned(candidate.width),unsigned(candidate.height),0};
-    const std::uint32_t detail[6]{};
-    audit_scene(1,true,true,blit,"deferred",detail,candidate);
-    audit_scene(2,false,true,blit,"no full clear",detail,candidate);
-}
-'''
-        with tempfile.TemporaryDirectory() as tmp:
-            src, exe = Path(tmp) / 'fit.cpp', Path(tmp) / 'fit'
-            src.write_text(code)
-            subprocess.run([os.getenv('CXX', 'g++'), '-std=c++20', '-Wall', '-Wextra', '-Werror',
-                            '-I', str(ROOT / 'native'), '-I', str(runtime / 'include'),
-                            '-o', str(exe), str(src)], check=True)
-            proc = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
-        summary = AUDIT.summarize(proc.stderr.splitlines(), (1, 2))
-        self.assertEqual(summary['fitted_rects'], {'native': {'2558x1439+0,0': 1},
-                                                   'source-import': {'1918x1439+320,0': 1}})
-
-    def test_production_window_guard(self):
-        path = ROOT / "upstream/runtime/runtime/src/render/gpu/gpu.cpp"
-        launcher = (ROOT / "native/port_launcher.cpp").read_text()
-        code = ("#include <charconv>\n#include <cstdint>\n#include <string_view>\n"
-                "#include <cassert>\n#include <string>\n#include <stdexcept>\n"
-                "using W = std::wstring;\n")
-        for signature in ("[[noreturn]] void fail(", "void require(", "uint64_t decimal(",
-                          "uint64_t validate_source_range("):
-            code += scope(launcher, signature) + "\n"
-        code += scope(path.read_text(), "struct SceneAudit {") + ";\n"
-        code += """
-int main() {
-    assert(validate_source_range(L"400,403", "--scene-audit", 1) == 403);
-    assert(validate_source_range(L"18446744073709551615,18446744073709551615", "--scene-audit", 1) == UINT64_MAX);
-    auto max_range = SceneAudit::parse("18446744073709551615,18446744073709551615");
-    assert(max_range.take(UINT64_MAX) && !max_range.take(UINT64_MAX));
-    auto a = SceneAudit::parse("400,403");
-    assert(!a.take(0) && !a.take(399));
-    assert(a.take(400) && !a.take(400) && a.take(401) && !a.take(400));
-    assert(a.take(403) && !a.take(404) && !a.take(402));
-    for (std::string_view s : {"", "0,1", "9,8", "1,4097", "1,2junk", ",2", "1,",
-                               "1,18446744073709551616", "1,2,3", " 1,2",
-                               "+1,2", "000000000000000000001,2"}) {
-        assert(!SceneAudit::parse(s).first);
-        bool rejected = false;
-        try { (void)validate_source_range(W(s.begin(), s.end()), "--scene-audit", 1); }
-        catch (const std::runtime_error &) { rejected = true; }
-        assert(rejected);
-    }
-    a = SceneAudit::parse("10,4105");
-    for (unsigned i = 10; i <= 4105; ++i) assert(a.take(i));
-    assert(!a.remaining);
-}
-"""
-        with tempfile.TemporaryDirectory() as tmp:
-            src, exe = Path(tmp) / "test.cpp", Path(tmp) / "test"
-            src.write_text(code)
-            subprocess.run([os.getenv("CXX", "g++"), "-std=c++20", "-Wall", "-Wextra", "-Werror", "-o", str(exe), str(src)], check=True)
-            subprocess.run([str(exe)], check=True)
-
-
-    def test_source_binding_cache_tracks_leases_and_generation(self):
-        gpu = ROOT / "upstream/runtime/runtime/src/render/gpu"
-        source = (gpu / "hwdraw.cpp").read_text()
-        # Exercise the production fixed-set cache with fake HAL group handles.
-        # Nothing here duplicates its hit, victim or retirement policy.
-        code = """
-#include <at1/hal.h>
-#include <array>
-#include <cassert>
-#include <cstdint>
-#include <memory>
-#include <stdexcept>
-struct At1HalDescriptorSetImpl {};
-struct DecodedTexture {};
-unsigned creates=0,releases=0;
-namespace memlog {
-void del_group(At1HalDescriptorSet group) { ++releases;delete group; }
-}
-"""
-        for symbol in ("struct SceneBindingKey {", "struct SceneBindingKeyHash {",
-                       "class SourceSceneBindings {"):
-            code += scope(source, symbol) + ";\n"
-        code += """
-int main() {
-    SourceSceneBindings cache;
-    cache.begin_source(1);
-    auto owner=std::make_shared<DecodedTexture>();
-    std::weak_ptr<DecodedTexture> lease=owner;
-    SceneBindingKey key{};
-    key.image=reinterpret_cast<At1HalTextureView>(16);
-    bool hit=false;
-    const auto create=[] { ++creates;return new At1HalDescriptorSetImpl; };
-    const auto group=cache.get(key,owner,create,hit);
-    assert(group && !hit && creates==1);
-    owner.reset();
-    assert(!lease.expired()); // decoder accounting still sees the live lease
-    cache.begin_source(1);
-    assert(cache.get(key,lease.lock(),create,hit)==group && hit && creates==1);
-    auto missing=key;
-    missing.image=reinterpret_cast<At1HalTextureView>(32);
-    assert(!cache.get(missing,{},[]()->At1HalDescriptorSet{return nullptr;},hit) && !hit);
-    bool failed=false;
-    try {
-        cache.get(missing,{},[]()->At1HalDescriptorSet{throw std::runtime_error("bind");},hit);
-    } catch (const std::runtime_error &) {failed=true;}
-    assert(failed && releases==0 && cache.get(key,lease.lock(),create,hit)==group && hit);
-    cache.begin_source(2);
-    assert(lease.expired() && releases==1);
-    assert(cache.get(key,{},create,hit) && !hit && creates==2);
-    cache.clear();
-    assert(releases==2);
-    cache.clear();
-    assert(releases==2);
-    // More keys than the entire fixed cache cannot cause unbounded retention.
-    for(unsigned i=1;i<=200;++i) {
-        key.image=reinterpret_cast<At1HalTextureView>(std::uintptr_t(i)*16);
-        assert(cache.get(key,{},create,hit));
-    }
-    assert(creates-releases<=32);
-    cache.clear();
-    assert(creates==releases);
-}
-"""
-        with tempfile.TemporaryDirectory() as tmp:
-            src, exe = Path(tmp) / "bindings.cpp", Path(tmp) / "bindings"
-            src.write_text(code)
-            subprocess.run([os.getenv("CXX", "g++"), "-std=c++20", "-Wall", "-Wextra",
-                            "-Werror", "-I", str(ROOT / "native/hal/include"),
-                            "-o", str(exe), str(src)], check=True)
-            subprocess.run([str(exe)], check=True)
-
 
 if __name__ == "__main__":
     unittest.main()

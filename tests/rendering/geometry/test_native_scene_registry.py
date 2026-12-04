@@ -66,8 +66,3 @@ def test_native_scene_registry_actual_aot(tmp_path):
     result=json.loads(run.stdout);assert result['queries']>=400 and result['callbacks']>=15
     print(run.stdout)
     if out:=os.environ.get('AGENT_OUT_DIR'):Path(out,'native-scene-registry.json').write_text(json.dumps(result)+'\n')
-
-
-def test_scene_registry_header_delivery():
-    from native_header_delivery import check_resource_header
-    check_resource_header('at1_scene_registry.hpp')

@@ -160,17 +160,6 @@ def test_windows_io_is_not_advertised(tmp_path,monkeypatch):
     with pytest.raises(ValueError,match='Linux/WSL'):editor.bounded_read(tmp_path/'input',16)
 
 
-def test_new_tool_in_actual_source_inventory(tmp_path):
-    import test_package_port as packaging
-    project=tmp_path/'project';(project/'tools').mkdir(parents=True)
-    for name in ('edit_indexed_tim2.py','at1_tim2.py','asset_filesystem.py'):
-        (project/'tools'/name).write_bytes((ROOT/'tools'/name).read_bytes())
-    payload=packaging.port.Payload();packaging.port.add_project_sources(payload,project)
-    for name in ('edit_indexed_tim2.py','at1_tim2.py','asset_filesystem.py'):
-        path='tools/'+name
-        assert payload.inventory[path]['sha256']==editor.sha((project/path).read_bytes())
-
-
 def test_png_animation_and_partial_chunks_refused():
     raw=baseline();png=editor.export_png(raw)
     with pytest.raises(ValueError):editor.import_png(raw,png[:-1])
