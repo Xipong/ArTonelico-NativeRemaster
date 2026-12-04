@@ -38,7 +38,7 @@ class NavigatorTests(unittest.TestCase):
                 found = locate.routes(self.domains, query)
                 self.assertEqual(found[0]["id"] if found else None, expected)
         self.assertEqual(locate.routes(self.domains, "frame pacing", symbols_only=True), [])
-        self.assertEqual(locate.routes(self.domains, "OrderedSceneFrame::record_to")[0]["id"], "motion")
+        self.assertEqual(locate.routes(self.domains, "OwnedScene::record_at")[0]["id"], "motion")
 
     def test_list_and_reverse_path_cli(self):
         for command in ([], ["--list"]):
@@ -161,7 +161,7 @@ class NavigatorTests(unittest.TestCase):
     def test_json_search_exposes_routes_and_exact_symbol_locations(self):
         capture = io.StringIO()
         with redirect_stdout(capture):
-            self.assertEqual(locate.main(["--symbol", "OrderedSceneFrame", "--json"]), 0)
+            self.assertEqual(locate.main(["--symbol", "OwnedScene", "--json"]), 0)
         result = json.loads(capture.getvalue())
         self.assertIn("motion", [domain["id"] for domain in result["domains"]])
         self.assertTrue(result["symbols"][0]["definition_candidate"])
@@ -242,7 +242,7 @@ class NavigatorTests(unittest.TestCase):
             self.assertEqual(list(locate.path_routes(root, [domain], "native/hal/Cargo.toml")), before)
 
     def test_symbol_definition_precedes_general_owner_routes(self):
-        for command in (["--symbol", "OrderedSceneFrame"], ["OrderedSceneFrame"]):
+        for command in (["--symbol", "OwnedScene"], ["OwnedScene"]):
             with self.subTest(command=command):
                 capture = io.StringIO()
                 with redirect_stdout(capture):
