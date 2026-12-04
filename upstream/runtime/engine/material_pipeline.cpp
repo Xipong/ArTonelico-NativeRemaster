@@ -1,11 +1,11 @@
 #include "at1/material_pipeline.hpp"
-#include "at1/wgpu_scene.hpp"
+#include "at1/vulkan_scene.hpp"
 
 #include <cstddef>
 #include <string>
 #include <string_view>
 
-namespace at1::wgpu_scene {
+namespace at1::vulkan_scene {
 namespace {
 constexpr std::string_view shader = R"(
 struct VertexOut {
@@ -529,4 +529,4 @@ At1HalRenderPipeline MaterialPipeline::select(Paint paint, const MaterialPolicy 
     return set[static_cast<unsigned>(paint)][policy.writes_depth(paint)];
 }
 
-} // namespace at1::wgpu_scene
+} // namespace at1::vulkan_scene

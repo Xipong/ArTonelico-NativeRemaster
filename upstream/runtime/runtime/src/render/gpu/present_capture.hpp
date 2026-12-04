@@ -184,8 +184,8 @@ private:
         std::vector<std::uint8_t> row(static_cast<std::size_t>(width_) * 3);
         auto *file = os::open(path, "wbx");
         if (!file) return false;
-        bool ok = scene_name_ ? std::fprintf(file, "P6\n# native-wgpu-scene-before-window-hud\n%u %u\n255\n",width_,height_) > 0 :
-            std::fprintf(file, "P6\n# native-wgpu-drawable source_frame=%llu source=%ux%u viewport=%u,%u,%u,%u blit_flags=0x%x\n%u %u\n255\n",
+        bool ok = scene_name_ ? std::fprintf(file, "P6\n# native-vulkan-scene-before-window-hud\n%u %u\n255\n",width_,height_) > 0 :
+            std::fprintf(file, "P6\n# native-vulkan-drawable source_frame=%llu source=%ux%u viewport=%u,%u,%u,%u blit_flags=0x%x\n%u %u\n255\n",
                                static_cast<unsigned long long>(frame_), blit_[0], blit_[1], (width_ - blit_[5]) / 2,
                                (height_ - blit_[6]) / 2, blit_[5], blit_[6], blit_[7], width_, height_) > 0;
         const auto red = bgra8(format_) ? 2 : 0, blue = 2 - red;

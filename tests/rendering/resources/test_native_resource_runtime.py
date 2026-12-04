@@ -33,7 +33,7 @@ def native_runtime(tmp_path_factory):
     obj = tmp_path_factory.mktemp('native-resource-runtime')
     bound = obj / 'bound'
     test_dir = Path('tests')
-    inputs = [test_dir / 'native_resource_runtime_wgpu.cpp', test_dir / 'native_wgpu_boundaries.cpp', test_dir / 'rendering/materials/native_pabe_pixels.inc', test_dir / 'rendering/resources/retail_screen_draw_wire.hpp']
+    inputs = [test_dir / 'native_resource_runtime_vulkan.cpp', test_dir / 'native_vulkan_boundaries.cpp', test_dir / 'rendering/materials/native_pabe_pixels.inc', test_dir / 'rendering/resources/retail_screen_draw_wire.hpp']
     for directory in (RUNTIME / 'runtime/src', RUNTIME / 'runtime/include', RUNTIME / 'engine', RUNTIME / 'host', Path('native')):
         inputs.extend(p.relative_to(ROOT) for p in (ROOT / directory).rglob('*')
                       if p.suffix in ('.cpp', '.h', '.hpp', '.inc', '.wgsl') and p.is_file())
@@ -54,14 +54,14 @@ def native_runtime(tmp_path_factory):
                                  for symbol, name in SHADERS.items()))
     bounds = obj / 'boundaries.cpp'
     # renderer.cpp below owns the source frame; do not also supply the renderer-only stub.
-    bounds.write_text('#define AT1_NATIVE_WGPU_WITH_RENDERER\n' + snapshot[test_dir / 'native_wgpu_boundaries.cpp'].decode()
+    bounds.write_text('#define AT1_NATIVE_VULKAN_WITH_RENDERER\n' + snapshot[test_dir / 'native_vulkan_boundaries.cpp'].decode()
                       + '\nnamespace ps2 { unsigned video_options(){return 0;} namespace hitch { double thread_cpu_ms(){return 0;} } }\n')
     engine = bound / RUNTIME / 'engine'
     runtime = bound / RUNTIME / 'runtime'
     sources = [bound / inputs[0], bounds, shaders, runtime / 'src/render/renderer.cpp', runtime / 'src/graphics_sync.cpp',
                *(bound / GPU / f'{name}.cpp' for name in ('hwdraw', 'at1_hd_textures', 'authored_painter')),
-               *(engine / f'{name}.cpp' for name in ('wgpu_scene', 'material_pipeline', 'texture_resource_manager',
-                                                     'wgpu_effect', 'scene_renderer', 'hse_geometry', 'scene_motion', 'wgpu_scene_playback', 'motion_presenter'))]
+               *(engine / f'{name}.cpp' for name in ('vulkan_scene', 'material_pipeline', 'texture_resource_manager',
+                                                     'vulkan_effect', 'scene_renderer', 'hse_geometry', 'scene_motion', 'vulkan_scene_playback', 'motion_presenter'))]
     cxx = os.environ.get('CXX', 'clang++')
     flags = ['-std=c++20', '-DPS2_GPU', '-O0', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections', '-pthread',
              *['-I' + str(p) for p in (runtime / 'src', runtime / 'include', engine / 'include', bound / 'native', sdk / 'include')]]

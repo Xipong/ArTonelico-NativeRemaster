@@ -295,13 +295,13 @@ SceneAttachment scene_attachment_for_color(std::uint64_t color_resource);
 bool authored_scene_init(At1HalDevice device);
 void authored_scene_device_reset();
 bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_author::Group &group);
-::at1::wgpu_scene::EffectRenderer &scene_motion_renderer() noexcept;
+::at1::vulkan_scene::EffectRenderer &scene_motion_renderer() noexcept;
 struct SceneMotionFrame {
     std::uint64_t picture{}, layout{}, continuity{};
-    ::at1::wgpu_scene::HeldSceneTarget::Lease target;
+    ::at1::vulkan_scene::HeldSceneTarget::Lease target;
     ::at1::effect_author::Group group;
-    std::vector<::at1::wgpu_scene::AuthoredPart> parts;
-    ::at1::wgpu_scene::MotionScene::Lease scene;
+    std::vector<::at1::vulkan_scene::AuthoredPart> parts;
+    ::at1::vulkan_scene::MotionScene::Lease scene;
     std::uint64_t held_world_source{}; // last tick in the contiguous confirmed hold of the previous world's color
 };
 // Render owner only. Capture never changes canonical draw admission, and
@@ -323,7 +323,7 @@ bool scene_authored_room();
 bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record,
                   SceneDepthAccess depth=SceneDepthAccess::may_write,
                   const ::at1::effect_author::Group *recipe=nullptr,
-                  std::shared_ptr<const ::at1::wgpu_scene::EffectRenderer::Recording> resident={});
+                  std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording> resident={});
 bool scene_pending();
 std::size_t pending_world_draws();
 bool scene_before(std::uint32_t command);

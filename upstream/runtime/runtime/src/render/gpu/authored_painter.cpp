@@ -1,24 +1,24 @@
 #include "hwdraw.hpp"
-#include "at1/wgpu_effect.hpp"
+#include "at1/vulkan_effect.hpp"
 #include "at1/effect_trig.hpp"
 
 
 namespace ps2::renderer::gpu::hw {
 namespace {
-::at1::wgpu_scene::EffectRenderer authored_renderer;
+::at1::vulkan_scene::EffectRenderer authored_renderer;
 }
 bool authored_scene_init(At1HalDevice device) {
-    return authored_renderer.init(device,::at1::wgpu_scene::NearDepth::large,
-        ::at1::wgpu_scene::Interpolation::enabled);
+    return authored_renderer.init(device,::at1::vulkan_scene::NearDepth::large,
+        ::at1::vulkan_scene::Interpolation::enabled);
 }
-::at1::wgpu_scene::EffectRenderer &scene_motion_renderer() noexcept { return authored_renderer; }
+::at1::vulkan_scene::EffectRenderer &scene_motion_renderer() noexcept { return authored_renderer; }
 void authored_scene_device_reset() {
     scene_motion_capture(false);
     authored_renderer.reset();
 }
 
 bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_author::Group &group) {
-    namespace painter = ::at1::wgpu_scene;
+    namespace painter = ::at1::vulkan_scene;
     if (group.surfaces.empty()) return false;
     const auto &clip=group.surfaces.front().clip;
     if (!target.generation || clip.width!=target.logical_w || clip.height!=target.logical_h) return false;

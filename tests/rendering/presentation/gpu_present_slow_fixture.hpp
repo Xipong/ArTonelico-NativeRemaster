@@ -10,7 +10,7 @@ TestClock::time_point wrapped_now() noexcept {
     return t ? TestClock::time_point(std::chrono::nanoseconds(t)) : real_now();
 }
 
-namespace at1::wgpu_scene {
+namespace at1::vulkan_scene {
 // A typed replay, not the authored branch, is the controlled source.
 EffectRenderer::EffectRenderer() = default;
 EffectRenderer::~EffectRenderer() = default;
@@ -23,15 +23,15 @@ bool ScenePlayback::record_authored_sample(const EffectRenderer &,At1HalEncoder,
     scene_motion::Sample) const { std::abort(); }
 }
 namespace ps2::renderer::gpu::hw {
-::at1::wgpu_scene::EffectRenderer &scene_motion_renderer() noexcept {
-    static ::at1::wgpu_scene::EffectRenderer renderer;
+::at1::vulkan_scene::EffectRenderer &scene_motion_renderer() noexcept {
+    static ::at1::vulkan_scene::EffectRenderer renderer;
     return renderer;
 }
 }
 
 namespace fake {
 using namespace ps2::renderer::gpu;
-namespace scene=at1::wgpu_scene;
+namespace scene=at1::vulkan_scene;
 std::uintptr_t next_texture=100, scene_group=81;
 bool slow_fixture=false;
 std::vector<double> sampled_alphas;

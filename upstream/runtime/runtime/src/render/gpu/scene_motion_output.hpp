@@ -14,18 +14,18 @@ namespace ps2::renderer::gpu {
 // remains exclusive until both MotionPresenter and the GPU reader release it.
 // Neither publish, prepare, nor claim operates on a surface or pointer ACK.
 class SceneMotionOutput {
-    using Target = ::at1::wgpu_scene::HeldSceneTarget;
-    using Fence = ::at1::wgpu_scene::MotionFence;
-    using Source = ::at1::wgpu_scene::MotionSource;
-    using Slot = ::at1::wgpu_scene::MotionSlot;
-    using Renderer = ::at1::wgpu_scene::EffectRenderer;
+    using Target = ::at1::vulkan_scene::HeldSceneTarget;
+    using Fence = ::at1::vulkan_scene::MotionFence;
+    using Source = ::at1::vulkan_scene::MotionSource;
+    using Slot = ::at1::vulkan_scene::MotionSlot;
+    using Renderer = ::at1::vulkan_scene::EffectRenderer;
     struct ReleaseEncoder { void operator()(At1HalEncoder e) const { draw_trace::release(e); } };
     struct ReleaseCommands { void operator()(At1HalCommandBuffer c) const { draw_trace::release(c); } };
 public:
-    static constexpr unsigned max_chunks=::at1::wgpu_scene::MotionScene::max_encoder_count;
+    static constexpr unsigned max_chunks=::at1::vulkan_scene::MotionScene::max_encoder_count;
     using Encoder = std::unique_ptr<std::remove_pointer_t<At1HalEncoder>,ReleaseEncoder>;
     using Commands = std::unique_ptr<std::remove_pointer_t<At1HalCommandBuffer>,ReleaseCommands>;
-    using Receipt = ::at1::wgpu_scene::MotionRecording;
+    using Receipt = ::at1::vulkan_scene::MotionRecording;
     using Lease = Target::Lease;
     struct Recording {
         Lease target; // outlives the unsubmitted encoder
@@ -35,7 +35,7 @@ public:
         explicit operator bool() const noexcept { return bool(receipt); }
     };
     explicit SceneMotionOutput(At1HalDevice device) : device_(device), presenter_(device) {}
-    bool publish(const Source &source, ::at1::wgpu_scene::MotionScene::Lease scene, bool link_previous=true) {
+    bool publish(const Source &source, ::at1::vulkan_scene::MotionScene::Lease scene, bool link_previous=true) {
         if (!presenter_.publish(source,std::move(scene),link_previous)) { reset(); return false; }
         left_=std::move(right_);
         right_=source;
@@ -43,7 +43,7 @@ public:
         return true;
     }
     bool publish(const Source &source, const Renderer &renderer,
-                 const ::at1::wgpu_scene::AuthoredPose &pose, const ::at1::effect_author::Group &group,
+                 const ::at1::vulkan_scene::AuthoredPose &pose, const ::at1::effect_author::Group &group,
                  ::at1::hse_source::Opacity opacity) {
         if (!presenter_.publish(source,renderer,pose,group,opacity)) { reset(); return false; }
         left_=std::move(right_);
@@ -81,19 +81,19 @@ public:
             auto desc=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
             desc.size={layout.width,layout.height,1};
             desc.mipLevelCount=desc.sampleCount=1;
-            desc.format=::at1::wgpu_scene::Painter::color_format;
+            desc.format=::at1::vulkan_scene::Painter::color_format;
             desc.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopySrc|
                 At1HalTextureUsage_CopyDst|At1HalTextureUsage_StorageBinding;
             using Texture=std::unique_ptr<std::remove_pointer_t<At1HalTexture>,decltype(&at1HalTextureRelease)>;
             Texture color(nullptr,at1HalTextureRelease),depth(nullptr,at1HalTextureRelease);
             const auto create=[&] {
                 color.reset(at1HalDeviceCreateTexture(device_,&desc));
-                desc.format=::at1::wgpu_scene::Painter::depth_format;
+                desc.format=::at1::vulkan_scene::Painter::depth_format;
                 desc.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst;
                 depth.reset(at1HalDeviceCreateTexture(device_,&desc));
                 return bool(color) && bool(depth);
             };
-            // Check non-null WGPU error handles before querying properties.
+            // Allocation failure leaves the published source targets intact.
             if (!(guard ? guard(create) : create())) break;
             const auto bind=[&] {
                 if (!next_generation_) return false;
@@ -145,7 +145,7 @@ public:
     Target::Lease claim_ordered(const Slot &slot, Fence exact_tail) noexcept {
         return presenter_.take_ordered(slot,exact_tail);
     }
-    std::optional<::at1::wgpu_scene::MotionCamera> claimed_camera(const Slot &slot) const noexcept {
+    std::optional<::at1::vulkan_scene::MotionCamera> claimed_camera(const Slot &slot) const noexcept {
         return presenter_.claimed_camera(slot);
     }
     std::optional<::at1::scene_motion::Sample> claimed_sample(const Slot &slot) const noexcept {
@@ -195,7 +195,7 @@ private:
         return nullptr;
     }
     At1HalDevice device_;
-    ::at1::wgpu_scene::MotionPresenter presenter_;
+    ::at1::vulkan_scene::MotionPresenter presenter_;
     Source left_,right_;
     // Last visible, outstanding GPU reader, and the next optional draw.
     std::array<Bank,3> banks_{};

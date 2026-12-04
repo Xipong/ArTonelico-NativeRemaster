@@ -191,7 +191,7 @@ class ExportTests(unittest.TestCase):
             put(self.mingw, name, 'invented SDK license')
         put(self.sdl, 'include/SDL2/SDL.h', 'invented SDL license')
         for name in ('LICENSE.MIT', 'LICENSE.APACHE', 'NOTICE'):
-            put(self.notices, name, 'invented reviewed wgpu license/notice fixture')
+            put(self.notices, name, 'invented reviewed vulkan license/notice fixture')
         for path, (_, _, magic, _) in zip(self.ru_inputs, port.RU_PACKAGES):
             # These fixtures prove ZIP mechanics only, not package semantics.
             put(path.parent, path.name, magic + b'invented source/translation')

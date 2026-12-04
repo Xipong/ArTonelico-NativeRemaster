@@ -164,8 +164,8 @@ static void plain_retail_test(Resources &res,recipe::Source src,
             std::abort();
         }
         equal_plain_group(*compiled,*observed.group);
-#ifdef AT1_PLAIN_FAMILY_WGPU
-        at1_wave_family_wgpu_compare(*observed.group,*compiled,mode,0);
+#ifdef AT1_PLAIN_FAMILY_VULKAN
+        at1_wave_family_vulkan_compare(*observed.group,*compiled,mode,0);
 #endif
         for (const auto &pass:compiled->passes) if (const auto *draw=std::get_if<model::SurfaceDraw>(&pass))
             for (const auto &sprite:expanded_surface(*draw).sprites) { if (sprite.culled) ++culled; else ++visible; }
@@ -197,7 +197,7 @@ static void plain_retail_test(Resources &res,recipe::Source src,
         put(input.effect,256,std::uint64_t{0x1000000000000017}|flags);
         put(input.effect,88,std::int32_t{-17});
         input.effect[184]=91; input.effect[185]=23; input.effect[186]=137;
-#ifdef AT1_PLAIN_FAMILY_WGPU
+#ifdef AT1_PLAIN_FAMILY_VULKAN
         // Keep all retained source layers visibly active, including the two
         // survivors after the subtype-15 negative-phase filter. This makes
         // original order and material semantics observable in pixel readback.
@@ -262,9 +262,9 @@ static void plain_retail_test(Resources &res,recipe::Source src,
             std::abort();
         }
         equal_plain_group(*compiled,*observed.group);
-#ifdef AT1_PLAIN_FAMILY_WGPU
+#ifdef AT1_PLAIN_FAMILY_VULKAN
         if (((mode==1 && subtype==2) || (mode==13 && subtype==15)) && (flags==0x500 || flags==0x700))
-            at1_wave_family_wgpu_compare(*observed.group,*compiled,mode,subtype);
+            at1_wave_family_vulkan_compare(*observed.group,*compiled,mode,subtype);
 #endif
         ++layered_cases;
     }

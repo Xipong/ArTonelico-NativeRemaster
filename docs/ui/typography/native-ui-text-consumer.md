@@ -135,7 +135,7 @@ The [AOT CPU witness](../../../tests/test_native_ui_text.py) checks source hide/
 
 A dialogue body uses the same immutable native queue contract as field, System, Items and speaker labels. The source owner captures the target lease before publishing glyph instances; queued ink can retain that attachment after another target becomes current. The consumer uses the attachment's fitted projection with the captured positions, coverage and clipping. The request has no per-draw synchronous receipt or GPU-idle wait. Measure Windows presentation timing separately with readback disabled.
 
-The [native dialogue check](../../../tests/rendering/presentation/run_native_motion_prefix_wgpu.py)
+The [native dialogue check](../../../tests/rendering/presentation/run_native_motion_prefix_vulkan.py)
 checks the current and retained Vulkan attachments through explicit native
 surface owners. The `qhd-portrait-dialogue` case verifies both dialogue sides,
 retained pixels and pointer geometry. In Windows, collect
@@ -152,7 +152,7 @@ ink, and the canvas leaves scene depth intact. If an ink tile cannot be
 retained, the normal source draw succeeds and the optional motion recipe
 is unavailable for that source.
 
-`tests/run_qmap_apron_wgpu.py --dialogue-motion-only` compares all five
+`tests/run_qmap_apron_vulkan.py --dialogue-motion-only` compares all five
 interior poses with separately drawn controls in CT24 and CT32, including a
 later foreground draw and forced ink-allocation refusal. Windows presentation timing is measured separately.
 

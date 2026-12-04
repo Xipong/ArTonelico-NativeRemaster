@@ -18,7 +18,7 @@ import tarfile
 import io
 
 ROOT = Path(__file__).resolve().parents[1]
-RUNNER = Path('tests/rendering/presentation/run_native_motion_prefix_wgpu.py')
+RUNNER = Path('tests/rendering/presentation/run_native_motion_prefix_vulkan.py')
 
 
 def digest(data):
@@ -63,7 +63,7 @@ def main():
     if out.is_relative_to(ROOT):
         parser.error('--out must be outside the source checkout')
     out.mkdir(parents=True, exist_ok=False)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_', 'WGPU_', 'VK_'))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_', 'VK_'))}
     env.update(CXX=args.cxx, AT1_LINUX_VULKAN_ROOT=str(sdk), PS2_GPU_BACKEND='vulkan',
                PS2_GPU_SUBMIT_THREAD='0', PS2_TILE_THREAD='0', PS2_RENDER_PERCENT='100')
     if args.vulkan_icd:

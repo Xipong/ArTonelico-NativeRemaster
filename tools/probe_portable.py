@@ -209,7 +209,7 @@ def retain_frame_timing(source: Path, saved: Path, frames: int, generated: list[
 def present_capture_info(path: Path, frame: int) -> dict:
     with path.open('rb') as source:
         magic, metadata, dimensions, depth = (source.readline(256).rstrip(b'\n') for _ in range(4))
-        fields = re.fullmatch(rb'# native-wgpu-drawable source_frame=(\d+) source=(\d+)x(\d+) viewport=(\d+),(\d+),(\d+),(\d+) blit_flags=0x([0-9a-fA-F]{1,8})', metadata)
+        fields = re.fullmatch(rb'# native-vulkan-drawable source_frame=(\d+) source=(\d+)x(\d+) viewport=(\d+),(\d+),(\d+),(\d+) blit_flags=0x([0-9a-fA-F]{1,8})', metadata)
         extent = re.fullmatch(rb'(\d+) (\d+)', dimensions)
         if magic != b'P6' or not fields or not extent or depth != b'255':
             raise ValueError(f'invalid native drawable header: {path.name}')
@@ -242,7 +242,7 @@ def retain_motion_witness(data: Path, out: Path, interval: tuple[int, int]) -> d
             (value['window_hud'] == 'frozen-held' and gap != 2) or
             not 0 < n < d or not 1 <= w <= 8192 or not 1 <= h <= 8192 or ((4*w+255)&~255)*h > 32<<20):
         raise ValueError('motion witness tokens, fraction, slot or texture extent refused')
-    header = f'P6\n# native-wgpu-scene-before-window-hud\n{w} {h}\n255\n'.encode('ascii')
+    header = f'P6\n# native-vulkan-scene-before-window-hud\n{w} {h}\n255\n'.encode('ascii')
     images = [data / f'motion-{kind}.ppm' for kind in ('left', 'middle', 'right')]
     digests = {}
     for path in images:
@@ -268,7 +268,7 @@ def native_failure_lines(text: str, *, include_notices: bool = True) -> list[str
     messages = re.compile(r'^(?:\[crash\] |\[ee\] session aborted:|'
                           r'\[gpu\] (?:terminal device loss:|terminal surface present failure:|'
                           + notices + r'fatal error \d+:)|'
-                          r'Error in (?:at1Hal|wgpu)\w+:|[ \t]+(?:Parent device is lost|Not enough memory left\.)\s*$)')
+                          r'Error in at1Hal\w+:|[ \t]+(?:Parent device is lost|Not enough memory left\.)\s*$)')
     return [line.strip()[:512] for line in text.splitlines() if messages.match(line)][-12:]
 
 

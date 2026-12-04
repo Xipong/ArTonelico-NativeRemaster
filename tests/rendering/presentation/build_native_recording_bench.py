@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the retained-World CPU recording benchmark from revision-matched fixture objects.
 
-First build run_native_motion_prefix_wgpu.py --optimize --build-only for the
+First build run_native_motion_prefix_vulkan.py --optimize --build-only for the
 selected source tree. This command reuses those supporting objects and builds
 only the benchmark translation unit. The selected tree must contain the
 native-pc-batching fixture. AT1_LINUX_VULKAN_ROOT identifies the same HAL SDK.
@@ -35,7 +35,7 @@ def main():
     runtime = root / 'upstream/runtime/runtime'
     gpu = runtime / 'src/render/gpu'
     engine = root / 'upstream/runtime/engine'
-    fixture = root / 'tests/rendering/presentation/native_motion_prefix_wgpu.cpp'
+    fixture = root / 'tests/rendering/presentation/native_motion_prefix_vulkan.cpp'
     flags = ['-std=c++20', '-O2', '-UNDEBUG', '-ffp-contract=off', '-DPS2_GPU',
              '-ffunction-sections', '-fdata-sections', '-pthread',
              '-DAT1_BENCH_FIXTURE="' + str(fixture) + '"',
@@ -50,7 +50,7 @@ def main():
     observers = sorted(set(re.findall(r'\b__real_(at1Hal\w+)\b', undefined)))
     names = ('at1_hd_textures', 'authored_painter', 'boundaries', 'hse_geometry', 'material_pipeline',
              'motion_presenter', 'scene_motion', 'scene_renderer', 'shaders', 'texture_resource_manager',
-             'wgpu_effect', 'wgpu_scene', 'wgpu_scene_playback')
+             'vulkan_effect', 'vulkan_scene', 'vulkan_scene_playback')
     support = [(objects / (name + '.o')).resolve(strict=True) for name in names]
     subprocess.run([args.compiler, obj, *support, '-Wl,--gc-sections',
                     *['-Wl,--wrap=' + name for name in observers], '-pthread', library,
@@ -59,7 +59,7 @@ def main():
     tracked = ('upstream/runtime/runtime/src/render/gpu/hwdraw.cpp',
                'upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl',
                'upstream/runtime/runtime/src/render/gpu/native_parameter_arena.hpp',
-               'tests/rendering/presentation/native_motion_prefix_wgpu.cpp',
+               'tests/rendering/presentation/native_motion_prefix_vulkan.cpp',
                'tests/rendering/materials/native_pc_batching_pixels.inc')
     revision = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=root, text=True, capture_output=True)
     manifest = dict(head=revision.stdout.strip() if revision.returncode == 0 else None,

@@ -253,7 +253,7 @@ retail ELF. Эталон сравнивает весь CPU, RAM/stack и пор�
 их восстановление посреди кадра и сброс при новой lifetime.
 
 `native-display-surfaces` в
-[`run_native_motion_prefix_wgpu.py`](../../../tests/rendering/presentation/run_native_motion_prefix_wgpu.py)
+[`run_native_motion_prefix_vulkan.py`](../../../tests/rendering/presentation/run_native_motion_prefix_vulkan.py)
 проверяет нативные цветовые и depth planes, переключение банков, сохранение
 при отключённой очистке, COW и смену lifetime. Эти компонентные проверки не
 измеряют физический scanout, скорость PLAYER или плавность кампании.

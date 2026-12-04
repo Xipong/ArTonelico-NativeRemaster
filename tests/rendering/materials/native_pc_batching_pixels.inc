@@ -136,7 +136,7 @@ void retained_descriptors() {
         "next original distinct material descriptors",3,camera_shift);
     const auto right=take_world_capture(recipes.front().source.frame);
     const auto staging=make_gen(width,height,width,height);
-    const auto output=::at1::wgpu_scene::HeldSceneTarget::retain({picture_layout,width,height},picture_layout,
+    const auto output=::at1::vulkan_scene::HeldSceneTarget::retain({picture_layout,width,height},picture_layout,
         staging->color,staging->depth,0xffffffu);
     need(bool(output),"retain multi-material motion target");
     const auto sample=[&](::at1::scene_motion::Sample phase) {

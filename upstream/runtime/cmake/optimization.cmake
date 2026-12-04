@@ -1,4 +1,4 @@
-# Player optimization only. Translators and external SDL/WGPU archives keep
+# Player optimization only. Translators and external SDL/native HAL archives keep
 # their own build configuration. Never change floating-point or CPU ISA policy.
 include_guard(GLOBAL)
 

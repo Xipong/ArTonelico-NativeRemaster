@@ -58,7 +58,7 @@ int recording_benchmark(int argc,char **argv) {
     append(frame,left);
     auto next=frame;next.identity=std::make_shared<const unsigned>(0);next.picture=2;
     next.world_nodes.clear();next.actions.clear();append(next,right);
-    const auto output=::at1::wgpu_scene::HeldSceneTarget::retain({0x504342,width,height},0x504342,
+    const auto output=::at1::vulkan_scene::HeldSceneTarget::retain({0x504342,width,height},0x504342,
         staging->color,staging->depth,0xffffffu);
     need(bool(output),"benchmark retained target");
     auto preparation=at1HalBeginEncoding(g_device);

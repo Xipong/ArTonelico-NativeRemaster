@@ -1,10 +1,10 @@
 #pragma once
 
 #include "at1/effect_author.hpp"
-#include "at1/wgpu_hse.hpp"
+#include "at1/vulkan_hse.hpp"
 #include <map>
 
-namespace at1::wgpu_scene {
+namespace at1::vulkan_scene {
 
 // All views/materials remain owned by the session or the scene generation.
 // The main scene (index 0) is already populated; effect surfaces must be
@@ -151,4 +151,4 @@ private:
     unsigned vertex_misses{}, vertex_skip{};
 };
 
-} // namespace at1::wgpu_scene
+} // namespace at1::vulkan_scene

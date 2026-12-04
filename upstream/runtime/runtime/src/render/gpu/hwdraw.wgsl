@@ -1899,7 +1899,7 @@ fn shade(in: VOut) -> Shaded {
     } else if (raster.bmode == 4u) {
         let dst = vec3<i32>(round(textureLoad(dst_tex, vec2<i32>(in.pos.xy), 0).rgb * 255.0));
         let src = vec3<i32>(r, g, bl);
-        // As is the shaded GS value, not the clamped WebGPU blend factor.
+        // As is the shaded GS value, not the clamped Vulkan blend factor.
         // Shift the signed difference before clamping the final RGB.
         levels = vec3<f32>(clamp(dst + (((src - dst) * a) >> vec3<u32>(7u)), vec3<i32>(0), vec3<i32>(255)));
     } else if (raster.bmode != 0u) {

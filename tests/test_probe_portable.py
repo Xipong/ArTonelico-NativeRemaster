@@ -240,7 +240,7 @@ def test_ru_public_entrypoint_requires_observed_translated_ui(configured,draw,me
 def test_present_capture_requires_matching_source_token_and_drawable(tmp_path):
     target = tmp_path/'present_00120.ppm'
     rgb = bytes(range(18))
-    data = b'P6\n# native-wgpu-drawable source_frame=120 source=640x448 viewport=1,0,2,2 blit_flags=0xC0000004\n3 2\n255\n'+rgb
+    data = b'P6\n# native-vulkan-drawable source_frame=120 source=640x448 viewport=1,0,2,2 blit_flags=0xC0000004\n3 2\n255\n'+rgb
     target.write_bytes(data)
     assert module.present_capture_info(target, 120) == {
         'source_frame':120, 'source_size':[640,448], 'viewport':[1,0,2,2], 'size':[3,2], 'blit_flags':'0xc0000004'}
@@ -495,7 +495,7 @@ def test_held_world_witness_accepts_distinct_slot_eleven(tmp_path):
     data.mkdir()
     for index, case in enumerate(('left', 'middle', 'right')):
         (data / f'motion-{case}.ppm').write_bytes(
-            b'P6\n# native-wgpu-scene-before-window-hud\n1 1\n255\n' + bytes((index, 0, 0)))
+            b'P6\n# native-vulkan-scene-before-window-hud\n1 1\n255\n' + bytes((index, 0, 0)))
     path = data / 'motion-witness.json'
     payload = {'format': 'at1-motion-witness-v1', 'presented': True, 'stage': 'native-scene-before-window-hud',
                'window_hud': 'frozen-held', 'left': 60, 'right': 62, 'slot': 11,

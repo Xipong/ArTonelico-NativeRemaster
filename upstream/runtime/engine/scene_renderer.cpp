@@ -10,7 +10,7 @@
 #include <functional>
 #include <string_view>
 
-namespace at1::wgpu_scene {
+namespace at1::vulkan_scene {
 namespace {
 using namespace effect_author;
 constexpr std::uint32_t max_vertices=256*1024;
@@ -705,4 +705,4 @@ std::optional<EffectPlan> SceneRenderer::compile_direct(const effect_author::Gro
     return compile_scene_impl(source,targets,images,trig,author_indices);
 }
 
-} // namespace at1::wgpu_scene
+} // namespace at1::vulkan_scene

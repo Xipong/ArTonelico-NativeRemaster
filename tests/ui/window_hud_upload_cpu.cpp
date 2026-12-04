@@ -1,4 +1,4 @@
-// Production GPU staging, with an in-memory WebGPU transport. No real GPU.
+// Production GPU staging, with an in-memory Vulkan transport. No real GPU.
 #include <at1/hal.h>
 #include "at1_window_ui.hpp"
 #include <atomic>

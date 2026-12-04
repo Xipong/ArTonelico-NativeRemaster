@@ -158,7 +158,7 @@ struct ImageQuad {
     std::optional<Source> source{};
 };
 // The scene camera transforms authored mesh positions without a perspective
-// divide. WGPU owns clipping and interpolation; resource IDs remain local to
+// divide. Vulkan owns clipping and interpolation; resource IDs remain local to
 // the group. Ordered material subsets can share the immutable geometry.
 struct MeshVertex {
     std::array<float,4> clip{}; // X, Y, Z, W, before the target's aspect aperture

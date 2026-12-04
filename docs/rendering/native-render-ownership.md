@@ -19,7 +19,7 @@
 | Очередь | `renderer.cpp`, `scene_stream.hpp`, `queue.hpp` | Типизированные FIFO-слоты удерживают ресурсы до потребления маркера; заполнение ждёт освобождения конкретного слота, обычное потребление не будит автора |
 | GPU-геометрия | `hwdraw.cpp`, `hwdraw.wgsl` | Постоянные локальные атрибуты и индексы, GPU-трансформация, проекция, source clipping, аппаратная D32-глубина и материалы |
 | Материалы World | `native_pc_material.hpp` | Нативные blend, coverage и depth intentions; отдельные эффекты с реальной зависимостью от destination |
-| HSE, спрайты и волны | `engine/scene_renderer.cpp`, `wgpu_scene.cpp`, `material_pipeline.cpp` | Общие постоянные quad/strip meshes, исходные параметры позы и эффекта, обновление только изменившихся uniform ranges |
+| HSE, спрайты и волны | `engine/scene_renderer.cpp`, `vulkan_scene.cpp`, `material_pipeline.cpp` | Общие постоянные quad/strip meshes, исходные параметры позы и эффекта, обновление только изменившихся uniform ranges |
 | Промежуточные кадры | `OrderedSceneFrame`, `MotionScene`, `MotionPresenter` | Удерживаемая упорядоченная сцена, выборка камеры и динамического состояния, отдельные color/depth targets и сроки показа |
 | Текстуры | `at1_texture_construction_source.hpp`, `at1_texture_manager.hpp`, `at1_hip_textures.hpp`, `native_image_resources.hpp`, `native_image_binding.hpp`, `native_texture_cache.hpp` | Исходные image/mip/palette IDs, неизменяемые revisions, resident stock/HD images и leases записанных кадров. Шесть TIM-конструкторов и преобразование палитры FONT01 при cold start сохраняют исходные CPU allocation/conversion и channel/alpha math. Initial image и palette banks публикуются прямо; готовность, retire и повторное использование принадлежат нативному владельцу, без VRAM allocation, LRU, SDK envelope, TEXFLUSH и DMA |
 | Основной дисплей | `at1_display_resources.hpp`, `at1_display_source.hpp` | Две цветовые Surface ID, общая Depth ID, исходный bank switch и типизированная очистка |
@@ -34,7 +34,7 @@ Vulkan 1.3+. Игровые идентификаторы и материалы �
 HAL получает явные ресурсы, зависимости и draw/dispatch. Шейдеры проходят
 Naga → SPIR-V, graphics pipelines используют dynamic rendering. Поддерживаемые
 форматы, usages и пределы проверяются явно; реализация не сохраняет весь
-набор возможностей или правила WebGPU ради совместимости.
+набор возможностей или правила Vulkan ради совместимости.
 
 Устройство создаётся одной операцией для выбранной поверхности. Физический GPU
 и его очередь принадлежат устройству; вызывающие подсистемы не удерживают
@@ -372,9 +372,9 @@ canvas; transfer/CLUT/resolve shader и raw command execution удалены.
 
 ## Проверка
 
-- [`test_native_pc_material.py`](../../tests/rendering/materials/test_native_pc_material.py) проверяет независимую blend/coverage/depth арифметику. `run_native_motion_prefix_wgpu.py native-pc-materials` отправляет source-owned WorldDraw через штатный renderer и сравнивает RGBA/D32 с независимым эталоном, включая усиленный tint, core/fringe, порядок слоёв, depth ties и промежуточную камеру. `native-depth-owner` проверяет отложенный экспорт и переиспользование raw scratch.
+- [`test_native_pc_material.py`](../../tests/rendering/materials/test_native_pc_material.py) проверяет независимую blend/coverage/depth арифметику. `run_native_motion_prefix_vulkan.py native-pc-materials` отправляет source-owned WorldDraw через штатный renderer и сравнивает RGBA/D32 с независимым эталоном, включая усиленный tint, core/fringe, порядок слоёв, depth ties и промежуточную камеру. `native-depth-owner` проверяет отложенный экспорт и переиспользование raw scratch.
 - [Qmap и пол](widescreen/native-scene-side-clip.md), [HiP](scene/model-resource-lifetime.md) и [HSE/частицы](hse/ordered-pose-handoff.md): исходные авторы, продолжения, dirty/free/reuse и сравнение RGBA/depth с независимой арифметикой.
-- [`test_scene_transport.py`](../../tests/test_scene_transport.py) и [`test_native_resource_runtime.py`](../../tests/rendering/resources/test_native_resource_runtime.py): порядок доставки, итоговые байты и время жизни загрузок. [`test_engine_scene_material_wgpu.py`](../../tests/rendering/materials/test_engine_scene_material_wgpu.py) проверяет цвет и глубину через реальный readback, [`test_pc_scene_pabe.py`](../../tests/rendering/materials/test_pc_scene_pabe.py) — PABE.
+- [`test_scene_transport.py`](../../tests/test_scene_transport.py) и [`test_native_resource_runtime.py`](../../tests/rendering/resources/test_native_resource_runtime.py): порядок доставки, итоговые байты и время жизни загрузок. [`test_engine_scene_material_vulkan.py`](../../tests/rendering/materials/test_engine_scene_material_vulkan.py) проверяет цвет и глубину через реальный readback, [`test_pc_scene_pabe.py`](../../tests/rendering/materials/test_pc_scene_pabe.py) — PABE.
 - `--scene-audit`: `native` обозначает выбор готовой нативной цели. Метки аудита не считают draw, completion или аппаратный scanout.
 
 В [игровом прогоне](../testing/native-player-baseline.md) отдельно измеряются интервалы исходных кадров при 60 Гц и успешные показы с интерполяцией при 360 Гц рантайма. Физическая развёртка и FreeSync проверяются на активном дисплее.

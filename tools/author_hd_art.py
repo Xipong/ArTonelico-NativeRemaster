@@ -306,7 +306,7 @@ def generate_witness(args):
              "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
              "-Wno-missing-field-initializers"]
     includes = (gpu, runtime / "src", runtime / "include", runtime.parent / "engine/include", PROJECT / "native",
-                PROJECT / "tests", args.wgpu_include)
+                PROJECT / "tests", args.hal_include)
     env = {key: value for key, value in os.environ.items() if not key.startswith("PS2_")}
     env["PS2_GPU_SUBMIT_THREAD"] = "0"
     output = args.output.resolve()
@@ -369,7 +369,7 @@ def main(argv=None):
     witness.add_argument("--asset", required=True)
     witness.add_argument("--output", type=Path, required=True)
     witness.add_argument("--cxx", default="clang++")
-    witness.add_argument("--wgpu-include", type=Path, default=PROJECT / "native/hal/include")
+    witness.add_argument("--hal-include", type=Path, default=PROJECT / "native/hal/include")
 
     args = parser.parse_args(argv)
     try:

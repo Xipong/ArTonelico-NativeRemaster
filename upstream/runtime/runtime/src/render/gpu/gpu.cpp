@@ -584,7 +584,7 @@ Why g_why = kWhyFlush;
 std::uint32_t g_why_runs[kWhys] = {}, g_why_prims[kWhys] = {};
 const bool g_batch_log = std::getenv("PS2_BATCH_LOG") != nullptr;
 const unsigned long long g_batch_log_frame = std::getenv("PS2_BATCH_LOG") ? std::strtoull(std::getenv("PS2_BATCH_LOG"), nullptr, 10) : 0;  // >1: print every "drawn-under" end of that frame
-// PS2_GPU_WGPU_TIME=<frames>: the drawing thread's time inside each kind of wgpu call (wall clock, so the waits show as waits), and the
+// AT1_VULKAN_CPU_TRACE_FRAMES=<frames>: the drawing thread's time inside each kind of vulkan call (wall clock, so the waits show as waits), and the
 // calls, per frame, printed every <frames> vblanks (default 300). Off: one predictable branch per call site.
 namespace wt {
 enum Kind { kEncoder, kBeginPass, kSetPipeline, kSetGroup, kDispatch, kEndPass, kRenderPass, kFinish, kSubmit, kWrite, kPoll, kAcquire, kPresent,
@@ -595,7 +595,7 @@ const char *const kName[kKinds] = {"create encoder", "begin compute pass", "set 
 std::uint64_t g_post_ns = 0, g_post_jobs = 0;  // the submit thread's totals at the block's start (post::State)
 bool post_totals(std::uint64_t &ns, std::uint64_t &jobs);
 const unsigned g_every = [] {
-    const char *v = std::getenv("PS2_GPU_WGPU_TIME");
+    const char *v = std::getenv("AT1_VULKAN_CPU_TRACE_FRAMES");
     return v ? std::max(1u, static_cast<unsigned>(std::strtoul(v, nullptr, 10) ? std::strtoul(v, nullptr, 10) : 300)) : 0u;
 }();
 const bool g_on = g_every != 0;
@@ -674,7 +674,7 @@ void frame() {
         sum += static_cast<double>(g_ns[k]) / 1e6 / f;
         sum_cpu += kClocked[k] ? static_cast<double>(g_cpu[k]) / rate / 1e6 / f : static_cast<double>(g_ns[k]) / 1e6 / f;
     }
-    std::fprintf(stderr, "[wgpu-time] %u vblanks: %.2f ms a vblank, thread processor %.2f ms, in wgpu %.3f ms (processor %.3f), own work %.2f ms, %.1f submits, %.0f KiB written;",
+    std::fprintf(stderr, "[vulkan-time] %u vblanks: %.2f ms a vblank, thread processor %.2f ms, in vulkan %.3f ms (processor %.3f), own work %.2f ms, %.1f submits, %.0f KiB written;",
                  g_every, wall, thread, sum, sum_cpu, thread - sum_cpu, static_cast<double>(g_submits) / f, static_cast<double>(g_bytes) / 1024.0 / f);
     for (int k = 0; k < kKinds; ++k) {
         if (!g_calls[k]) continue;
@@ -903,7 +903,7 @@ struct State {
     static constexpr std::uint32_t working=1, notify_render=2;
     std::atomic<std::uint32_t> busy{0};
     Job job;
-    std::atomic<std::uint64_t> ns{0}, jobs{0};  // the thread's time in jobs, for PS2_GPU_WGPU_TIME
+    std::atomic<std::uint64_t> ns{0}, jobs{0};  // the thread's time in jobs, for AT1_VULKAN_CPU_TRACE_FRAMES
 };
 State *g_state = nullptr;  // made at the first hand-over and never freed (a detached thread may still wait on it at exit)
 void (*render_wake)(){}; // render owner only; copied into each native job
@@ -1667,7 +1667,7 @@ At1HalDescriptorSet make_blit_group(At1HalTextureView texture) {
     return at1HalDeviceCreateDescriptorSet(g_device,&descriptor);
 }
 
-using MotionFence = ::at1::wgpu_scene::MotionFence;
+using MotionFence = ::at1::vulkan_scene::MotionFence;
 bool motion_window_aperture(const RetainedPicture &,const RetainedPicture &,at1::ui_coordinates::DisplayMetrics);
 bool motion_window_pair(const RetainedPicture &,const RetainedPicture &,at1::ui_coordinates::DisplayMetrics);
 namespace motion {
@@ -1878,7 +1878,7 @@ void publish() try {
                 held_world={};
         last_interior={};
         last_interior_target.reset();
-        std::array<::at1::wgpu_scene::HeldWorldSource,::at1::scene_motion::max_held_sources> transport{};
+        std::array<::at1::vulkan_scene::HeldWorldSource,::at1::scene_motion::max_held_sources> transport{};
         const auto display=at1::window_ui::display();
         const char *held_proof=nullptr;
         if (sealed.held_world_source) {
@@ -1905,7 +1905,7 @@ void publish() try {
             if (held_proof) { transport={};held_world={}; }
             else held_proof="matched";
         }
-        const ::at1::wgpu_scene::MotionSource source{sealed.picture,ns(deadline),next.fence,sealed.target,
+        const ::at1::vulkan_scene::MotionSource source{sealed.picture,ns(deadline),next.fence,sealed.target,
             ns(next.produced),picture.motion_timeline,transport};
         if (held_proof && trace(source.token)) [[unlikely]] {
             const auto &previous=output->right();
@@ -1918,8 +1918,8 @@ void publish() try {
                 (unsigned long long)previous.timeline.epoch,(unsigned long long)transport[0].timeline.epoch,
                 (unsigned long long)source.timeline.epoch,unsigned(previous.target && previous.target->disjoint(*source.target)));
         }
-        const ::at1::wgpu_scene::AuthoredPose pose{source.token,sealed.continuity,source.timeline.time_ns,source.target->layout(),
-            sealed.parts,::at1::wgpu_scene::TargetCoverage::complete};
+        const ::at1::vulkan_scene::AuthoredPose pose{source.token,sealed.continuity,source.timeline.time_ns,source.target->layout(),
+            sealed.parts,::at1::vulkan_scene::TargetCoverage::complete};
         // A late B is still an exact left endpoint, but cannot spend its own
         // transport turn on optional matching or allocation.
         const bool link_previous=PresentationClock::now()<deadline;
@@ -3095,7 +3095,7 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
             const auto capacity=[&](std::size_t bytes,std::size_t floor) {
                 if(!pooled)return bytes;
                 // Window UI validity bounds both requested sizes well below
-                // size_t max. Round up for amortized growth, but never past WGPU.
+                // size_t max. Round up for amortized growth, but never past Vulkan.
                 return std::size_t(std::min<std::uint64_t>(std::bit_ceil(std::max(bytes,floor)),limit));
             };
             gpu.draw_capacity=capacity(draw_bytes,256);gpu.atlas_capacity=capacity(atlas_bytes,1024);
@@ -5011,7 +5011,7 @@ bool scheduled_picture_available() {
 
 bool scheduled_picture_needs_present() {
     // Skipping a repeat must not suppress the first present, an acquire retry,
-    // or a distinct synthetic picture. No drain, WGPU call or clock read here.
+    // or a distinct synthetic picture. No drain, Vulkan call or clock read here.
     return g_delayed_count || !g_picture.revision || g_retained_presented.load(std::memory_order_acquire) != g_picture.revision ||
            g_presented_overlay_revision.load(std::memory_order_acquire)!=g_overlay_revision ||
            g_picture.capture_deadline != host_presentation::Clock::time_point{};
@@ -5276,7 +5276,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
         return PictureAdmission::no_work;
     }
     const bool spare=g_live_submissions.try_spare(/*refresh_completion=*/true);
-    ::at1::wgpu_scene::MotionSlot slot{&motion::output->right(),motion::completed(),pair.before,motion::ns(pair.shown),
+    ::at1::vulkan_scene::MotionSlot slot{&motion::output->right(),motion::completed(),pair.before,motion::ns(pair.shown),
         motion::ns(now),motion::ns(requested.deadline),motion::ns(requested.expires),true,requested.ordinal,
         std::chrono::duration_cast<std::chrono::nanoseconds>(lead).count(),false,false,requested.hz};
     const bool sources_ready=motion::output->left().sealed.reached_by(slot.completed) &&
@@ -5524,7 +5524,7 @@ bool pending_midpoint_turn() {
         !host_presentation::boundary.ready(now) ||
         !host_presentation::boundary.spare_before(now,pair.after_deadline) ||
         !g_live_submissions.try_spare(/*refresh_completion=*/true)) return false;
-    const ::at1::wgpu_scene::MotionSlot slot{&motion::output->right(),motion::completed(),pair.before,
+    const ::at1::vulkan_scene::MotionSlot slot{&motion::output->right(),motion::completed(),pair.before,
         motion::ns(pair.shown),motion::ns(now),motion::ns(pair.midpoint),motion::ns(pair.midpoint_expires),true,1};
     if (!motion::output->ready(slot)) return false;
     motion::midpoint.yielded=true;

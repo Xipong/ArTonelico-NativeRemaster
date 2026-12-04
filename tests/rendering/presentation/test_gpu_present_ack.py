@@ -253,9 +253,9 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
     def test_worker_timing_is_opt_in(self):
         for enabled in (False, True):
             with self.subTest(enabled=enabled), patch.dict(os.environ):
-                os.environ.pop('PS2_GPU_WGPU_TIME', None)
+                os.environ.pop('AT1_VULKAN_CPU_TRACE_FRAMES', None)
                 if enabled:
-                    os.environ['PS2_GPU_WGPU_TIME'] = '300'
+                    os.environ['AT1_VULKAN_CPU_TRACE_FRAMES'] = '300'
                 proc = self.run_case(self.binary, 1, 'canonical-worker-turn')
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 pattern = r'worker jobs=[1-9][0-9]*\b' if enabled else r'worker jobs=0\b'

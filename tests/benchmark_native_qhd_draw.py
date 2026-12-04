@@ -51,7 +51,7 @@ def archive(ref):
 
 
 def clean_env():
-    return {k: v for k, v in os.environ.items() if not k.upper().startswith(('PS2_', 'AT1_', 'WGPU_', 'VK_'))}
+    return {k: v for k, v in os.environ.items() if not k.upper().startswith(('PS2_', 'AT1_', 'VK_'))}
 
 
 def ps_quote(value):
@@ -76,8 +76,8 @@ def build(ref, data, args, work, bench, boundary):
     runtime = bound / RUNTIME / 'runtime'
     sources = [source, bounds, shader,
                *(bound / GPU / f'{name}.cpp' for name in ('hwdraw', 'at1_hd_textures', 'authored_painter')),
-               *(engine / f'{name}.cpp' for name in ('wgpu_scene', 'material_pipeline', 'texture_resource_manager',
-                                                     'wgpu_effect', 'scene_renderer', 'hse_geometry', 'scene_motion', 'wgpu_scene_playback', 'motion_presenter'))]
+               *(engine / f'{name}.cpp' for name in ('vulkan_scene', 'material_pipeline', 'texture_resource_manager',
+                                                     'vulkan_effect', 'scene_renderer', 'hse_geometry', 'scene_motion', 'vulkan_scene_playback', 'motion_presenter'))]
     windows = args.platform == 'windows'
     path = win if windows else str
     sdk = args.sdk
@@ -124,7 +124,7 @@ def run(binary, args, workload):
     if args.platform == 'windows':
         # Native env can contain PS2 knobs which WSL cannot see. Clear them
         # locally and avoid direct UNC EXE dispatch; neither needs host edits.
-        clear = "Get-ChildItem Env: | Where-Object { $_.Name -match '^(PS2_|AT1_|WGPU_|VK_)' } | Remove-Item"
+        clear = "Get-ChildItem Env: | Where-Object { $_.Name -match '^(PS2_|AT1_|VK_)' } | Remove-Item"
         local = settings | {'TEMP': win(runtime), 'TMP': win(runtime)}
         script = '; '.join(["$ErrorActionPreference='Stop'", clear, *[f'$env:{k}={ps_quote(v)}' for k, v in local.items()],
                             'Set-Location -LiteralPath ' + ps_quote(win(binary.parent)),
@@ -205,9 +205,9 @@ def main():
     archives = {ref: archive(ref) for ref in revisions}
 
     bench = PROGRAM.read_bytes()
-    boundary = (ROOT / 'tests/native_wgpu_boundaries.cpp').read_bytes()
+    boundary = (ROOT / 'tests/native_vulkan_boundaries.cpp').read_bytes()
     assert boundary.count(b'frame_count(){return 0;}') == 1
-    boundary = (b'#define AT1_NATIVE_WGPU_WITH_RENDERER\n#include <cstdint>\nextern std::uint64_t benchmark_source_id;\n' +
+    boundary = (b'#define AT1_NATIVE_VULKAN_WITH_RENDERER\n#include <cstdint>\nextern std::uint64_t benchmark_source_id;\n' +
                 boundary.replace(b'frame_count(){return 0;}', b'frame_count(){return benchmark_source_id;}') +
                 b'\nnamespace ps2 { unsigned video_options(){return 0;} namespace hitch { double thread_cpu_ms(){return 0;} } }\n')
     report: dict[str, Any] = dict(revisions=revisions, platform=args.platform, backend=args.backend, settings=SETTINGS,
@@ -215,7 +215,7 @@ def main():
                   benchmark_sha256=sha(bench), runner_sha256=sha(Path(__file__).read_bytes()),
                   boundary_sha256=sha(boundary), source_archives_sha256={ref: sha(data) for ref, data in archives.items()},
                   compiler=read_cmd(*shlex.split(args.cxx), '--version').decode(),
-                  wgpu_sha256=sha((args.sdk / ('lib/at1_vulkan_hal.dll' if windows else 'lib/libat1_vulkan_hal.so')).read_bytes()),
+                  vulkan_sha256=sha((args.sdk / ('lib/at1_vulkan_hal.dll' if windows else 'lib/libat1_vulkan_hal.so')).read_bytes()),
                   measurements=[])
     binaries = {ref: build(ref, archives[ref], args, Path(os.environ['AGENT_OBJ_DIR']) / ref[:12], bench, boundary)
                 for ref in revisions}

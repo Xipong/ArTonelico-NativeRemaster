@@ -1,4 +1,4 @@
-// Optional --bench-qhd mode in engine_scene_motion_wgpu. No surface, window,
+// Optional --bench-qhd mode in engine_scene_motion_vulkan. No surface, window,
 // game data or timed readback. Report one fence per image, not batch throughput.
 #ifdef NDEBUG
 #error "The motion fixture must run with its assertion oracles enabled."

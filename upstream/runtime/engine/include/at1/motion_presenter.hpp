@@ -1,9 +1,9 @@
 #pragma once
 #include <span>
 
-#include "at1/wgpu_scene_playback.hpp"
+#include "at1/vulkan_scene_playback.hpp"
 
-namespace at1::wgpu_scene {
+namespace at1::vulkan_scene {
 
 // Presentation ownership: immutable source leases, interior deadlines,
 // queue receipts and exclusive intermediate targets. Geometry evaluation
@@ -229,4 +229,4 @@ private:
     unsigned last_recorded_{}, last_claimed_{};
 };
 
-} // namespace at1::wgpu_scene
+} // namespace at1::vulkan_scene

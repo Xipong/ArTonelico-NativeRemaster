@@ -551,7 +551,7 @@ void draw_sample_telemetry(unsigned frame_id) {
     };
     publish_turn(left,before);publish_turn(right,after);
 
-    const auto target=::at1::wgpu_scene::HeldSceneTarget::retain({0x504357,width,height},0x504357,
+    const auto target=::at1::vulkan_scene::HeldSceneTarget::retain({0x504357,width,height},0x504357,
         staging->color,staging->depth,0xffffffu);
     need(bool(target),"retain telemetry sample target");
     const auto preparation=at1HalBeginEncoding(g_device);
@@ -678,7 +678,7 @@ void pooled_geometry_pixels() {
     hw::scene_world_retire_range(first_resource,topologies.size());
 
     const auto staging=make_gen(width,height,width,height);
-    const auto target=::at1::wgpu_scene::HeldSceneTarget::retain({picture_layout,width,height},picture_layout,
+    const auto target=::at1::vulkan_scene::HeldSceneTarget::retain({picture_layout,width,height},picture_layout,
         staging->color,staging->depth,0xffffffu);
     need(bool(target),"retain World geometry replay target");
     const auto sample=at1HalBeginEncoding(g_device);
@@ -1642,7 +1642,7 @@ void texture_motion() {
     const OrderedSceneFrame::WorldKey key{recipe0.source.lifetime,recipe0.source.instance};
     frame.world_nodes.emplace(key,left);frame.actions.emplace_back(left);
     auto next=frame;next.identity=std::make_shared<const unsigned>(0);next.picture=2;next.world_nodes.at(key)=right;
-    const auto output=::at1::wgpu_scene::HeldSceneTarget::retain({0x50434d,width,height},0x50434d,
+    const auto output=::at1::vulkan_scene::HeldSceneTarget::retain({0x50434d,width,height},0x50434d,
         staging->color,staging->depth,0xffffffu);
     need(bool(output),"retain PC material motion target");
     const auto sample=[&](::at1::scene_motion::Sample phase) {

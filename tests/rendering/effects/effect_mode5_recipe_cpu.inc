@@ -1,8 +1,8 @@
 // Mode 5 source witness. The HSE/TIM bytes are controlled valid format inputs;
 // the dispatch, actor rewriting, wave builders and projector are retail AOT.
 // This is differential source coverage, not a captured campaign scene.
-#ifdef AT1_MODE5_WGPU
-void at1_mode5_wgpu_compare(const model::Group &retail, const model::Group &native);
+#ifdef AT1_MODE5_VULKAN
+void at1_mode5_vulkan_compare(const model::Group &retail, const model::Group &native);
 #endif
 #ifdef AT1_RECIPE_RETAIL
 #include "at1_effect_recipe_binding.hpp"
@@ -270,8 +270,8 @@ static void mode5_retail_test(Resources &res,recipe::Source src) {
         if (compiled->passes.empty()) { assert(!observed.group);continue; }
         assert(observed.group && ld32(gen::queue)>buffer);
         mode5_compare(*compiled,*observed.group);
-#ifdef AT1_MODE5_WGPU
-        if (count==3 && (flags==0x500 || flags==0x700)) at1_mode5_wgpu_compare(*observed.group,*compiled);
+#ifdef AT1_MODE5_VULKAN
+        if (count==3 && (flags==0x500 || flags==0x700)) at1_mode5_vulkan_compare(*observed.group,*compiled);
 #endif
       }
     assert(admitted==40 && refused==0);

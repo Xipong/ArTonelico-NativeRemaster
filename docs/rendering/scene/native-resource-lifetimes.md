@@ -167,9 +167,9 @@ checkpoint подтверждается native reader; чтение его за�
 |---|---|
 | Публикация source-owned изображения | `tests/runtime/test_native_movie_images.py`, source texture suites |
 | Полные pixels, palette inheritance и lifetime | `tests/rendering/resources/test_native_resource_runtime.py` |
-| Surface feedback, capture, shared depth | `tests/rendering/presentation/run_native_motion_prefix_wgpu.py` |
-| Удержанный цвет, resize, снимки Z, blend | `tests/run_scene_texture_seal_wgpu.py` |
-| RGB без изменения alpha/Z | `tests/rendering/presentation/test_native_rgb_surface_wgpu.py` |
+| Surface feedback, capture, shared depth | `tests/rendering/presentation/run_native_motion_prefix_vulkan.py` |
+| Удержанный цвет, resize, снимки Z, blend | `tests/run_scene_texture_seal_vulkan.py` |
+| RGB без изменения alpha/Z | `tests/rendering/presentation/test_native_rgb_surface_vulkan.py` |
 | Очередь, yield и retirement | `tests/test_scene_transport.py`, `tests/runtime/test_graphics_sync.py` |
 | Заголовок состояния и rollback timeline | `tests/runtime/test_native_state_layout.py` |
 

@@ -7,7 +7,7 @@
 #include <new>
 #include <utility>
 
-namespace at1::wgpu_scene {
+namespace at1::vulkan_scene {
 namespace {
 std::uint64_t motion_owner_id() noexcept {
     static std::atomic<std::uint64_t> next{0};
@@ -359,4 +359,4 @@ std::optional<scene_motion::Sample> MotionPresenter::claimed_sample(const Motion
     return entry.sample;
 }
 
-} // namespace at1::wgpu_scene
+} // namespace at1::vulkan_scene

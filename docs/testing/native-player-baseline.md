@@ -234,7 +234,7 @@ an encoded draw do not prove a distinct intermediate present. The witness
 binds both retained originals and the interpolated fraction to a successful
 `SurfacePresent`. A refused pair must not count as a motion present.
 
-`tests/run_qmap_apron_wgpu.py --world-motion-only` checks world color and
+`tests/run_qmap_apron_vulkan.py --world-motion-only` checks world color and
 depth; `--complete-motion-only` checks ordered composition with controlled
 source pairs. Neither observes a physical display. See [motion ownership](../rendering/presentation/presentation-timing.md#ordered-model-motion-admission).
 
@@ -249,13 +249,13 @@ inputs separately.
 | Boundary | Verification from the repository root |
 |---|---|
 | Authored immutable scene color, cache leases and vertices | `python -m pytest -q tests/rendering/textures/test_scene_texture_seal.py tests/rendering/materials/test_engine_vertex_reuse.py tests/rendering/textures/test_resident_texture_alias.py` |
-| Effect vertices, material, surface compositing | `python -m pytest -q tests/rendering/effects/test_effect_renderer_wgpu.py tests/rendering/materials/test_engine_scene_material_wgpu.py tests/rendering/effects/test_surface_compositor_wgpu.py` |
+| Effect vertices, material, surface compositing | `python -m pytest -q tests/rendering/effects/test_effect_renderer_vulkan.py tests/rendering/materials/test_engine_scene_material_vulkan.py tests/rendering/effects/test_surface_compositor_vulkan.py` |
 | CPU recipe / geometry / direct HSE and original source | `python -m pytest -q tests/rendering/effects/test_effect_recipe.py tests/rendering/effects/test_effect_projection.py tests/rendering/effects/test_effect_hse_source.py tests/rendering/effects/test_effect_hse_geometry.py tests/rendering/effects/test_effect_projected_hse.py` |
-| Native resource ownership, ACK credit and worker modes 0/1/2 | `python -m pytest -q tests/rendering/resources/test_native_resource_runtime.py tests/test_live_submission_depth_wgpu.py tests/rendering/presentation/test_gpu_present_ack.py tests/rendering/presentation/test_present_capture.py` |
+| Native resource ownership, ACK credit and worker modes 0/1/2 | `python -m pytest -q tests/rendering/resources/test_native_resource_runtime.py tests/test_live_submission_depth_vulkan.py tests/rendering/presentation/test_gpu_present_ack.py tests/rendering/presentation/test_present_capture.py` |
 | HD resource residency and CPU eviction | `python -m pytest -q tests/test_native_hd.py tests/rendering/textures/test_resident_texture_alias.py` |
 | Native build optimizations and blit | `python -m pytest -q tests/build_tools/test_build_optimization.py`; `python tests/run_native_blit_linux.py --out "$AGENT_OUT_DIR/native-blit"` |
 
-The `engine_vertex_reuse_wgpu` fixture executable accepts
+The `engine_vertex_reuse_vulkan` fixture executable accepts
 `--bench 1`, `--bench 16`, `--bench 128`; repeated and changing groups
 measure CPU preparation + GPU upload work, not frame rate. Do not change
 the independent output check or treat hash equality as vertex identity.
@@ -294,7 +294,7 @@ Join both fields to attribute an oldest-fence wait to the earlier submission's
 source frame. Include preceding source frames in the trace range. Measure frame
 pacing in a separate replay with tracing disabled. `AT1_HAL_QUEUE_TIMING=1`
 measures the whole GPU queue. The window title displays a sampled GPU-time
-estimate. Set `PS2_GPU_WGPU_TIME` to collect CPU timings, including the time
+estimate. Set `AT1_VULKAN_CPU_TRACE_FRAMES` to collect CPU timings, including the time
 spent by the submit worker.
 
 The bounded trace emits one `[draw-frame]` row per sealed source scene and

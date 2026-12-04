@@ -211,7 +211,7 @@ Checkpoint сохраняет ресурсы, source texture selection и акт
 spawn в тот же слот — новая жизнь. Один адрес или TEX0 этого не доказывает.
 
 [Проверка источника](../../../tests/rendering/effects/test_battle_particle_source.py)
-сравнивает исходный writer с native publication. [`tests/run_qmap_apron_wgpu.py --particle-motion-only`](../../../tests/run_qmap_apron_wgpu.py)
+сравнивает исходный writer с native publication. [`tests/run_qmap_apron_vulkan.py --particle-motion-only`](../../../tests/run_qmap_apron_vulkan.py)
 сравнивает исходные и промежуточные состояния RGBA/depth. Это не доказательство
 покрытия всех атак или выигрыша каденса в окне PLAYER.
 

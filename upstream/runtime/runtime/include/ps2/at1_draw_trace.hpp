@@ -1,7 +1,7 @@
 #pragma once
 
 #include "at1/hal.h"
-#include "at1/wgpu_draw_calls.hpp"
+#include "at1/vulkan_draw_calls.hpp"
 #include "ps2/at1_tail_trace.hpp"
 
 #include <algorithm>
@@ -82,11 +82,11 @@ class Current {
 public:
     explicit Current(const std::shared_ptr<Frame> &frame)
         : previous_(std::exchange(current,frame.get())),
-          previous_counter_(std::exchange(::at1::wgpu_draw_calls::current,frame ? &frame->direct_calls : nullptr)) {}
+          previous_counter_(std::exchange(::at1::vulkan_draw_calls::current,frame ? &frame->direct_calls : nullptr)) {}
     Current(const Current &)=delete;
     ~Current() {
         current=previous_;
-        ::at1::wgpu_draw_calls::current=previous_counter_;
+        ::at1::vulkan_draw_calls::current=previous_counter_;
     }
 };
 
@@ -103,7 +103,7 @@ inline void seal_source(std::uint64_t id) {
 }
 
 inline void direct_draw() {
-    ::at1::wgpu_draw_calls::record();
+    ::at1::vulkan_draw_calls::record();
 }
 
 inline void indirect_call(unsigned candidates,unsigned max_draws,bool count_command) {

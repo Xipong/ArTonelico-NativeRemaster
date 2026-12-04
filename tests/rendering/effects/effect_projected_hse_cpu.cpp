@@ -4,7 +4,7 @@
 
 #include <iostream>
 
-#ifdef AT1_PROJECTED_HSE_WGPU
+#ifdef AT1_PROJECTED_HSE_VULKAN
 bool compare_projected_hse_world(const at1::effect_author::Group &,const at1::effect_author::Group &,bool);
 #endif
 
@@ -181,7 +181,7 @@ unsigned compare(const recipe::Actor &actor,const hse::Pose &pose,bool sprites,M
     return group.passes.size();
 }
 
-#ifdef AT1_PROJECTED_HSE_WGPU
+#ifdef AT1_PROJECTED_HSE_VULKAN
 bool compare_world(const Matrix &model, float scale_x, float scale_y, bool depth_tie) {
     constexpr unsigned owner=0x1e00000;
     const Matrix view{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
@@ -278,7 +278,7 @@ int main(int argc,char **argv) {
     std::vector<unsigned char> elf{std::istreambuf_iterator<char>(f),{}};
     assert(elf.size()>=0x1000+9938616);
     std::copy_n(elf.begin()+0x1000,9938616,ram.begin()+0x100000);
-#ifdef AT1_PROJECTED_HSE_WGPU
+#ifdef AT1_PROJECTED_HSE_VULKAN
     // Crosses the left aperture; retail's top reaches 207.5625 local Y.
     const auto viewport=compare_world({{{0x1.5d5326p-1f,-0x1.dde458p-3f,0x1.62be22p-1f,0},
                     {0x1.240fb4p-1f,0x1.867cbcp-1f,-0x1.382dcap-2f,0},

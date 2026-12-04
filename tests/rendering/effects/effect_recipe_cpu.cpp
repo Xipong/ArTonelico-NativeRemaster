@@ -17,8 +17,8 @@ namespace recipe=at1::effect_recipe;
 namespace model=at1::effect_author;
 namespace hse=at1::hse_source;
 
-#ifdef AT1_WAVE_FAMILY_WGPU
-void at1_wave_family_wgpu_compare(const model::Group &, const model::Group &,
+#ifdef AT1_WAVE_FAMILY_VULKAN
+void at1_wave_family_vulkan_compare(const model::Group &, const model::Group &,
                                    std::uint32_t mode, std::uint32_t subtype);
 #endif
 
@@ -158,7 +158,7 @@ static Resources resources() {
         put(b,48+28*i+24,std::int16_t{4096}); put(b,48+28*i+26,std::int16_t{4096});
     }
     res.atlas->indices.resize(65536,7);
-#ifdef AT1_WAVE_FAMILY_WGPU
+#ifdef AT1_WAVE_FAMILY_VULKAN
     res.atlas->palette[7]=0x83ff;
     res.atlas->palette[8]=0xfc10;
     for (unsigned y=0;y<256;++y) for (unsigned x=0;x<256;++x)
@@ -338,7 +338,7 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
             ++cases;
             Snapshot input;
             put(input.effect,20,mode); put(input.effect,24,subtype);
-#ifdef AT1_WAVE_FAMILY_WGPU
+#ifdef AT1_WAVE_FAMILY_VULKAN
             for (unsigned i=0;i<3;++i) {
                 put(input.effect,120+4*i,1.f);
                 put(input.effect,152+4*i,1.f);
@@ -438,8 +438,8 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
                 }
             }
             assert(consumer==compiled->passes.end());
-#ifdef AT1_WAVE_FAMILY_WGPU
-            at1_wave_family_wgpu_compare(*observed.group,*compiled,state->mode,state->subtype);
+#ifdef AT1_WAVE_FAMILY_VULKAN
+            at1_wave_family_vulkan_compare(*observed.group,*compiled,state->mode,state->subtype);
 #endif
         }
     }

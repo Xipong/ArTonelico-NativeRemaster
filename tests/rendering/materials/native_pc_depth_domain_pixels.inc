@@ -35,13 +35,13 @@ auto material_sample_target(const MaterialEndpoint &left) {
     descriptor.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|
         At1HalTextureUsage_CopyDst|At1HalTextureUsage_CopySrc;
     using Texture=std::unique_ptr<std::remove_pointer_t<At1HalTexture>,decltype(&at1HalTextureRelease)>;
-    descriptor.format=::at1::wgpu_scene::Painter::depth_format;
+    descriptor.format=::at1::vulkan_scene::Painter::depth_format;
     Texture depth(at1HalDeviceCreateTexture(g_device,&descriptor),at1HalTextureRelease);
-    descriptor.format=::at1::wgpu_scene::Painter::color_format;
+    descriptor.format=::at1::vulkan_scene::Painter::color_format;
     descriptor.usage|=At1HalTextureUsage_StorageBinding;
     Texture color(at1HalDeviceCreateTexture(g_device,&descriptor),at1HalTextureRelease);
     need(color && depth,"allocate material output color and depth");
-    auto output=::at1::wgpu_scene::HeldSceneTarget::retain(layout,UINT64_MAX,color.get(),depth.get(),
+    auto output=::at1::vulkan_scene::HeldSceneTarget::retain(layout,UINT64_MAX,color.get(),depth.get(),
         prior.views().depth_max,prior.views().x_scale);
     need(bool(output) && output->disjoint(prior),"retain a disjoint material sample target");
     return output;
@@ -49,12 +49,12 @@ auto material_sample_target(const MaterialEndpoint &left) {
 
 class MaterialSample {
     using Encoder=std::unique_ptr<std::remove_pointer_t<At1HalEncoder>,decltype(&at1HalEncoderRelease)>;
-    using MotionScene=::at1::wgpu_scene::MotionScene;
+    using MotionScene=::at1::vulkan_scene::MotionScene;
     std::vector<Encoder> encoders_;
     unsigned used_{};
 public:
     MaterialSample(const MaterialEndpoint &left,const MaterialEndpoint &right,
-            const ::at1::wgpu_scene::HeldSceneTarget &output,::at1::scene_motion::Sample phase) {
+            const ::at1::vulkan_scene::HeldSceneTarget &output,::at1::scene_motion::Sample phase) {
         std::array<At1HalEncoder,MotionScene::max_encoder_count> handles{};
         for(auto &handle:handles) {
             handle=at1HalBeginEncoding(g_device);
@@ -65,14 +65,14 @@ public:
         need(used_ && used_<=handles.size(),"record an interior pose of the published material pair");
     }
 
-    Pixels read_output(const ::at1::wgpu_scene::HeldSceneTarget &output) {
+    Pixels read_output(const ::at1::vulkan_scene::HeldSceneTarget &output) {
         for(auto &encoder:std::span(encoders_).first(used_-1))submit(encoder.release());
         return read(encoders_[used_-1].release(),output.color(),output.depth());
     }
 };
 
 Pixels sample_material_endpoints(const MaterialEndpoint &left,const MaterialEndpoint &right,
-        const ::at1::wgpu_scene::HeldSceneTarget &output,::at1::scene_motion::Sample phase) {
+        const ::at1::vulkan_scene::HeldSceneTarget &output,::at1::scene_motion::Sample phase) {
     return MaterialSample(left,right,output,phase).read_output(output);
 }
 

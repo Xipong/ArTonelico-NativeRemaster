@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the game-specific native Windows/SDL2/wgpu executable with shared SDKs.
+"""Build the game-specific native Windows/SDL2/vulkan executable with shared SDKs.
 
 The Linux translator emits C++, but every shipped object is compiled by Windows
 llvm-mingw. A persistent Ninja workspace reuses game and runtime objects between

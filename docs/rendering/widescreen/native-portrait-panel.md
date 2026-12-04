@@ -13,7 +13,7 @@
 При 16:9 QHD/125% проверка Vulkan сравнивает пиксели обеих сторон. Она
 проверяет, что рамка, имя, текст и зеркальный хвост смещаются вместе,
 а временная текстура вмещает 31 пиксель при исходной ширине 30.
-Команда в подготовленном Vulkan-окружении CI: `python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py qhd-portrait-dialogue`.
+Команда в подготовленном Vulkan-окружении CI: `python -B tests/rendering/presentation/run_native_motion_prefix_vulkan.py qhd-portrait-dialogue`.
 Обычные реплики 49 и 50 проверяйте [в Windows PLAYER](../../testing/native-player-baseline.md#triage-short-visual-regressions).
 
 ### Однокадровый скачок левой группы при реплике Леарда
@@ -68,13 +68,13 @@
 [Тест транспорта ячейки](../../../tests/rendering/geometry/test_qmap_atlas_transport.py)
 сравнивает материалы и границы ячеек из нативного автора с точным retail
 AOT. Нужны `AT1_QMAP_ELF` и `AT1_QMAP_AOT` (либо `AT1_ELF` и `AT1_GENERATED`).
-[Нативный offscreen HAL](../../../tests/rendering/geometry/run_native_geometry_wgpu.py)
+[Нативный offscreen HAL](../../../tests/rendering/geometry/run_native_geometry_vulkan.py)
 проверяет на синтетическом PSMT8-атласе ограничение U, палитры, совпадение
 цвета и глубины нативной сцены с исходным материалом. Из корня проекта
 с переменной `AT1_LINUX_VULKAN_ROOT`, указывающей на собранный SDK игры:
 
 ```sh
-python -B tests/rendering/geometry/run_native_geometry_wgpu.py \
+python -B tests/rendering/geometry/run_native_geometry_vulkan.py \
   --work-dir /absolute/new-results/native-geometry --backend vulkan
 ```
 
@@ -85,4 +85,4 @@ source ID и сравнить lossless-кропы 1:1. Это не провер�
 
 ## Если на время сузилась вся сцена
 
-Смотреть окончательный выбор `hw::scene_picture` → `gpu::present`, не предварительную строку `viewport`. `scene_extent` учитывает два банка вывода. При паузе дисплей может продолжать читать один, пока другой уже очищен и получает геометрию. До переключения сохранять цвет **и глубину** рабочего банка; не выдавать начатый банк за завершённый. У каждого показа свой source token. Пересекающаяся запись (в том числе через заворот координат), смена layout, FMV и reset лишают снимок права на показ. Удержание произвольного предыдущего кадра скрывает изменения позы и реплики. [Проверки именованных поверхностей](../../../tests/rendering/presentation/run_native_motion_prefix_wgpu.py) различают завершённый источник, следующую запись, frozen feedback и смену lifetime.
+Смотреть окончательный выбор `hw::scene_picture` → `gpu::present`, не предварительную строку `viewport`. `scene_extent` учитывает два банка вывода. При паузе дисплей может продолжать читать один, пока другой уже очищен и получает геометрию. До переключения сохранять цвет **и глубину** рабочего банка; не выдавать начатый банк за завершённый. У каждого показа свой source token. Пересекающаяся запись (в том числе через заворот координат), смена layout, FMV и reset лишают снимок права на показ. Удержание произвольного предыдущего кадра скрывает изменения позы и реплики. [Проверки именованных поверхностей](../../../tests/rendering/presentation/run_native_motion_prefix_vulkan.py) различают завершённый источник, следующую запись, frozen feedback и смену lifetime.

@@ -7,7 +7,7 @@
 #include <optional>
 #include <at1/hal.h>
 
-namespace at1::wgpu_scene {
+namespace at1::vulkan_scene {
 
 enum class Paint : unsigned { solid, source_over, additive, modulated_add_rgb, subtractive_rgb,
     coverage_source_over_rgb, source_over_replace_alpha, nonzero_source_over_rgb,
@@ -93,4 +93,4 @@ private:
     std::array<std::array<At1HalRenderPipeline,2>,2> paired_source_over_{}; // vertex stream or resident sprite
 };
 
-} // namespace at1::wgpu_scene
+} // namespace at1::vulkan_scene

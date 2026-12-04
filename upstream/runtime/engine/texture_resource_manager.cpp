@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <vector>
 
-namespace at1::wgpu_scene {
+namespace at1::vulkan_scene {
 namespace {
 using effect_author::Image;
 }
@@ -327,4 +327,4 @@ bool TextureResourceManager::acquire(std::span<const Image> images, hse_source::
     return true;
 }
 
-} // namespace at1::wgpu_scene
+} // namespace at1::vulkan_scene

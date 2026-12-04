@@ -13,7 +13,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace at1::wgpu_scene {
+namespace at1::vulkan_scene {
 
 struct TextureExtent { std::uint32_t width{}, height{}; };
 
@@ -69,7 +69,7 @@ private:
 };
 
 // Owns immutable image upload, decoding, cache identity and eviction for a
-// device/material generation. Render plans retain returned images (or WGPU
+// device/material generation. Render plans retain returned images (or Vulkan
 // bindings), so eviction never rewrites a texture referenced by queued work.
 // The device and material pipeline must outlive this owner.
 class TextureResourceManager {
@@ -89,7 +89,7 @@ public:
                  std::span<std::shared_ptr<ImageMaterial>>);
     // Reserve the whole active attachment set before allocation. Inactive
     // surfaces stay warm only within the remaining budget. Callers retain
-    // WGPU views when publishing work beyond the next resource transaction.
+    // Vulkan views when publishing work beyond the next resource transaction.
     bool accepts_surfaces(std::span<const TextureExtent> sizes,
                           std::span<const TextureExtent> snapshots = {}) const noexcept {
         return surface_bytes(sizes,snapshots).has_value();
@@ -151,4 +151,4 @@ private:
     std::uint64_t cached_bytes_{};
 };
 
-} // namespace at1::wgpu_scene
+} // namespace at1::vulkan_scene

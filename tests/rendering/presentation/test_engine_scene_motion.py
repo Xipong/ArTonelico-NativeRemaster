@@ -24,7 +24,7 @@ def test_engine_scene_motion(tmp_path):
     subprocess.run([out], check=True, timeout=10)
 
 
-def _run_scene_wgpu(tmp_path, assets=()):
+def _run_scene_vulkan(tmp_path, assets=()):
     sdk_root = os.environ.get('AT1_LINUX_VULKAN_ROOT')
     if not sdk_root:
         return pytest.skip('set AT1_LINUX_VULKAN_ROOT to the pinned Vulkan SDK for native Vulkan readback')
@@ -34,7 +34,7 @@ def _run_scene_wgpu(tmp_path, assets=()):
     runtime.mkdir(mode=0o700)
     cache = tmp_path / 'cache'
     cache.mkdir()
-    binary = tmp_path / 'motion-wgpu'
+    binary = tmp_path / 'motion-vulkan'
     runtime_source = ENGINE.parent / 'runtime'
     subprocess.run([
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
@@ -42,8 +42,8 @@ def _run_scene_wgpu(tmp_path, assets=()):
         '-I', runtime_source/'include', '-DAT1_MOTION_WITNESS_TEST',
         '-DAT1_MOTION_TEST_WRAP_NEW', '-Wl,--wrap=_Znwm',
         '-Wl,--wrap=at1HalBufferGetSize,--wrap=at1HalBufferGetUsage',
-        ROOT / 'tests/rendering/presentation' / 'engine_scene_motion_wgpu.cpp', ENGINE / 'scene_motion.cpp',
-        ENGINE / 'wgpu_scene.cpp', ENGINE / 'material_pipeline.cpp', ENGINE / 'texture_resource_manager.cpp', ENGINE / 'wgpu_scene_playback.cpp', ENGINE / 'motion_presenter.cpp', ENGINE / 'wgpu_effect.cpp', ENGINE / 'scene_renderer.cpp',
+        ROOT / 'tests/rendering/presentation' / 'engine_scene_motion_vulkan.cpp', ENGINE / 'scene_motion.cpp',
+        ENGINE / 'vulkan_scene.cpp', ENGINE / 'material_pipeline.cpp', ENGINE / 'texture_resource_manager.cpp', ENGINE / 'vulkan_scene_playback.cpp', ENGINE / 'motion_presenter.cpp', ENGINE / 'vulkan_effect.cpp', ENGINE / 'scene_renderer.cpp',
         ENGINE / 'effect_wave.cpp', ENGINE / 'hse_geometry.cpp', runtime_source/'src/os.cpp', library,
         f'-Wl,-rpath,{library.parent}', '-pthread', '-o', binary,
     ], check=True, timeout=90)
@@ -52,8 +52,8 @@ def _run_scene_wgpu(tmp_path, assets=()):
                         **({'AT1_TEST_MOTION_WITNESS':'1'} if not assets else {})})
 
 
-def test_engine_scene_motion_wgpu(tmp_path):
-    _run_scene_wgpu(tmp_path)
+def test_engine_scene_motion_vulkan(tmp_path):
+    _run_scene_vulkan(tmp_path)
     from test_probe_portable import module as probe
     from PIL import Image
     out=tmp_path/'private'; out.mkdir()
@@ -69,9 +69,9 @@ def test_engine_scene_motion_wgpu(tmp_path):
 @pytest.mark.skipif(os.environ.get('AT1_BENCH_QHD_MOTION') not in ('1', 'gpu'), reason='optional QHD/125% timing run')
 def test_qhd_motion_benchmark(tmp_path):
     flag = '--bench-qhd-gpu' if os.environ['AT1_BENCH_QHD_MOTION'] == 'gpu' else '--bench-qhd'
-    _run_scene_wgpu(tmp_path, (flag,))
+    _run_scene_vulkan(tmp_path, (flag,))
 
 
-def test_engine_scene_retail_hse_wgpu(tmp_path):
+def test_engine_scene_retail_hse_vulkan(tmp_path):
     from rendering.effects.test_effect_hse_source import extract_hse_effect_sources
-    _run_scene_wgpu(tmp_path, extract_hse_effect_sources(tmp_path))
+    _run_scene_vulkan(tmp_path, extract_hse_effect_sources(tmp_path))

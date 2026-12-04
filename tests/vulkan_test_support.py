@@ -47,7 +47,7 @@ def function(source, signature):
 
 def painter_sources(obj):
     bounds = obj/'boundaries.cpp'
-    existing = (ROOT/'tests/native_wgpu_boundaries.cpp').read_text()
+    existing = (ROOT/'tests/native_vulkan_boundaries.cpp').read_text()
     bounds.write_text(existing + 'namespace ps2::renderer {std::uint32_t g_setup_generation=0;}\nnamespace ps2 { unsigned video_options(){return 0;} namespace hitch { double thread_cpu_ms(){return 0;} } }\n')
     shaders = obj/'shaders.cpp'
     symbols = [('kHwShader','hwdraw.wgsl'), ('kNativeCanvasShader','native_canvas.wgsl'),
@@ -55,5 +55,5 @@ def painter_sources(obj):
     shaders.write_text('\n'.join(f'extern const char {sym}[]=R"PCSCENE({(G/name).read_text()})PCSCENE";' for sym,name in symbols))
     sources = [bounds, shaders]
     sources += [G/(name+'.cpp') for name in ('hwdraw','at1_hd_textures')]
-    sources += [R.parent/'engine'/name for name in ('scene_motion.cpp', 'wgpu_scene_playback.cpp', 'motion_presenter.cpp')]
+    sources += [R.parent/'engine'/name for name in ('scene_motion.cpp', 'vulkan_scene_playback.cpp', 'motion_presenter.cpp')]
     return sources

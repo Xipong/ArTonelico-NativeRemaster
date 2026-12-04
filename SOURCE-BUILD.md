@@ -99,7 +99,7 @@ Windows-драйверы автоматически собирают стати�
 ```sh
 python tools/build_vulkan_hal.py --sdk build/hal-sdk
 export AT1_LINUX_VULKAN_ROOT="$PWD/build/hal-sdk"
-python tests/rendering/source_memory/run_wgpu_compute_order.py --backend vulkan-cpu
+python tests/rendering/source_memory/run_vulkan_compute_order.py --backend vulkan-cpu
 ```
 
 Для Windows/WSL установите Rust target `x86_64-pc-windows-gnu` и host-версию

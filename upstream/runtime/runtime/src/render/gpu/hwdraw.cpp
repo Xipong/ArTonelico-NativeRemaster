@@ -1800,7 +1800,7 @@ struct HeldCanvasInk {
     }
 };
 
-struct OrderedSceneFrame final : ::at1::wgpu_scene::MotionScene {
+struct OrderedSceneFrame final : ::at1::vulkan_scene::MotionScene {
     struct Draw {
         Run run;
         std::uint32_t setup_index{};
@@ -1810,7 +1810,7 @@ struct OrderedSceneFrame final : ::at1::wgpu_scene::MotionScene {
     enum class Copy { source, color, depth, both };
     struct Authored {
         std::shared_ptr<const ::at1::effect_author::Group> group;
-        std::shared_ptr<const ::at1::wgpu_scene::EffectRenderer::Recording> resident;
+        std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording> resident;
     };
     using Buffer=std::shared_ptr<std::remove_pointer_t<At1HalBuffer>>;
     // UI raster is held at its source pose. Persistent world
@@ -1842,7 +1842,7 @@ struct OrderedSceneFrame final : ::at1::wgpu_scene::MotionScene {
     // Indexed by the World actions in source order. The sampled successor
     // holds its own instances and must match prepared_successor.
     mutable std::vector<WorldEndpoints> world_endpoints;
-    using EffectTransition=::at1::wgpu_scene::EffectRenderer::Transition;
+    using EffectTransition=::at1::vulkan_scene::EffectRenderer::Transition;
     mutable std::vector<EffectTransition> authored_endpoints;
     mutable std::size_t prepared_action_count{};
     // These resources are initialized only by the required source encoder.
@@ -1929,7 +1929,7 @@ struct OrderedSceneFrame final : ::at1::wgpu_scene::MotionScene {
     }
     using WorldKey=std::pair<std::uint64_t,std::uint64_t>;
     std::map<WorldKey,World> world_nodes; // persistent identities, independent of draw ordinal
-    using Effect=std::shared_ptr<const ::at1::wgpu_scene::EffectRenderer::Recording>;
+    using Effect=std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording>;
     std::map<WorldKey,Effect> authored_nodes;
     std::unordered_set<const DecodedTexture *> texture_keys;
     std::size_t bytes{}, texture_bytes{};
@@ -1939,17 +1939,17 @@ struct OrderedSceneFrame final : ::at1::wgpu_scene::MotionScene {
     std::size_t work_units() const noexcept override { return actions.size(); }
     bool moves_to(const MotionScene &) const noexcept override;
     bool record_to(const MotionScene &,::at1::scene_motion::Sample,At1HalEncoder,
-        const ::at1::wgpu_scene::HeldSceneTarget &) const override;
+        const ::at1::vulkan_scene::HeldSceneTarget &) const override;
     // Closed-interval evaluation also verifies the exact retained sources.
     // Window presentation records only strict interior samples in record_ordered.
     unsigned record_ordered(const MotionScene &,::at1::scene_motion::Sample,
-        std::span<const At1HalEncoder>,const ::at1::wgpu_scene::HeldSceneTarget &) const override;
+        std::span<const At1HalEncoder>,const ::at1::vulkan_scene::HeldSceneTarget &) const override;
     struct ChunkProof {
         std::span<const At1HalEncoder> following;
         unsigned used{};
     };
     bool record_sample(const MotionScene &,::at1::scene_motion::Sample,At1HalEncoder,
-        const ::at1::wgpu_scene::HeldSceneTarget &,ChunkProof *chunks=nullptr) const;
+        const ::at1::vulkan_scene::HeldSceneTarget &,ChunkProof *chunks=nullptr) const;
 };
 
 struct SceneShadow {
@@ -1971,7 +1971,7 @@ struct Gen {
     std::uint64_t color_resource{};
     struct MotionHistory {
         ::at1::effect_author::Group group;
-        std::vector<::at1::wgpu_scene::AuthoredPart> parts;
+        std::vector<::at1::vulkan_scene::AuthoredPart> parts;
         std::unique_ptr<OrderedSceneFrame> native;
         std::uint64_t epoch{},layout{},depth_revision{};
         std::size_t bytes{};
@@ -2218,7 +2218,7 @@ struct SceneWork {
         RecordSceneWork record;
         std::shared_ptr<const ::at1::effect_author::Group> motion;
         std::uint64_t motion_layout{};
-        std::shared_ptr<const ::at1::wgpu_scene::EffectRenderer::Recording> resident;
+        std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording> resident;
     };
     std::vector<AuthoredWork> authored;
     // This ledger is independent of submit-local LB/tape storage. Off by
@@ -2944,7 +2944,7 @@ bool maybe_motion_draw(const Gen &gen,const LOp &seal) noexcept {
 }
 
 void seal_motion(At1HalEncoder encoder,const LOp &op) noexcept try {
-    namespace scene=::at1::wgpu_scene;
+    namespace scene=::at1::vulkan_scene;
     LV.sealed_motion.reset();
     const auto previous_native=std::exchange(LV.previous_native_motion,{}).lock();
     const auto previous_color=std::exchange(LV.previous_motion_color,{}).lock();
@@ -4279,7 +4279,7 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
         release_idle_source_snapshots();
         // Pending work still names these attachments until scene_submitted.
         // A past drawable extent cannot warm the new bank, and a held
-        // picture or alias has its own WGPU references for later readers.
+        // picture or alias has its own Vulkan references for later readers.
         for (auto &old:LV.retired) old->obsolete_extent=true;
         for (auto &old:LV.recycled) old.reset();
         if (SC.canvas_view) at1HalTextureViewRelease(std::exchange(SC.canvas_view,nullptr));
@@ -4472,7 +4472,7 @@ std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::ui
         }
         if (bytes>pool_budget-allocated) return {};
     }
-    // Cold growth is optional, including WGPU error handles during allocation.
+    // Allocation failure leaves the existing pool entries available.
     // Steady-state source frames reuse handed-off textures and bind groups.
     auto next=std::make_shared<HeldCanvasInk>();
     next->width=w;next->height=h;
@@ -6963,7 +6963,7 @@ std::optional<SceneMotionFrame> take_scene_motion(std::uint64_t picture,std::uin
 
 bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record,
                   SceneDepthAccess depth,const ::at1::effect_author::Group *recipe,
-                  std::shared_ptr<const ::at1::wgpu_scene::EffectRenderer::Recording> resident) {
+                  std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording> resident) {
     using namespace live;
     const bool typed=bool(resident) && !owned && !record;
     const bool callback=!resident && bool(owned) && record;
@@ -10016,7 +10016,7 @@ static bool replay_held_canvas(At1HalEncoder encoder,At1HalTexture color,At1HalT
 }
 
 bool record_motion_seed(At1HalEncoder encoder,const OrderedSceneFrame::Seed &seed,
-        const ::at1::wgpu_scene::HeldSceneTarget &output,SceneDepth &scratch) {
+        const ::at1::vulkan_scene::HeldSceneTarget &output,SceneDepth &scratch) {
     const auto layout=output.layout();
     const At1HalExtent3D extent{layout.width,layout.height,1};
     copy_seed_plane(encoder,seed.color,output.color(),extent);
@@ -10048,12 +10048,12 @@ bool record_motion_seed(At1HalEncoder encoder,const OrderedSceneFrame::Seed &see
 }
 
 bool OrderedSceneFrame::record_to(const MotionScene &other,::at1::scene_motion::Sample sample,
-        At1HalEncoder encoder,const ::at1::wgpu_scene::HeldSceneTarget &output) const {
+        At1HalEncoder encoder,const ::at1::vulkan_scene::HeldSceneTarget &output) const {
     return sample.offset_ns>0 && sample.offset_ns<sample.span_ns && record_sample(other,sample,encoder,output);
 }
 
 unsigned OrderedSceneFrame::record_ordered(const MotionScene &other,::at1::scene_motion::Sample sample,
-        std::span<const At1HalEncoder> encoders,const ::at1::wgpu_scene::HeldSceneTarget &output) const {
+        std::span<const At1HalEncoder> encoders,const ::at1::vulkan_scene::HeldSceneTarget &output) const {
     if (sample.offset_ns<=0 || sample.offset_ns>=sample.span_ns || encoders.empty()) return 0;
     ChunkProof chunks{encoders.subspan(1)};
     return record_sample(other,sample,encoders.front(),output,encoders.size()>1 ? &chunks : nullptr) ?
@@ -10061,7 +10061,7 @@ unsigned OrderedSceneFrame::record_ordered(const MotionScene &other,::at1::scene
 }
 
 bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_motion::Sample sample,
-        At1HalEncoder encoder,const ::at1::wgpu_scene::HeldSceneTarget &output,ChunkProof *chunks) const try {
+        At1HalEncoder encoder,const ::at1::vulkan_scene::HeldSceneTarget &output,ChunkProof *chunks) const try {
     const auto *right=dynamic_cast<const OrderedSceneFrame *>(&other);
     if (!right || !encoder || !(sample.span_ns>0 && sample.offset_ns>=0 && sample.offset_ns<=sample.span_ns) || device!=LV.ctx.device ||
         output.layout().width!=width || output.layout().height!=height || output.views().x_scale!=projection) return false;
@@ -10306,7 +10306,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
         if (const auto a=std::get_if<Authored>(&action)) {
             finish_pass();
             auto &renderer=scene_motion_renderer();
-            using Recording=::at1::wgpu_scene::EffectRenderer::Recording;
+            using Recording=::at1::vulkan_scene::EffectRenderer::Recording;
             std::unique_ptr<Recording> prepared;
             const Recording *left=a->resident.get();
             const EffectTransition *transition=nullptr;
@@ -10840,8 +10840,8 @@ void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalDescriptorSet scene
         case LOp::Authored: {
             const auto &work=LV.authored[op.param];
             const auto record=work.record;
-            using Recording=::at1::wgpu_scene::EffectRenderer::Recording;
-            static_assert(kSceneAuthoredLimit<=::at1::wgpu_scene::EffectRenderer::max_recordings);
+            using Recording=::at1::vulkan_scene::EffectRenderer::Recording;
+            static_assert(kSceneAuthoredLimit<=::at1::vulkan_scene::EffectRenderer::max_recordings);
             std::array<const void *,kSceneAuthoredLimit> callbacks;
             std::array<const Recording *,kSceneAuthoredLimit> recordings;
             bool shares_scene_pass=bool(work.resident);
@@ -11420,7 +11420,7 @@ void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalDescriptorSet scene
             }
             unsigned prepared=0;
             std::optional<SceneBindingKey> previous;
-            // Every prepared item already owns or borrows a pin to its WGPU
+            // Every prepared item already owns or borrows a pin to its Vulkan
             // group through this pass. Use those exact descriptors again when
             // the list cycles through more than the inter-pass LRU can hold.
             // The fixed index never extends the group's lifetime.

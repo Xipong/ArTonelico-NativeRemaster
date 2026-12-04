@@ -173,8 +173,8 @@ static void unit_0015(Cpu &c,unsigned entry,unsigned) {
 ''' + 'void unit_0090(Cpu& c,unsigned entry,unsigned) {assert(entry==165);'+helper+'}\n'
         + 'void unit_0030(Cpu& c,unsigned,unsigned depth) {'+quad+'}\n'
         + 'static void unit_0016(Cpu& c,unsigned entry,unsigned) {assert(entry==25);'+project+'}\n}\n' + r'''
-#ifdef AT1_QUAD_WGPU
-#include "hypnos_quad_wgpu.inc"
+#ifdef AT1_QUAD_VULKAN
+#include "hypnos_quad_vulkan.inc"
 #endif
 int main(int argc,char **argv){
     assert(argc==5);
@@ -212,7 +212,7 @@ int main(int argc,char **argv){
         assert(c.pc==sentinel && c.r[29].w[0]==0x1fe5800);
     }
     assert(captured.size()==2);
-#ifdef AT1_QUAD_WGPU
+#ifdef AT1_QUAD_VULKAN
     draw_offscreen(captured,rgba);
 #endif
 }
@@ -225,8 +225,8 @@ int main(int argc,char **argv){
         sdk = Path(sdk_path)
         library = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
         env.update(XDG_RUNTIME_DIR=str(tmp_path), XDG_CACHE_HOME=str(tmp_path / 'cache'))
-        extra = ['-DAT1_QUAD_WGPU', '-I', sdk / 'include', '-I', ROOT / 'tests',
-                 *(ENGINE / f for f in ('wgpu_effect.cpp', 'scene_renderer.cpp', 'wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'hse_geometry.cpp')),
+        extra = ['-DAT1_QUAD_VULKAN', '-I', sdk / 'include', '-I', ROOT / 'tests',
+                 *(ENGINE / f for f in ('vulkan_effect.cpp', 'scene_renderer.cpp', 'vulkan_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'hse_geometry.cpp')),
                  library, f'-Wl,-rpath,{library.parent}', '-pthread']
         env['ASAN_OPTIONS'] = 'detect_leaks=0'  # native Vulkan driver's process caches
     subprocess.run([os.environ.get('AT1_EFFECT_TRACE_CXX', 'clang++'), '-std=c++20', '-O1',

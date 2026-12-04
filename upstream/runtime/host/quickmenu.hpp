@@ -3,7 +3,7 @@
 // The quick menu (F1, or Select then Start / Guide on a controller): a panel drawn over the game picture in the window, while the game
 // waits. This file only knows the entries, the highlight and how the panel looks; host/window.cpp opens it, holds the game, feeds it the
 // keys and does what an entry asks for. The panel is a picture made here on the CPU (a built-in 5 x 8 pixel font, our own), which the
-// window lays over the game's picture through the WebGPU present pass (runtime/src/render/gpu/overlay.hpp). The game itself,
+// window lays over the game's picture through the Vulkan present pass (runtime/src/render/gpu/overlay.hpp). The game itself,
 // its saved pictures and its save states never see it.
 
 #include <cstdint>

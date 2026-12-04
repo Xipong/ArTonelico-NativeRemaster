@@ -1200,7 +1200,7 @@ int main(int argc, char **argv) {
         // Surface initialization publishes these stable owners before the
         // first menu request. Menu changes allocate only their pixel binding.
         g_overlay.pipeline=fake::overlay_resource<At1HalRenderPipeline>();
-        g_overlay.layout=fake::overlay_resource<At1HalBindGroupLayout>();
+        g_overlay.layout=fake::overlay_resource<At1HalDescriptorSetLayout>();
         g_overlay.rect=fake::overlay_resource<At1HalBuffer>();
         const auto resources_before=fake::overlay_allocated-fake::overlay_released;
         const auto programs_before=fake::overlay_pipeline_creations;

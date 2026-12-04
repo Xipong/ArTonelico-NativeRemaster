@@ -135,9 +135,9 @@ python -B tests/run_portable.py --compiler clang++ --aot \
   --output "$results"
 
 # С AT1_ELF, AT1_SYSTEM_MENU_GENERATED, AT1_LINUX_VULKAN_ROOT и Vulkan:
-python -m pytest -q tests/rendering/effects/test_effect_plain_family_wgpu.py \
-  tests/rendering/effects/test_surface_compositor_wgpu.py tests/rendering/effects/test_effect_renderer_wgpu.py \
-  tests/rendering/effects/test_effect_wave_family_wgpu.py
+python -m pytest -q tests/rendering/effects/test_effect_plain_family_vulkan.py \
+  tests/rendering/effects/test_surface_compositor_vulkan.py tests/rendering/effects/test_effect_renderer_vulkan.py \
+  tests/rendering/effects/test_effect_wave_family_vulkan.py
 ```
 
 CPU differential в `tests/rendering/effects/test_effect_recipe.py` исполняет
