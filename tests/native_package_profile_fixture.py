@@ -250,6 +250,8 @@ def bind_invented_elf(test, port, elf_sha256, json_put):
         else:
             record['input'].update(elf_sha256=elf_sha256, files=dict(inputs))
             record['files'] = dict(inputs)
+        if mode == 'resource':
+            record['adapter_sources'] = build.resource_profile(test.project).adapter_sources(test.project, test.runtime)
         if mode == 'texture_label':
             record['profile_sha256'] = sources[build.TEXTURE_LABEL_PROFILE]['sha256']
             record['input']['profile_sha256'] = record['profile_sha256']

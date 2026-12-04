@@ -391,7 +391,8 @@ class NativeResourceManifest(unittest.TestCase):
             profile.validate_elf(elf, wrong_heap)
         # The complete disc's logical size is a conservative upper bound only;
         # original RPK payload verification is explicitly not claimed here.
-        disc_bound = ar.load_json(ROOT / 'game-data/manifest.json')['logical_bytes']
+        from at1_iso_root import ISO_BYTES
+        disc_bound = ISO_BYTES
         roots = ar.read_elf_index(elf, disc_bound)
         tables = registry.fp_tables(elf, roots, self.profile)
         self.assertEqual(len(tables), self.profile['fp_descriptors']['count'])

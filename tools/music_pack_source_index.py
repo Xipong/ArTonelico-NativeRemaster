@@ -3,7 +3,7 @@
 from __future__ import annotations
 import argparse,hashlib,json,struct,sys
 from pathlib import Path,PurePosixPath
-from extract_native_audio_modules import PakReader,root_files,SECTOR,ISO_BYTES,ISO_SHA256,ELF_SHA256
+from at1_iso_root import IsoReader,root_files,SECTOR,ISO_BYTES,ISO_SHA256,ELF_SHA256
 import install_stream_audio as stream_audio
 
 def directory(reader,extent):
@@ -95,17 +95,17 @@ def archive_tracks(read):
             for member, (offset, length, name) in enumerate(archive_members(read))]
 
 
-def index_report(catalog, rows, source, crc_verified):
+def index_report(catalog, rows, source):
     return {'format': 'at1-music-source-index-v1', 'input': source, 'boot_verified': True,
-            'archive_table_verified': True, 'accessed_blocks_crc_verified': crc_verified,
+            'archive_table_verified': True,
             'whole_disc_hash_recomputed': False, 'live_playback_qualified': False,
             'music_hall_catalog': catalog, 'tracks': rows}
 
 
 def source_index(path):
-    reader = PakReader(Path(path))
+    reader = IsoReader(Path(path))
     try:
-        if (reader.logical_bytes, reader.source_sha256) != (ISO_BYTES, ISO_SHA256):
+        if reader.logical_bytes != ISO_BYTES:
             raise ValueError('unsupported source image metadata')
         files = root_files(reader)
         off, size, isdir = files['SLPS_256.04']
@@ -118,13 +118,13 @@ def source_index(path):
         if isdir or size != stream_audio.ARCHIVE_BYTES:
             raise ValueError('invalid stream archive extent')
         rows = archive_tracks(lambda at, length: reader.read(base + at, length))
-        return index_report(catalog, rows, 'disc-at1pak', True)
+        return index_report(catalog, rows, 'retail-iso')
     finally:
         reader.close()
 
 
 def installed_source_index(root):
-    """Read the installed boot ELF and named split tracks or original component AFS."""
+    """Read the installed boot ELF and individual ADX tracks."""
     root = Path(root)
     with (root / 'boot.elf').open('rb') as boot:
         data = boot.read(9974325)
@@ -132,23 +132,17 @@ def installed_source_index(root):
         raise ValueError('unsupported installed boot executable')
     catalog = music_hall_catalog(data)
     archive = root / stream_audio.COMPONENT_PATH
-    if archive.is_dir():
-        with (archive / stream_audio.COMPAT_FILE).open('rb') as layout:
-            members = stream_audio.from_complement(layout.read(stream_audio.COMPAT_BYTES + 1))
-        rows = []
-        for member, (_, length, name) in enumerate(members):
-            path = archive / name
-            if not path.is_file() or path.stat().st_size != length:
-                raise ValueError(f'missing or incorrectly sized installed cue {name}')
-            with path.open('rb') as track:
-                rows.append(cue_metadata(member, name, length,
-                                         lambda offset, size: file_read(track, offset, size)))
-        return index_report(catalog, rows, 'installed-split', False)
-    with archive.open('rb') as stream:
-        if stream.seek(0, 2) != stream_audio.ARCHIVE_BYTES:
-            raise ValueError('unsupported installed STREAM.AFS size')
-        rows = archive_tracks(lambda offset, size: file_read(stream, offset, size))
-    return index_report(catalog, rows, 'installed-archive', False)
+    with (archive / stream_audio.COMPAT_FILE).open('rb') as layout:
+        members = stream_audio.from_complement(layout.read(stream_audio.COMPAT_BYTES + 1))
+    rows = []
+    for member, (_, length, name) in enumerate(members):
+        path = archive / name
+        if not path.is_file() or path.stat().st_size != length:
+            raise ValueError(f'missing or incorrectly sized installed cue {name}')
+        with path.open('rb') as track:
+            rows.append(cue_metadata(member, name, length,
+                                     lambda offset, size: file_read(track, offset, size)))
+    return index_report(catalog, rows, 'installed-tracks')
 
 
 def cue_member(index, name):
@@ -242,7 +236,7 @@ def check_report(index,report):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     inputs = parser.add_mutually_exclusive_group(required=True)
-    inputs.add_argument('--disc', type=Path, help='original imported disc.at1pak')
+    inputs.add_argument('--disc', type=Path, help='original retail ISO')
     inputs.add_argument('--game-data', type=Path, help='installed PLAYER game-data directory')
     operation = parser.add_mutually_exclusive_group()
     operation.add_argument('--check', type=Path, help='JSON emitted by native --check-music-pack[-deep]')

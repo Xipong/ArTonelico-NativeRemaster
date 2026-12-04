@@ -61,7 +61,7 @@ void verify(bozo::native::irx::Image image, std::span<std::uint8_t> ram,
                   check=True,timeout=30)
    subprocess.run([str(binary)],check=True,timeout=10)
  def test_real_output(self):
-  if not os.environ.get('AT1_DISC_PAK'):self.skipTest('private retail source disc required')
+  if not os.environ.get('AT1_SOURCE_ISO'):self.skipTest('private retail source disc required')
   self.check_output(with_disc=True)
  def test_authored_adx_with_real_aot_and_irx(self):
   self.check_output(with_disc=False)
@@ -92,10 +92,10 @@ void verify(bozo::native::irx::Image image, std::span<std::uint8_t> ram,
    coefficients=original_coefficients(Path(os.environ['AT1_GENERATED']),Path(os.environ['AT1_ELF']));self.assertEqual(coefficients,(7400,-3342))
    if with_disc:
     from test_native_adx_real_disc import subdirectory
-    from extract_native_audio_modules import PakReader,root_files,ISO_BYTES,ISO_SHA256
-    reader=PakReader(Path(os.environ['AT1_DISC_PAK']));chosen=None
+    from at1_iso_root import IsoReader,root_files,ISO_BYTES,ISO_SHA256
+    reader=IsoReader(Path(os.environ['AT1_SOURCE_ISO']));chosen=None
     try:
-     self.assertEqual((reader.logical_bytes,reader.source_sha256),(ISO_BYTES,ISO_SHA256));files=root_files(reader);base,size,isdir=subdirectory(reader,subdirectory(reader,files['SOUND'])['STREAM'])['STREAM.AFS'];self.assertFalse(isdir);self.assertEqual(reader.read(base,8),b'AFS\0'+struct.pack('<I',121))
+     self.assertEqual(reader.logical_bytes,ISO_BYTES);files=root_files(reader);base,size,isdir=subdirectory(reader,subdirectory(reader,files['SOUND'])['STREAM'])['STREAM.AFS'];self.assertFalse(isdir);self.assertEqual(reader.read(base,8),b'AFS\0'+struct.pack('<I',121))
      for member,(offset,length) in enumerate(struct.iter_unpack('<II',reader.read(base+8,121*8))):
       self.assertLessEqual(offset+length,size);h=reader.read(base+offset,40);history=list(struct.unpack('>hhhh',h[24:32]))
       if not any(history):continue

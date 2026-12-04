@@ -5,7 +5,7 @@ import hashlib,json,os,struct,subprocess,sys,tempfile,unittest
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
 from test_adx_original_coefficients import original_coefficients
-from extract_native_audio_modules import PakReader,root_files,ELF_SHA256,ISO_BYTES,ISO_SHA256,SECTOR
+from at1_iso_root import IsoReader,root_files,ELF_SHA256,ISO_BYTES,ISO_SHA256,SECTOR
 from install_stream_audio import ARCHIVE_BYTES, ARCHIVE_SHA256, exact, header_info
 
 
@@ -25,9 +25,9 @@ def original_stream_member(boot, member):
         with path.open('rb') as stream:
             stream.seek(offset)
             return exact(stream, size)
-    reader = PakReader(Path(os.environ['AT1_DISC_PAK']))
+    reader = IsoReader(Path(os.environ['AT1_SOURCE_ISO']))
     try:
-        if (reader.logical_bytes, reader.source_sha256) != (ISO_BYTES, ISO_SHA256):
+        if reader.logical_bytes != ISO_BYTES:
             raise ValueError('retail disc identity mismatch')
         files = root_files(reader)
         offset, size, is_dir = files['SLPS_256.04']
@@ -64,16 +64,16 @@ def subdirectory(reader,extent):
 
 class RealADX(unittest.TestCase):
  def test_seeded_retail_blocks_against_original(self):
-  required=['AT1_GENERATED','AT1_ELF','AT1_DISC_PAK']
+  required=['AT1_GENERATED','AT1_ELF','AT1_SOURCE_ISO']
   if any(not os.environ.get(k) for k in required):self.skipTest('private generated/ELF/disc inputs required')
   elf=Path(os.environ['AT1_ELF']);boot=elf.read_bytes();self.assertEqual(hashlib.sha256(boot).hexdigest(),ELF_SHA256)
   source=(Path(os.environ['AT1_GENERATED'])/'unit_00B0.cpp').read_text();start=source.index('L_003C0418:\n');end=source.index('    set32(c.r[6], ld32((c.r[29].w[0] + 20u)));',start);body=source[start:end]
   self.assertEqual(hashlib.sha256(body.encode()).hexdigest(),'aa974f52f226d916d449080ff4caa483b248ba1feffd96b941fdefceaabe711f')
   self.assertEqual(hashlib.sha256(boot[0x3c0418-0xff000:0x3c0674-0xff000]).hexdigest(),'eae380a0a21f55f5e3e6269566d7ea928d612cc6e1dd31355ae60f7c5069c947')
   coefficients=original_coefficients(os.environ["AT1_GENERATED"],elf);self.assertEqual(coefficients,(7400,-3342))
-  reader=PakReader(Path(os.environ['AT1_DISC_PAK']));records=[];nonzero=0
+  reader=IsoReader(Path(os.environ['AT1_SOURCE_ISO']));records=[];nonzero=0
   try:
-   self.assertEqual((reader.logical_bytes,reader.source_sha256),(ISO_BYTES,ISO_SHA256))
+   self.assertEqual(reader.logical_bytes,ISO_BYTES)
    files=root_files(reader);offset,size,isdir=files['SLPS_256.04'];self.assertFalse(isdir);self.assertEqual(size,len(boot));self.assertEqual(reader.read(offset,size),boot)
    sound=subdirectory(reader,files['SOUND']);stream=subdirectory(reader,sound['STREAM']);base,size,isdir=stream['STREAM.AFS'];self.assertFalse(isdir)
    header=reader.read(base,8);self.assertEqual(header[:4],b'AFS\0');count=struct.unpack_from('<I',header,4)[0];self.assertEqual(count,121)

@@ -13,7 +13,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'upstream/runtime/runtime'
-spec = importlib.util.spec_from_file_location('file_io_game_data', ROOT / 'tools/build_game_data.py')
+spec = importlib.util.spec_from_file_location('file_io_game_data', ROOT / 'tools/at1_iso_root.py')
 game_data = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(game_data)
 
@@ -58,12 +58,12 @@ def compile_fixture(tmp_path_factory, name, source, extra_sources, extra_flags=(
 def payload(tmp_path):
     root = tmp_path / 'данные с пробелами'
     root.mkdir()
-    data = bytearray(12 * game_data.BLOCK)
+    data = bytearray(12 * (64 << 10))
     start = 31 * game_data.SECTOR
-    length = 5 * game_data.BLOCK + 29123
+    length = 5 * (64 << 10) + 29123
     data[start:start + length] = bytes((i * 13 + i // 257) & 255 for i in range(length))
     # Include an all-zero region and unaligned file EOF in the installed asset.
-    data[3 * game_data.BLOCK:4 * game_data.BLOCK] = bytes(game_data.BLOCK)
+    data[3 * (64 << 10):4 * (64 << 10)] = bytes((64 << 10))
     image = root / 'source.iso'
     image.write_bytes(data)
     expected = root / 'expected.bin'

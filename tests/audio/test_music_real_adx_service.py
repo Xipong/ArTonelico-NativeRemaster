@@ -15,7 +15,7 @@ SLICES += [('source-address.inc', 'unit_00A6.cpp', 'L_00398C48:', 'L_00398C50:',
 class RealAdxService(unittest.TestCase):
  def test_real_service_completion_and_output(self):
   if (not all(os.environ.get(k) for k in ('AT1_GENERATED','AT1_ELF','AT1_MODULES_FP'))
-      or not (os.environ.get('AT1_STREAM_AFS') or os.environ.get('AT1_DISC_PAK'))):
+      or not (os.environ.get('AT1_STREAM_AFS') or os.environ.get('AT1_SOURCE_ISO'))):
    self.skipTest('private generated/ELF, modules.fp and installed STREAM.AFS or disc inputs required')
   self.assertEqual(hashlib.sha256(Path(os.environ['AT1_ELF']).read_bytes()).hexdigest(),'2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15')
   import struct

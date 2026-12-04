@@ -65,9 +65,7 @@ RPK_TOOL = 'tools/install_rpk_assets.py'
 RPK_NATIVE = 'at1_installed_rpk.hpp'
 RPK_READER = 'native/' + RPK_NATIVE
 # Offline importer closure, not a list of runtime data formats.
-LEGACY_COMPONENT_TOOLS = (COMPONENT_BUILDER, 'tools/asset_filesystem.py', 'tools/at1_pak.py', 'tools/build_game_data.py')
-STREAM_COMPONENT_TOOLS = (*LEGACY_COMPONENT_TOOLS, STREAM_TOOL)
-COMPONENT_TOOLS = (*STREAM_COMPONENT_TOOLS, RPK_TOOL)
+COMPONENT_TOOLS = (COMPONENT_BUILDER, 'tools/asset_filesystem.py', 'tools/at1_iso_root.py', STREAM_TOOL, RPK_TOOL)
 SPLIT_NATIVE_FILES = (STREAM_NATIVE, RPK_NATIVE)
 COMPONENT_MAX_ROWS = 4096
 COMPONENT_MAX_LOGICAL = 16 << 30
@@ -126,7 +124,7 @@ SLICE_TOOLS = ('tools/instrument_display_units.py', 'tools/instrument_hip_textur
                'tools/instrument_battle_pointer_units.py', 'tools/instrument_battle_targets.py',
                'tools/instrument_battle_initiative.py',
                'tools/instrument_battle_admission.py',
-               'tools/input_source_profiles.py', 'tools/at1_pak.py', 'tools/at1_iso_root.py')
+               'tools/input_source_profiles.py', 'tools/at1_iso_root.py')
 def edited_resource_tools(receipt):
     return ('tools/edit_native_resources.py', 'tools/asset_filesystem.py') if isinstance(receipt, dict) and receipt.get('format') == 'at1-native-resources-edited-v1' else ()
 
@@ -720,12 +718,6 @@ def caption_rasterizer_notice(header: bytes) -> bytes:
 runtime_native_path = _NATIVE_SOURCES.runtime_native_path
 
 
-def component_tool_closure(read, present, readers):
-    builder = read(COMPONENT_BUILDER) if present(COMPONENT_BUILDER) else b''
-    return (*LEGACY_COMPONENT_TOOLS, *(tool for tool, reader in ((STREAM_TOOL, STREAM_NATIVE), (RPK_TOOL, RPK_NATIVE))
-             if reader in readers or present(tool) or ('import ' + Path(tool).stem).encode() in builder))
-
-
 def refuse_retired_pak_sources(names, read=None):
     if (any(PurePosixPath(name).name.casefold() in RETIRED_PAK_SOURCES for name in names)
             or read is not None and any(any(stem.encode() in source for stem in RETIRED_PAK_SOURCES)
@@ -1068,7 +1060,7 @@ def installed_rpk_helper():
 
 
 def component_disc_identity():
-    disc = _installed_format_helper('tools/build_game_data.py')
+    disc = _installed_format_helper('tools/at1_iso_root.py')
     return disc.ISO_BYTES, disc.ISO_SHA256
 
 
@@ -1256,10 +1248,7 @@ def prepare(args):
                   'canonical_native_sources': canonical_sources}
     if not args.player and ('native/' + COMPONENT_NATIVE_FILES[0] in canonical_sources
                             or (args.project / COMPONENT_BUILDER).is_file()):
-        tools = component_tool_closure(lambda n: contained(args.project, n).read_bytes(),
-            lambda n: (args.project / n).exists() or (args.project / n).is_symlink(),
-            {n for n in SPLIT_NATIVE_FILES if 'native/' + n in canonical_sources})
-        provenance['component_data_tools'] = {n: binding(contained(args.project, n)) for n in tools}
+        provenance['component_data_tools'] = {name: binding(contained(args.project, name)) for name in COMPONENT_TOOLS}
     if not args.player and (args.project/'tools/instrument_ui_text_units.py').exists():
         builder = build_helper()
         provenance['ui_source_profile'] = {

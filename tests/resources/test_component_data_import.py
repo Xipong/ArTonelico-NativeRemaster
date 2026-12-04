@@ -12,7 +12,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
 import build_component_data as cd
-from build_game_data import write_pak
+
 
 S = 2048
 
@@ -214,10 +214,7 @@ def test_parent_writeback_error_keeps_published_components(disc, tmp_path, monke
 
 def test_streamed_build_is_deterministic_exact_and_offline(disc, tmp_path, monkeypatch):
     source, data, sources = disc
-    pak = tmp_path / 'disc.at1pak'
-    write_pak(source, pak)
     before = source.stat().st_mtime_ns, digest(source.read_bytes())
-    pak_before = pak.stat().st_mtime_ns, digest(pak.read_bytes())
     calls = []
     read_exact = cd.read_exact
 
@@ -229,13 +226,11 @@ def test_streamed_build_is_deterministic_exact_and_offline(disc, tmp_path, monke
     monkeypatch.setattr(cd, 'read_exact', bounded_read)
     out = tmp_path / 'new components'
     result = cd.build_component_data(source, out)
-    second = tmp_path / 'from pak'
-    assert cd.build_component_data(pak, second) == result
+    second = tmp_path / 'second installation'
+    assert cd.build_component_data(source, second) == result
     assert calls and all(0 < size <= cd.CHUNK for size in calls)
     assert (source.stat().st_mtime_ns, digest(source.read_bytes())) == before
-    assert (pak.stat().st_mtime_ns, digest(pak.read_bytes())) == pak_before
     source.unlink()
-    pak.unlink()
     assert cd.validate_component_data_dir(out) == result
     for row in result['files']:
         assert (out / row['path']).read_bytes() == (second / row['path']).read_bytes()
@@ -317,36 +312,17 @@ def test_structurally_invalid_disc_with_matching_hash_never_publishes(disc, tmp_
 
 
 @pytest.mark.parametrize(('kind', 'error', 'message'), [
-    ('crc', ValueError, 'CRC mismatch'), ('logical-sha', ValueError, 'logical SHA'),
-    ('claimed-sha', ValueError, 'logical SHA'), ('elf', ValueError, 'actual boot ELF'),
+    ('logical-sha', ValueError, 'logical SHA'),
+    ('elf', ValueError, 'actual boot ELF'),
     ('existing', ValueError, 'refusing overwrite'), ('publication-race', FileExistsError, 'File exists'),
     ('source-symlink', ValueError, 'symlink'), ('source-replaced', ValueError, 'source changed'),
 ])
 def test_refuses_bad_source_or_publication_without_leaking_stage(disc, tmp_path, monkeypatch, kind, error, message):
     source, data, _ = disc
     out = tmp_path / 'components'
-    if kind == 'crc':
-        pak = tmp_path / 'disc.at1pak'
-        write_pak(source, pak)
-        raw = bytearray(pak.read_bytes())
-        raw[-1] ^= 1
-        pak.write_bytes(raw)
-        source = pak
-    elif kind == 'logical-sha':
+    if kind == 'logical-sha':
         data[-1] ^= 1
         source.write_bytes(data)
-    elif kind == 'claimed-sha':
-        data[-1] ^= 1
-        source.write_bytes(data)
-        wrong = digest(data)
-        pak = tmp_path / 'claimed.at1pak'
-        write_pak(source, pak)
-        with pak.open('r+b') as stream:
-            stream.seek(56)  # AT1PAK source digest field; keep every block CRC valid.
-            assert stream.read(32) == bytes.fromhex(wrong)
-            stream.seek(56)
-            stream.write(bytes.fromhex(cd.ISO_SHA256))
-        source = pak
     elif kind == 'elf':
         data[27*S+52] ^= 1
         source.write_bytes(data)

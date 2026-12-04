@@ -17,19 +17,7 @@ import resource_profile as rp
 import asset_registry as registry
 import fnmatch
 
-# Exact adjacent modules, including for standalone spec import callers.
-import importlib.util as _import_util
-
-
-def _sibling(filename):
-    spec = _import_util.spec_from_file_location('_resource_' + filename[:-3], Path(__file__).with_name(filename))
-    module = _import_util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-_pak = _sibling('at1_pak.py')
-_iso = _sibling('at1_iso_root.py')
+import at1_iso_root as iso
 
 PROFILE = rp.load_profile()
 DEFAULT_PACKAGE = PROFILE['default_package']
@@ -149,8 +137,8 @@ def build(elf, rpk, references, *, root_name=None, includes=(), native_disc=None
     try:
         rpk_start, rpk_size = 0, before.st_size
         if native_disc is not None:
-            reader = _pak.PakReader(source)
-            files = _iso.root_files(reader)
+            reader = iso.IsoReader(source)
+            files = iso.root_files(reader)
             boot_start, boot_size, directory = files.get('SLPS_256.04', (0, 0, True))
             if directory or boot_size != len(data) or reader.read(boot_start, boot_size) != data:
                 raise ValueError('native disc boot mismatch')
@@ -202,11 +190,10 @@ def build(elf, rpk, references, *, root_name=None, includes=(), native_disc=None
             raise ValueError('RPK changed during bounded read')
         if reader is not None:
             receipt['source_read'] = {
-                'format': 'at1-native-disc-bounded-read-v1',
+                'format': 'retail-iso-range-v1',
                 'iso_logical_offset': rpk_start + root.offset,
                 'bytes_read': len(pack),
                 'boot_matches_verified_elf': True,
-                'accessed_block_crc_checked': True,
                 'whole_disc_sha256_verified': False,
             }
         return blob, receipt
@@ -260,7 +247,7 @@ def main():
         p.add_argument('--' + name, type=Path, required=True)
     source = p.add_mutually_exclusive_group(required=True)
     source.add_argument('--rpk', type=Path)
-    source.add_argument('--native-disc', type=Path, help='AT1PAK01 containing verified boot and RPK')
+    source.add_argument('--native-disc', type=Path, help='original retail ISO containing the verified boot program and RPK')
     p.add_argument('--root-name', help='Exact FP container in source-bound ELF descriptors')
     p.add_argument('--include', action='append', default=[], help='Member glob; default *.tm2.lzr')
     p.add_argument('--manifest-header', type=Path, help='Fresh generated at1_resource_manifest.hpp')

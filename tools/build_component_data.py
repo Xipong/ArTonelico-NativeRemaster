@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Split the pinned retail ISO/AT1PAK01 into PC components and verify offline.
+"""Split the pinned retail ISO into PC components and verify offline.
 
 Linux/WSL, standard library only. The source is opened read-only; the complete
 logical disc is preserved as named files plus exact gap bytes, not a shadow ISO.
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import argparse
 from bisect import bisect_right
-from contextlib import contextmanager, closing, ExitStack
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -17,11 +17,10 @@ import re
 import secrets
 import shutil
 import stat
-from typing import Callable, NamedTuple, cast
+from typing import NamedTuple
 
 from asset_filesystem import directory_fd, parent_fd, regular_at, rename_new, sync_directory, write_new
-from at1_pak import MAGIC as PAK_MAGIC, MAX_LOGICAL, SECTOR, PakReader, read_exact
-from build_game_data import BOOT_PROGRAM, ELF_SHA256, ISO_BYTES, ISO_SHA256
+from at1_iso_root import BOOT_PROGRAM, ELF_SHA256, ISO_BYTES, ISO_SHA256, SECTOR, read_exact
 import install_rpk_assets as rpk
 import install_stream_audio as streams
 
@@ -103,7 +102,7 @@ def _component_path(parts):
 
 def _disc_plan(read, logical):
     """Parse only the supported retail primary volume and return exact byte extents."""
-    if logical != ISO_BYTES or not 18 * SECTOR <= logical <= MAX_LOGICAL or logical % SECTOR:
+    if logical != ISO_BYTES or logical < 18 * SECTOR or logical % SECTOR:
         raise ValueError('unsupported source size; pinned retail logical disc required')
     pvd = read(16 * SECTOR, SECTOR)
     if pvd[:7] != b'\x01CD001\x01' or read(17 * SECTOR, 7) != b'\xffCD001\x01':
@@ -231,20 +230,11 @@ def _stamp(st):
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
-class _OpenedPak:
-    """Adapt a no-follow descriptor to PakReader without reopening by pathname."""
-    def __init__(self, stream):
-        self.stream = stream
-
-    def open(self, mode):
-        return os.fdopen(os.dup(self.stream.fileno()), mode)
-
-
 @contextmanager
 def _source(path):
     parent, name = parent_fd(path)
     try:
-        with regular_at(parent, name) as stream, ExitStack() as stack:
+        with regular_at(parent, name) as stream:
             state = _stamp(os.fstat(stream.fileno()))
             size = state[2]
 
@@ -253,27 +243,11 @@ def _source(path):
                         state != _stamp(os.stat(name, dir_fd=parent, follow_symlinks=False))):
                     raise ValueError('disc source changed during import')
 
-            # Sniff without moving the underlying offset of the descriptor
-            # later duplicated by PakReader. A buffered read can read ahead.
-            magic = os.pread(stream.fileno(), len(PAK_MAGIC), 0)
-            read: Callable[[int, int], bytes]
-            if magic == PAK_MAGIC or Path(path).suffix.lower() == '.at1pak':
-                # PakReader needs only Path.open('rb'), which the adapter supplies.
-                pak = stack.enter_context(closing(PakReader(cast(Path, _OpenedPak(stream)))))
-                if pak.source_sha256 != ISO_SHA256 or pak.logical_bytes != ISO_BYTES:
-                    raise ValueError('AT1PAK01 header does not identify the pinned retail disc')
-                size = pak.logical_bytes
-                read = pak.read
-            else:
-                def read_iso(offset, count):
-                    stream.seek(offset)
-                    return read_exact(stream, count)
-                read = read_iso
-
             def bounded(offset, count):
                 if not 0 <= offset <= size or not 0 <= count <= min(CHUNK, size-offset):
                     raise ValueError('logical disc read outside bounds')
-                return read(offset, count)
+                stream.seek(offset)
+                return read_exact(stream, count)
 
             yield size, bounded, unchanged
     finally:
@@ -646,7 +620,7 @@ def build_component_data(source: Path, destination: Path) -> dict:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     choice = parser.add_mutually_exclusive_group(required=True)
-    choice.add_argument('--source', type=Path, help='pinned retail ISO or AT1PAK01')
+    choice.add_argument('--source', type=Path, help='pinned retail ISO')
     choice.add_argument('--validate', type=Path, help='verify an existing component directory offline')
     parser.add_argument('--destination', type=Path, help='new component directory in an existing parent')
     args = parser.parse_args()

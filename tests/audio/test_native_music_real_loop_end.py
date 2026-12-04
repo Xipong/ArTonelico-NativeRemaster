@@ -5,13 +5,13 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
 from test_adx_original_coefficients import original_coefficients
-from extract_native_audio_modules import ELF_SHA256
+from at1_iso_root import ELF_SHA256
 from test_native_adx_real_disc import original_stream_member
 
 class RealEndPipeline(unittest.TestCase):
  def test_real_partial_loop_end_pcm_and_seam(self):
   required=['AT1_GENERATED','AT1_ELF']
-  if any(not os.environ.get(k) for k in required) or not (os.environ.get('AT1_STREAM_AFS') or os.environ.get('AT1_DISC_PAK')):
+  if any(not os.environ.get(k) for k in required) or not (os.environ.get('AT1_STREAM_AFS') or os.environ.get('AT1_SOURCE_ISO')):
    self.skipTest('private generated/ELF and installed STREAM.AFS or disc inputs required')
   elf=Path(os.environ['AT1_ELF']);boot=elf.read_bytes();self.assertEqual(hashlib.sha256(boot).hexdigest(),ELF_SHA256)
   source=(Path(os.environ['AT1_GENERATED'])/'unit_00B0.cpp').read_text();start=source.index('L_003C0418:\n');end=source.index('    set32(c.r[6], ld32((c.r[29].w[0] + 20u)));',start);body=source[start:end]

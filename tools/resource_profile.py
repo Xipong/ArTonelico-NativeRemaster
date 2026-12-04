@@ -35,7 +35,7 @@ SCENE_OBSERVER_INPUTS = ('tools/instrument_battle_pointer_units.py', 'tools/inst
                          'tools/input_source_profiles.py')
 
 
-DISC_INPUTS = ('tools/at1_pak.py', 'tools/at1_iso_root.py')
+DISC_INPUTS = ('tools/at1_iso_root.py',)
 
 
 EDIT_INPUTS = ('tools/edit_native_resources.py', 'tools/asset_filesystem.py')
@@ -239,11 +239,10 @@ def package_binding(receipt, profile):
     if 'source_read' in receipt:
         source = receipt['source_read']
         fields(source, ('format', 'iso_logical_offset', 'bytes_read',
-                        'boot_matches_verified_elf', 'accessed_block_crc_checked',
+                        'boot_matches_verified_elf',
                         'whole_disc_sha256_verified'), label='bounded native disc evidence')
-        if (source['format'] != 'at1-native-disc-bounded-read-v1'
+        if (source['format'] != 'retail-iso-range-v1'
                 or source['boot_matches_verified_elf'] is not True
-                or source['accessed_block_crc_checked'] is not True
                 or source['whole_disc_sha256_verified'] is not False):
             raise ValueError('invalid bounded native disc verification scope')
         uint(source['iso_logical_offset'], 'ISO logical offset')

@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 port = ep.port
 build = port.build_helper()
 EDIT_TOOLS = ('tools/edit_native_resources.py', 'tools/asset_filesystem.py')
-DISC_TOOLS = ('tools/at1_pak.py', 'tools/at1_iso_root.py')
+DISC_TOOLS = ('tools/at1_iso_root.py',)
 
 
 def digest(data):

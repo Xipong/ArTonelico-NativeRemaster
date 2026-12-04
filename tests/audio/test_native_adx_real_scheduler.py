@@ -6,16 +6,16 @@ sys.path.insert(0,str(ROOT/'tools'))
 import instrument_audio_units as hooks
 from test_adx_original_coefficients import original_coefficients
 from test_native_adx_real_disc import subdirectory
-from extract_native_audio_modules import PakReader,root_files,ELF_SHA256,ISO_BYTES,ISO_SHA256
+from at1_iso_root import IsoReader,root_files,ELF_SHA256,ISO_BYTES,ISO_SHA256
 
 class RealScheduler(unittest.TestCase):
  def test_actual_scheduler(self):
-  if any(not os.environ.get(k) for k in ('AT1_GENERATED','AT1_ELF','AT1_DISC_PAK')):self.skipTest('private original source/ELF/disc required')
+  if any(not os.environ.get(k) for k in ('AT1_GENERATED','AT1_ELF','AT1_SOURCE_ISO')):self.skipTest('private original source/ELF/disc required')
   raw=Path(os.environ['AT1_GENERATED']);elf=Path(os.environ['AT1_ELF']);boot=elf.read_bytes();self.assertEqual(hashlib.sha256(boot).hexdigest(),ELF_SHA256)
   coefficients=original_coefficients(raw,elf);self.assertEqual(coefficients,(7400,-3342))
-  reader=PakReader(Path(os.environ['AT1_DISC_PAK']));records=[]
+  reader=IsoReader(Path(os.environ['AT1_SOURCE_ISO']));records=[]
   try:
-   self.assertEqual((reader.logical_bytes,reader.source_sha256),(ISO_BYTES,ISO_SHA256))
+   self.assertEqual(reader.logical_bytes,ISO_BYTES)
    files=root_files(reader);off,size,isdir=files['SLPS_256.04'];self.assertFalse(isdir);self.assertEqual(reader.read(off,size),boot)
    sound=subdirectory(reader,files['SOUND']);stream=subdirectory(reader,sound['STREAM']);base,size,isdir=stream['STREAM.AFS'];self.assertFalse(isdir)
    self.assertEqual(reader.read(base,8),b'AFS\0'+struct.pack('<I',121))

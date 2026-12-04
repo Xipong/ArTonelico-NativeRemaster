@@ -31,9 +31,9 @@ def payload(tmp_path):
     # Larger than the unchanged 2 MiB IOP allocation limit, unaligned to the
     # component seam and with a zeroed interior region. No original asset bytes.
     length, start = (2 << 20) + 37, 31 * shared.game_data.SECTOR
-    data = bytearray(34 * shared.game_data.BLOCK)
+    data = bytearray(34 * (64 << 10))
     data[start:start + length] = bytes((i * 13 + i // 257) & 255 for i in range(length))
-    data[3 * shared.game_data.BLOCK:4 * shared.game_data.BLOCK] = bytes(shared.game_data.BLOCK)
+    data[3 * (64 << 10):4 * (64 << 10)] = bytes((64 << 10))
     image, expected = root / 'source.iso', root / 'expected.bin'
     image.write_bytes(data)
     expected.write_bytes(data[start:start + length])
@@ -55,9 +55,9 @@ def test_registered_audio_file_failed_staging_is_not_published(executable, paylo
 
 def test_read_only_retail_audio_import_boundaries():
     """Optional real-data audit: source imports/calls, NOT playback acceptance."""
-    source = os.environ.get('AT1_AUDIO_SOURCE_PAK')
+    source = os.environ.get('AT1_SOURCE_ISO')
     if not source:
-        pytest.skip('AT1_AUDIO_SOURCE_PAK selects a read-only retail PAK for the source audit')
+        pytest.skip('AT1_SOURCE_ISO selects a read-only retail PAK for the source audit')
     path = Path(source)
     before = (path.stat().st_size, path.stat().st_mtime_ns)
     sys.path.insert(0, str(P / 'tools'))
@@ -65,7 +65,7 @@ def test_read_only_retail_audio_import_boundaries():
         import artonelico_resources as ar
         elf = (P / 'game-data/boot.elf').read_bytes()
         assert hashlib.sha256(elf).hexdigest() == shared.game_data.ELF_SHA256
-        pak = shared.game_data.PakReader(path)
+        pak = shared.game_data.IsoReader(path)
         try:
             pvd = pak.read(16 * 2048, 2048)
             sector, size = struct.unpack_from('<I', pvd, 158)[0], struct.unpack_from('<I', pvd, 166)[0]

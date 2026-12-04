@@ -74,12 +74,11 @@ class MusicSourceIndex(unittest.TestCase):
    with self.assertRaisesRegex(ValueError,'unknown original cue'):
     index.named_pack(source,folder)
  def test_installed_and_disc_index_parity(self):
-  if not all(os.environ.get(key) for key in ('AT1_DISC_PAK','AT1_INSTALLED_GAME_DATA')):
+  if not all(os.environ.get(key) for key in ('AT1_SOURCE_ISO','AT1_INSTALLED_GAME_DATA')):
    self.skipTest('private disc and installed game-data required')
-  disc=index.source_index(os.environ['AT1_DISC_PAK'])
+  disc=index.source_index(os.environ['AT1_SOURCE_ISO'])
   installed=index.installed_source_index(os.environ['AT1_INSTALLED_GAME_DATA'])
   self.assertTrue(installed['archive_table_verified'])
-  self.assertFalse(installed['accessed_blocks_crc_verified'])
   self.assertEqual(installed['tracks'],disc['tracks'])
   self.assertEqual(installed['music_hall_catalog'],disc['music_hall_catalog'])
   cue=installed['tracks'][85]['cue']
@@ -91,14 +90,14 @@ class MusicSourceIndex(unittest.TestCase):
   self.assertTrue(outcome.stdout.startswith('AT1_LOSSLESS_MUSIC_V3\n'))
   self.assertIn('0 85 "track.flac" 114848 2418848 - -',outcome.stdout)
  def test_actual_disc_and_native_template(self):
-  if not os.environ.get('AT1_DISC_PAK'):self.skipTest('private disc required')
-  src=index.source_index(os.environ['AT1_DISC_PAK']);self.assertEqual(len(src['tracks']),121);self.assertEqual(sum(bool(t['loop']) for t in src['tracks']),104);self.assertEqual(sum(t['initial_history_nonzero'] for t in src['tracks']),13);self.assertEqual(sum(bool(t['loop']) and t['loop_geometry_supported'] for t in src['tracks']),104)
+  if not os.environ.get('AT1_SOURCE_ISO'):self.skipTest('private disc required')
+  src=index.source_index(os.environ['AT1_SOURCE_ISO']);self.assertEqual(len(src['tracks']),121);self.assertEqual(sum(bool(t['loop']) for t in src['tracks']),104);self.assertEqual(sum(t['initial_history_nonzero'] for t in src['tracks']),13);self.assertEqual(sum(bool(t['loop']) and t['loop_geometry_supported'] for t in src['tracks']),104)
   self.assertEqual(len(src['music_hall_catalog']),99);self.assertEqual(index.hall_member(src,1),5)
   self.assertEqual(len({r['member'] for r in src['music_hall_catalog']}),99)
   with tempfile.TemporaryDirectory() as folder:
-   result=subprocess.run([sys.executable,str(ROOT/'tools/music_pack_source_index.py'),'--disc',os.environ['AT1_DISC_PAK'],'--hall-entry','1','--file','HD/first.wav'],capture_output=True,text=True,timeout=30)
+   result=subprocess.run([sys.executable,str(ROOT/'tools/music_pack_source_index.py'),'--disc',os.environ['AT1_SOURCE_ISO'],'--hall-entry','1','--file','HD/first.wav'],capture_output=True,text=True,timeout=30)
    self.assertEqual(result.returncode,0,result.stderr);self.assertIn('0 5 \"HD/first.wav\"',result.stdout)
-   selected=subprocess.run([sys.executable,str(ROOT/'tools/music_pack_source_index.py'),'--disc',os.environ['AT1_DISC_PAK'],'--hall-entry','1','--file','HD/first.wav','--source-begin','47'],capture_output=True,text=True,timeout=30)
+   selected=subprocess.run([sys.executable,str(ROOT/'tools/music_pack_source_index.py'),'--disc',os.environ['AT1_SOURCE_ISO'],'--hall-entry','1','--file','HD/first.wav','--source-begin','47'],capture_output=True,text=True,timeout=30)
    self.assertEqual(selected.returncode,0,selected.stderr);self.assertTrue(selected.stdout.startswith('AT1_LOSSLESS_MUSIC_V3\n'))
    self.assertTrue(selected.stdout.rstrip().endswith(f"47 {47+src['tracks'][5]['frames']}"))
    invalid=subprocess.run([sys.executable,str(ROOT/'tools/music_pack_source_index.py'),'--disc','does-not-exist','--source-begin','47'],capture_output=True,text=True,timeout=10)

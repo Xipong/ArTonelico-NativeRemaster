@@ -9,7 +9,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
-from extract_native_audio_modules import PakReader, root_files
+from at1_iso_root import IsoReader, root_files
 import artonelico_resources as ar
 import asset_registry
 import resource_profile
@@ -26,17 +26,17 @@ def source_unit(path, name, begin, end, digest):
 
 
 def test_real_b01_animation_timing(tmp_path):
-    inputs = [os.environ.get(k) for k in ('AT1_ELF', 'AT1_SYSTEM_MENU_GENERATED', 'AT1_ANIMATION_PAK')]
+    inputs = [os.environ.get(k) for k in ('AT1_ELF', 'AT1_SYSTEM_MENU_GENERATED', 'AT1_SOURCE_ISO')]
     if not all(inputs):
-        pytest.skip('requires private AT1_ELF, AT1_SYSTEM_MENU_GENERATED and AT1_ANIMATION_PAK')
+        pytest.skip('requires private AT1_ELF, AT1_SYSTEM_MENU_GENERATED and AT1_SOURCE_ISO')
     elf_path, generated, pak_path = map(Path, inputs)
     elf = elf_path.read_bytes()
     profile = resource_profile.load_profile()
     resource_profile.validate_elf(elf, profile)
-    pak = PakReader(pak_path)
+    pak = IsoReader(pak_path)
     try:
         assert pak.logical_bytes == 3783163904
-        assert pak.source_sha256 == 'e35baa27f64b60f05e9abb532b89fce19aedc1a3466c0d5329c77359bcc8cb0e'
+        assert pak.logical_bytes == 3783163904
         files = root_files(pak)
         at, size, directory = files['SLPS_256.04']
         assert not directory and pak.read(at, size) == elf

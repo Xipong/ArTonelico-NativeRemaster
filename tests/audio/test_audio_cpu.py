@@ -21,11 +21,11 @@ def win(path):
 
 def retail_transition_prefix(pak):
     from test_native_adx_real_disc import subdirectory  # provides the checkout's tools path
-    from extract_native_audio_modules import PakReader, root_files, ELF_SHA256, ISO_BYTES, ISO_SHA256  # pyright: ignore[reportMissingImports]
+    from at1_iso_root import IsoReader, root_files, ELF_SHA256, ISO_BYTES, ISO_SHA256  # pyright: ignore[reportMissingImports]
 
-    reader = PakReader(pak)
+    reader = IsoReader(pak)
     try:
-        assert (reader.logical_bytes, reader.source_sha256) == (ISO_BYTES, ISO_SHA256)
+        assert reader.logical_bytes == ISO_BYTES
         root = root_files(reader)
         boot, boot_size, directory = root['SLPS_256.04']
         assert not directory and boot_size == 9974324
@@ -106,9 +106,9 @@ def test_audio_cpu(platform, consumer):
             cmd = [exe]
         if consumer == 'upstream':
             cmd += ['--upstream']
-        if consumer == 'stereo' and os.environ.get('AT1_DISC_PAK'):
+        if consumer == 'stereo' and os.environ.get('AT1_SOURCE_ISO'):
             private_input = obj / 'stream-prefix.private'
-            prefix = retail_transition_prefix(Path(os.environ['AT1_DISC_PAK']))
+            prefix = retail_transition_prefix(Path(os.environ['AT1_SOURCE_ISO']))
             private_input.write_bytes(prefix)
             receipt['retail_adx'] = {'member': RETAIL_TRANSITION_MEMBER, 'prefix_sha256': hashlib.sha256(prefix).hexdigest()}
             run(cmd + ['--retail-transition', win(private_input) if platform == 'windows' else private_input])

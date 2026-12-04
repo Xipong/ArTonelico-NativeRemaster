@@ -1,8 +1,7 @@
 # Author a WAV or FLAC music pack from the installed game
 
 Run these commands from the source checkout with Python 3. Point
-`--game-data` at the PLAYER's installed `game-data` directory. Older imports can
-use `--disc /path/to/disc.at1pak` in its place.
+`--game-data` at the PLAYER's installed `game-data` directory. To read the original disc, use `--disc /path/to/retail.iso`.
 
 ## Find a cue and its original timing
 

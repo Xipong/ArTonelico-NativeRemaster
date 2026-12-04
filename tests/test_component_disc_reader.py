@@ -19,12 +19,6 @@ RUNTIME = ROOT / 'upstream/runtime/runtime'
 SECTOR = 2048
 ZERO_SHA = '0' * 64
 WIN_CXX = os.environ.get('AT1_COMPONENT_WIN_CXX')
-spec = importlib.util.spec_from_file_location('build_game_data', ROOT / 'tools/build_game_data.py')
-assert spec is not None and spec.loader is not None
-game_data = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(game_data)
-
-
 def native(path):
     if WIN_CXX and os.name != 'nt':
         return subprocess.check_output(['wslpath', '-w', str(path.absolute())], text=True).strip()
@@ -211,7 +205,7 @@ def test_boot_refuses_missing_or_unsupported_data(executable, package, case):
     elif case in {'pak', 'pak-as-layout', 'pak-only'}:
         candidate = layout if case == 'pak-as-layout' else layout.with_suffix('.at1pak')
         candidate.unlink(missing_ok=True)
-        game_data.write_pak(raw, candidate)
+        candidate.write_bytes(b'AT1PAK01' + bytes(128))
         if case == 'pak-only':
             layout.unlink()
             mode = 'boot-reject-auto'

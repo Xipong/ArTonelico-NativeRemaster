@@ -23,7 +23,7 @@ import test_package_port as base
 disc = importer_fixture.disc
 port = base.port
 TOOLS = ('tools/build_component_data.py', 'tools/asset_filesystem.py',
-         'tools/at1_pak.py', 'tools/build_game_data.py', 'tools/install_stream_audio.py', 'tools/install_rpk_assets.py')
+         'tools/at1_iso_root.py', 'tools/install_stream_audio.py', 'tools/install_rpk_assets.py')
 READERS = ('native/at1_game_data_layout.hpp', 'native/at1_game_data_layout.cpp',
            'native/at1_installed_stream.hpp', 'native/at1_installed_rpk.hpp')
 
@@ -40,7 +40,7 @@ def component(disc, monkeypatch):
 
         for name in TOOLS:
             source = (base.PROJECT / name).read_text()
-            if name == 'tools/build_game_data.py':
+            if name == 'tools/at1_iso_root.py':
                 # The exporter is a subprocess: point its bound producer at the
                 # same synthetic identity as the in-process producer fixture.
                 identity = {'ISO_BYTES': len(logical_bytes),
