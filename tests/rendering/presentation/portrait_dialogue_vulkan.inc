@@ -389,6 +389,7 @@ void qhd_portrait_dialogue_pixels() {
         copy_scene_color(encoder,buffer,pitch);
         const auto command=at1HalEncoderFinish(encoder);
         need(command && at1HalSubmit(g_device,1,&command),"copy selected portrait color");
+        scene_submitted();
         at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
 
         std::vector<unsigned> pixels(pitch * height / 4);
