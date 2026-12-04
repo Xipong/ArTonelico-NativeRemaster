@@ -6913,13 +6913,6 @@ SceneAttachment scene_attachment_for_color(std::uint64_t resource) {
     return scene_attachment();
 }
 
-bool scene_authored_room() {
-    static const std::size_t capacity = [] {
-        const char *expand = std::getenv("AT1_AUTHORED_SCENE_EXPAND_QA");
-        return expand && std::strcmp(expand,"1")==0 ? 192u : 32u;
-    }();
-    return live::LV.authored.size()<capacity;
-}
 
 void scene_motion_capture(bool enabled) noexcept {
     using namespace live;
@@ -6946,7 +6939,7 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
     const bool typed=bool(resident) && !owned && !record;
     const bool callback=!resident && bool(owned) && record;
     if ((!typed && !callback) || !generation || scene_attachment().generation!=generation ||
-        !scene_authored_room() || (!LV.ops.empty() && LV.ops.back().after>LV.at)) return false;
+        (!LV.ops.empty() && LV.ops.back().after>LV.at)) return false;
     // Let the tape grow geometrically; reserving just one extra slot on
     // every append can repeatedly copy the full tape. Commit both entries
     // or undo the owned entry if tape insertion fails.

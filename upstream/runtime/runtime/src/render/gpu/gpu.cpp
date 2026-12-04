@@ -3706,7 +3706,7 @@ void publish_surface(const ::at1::surface_resources::Turn &turn) {
 }
 
 static bool authored_scene_frontier() {
-    if (!g_pc_scene || g_mode==Mode::off || !hw::scene_authored_room()) return false;
+    if (!g_pc_scene || g_mode==Mode::off) return false;
     // Complete preceding native batches before appending the authored group.
     if (!g_batch.prims.empty())
         flush_all();

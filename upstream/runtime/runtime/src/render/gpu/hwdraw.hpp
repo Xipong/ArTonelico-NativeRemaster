@@ -319,7 +319,6 @@ enum class SceneDepthAccess { read_only, may_write };
 using RecordSceneWork = void (*)(At1HalEncoder, std::span<const void *const>) noexcept;
 // Optional authored work must not force a flush just to find a free slot.
 // This is a render-owner preflight only; scene_append still authorizes the target.
-bool scene_authored_room();
 bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record,
                   SceneDepthAccess depth=SceneDepthAccess::may_write,
                   const ::at1::effect_author::Group *recipe=nullptr,
