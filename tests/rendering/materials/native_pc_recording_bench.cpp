@@ -3,10 +3,16 @@
 #define main material_fixture_main
 #include AT1_BENCH_FIXTURE
 #undef main
+#include <time.h>
 
 namespace ps2::renderer::gpu::hw {
 namespace {
 namespace pc_batching_test {
+std::uint64_t thread_cpu_ns() {
+    timespec stamp{};
+    need(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&stamp)==0,"recording thread CPU clock");
+    return std::uint64_t(stamp.tv_sec)*1'000'000'000u+std::uint64_t(stamp.tv_nsec);
+}
 int recording_benchmark(int argc,char **argv) {
     const unsigned samples=argc>1 ? unsigned(std::stoul(argv[1])) : 50;
     const unsigned warmup=argc>2 ? unsigned(std::stoul(argv[2])) : 16;
@@ -70,20 +76,27 @@ int recording_benchmark(int argc,char **argv) {
     const auto record=[&](unsigned index,bool timed) {
         const auto encoder=at1HalBeginEncoding(g_device,nullptr);
         const unsigned quarter=1+index%3;
+        const auto cpu_begin=thread_cpu_ns();
         const auto begin=std::chrono::steady_clock::now();
         const bool ok=frame.record_sample(next,{quarter,4},encoder,*output);
         const auto end=std::chrono::steady_clock::now();
+        const auto cpu_end=thread_cpu_ns();
         need(ok,"benchmark sample recording");
         // Measure the full CPU publication path as well as command recording:
         // native resource publication can live in Finish. GPU retirement stays
         // outside both timers, with one completed sample before the next one.
+        const auto cpu_submit_begin=thread_cpu_ns();
+        const auto submit_begin=std::chrono::steady_clock::now();
         submit(encoder);
         const auto submitted=std::chrono::steady_clock::now();
+        const auto cpu_submitted=thread_cpu_ns();
         const auto record_us=std::chrono::duration<double,std::micro>(end-begin).count();
-        const auto finish_submit_us=std::chrono::duration<double,std::micro>(submitted-end).count();
+        const auto finish_submit_us=std::chrono::duration<double,std::micro>(submitted-submit_begin).count();
+        const auto record_cpu_us=double(cpu_end-cpu_begin)/1000.;
+        const auto finish_submit_cpu_us=double(cpu_submitted-cpu_submit_begin)/1000.;
         fence();
-        if(timed)std::printf("BENCH_RECORD index=%u quarter=%u record_us=%.3f finish_submit_us=%.3f\n",
-            index,quarter,record_us,finish_submit_us);
+        if(timed)std::printf("BENCH_RECORD index=%u quarter=%u record_us=%.3f finish_submit_us=%.3f record_cpu_us=%.3f finish_submit_cpu_us=%.3f\n",
+            index,quarter,record_us,finish_submit_us,record_cpu_us,finish_submit_cpu_us);
     };
     for(unsigned i=0;i<warmup;++i)record(i,false);
     world_indirect_calls=world_indirect_capacity=0;
