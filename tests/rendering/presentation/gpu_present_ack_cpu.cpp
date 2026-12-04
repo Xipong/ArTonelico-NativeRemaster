@@ -441,6 +441,7 @@ int main(int argc, char **argv) {
         g_surface = reinterpret_cast<At1HalSurface>(1);
         g_surface_width = 1280; g_surface_height = 720;
         g_video_limits.maxTextureDimension2D = 16384;
+        g_video_limits.maxBufferSize=g_video_limits.maxStorageBufferBindingSize=8u<<20;
         DisplaySource src{1, 640, 448, false};
         if (argc > 1) {
             if (std::string_view(argv[1])=="surface-outdated" || std::string_view(argv[1])=="surface-lost") {
