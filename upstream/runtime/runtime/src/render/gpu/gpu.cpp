@@ -1425,7 +1425,7 @@ At1VkDescriptorSet make_blit_group(At1VkTexture texture) {
 namespace visual {
 std::unique_ptr<VisualSceneOutput> output;
 host_presentation::VisualClock clock;
-std::uint64_t request{}, layout{}, rendered{}, shown{};
+std::uint64_t request{}, layout{}, rendered{}, shown{}, reused_scene{};
 using Fence=::at1::vulkan_scene::VisualFence;
 Fence completed() { return {g_live_submissions.epoch,g_live_submissions.completed}; }
 void reset() {
@@ -3888,32 +3888,36 @@ PictureAdmission present_visual(bool exact_time) {
     // game time for the complete image, including all skeleton joints.
     const auto sample=visual::clock.sample(PresentationClock::now(),!exact_time);
     const auto encode_begin=PresentationClock::now();
+    const auto reused=slot && !exact_time && !g_present_capture.armed() && !tail_trace::range().first
+        ? visual::output->reuse(visual::completed(),sample.time_ns) : std::nullopt;
+    if (reused) slot=reused->slot;
     using Encoder=std::unique_ptr<std::remove_pointer_t<At1VkEncoder>,void(*)(At1VkEncoder)>;
     Encoder image_encoder(at1VkBeginEncoding(g_device),draw_trace::release);
     if (!image_encoder) throw std::runtime_error("cannot start visual command recording");
     const auto group=slot ? slot->group : g_scene_texture.group;
     if (!group) throw std::runtime_error("visual presentation has no sampled image");
-    if (slot && !scene->record_at(sample.time_ns,image_encoder.get(),*slot->target))
+    if (slot && !reused && !scene->record_at(sample.time_ns,image_encoder.get(),*slot->target))
         throw std::runtime_error("visual scene rejected its render target or scene data");
     std::uint32_t words[8];
     retained_blit_words(g_picture,words);
     post::write_picture_uniform(words);
-    auto content=scene ? scene->content_key() : 0;
+    auto content=reused ? reused->sample.content : scene ? scene->content_key() : 0;
     g_encoded_window_receipts=encode_picture(image_encoder.get(),drawable.texture,g_picture,words,group,content);
     const auto pending=g_pending_present_source.exchange(0);
     const auto frame=std::uint64_t(native_pointer_source_frame(pending));
     desktop_input::VisualCamera camera;
-    if (scene) if (const auto sampled=scene->camera_at(sample.time_ns))
+    if (scene) if (const auto sampled=reused ? reused->sample.camera : scene->camera_at(sample.time_ns))
         camera={sampled->identity,sampled->generation,sampled->source_sample,sampled->world_to_screen,sampled->x_scale};
     start_present(pending,g_picture.pointer_source,camera);
     const auto cmd=draw_trace::finish(image_encoder.get());
     require_live_device();
     const auto index=g_live_submissions.submit(cmd,"visual",g_picture.frame);
-    if (slot) slot->submitted={g_live_submissions.epoch,index};
+    if (slot) visual::output->submitted(*slot,{g_live_submissions.epoch,index},bool(reused));
     at1VkCommandBufferRelease(cmd);
     image_encoder.reset();
     const auto submitted_at=PresentationClock::now();
     ++visual::rendered;
+    visual::reused_scene+=bool(reused);
     ++g_submits;
     session_timing::session.rendered(visual::rendered,sample.epoch,encode_begin,submitted_at);
     session_timing::session.phase({"visual-record-submit","window",g_picture.frame,
@@ -3921,9 +3925,9 @@ PictureAdmission present_visual(bool exact_time) {
     static const bool queue_timing=[] {
         const auto *v=std::getenv("AT1_VK_QUEUE_TIMING");return v && std::strcmp(v,"1")==0;
     }();
-    if(queue_timing)std::fprintf(stderr,"[visual-gpu-submit] output=%llu submit=%llu game_ns=%lld epoch=%llu\n",
+    if(queue_timing)std::fprintf(stderr,"[visual-gpu-submit] output=%llu submit=%llu game_ns=%lld epoch=%llu scene_reused=%u\n",
         static_cast<unsigned long long>(visual::rendered),static_cast<unsigned long long>(index),
-        static_cast<long long>(sample.time_ns),static_cast<unsigned long long>(sample.epoch));
+        static_cast<long long>(sample.time_ns),static_cast<unsigned long long>(sample.epoch),unsigned(bool(reused)));
     At1VkStatus result;
     {
         const LiveStep step{LiveStep::present,"visual",g_picture.frame,0,g_live_submissions.size};
@@ -3961,9 +3965,9 @@ void save_vulkan_pipeline_cache() {
 void finish_visual_output() {
     at1VkFinishQueueTiming(g_device);
     host_presentation::finish_visual_journal();
-    std::fprintf(stderr,"[visual-output] evaluated=%llu presented=%llu owner_history_ns=%lld\n",
+    std::fprintf(stderr,"[visual-output] evaluated=%llu presented=%llu owner_history_ns=%lld scene_reused=%llu\n",
         static_cast<unsigned long long>(visual::rendered),static_cast<unsigned long long>(visual::shown),
-        static_cast<long long>(visual::clock.history_ns()));
+        static_cast<long long>(visual::clock.history_ns()),static_cast<unsigned long long>(visual::reused_scene));
 }
 
 bool present_overlay_change() {

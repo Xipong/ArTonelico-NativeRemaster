@@ -896,6 +896,8 @@ typedef struct At1VkTextureDescriptor {
     At1VkExtent3D size;
     At1VkTextureFormat format;
     uint32_t mipLevelCount;
+    // Private scene scratch: repeatedly copied and sampled, not an attachment.
+    uint32_t sceneSnapshot;
 } At1VkTextureDescriptor;
 
 #define AT1_VK_TEXTURE_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkTextureDescriptor, { \
@@ -904,6 +906,7 @@ typedef struct At1VkTextureDescriptor {
     AT1_VK_EXTENT_3D_INIT AT1_VK_COMMA \
     At1VkTextureFormat_Undefined AT1_VK_COMMA \
     1 AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
 })
 
 typedef struct At1VkVertexBufferLayout {
@@ -995,6 +998,8 @@ typedef struct At1VkRenderPassDescriptor {
      * color and exact depth images under fragment interlock. */
     At1VkBuffer fieldSamples;
     At1VkTexture orderedColor, orderedDepth;
+    /* Feedback loops keep storage-backed color planes in GENERAL. */
+    At1VkBool snapshotFeedback;
 } At1VkRenderPassDescriptor;
 
 #define AT1_VK_RENDER_PASS_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkRenderPassDescriptor, { \
@@ -1003,6 +1008,7 @@ typedef struct At1VkRenderPassDescriptor {
     NULL AT1_VK_COMMA \
     NULL AT1_VK_COMMA \
     NULL AT1_VK_COMMA NULL AT1_VK_COMMA NULL AT1_VK_COMMA \
+    AT1_VK_FALSE AT1_VK_COMMA \
 })
 
 typedef struct At1VkVertexState {

@@ -354,14 +354,22 @@ pub unsafe extern "C" fn at1VkEncoderCopyTextureToTexture(
         {
             return Err("Invalid image copy resources");
         }
-        state.use_texture(
-            &source.texture,
-            source.range,
-            image_source());
-        state.use_texture(
-            &dest.texture,
-            dest.range,
-            image_destination());
+        let mut read = image_source();
+        let mut write = image_destination();
+        // Both actual snapshot planes and the storage-backed live color/Z
+        // images can transfer without changing their GENERAL boundary layout.
+        // Ordinary uploads, clones, readbacks and swapchain images still use
+        // their existing transfer layout.
+        if dest.texture.boundary().layout == vk::ImageLayout::GENERAL
+            && dest.texture.usage == (At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopyDst)
+        {
+            write.layout = vk::ImageLayout::GENERAL;
+            if source.texture.boundary().layout == vk::ImageLayout::GENERAL {
+                read.layout = vk::ImageLayout::GENERAL;
+            }
+        }
+        state.use_texture(&source.texture, source.range, read);
+        state.use_texture(&dest.texture, dest.range, write);
         let copy = vk::ImageCopy::default()
             .src_subresource(source.region.image_subresource)
             .src_offset(source.region.image_offset)
@@ -372,9 +380,9 @@ pub unsafe extern "C" fn at1VkEncoderCopyTextureToTexture(
         state.raw.cmd_copy_image(
             state.command(),
             source.texture.raw,
-            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            read.layout,
             dest.texture.raw,
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            write.layout,
             &[copy],
         );
         state.end_access();

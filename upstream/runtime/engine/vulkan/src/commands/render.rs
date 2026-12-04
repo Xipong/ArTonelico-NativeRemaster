@@ -2,6 +2,7 @@ use super::*;
 
 struct ColorAttachment<'a> {
     view: &'a Texture,
+    layout: vk::ImageLayout,
     load: u32,
     store: u32,
     clear: At1VkColor,
@@ -28,6 +29,12 @@ pub(super) struct RenderTargets<'a> {
     ordered_images: [Option<&'a Texture>; 2],
 }
 pub(super) struct RenderState {
+    // All target allocations are pinned in the encoder from logical begin
+    // through retirement. Deferring native begin must not borrow caller handles.
+    targets: RenderTargets<'static>,
+    opened: bool,
+    viewport: vk::Viewport,
+    stencil_ref: u32,
     color_formats: [vk::Format; COLOR_PLANES],
     color_count: usize,
     depth_format: Option<vk::Format>,
@@ -84,11 +91,14 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
     }
     let attachments = slice(desc.colorAttachments, desc.colorAttachmentCount);
     let colors = std::array::from_fn(|i| attachments.get(i).and_then(|a| {
-            (!a.view.is_null()).then(|| ColorAttachment {
-                view: ref_handle::<Texture, _>(a.view),
-                load: a.loadOp,
-                store: a.storeOp,
-                clear: a.clearValue,
+            (!a.view.is_null()).then(|| {
+                let view = ref_handle::<Texture, _>(a.view);
+                let layout = if desc.snapshotFeedback != 0 && view.boundary().layout == vk::ImageLayout::GENERAL {
+                    vk::ImageLayout::GENERAL
+                } else {
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
+                };
+                ColorAttachment { view, layout, load: a.loadOp, store: a.storeOp, clear: a.clearValue }
             })
         }));
     let depth = desc.depthStencilAttachment.as_ref().and_then(|a| {
@@ -145,16 +155,30 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
         render_error(&encoder.device, locked, "Invalid field or ordered map output");
         return ptr::null_mut();
     }
+    for (target, _) in views {
+        locked.retain_texture(target);
+    }
+    for target in ordered_images.iter().flatten() {
+        locked.retain_texture(target);
+    }
+    if let Some(buffer) = field_samples {
+        locked.retain_input(buffer);
+    }
     let targets = RenderTargets { colors, depth, field_samples, ordered_images };
     let scissor = vk::Rect2D { offset: vk::Offset2D::default(), extent };
-    targets.begin(locked, desc.colorAttachmentCount, scissor,
-        encoder.device.adapter.driver_id == vk::DriverId::MESA_LLVMPIPE);
     *encoder.pass.get() = Some(RenderState {
         color_formats: std::array::from_fn(|i| targets.colors[i].as_ref()
             .map_or(vk::Format::UNDEFINED, |color| color.view.format)),
         color_count: desc.colorAttachmentCount,
         depth_format: targets.depth.as_ref().map(|depth| depth.view.format),
         extent,
+        targets,
+        opened: false,
+        viewport: vk::Viewport {
+            x: 0., y: 0., width: extent.width as f32, height: extent.height as f32,
+            min_depth: 0., max_depth: 1.,
+        },
+        stencil_ref: 0,
         pipeline: None,
         sets: std::array::from_fn(|_| None),
         vertices: std::array::from_fn(|_| None),
@@ -300,7 +324,7 @@ unsafe fn set_scissor(encoder: &EncoderState, state: &mut RenderState, rect: vk:
         return;
     }
     state.scissor = rect;
-    encoder.raw.cmd_set_scissor(encoder.command(), 0, &[rect]);
+    if state.opened { encoder.raw.cmd_set_scissor(encoder.command(), 0, &[rect]); }
 }
 unsafe fn set_blend(encoder: &EncoderState, state: &mut RenderState, color: &At1VkColor) {
     let value = [
@@ -313,7 +337,7 @@ unsafe fn set_blend(encoder: &EncoderState, state: &mut RenderState, color: &At1
         return;
     }
     state.blend = value;
-    encoder.raw.cmd_set_blend_constants(encoder.command(), &value);
+    if state.opened { encoder.raw.cmd_set_blend_constants(encoder.command(), &value); }
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkRenderPassSetPipeline(h: At1VkRenderPass, p: At1VkRenderPipeline) {
@@ -349,7 +373,7 @@ pub unsafe extern "C" fn at1VkRenderPassSetViewport(
     min: f32,
     max: f32,
 ) {
-    with_render(h, |d, e, _| {
+    with_render(h, |d, e, s| {
         if ![x, y, width, height, min, max]
             .iter()
             .all(|v| v.is_finite())
@@ -370,7 +394,8 @@ pub unsafe extern "C" fn at1VkRenderPassSetViewport(
             min_depth: min,
             max_depth: max,
         };
-        e.raw.cmd_set_viewport(e.command(), 0, &[viewport]);
+        s.viewport = viewport;
+        if s.opened { e.raw.cmd_set_viewport(e.command(), 0, &[viewport]); }
     });
 }
 #[no_mangle]
@@ -414,12 +439,29 @@ pub unsafe extern "C" fn at1VkRenderPassSetBlendConstant(
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkRenderPassSetStencilReference(h: At1VkRenderPass, value: u32) {
-    with_render(h, |_, e, _| {
-        e.raw.cmd_set_stencil_reference(e.command(), vk::StencilFaceFlags::FRONT_AND_BACK, value);
+    with_render(h, |_, e, s| {
+        s.stencil_ref = value;
+        if s.opened {
+            e.raw.cmd_set_stencil_reference(e.command(), vk::StencilFaceFlags::FRONT_AND_BACK, value);
+        }
     });
 }
 
 impl RenderTargets<'_> {
+    fn has_attachment_side_effects(&self) -> bool {
+        // A no-draw LOAD/STORE pass leaves owned targets unchanged. Clear and
+        // discard are real work even without a draw. Keep the explicit surface
+        // pass to preserve its acquire/submit/present ownership.
+        let changes = |load, store| load != At1VkLoadOp_Load || store == At1VkStoreOp_Discard;
+        self.colors.iter().flatten().any(|color|
+            color.view.is_surface() || changes(color.load, color.store))
+            || self.depth.as_ref().is_some_and(|depth| {
+                let aspects = convert::aspects(depth.view.format);
+                (aspects.contains(vk::ImageAspectFlags::DEPTH) && changes(depth.depth_load, depth.depth_store))
+                    || (aspects.contains(vk::ImageAspectFlags::STENCIL) && changes(depth.stencil_load, depth.stencil_store))
+            })
+    }
+
     unsafe fn begin(&self, encoder: &mut EncoderState, color_count: usize,
                     scissor: vk::Rect2D, pad_colorless: bool) {
         let fragment = vk::PipelineStageFlags2::FRAGMENT_SHADER;
@@ -431,16 +473,12 @@ impl RenderTargets<'_> {
                 vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE,
                 vk::ImageLayout::GENERAL));
         }
-        let color_access = image_access(
-            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-            vk::AccessFlags2::COLOR_ATTACHMENT_READ | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-        );
         for color in self.colors.iter().flatten() {
-            encoder.use_texture(
-                &color.view,
-                color.view.range(),
-                color_access);
+            encoder.use_texture(color.view, color.view.range(), image_access(
+                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                vk::AccessFlags2::COLOR_ATTACHMENT_READ | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                color.layout,
+            ));
         }
         if let Some(depth) = &self.depth {
             let readonly = depth.depth_readonly
@@ -507,7 +545,7 @@ impl RenderTargets<'_> {
                     };
                     vk::RenderingAttachmentInfo::default()
                         .image_view(color.view.image_view())
-                        .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                        .image_layout(color.layout)
                         .load_op(load_op(color.load))
                         .store_op(store_op(color.store))
                         .clear_value(clear)
@@ -573,17 +611,23 @@ impl RenderTargets<'_> {
         let command = encoder.command();
         encoder.emit_access_barriers();
         encoder.raw.cmd_begin_rendering(command, &info);
-        let viewport = vk::Viewport {
-            x: 0., y: 0., width: scissor.extent.width as f32, height: scissor.extent.height as f32,
-            min_depth: 0., max_depth: 1.,
-        };
-        encoder.raw.cmd_set_viewport(command, 0, &[viewport]);
-        encoder.raw.cmd_set_scissor(command, 0, &[scissor]);
-        encoder.raw.cmd_set_blend_constants(command, &[0.; 4]);
-        encoder.raw.cmd_set_stencil_reference(command, vk::StencilFaceFlags::FRONT_AND_BACK, 0);
     }
 }
 impl RenderState {
+    unsafe fn open(&mut self, device: &Device, encoder: &mut EncoderState, drawing: bool) {
+        let area = vk::Rect2D { offset: vk::Offset2D::default(), extent: self.extent };
+        self.targets.begin(encoder, self.color_count, area,
+            device.adapter.driver_id == vk::DriverId::MESA_LLVMPIPE);
+        if drawing {
+            let command = encoder.command();
+            encoder.raw.cmd_set_viewport(command, 0, &[self.viewport]);
+            encoder.raw.cmd_set_scissor(command, 0, &[self.scissor]);
+            encoder.raw.cmd_set_blend_constants(command, &self.blend);
+            encoder.raw.cmd_set_stencil_reference(command, vk::StencilFaceFlags::FRONT_AND_BACK, self.stencil_ref);
+        }
+        self.opened = true;
+    }
+
     unsafe fn ready(&mut self, device: &Device, encoder: &mut EncoderState) -> bool {
         let Some(pipeline) = &self.pipeline else {
             render_error(device, encoder, "Missing render pipeline");
@@ -602,6 +646,7 @@ impl RenderState {
                 return false;
             }
         }
+        if !self.opened { self.open(device, encoder, true); }
         let command = encoder.command();
         let pipeline = self.pipeline.as_ref().unwrap();
         if self.pipeline_dirty {
@@ -863,9 +908,14 @@ pub unsafe extern "C" fn at1VkRenderPassEnd(h: At1VkRenderPass) {
     }
     let owner = ref_handle::<Encoder, _>(h);
     let scope = &mut *owner.pass.get();
-    if scope.take().is_some() {
+    if let Some(mut pass) = scope.take() {
         let encoder = owner.state_mut();
-        encoder.raw.cmd_end_rendering(encoder.command());
-        encoder.end_access();
+        if !pass.opened && !encoder.failed && pass.targets.has_attachment_side_effects() {
+            pass.open(&owner.device, encoder, false);
+        }
+        if pass.opened {
+            encoder.raw.cmd_end_rendering(encoder.command());
+            encoder.end_access();
+        }
     }
 }
