@@ -54,6 +54,12 @@ public:
     virtual ~WorldAnimation()=default;
     virtual bool sample(std::int64_t game_time_ns,unsigned joint,Matrix &world,Matrix &normal) const=0;
 };
+struct WorldAnimationBinding {
+    std::shared_ptr<const WorldAnimation> animation;
+    unsigned joint{};
+    Matrix inverse_bind{};
+    bool operator==(const WorldAnimationBinding &) const = default;
+};
 struct VisualWorldState;
 
 struct Camera {
@@ -278,6 +284,7 @@ struct WorldModelState {
     Basis lights{};
     std::array<Vector,4> light_color{};
     std::array<Matrix,4> blend{};
+    std::array<WorldAnimationBinding,4> blend_animation{};
     std::shared_ptr<WorldUvValue> uv;
     bool operator==(const WorldModelState &) const = default;
 };
@@ -372,6 +379,10 @@ struct WorldDraw {
     std::shared_ptr<const VisualWorldState> visual;
     std::shared_ptr<const WorldAnimation> animation;
     unsigned animation_joint{};
+    // Sampled values live in the render invocation, never in the immutable
+    // material/program resource. This avoids a heap copy for every output Hz.
+    std::optional<Matrix> visual_normal;
+    std::optional<std::array<Matrix,4>> visual_blend;
 };
 inline void apply_actor_pose(WorldDraw &draw,const WorldActorPose &pose) noexcept {
     draw.source.anchor=pose.anchor;
