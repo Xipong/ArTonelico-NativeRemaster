@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT/'tools'))
 import instrument_recipe_pointer_units as recipe
 import build_windows as build
 import test_native_recipe_pointer as fixture
-from items_kernel_sources import ITEMS_KERNEL_SOURCES, controlled_geometry
+from items_kernel_sources import ITEMS_KERNEL_INCLUDES, ITEMS_KERNEL_SOURCES, controlled_geometry
 
 
 def checked(args):
@@ -71,8 +71,6 @@ def test_recipe_composed_source_and_runtime(tmp_path, desktop_text_inputs):
     # The screen stage replaces provisional rendering calls in these units.
     # The composition suite compiles every final unit. Here the extracted
     # Recipe hooks are compiled and executed with the current coordinator.
-    inc = ['-I'+str(ROOT/'native'), '-I'+str(RUNTIME/'runtime/include'),
-           '-I'+str(RUNTIME/'engine/include'), '-I'+str(RUNTIME/'host')]
     # Reuse the existing private-source witness, retaining every original trap.
     case = fixture.RecipeTests('test_exact_native_chain')
     # The legacy bundle supplies a text stage only; the source witness checks
@@ -101,7 +99,7 @@ def test_recipe_composed_source_and_runtime(tmp_path, desktop_text_inputs):
                       (ROOT/'tests/input/recipe_desktop_fixture.cpp').read_text().split('// REUSED FIXTURE HERE')[1]))
     binary = tmp_path/'recipe-desktop'
     checked([cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-unused-parameter',
-             '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', '-pthread', *inc,
+             '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', '-pthread', *ITEMS_KERNEL_INCLUDES,
              '-DAT1_KERNEL_CPP="'+str(RUNTIME/'runtime/src/kernel.cpp')+'"', source,
              *ITEMS_KERNEL_SOURCES,
              '-Wl,--gc-sections', '-o', binary])

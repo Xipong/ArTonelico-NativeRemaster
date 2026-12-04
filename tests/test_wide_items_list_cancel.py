@@ -1,6 +1,6 @@
 """Production Items kernel/coordinator + pinned actual AOT; no full game build."""
 from pathlib import Path
-from items_kernel_sources import ITEMS_KERNEL_SOURCES, controlled_geometry
+from items_kernel_sources import ITEMS_KERNEL_INCLUDES, ITEMS_KERNEL_SOURCES, controlled_geometry
 import os,shlex,sys,tempfile,subprocess,unittest
 import pytest
 import test_native_items_pointer as original
@@ -42,7 +42,7 @@ class WideItemsDesktop(unittest.TestCase):
     with tempfile.TemporaryDirectory() as d:
       path=Path(d);source=path/'items-desktop.cpp';binary=path/'items-desktop'
       source.write_text(controlled_geometry('#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f[0]+prefix+endpoints+bodies+f[1], wide_geometry='true'))
-      inc=['-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host')]
+      inc=[*ITEMS_KERNEL_INCLUDES]
       flags=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie'] if os.environ.get('AT1_SYSTEM_MENU_SANITIZE')=='1' else []
 
       command=[*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O0','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-pthread',*flags,*inc,'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(source),*ITEMS_KERNEL_SOURCES,'-Wl,--gc-sections','-o',str(binary)]
