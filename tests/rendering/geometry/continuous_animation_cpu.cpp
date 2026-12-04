@@ -188,6 +188,8 @@ void early_publication() {
     const auto order=std::make_shared<const std::vector<HierarchyJoint>>(
         std::initializer_list<HierarchyJoint>{{0,~0u,{}}});
     SkeletonEvents events;AnimationClock clock;
+    auto channel=std::make_shared<SkeletonChannel>();
+    std::shared_ptr<SkeletonBinding> retained;
     auto old_root=identity;
     auto old_local=initial();old_local.translation={0,0,0,1};
     ps2::scene_source::VisualTime previous{11,0};
@@ -203,6 +205,9 @@ void early_publication() {
             std::vector<JointTransform>{{exact,identity}},root,0,clock,time,motion,
             std::vector{old_local},previous);
         const auto publication=events.publish(std::move(pose),clock,time,motion,false);
+        const auto snapshot=std::make_shared<const SkeletonPublication>(SkeletonPublication{time,publication});
+        channel->publish(snapshot);
+        if(source==1)retained=std::make_shared<SkeletonBinding>(channel,snapshot);
         if(source>=2)for(double fraction:{0.,.125,.4,.75,1.,1.5,2.}) {
             // A producer may post before its paced deadline. VisualClock can
             // request up to two known EE periods behind the newest key.
@@ -211,9 +216,21 @@ void early_publication() {
             if(!publication->sample(ns,0,world,normal))throw std::runtime_error("early visual key unavailable");
             near(world[3][0],double(ns)*130./1.e9,
                  "early publication clamped a root/procedural channel to the newest segment");
+            if(!retained->sample(ns,0,world,normal))throw std::runtime_error("omitted draw lost its hierarchy owner");
+            near(world[3][0],double(ns)*130./1.e9,
+                 "a culled hierarchy update did not reach its retained resource binding");
         }
         old_root=root;old_local=local;previous=time;
     }
+    Matrix world{},normal{};
+    retained->sample(tick/2,0,world,normal);
+    near(world[3][0],double(tick/2)*130./1.e9,
+         "a producer stall replaced the retained image's earlier immutable animation");
+    channel->publish(std::make_shared<const SkeletonPublication>(SkeletonPublication{
+        {12,0},channel->lease()->pose}));
+    retained->sample(tick/3,0,world,normal);
+    near(world[3][0],double(tick/3)*130./1.e9,
+         "a new epoch replaced an already retained skeleton binding");
 }
 }
 int main() {

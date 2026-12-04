@@ -1028,7 +1028,11 @@ void check_visual_animation_owner() {
           hip_pose::joint_channels(pose_joints).rows[0].local.translation==source_local.translation &&
           transforms->rows[0].world==source_world,"render evaluation changed EE animation state");
     visual_cycles=2*kEeClock/60;hip_pose::sample_animation(frames_state,2);hip_pose::update_hierarchy(pose_state,0);
-    check(transforms->animation!=draw.animation,"new source state replaces only its immutable owner publication");
+    // Keep the old model resource: an omitted raster author must not stop
+    // the hierarchy or its weighted palette from receiving numeric updates.
+    const auto without_draw=visual_state::evaluate(draw,25'000'000);
+    near_pose(without_draw.model[3][0],1.5f,"omitted model draw lost its current hierarchy channels");
+    near_pose((*without_draw.visual_blend)[0][3][0],3.5f,"omitted model draw froze its weighted palette");
     const auto retained=visual_state::evaluate(draw,8'333'333);
     near_pose(retained.model[3][0],.5f,"new EE tick mutated an already published skeleton");
     constexpr unsigned next_state=frames_state+2048,next_values=next_state+64;
@@ -1042,11 +1046,33 @@ void check_visual_animation_owner() {
     near_pose(before_switch.model[3][0],2.5f,"new source clip appeared before its activation time");
     const auto after_switch=visual_state::evaluate(switched,50'000'000);
     near_pose(after_switch.model[3][0],100.f,"source clip activation did not select its exact new pose");
+    const auto retained_switch=visual_state::evaluate(draw,50'000'000);
+    near_pose(retained_switch.model[3][0],100.f,"an omitted model draw did not receive the clip activation");
+    near_pose((*retained_switch.visual_blend)[0][3][0],102.f,"a retained skin palette missed the clip activation");
     store(output,Matrix{});at1_geometry::world_resource_written(output,sizeof(Matrix));
     check(!hip_pose::blend_animation(output).animation,"another palette author invalidates stale joint provenance");
     at1_geometry::world_resources.clear();
     const auto retired=visual_state::evaluate(draw,8'333'333);
     near_pose(retired.model[3][0],.5f,"retiring guest resources changed an in-flight native animation");
+
+    // Native callbacks continue while an unkeyed hierarchy is stationary.
+    // A later edit begins at the last idle callback, not at resource birth.
+    store(pose_joints+16,Vector{0,0,0,1});store(pose_joints+32,Vector{});
+    store(pose_joints+48,Vector{1,1,1,0});store(pose_parent,hip_pose::identity);
+    visual_cycles=0;hip_pose::update_hierarchy(pose_state,pose_parent);
+    scene_source::WorldDraw idle;idle.animation=hip_pose::clip_transforms(pose_clips)->animation;
+    for(unsigned tick=1;tick<=60;++tick) {
+        visual_cycles=tick*(kEeClock/60);hip_pose::update_hierarchy(pose_state,pose_parent);
+    }
+    auto root=hip_pose::identity;root[3][0]=10;store(pose_parent,root);
+    const auto &procedural=hip_pose::joint_channels(pose_joints);
+    auto local=procedural.rows[0].local;local.translation[0]=4;procedural.replace(0,local);
+    visual_cycles=61*(kEeClock/60);hip_pose::update_hierarchy(pose_state,pose_parent);
+    near_pose(visual_state::evaluate(idle,995'000'000).model[3][0],0.f,
+              "root or procedural motion smeared across the stationary interval");
+    near_pose(visual_state::evaluate(idle,1'008'333'333).model[3][0],7.f,
+              "root and procedural channels did not share the latest idle anchor");
+    at1_geometry::world_resources.clear();
     visual_cycles=0;
 }
 

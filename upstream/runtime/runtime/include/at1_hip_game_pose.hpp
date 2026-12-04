@@ -373,6 +373,41 @@ struct JointTransform {
 };
 static_assert(sizeof(JointTransform)==2*sizeof(Matrix));
 
+struct SkeletonPublication {
+    scene_source::VisualTime time;
+    std::shared_ptr<const scene_source::WorldAnimation> pose;
+    bool covers(std::int64_t game_time_ns) const noexcept {
+        return time.time_ns>=0 && game_time_ns>=time.time_ns-scene_source::visual_history_ns;
+    }
+};
+using SkeletonChannel=visual_state::CoefficientChannel<SkeletonPublication>;
+
+// Resource membership and numeric author updates are independent. A retained
+// model can follow its hierarchy even when culling omits a new raster draw.
+// Each binding also owns its original immutable publication: a producer that
+// runs ahead of the supported history cannot rewrite a stalled older image.
+class SkeletonBinding final : public scene_source::WorldAnimation {
+    std::shared_ptr<const SkeletonChannel> channel_;
+    std::shared_ptr<const SkeletonPublication> captured_;
+    mutable std::shared_ptr<const SkeletonPublication> sampled_;
+    mutable std::optional<std::int64_t> sampled_time_;
+public:
+    SkeletonBinding(std::shared_ptr<const SkeletonChannel> channel,
+                    std::shared_ptr<const SkeletonPublication> captured)
+        :channel_(std::move(channel)),captured_(std::move(captured)) {}
+    bool sample(std::int64_t game_time_ns,unsigned joint,Matrix &world,Matrix &normal) const override {
+        if(sampled_time_!=game_time_ns) {
+            auto current=channel_->lease();
+            sampled_=current && current->time.epoch==captured_->time.epoch && current->covers(game_time_ns)
+                ? std::move(current) : captured_;
+            sampled_time_=game_time_ns;
+        }
+        // All joints and weighted palette entries at this render time share
+        // one acquired immutable provider, rather than one atomic per joint.
+        return sampled_->pose && sampled_->pose->sample(game_time_ns,joint,world,normal);
+    }
+};
+
 struct ClipTransforms {
     // Clip supplies initial matrices with the model resource. Once Hrchy
     // evaluates a pose, this allocation owns the derived rows for every caller.
@@ -381,6 +416,7 @@ struct ClipTransforms {
     mutable std::uint64_t revision{};
     mutable bool published{};
     mutable std::shared_ptr<const scene_source::WorldAnimation> animation;
+    mutable std::shared_ptr<SkeletonChannel> animation_updates;
     mutable scene_source::VisualTime animation_time;
 
     void import(unsigned block) const {
@@ -392,7 +428,7 @@ struct ClipTransforms {
         for(unsigned i=0;i<count;++i)
             rows[i]=read<JointTransform>(block+block_header+clip_stride*i+16);
         layout.sample();
-        published=false;animation.reset();animation_time={};
+        published=false;animation.reset();animation_updates.reset();animation_time={};
         revision=at1_geometry::world_resources.next_revision();
     }
 
@@ -751,7 +787,11 @@ struct Hierarchy {
         auto visual=std::make_shared<VisualSkeletonPose>(order,channels,pose->rows,
             world,joints.rotation_order,joints.animation,time,motion,
             cut ? channels : local_channels,cut ? time : parent_time);
-        pose->animation=visual_events.publish(std::move(visual),joints.animation,time,motion,cut);
+        const auto publication=std::make_shared<const SkeletonPublication>(SkeletonPublication{
+            time,visual_events.publish(std::move(visual),joints.animation,time,motion,cut)});
+        if(!pose->animation_updates)pose->animation_updates=std::make_shared<SkeletonChannel>();
+        pose->animation_updates->publish(publication);
+        pose->animation=std::make_shared<SkeletonBinding>(pose->animation_updates,publication);
         pose->animation_time=time;
         local_channels=std::move(channels);
         parent_time=time;
