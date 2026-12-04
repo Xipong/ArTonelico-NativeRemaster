@@ -2,6 +2,7 @@
 // Surface acquisition is replaced by offscreen RGBA/BGRA attachments for readback.
 #include "render/gpu/gpu.cpp"
 #include "native_hud_sample.hpp"
+#include "ui/battle_number_pixels.inc"
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -189,8 +190,9 @@ int main(int argc,char **argv) {
     try {
         fixture::check(argc==2,"usage: native_hud_window_vulkan OUTPUT_DIRECTORY");
         fixture::check(init(Mode::primary),"initialize native Vulkan renderer");
-        g_surface=reinterpret_cast<At1HalSurface>(1);
         const std::string_view mode=argv[1];
+        if (mode=="--battle-numbers") {number_pixels::verify();return 0;}
+        g_surface=reinterpret_cast<At1HalSurface>(1);
         if (mode=="--loss-on-idle" || mode=="--loss-on-resize") {
             fixture::check(lost_callback.callback,"renderer omitted its device loss callback");
             std::thread driver([] {

@@ -82,7 +82,7 @@ python3 -B tests/run_portable.py --compiler g++ \
   --suite tests/rendering/textures/test_native_image_resources.py --suite tests/ui/test_native_ui.py \
   --suite tests/ui/test_native_dialogue_ink.py --suite tests/ui/test_native_label_edits.py \
   --suite tests/ui/test_native_text_flow.py --suite tests/ui/test_native_utf8.py \
-  --suite tests/ui/test_native_battle_numbers_renderer.py \
+  --suite tests/rendering/presentation/test_native_display_control.py \
   --suite tests/rendering/geometry/test_native_scene_cull.py \
   --output "$results"
 ```

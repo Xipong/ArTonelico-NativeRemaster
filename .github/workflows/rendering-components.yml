@@ -129,7 +129,7 @@ jobs:
               tests/ui/test_native_label_edits.py
               tests/ui/test_text_font_validation.py
               tests/ui/test_visible_campaign_ui.py
-              tests/ui/test_native_battle_numbers_renderer.py
+              tests/rendering/presentation/test_native_display_control.py
               tests/ui/test_native_hud_source.py
               tests/ui/test_native_prompt_source.py
               tests/ui/test_native_prompt_icons.py
