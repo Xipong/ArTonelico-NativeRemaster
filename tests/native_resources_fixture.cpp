@@ -135,18 +135,18 @@ int main(int argc,char **argv){try{
     if(mode=="corrupt")check(!session().configure(blobpath.string()+".corrupt",kElfSha256,error),"corrupt fallback");
     if(disabled)check(!session().ready(),"disabled fallback remained ready");
     if(mode=="guards"){
-        setup(elf);for(unsigned test=0;test<9;++test){
+        setup(elf);for(unsigned test=0;test<7;++test){
             begin(g_cpu,0x102298,package.assets()[0].logical_name);
             switch(test){case 0:g_cpu.r[4].w[0]=kRamSize-2;break;case 1:g_cpu.r[5].w[0]=kRamSize-2;break;
             case 2:g_cpu.r[29].w[0]=128;break;case 3:g_cpu.r[5].w[0]=0;break;case 4:g_cpu.r[5].w[0]=0x17fff00;break;
-            case 5:st32(0x100388,0);break;case 6:st32(0x102298,0);break;case 7:g_cpu.r[4].w[0]=0x180100;break;
-            case 8:g_cpu.r[29].w[0]+=1;break;}
+            case 5:g_cpu.r[4].w[0]=0x180100;break;
+            case 6:g_cpu.r[29].w[0]+=1;break;}
             const auto before=g_cpu;check(!session().prepare(g_cpu),"unsafe preflight accepted");
             check(!std::memcmp(&before,&g_cpu,sizeof(Cpu))&&!session().pending_count(),"preflight changed ABI");setup(elf);
         }
         begin(g_cpu,0x102298,"res/TIM/font/AT_FONT.tm2.lzr");const auto before=g_cpu;
         check(!session().prepare(g_cpu)&&!std::memcmp(&before,&g_cpu,sizeof(Cpu)),"raw LZR interception");
-        std::cout<<"pre-allocation span/opcode/name/raw-lzr guards state-preserving PASS\n";return 0;
+        std::cout<<"pre-allocation span/name/raw-lzr guards state-preserving PASS\n";return 0;
     }
     if(mode=="state"){
         setup(elf);forbid_io=true;begin(g_cpu,0x102298,package.assets()[0].logical_name);const auto before=g_cpu;

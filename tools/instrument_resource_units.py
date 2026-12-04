@@ -371,7 +371,8 @@ def validate_archive(text, image):
             raise ValueError(f'native archive source drift at {lo:08X}')
     for pc, word in ((0x102584, 0x0c040a87), (0x102a68, 0x0c0413ed),
                      (0x106aa0, 0x0c040a2e), (0x2b8a80, 0x0c040a2e), (0x2cec04, 0x0c040a2e),
-                     (0x105048, 0x0c040a7c), (0x105ae0, 0x0c040a7c)):
+                     (0x105048, 0x0c040a7c), (0x105ae0, 0x0c040a7c),
+                     (0x10cac8, 0x0c0408a6), (0x10cacc, 0x03a0282d)):
         if image.u32(pc) != word:
             raise ValueError(f'native archive caller drift at {pc:08X}')
 

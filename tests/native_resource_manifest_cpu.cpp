@@ -76,7 +76,7 @@ constexpr std::uint32_t name_at=0x200000,out_at=0x200100,stack_at=0x1800000,dest
 Cpu request(std::string_view name,std::uint32_t stack=stack_at) {
     std::fill_n(g_ram+name_at,80,0);
     std::copy(name.begin(),name.end(),g_ram+name_at);st32(out_at,0xcafebabe);
-    Cpu cpu{};cpu.pc=kResourceLoader.words[0].address;cpu.budget=20000000;
+    Cpu cpu{};cpu.pc=0x102298u;cpu.budget=20000000;
     cpu.r[4].w[0]=name_at;cpu.r[5].w[0]=out_at;cpu.r[29].w[0]=stack;cpu.r[31].w[0]=caller;
     return cpu;
 }
@@ -94,7 +94,6 @@ void session_cases(const std::filesystem::path &root,const PackageCase &test) {
     std::string error;
     Package package;check(package.load(read(file),error,test.binding),"session package load failed");
     Session session;check(session.configure(file,kElfSha256,error,test.binding),"session configure failed");
-    for (const auto &word:kResourceLoader.words) st32(word.address,word.instruction);
     const auto &asset=package.assets().back();
     auto cpu=request(asset.logical_name);const auto before=cpu;
     check(session.prepare(cpu)==asset.decoded_size && session.pending_count()==1,"prepare failed for variable-count last asset");
@@ -144,9 +143,6 @@ void session_cases(const std::filesystem::path &root,const PackageCase &test) {
     check(session.prepare(cpu)==0,"output alias inside guarded stack admitted");
     cpu=request(asset.logical_name);cpu.r[4].w[0]=kRamSize-2;g_ram[kRamSize-2]='x';g_ram[kRamSize-1]='y';
     check(session.prepare(cpu)==0,"unterminated name crossed EE RAM boundary");
-    const auto seam=kResourceLoader.words[0];st32(seam.address,seam.instruction^1);
-    cpu=request(asset.logical_name);check(session.prepare(cpu)==0,"drifted loader instruction admitted");
-    st32(seam.address,seam.instruction);
     cpu=request(asset.logical_name);check(session.prepare(cpu)>0,"failed to prepare fatal ABI case");
     completion(cpu);cpu.r[18].w[0]^=4;
     rejected([&]{session.finish(cpu);},"post-allocation ABI drift silently retried");

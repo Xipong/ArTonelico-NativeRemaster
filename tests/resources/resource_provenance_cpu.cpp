@@ -25,7 +25,6 @@ std::uint32_t u32(const Bytes &b,std::size_t p) { return u16(b,p)|(u16(b,p+2)<<1
 Bytes guest_copy(Session &session,const Asset &asset) {
     constexpr std::uint32_t name=0x200000,out=0x200100,sp=0x1800000,dest=0x1000000,caller=0x102000;
     std::memcpy(ps2::g_ram+name,asset.logical_name.c_str(),asset.logical_name.size()+1);
-    for (const auto &w:kResourceLoader.words) ps2::st32(w.address,w.instruction);
     ps2::Cpu cpu{}; cpu.r[4].w[0]=name;cpu.r[5].w[0]=out;cpu.r[29].w[0]=sp;cpu.r[31].w[0]=caller;
     check(session.prepare(cpu)==asset.decoded_size,"source loader prepare");
     cpu.r[29].w[0]-=kResourceLoader.frame_bytes;

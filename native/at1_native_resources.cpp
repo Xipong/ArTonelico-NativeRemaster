@@ -36,8 +36,7 @@ bool owned_texture_call(const Cpu &c) {
     // out-size, and takes ownership of the decoded TIM2. Do not intercept
     // other callers or the separate cached/raw/borrowed routes.
     return c.r[31].d[0]==texture_return && c.r[5].d[0]==c.r[29].d[0] &&
-           ram(c.r[17].w[0],41) && c.r[4].d[0]==std::uint64_t(c.r[17].w[0])+40 &&
-           ld32(texture_return-8)==0x0c0408a6u && ld32(texture_return-4)==0x03a0282du;
+           ram(c.r[17].w[0],41) && c.r[4].d[0]==std::uint64_t(c.r[17].w[0])+40;
 }
 }
 std::size_t Session::pending_count() const {
@@ -153,8 +152,6 @@ std::uint32_t Session::prepare(Cpu &c) {
     // No cached-pack pointer ownership is changed. Explicit .tm2.lzr requests
     // keep their original borrowed/compressed lifetime by falling through.
     const auto n=c.r[4].w[0],out=c.r[5].w[0],sp=c.r[29].w[0];
-    for (const auto &word:kResourceLoader.words)
-        if (ld32(word.address)!=word.instruction) return 0;
     if(sp<kResourceLoader.stack_guard_bytes ||
        !ram(sp-kResourceLoader.stack_guard_bytes,kResourceLoader.stack_guard_bytes) ||
        (sp&15) || (out&3) || !ram(out,4) ||

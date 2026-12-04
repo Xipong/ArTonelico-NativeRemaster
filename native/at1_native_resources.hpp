@@ -20,7 +20,7 @@ inline constexpr auto kElfSha256 = kResourceLoader.elf_sha256;
 class Session {
 public:
     // Parent calls only at cold boot using independently computed loaded ELF hash.
-    // Missing optional file / wrong binding => disabled + original AOT fallback.
+    // An unavailable optional package leaves selection with the installed archive.
     bool configure(const std::filesystem::path &path,
                    std::string_view actual_loaded_elf_sha256, std::string &error,
                    const PackageBinding &binding = kResourcePackage);
@@ -35,7 +35,7 @@ public:
     // prepare returns decoded size or 0 with guest state unchanged.
     std::uint32_t prepare(Cpu &cpu);
     // At real allocator continuation 0x10243c; true => generated goto epilogue.
-    // Unknown frame => false, leaving original continuation exactly unchanged.
+    // An unknown frame returns false without publishing a destination.
     // After allocation any alias/ABI drift is fatal, never a second allocation.
     bool finish(Cpu &cpu);
     bool ready() const { return active_ != 0; }
