@@ -253,6 +253,7 @@ typedef enum At1HalFeatureName {
     At1HalFeatureName_TimestampQueryInsideEncoders = 0x00030024,
     At1HalFeatureName_IndirectFirstInstance = 0x00030025,
     At1HalFeatureName_MultiDrawIndirectCount = 0x00030026,
+    At1HalFeatureName_DynamicColorState = 0x00030027,
     At1HalFeatureName_Force32 = 0x7FFFFFFF
 } At1HalFeatureName;
 

@@ -114,6 +114,7 @@ pub(crate) struct Adapter {
     pub features: Vec<u32>,
     pub vk_features: vk::PhysicalDeviceFeatures,
     pub ordered_fragment_interlock: bool,
+    pub dynamic_color_state: bool,
     pub swapchain_enabled: bool,
     pub swapchain_maintenance1: bool,
     pub swapchain_maintenance1_khr: bool,
@@ -161,6 +162,7 @@ pub(crate) struct Device {
     description: String,
     pub vk_features: vk::PhysicalDeviceFeatures,
     pub ordered_fragment_interlock: bool,
+    pub dynamic_color: Option<ash::ext::extended_dynamic_state3::Device>,
     pub swapchain_enabled: bool,
     pub swapchain_maintenance1: bool,
     pub swapchain_maintenance1_khr: bool,
@@ -439,6 +441,8 @@ unsafe fn inspect_adapter(
     let mut interlock = vk::PhysicalDeviceFragmentShaderInterlockFeaturesEXT::default();
     let mut maintenance = vk::PhysicalDeviceSwapchainMaintenance1FeaturesKHR::default();
     let interlock_ext = has(ash::ext::fragment_shader_interlock::NAME);
+    let dynamic_color_ext = has(ash::ext::extended_dynamic_state3::NAME);
+    let mut dynamic_color = vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT::default();
     let maintenance_khr = swapchain_enabled
         && has(ash::khr::swapchain_maintenance1::NAME)
         && instance.has_extension(ash::khr::surface_maintenance1::NAME)
@@ -457,6 +461,9 @@ unsafe fn inspect_adapter(
     if interlock_ext {
         features2 = features2.push(&mut interlock);
     }
+    if dynamic_color_ext {
+        features2 = features2.push(&mut dynamic_color);
+    }
     if maintenance_supported {
         features2 = features2.push(&mut maintenance);
     }
@@ -464,6 +471,10 @@ unsafe fn inspect_adapter(
         .raw
         .get_physical_device_features2(physical, &mut features2);
     let base = features2.features;
+    let dynamic_color_state = dynamic_color_ext
+        && dynamic_color.extended_dynamic_state3_color_blend_enable != 0
+        && dynamic_color.extended_dynamic_state3_color_blend_equation != 0
+        && dynamic_color.extended_dynamic_state3_color_write_mask != 0;
     if v12.timeline_semaphore == vk::FALSE
         || v13.synchronization2 == vk::FALSE
         || v13.dynamic_rendering == vk::FALSE
@@ -544,6 +555,7 @@ unsafe fn inspect_adapter(
     let timestamp_valid_bits = queues[queue_family as usize].timestamp_valid_bits;
     let mut features = Vec::new();
     for (supported, name) in [
+        (dynamic_color_state, At1HalFeatureName_DynamicColorState),
         (
             base.texture_compression_bc != 0,
             At1HalFeatureName_TextureCompressionBC,
@@ -593,6 +605,7 @@ unsafe fn inspect_adapter(
         features,
         vk_features: base,
         ordered_fragment_interlock,
+        dynamic_color_state,
         swapchain_enabled,
         swapchain_maintenance1: maintenance.swapchain_maintenance1 != 0,
         swapchain_maintenance1_khr: maintenance_khr,
@@ -711,6 +724,9 @@ unsafe fn open_device(
     if adapter.maintenance5 && adapter.maintenance5_khr {
         extensions.push(ash::khr::maintenance5::NAME.as_ptr());
     }
+    if adapter.dynamic_color_state {
+        extensions.push(ash::ext::extended_dynamic_state3::NAME.as_ptr());
+    }
     if adapter.ordered_fragment_interlock {
         extensions.push(ash::ext::fragment_shader_interlock::NAME.as_ptr());
     }
@@ -746,12 +762,19 @@ unsafe fn open_device(
         .fragment_shader_pixel_interlock(true);
     let mut maintenance =
         vk::PhysicalDeviceSwapchainMaintenance1FeaturesKHR::default().swapchain_maintenance1(true);
+    let mut dynamic_color = vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT::default()
+        .extended_dynamic_state3_color_blend_enable(true)
+        .extended_dynamic_state3_color_blend_equation(true)
+        .extended_dynamic_state3_color_write_mask(true);
     let mut info = vk::DeviceCreateInfo::default()
         .queue_create_infos(&queues)
         .enabled_extension_names(&extensions)
         .enabled_features(&vk_features)
         .push(&mut v12)
         .push(&mut v13);
+    if adapter.dynamic_color_state {
+        info = info.push(&mut dynamic_color);
+    }
     if adapter.maintenance5 {
         info = info.push(&mut maintenance5);
     }
@@ -836,6 +859,9 @@ unsafe fn open_device(
         .debug
         .as_ref()
         .map(|_| ash::ext::debug_utils::Device::load(&adapter.instance.raw, &raw));
+    let dynamic_color = adapter
+        .dynamic_color_state
+        .then(|| ash::ext::extended_dynamic_state3::Device::load(&adapter.instance.raw, &raw));
     Ok(Arc::new(Device {
         raw,
         queue,
@@ -867,6 +893,7 @@ unsafe fn open_device(
         ),
         vk_features,
         ordered_fragment_interlock: adapter.ordered_fragment_interlock,
+        dynamic_color,
         swapchain_enabled: adapter.swapchain_enabled,
         swapchain_maintenance1: adapter.swapchain_maintenance1,
         swapchain_maintenance1_khr: adapter.swapchain_maintenance1_khr,
