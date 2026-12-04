@@ -21,8 +21,17 @@ void verify_surface_recovery(const ps2::renderer::gpu::DisplaySource &src,
     g_present_mode=At1HalPresentMode_Fifo;
     g_frame_latency=3;
     g_surface_target={SurfaceTarget::X11,reinterpret_cast<void *>(34),35,nullptr,1280,720};
-    g_window_pipeline=fake::overlay_resource<At1HalRenderPipeline>();
-    g_window_format=g_surface_format;
+    g_blit_layout=fake::overlay_resource<At1HalDescriptorSetLayout>();
+    g_window_layout=fake::overlay_resource<At1HalDescriptorSetLayout>();
+    g_overlay.layout=fake::overlay_resource<At1HalDescriptorSetLayout>();
+    const std::array canonical_layouts{g_blit_layout,g_window_layout,g_overlay.layout};
+    for (const auto format:{At1HalTextureFormat_BGRA8Unorm,At1HalTextureFormat_RGBA8Unorm})
+        g_surface_programs.push_back({format,
+            fake::overlay_resource<At1HalRenderPipeline>(),
+            fake::overlay_resource<At1HalRenderPipeline>(),
+            fake::overlay_resource<At1HalRenderPipeline>()});
+    check(select_surface_programs(),"fixture startup did not select its prepared surface programs");
+    const auto pipeline_creations=fake::overlay_pipeline_creations;
     ui::publish_display({1280,720,1280,720,17});
     g_live_submissions.bind_queue();
 
@@ -125,9 +134,13 @@ void verify_surface_recovery(const ps2::renderer::gpu::DisplaySource &src,
               "retained retry did not display the same source and HUD snapshot");
         check(g_present_mode==At1HalPresentMode_Fifo && g_frame_latency==3,
               "surface recovery lost compatible live presentation settings");
-        if (format_change)
-            check(g_surface_format==At1HalTextureFormat_RGBA8Unorm && g_window_format==g_surface_format,
-                  "surface format change did not rebuild the HUD target pipeline");
+        const auto &prepared=g_surface_programs[format_change ? 1u : 0u];
+        check(g_surface_format==prepared.format && g_blit==prepared.blit &&
+              g_window_pipeline==prepared.window && g_overlay.pipeline==prepared.overlay,
+              "surface recovery did not select its prepared blit, HUD and overlay programs");
+        check(std::array{g_blit_layout,g_window_layout,g_overlay.layout}==canonical_layouts &&
+              fake::overlay_pipeline_creations==pipeline_creations,
+              "surface recovery replaced descriptor owners or compiled a new program");
     }
     fake::surface_owner={};
     fake::expected_window_frame=0;
