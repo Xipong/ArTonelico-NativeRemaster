@@ -1399,19 +1399,19 @@ struct SurfaceLayout {
 };
 std::uint64_t g_scene_shadow_bytes = 0;
 
-struct MotionPrefixStamp {
+struct ResourcePrefixStamp {
     std::uint64_t epoch{},layout{};
-    bool operator==(const MotionPrefixStamp &) const = default;
+    bool operator==(const ResourcePrefixStamp &) const = default;
 };
 struct SeedDepthValue {
     std::uint16_t raw{};
     bool float_known{};
 };
 struct SeedDepthPrefix {
-    MotionPrefixStamp stamp;
+    ResourcePrefixStamp stamp;
     std::uint64_t revision{};
     std::optional<SeedDepthValue> value;
-    std::optional<SeedDepthValue> at(MotionPrefixStamp current,std::uint64_t version) const noexcept {
+    std::optional<SeedDepthValue> at(ResourcePrefixStamp current,std::uint64_t version) const noexcept {
         if(stamp==current && revision==version) return value;
         return {};
     }
@@ -1438,7 +1438,7 @@ struct SceneDepth {
     std::uint64_t resource{};
     // The same physical Z plane can be shared by several color banks.
     std::uint64_t motion_revision{};
-    MotionPrefixStamp motion_clean_z; // proved overwrite, before any marked writer
+    ResourcePrefixStamp motion_clean_z; // proved overwrite, before any marked writer
     SeedDepthPrefix seed_depth_prefix;
     // Set only by a complete paired import/clear. Reconciliation from an
     // authored float or fixed-pipeline raster depth does not prove this map.
@@ -2034,7 +2034,7 @@ struct Gen {
     };
     std::array<PortraitPaint,2> portrait_paint;
     std::size_t last_motion_op{}; // one-based index of the latest typed draw on the live tape
-    MotionPrefixStamp motion_clean_color; // follows the actual native color bank, including COW
+    ResourcePrefixStamp motion_clean_color; // follows the actual native color bank, including COW
     bool motion_alpha_from_mover{};
     const char *motion_refusal="no-complete-clear";
     unsigned motion_reseeded{}, motion_no_history{};
@@ -2299,7 +2299,7 @@ struct SceneWork {
         std::unique_ptr<Gen> planes;
         std::unique_ptr<SceneShadow> shadow;
     } replay_scratch;
-    struct MotionSeeds {
+    struct FeedbackResources {
         struct Slot {
             std::shared_ptr<OwnedScene::Seed> storage;
             bool handed_off{};
@@ -2307,11 +2307,11 @@ struct SceneWork {
             bool reusable() const noexcept { return handed_off && storage.use_count()==1; }
             std::uint64_t bytes() const noexcept { return storage ? std::uint64_t(width)*height*storage->pixel_bytes() : 0; }
         };
-        // Only surfaces with real earlier-pixel dependencies lease a prefix.
-        // Storage is bounded independently of output cadence.
-        std::array<Slot,8> slots;
+        // A real earlier-pixel dependency owns its storage until its readers
+        // retire. Output cadence does not reserve slots or deny that ownership.
+        std::vector<Slot> slots;
         At1HalDevice device{};
-    } motion_seeds;
+    } feedback_resources;
     struct CanvasStorage {
         struct Slot {
             std::shared_ptr<HeldCanvasInk> ink;
@@ -2851,9 +2851,6 @@ bool motion_write(const LOp &op,bool depth) noexcept {
     return true;
 }
 
-bool motion_has_parts(const Gen::MotionHistory &h) noexcept {
-    return h.native && h.native->has_parts();
-}
 
 void motion_begin(Gen &g,std::uint64_t layout) {
     g.motion=Gen::MotionHistory{};
@@ -2902,37 +2899,20 @@ bool motion_snapshot_seed(At1HalEncoder enc,Gen &g) {
         z.seed_depth_prefix.at({g.motion->epoch,g.motion->layout},z.motion_revision);
     const bool derive=z.integer_pending() && z.integer_derivable_;
     const OwnedScene::Seed::PlanePlan plan{known,derive};
-    constexpr std::uint64_t seed_limit=96ull<<20,pool_limit=224ull<<20;
-    const auto pixels=std::uint64_t(replay.width)*replay.height;
-    if (!pixels || pixels>seed_limit/plan.pixel_bytes()) return false;
-    const auto bytes=pixels*plan.pixel_bytes();
-
-    auto &pool=LV.motion_seeds;
-    if (pool.device!=replay.device) { pool={}; pool.device=replay.device; }
-    SceneWork::MotionSeeds::Slot *slot=nullptr,*empty=nullptr,*retirable=nullptr;
-    std::uint64_t live_bytes=0;
-    for (auto &candidate:pool.slots) {
-        live_bytes+=candidate.bytes();
-        if (!candidate.storage && !empty) empty=&candidate;
-        if (!candidate.reusable()) continue;
-        if (candidate.width==replay.width && candidate.height==replay.height) {
-            if (!slot) slot=&candidate;
-        } else if (!retirable) retirable=&candidate;
+    if(!replay.width || !replay.height)throw std::runtime_error("Empty native feedback resource extent");
+    auto &pool=LV.feedback_resources;
+    if(pool.device!=replay.device) {pool={};pool.device=replay.device;}
+    SceneWork::FeedbackResources::Slot *slot=nullptr,*retirable=nullptr;
+    for(auto &candidate:pool.slots) {
+        if(!candidate.reusable())continue;
+        if(candidate.width==replay.width && candidate.height==replay.height) {slot=&candidate;break;}
+        if(!retirable)retirable=&candidate;
     }
-    if (!slot) slot=empty ? empty : retirable;
-    if (!slot) return false;
-    const auto fits=[&] { return live_bytes-slot->bytes()+bytes<=pool_limit; };
-    for (auto &candidate:pool.slots) {
-        if (fits()) break;
-        if (&candidate==slot || !candidate.reusable()) continue;
-        live_bytes-=candidate.bytes();
-        candidate={};
-    }
-    if (!fits()) return false;
-    if (slot==retirable) *slot={};
+    if(!slot && retirable) {slot=retirable;*slot={};}
+    if(!slot)slot=&pool.slots.emplace_back();
     auto seed=slot->storage ? slot->storage : std::make_shared<OwnedScene::Seed>();
     const At1HalExtent3D extent{replay.width,replay.height,1};
-    if (!seed->prepare(replay.device,extent,plan)) return false;
+    if(!seed->prepare(replay.device,extent,plan))throw std::runtime_error("Cannot own native feedback resource planes");
     *slot={seed,false,replay.width,replay.height};
     copy_seed_plane(enc,g.color,seed->color,extent);
     // A native <=24-bit scene needs only its canonical D32 seed. Keep raw
@@ -2967,7 +2947,7 @@ void motion_mark_written(const LOp &op) noexcept {
 template<class BeforeCopy=decltype([] {})>
 void motion_prefix_before_draw(At1HalEncoder enc,const LOp &op,bool spare,BeforeCopy before_copy={}) {
     auto &g=*op.g;
-    const MotionPrefixStamp prefix{op.motion_epoch,op.picture_layout};
+    const ResourcePrefixStamp prefix{op.motion_epoch,op.picture_layout};
     const bool clean_color=g.motion_clean_color==prefix;
     const bool clean_z=g.depth_owner && g.depth_owner->motion_clean_z==prefix;
     auto &audit=g.motion_prefix_audit;
@@ -3312,9 +3292,7 @@ Gen *native_replay_scratch(std::uint32_t width,std::uint32_t height) {
     // submitted command retains its resources and queue order precedes the
     // next overwrite. None of these planes is in an output/source lease.
     pool={ctx.device,ctx.queue,width,height,{},{}};
-    constexpr std::uint64_t limit=96ull<<20;
-    const auto pixels=std::uint64_t(width)*height;
-    if (!pixels || pixels>limit/16) return nullptr;
+    if(!width || !height)return nullptr;
     auto planes=std::make_unique<Gen>();
     planes->w=width; planes->h=height;
     // Initialize untouched pixels at the first partial replay snapshot copy
@@ -8516,15 +8494,14 @@ struct VisualWorldUploads {
     ReplayParameterSlab poses;
     SceneBindings materials;
     const OwnedScene::Geometry &geometry;
-    PipelineUse pipeline_use;
     unsigned prepared_worlds{};
     std::int64_t time_ns{};
     std::uint64_t recording{};
 
     VisualWorldUploads(At1HalDevice device,At1HalEncoder encoder,const OwnedScene::Geometry &plan,
-                       PipelineUse use,std::int64_t game_time_ns=0)
+                       std::int64_t game_time_ns)
         : poses(device,encoder,At1HalBufferUsage_Uniform|At1HalBufferUsage_Storage,2ull<<20,"replay world uniform"),
-          geometry(plan),pipeline_use(use),time_ns(game_time_ns),recording(++LV.visual_uv_recording) {}
+          geometry(plan),time_ns(game_time_ns),recording(++LV.visual_uv_recording) {}
 
     bool start_poses() {
         return poses.start(geometry.world_actions,{sizeof(WorldUniform),sizeof(WorldModelUniform)},LV.world_sample_pose_pages);
@@ -9011,15 +8988,6 @@ void reset_world_preparation(WorldInstance &node) {
     if(node.prepared_native)node.prepared_native->reset();
 }
 
-bool world_pipelines_ready(const Look &look,WorldPath path) {
-    const auto cached=[&](const Look &state,bool depth=false,bool alpha=false) {
-        return pipeline_for(state,depth,alpha,nullptr,PipelineUse::Cached,path)!=nullptr;
-    };
-    return cached(look) && (!look.two_pass || cached(look,true)) &&
-        (!look.alpha_two || cached(look,false,true)) &&
-        (look.pabe_pass!=1 || cached(pabe_unblended(look)));
-}
-
 pc_material::Proof world_pc_proof(const WorldInstance &node,
         const SceneWorldDraw &sample,const WorldDrawParameters &state,const WorldModelUniform &program) {
     // A held pose owns immutable opacity inputs, including the decoded view.
@@ -9226,68 +9194,6 @@ bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
     return true;
 }
 
-// A sampled opacity can cross a coverage threshold even when both source
-// endpoints use only one gate. Prepare the material's possible pass layouts
-// on the source turn; recording an optional image must remain cache-only.
-bool prepare_world_coverage(const WorldInstance &node,const WorldInstance &right) {
-    const auto &owner=*node.material;
-    const auto &raster=owner.authored;
-    if (!raster.tests_opacity()) return true;
-    const auto &a=node.source.object,&b=right.source.object;
-    const bool tint_changes=a.tint!=b.tint;
-    const bool program_changes=a.program && b.program && a.program!=b.program;
-    if (!tint_changes && !program_changes) return true;
-
-    const auto texture=owner.replacement ? owner.replacement->texture : node.texture;
-    auto vertex=a.program ? pc_material::AlphaRange::bytes() :
-        pc_material::AlphaRange{node.mesh->alpha_min,node.mesh->alpha_max,true};
-    if (a.floor_plane_count) vertex=pc_material::unite(vertex,pc_material::AlphaRange::constant(128));
-    const auto shade=[&](unsigned tint) {
-        return pc_material::shaded_alpha(raster,texture ? texture->alpha : pc_material::AlphaRange{},vertex,tint);
-    };
-    // Texture functions are monotone in nonnegative vertex opacity. Model
-    // conversion can wrap a byte, so its immutable interval stays [0,255].
-    auto interval=pc_material::unite(shade(a.tint>>24),shade(b.tint>>24));
-    if (!interval.known) interval={0,std::numeric_limits<std::uint32_t>::max(),true};
-    const auto material=[&](pc_material::AlphaRange alpha) {
-        // This is pipeline preparation, not admission. Byte RGB is the
-        // capability domain shared by ordinary material layouts; the sampled
-        // draw still proves its actual RGB/opacity before using any pipeline.
-        return pc_material::compile(raster,{alpha,g_gpu.pc_dual_source,pc_material::RgbRange::bytes});
-    };
-    auto mixed=material(interval);
-    if (mixed.effect==pc_material::Effect::extrapolated_blend) {
-        if (interval.minimum>128) return true;
-        interval.maximum=std::min(interval.maximum,128u);
-        mixed=material(interval);
-    }
-    if (!mixed.hardware()) return true;
-    const bool particle=(unsigned(node.state.xy_kind[2])&4u)!=0;
-    const auto path=particle ? (node.program_state.info[1] ? WorldPath::particle_model : WorldPath::particle) :
-        (node.program_state.info[1] ? WorldPath::model : WorldPath::field);
-    const auto prepare=[&](const pc_material::Material &plan) {
-        if (!plan.hardware()) return true;
-        for (unsigned i=0;i<plan.pass_count;++i)
-            if (!pc_pipeline_for(plan,plan.passes[i],path,bool(owner.replacement),PipelineUse::Draw,
-                    g_gpu.world_indirect && plan.pass_count==1)) return false;
-        return true;
-    };
-    if (!prepare(mixed) || !prepare(material(pc_material::AlphaRange::constant(interval.minimum))) ||
-        !prepare(material(pc_material::AlphaRange::constant(interval.maximum)))) return false;
-    if (owner.atlas_alpha.known && raster.alpha_fail==1 && mixed.pass_count>1) {
-        auto proof=pc_material::prove(raster,{interval,g_gpu.pc_dual_source,pc_material::RgbRange::bytes});
-        for (const int outcome:{0,1}) {
-            proof.atlas_coverage=outcome;
-            if (!prepare(pc_material::compile_proven(raster,proof))) return false;
-        }
-    }
-    // EQUAL/NOT_EQUAL can have the same outcome at both interval ends and
-    // the opposite one at the reference. Include that interior outcome too.
-    const auto reference=raster.reference;
-    return reference<=interval.minimum || reference>=interval.maximum ||
-        prepare(material(pc_material::AlphaRange::constant(reference)));
-}
-
 bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,SceneBindings &transient_bindings,
         const WorldInstance &node,
         const SceneWorldDraw &sample,Gen &target,At1HalTexture color,At1HalTextureView color_view,
@@ -9335,7 +9241,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     const bool particle=(unsigned(state.xy_kind[2])&4u)!=0;
     const auto path=particle ? (program.info[1] ? WorldPath::particle_model : WorldPath::particle) :
                    (program.info[1] ? WorldPath::model : WorldPath::field);
-    const auto use=uploads.pipeline_use;
+    constexpr auto use=PipelineUse::Draw;
     auto look=node.material->look;
     auto &depth=*target.depth_owner;
     const auto &pc_plan=world_pc_material(node,sample,state,program);
@@ -9357,10 +9263,8 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     if (!native && look.native_compose && look.ztest && !look.storage_depth && exact_attachment_compare && !force_snapshot_z()) {
         auto attachment=look;
         attachment.hardware_z=true;
-        // A certified attachment comparison and the immutable integer
-        // snapshot make the same depth decision. Keep the resident split
-        // passes when a speculative sample would need a cold specialization.
-        if (use!=PipelineUse::Cached || world_pipelines_ready(attachment,path)) look=attachment;
+        // The sampled scene owns the current attachment comparison proof.
+        look=attachment;
     }
     const bool destination=!native && ((look.native_compose && !node.material->setup[51]) || look.gs_source_over);
     const bool exact=!native && scene_copy_exact_depth(look) && !look.hardware_z;
@@ -9870,8 +9774,6 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
 bool OwnedScene::prepare_source(At1HalEncoder encoder) const noexcept try {
     if(!encoder || device!=LV.ctx.device)return false;
     if(geometry_current)return true;
-    constexpr std::size_t budget=16ull<<20;
-    if(held_vertices.size()*sizeof(Vtx)+held_setups.size()*sizeof(RasterSetup)>budget)return false;
     topology.clear();
     topology.insert(topology.end(),{width,height,logical_w,logical_h,scale,std::bit_cast<std::uint32_t>(projection)});
     ::at1::VisualContent content;
@@ -10079,7 +9981,7 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1HalEncoder encoder,
     std::optional<::at1::wgpu_scene::VisualCamera> camera;
     bool camera_consistent=true;
     const auto &plan=geometry->plan;
-    VisualWorldUploads uploads(device,encoder,*geometry,PipelineUse::Draw,game_time_ns);
+    VisualWorldUploads uploads(device,encoder,*geometry,game_time_ns);
     const auto sampled=std::span(geometry->bounds);
     const auto &waves=geometry->fields;
     const auto &initial=seed;
@@ -11346,7 +11248,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 motion_mark_written(op);
                 motion_begin_native(g,op);
                 g.pending_visual=g.motion->native;g.visual_dirty=true;
-                const MotionPrefixStamp prefix{op.motion_epoch,op.picture_layout};
+                const ResourcePrefixStamp prefix{op.motion_epoch,op.picture_layout};
                 g.motion_clean_color=prefix;g.depth_owner->motion_clean_z=prefix;g.motion_alpha_from_mover=false;
                 break;
             } else if (g.motion && g.motion->native && !op.clear && !op.clear_color && !op.clear_depth &&
@@ -11370,6 +11272,9 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 g.pending_visual=g.motion->native;g.visual_dirty=true;
                 break;
             } else resolve(&g);
+            // A physical resource writer replaces the previous publication.
+            // Only a newly owned composition may be selected after this write.
+            g.published_scene.reset();g.pending_visual.reset();g.visual_dirty=false;
             LV.encoded_work=true;
             prepare_raster();
             // Plan a bounded group of adjacent draws before beginning the
@@ -11656,7 +11561,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     const auto &draw=*ordered[i];
                     const auto start=std::exchange(slot,slot+draw.run_count);
                     if (!motion_write(draw,draw.surface_layout.depth || draw.clear)) continue;
-                    const MotionPrefixStamp prefix{draw.motion_epoch,draw.picture_layout};
+                    const ResourcePrefixStamp prefix{draw.motion_epoch,draw.picture_layout};
                     if (LV.motion_audit) {
                         auto &a=g.motion_prefix_audit;
                         a.color_reset+=unsigned(draw.motion_reset_color);
@@ -11670,7 +11575,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                     }
                     if (draw.motion_reset_color) {
                         if (draw.surface_layout.color_format==0) g.motion_alpha_from_mover=false;
-                        g.motion_clean_color=g.motion_alpha_from_mover ? MotionPrefixStamp{} : prefix;
+                        g.motion_clean_color=g.motion_alpha_from_mover ? ResourcePrefixStamp{} : prefix;
                     }
                     if (draw.motion_reset_z) g.depth_owner->motion_clean_z=prefix;
                     if(draw.motion_reset_z && draw.motion_full_solid && draw.run_count==1) {
@@ -11691,11 +11596,11 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                         if (draw.surface_layout.depth) g.depth_owner->motion_clean_z={};
                     }
                     motion_mark_written(draw);
-                    try {
+                    {
                         if (draw.motion_clear) { motion_begin_native(g,draw); continue; }
                         if (draw.motion_seed && op_count==1) {
                             motion_begin_native(g,draw);
-                            if (!motion_snapshot_seed(enc,g)) { g.motion.reset(); g.motion_refusal="seed-resource-budget"; }
+                            if(!motion_snapshot_seed(enc,g))throw std::runtime_error("Cannot own a raster feedback prefix");
                             continue;
                         }
                         if (!g.motion || !g.motion->native || draw.clear || draw.clear_color || draw.clear_depth ||
@@ -11713,17 +11618,14 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                             const auto &run=*item.run;
                             const auto [si,setup]=texture_setup(run);
                             auto vertices=std::span(LV.vertices).subspan(run.first_vertex,run.vertices);
-                            constexpr std::size_t max_bytes=16ull<<20, max_texture_bytes=96ull<<20;
                             const auto extra=vertices.size_bytes()+sizeof(OwnedScene::Draw)+
                                 sizeof(OwnedScene::RasterSetup)+run.counts.size();
                             const auto *texture=item.motion_texture.get();
                             const auto tex_extra=texture && !t.texture_keys.contains(texture) ? texture->bytes : 0;
-                            const bool over_budget=extra>max_bytes-t.bytes || tex_extra>max_texture_bytes-t.texture_bytes;
-                            if (!item.group || run.look.scene_rgba8 || t.actions.size()>=2048 || over_budget ||
+                            if (!item.group ||
                                 (draw.src && item.motion_texture) ||
                                 !std::ranges::all_of(vertices,[si](const Vtx &v) { return (v.si&0x3fffffffu)==si; })) {
-                                g.motion_refusal=run.look.scene_rgba8 ? "unretained-replacement" : over_budget ? "replay-budget" : "unretained-run-binding";
-                                g.motion.reset(); break;
+                                throw std::runtime_error("Native raster resource has no complete scene binding");
                             }
                             const bool destination=(run.look.native_compose && !setup[51]) || run.look.gs_source_over;
                             t.hold_draw({run,0,item.motion_texture,draw.src!=nullptr,destination},setup,vertices);
@@ -11731,7 +11633,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                             if (texture) t.texture_keys.insert(texture);
                             t.texture_bytes+=tex_extra;
                         }
-                    } catch (const std::bad_alloc &) { g.motion.reset(); }
+                    }
                 }
             }
             break;
@@ -11809,7 +11711,7 @@ void scene_submitted() {
     // source. Visual evaluation submits or discards its encoder while its
     // scene is still leased. Once the pool is sole owner, a later overwrite
     // is therefore ordered after all earlier GPU uses, without a GPU wait.
-    for (auto &slot:LV.motion_seeds.slots) if (slot.storage) slot.handed_off=true;
+    for (auto &slot:LV.feedback_resources.slots) if (slot.storage) slot.handed_off=true;
     for (auto &slot:LV.canvas_storage.slots) if (slot.ink) slot.handed_off=true;
     LV.prepared = false;
     scene_portrait_discard(PortraitDiscard::All);
@@ -11919,7 +11821,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     LV.sealed_motion.reset();
     LV.world_states.clear(); LV.world_resources.clear(); LV.world_images.clear();
     LV.world_sample_pose_pages={}; LV.world_indirect_input_pages={};
-    LV.motion_seeds={}; LV.canvas_storage={}; LV.replay_scratch={};
+    LV.feedback_resources={}; LV.canvas_storage={}; LV.replay_scratch={};
     LV.retired.clear(); LV.recycled={}; LV.material_sources.clear();
     LV.shadows.clear();
     for (auto &slot:LV.free_sources) slot.storage.reset();
