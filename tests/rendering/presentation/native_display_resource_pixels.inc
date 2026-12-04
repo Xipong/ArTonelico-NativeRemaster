@@ -61,7 +61,7 @@ void native_display_resource_pixels() {
     };
     const auto reset=[&] {
         gpu::wait_idle();gpu::restore_display(nullptr);
-        hw::scene_reset(true);hw::scene_motion_capture(false);
+        hw::scene_reset(true);
         hw::scene_extent(width,height,width,height);
         hw::scene_surface_bindings({});
     };

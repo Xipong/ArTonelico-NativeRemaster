@@ -12,7 +12,7 @@ void native_surface_feedback_pixels() {
     for(unsigned density:{1u,2u})for(bool wide:{false,true}) {
         gpu::restore_display(nullptr);
         gpu::wait_idle();gpu::restore_display(nullptr);
-        hw::scene_reset(true);hw::scene_motion_capture(false);
+        hw::scene_reset(true);
         const unsigned width=(wide?896u:640u)*density,height=logical_h*density;
         const auto chart=[&] {hw::scene_extent(width,height,logical_w,logical_h,wide,wide?.75f:1.f);};
         chart();

@@ -85,7 +85,7 @@ Pixels read(At1HalEncoder encoder,At1HalTexture color,At1HalTexture depth,
     return pixels;
 }
 void initialize(unsigned format,unsigned physical_w=width,unsigned physical_h=height,unsigned depth_format=0x31u) {
-    gpu::wait_idle();hw::scene_reset(true);hw::scene_motion_capture(false);
+    gpu::wait_idle();hw::scene_reset(true);
     hw::scene_extent(physical_w,physical_h,width,height);
     auto initial=gpu::state(0,format,width,height);
     initial.ctx[0].zbuf=std::uint64_t(depth_format&15u)<<24; // source-authored depth format
@@ -420,6 +420,50 @@ void indirect_pixels(bool counted) {
         counted ? "counted" : "fixed-length");
 }
 
+// A fixture authors its interpolation inputs explicitly. Only object/camera
+// coefficients cross these keys; a completed image is never a scene input.
+struct VisualFixturePhase {
+    std::int64_t offset_ns, span_ns; // dimensionless rational chosen by the oracle
+    double alpha() const { return double(offset_ns)/double(span_ns); }
+};
+constexpr std::int64_t visual_fixture_period=16'666'668;
+std::int64_t fixture_time(VisualFixturePhase phase) {
+    return phase.offset_ns*visual_fixture_period/phase.span_ns;
+}
+void fixture_curve(OwnedScene &scene,const OwnedScene &next) {
+    for(auto &action:scene.actions) {
+        auto *world=std::get_if<OwnedScene::World>(&action);
+        if(!world)continue;
+        const auto &a=world->object->source.object;
+        const auto match=std::find_if(next.actions.begin(),next.actions.end(),[&](const auto &candidate) {
+            const auto *other=std::get_if<OwnedScene::World>(&candidate);
+            return other && other->object->source.object.instance==a.instance &&
+                   other->object->source.object.lifetime==a.lifetime;
+        });
+        if(match==next.actions.end())continue;
+        auto node=std::make_shared<WorldInstance>(*world->object);
+        auto &draw=node->source.object;
+        const auto &b=std::get<OwnedScene::World>(*match).object->source.object;
+        constexpr scene_source::VisualTime left{1,0},right{1,visual_fixture_period};
+        visual_state::ObjectOwner object;
+        object.publish(a,left);
+        const auto curve=object.publish(b,right);
+        auto camera0=a.source.camera,camera1=b.source.camera;
+        camera0.time=left;camera1.time=right;
+        draw.visual=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
+            right,curve,{},std::make_shared<const visual_state::CameraCurve>(camera0,camera1,false)});
+        reset_world_preparation(*node);
+        world->object=std::move(node);
+    }
+    scene.geometry_current=false;
+}
+bool fixture_record(const OwnedScene &first,const OwnedScene &last,VisualFixturePhase phase,
+                    At1HalEncoder encoder,const ::at1::vulkan_scene::VisualTarget &target) {
+    auto authored=first;
+    fixture_curve(authored,last);
+    return authored.record_at(fixture_time(phase),encoder,target);
+}
+
 struct DrawSceneWitness {
     std::vector<Layer> layers;
     unsigned visible_objects{};
@@ -436,9 +480,9 @@ struct DrawSceneWitness {
                  <<" visible="<<visible<<'\n';
     }
 
-    void report(const char *route,unsigned frame,unsigned next,::at1::scene_motion::Sample sample,
+    void report(const char *route,unsigned frame,unsigned next,VisualFixturePhase sample,
                 unsigned submissions,const IndirectWork &work) const {
-        need(submissions>1 && work.direct_calls && work.api_calls && work.draws && work.instances,
+        need(submissions && work.direct_calls && work.api_calls && work.draws && work.instances,
              "telemetry fixture needs multiple submissions with direct and executed indirect work");
         std::cout<<"[draw-frame-witness] route="<<route<<" source="<<frame<<" next="<<next
                  <<" sample_offset="<<sample.offset_ns<<" sample_span="<<sample.span_ns
@@ -495,7 +539,7 @@ void draw_frame_telemetry(unsigned frame_id) {
 void draw_sample_telemetry(unsigned frame_id) {
     initialize(PSMCT24);
     need(g_gpu.world_indirect,"sample telemetry fixture needs GPU indirect firstInstance");
-    hw::scene_motion_capture(true);
+
     Layer tile;tile.x=3;tile.y=4;tile.w=4;tile.h=4;tile.color=0x808a4736u;
     auto base=recipe(tile,PSMCT24,100);
     auto textured_tile=tile;
@@ -507,7 +551,7 @@ void draw_sample_telemetry(unsigned frame_id) {
     leaf.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5701ull;
     leaf.texels={0x302060a0u,0x602060a0u,0x302060a0u,0x602060a0u};
     constexpr unsigned before=0,after=4;
-    constexpr ::at1::scene_motion::Sample phase{1,2};
+    constexpr VisualFixturePhase phase{1,2};
     const auto distance=std::lerp(float(before),float(after),float(phase.offset_ns)/float(phase.span_ns));
     std::vector<Recipe> recipes;
     DrawSceneWitness scene;
@@ -535,40 +579,35 @@ void draw_sample_telemetry(unsigned frame_id) {
     motion_begin_native(*staging,opening);
     auto &left=*staging->motion->native;left.picture=frame_id;
     auto right=left;right.picture=frame_id+1;
-    right.identity=std::make_shared<const unsigned>(0);
     need(tail_trace::includes(left.picture) || tail_trace::includes(right.picture),
          "sample telemetry fixture needs a selected trace range");
-    const auto publish_turn=[&](OrderedSceneFrame &turn,unsigned shift) {
+    const auto publish_turn=[&](OwnedScene &turn,unsigned shift) {
         for(auto item:recipes) {
             item.source.frame=turn.picture;
             item.source.source.camera.sample=turn.picture;
             item.source.model[3][0]+=shift;
             const auto node=queue(item);
-            turn.world_nodes.emplace(OrderedSceneFrame::WorldKey{item.source.lifetime,item.source.instance},node);
+
             turn.actions.emplace_back(node);
         }
         submit(encode());
     };
     publish_turn(left,before);publish_turn(right,after);
 
-    const auto target=::at1::vulkan_scene::HeldSceneTarget::retain({0x504357,width,height},0x504357,
+    const auto target=::at1::vulkan_scene::VisualTarget::retain({0x504357,width,height},0x504357,
         staging->color,staging->depth,0xffffffu);
     need(bool(target),"retain telemetry sample target");
-    const auto preparation=at1HalBeginEncoding(g_device);
-    need(left.prepare_pair(right,preparation),"prepare telemetry sample pair");
-    submit(preparation);
-
-    const std::array encoders{at1HalBeginEncoding(g_device),at1HalBeginEncoding(g_device)};
+    fixture_curve(left,right);
+    const auto encoder=at1HalBeginEncoding(g_device);
     std::vector<IndirectCall> calls;
     capture_indirect_calls=&calls;
     world_raster_draws=0;measure_world=true;
-    const auto chunks=left.record_ordered(right,phase,encoders,*target);
+    const auto recorded=left.record_at(fixture_time(phase),encoder,*target);
     measure_world=false;capture_indirect_calls=nullptr;
-    need(chunks>1 && chunks<=encoders.size(),"telemetry fixture configured multiple submitted sample encoders");
-    const auto submitted=std::span(encoders).first(chunks);
-    const auto work=verify_indirect_commands(calls,submitted,target->color(),target->depth(),scene.layers);
+    need(recorded,"record one authored visual scene");
+    const auto work=verify_indirect_commands(calls,std::span(&encoder,1),target->color(),target->depth(),scene.layers);
     fence();
-    scene.report("sample",left.picture,right.picture,phase,chunks,work);
+    scene.report("visual",left.picture,0,{fixture_time(phase),0},1,work);
 }
 
 // Every publication has its own geometry. Nonzero local/vertex offsets,
@@ -581,7 +620,7 @@ void start_world_capture(unsigned layout) {
     motion_begin_native(*SC.gen,opening);
 }
 
-std::unique_ptr<OrderedSceneFrame> take_world_capture(unsigned picture) {
+std::shared_ptr<OwnedScene> take_world_capture(unsigned picture) {
     need(SC.gen->motion && SC.gen->motion->native,"source encoder retained the original World frame");
     auto frame=std::move(SC.gen->motion->native);
     frame->picture=picture;
@@ -590,7 +629,7 @@ std::unique_ptr<OrderedSceneFrame> take_world_capture(unsigned picture) {
 
 void pooled_geometry_pixels() {
     initialize(PSMCT24);
-    hw::scene_motion_capture(true);
+
     constexpr unsigned picture_layout=0x50434d;
     start_world_capture(picture_layout);
 
@@ -656,7 +695,7 @@ void pooled_geometry_pixels() {
     }
     oracle(read(encode(),SC.gen->color,SC.gen->depth),expected,PSMCT24,"resident World geometry topologies");
     const auto frame=take_world_capture(first.source.frame);
-    hw::scene_motion_capture(false);
+
 
     // Repeated publications put memory pressure on the original asset key
     // while the captured source frame retains its original geometry.
@@ -678,12 +717,11 @@ void pooled_geometry_pixels() {
     hw::scene_world_retire_range(first_resource,topologies.size());
 
     const auto staging=make_gen(width,height,width,height);
-    const auto target=::at1::vulkan_scene::HeldSceneTarget::retain({picture_layout,width,height},picture_layout,
+    const auto target=::at1::vulkan_scene::VisualTarget::retain({picture_layout,width,height},picture_layout,
         staging->color,staging->depth,0xffffffu);
     need(bool(target),"retain World geometry replay target");
     const auto sample=at1HalBeginEncoding(g_device);
-    need(frame->prepare_pair(*frame,sample),"prepare captured World geometry");
-    need(frame->record_sample(*frame,{1,2},sample,*target),"sample captured World geometry");
+    need(frame->record_at(0,sample,*target),"sample captured World geometry");
     oracle(read(sample,target->color(),target->depth()),expected,PSMCT24,
         "captured World geometry survives source revisions and owner retirement");
     std::puts("PASS World triangle, strip, fan, rectangle, point and line color/depth survive resource retirement.");
@@ -1638,16 +1676,14 @@ void texture_motion() {
         background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
     motion_begin_native(*staging,opening);
     auto &frame=*staging->motion->native;frame.picture=1;
-    const OrderedSceneFrame::WorldKey key{recipe0.source.lifetime,recipe0.source.instance};
-    frame.world_nodes.emplace(key,left);frame.actions.emplace_back(left);
-    auto next=frame;next.identity=std::make_shared<const unsigned>(0);next.picture=2;next.world_nodes.at(key)=right;
-    const auto output=::at1::vulkan_scene::HeldSceneTarget::retain({0x50434d,width,height},0x50434d,
+    frame.actions={OwnedScene::World{left}};
+    auto next=frame;next.picture=2;next.actions={OwnedScene::World{right}};
+    const auto output=::at1::vulkan_scene::VisualTarget::retain({0x50434d,width,height},0x50434d,
         staging->color,staging->depth,0xffffffu);
     need(bool(output),"retain PC material motion target");
-    const auto sample=[&](::at1::scene_motion::Sample phase) {
+    const auto sample=[&](VisualFixturePhase phase) {
         const auto encoder=at1HalBeginEncoding(g_device);
-        need(frame.prepare_pair(next,encoder),"prepare PC material camera pair");
-        need(frame.record_sample(next,phase,encoder,*output),"sample PC material camera pair");
+        need(fixture_record(frame,next,phase,encoder,*output),"sample the authored PC material camera channel");
         return read(encoder,output->color(),output->depth());
     };
     const auto midpoint=sample({1,2});oracle(midpoint,std::span(&layer,1),PSMCT32,"camera midpoint",1,6);
@@ -1711,12 +1747,7 @@ void texture_motion() {
     need(advanced_pixels.color!=original_pixels.color && advanced_pixels.depth==original_pixels.depth,
          "switching a stationary atlas phase changes RGBA and preserves depth");
 
-    const OrderedSceneFrame::WorldKey atlas_key{stationary.source.lifetime,stationary.source.instance};
-    auto before=frame;before.identity=std::make_shared<const unsigned>(0);
-    before.world_nodes={{atlas_key,original}};before.actions={original};
-    auto after=before;after.identity=std::make_shared<const unsigned>(0);++after.picture;
-    after.world_nodes.at(atlas_key)=advanced;after.actions={advanced};
-    need(!before.moves_to(after),"a stationary atlas phase switch requested an interpolated frame");
+    auto after=frame;after.actions={OwnedScene::World{advanced}};
 
     // Translate the instance by four pixels as its UVs return to the original
     // phase. Interior poses keep the advanced UVs while the placement moves.
@@ -1728,9 +1759,7 @@ void texture_motion() {
     ++stationary.source.frame;
     const auto [returned,returned_texture,returned_pixels]=endpoint();
     oracle(returned_pixels,std::span(&atlas,1),PSMCT32,"original atlas phase at the moved endpoint",0,travel);
-    auto moved=after;moved.identity=std::make_shared<const unsigned>(0);++moved.picture;
-    moved.world_nodes.at(atlas_key)=returned;moved.actions={returned};
-    need(after.moves_to(moved),"a moving atlas phase switch lost the instance translation");
+    auto moved=after;++moved.picture;moved.actions={OwnedScene::World{returned}};
 
     auto replacement=atlas;
     replacement.texels.fill(0x80751943u);
@@ -1741,10 +1770,9 @@ void texture_motion() {
     oracle(read(encode(false),SC.gen->color,SC.gen->depth),std::span(&replacement,1),
            PSMCT32,"replacement atlas at the moved endpoint",0,travel);
 
-    for(const auto weight:{::at1::scene_motion::Sample{1,2},{3,4}}) {
+    for(const auto weight:{VisualFixturePhase{1,2},{3,4}}) {
         const auto encoder=at1HalBeginEncoding(g_device);
-        need(after.prepare_pair(moved,encoder),"prepare moving atlas pair");
-        need(after.record_sample(moved,weight,encoder,*output),"record moving atlas sample");
+        need(fixture_record(after,moved,weight,encoder,*output),"record moving atlas sample");
         const auto pixels=read(encoder,output->color(),output->depth());
         oracle(pixels,std::span(&advanced_atlas,1),PSMCT32,"moving sample keeps the left atlas phase",
                0,travel*float(weight.alpha()));

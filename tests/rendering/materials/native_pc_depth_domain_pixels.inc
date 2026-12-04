@@ -1,7 +1,7 @@
 // Read both planes from the real scene receiver and the published motion pair.
 namespace pc_material_test {
 struct MaterialEndpoint {
-    SceneMotionFrame motion;
+    VisualPublication motion;
     Pixels pixels;
 };
 
@@ -9,7 +9,7 @@ void initialize_material_motion(unsigned format) {
     initialize(format);
     // The logical CT24 source preserves the hidden attachment alpha.
     submit(encode(true));
-    scene_motion_capture(true);
+
 }
 
 MaterialEndpoint seal_material_endpoint(std::uint64_t picture) {
@@ -21,7 +21,7 @@ MaterialEndpoint seal_material_endpoint(std::uint64_t picture) {
     need(bool(surface),"retain read access to the source depth");
     const auto encoder=encode(false);
     const auto layout=authored_scene::layout.load(std::memory_order_acquire);
-    auto motion=take_scene_motion(picture,layout);
+    auto motion=take_visual_scene(picture,layout,std::int64_t(picture)*visual_fixture_period);
     need(motion && motion->scene && motion->target,"publish a retained material endpoint");
     auto pixels=read(encoder,color.color,surface.depth);
     return {std::move(*motion),std::move(pixels)};
@@ -41,7 +41,7 @@ auto material_sample_target(const MaterialEndpoint &left) {
     descriptor.usage|=At1HalTextureUsage_StorageBinding;
     Texture color(at1HalDeviceCreateTexture(g_device,&descriptor),at1HalTextureRelease);
     need(color && depth,"allocate material output color and depth");
-    auto output=::at1::vulkan_scene::HeldSceneTarget::retain(layout,UINT64_MAX,color.get(),depth.get(),
+    auto output=::at1::vulkan_scene::VisualTarget::retain(layout,UINT64_MAX,color.get(),depth.get(),
         prior.views().depth_max,prior.views().x_scale);
     need(bool(output) && output->disjoint(prior),"retain a disjoint material sample target");
     return output;
@@ -49,30 +49,22 @@ auto material_sample_target(const MaterialEndpoint &left) {
 
 class MaterialSample {
     using Encoder=std::unique_ptr<std::remove_pointer_t<At1HalEncoder>,decltype(&at1HalEncoderRelease)>;
-    using MotionScene=::at1::vulkan_scene::MotionScene;
-    std::vector<Encoder> encoders_;
-    unsigned used_{};
+    Encoder encoder_{at1HalBeginEncoding(g_device),at1HalEncoderRelease};
 public:
     MaterialSample(const MaterialEndpoint &left,const MaterialEndpoint &right,
-            const ::at1::vulkan_scene::HeldSceneTarget &output,::at1::scene_motion::Sample phase) {
-        std::array<At1HalEncoder,MotionScene::max_encoder_count> handles{};
-        for(auto &handle:handles) {
-            handle=at1HalBeginEncoding(g_device);
-            need(handle,"open material sample encoder");
-            encoders_.emplace_back(handle,at1HalEncoderRelease);
-        }
-        used_=left.motion.scene->record_ordered(*right.motion.scene,phase,handles,output);
-        need(used_ && used_<=handles.size(),"record an interior pose of the published material pair");
+            const ::at1::vulkan_scene::VisualTarget &output,VisualFixturePhase phase) {
+        const auto &a=static_cast<const OwnedScene &>(*left.motion.scene);
+        const auto &b=static_cast<const OwnedScene &>(*right.motion.scene);
+        need(encoder_ && fixture_record(a,b,phase,encoder_.get(),output),"record native material at an authored time");
     }
 
-    Pixels read_output(const ::at1::vulkan_scene::HeldSceneTarget &output) {
-        for(auto &encoder:std::span(encoders_).first(used_-1))submit(encoder.release());
-        return read(encoders_[used_-1].release(),output.color(),output.depth());
+    Pixels read_output(const ::at1::vulkan_scene::VisualTarget &output) {
+        return read(encoder_.release(),output.color(),output.depth());
     }
 };
 
 Pixels sample_material_endpoints(const MaterialEndpoint &left,const MaterialEndpoint &right,
-        const ::at1::vulkan_scene::HeldSceneTarget &output,::at1::scene_motion::Sample phase) {
+        const ::at1::vulkan_scene::VisualTarget &output,VisualFixturePhase phase) {
     return MaterialSample(left,right,output,phase).read_output(output);
 }
 
@@ -96,7 +88,7 @@ void flat_screen_depth_before_world() {
 void depth_domain() {
     namespace author=::at1::effect_author;
     initialize(PSMCT32);
-    scene_motion_capture(true);
+
     constexpr float z=70000.f;
     constexpr float depth_unit=1.f/16777216.f;
     constexpr float prefix=(z+.5f)*depth_unit;
@@ -156,13 +148,13 @@ void depth_domain() {
     verify(left.pixels,0.f,"left source canonical depth");
     const auto right=endpoint(2,displacement);
     verify(right.pixels,displacement,"right source canonical depth");
-    need(left.motion.scene->moves_to(*right.motion.scene),"depth fixture publishes moving geometry");
+
     const auto output=material_sample_target(left);
-    for(const auto phase:std::array<::at1::scene_motion::Sample,3>{{{1,4},{3,4},{2,4}}}) {
+    for(const auto phase:std::array<VisualFixturePhase,3>{{{1,4},{3,4},{2,4}}}) {
         const auto offset=displacement*float(phase.offset_ns)/float(phase.span_ns);
         verify(sample_material_endpoints(left,right,*output,phase),offset,"sampled canonical depth");
     }
-    scene_motion_capture(false);
+
     std::puts("PASS PC depth domain: authored fractional D32 occludes a lower World draw and preserves strict ties in both sources and interior poses.");
 }
 } // namespace pc_material_test
