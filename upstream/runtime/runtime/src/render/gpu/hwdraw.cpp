@@ -1580,7 +1580,7 @@ struct WorldMesh : WorldMeshTraits {
     std::shared_ptr<const scene_source::WorldGeometry> source;
     SceneBuffer storage;
     std::uint32_t count{},first_vertex{},local_words{};
-    mutable std::array<std::unique_ptr<WorldFloorClip>,2> floor_clips;
+    mutable std::unique_ptr<WorldFloorClip> floor_clip;
     mutable std::shared_ptr<SceneBindings> uv_bindings;
 };
 struct WorldImage {
@@ -1780,12 +1780,8 @@ struct WorldInstance {
     std::array<std::uint32_t,4> scissor{};
     WorldDrawParameters state;
     WorldParameters uniform;
-    mutable WorldDrawParameters sampled_state{};
-    mutable WorldParameters sampled_uniform;
     mutable WorldModelUniform program_state;
     mutable WorldParameters program_uniform;
-    mutable WorldModelUniform sampled_program_state;
-    mutable WorldParameters sampled_program_uniform;
     mutable std::shared_ptr<WorldPreparedNative> prepared_native;
 };
 void reset_world_preparation(WorldInstance &);
@@ -2068,15 +2064,14 @@ struct Gen {
     std::uint64_t raster_view_offset{}; // byte offset in the current prepared scene upload
     At1HalBindGroup ordered_feedback{};
     std::array<At1HalTextureView,2> ordered_feedback_views{};
-    At1HalBindGroup bind_ordered_feedback() {
+    At1HalBindGroup bind_ordered_feedback(At1HalTexture output,At1HalTextureView output_view) {
         const auto &z=*depth_owner;
-        const std::array views{color_view,z.integer_view};
+        const std::array views{output_view,z.integer_view};
         if (ordered_feedback && ordered_feedback_views==views) return ordered_feedback;
         if (ordered_feedback) memlog::del_group(std::exchange(ordered_feedback,nullptr));
-        if (at1HalTextureGetFormat(color)!=At1HalTextureFormat_RGBA8Unorm ||
+        if (at1HalTextureGetFormat(output)!=At1HalTextureFormat_RGBA8Unorm ||
             at1HalTextureGetFormat(z.integer)!=At1HalTextureFormat_R32Uint ||
-            at1HalTextureGetFormat(z.texture)!=At1HalTextureFormat_Depth32Float ||
-            !(at1HalTextureGetUsage(color)&At1HalTextureUsage_StorageBinding) ||
+            !(at1HalTextureGetUsage(output)&At1HalTextureUsage_StorageBinding) ||
             !(at1HalTextureGetUsage(z.integer)&At1HalTextureUsage_StorageBinding)) return nullptr;
         At1HalBindGroupEntry entries[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
         entries[0].textureView=views[0];
@@ -5165,15 +5160,12 @@ live::WorldParameters upload_world_parameters(const live::WorldUniform &state) {
 }
 
 // The source polygon is convex and gains at most one corner per plane.
-live::WorldFloorClip &world_floor_clip(const live::WorldMesh &mesh,const live::WorldDrawParameters &state,bool replay) {
+live::WorldFloorClip &world_floor_clip(const live::WorldMesh &mesh,const live::WorldDrawParameters &state) {
     using namespace live;
-    auto &cache=mesh.floor_clips;
-    auto &own=cache[replay];
-    auto &other=cache[!replay];
+    auto &own=mesh.floor_clip;
     if(own && own->matches(state)) return *own;
-    if(other && other->matches(state)) return *other;
 
-    const tail_trace::Scope measure(replay ? "world-replay-floor-clip" : "world-source-floor-clip",
+    const tail_trace::Scope measure("world-visual-floor-clip",
         tail_trace::source_frame,state.floor_info[1],state.floor_info[0]);
     FloorPolygon polygon{},next{};
     unsigned count=state.floor_info[1];
@@ -5777,8 +5769,6 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     // reused untextured/replacement pose must not retain its previous texels.
     instance->texture.reset();
     instance->source_pc_proof.reset();
-    instance->sampled_uniform={};
-    instance->sampled_program_uniform={};
     instance->state=world_uniform(draw,*SC.gen,*mesh);
     if (instance->state.floor_info[0]) {
         instance->uniform={}; // clipped corners and their draw offsets are prepared together
@@ -7031,12 +7021,13 @@ void scene_visual_reset() noexcept { live::reset_motion_proof(); }
 void scene_visual_audit(std::uint64_t picture) noexcept { live::LV.motion_audit=picture; }
 
 std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout,std::int64_t game_ns) {
+    if(game_ns<0)throw std::invalid_argument("Visual publication requires authored game time");
     auto &sealed=live::LV.sealed_motion;
     if (!sealed || !picture || !layout || sealed->picture!=picture || sealed->layout!=layout) return {};
     // Admission has sole mutation authority until this first publication.
     // Repeated selection of an already published owner never rewrites it.
     auto &scene=const_cast<live::OwnedScene &>(static_cast<const live::OwnedScene &>(*sealed->scene));
-    if(!scene.events_published)scene.publish_events(game_ns>=0 ? game_ns : scene.source_time_ns);
+    if(!scene.events_published)scene.publish_events(game_ns);
     return std::exchange(sealed,std::nullopt);
 }
 
@@ -8549,7 +8540,7 @@ public:
     std::uint64_t copy_bytes() const { return used_; }
 };
 
-struct ReplayWorldUploads {
+struct VisualWorldUploads {
     ReplayParameterSlab poses;
     SceneBindings materials;
     const OwnedScene::Geometry &geometry;
@@ -8558,7 +8549,7 @@ struct ReplayWorldUploads {
     std::int64_t time_ns{};
     std::uint64_t recording{};
 
-    ReplayWorldUploads(At1HalDevice device,At1HalEncoder encoder,const OwnedScene::Geometry &plan,
+    VisualWorldUploads(At1HalDevice device,At1HalEncoder encoder,const OwnedScene::Geometry &plan,
                        PipelineUse use,std::int64_t game_time_ns=0)
         : poses(device,encoder,At1HalBufferUsage_Uniform|At1HalBufferUsage_Storage,2ull<<20,"replay world uniform"),
           geometry(plan),pipeline_use(use),time_ns(game_time_ns),recording(++LV.visual_uv_recording) {}
@@ -9328,68 +9319,51 @@ bool prepare_world_coverage(const WorldInstance &node,const WorldInstance &right
 bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,SceneBindings &transient_bindings,
         const WorldInstance &node,
         const SceneWorldDraw &sample,Gen &target,At1HalTexture color,At1HalTextureView color_view,
-        At1HalTextureView depth_view,bool exact_attachment_compare,const WorldModelUniform *sampled_program=nullptr,
-        const std::shared_ptr<const WorldUvResident> &sampled_uv={},ReplayWorldUploads *replay=nullptr) {
+        At1HalTextureView depth_view,bool exact_attachment_compare,const WorldModelUniform &sampled_program,
+        VisualWorldUploads &uploads) {
     if (draw_trace::current) [[unlikely]] {
-        if (replay) ++draw_trace::current->source_objects;
+        ++draw_trace::current->source_objects;
         world_pass.begin_object();
     }
-    std::optional<WorldDrawParameters> evaluated;
-    // Source and held actions already own the pose for this target chart.
-    const bool held=&sample==&node.source && (!replay ||
-        (node.state.rect==std::array{float(target.logical_w),float(target.logical_h),float(target.h),target.x_scale} &&
-         node.state.parameters[1]==float(target.w)));
-    if(replay && held && !sampled_program && !sampled_uv && node.prepared_native && node.prepared_native->ready &&
-       world_uses_pc_material(node.prepared_native->material,*target.depth_owner,node.material->setup[23])) {
-        ++replay->prepared_worlds;
-        return record_prepared_world(encoder,world_pass,node,*node.prepared_native,target,color,color_view,depth_view,
-            sample.object.source.camera);
-    }
-    const auto &state=held ? node.state : evaluated.emplace(world_uniform(sample,target,*node.mesh));
+    const auto evaluated=world_uniform(sample,target,*node.mesh);
+    const auto &state=evaluated==node.state ? node.state : evaluated;
+    const bool held=&state==&node.state;
     const auto &sample_camera=sample.object.source.camera;
 #ifdef _WIN32
     const auto observe_player=[&](bool writes_rgb) {
         // The ordinary field player has entered RGB recording for this color.
         const auto &object=sample.object;
-        if (!replay && writes_rgb && node.player_qa_source) {
+        if (writes_rgb && node.player_qa_source) {
             const auto &pos=object.source.anchor;
             at1_input_response::add(at1_input_response::world,{node.player_qa_source,object.instance,object.lifetime,
                 std::bit_cast<std::uint32_t>(pos[0]),std::bit_cast<std::uint32_t>(pos[2]),target.id,object.frame});
         }
     };
 #endif
-    const auto &base_program=sampled_program ? *sampled_program : node.program_state;
+    if(held && !sample.object.program && !state.floor_info[0] && node.prepared_native && node.prepared_native->ready &&
+       world_uses_pc_material(node.prepared_native->material,*target.depth_owner,node.material->setup[23])) {
+        ++uploads.prepared_worlds;
+        const auto recorded=record_prepared_world(encoder,world_pass,node,*node.prepared_native,target,
+            color,color_view,depth_view,sample_camera);
+#ifdef _WIN32
+        if(recorded)observe_player(node.prepared_native->paint.writes&scene_snapshot_batch::color);
+#endif
+        return recorded;
+    }
     std::optional<WorldModelUniform> bound_program;
-    const auto uv=[&] {
-        if (sampled_uv || !sample.object.program || !sample.object.program->uv) return sampled_uv;
-        const auto &value=sample.object.program->uv;
-        if (replay) return sample_world_uv_value(encoder,value,replay->time_ns,replay->recording,
-            [&] {world_pass.interrupt_for_uv_compute();},*world_pass.uv_dependencies());
-        return resolve_world_uv_value(encoder,value,[&] { world_pass.interrupt_for_uv_compute(); },
-            world_pass.uv_dependencies());
-    }();
+    const auto uv=sample.object.program && sample.object.program->uv ?
+        sample_world_uv_value(encoder,sample.object.program->uv,uploads.time_ns,uploads.recording,
+            [&] {world_pass.interrupt_for_uv_compute();},*world_pass.uv_dependencies()) : nullptr;
     if(uv) {
-        auto &bound=bound_program.emplace(base_program);
+        auto &bound=bound_program.emplace(sampled_program);
         bound.info[2]=unsigned(uv->value.slice.offset/16);
         bound.info[3]=0x80000000u|bound.info[2];bound.eye[3]=0;
     }
-    const auto &program=bound_program ? *bound_program : base_program;
-    if(!replay && !sampled_program && uv) {
-        const auto found=LV.world_states.find({node.source.object.lifetime,node.source.object.instance});
-        if(found!=LV.world_states.end() && found->second.resource==node.source.object.resource) {
-            auto &original=found->second;
-            if(!original.program_uniform || original.program_state!=program) {
-                original.program_state=program;original.program_uniform=upload_world_model(program);
-            }
-            node.program_state=program;node.program_uniform=original.program_uniform;
-        } else if(!node.program_uniform || node.program_state!=program) {
-            node.program_state=program;node.program_uniform=upload_world_model(program);
-        }
-    }
+    const auto &program=bound_program ? *bound_program : sampled_program;
     const bool particle=(unsigned(state.xy_kind[2])&4u)!=0;
     const auto path=particle ? (program.info[1] ? WorldPath::particle_model : WorldPath::particle) :
                    (program.info[1] ? WorldPath::model : WorldPath::field);
-    const auto use=replay ? replay->pipeline_use : PipelineUse::Draw;
+    const auto use=uploads.pipeline_use;
     auto look=node.material->look;
     auto &depth=*target.depth_owner;
     const auto &pc_plan=world_pc_material(node,sample,state,program);
@@ -9420,7 +9394,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     const bool exact=!native && scene_copy_exact_depth(look) && !look.hardware_z;
     const auto *setup=node.material->setup.data();
     const auto &raster=node.material->authored;
-    const bool ordered_material=g_gpu.map_ordered_pipeline && !replay &&
+    const bool ordered_material=g_gpu.map_ordered_pipeline &&
         path==WorldPath::model && !state.parameters[2] && !state.floor_info[0] &&
         node.mesh->arity==3 && pc.effect==pc_material::Effect::extrapolated_blend &&
         destination && exact && look.native_compose && look.sloped_depth && !look.storage_depth &&
@@ -9430,9 +9404,8 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         raster.alpha==pc_material::AlphaCompare::greater_equal && raster.reference==64 && raster.alpha_fail==1 &&
         depth_mask==0xffffu && (raster.depth_format==PSMZ16 || raster.depth_format==PSMZ16S) &&
         (setup[41]&~1048576u)==0 && !setup[51] &&
-        color && color==target.color && color_view && color_view==target.color_view &&
-        depth.integer && depth.integer_view && depth.texture && depth_view && depth_view==depth.view;
-    const auto ordered_targets=ordered_material ? target.bind_ordered_feedback() : nullptr;
+        color && color_view && depth.integer && depth.integer_view && depth_view;
+    const auto ordered_targets=ordered_material ? target.bind_ordered_feedback(color,color_view) : nullptr;
     const bool snapshot_color=destination && !ordered_targets;
     const bool snapshot_depth=exact && !ordered_targets;
     const auto &sc=node.scissor;
@@ -9452,7 +9425,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     // Mixed native coverage is recorded directly, outside the single-pass
     // indirect culler. Reject the entire source draw only when its affine
     // projection cannot reach the scissor in either coverage pass.
-    if (!replay && native && pc.pass_count>1 && path==WorldPath::field && !clipped &&
+    if (native && pc.pass_count>1 && path==WorldPath::field && !clipped &&
         node.mesh->unit_w && !state.parameters[2] && state.xy_kind[3]<2.f &&
         !world_sample_bounds<true>(node,state,sample_camera).area()) {
         world_pass.audit_object(node,depth,pc,nullptr,0,0,"outside_scissor");
@@ -9466,7 +9439,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     auto uniform=node.uniform.slice;
     auto draw_count=node.mesh->count;
     if (clipped) {
-        auto &floor=world_floor_clip(*node.mesh,state,replay!=nullptr);
+        auto &floor=world_floor_clip(*node.mesh,state);
         if(floor.count<3) {
             world_pass.audit_object(node,depth,pc,nullptr,0,0,"floor_clip");
             return true;
@@ -9489,32 +9462,17 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     auto program_uniform=node.program_uniform.slice;
     const bool dirty_state=!clipped && (!uniform.buffer || (&state!=&node.state && state!=node.state));
     const bool dirty_program=&program!=&node.program_state && program!=node.program_state;
-    const bool replay_dirty=replay && (dirty_state || dirty_program);
-    if (replay_dirty) {
-        if (!replay->start_poses()) return false;
-        if (dirty_state) uniform=replay->poses.append(pose());
-        if (dirty_program) program_uniform=replay->poses.append(program);
-        if (!uniform.buffer || !program_uniform.buffer) return false;
-    } else {
-        if (dirty_state) {
-            if (!node.sampled_uniform || node.sampled_state!=state) {
-                node.sampled_state=state;
-                node.sampled_uniform=upload_world_parameters(pose());
-            }
-            uniform=node.sampled_uniform.slice;
-        }
-        if (dirty_program) {
-            if (!node.sampled_program_uniform || node.sampled_program_state!=program) {
-                node.sampled_program_state=program;
-                node.sampled_program_uniform=upload_world_model(program);
-            }
-            program_uniform=node.sampled_program_uniform.slice;
-        }
+    const bool dynamic_parameters=dirty_state || dirty_program;
+    if(dynamic_parameters) {
+        if(!uploads.start_poses())return false;
+        if(dirty_state)uniform=uploads.poses.append(pose());
+        if(dirty_program)program_uniform=uploads.poses.append(program);
+        if(!uniform.buffer || !program_uniform.buffer)return false;
     }
     const auto *camera=world_camera_parameters(sample_camera);
     if(!camera)return false;
     const auto camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
-    const auto *shadow=replay ? LV.replay_scratch.shadow.get() : scene_shadow(target,snapshot_color);
+    const auto *shadow=LV.replay_scratch.shadow.get();
     if (snapshot_color && !shadow) return false;
     SceneBindingKey key{node.material->buffer.get(),node.mesh->storage.get(),uniform.buffer,
         node.material->replacement ? node.material->replacement->texture->view :
@@ -9550,7 +9508,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     bool observe_rgb=false;
 #endif
     if(native) {
-        const bool raster_depth=qmap_raster_depth_qa() && !replay &&
+        const bool raster_depth=qmap_raster_depth_qa() &&
             path==WorldPath::field && !clipped && state.parameters[2]==0.f && pc.pass_count==2 &&
             qmap_rectangle_in_front(sample.object);
         if(!world_pc_pipelines(node,pc_plan,path,use,paint.pipelines,raster_depth))return false;
@@ -9588,8 +9546,8 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
                 state.xy_kind[3]<2.f && path==WorldPath::field;
         }
         bool hit=false;
-        auto &recording_bindings=replay_dirty ? replay->materials : transient_bindings;
-        if(!replay_dirty && node.texture==node.material->texture) {
+        auto &recording_bindings=dynamic_parameters ? uploads.materials : transient_bindings;
+        if(!dynamic_parameters && node.texture==node.material->texture) {
             const auto &texture=node.material->replacement ? node.material->replacement->texture : node.texture;
             paint.material=world_scene_bindings().get(key,texture,[&]{return create_scene_material_group(key);},hit);
         } else paint.material=recording_bindings.get(key,[&]{return create_scene_material_group(key);},hit);
@@ -9599,7 +9557,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         const std::unique_ptr<std::remove_pointer_t<At1HalBindGroup>,decltype(&at1HalBindGroupRelease)>
             material_lease(paint.material,at1HalBindGroupRelease);
         const auto instances=1u+unsigned(state.parameters[2]!=0.f);
-        if(!replay && held && !sample.object.program && !clipped) {
+        if(held && !sample.object.program && !clipped) {
             if(!node.prepared_native)node.prepared_native=std::make_shared<WorldPreparedNative>();
             node.prepared_native->prepare(paint,pc,key,*camera,draw_count,instances);
         }
@@ -9650,7 +9608,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     // A destination effect can preserve its incoming Z on FB_ONLY failure
     // in the same pass when the shared float attachment is certified.
     bool fused=false;
-    if (!replay && destination && exact && node.mesh->arity==3 &&
+    if (destination && exact && node.mesh->arity==3 &&
         z.exact_float_view && field_capture_material(look,setup) && !force_split_afail()) {
         auto mode=look;
         mode.fused_afail=true;
@@ -9666,8 +9624,8 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     }
     if (!valid) return false;
     bool hit=false;
-    auto &recording_bindings=replay_dirty ? replay->materials : transient_bindings;
-    if (!replay_dirty && !destination && !exact && node.texture==node.material->texture) {
+    auto &recording_bindings=dynamic_parameters ? uploads.materials : transient_bindings;
+    if (!dynamic_parameters && !destination && !exact && node.texture==node.material->texture) {
         const auto &texture=node.material->replacement ? node.material->replacement->texture : node.texture;
         paint.material=world_scene_bindings().get(key,texture,[&]{return create_scene_material_group(key);},hit);
     } else paint.material=recording_bindings.get(key,[&]{return create_scene_material_group(key);},hit);
@@ -9682,7 +9640,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     const auto topology=geometry.topology;
     using Topology=scene_source::WorldTopology;
     std::optional<HipSnapshotProjection> hip_bounds;
-    if (!replay && path==WorldPath::model && sample.object.space==scene_source::WorldSpace::world &&
+    if (path==WorldPath::model && sample.object.space==scene_source::WorldSpace::world &&
         (sample.object.resource>>63)!=0 && pc.effect==pc_material::Effect::extrapolated_blend &&
         destination && exact && paint.count==3 && instances==1 &&
         (topology==Topology::triangles || topology==Topology::strip || topology==Topology::fan) &&
@@ -10149,7 +10107,7 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1HalEncoder encoder,
     std::optional<::at1::wgpu_scene::VisualCamera> camera;
     bool camera_consistent=true;
     const auto &plan=geometry->plan;
-    ReplayWorldUploads uploads(device,encoder,*geometry,PipelineUse::Draw,game_time_ns);
+    VisualWorldUploads uploads(device,encoder,*geometry,PipelineUse::Draw,game_time_ns);
     const auto sampled=std::span(geometry->bounds);
     const auto &waves=geometry->fields;
     const auto &initial=seed;
@@ -10411,7 +10369,7 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1HalEncoder encoder,
             const auto *setup=node.material->setup.data();
             const bool attachment_compare=replay_depth.world_attachment_compare(setup[23]);
             if (!record_world_instance(encoder,world_pass,*geometry->bindings,node,pose,target,
-                    output.color(),actual.color,actual.depth,attachment_compare,&program,{},&uploads)) return false;
+                    output.color(),actual.color,actual.depth,attachment_compare,program,uploads)) return false;
             continue;
         }
         const auto &draw=std::get<Draw>(action);
