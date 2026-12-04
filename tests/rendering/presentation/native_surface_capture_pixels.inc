@@ -164,7 +164,7 @@ void native_surface_capture_pixels() {
         at1VkUploadTexture(g_device,&raw_destination,raw_depth.data(),raw_depth.size()*4,&raw_layout,&raw_extent);
         const auto depth_encoder=at1VkBeginEncoding(g_device);
         auto depth_attachment=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-        depth_attachment.view=SC.gen->depth_view;depth_attachment.depthLoadOp=At1VkLoadOp_Clear;
+        depth_attachment.view=SC.gen->depth;depth_attachment.depthLoadOp=At1VkLoadOp_Clear;
         depth_attachment.depthStoreOp=At1VkStoreOp_Store;depth_attachment.depthClearValue=.375f;
         auto depth_descriptor=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;depth_descriptor.depthStencilAttachment=&depth_attachment;
         const auto depth_pass=at1VkEncoderBeginRenderPass(depth_encoder,&depth_descriptor);

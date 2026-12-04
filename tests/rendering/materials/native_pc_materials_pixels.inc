@@ -42,17 +42,17 @@ void fence() {
 void clear(At1VkEncoder encoder,live::Gen &target,unsigned color=background) {
     std::array<At1VkRenderPassColorAttachment,2> colors{
         AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
-    colors[0].view=target.color_view;
+    colors[0].view=target.color;
     colors[0].clearValue={double(color&255u)/255.,double((color>>8)&255u)/255.,
         double((color>>16)&255u)/255.,double(color>>24)/255.};
     unsigned count=1;
     // Clear the existing integer attachment alongside the scene's native depth.
-    if(target.depth_owner->integer_view)colors[count++].view=target.depth_owner->integer_view;
+    if(target.depth_owner->integer)colors[count++].view=target.depth_owner->integer;
     for(auto &attachment:std::span(colors).first(count)) {
         attachment.loadOp=At1VkLoadOp_Clear;attachment.storeOp=At1VkStoreOp_Store;
     }
     auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-    depth.view=target.depth_view;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
+    depth.view=target.depth;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
     depth.depthClearValue=0;
     auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
     desc.colorAttachments=colors.data();desc.colorAttachmentCount=count;desc.depthStencilAttachment=&depth;
@@ -1500,7 +1500,7 @@ void narrow_depth_pixels() {
         auto &target=*SC.gen;
         // A real integer consumer requests export after all native draws;
         // it must observe the same ordered depth as the D32 attachment.
-        target.depth_owner->ensure_integer(encoder,width,height,target.depth_view);
+        target.depth_owner->ensure_integer(encoder,width,height,target.depth);
         std::array<unsigned,width*height> raw{};
         const auto buffer=gpu::make_buffer(sizeof raw,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=target.depth_owner->integer;

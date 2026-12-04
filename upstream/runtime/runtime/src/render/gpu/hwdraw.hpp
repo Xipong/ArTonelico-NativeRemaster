@@ -226,18 +226,17 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source = false,
 // Immutable color of the exact selected picture. The lease keeps its view
 // alive through delayed presents; later writers detach before changing it.
 struct SceneTexture {
-    At1VkTexture view{};
+    At1VkTexture color{};
     std::shared_ptr<const void> owner;
     std::uint64_t generation{};
     std::uint32_t width{}, height{};
-    At1VkTexture color{}; // same pinned image, for explicit ordered capture
     // Native world/effect owners require a complete visual publication.
     // Raster UI, still images and movie surfaces are explicit discrete owners.
     bool requires_visual_scene{};
     std::uint64_t encounter_field{}; // authored field-camera generation on the sealed color
     at1::dialogue_scene::Receipt dialogue;
     desktop_input::GeometryReceipt geometry;
-    explicit operator bool() const { return view && owner && generation; }
+    explicit operator bool() const { return color && owner && generation; }
 };
 // A refused destination must not publish a seal or consume one-shot layers.
 using SceneTextureDestination = bool (*)(At1VkTexture, void *);
@@ -246,12 +245,11 @@ SceneTexture scene_seal_texture(SceneTextureDestination destination = nullptr, v
 // select scanout, resume a target, record presentation or grant write access.
 struct SceneColorRead {
     At1VkTexture color{};
-    At1VkTexture view{};
     std::shared_ptr<const void> owner;
     std::uint64_t resource{},generation{};
     std::uint32_t width{},height{},logical_w{},logical_h{},scale{};
     float x_scale{1};
-    explicit operator bool() const { return color && view && owner && resource && generation; }
+    explicit operator bool() const { return color && owner && resource && generation; }
 };
 SceneColorRead scene_read_color(std::uint64_t resource);
 struct SceneSurfaceRead {

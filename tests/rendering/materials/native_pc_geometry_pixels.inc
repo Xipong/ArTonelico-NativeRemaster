@@ -112,7 +112,7 @@ void authored_depth() {
         quad(16,44,author::Scissor{16,8,31,39});
         quad(32,44); // resumes full scissor after the clipped batch
         auto authored=visual_effect_renderer().prepare(effect,
-            {staging->color_view,staging->depth_view,nullptr,width,height,0xffffffu},{0,255,255});
+            {staging->color,staging->depth,nullptr,width,height,0xffffffu},{0,255,255});
         need(bool(authored),"prepare authored depth writer");
         frame.actions.emplace_back(OwnedScene::Authored{{},std::move(authored)});
         append(probe);

@@ -3530,7 +3530,7 @@ bool seal_pc_scene(const DisplaySource &src,native_video::Rect rect,std::uint32_
         At1VkDescriptorSet group=nullptr;
         auto owned=hw::scene_seal_texture([](At1VkTexture view,void *out) {
             auto &result=*static_cast<At1VkDescriptorSet *>(out);
-            if (g_scene_texture.group && g_scene_texture.texture.view==view) {
+            if (g_scene_texture.group && g_scene_texture.texture.color==view) {
                 at1VkDescriptorSetAddRef(g_scene_texture.group);result=g_scene_texture.group;
             } else result=make_blit_group(view);
             return result!=nullptr;

@@ -182,9 +182,9 @@ void native_depth_owner_fixture() {
     color.fill(0xff563412u);raw.fill(7u);floating.fill(std::bit_cast<unsigned>(7.f/16777216.f));
     auto encoder=at1VkBeginEncoding(g_device);
     surface_resampler.restore(g_device,encoder,
-        {target->color_view,target->depth_owner->integer_view,target->depth_view},width,height,color,raw,floating);
+        {target->color,target->depth_owner->integer,target->depth},width,height,color,raw,floating);
     target->depth_owner->native_clear();
-    depth_clear(encoder,target->depth_view,1234.f/16777216.f);
+    depth_clear(encoder,target->depth,1234.f/16777216.f);
     target->depth_owner->mark_native_depth_write(0xffffu,true);
     LOp draw{};draw.picture_layout=77;
     motion_begin_native(*target,draw);
@@ -196,7 +196,7 @@ void native_depth_owner_fixture() {
     raw.fill(0xfedcba98u);floating.fill(std::bit_cast<unsigned>(0xffffffu/16777216.f));
     encoder=at1VkBeginEncoding(g_device);
     surface_resampler.restore(g_device,encoder,
-        {scratch->color_view,scratch->depth_owner->integer_view,scratch->depth_view},width,height,color,raw,floating);
+        {scratch->color,scratch->depth_owner->integer,scratch->depth},width,height,color,raw,floating);
     const auto output=::at1::vulkan_scene::VisualTarget::retain({77,width,height},77,
         target->color,target->depth,0xffffffu);
     need(bool(output) && record_motion_seed(encoder,*target->motion->native->seed,*output,*scratch->depth_owner),
@@ -212,25 +212,25 @@ void native_depth_owner_fixture() {
         floating[i]=std::bit_cast<unsigned>((i&1u ? 9.f : float(0xffffffu))/16777216.f);
     encoder=at1VkBeginEncoding(g_device);
     surface_resampler.restore(g_device,encoder,
-        {target->color_view,target->depth_owner->integer_view,target->depth_view},width,height,color,raw,floating);
+        {target->color,target->depth_owner->integer,target->depth},width,height,color,raw,floating);
     target->depth_owner->native_clear();
     target->depth_owner->exact_float_view=true;
     target->depth_owner->z24_range=target->depth_owner->z16_range=false;
     target->depth_owner->mark_native_depth_write();
-    const auto mixed=read(encoder,*target->depth_owner,target->depth_view);
+    const auto mixed=read(encoder,*target->depth_owner,target->depth);
     for(unsigned i=0;i<pixels;++i)
         need(mixed[i]==(i&1u ? 9u : 0xfedcba98u),"raw export preserves untouched saturated cells only");
 
     // An intervening authored group cannot erase the history of a changed
     // high-bit cell by returning its D32 value to the original saturation.
     encoder=at1VkBeginEncoding(g_device);
-    depth_clear(encoder,target->depth_view,11.f/16777216.f);
+    depth_clear(encoder,target->depth,11.f/16777216.f);
     target->depth_owner->mark_native_depth_write();
-    SceneAuthoredDepth next(*target->depth_owner,target->depth_view,width,height,true);
+    SceneAuthoredDepth next(*target->depth_owner,target->depth,width,height,true);
     next.before(encoder);
-    depth_clear(encoder,target->depth_view,float(0xffffffu)/16777216.f);
+    depth_clear(encoder,target->depth,float(0xffffffu)/16777216.f);
     next.after(encoder);
-    const auto changed=read(encoder,*target->depth_owner,target->depth_view);
+    const auto changed=read(encoder,*target->depth_owner,target->depth);
     need(std::ranges::all_of(changed,[](unsigned value){return value==0xffffffu;}),
          "authored high-bit transition does not resurrect older integer values");
     std::cout<<"Native D32 owner: retained prefix, poisoned raw reuse, saturated history and explicit integer reads preserve depth.\n";
@@ -294,7 +294,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
     source.tint=0x80000080u;
 
     const auto read=[&](At1VkEncoder encoder,const Gen &target) {
-        target.depth_owner->ensure_integer(encoder,width,height,target.depth_view);
+        target.depth_owner->ensure_integer(encoder,width,height,target.depth);
         std::array<unsigned,plane*3> pixels{};
         const auto output=gpu::make_buffer(sizeof pixels,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         unsigned lane=0;
@@ -328,10 +328,10 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         auto target=make_gen(width,height,width,height);
         const auto encoder=at1VkBeginEncoding(g_device);
         At1VkRenderPassColorAttachment colors[]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
-        colors[0].view=target->color_view;colors[1].view=target->depth_owner->integer_view;
+        colors[0].view=target->color;colors[1].view=target->depth_owner->integer;
         for(auto &color:colors) {color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;}
         auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-        depth.view=target->depth_view;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
+        depth.view=target->depth;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
         depth.depthClearValue=0.f;
         auto pass=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
         pass.colorAttachmentCount=2;pass.colorAttachments=colors;pass.depthStencilAttachment=&depth;
@@ -343,7 +343,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         OwnedScene::Geometry geometry;
         VisualWorldUploads uploads(g_device,encoder,geometry,0);
         need(record_world_instance(encoder,world,bindings,node,node.source,*target,
-                target->color,target->color_view,target->depth_view,false,world_model_uniform(node.source.object),uploads),"render a retained source pose");
+                target->color,target->depth,false,world_model_uniform(node.source.object),uploads),"render a retained source pose");
         need(world.finish(),"finish retained source draw");
         return read(encoder,*target);
     };
@@ -551,8 +551,8 @@ void partial_replay_snapshot_pixels() {
     At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
     for(unsigned i=0;i<std::size(entries);i++) entries[i].binding=i;
     const auto &shadow=*LV.replay_scratch.shadow;
-    entries[0].textureView=shadow.view;
-    entries[1].textureView=scratch->depth_owner->snapshot_view;
+    entries[0].textureView=shadow.texture;
+    entries[1].textureView=scratch->depth_owner->snapshot;
     entries[2].buffer=result;entries[2].size=sizeof(Readback);
     auto binds=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     binds.layout=layout;binds.entryCount=std::size(entries);binds.entries=entries;
@@ -578,9 +578,9 @@ void partial_replay_snapshot_pixels() {
         if(first) {
             At1VkRenderPassColorAttachment planes[]{
                 AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
-            planes[0].view=source->color_view;
+            planes[0].view=source->color;
             planes[0].clearValue={16./255,50./255,84./255,118./255};
-            planes[1].view=source->depth_owner->integer_view;
+            planes[1].view=source->depth_owner->integer;
             planes[1].clearValue={double(raw_z),0,0,0};
             for(auto &plane:planes) {
                 plane.loadOp=At1VkLoadOp_Clear;plane.storeOp=At1VkStoreOp_Store;
@@ -635,7 +635,7 @@ void recycled_color_scratch_fixture(unsigned width,unsigned height,bool two_snap
     auto other=make_gen(width,height,logical_w,logical_h);
     need(gen && gen->depth_owner && other && other->depth_owner,"native backing for recycle fixture");
     if(two_snapshots) make_source_snapshot(*gen);
-    need(!two_snapshots || gen->source_snapshot_view,"frozen source allocation");
+    need(!two_snapshots || gen->source_snapshot,"frozen source allocation");
     const auto seed=[](Gen &target,std::array<unsigned,2> colors,unsigned depth) {
         auto write=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
         auto row=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
@@ -685,9 +685,9 @@ fn pack(x: vec4f) -> u32 {
         const auto read=gpu::make_buffer(3*sizeof(unsigned),At1VkBufferUsage_Storage|At1VkBufferUsage_CopySrc);
         At1VkDescriptorSetEntry entries[4];
         for(unsigned i=0;i<4;++i) {entries[i]=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entries[i].binding=i;}
-        entries[0].textureView=shadow->view;
-        entries[1].textureView=frozen ? frozen : shadow->view;
-        entries[2].textureView=target.depth_owner->integer_view;
+        entries[0].textureView=shadow->texture;
+        entries[1].textureView=frozen ? frozen : shadow->texture;
+        entries[2].textureView=target.depth_owner->integer;
         entries[3].buffer=read;entries[3].size=AT1_VK_WHOLE_SIZE;
         auto group_desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         group_desc.layout=layout;group_desc.entryCount=4;group_desc.entries=entries;
@@ -719,8 +719,8 @@ fn pack(x: vec4f) -> u32 {
         auto &copy=push_op(LOp::SourceCopy,gen.get());
         copy.rect[0]=1;copy.rect[2]=copy.rect[3]=1;
     }
-    const auto a=record(encoder,*gen,gen->source_snapshot_view);
-    const auto b=record(encoder,*other,gen->source_snapshot_view);
+    const auto a=record(encoder,*gen,gen->source_snapshot);
+    const auto b=record(encoder,*other,gen->source_snapshot);
     LV.retired.push_back(std::move(gen));
     submit(encoder);
 
@@ -731,11 +731,11 @@ fn pack(x: vec4f) -> u32 {
     encoder=at1VkBeginEncoding(g_device);
     if(two_snapshots) {
         make_source_snapshot(*next);
-        need(next->source_snapshot_view,"new frozen source uses handed-off storage");
+        need(next->source_snapshot,"new frozen source uses handed-off storage");
         auto &copy=push_op(LOp::SourceCopy,next.get());
         copy.rect[0]=1;copy.rect[2]=copy.rect[3]=1;
     }
-    const auto c=record(encoder,*next,next->source_snapshot_view);
+    const auto c=record(encoder,*next,next->source_snapshot);
     submit(encoder);
 
     at1VkComputePipelineRelease(pipeline);at1VkShaderModuleRelease(module);
@@ -806,7 +806,7 @@ void split_z16s_seed_fixture() {
         write(source->color,c.rgba);write(z.integer,c.raw);
         const auto enc=at1VkBeginEncoding(g_device);
         auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-        depth.view=z.view;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
+        depth.view=z.texture;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
         depth.depthClearValue=float_z;
         auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;desc.depthStencilAttachment=&depth;
         const auto pass=at1VkEncoderBeginRenderPass(enc,&desc);
@@ -885,11 +885,11 @@ void seed_pool_fixture() {
     const auto begin_prefix=[&](At1VkEncoder encoder,live::Gen &g,unsigned token,std::uint64_t layout,bool admitted=true) {
         auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
         At1VkRenderPassColorAttachment cs[]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
-        cs[0].view=g.color_view; cs[0].clearValue={double(token&255)/255,0,0,1};
-        cs[1].view=g.depth_owner->integer_view; cs[1].clearValue={double(token),0,0,0};
+        cs[0].view=g.color; cs[0].clearValue={double(token&255)/255,0,0,1};
+        cs[1].view=g.depth_owner->integer; cs[1].clearValue={double(token),0,0,0};
         for (auto &c:cs) { c.loadOp=At1VkLoadOp_Clear; c.storeOp=At1VkStoreOp_Store; }
         auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-        z.view=g.depth_view; z.depthLoadOp=At1VkLoadOp_Clear; z.depthStoreOp=At1VkStoreOp_Store;
+        z.view=g.depth; z.depthLoadOp=At1VkLoadOp_Clear; z.depthStoreOp=At1VkStoreOp_Store;
         z.depthClearValue=float(token&15)/16.f;
         desc.colorAttachments=cs; desc.colorAttachmentCount=2; desc.depthStencilAttachment=&z;
         const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);

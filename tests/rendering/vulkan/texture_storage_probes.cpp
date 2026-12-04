@@ -72,11 +72,11 @@ int main(int argc, char **argv) try {
         auto hd=std::make_shared<at1::hd::Image>();
         hd->width=width;hd->height=height;hd->format=format;hd->blocks=std::move(image);
         const auto texture=decoded.acquire_replacement(hd,source_texture_has_alpha_test(setup.data()));
-        require(texture && texture->view,"create sampled replacement texture view");
+        require(texture && texture->texture,"create sampled replacement texture view");
         At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,
             AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
         entries[0].binding=0;entries[0].buffer=setups.get();
-        entries[1].binding=4;entries[1].textureView=texture->view;
+        entries[1].binding=4;entries[1].textureView=texture->texture;
         entries[2].binding=5;entries[2].sampler=decoded.sampler(setup.data());
         const auto inputs = group(gpu, input_layout, entries,std::size(entries));
         std::vector<std::uint32_t> result(pixels);
