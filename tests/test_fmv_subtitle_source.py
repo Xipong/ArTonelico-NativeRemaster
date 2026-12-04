@@ -66,10 +66,10 @@ def test_subtitle_admission_reads_only_at_boot(executable, tmp_path):
         (93, 30000, 640, 448, good['movies/OP/AVAN_AT.SFD']),
         (97, 30000, 640, 448, b'missing component'),
     ]
-    data = b'AT1FMV01' + elf + struct.pack('<I', len(rows))
+    data = b'AT1FMV09' + elf + struct.pack('<I', len(rows))
     for record, rate, width, height, sfd in rows:
         data += struct.pack('<6I', record, rate, 5, len(sfd), width, height)
-        data += hashlib.sha256(sfd).digest() + struct.pack('<7I', 1, 0, 1, 0, 0, 1, 1) + b'\xff\xff'
+        data += hashlib.sha256(sfd).digest() + struct.pack('<7I', 1, 0, 1, 0, 0, 1, 1) + b'\x00\xff\xff'
     pack = tmp_path / 'subtitle-pack.bin'
     pack.write_bytes(data)
     invalid = tmp_path / 'trailing-subtitle-pack.bin'
