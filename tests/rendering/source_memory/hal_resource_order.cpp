@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <thread>
 #include <vector>
 #ifdef AT1_TEST_XLIB
@@ -697,6 +698,123 @@ static void upload_reservation(Context &c) {
     std::puts("PASS native upload reservation: direct address, exact retirement, encoder and command cancellation");
 }
 
+static void reader_publication(Context &c) {
+    struct Program {
+        At1HalDevice device{};
+        At1HalBindGroupLayout group_layout{};
+        At1HalComputePipeline pipeline{};
+        Program(At1HalDevice owner, const char *code,
+                std::initializer_list<At1HalBindGroupLayoutEntry> entries) : device(owner) {
+            auto gd = AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+            gd.entryCount = entries.size(); gd.entries = entries.begin();
+            group_layout = at1HalDeviceCreateBindGroupLayout(device, &gd);
+            require(group_layout, "publication regression descriptor layout");
+            auto ld = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+            ld.bindGroupLayoutCount = 1; ld.bindGroupLayouts = &group_layout;
+            const auto layout = at1HalDeviceCreatePipelineLayout(device, &ld);
+            require(layout, "publication regression pipeline layout");
+            auto sd = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT; sd.code = text(code);
+            const auto shader = at1HalCompileShader(device, &sd);
+            require(shader, "publication regression shader");
+            auto pd = AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+            pd.layout = layout; pd.compute.module = shader; pd.compute.entryPoint = text("run");
+            pipeline = at1HalDeviceCreateComputePipeline(device, &pd);
+            at1HalShaderModuleRelease(shader); at1HalPipelineLayoutRelease(layout);
+            require(pipeline, "publication regression compute pipeline");
+        }
+        ~Program() {
+            at1HalComputePipelineRelease(pipeline); at1HalBindGroupLayoutRelease(group_layout);
+        }
+        void dispatch(At1HalEncoder encoder, std::initializer_list<At1HalBindGroupEntry> entries) {
+            auto gd = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+            gd.layout = group_layout; gd.entryCount = entries.size(); gd.entries = entries.begin();
+            const auto group = at1HalDeviceCreateBindGroup(device, &gd);
+            require(group, "publication regression descriptors");
+            const auto pass = at1HalEncoderBeginComputePass(encoder, nullptr);
+            at1HalComputePassSetPipeline(pass, pipeline);
+            at1HalComputePassSetBindGroup(pass, 0, group, 0, nullptr);
+            at1HalComputePassDispatchWorkgroups(pass, 1, 1, 1);
+            at1HalComputePassEnd(pass); at1HalComputePassRelease(pass); at1HalBindGroupRelease(group);
+        }
+    };
+    const auto buffer_layout = [](unsigned binding, At1HalBufferBindingType type) {
+        auto entry = AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+        entry.binding = binding; entry.visibility = At1HalShaderStage_Compute; entry.buffer.type = type;
+        return entry;
+    };
+    const auto buffer_entry = [](unsigned binding, At1HalBuffer buffer) {
+        auto entry = AT1_HAL_BIND_GROUP_ENTRY_INIT;
+        entry.binding = binding; entry.buffer = buffer; entry.size = 4;
+        return entry;
+    };
+    const auto source = c.buffer(4, At1HalBufferUsage_Storage | At1HalBufferUsage_CopySrc);
+    const auto result = c.buffer(4, At1HalBufferUsage_Storage | At1HalBufferUsage_CopySrc);
+    const auto receipt = c.buffer(16, At1HalBufferUsage_CopyDst, At1HalMemory_Readback);
+    Program buffer_writer(c.device,
+        "@group(0) @binding(0) var<storage,read_write> value:array<u32>;"
+        "@compute @workgroup_size(1) fn run(){value[0]=0x1234abcdu;}",
+        {buffer_layout(0, At1HalBufferBindingType_Storage)});
+    Program buffer_reader(c.device,
+        "@group(0) @binding(0) var<storage,read> value:array<u32>;"
+        "@group(0) @binding(1) var<storage,read_write> result:array<u32>;"
+        "@compute @workgroup_size(1) fn run(){result[0]=value[0];}",
+        {buffer_layout(0, At1HalBufferBindingType_ReadOnlyStorage), buffer_layout(1, At1HalBufferBindingType_Storage)});
+    auto first = c.encoder();
+    buffer_writer.dispatch(first, {buffer_entry(0, source)});
+    at1HalEncoderCopyBufferToBuffer(first, source, 0, receipt, 0, 4);
+    const auto producer = c.finish(first);
+    auto second = c.encoder();
+    buffer_reader.dispatch(second, {buffer_entry(0, source), buffer_entry(1, result)});
+    at1HalEncoderCopyBufferToBuffer(second, result, 0, receipt, 4, 4);
+    const auto consumer = c.finish(second);
+    const At1HalCommandBuffer buffer_batch[]{producer,consumer};
+    const auto buffer_fence=at1HalSubmit(c.device,2,buffer_batch);
+    at1HalCommandBufferRelease(producer);at1HalCommandBufferRelease(consumer);
+    const auto buffer_bytes = c.read(receipt, 8, buffer_fence);
+    const std::uint32_t expected_buffer[]{0x1234abcd, 0x1234abcd};
+    require(std::memcmp(buffer_bytes.data(), expected_buffer, sizeof expected_buffer) == 0,
+            "a transfer read must not consume visibility needed by a later shader reader");
+
+    auto td = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+    td.size = {1,1,1}; td.format = At1HalTextureFormat_R32Uint;
+    td.usage = At1HalTextureUsage_StorageBinding | At1HalTextureUsage_TextureBinding | At1HalTextureUsage_CopySrc;
+    const auto image = at1HalDeviceCreateTexture(c.device, &td);
+    const auto view = at1HalTextureCreateView(image, nullptr);
+    auto storage = AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    storage.binding = 0; storage.visibility = At1HalShaderStage_Compute;
+    storage.storageTexture.access = At1HalStorageTextureAccess_WriteOnly;
+    storage.storageTexture.format = td.format; storage.storageTexture.viewDimension = At1HalTextureViewDimension_2D;
+    auto sampled = AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    sampled.binding = 0; sampled.visibility = At1HalShaderStage_Compute;
+    sampled.texture.sampleType = At1HalTextureSampleType_Uint; sampled.texture.viewDimension = At1HalTextureViewDimension_2D;
+    auto texture_entry = AT1_HAL_BIND_GROUP_ENTRY_INIT;
+    texture_entry.binding = 0; texture_entry.textureView = view;
+    Program image_writer(c.device,
+        "@group(0) @binding(0) var image:texture_storage_2d<r32uint,write>;"
+        "@compute @workgroup_size(1) fn run(){textureStore(image,vec2i(0),vec4u(0x5678abcdu));}", {storage});
+    Program image_reader(c.device,
+        "@group(0) @binding(0) var image:texture_2d<u32>;"
+        "@group(0) @binding(1) var<storage,read_write> result:array<u32>;"
+        "@compute @workgroup_size(1) fn run(){result[0]=textureLoad(image,vec2i(0),0).x;}",
+        {sampled, buffer_layout(1, At1HalBufferBindingType_Storage)});
+    first = c.encoder(); image_writer.dispatch(first, {texture_entry});
+    auto from = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture = image;
+    auto to = AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer = receipt; to.layout = {8,256,1};
+    const At1HalExtent3D extent{1,1,1}; at1HalEncoderCopyTextureToBuffer(first, &from, &to, &extent);
+    const auto image_producer = c.finish(first);
+    second = c.encoder(); image_reader.dispatch(second, {texture_entry, buffer_entry(1, result)});
+    at1HalEncoderCopyBufferToBuffer(second, result, 0, receipt, 12, 4);
+    const auto image_consumer = c.finish(second);
+    c.submit(image_producer); const auto image_fence = c.submit(image_consumer);
+    const auto image_bytes = c.read(receipt, 16, image_fence);
+    const std::uint32_t expected[]{0x1234abcd, 0x1234abcd, 0x5678abcd, 0x5678abcd};
+    require(std::memcmp(image_bytes.data(), expected, sizeof expected) == 0,
+            "an image transfer read must preserve publication to a later sampled reader");
+    at1HalTextureViewRelease(view); at1HalTextureRelease(image);
+    at1HalBufferRelease(source); at1HalBufferRelease(result); at1HalBufferRelease(receipt);
+    std::puts("PASS write publication survives transfer reads before later-list shader readers");
+}
+
 int main(int argc,char**argv){
     // Keep the last completed boundary visible when a driver or native library
     // aborts while the harness redirects stdout to its diagnostic log.
@@ -710,6 +828,7 @@ int main(int argc,char**argv){
         Context c(argc>=2?argv[1]:"vulkan");
         buffers(c);
         upload_reservation(c);
+        reader_publication(c);
         host_ranges(c);textures(c);upload_pages(c);attachments(c);released_device_recordings(c);error_callback_reentry(c);concurrent_submissions(c);concurrent_completion(c);completion(c);
 #ifdef AT1_TEST_XLIB
         if (x11.display) surface_acquisition(c, x11);
