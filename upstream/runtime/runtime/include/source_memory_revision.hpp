@@ -22,7 +22,7 @@ enum class Proof : unsigned {
     ui_mirrored_texture, ui_stretched_texture, ui_tiled_texture, ui_burst_texture, texture_upload, display_texture,
     ui_quad_texture, glyph_upload, glyph_text, glyph_record, backdrop_source, ui_record_texture,
     font_numbers, font_rectangle, ui_bar, screen_material, ui_border, ui_strip, ui_stq, graphics_boot, field_material, speaker_name, projected_source,
-    effect_surface, surface_geometry, texture_construction, capture_surface, screen_record, ui_leaf, ribbon_source, callback_screen, graphics_sdk, effect_mesh, texture_lifecycle, result_captions, charge_captions, camp_footer, model_bounds, count,
+    effect_surface, surface_geometry, texture_construction, capture_surface, screen_record, ui_leaf, ribbon_source, callback_screen, graphics_sdk, effect_mesh, texture_lifecycle, result_captions, charge_captions, camp_footer, count,
 };
 static_assert(static_cast<unsigned>(Proof::count) <= 64);
 struct BoundRange {
@@ -41,11 +41,6 @@ constexpr Range envelope(const BoundRange (&ranges)[N]) noexcept {
     return result;
 }
 inline constexpr BoundRange code_ranges[] = {
-    {{0x12e070,0x12e1f8},Proof::model_bounds},
-    {{0x14f4bc,0x14f7c4},Proof::model_bounds},
-    {{0x14fccc,0x14fd2c},Proof::model_bounds},
-    {{0x151898,0x151a3c},Proof::model_bounds},
-    {{0x341ec0,0x342200},Proof::model_bounds},
     {{0x118c44,0x118c48},Proof::result_captions},
     {{0x180048,0x18004c},Proof::result_captions},
     {{0x18042c,0x180430},Proof::result_captions},
@@ -217,9 +212,6 @@ inline constexpr bool covers_code(Proof proof, unsigned address, unsigned bytes)
 // Exact immutable data bytes used by a native owner. Keep mutable font fields,
 // scales, audio histories and output buffers out of these subscriptions.
 inline constexpr BoundRange data_ranges[] = {
-    {{0x592da0,0x592db8},Proof::model_bounds},
-    {{0x8c8940,0x8c8950},Proof::model_bounds},
-    {{0xa76ef8,0xa76f04},Proof::model_bounds},
     {{0x418560,0x418568}, Proof::camp_footer},
     {{0x418590,0x418598}, Proof::camp_footer},
     {{0x4185c0,0x4185c8}, Proof::camp_footer},

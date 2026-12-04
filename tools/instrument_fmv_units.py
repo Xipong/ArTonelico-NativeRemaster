@@ -11,7 +11,7 @@ from struct import unpack_from
 import instrument_widescreen_units as wide
 
 UNIT = 'unit_0013.cpp'
-SCENE_UNIT_SHA256 = 'b94d66ddfe28caba50aa2fe33157edc0aad09af163f6cfe2743c98e9a2332b08'
+SCENE_UNIT_SHA256 = '1d79215e0d376d88b5da300774cd097fdec508eeb1bb0a128cbee0e88a6132db'
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 ELF_SIZE = 9974324
 INCLUDE = '#include "at1_fmv_hooks.hpp"\n'

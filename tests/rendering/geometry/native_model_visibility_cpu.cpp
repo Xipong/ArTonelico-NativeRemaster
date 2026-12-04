@@ -601,14 +601,6 @@ void transforms_and_camera() {
         check(current.visible==(c.r[2].w[0]==0),"native mixed-W edge decision changed");
         check(current.first_depth==bits(-1),"native mixed-W first-corner depth changed");
     }
-    at1_model_transform::authenticate();
-    const auto value=ld8(0x14f4bc);
-    st8(0x14f4bc,value^1u);
-    bool caught=false;
-    try { at1_model_transform::authenticate(); } catch(const std::runtime_error &) { caught=true; }
-    check(caught,"modified projection source was accepted");
-    st8(0x14f4bc,value);
-    at1_model_transform::authenticate();
 }
 
 void clip_guardband(float x,float w,bool rejected,float near=.125f) {

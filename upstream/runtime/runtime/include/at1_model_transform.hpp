@@ -5,7 +5,6 @@
 #include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/vu.hpp"
-#include "source_memory_revision.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -20,26 +19,6 @@ using Vector = std::array<std::uint32_t,4>;
 using Matrix = std::array<Vector,4>;
 constexpr std::uint32_t one=0x3f800000u;
 constexpr Matrix identity{{{one,0,0,0},{0,one,0,0},{0,0,one,0},{0,0,0,one}}};
-
-inline void authenticate() {
-    constexpr auto proof=source_memory_revision::Proof::model_bounds;
-    struct Span {unsigned begin,end,hash;};
-    constexpr Span spans[]{
-        {0x12e070,0x12e1f8,0x740e3494},{0x14f4bc,0x14f7c4,0x4443d8d3},
-        {0x14fccc,0x14fd2c,0x826fe48a},{0x151898,0x151a3c,0xb868a1b5},
-        {0x341ec0,0x342200,0xbe22caea},{0x592da0,0x592db8,0xef94b8bc},
-        {0x8c8940,0x8c8950,0xcddc65b1},{0xa76ef8,0xa76f04,0x99fe6c79},
-    };
-    static source_memory_revision::CachedCheck check;
-    if(!check.matches(source_memory_revision::revision(PS2_RAM,proof),[&] {
-        for(const auto &[begin,end,witness]:spans) {
-            unsigned hash=2166136261u;
-            for(unsigned address=begin;address<end;++address)hash=(hash^PS2_RAM[address])*16777619u;
-            if(hash!=witness)return false;
-        }
-        return true;
-    }))throw std::runtime_error("Model bounds source changed");
-}
 
 template<class Value> inline Value read_aligned(unsigned address) {
     const auto offset=ram_address::offset(address)&~15u;

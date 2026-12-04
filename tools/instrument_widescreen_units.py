@@ -138,9 +138,7 @@ FALLBACK_SITES = ((0x1329b4, 18), (0x1329c8, 19))
 MOVIE_ANCHOR = 'L_0014D554:\n    c.budget -= 2;\n'
 MOVIE_CALL = f'    {SESSION}.movie_packet();\n'
 SCENE_LIST_INCLUDE = '#include "at1_scene_lists.hpp"\n'
-# Whole native owners, including every guest continuation label. Archived source
-# is inert base64 used solely to authenticate the inverse composition; it cannot
-# be dispatched or compiled as a legacy fallback.
+# Each retained EE continuation dispatches directly to the corresponding scene owner.
 SCENE_LIST_SPANS = {
     'unit_0013.cpp': ((0x14f4bc,0x14f7c4,'retired_model_phase'),
                       (0x14fccc,0x14fd2c,'retired_model_phase'),
@@ -810,8 +808,6 @@ def _native_scene_span(original, lo, owner):
         if method == 'retired_model_phase':
             lines.append('    throw std::runtime_error("Retired source model projection phase");\n')
         else:
-            if method == 'model_pass':
-                lines.append('    ps2::at1_model_transform::authenticate();\n')
             lines.append(f'    ps2::at1_scene_lists::{method}(c, 0x{pc}u, depth{argument});\n    return;\n')
     return ''.join(lines)
 
