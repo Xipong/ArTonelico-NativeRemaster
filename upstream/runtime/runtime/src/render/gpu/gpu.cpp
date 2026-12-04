@@ -2440,8 +2440,7 @@ std::uint32_t make_setup(const State &st, std::uint64_t attr, std::uint32_t *w, 
 // Mipmap sampling policy; all level images have explicit immutable source owners.
 std::uint32_t make_mip(const State &st, std::uint64_t attr, std::uint32_t *m, const Context *material = nullptr) {
     std::fill(m, m + kMipWords, 0u);
-    static const bool off = std::getenv("PS2_MIPMAP") && std::getenv("PS2_MIPMAP")[0] == '0';  // PS2_MIPMAP=0: level 0 and MMAG's filter, as before (an A/B aid)
-    if (!(attr & 0x10u) || off) return 0;
+    if (!(attr & 0x10u)) return 0;
     const Context &c = material ? *material : st.ctx[(attr >> 9) & 1u];
     const std::uint32_t lcm = c.tex1 & 1u, mxl = std::min<std::uint32_t>(static_cast<std::uint32_t>(c.tex1 >> 2) & 7u, 6u), mmag = static_cast<std::uint32_t>(c.tex1 >> 5) & 1u;
     const std::uint32_t mmin = static_cast<std::uint32_t>(c.tex1 >> 6) & 7u, l = static_cast<std::uint32_t>(c.tex1 >> 19) & 3u, kraw = static_cast<std::uint32_t>(c.tex1 >> 32) & 0xFFFu;
