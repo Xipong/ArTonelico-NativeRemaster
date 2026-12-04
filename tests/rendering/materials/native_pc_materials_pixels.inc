@@ -655,7 +655,9 @@ void start_world_capture(unsigned layout) {
 
 std::shared_ptr<OwnedScene> take_world_capture(unsigned picture) {
     need(SC.gen->motion && SC.gen->motion->native,"source encoder retained the original World frame");
-    auto frame=std::move(SC.gen->motion->native);
+    // Keep an independent publication for the readback oracle; stealing the
+    // scene would leave the live surface with a history but no owner.
+    auto frame=std::make_shared<OwnedScene>(*SC.gen->motion->native);
     frame->picture=picture;
     return frame;
 }
