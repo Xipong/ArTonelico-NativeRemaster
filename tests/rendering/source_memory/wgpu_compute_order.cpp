@@ -140,6 +140,7 @@ int main(int argc, char **argv) {
     }
     using Clock = std::chrono::steady_clock;
     for (unsigned trial = 0; trial < 120; ++trial) {
+        const auto record_start = Clock::now();
         auto enc = at1HalBeginEncoding(device, nullptr);
         at1HalEncoderClearBuffer(enc, buffers[0], 0, data_bytes);
         At1HalComputePass pass{};
@@ -168,10 +169,11 @@ int main(int argc, char **argv) {
         }
         at1HalEncoderCopyBufferToBuffer(enc, buffers[0], 0, readback,
                                            grouped ? data_bytes : 0, data_bytes);
-        auto start = Clock::now();
+        const auto finish_start = Clock::now();
         auto cmd = at1HalEncoderFinish(enc, nullptr);
-        auto finish = Clock::now();
+        const auto submit_start = Clock::now();
         at1HalSubmit(queue, 1, &cmd);
+        const auto submit_end = Clock::now();
         bool mapped = false;
         auto map_cb = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
         map_cb.userdata1 = &mapped;
@@ -193,8 +195,11 @@ int main(int argc, char **argv) {
         at1HalBufferUnmap(readback);
         at1HalCommandBufferRelease(cmd);
         at1HalEncoderRelease(enc);
-        std::printf("%u,%lld\n", trial, static_cast<long long>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(finish - start).count()));
+        const auto ns = [](Clock::duration duration) {
+            return static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count());
+        };
+        std::printf("%u,%lld,%lld,%lld\n", trial, ns(finish_start - record_start),
+                    ns(submit_start - finish_start), ns(submit_end - submit_start));
     }
     for (auto g : groups) at1HalBindGroupRelease(g);
     at1HalBufferRelease(readback);

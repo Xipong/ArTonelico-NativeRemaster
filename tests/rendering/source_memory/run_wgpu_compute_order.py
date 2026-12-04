@@ -78,7 +78,7 @@ def main():
         raise
     samples = {}
     for case in ('split', 'grouped', 'debug'):
-        times = []
+        times = {phase: [] for phase in ('record', 'finish', 'submit', 'total')}
         for round_index in range(args.rounds):
             label = f'{args.backend}-{case}-{round_index + 1}'
             argv = [str(binary), args.backend]
@@ -89,11 +89,17 @@ def main():
             rows = (out / f'{label}.csv').read_text().splitlines()
             if len(rows) != 120:
                 raise RuntimeError(f'{label}: expected 120 checked readbacks')
-            times.extend(int(row.split(',')[1]) / 1e6 for row in rows[20:])
-        samples[case] = {'samples': len(times), 'p50_ms': median(times),
-                         'p95_ms': quantiles(times, n=100)[94]}
+            for row in rows[20:]:
+                _, record, finish, submit = map(int, row.split(','))
+                for phase, value in zip(times, (record, finish, submit, record + finish + submit)):
+                    times[phase].append(value / 1e6)
+        samples[case] = {
+            phase: {'samples': len(values), 'p50_ms': median(values),
+                    'p95_ms': quantiles(values, n=100)[94]}
+            for phase, values in times.items()
+        }
     report = {'implementation': 'native-vulkan', 'backend': args.backend,
-              'scope': 'Finish CPU time in the isolated compute fixture; not game FPS',
+              'scope': 'CPU recording, finish and submission of 82 compute dispatches; excludes GPU wait/readback; not game FPS',
               'resource_order': 'passed',
               'resource_rounds': args.resource_rounds,
               'cases': samples}
