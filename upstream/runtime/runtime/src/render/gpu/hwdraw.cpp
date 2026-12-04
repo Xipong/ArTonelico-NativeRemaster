@@ -7677,6 +7677,7 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1HalEncoder encoder,
     dispatch.workgroups[1]=1;
     dispatch.workgroups[2]=1;
     at1HalEncoderDispatch(encoder,&dispatch,1);
+    at1HalEncoderPrepareReads(encoder,1,&result->value.slice.buffer,0,nullptr);
     auto number=std::make_shared<WorldUvNumber>();number->value=result->value;number->arena=result->arena;
     result->number=number;
     if(calculation) {
@@ -8569,6 +8570,8 @@ class SceneRenderPass {
         contains_world_=contains_effects_=false;
     }
     void copies(At1HalEncoder encoder,const WorldAttachments &target,const WorldPaint &run) {
+        std::array<At1HalTextureView,2> sampled;
+        std::size_t sample_count=0;
         for (bool raw_depth:{false,true}) {
             if (!(raw_depth ? run.copy_depth : run.copy_color)) continue;
             auto &snapshot=raw_depth ? exact_snapshot_ : color_snapshot_;
@@ -8590,8 +8593,9 @@ class SceneRenderPass {
             ++(raw_depth ? depth_copies : color_copies);
             copied_bytes+=box.area()*4;
             snapshot.record(encoder,source,destination,box);
-            at1HalEncoderPrepareSampledView(encoder,raw_depth ? target.depth_snapshot_view : target.shadow_view);
+            sampled[sample_count++]=raw_depth ? target.depth_snapshot_view : target.shadow_view;
         }
+        if (sample_count) at1HalEncoderPrepareReads(encoder,0,nullptr,sample_count,sampled.data());
     }
     bool begin(At1HalEncoder encoder,const WorldAttachments &target) {
         const std::array views{target.color_view,target.exact_view,target.depth_view};
@@ -8692,6 +8696,7 @@ class SceneRenderPass {
                 draw_trace::pending().capture(LV.ctx.device,encoder,g_gpu.world_indirect_commands,
                     std::span(ranges).first(blocks),draw_flush);
             }
+            at1HalEncoderPrepareReads(encoder,1,&g_gpu.world_indirect_commands,0,nullptr);
         }
         if (!begin(encoder,pending_target_)) return false;
         if (!contains_world_) {
@@ -10226,6 +10231,8 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             if (field) advance_field(w,b);
         }
         std::array<Box,128> regions;
+        std::array<At1HalTextureView,2> sampled;
+        std::size_t sample_count=0;
         for (unsigned plane=0;plane<2;++plane) {
             unsigned used=0;
             for (unsigned slot=0;slot<count;++slot)
@@ -10237,7 +10244,9 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
                          plane ? target.depth_owner->snapshot : shadow->texture,region,At1HalTextureAspect_All);
                 if (plane) cached_depth=region;
             });
+            sampled[sample_count++]=plane ? target.depth_owner->snapshot_view : shadow->view;
         }
+        if (sample_count) at1HalEncoderPrepareReads(encoder,0,nullptr,sample_count,sampled.data());
         snapshot_groups+=count>1;
         return count!=0;
     };
@@ -10274,6 +10283,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
                 make_source_snapshot(target);
                 if (!target.source_snapshot_view) return false;
                 copy(output.color(),target.source_snapshot);
+                at1HalEncoderPrepareReads(encoder,0,nullptr,1,&target.source_snapshot_view);
             }
             continue;
         }
@@ -10883,6 +10893,7 @@ void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalBindGroup scene_dat
             const auto rect=[](const LOp &copy) {
                 return batch::Rect{copy.rect[0],copy.rect[1],copy.rect[2],copy.rect[3]};
             };
+            std::array<At1HalTextureView,3> sampled{};
             const auto emit_copy=[&](batch::Rect r, unsigned plane) {
                 const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::snapshot);
                 if (plane==2) op.g->depth_owner->ensure_integer(enc,unsigned(op.g->w),unsigned(op.g->h));
@@ -10892,7 +10903,11 @@ void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalBindGroup scene_dat
                     const auto *shadow=scene_shadow(*op.g);
                     if (!shadow) throw std::runtime_error("Native destination snapshot unavailable");
                     to.texture=shadow->texture;
-                } else to.texture=plane==2 ? op.g->depth_owner->snapshot : op.g->source_snapshot;
+                    sampled[plane]=shadow->view;
+                } else {
+                    to.texture=plane==2 ? op.g->depth_owner->snapshot : op.g->source_snapshot;
+                    sampled[plane]=plane==2 ? op.g->depth_owner->snapshot_view : op.g->source_snapshot_view;
+                }
                 to.origin=from.origin={r.x,r.y,0};
                 const At1HalExtent3D size{r.w,r.h,1};
                 at1HalEncoderCopyTextureToTexture(enc, &from, &to, &size);
@@ -11151,6 +11166,9 @@ void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalBindGroup scene_dat
                 if (color) emit_copy(rect(op),op.kind==LOp::SourceCopy ? 0u : 1u);
                 if (exact) emit_copy(rect(op),2u);
             }
+            std::size_t sample_count=0;
+            for (const auto view:sampled) if (view) sampled[sample_count++]=view;
+            if (sample_count) at1HalEncoderPrepareReads(enc,0,nullptr,sample_count,sampled.data());
             if (trace_copies) for (unsigned i=0;i<count;++i) {
                 const auto &copy=LV.ops[begin+2*i];
                 if (copy.kind==LOp::Copy && !copy.copy_color) {
@@ -11493,6 +11511,19 @@ void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalBindGroup scene_dat
                     return look.zwrite || look.two_pass || look.storage_depth;
                 }))
                 g.depth_owner->ensure_integer(enc,unsigned(g.w),unsigned(g.h));
+            // These source versions were produced by earlier scene phases.
+            // A later material in this scope may be their first consumer.
+            std::array<At1HalTextureView,max_group_ops+1> sampled;
+            std::size_t sample_count=0;
+            for (unsigned oi=0;oi<op_count;++oi) {
+                const auto &draw=*ordered[oi];
+                const auto source=draw.sampled_color ? draw.sampled_color->view :
+                    draw.src ? (draw.src_frozen ? draw.src->source_snapshot_view : draw.src->color_view) : nullptr;
+                if (source && std::find(sampled.begin(),sampled.begin()+sample_count,source)==sampled.begin()+sample_count)
+                    sampled[sample_count++]=source;
+            }
+            if (live_exact_depth) sampled[sample_count++]=g.depth_owner->integer_view;
+            if (sample_count) at1HalEncoderPrepareReads(enc,0,nullptr,sample_count,sampled.data());
             At1HalRenderPassColorAttachment colors[2] = {
                 AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
             colors[0].view = g.color_view;
