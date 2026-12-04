@@ -63,9 +63,6 @@ struct Pass {
 struct ScenePass {
     Pass target;
     std::span<const Draw> draws;
-    // Produced attachments consumed by this phase; immutable image inputs
-    // already enter command recording in their published read state.
-    std::span<const At1VkTexture> sampled_views{};
 };
 
 // The renderer borrows native targets and decoded texture views. Resource

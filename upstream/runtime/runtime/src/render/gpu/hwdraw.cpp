@@ -7114,7 +7114,6 @@ void record_field_resolve(At1VkEncoder enc,At1VkRenderPassDescriptor rd,At1VkDes
         {.buffer=params}, {.buffer=g_gpu.field_samples}, {.image=color}, {.image=depth},
         {.buffer=g_gpu.field_results,.writable=true}};
     at1VkEncoderDispatch(enc,&dispatch,1,uses,std::size(uses));
-    at1VkEncoderPrepareReads(enc,1,&g_gpu.field_results,0,nullptr);
 
     rd.label=sv("native ordered field resolve");
     const auto pass=memlog::begin_render(enc,&rd);
@@ -7436,7 +7435,6 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
         {.buffer=input.uv_left}, {.buffer=output.view},
         {.buffer=output.arena,.writable=true}};
     at1VkEncoderDispatch(encoder,&dispatch,1,uses,std::size(uses));
-    at1VkEncoderPrepareReads(encoder,1,&result->value.slice.buffer,0,nullptr);
     auto number=std::make_shared<WorldUvNumber>();number->value=result->value;number->arena=result->arena;
     result->number=number;
     if(calculation) {
@@ -8273,8 +8271,6 @@ class SceneRenderPass {
         contains_world_=contains_effects_=false;
     }
     void copies(At1VkEncoder encoder,const WorldAttachments &target,const WorldPaint &run) {
-        std::array<At1VkTexture,2> sampled;
-        std::size_t sample_count=0;
         for (bool raw_depth:{false,true}) {
             if (!(raw_depth ? run.copy_depth : run.copy_color)) continue;
             auto &snapshot=raw_depth ? exact_snapshot_ : color_snapshot_;
@@ -8296,9 +8292,7 @@ class SceneRenderPass {
             ++(raw_depth ? depth_copies : color_copies);
             copied_bytes+=box.area()*4;
             snapshot.record(encoder,source,destination,box);
-            sampled[sample_count++]=raw_depth ? target.depth_snapshot : target.shadow;
         }
-        if (sample_count) at1VkEncoderPrepareReads(encoder,0,nullptr,sample_count,sampled.data());
     }
     bool begin(At1VkEncoder encoder,const WorldAttachments &target) {
         const std::array views{target.color,target.exact,target.depth};
@@ -8404,7 +8398,6 @@ class SceneRenderPass {
                 draw_trace::pending().capture(LV.ctx.device,encoder,g_gpu.world_indirect_commands,
                     std::span(ranges).first(blocks),draw_flush);
             }
-            at1VkEncoderPrepareReads(encoder,1,&g_gpu.world_indirect_commands,0,nullptr);
         }
         if (!begin(encoder,pending_target_)) return false;
         if (!contains_world_) {
@@ -9838,8 +9831,6 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
             ++d;++j;copied_until=j;
         }
         std::array<Box,128> regions;
-        std::array<At1VkTexture,2> sampled;
-        std::size_t sample_count=0;
         for (unsigned plane=0;plane<2;++plane) {
             unsigned used=0;
             for (unsigned slot=0;slot<count;++slot)
@@ -9851,9 +9842,7 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
                          plane ? target.depth_owner->snapshot : shadow->texture,region,At1VkTextureAspect_All);
                 if (plane) cached_depth=region;
             });
-            sampled[sample_count++]=plane ? target.depth_owner->snapshot : shadow->texture;
         }
-        if (sample_count) at1VkEncoderPrepareReads(encoder,0,nullptr,sample_count,sampled.data());
         snapshot_groups+=count>1;
         return count!=0;
     };
@@ -9880,7 +9869,6 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
                 make_source_snapshot(target);
                 if (!target.source_snapshot) return false;
                 copy(output.color(),target.source_snapshot);
-                at1VkEncoderPrepareReads(encoder,0,nullptr,1,&target.source_snapshot);
             }
             continue;
         }
@@ -10448,7 +10436,6 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             const auto rect=[](const LOp &copy) {
                 return batch::Rect{copy.rect[0],copy.rect[1],copy.rect[2],copy.rect[3]};
             };
-            std::array<At1VkTexture,3> sampled{};
             const auto emit_copy=[&](batch::Rect r, unsigned plane) {
                 const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::snapshot);
                 if (plane==2) op.g->depth_owner->ensure_integer(enc,unsigned(op.g->w),unsigned(op.g->h));
@@ -10458,10 +10445,8 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     const auto *shadow=scene_shadow(*op.g);
                     if (!shadow) throw std::runtime_error("Native destination snapshot unavailable");
                     to.texture=shadow->texture;
-                    sampled[plane]=shadow->texture;
                 } else {
                     to.texture=plane==2 ? op.g->depth_owner->snapshot : op.g->source_snapshot;
-                    sampled[plane]=plane==2 ? op.g->depth_owner->snapshot : op.g->source_snapshot;
                 }
                 to.origin=from.origin={r.x,r.y,0};
                 const At1VkExtent3D size{r.w,r.h,1};
@@ -10714,9 +10699,6 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 if (color) emit_copy(rect(op),op.kind==LOp::SourceCopy ? 0u : 1u);
                 if (exact) emit_copy(rect(op),2u);
             }
-            std::size_t sample_count=0;
-            for (const auto view:sampled) if (view) sampled[sample_count++]=view;
-            if (sample_count) at1VkEncoderPrepareReads(enc,0,nullptr,sample_count,sampled.data());
             if (trace_copies) for (unsigned i=0;i<count;++i) {
                 const auto &copy=LV.ops[begin+2*i];
                 if (copy.kind==LOp::Copy && !copy.copy_color) {
@@ -11134,19 +11116,6 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     return look.zwrite || look.two_pass;
                 }))
                 g.depth_owner->ensure_integer(enc,unsigned(g.w),unsigned(g.h));
-            // These source versions were produced by earlier scene phases.
-            // A later material in this scope may be their first consumer.
-            std::array<At1VkTexture,max_group_ops+1> sampled;
-            std::size_t sample_count=0;
-            for (unsigned oi=0;oi<op_count;++oi) {
-                const auto &draw=*ordered[oi];
-                const auto source=draw.sampled_color ? draw.sampled_color->color :
-                    draw.src ? (draw.src_frozen ? draw.src->source_snapshot : draw.src->color) : nullptr;
-                if (source && std::find(sampled.begin(),sampled.begin()+sample_count,source)==sampled.begin()+sample_count)
-                    sampled[sample_count++]=source;
-            }
-            if (live_exact_depth) sampled[sample_count++]=g.depth_owner->integer;
-            if (sample_count) at1VkEncoderPrepareReads(enc,0,nullptr,sample_count,sampled.data());
             At1VkRenderPassColorAttachment colors[2] = {
                 AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
             colors[0].view = g.color;

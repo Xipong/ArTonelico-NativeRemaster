@@ -1208,12 +1208,6 @@ At1VkBool at1VkEncoderSealUpload(At1VkEncoder encoder, At1VkBuffer buffer, uint6
 void at1VkEncoderCopyBufferToBuffer(At1VkEncoder commandEncoder, At1VkBuffer source, uint64_t sourceOffset, At1VkBuffer destination, uint64_t destinationOffset, uint64_t size);
 void at1VkEncoderCopyTextureToBuffer(At1VkEncoder commandEncoder, At1VkTexelCopyTextureInfo const * source, At1VkTexelCopyBufferInfo const * destination, At1VkExtent3D const * copySize);
 void at1VkEncoderCopyTextureToTexture(At1VkEncoder commandEncoder, At1VkTexelCopyTextureInfo const * source, At1VkTexelCopyTextureInfo const * destination, At1VkExtent3D const * copySize);
-/* Prepare a producer's sampled output after its final copy and before the consumer pass. */
-/* Publish producer results before opening a native rendering scope. The owner
- * names the actual results consumed by that scope; immutable allocation usage
- * supplies their read stages and image layouts. No submission or wait occurs. */
-void at1VkEncoderPrepareReads(At1VkEncoder encoder, size_t bufferCount, At1VkBuffer const * buffers,
-                              size_t viewCount, At1VkTexture const * views);
 At1VkCommandBuffer at1VkEncoderFinish(At1VkEncoder commandEncoder);
 void at1VkEncoderRelease(At1VkEncoder commandEncoder);
 void at1VkComputePipelineRelease(At1VkComputePipeline computePipeline);

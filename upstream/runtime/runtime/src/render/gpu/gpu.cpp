@@ -3896,13 +3896,6 @@ PictureAdmission present_visual(bool exact_time) {
     std::uint32_t words[8];
     retained_blit_words(g_picture,words);
     post::write_picture_uniform(words);
-    if (slot) {
-        const auto color=slot->target->views().color;
-        // The display samples the scene just rendered in this command
-        // buffer. Publish the attachment-to-sampled dependency before the
-        // swapchain scope opens; Vulkan cannot insert it inside that scope.
-        at1VkEncoderPrepareReads(image_encoder.get(),0,nullptr,1,&color);
-    }
     auto content=scene ? scene->content_key() : 0;
     g_encoded_window_receipts=encode_picture(image_encoder.get(),drawable.texture,g_picture,words,group,content);
     const auto pending=g_pending_present_source.exchange(0);

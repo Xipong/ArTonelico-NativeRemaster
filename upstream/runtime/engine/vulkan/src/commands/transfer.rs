@@ -378,21 +378,6 @@ pub unsafe extern "C" fn at1VkEncoderCopyTextureToTexture(
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1VkEncoderPrepareReads(h: At1VkEncoder,
-    buffer_count: usize, buffers: *const At1VkBuffer,
-    view_count: usize, views: *const At1VkTexture) {
-    let encoder = ref_handle::<Encoder, _>(h);
-    let Some(state) = encoder.outside_pass() else { return; };
-    for &handle in slice(buffers, buffer_count) {
-        let buffer = ref_handle::<Buffer, _>(handle);
-        state.use_buffer(buffer, buffer.boundary());
-    }
-    for &handle in slice(views, view_count) {
-        let view = ref_handle::<Texture, _>(handle);
-        state.use_texture(view, view.range(), view.boundary());
-    }
-}
-#[no_mangle]
 pub unsafe extern "C" fn at1VkEncoderReserveUpload(
     h: At1VkEncoder,
     b: At1VkBuffer,

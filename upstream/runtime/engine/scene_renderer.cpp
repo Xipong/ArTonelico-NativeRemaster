@@ -331,7 +331,7 @@ bool EffectPlan::record(const Painter &painter, At1VkEncoder encoder, At1VkBuffe
     if (batches.empty() || vertices.size()>max_vertices) return false;
     std::vector<ScenePass> passes;
     passes.reserve(batches.size());
-    for (const auto &b:batches) passes.push_back({b.target,b.draws,b.sampled_views});
+    for (const auto &b:batches) passes.push_back({b.target,b.draws});
     return painter.encode_ordered(encoder,buffer,static_cast<std::uint32_t>(vertices.size()),passes);
 }
 
@@ -428,20 +428,15 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
         const auto &dest=targets[index];
         return plan.batches.emplace_back(EffectPlan::Batch{{dest.color,dest.depth,load,clear,rect},{}});
     };
-    const auto sample=[](EffectPlan::Batch &batch,At1VkTexture view) {
-        if (view && std::ranges::find(batch.sampled_views,view)==batch.sampled_views.end())
-            batch.sampled_views.push_back(view);
-    };
     std::size_t author_index=0, emitted=0;
     const auto emit=[&](unsigned index,Rect rect,At1VkDescriptorSet material,Paint paint,unsigned first,MaterialPolicy policy,
-                        At1VkTexture source=nullptr,At1VkDescriptorSet backdrop=nullptr,At1VkTexture backdrop_view=nullptr) {
+                        At1VkDescriptorSet backdrop=nullptr) {
         const unsigned count=plan.vertices.size()-first;
         if (!count) return;
         if (previous!=index || (plan.batches.back().target.scissor!=rect && !plan.batches.back().draws.empty()))
             push(index,rect,At1VkLoadOp_Load,{});
         auto &b=plan.batches.back();
         if (b.draws.empty()) b.target.scissor=rect;
-        sample(b,source);sample(b,backdrop_view);
         if (!complete_direct && !b.draws.empty() && b.draws.back().sprite_index==UINT32_MAX && b.draws.back().paint==paint && b.draws.back().material==material && b.draws.back().policy==policy &&
             b.draws.back().backdrop==backdrop &&
             b.draws.back().first+b.draws.back().count==first) b.draws.back().count+=count;
@@ -587,7 +582,6 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             if(wave && (resident.wave[3]>8192 || std::floor(resident.wave[3])!=resident.wave[3] ||
                 resident.box[2]<=0 || resident.box[3]<=0 || resident.wave[1]<=0 || draw.material.uses_surface_coverage()))return {};
             At1VkDescriptorSet backdrop{};
-            At1VkTexture backdrop_view{};
             if(draw.material.uses_surface_coverage()) {
                 if(snapshots.size()!=targets.size())return {};
                 const auto &snapshot=snapshots[index];
@@ -599,8 +593,8 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                 Draw item{snapshot.original,0,6,Paint::solid,{{},DepthWrite::disabled}};item.sprite_index=slot;
                 // The GPU owns the projected extent. Copy the effective
                 // source scissor once before this ordered surface consumer.
-                plan.batches.push_back({{snapshot.color,snapshot.depth,At1VkLoadOp_Clear,{},*clipped},{std::move(item)},{dest.color}});
-                previous=targets.size();backdrop=snapshot.sampled;backdrop_view=snapshot.color;
+                plan.batches.push_back({{snapshot.color,snapshot.depth,At1VkLoadOp_Clear,{},*clipped},{std::move(item)}});
+                previous=targets.size();backdrop=snapshot.sampled;
             }
             SpriteState state;state.x=instance.x;state.y=instance.y;state.tint=draw.material.tint;
             state.uv={instance.uv16[0]/float(size.width*16),instance.uv16[1]/float(size.height*16),
@@ -618,7 +612,6 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             if(previous!=index || (plan.batches.back().target.scissor!=*clipped && !plan.batches.back().draws.empty()))
                 push(index,*clipped,At1VkLoadOp_Load,{});
             auto &batch=plan.batches.back();if(batch.draws.empty())batch.target.scissor=*clipped;
-            sample(batch,targets[draw.source].color);sample(batch,backdrop_view);
             Draw item{targets[draw.source].sampled,0,6,shading->paint,shading->policy,backdrop};
             item.sprite_index=slot;item.instances=wave ? static_cast<unsigned>(resident.wave[3]) : 0;
             batch.draws.push_back(std::move(item));
@@ -667,10 +660,9 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                 // original binding and execution order are still per snapshot.
                 if (!snapshot_quad) snapshot_quad=start;
                 plan.batches.push_back({{snapshot.color,snapshot.depth,At1VkLoadOp_Clear,{},{l,t,r-l,b-t}},
-                    {{snapshot.original,*snapshot_quad,6,Paint::solid,{{},DepthWrite::disabled}}},{dest.color}});
+                    {{snapshot.original,*snapshot_quad,6,Paint::solid,{{},DepthWrite::disabled}}}});
                 previous=targets.size();
-                emit(index,*clipped,targets[draw.source].sampled,shading->paint,first,shading->policy,
-                     targets[draw.source].color,snapshot.sampled,snapshot.color);
+                emit(index,*clipped,targets[draw.source].sampled,shading->paint,first,shading->policy,snapshot.sampled);
                 return true;
             };
             for (const auto &sprite:draw.sprites) {
@@ -693,7 +685,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
         }
         for (const auto &quad:draw.quads)
             if (!quad.culled && !append_quad(plan,quad.vertices,clip,size,dest,draw.material.tint,true)) return std::nullopt;
-        emit(index,*clipped,targets[draw.source].sampled,shading->paint,first,shading->policy,targets[draw.source].color);
+        emit(index,*clipped,targets[draw.source].sampled,shading->paint,first,shading->policy);
     }
     if (plan.batches.empty() || (plan.vertices.empty() && plan.sprites.empty() && !complete_direct)) return std::nullopt;
     return plan;

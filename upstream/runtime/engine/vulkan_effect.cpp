@@ -218,7 +218,7 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
         const auto &pass=batch.target;
         const bool scene_depth=pass.depth==scene.depth;
         out->main_scene_load_only_ &= scene_depth && pass.color==scene.color &&
-            pass.load==At1VkLoadOp_Load && batch.sampled_views.empty();
+            pass.load==At1VkLoadOp_Load;
         if(scene_depth && batch.target.load==At1VkLoadOp_Clear) out->writes_scene_depth_=true;
         at1VkTextureAddRef(batch.target.color);
         at1VkTextureAddRef(batch.target.depth);
@@ -230,7 +230,7 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
             at1VkDescriptorSetAddRef(d.material);
             if (d.backdrop) at1VkDescriptorSetAddRef(d.backdrop);
         }
-        out->passes_.push_back({pass,batch.draws,batch.sampled_views});
+        out->passes_.push_back({pass,batch.draws});
     }
     if (!s.painter.valid_passes({.vertices=out->vertices_,.vertex_offset=out->vertex_offset_},
                                out->vertex_count_,out->passes_)) return {};
