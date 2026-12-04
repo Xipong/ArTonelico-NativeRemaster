@@ -106,7 +106,7 @@ def pipeline_run(path: Path, mode: str) -> tuple[dict, dict, list[tuple[int, int
     if (instrument.get('mode') != mode or not instrument.get('adapter') or run.get('exit_code') != 0 or
             run.get('evidence_error') or
             run.get('requested_frames') != run.get('observed_frames') or run.get('speed_limiter') != 'enabled' or
-            any(run.get(key) for key in ('capture', 'presented_frames', 'motion_witness', 'scene_audit'))):
+            any(run.get(key) for key in ('capture', 'presented_frames', 'scene_audit'))):
         raise ValueError(f'{path}: expected a completed {mode} pipeline run with paced PLAYER and no captures')
     events, overflow, status = load_source_ack_trace(path)
     if overflow or status != 'complete' or len(events) < 2:
@@ -209,122 +209,12 @@ def load_source_acks(path: Path) -> list[tuple[int, int]]:
     return events
 
 
-class MotionPresent(NamedTuple):
-    before: int
-    after: int
-    slot: int
-    deadline: int
-    shown: int
 
 
-class MotionTrace(NamedTuple):
-    samples: list[MotionPresent]
-    total: int | None
-    held_receipts: list[tuple[int, MotionPresent]]
 
 
-def load_motion_presents(path: Path) -> MotionTrace:
-    fields = rb'before=([0-9]+) after=([0-9]+) slot=([0-9]+) deadline_ns=([0-9]+) shown_ns=([0-9]+)'
-    sample = re.compile(rb'\[motion-output\] hz=[0-9]+ ' + fields)
-    held = re.compile(rb'\[motion-output\] held=([0-9]+) ' + fields)
-    completed = re.compile(rb'\[motion-output\] source=[0-9]+ admitted=[0-9]+ refused=[0-9]+ '
-                           rb'interior=([0-9]+)(?: .*)?')
-    samples, held_receipts = [], []
-    total = None
-    with zipfile.ZipFile(path) as archive, native_log(archive) as log:
-        for line in log:
-            if line.startswith(b'[motion-output] hz='):
-                row = sample.fullmatch(line.rstrip(b'\r\n'))
-                if not row:
-                    raise ValueError('malformed successful motion present')
-                samples.append(MotionPresent(*map(int, row.groups())))
-            elif line.startswith(b'[motion-output] held='):
-                row = held.fullmatch(line.rstrip(b'\r\n'))
-                if not row:
-                    raise ValueError('malformed successful held source receipt')
-                held_receipts.append((int(row[1]), MotionPresent(*map(int, row.groups()[1:]))))
-            elif line.startswith(b'[motion-output] source='):
-                row = completed.fullmatch(line.rstrip(b'\r\n'))
-                if not row or total is not None:
-                    raise ValueError('malformed or duplicate motion shutdown summary')
-                total = int(row[1])
-    return MotionTrace(samples, total, held_receipts)
 
 
-def summarize_motion_presents(source_trace: tuple[list[tuple[int, int]], bool, str],
-                              motion_trace: MotionTrace, first: int, last: int) -> dict:
-    acks, overflow, journal = source_trace
-    events, total, held_receipts = motion_trace
-    originals = {}
-    for token, time in sorted(acks, key=lambda event: event[1]):
-        originals.setdefault(token, time)
-
-    keys = {(sample.before, sample.after, sample.slot) for sample in events}
-    recorded = set(events)
-    invalid = (journal == 'invalid' or len(keys) != len(events) or (total is not None and len(events) > total) or
-               any(not (0 < s.before and s.after-s.before in (1, 2) and 1 <= s.slot <= 11 and
-                        0 < s.deadline <= s.shown) for s in events))
-    held = {}
-    for token, sample in held_receipts:
-        if (token != sample.before+1 or sample.after != token+1 or sample not in recorded or
-                token in held or token in originals):
-            invalid = True
-        else:
-            held[token] = sample.shown
-
-    sources = {token: time for token, time in originals.items() if first <= token <= last}
-    held_in_range = {token: time for token, time in held.items() if first <= token <= last}
-    markers = sources | held_in_range
-    marker_times = [markers[token] for token in sorted(markers)]
-    invalid |= bool(marker_times and marker_times[0] <= 0) or any(a >= b for a, b in pairwise(marker_times))
-    # A held first/last marker may bound only part of its world interval.
-    # Include its bracketing originals for validation, not as extra presents.
-    left = first-int(first in held_in_range)
-    right = last+int(last in held_in_range)
-    samples = [s for s in events if left <= s.before and s.after <= right]
-    missing_pair = False
-    for sample in samples:
-        if sample.before not in originals or sample.after not in originals:
-            missing_pair = True
-        elif not originals[sample.before] < sample.shown < originals[sample.after]:
-            invalid = True
-    samples = [s for s in samples if markers.get(first, 0) <= s.shown <= markers.get(last, math.inf)]
-    times = sorted([*sources.values(), *(sample.shown for sample in samples)])
-    invalid |= len(set(times)) != len(times)
-    complete = (not invalid and not missing_pair and not overflow and journal == 'complete' and
-                total == len(events) and first < last and first in markers and last in markers)
-    gaps = sorted((b-a)/NS_PER_MS for a, b in pairwise(times)) if complete else []
-    n = len(gaps)
-    span = markers[last] - markers[first] if complete else None
-    source_span = max(sources.values()) - min(sources.values()) if complete and len(sources) >= 2 else None
-    source_cadence = summarize_source_acks(list(markers.items()), first, last) if complete else None
-    if source_cadence is not None:
-        source_cadence['scope'] = 'successful application source presents and exact held-source receipts'
-
-    def low(fraction: float) -> float | None:
-        return 1000./statistics.mean(gaps[-math.ceil(n*fraction):]) if n else None
-
-    return {
-        'scope': 'successful application presents, not physical scanout or a pixel-uniqueness comparison',
-        'status': 'invalid' if invalid else 'complete' if complete else 'incomplete',
-        'source_journal': journal, 'source_overflow': overflow,
-        'motion_logged_route': len(events), 'motion_reported_route': total,
-        'source_presents': len(sources), 'motion_presents': len(samples),
-        'held_source_receipts': len(held_in_range), 'accounted_source_tokens': len(markers),
-        'source_cadence': source_cadence,
-        'missing_motion_endpoint_ack': missing_pair,
-        'source_hz': (len(sources)-1)*1e9/source_span if source_span else None,
-        'distinct_hz': n*1e9/span if span else None,
-        'p50_ms': statistics.median(gaps) if n else None,
-        'p95_ms': gaps[math.ceil(n*.95)-1] if n else None,
-        'p99_ms': gaps[math.ceil(n*.99)-1] if n else None,
-        'p999_ms': gaps[math.ceil(n*.999)-1] if n else None,
-        'max_ms': gaps[-1] if n else None,
-        'over_25_ms': sum(ms > 25 for ms in gaps),
-        'at_least_33_ms': sum(ms >= 33 for ms in gaps),
-        'one_percent_low_hz': low(.01),
-        'point_one_percent_low_hz': low(.001),
-    }
 
 
 
@@ -484,15 +374,6 @@ def app_budget(report: dict, *, max_gap_ms: float | None = None, p99_limit_ms: f
             'max_gap_limit_ms': max_gap_ms}
 
 
-def motion_budget(report: dict, expected_tokens: int, min_hz: float, p99_ms: float) -> dict:
-    if report['status'] != 'complete' or report['accounted_source_tokens'] != expected_tokens:
-        status = 'incomplete'
-    elif report['distinct_hz'] < min_hz or report['p99_ms'] > p99_ms:
-        status = 'over_budget'
-    else:
-        status = 'passed'
-    return {'status': status, 'min_distinct_hz': min_hz, 'max_p99_ms': p99_ms,
-            'expected_source_tokens': expected_tokens}
 
 
 def is_sha256(value) -> bool:
@@ -546,9 +427,8 @@ def stock_run_settings(path: Path, require_qhd: bool = False) -> dict:
         with native_log(archive) as log:
             text = log.read().decode('utf-8')
     presentation = run.get('presentation_settings', {})
-    if (presentation.get('requested_cap') != 60 or presentation.get('requested_motion_hz') != 0 or
-            presentation.get('motion_grid_hz') != 0 or run.get('interpolation_hz', {}).get('planned') != 0):
-        reasons.append('60 Hz cap and disabled interpolation must be observed')
+    if presentation.get('requested_cap') != 60:
+        reasons.append('60 Hz output cap must be observed')
     if run.get('speed_limiter') != 'enabled' or '[pace] PS2_NO_LIMIT is set:' in text:
         reasons.append('normal simulation pacing required')
     if run.get('audio_output', {}).get('requested') != 'normal':
@@ -557,7 +437,7 @@ def stock_run_settings(path: Path, require_qhd: bool = False) -> dict:
         reasons.append('original resources must be selected with --no-hd')
     if run.get('renderer') != 'native' or run.get('exit_code') != 0 or run.get('evidence_error') or run.get('native_failure_lines'):
         reasons.append('a successful native PLAYER probe required')
-    if any(run.get(key) for key in ('capture', 'presented_frames', 'motion_witness', 'scene_audit')):
+    if any(run.get(key) for key in ('capture', 'presented_frames', 'scene_audit')):
         reasons.append('timing must be recorded separately from visual readback and scene audit')
     rasters = sorted(set(tuple(map(int, match)) for match in re.findall(
         r'^\[video\] native PC scene: render (\d+)%, fitted (\d+)x(\d+), raster target (\d+)x(\d+)\r?$', text, re.M)))
@@ -580,7 +460,7 @@ def stock_run_settings(path: Path, require_qhd: bool = False) -> dict:
             'exe_sha256': run.get('runner_sha256')}
 
 
-def qhd_capture_evidence(path: Path, timing_run: dict, bounds: list[tuple[int, int]], *, motion: bool) -> dict:
+def qhd_capture_evidence(path: Path, timing_run: dict, bounds: list[tuple[int, int]]) -> dict:
     """Check capture provenance, not visual equivalence or physical scanout."""
     reasons = []
     with zipfile.ZipFile(path) as archive, native_log(archive) as log:
@@ -595,41 +475,22 @@ def qhd_capture_evidence(path: Path, timing_run: dict, bounds: list[tuple[int, i
             reasons.append('capture must be separate from timing')
         def inside(frame):
             return type(frame) is int and any(first <= frame <= last for first, last in bounds)
-        presentation = run.get('presentation_settings', {})
-        if motion:
-            value = run.get('motion_witness') or {}
-            frames = [value.get('left'), value.get('right')]
-            hashes = value.get('rgb_sha256') or {}
-            if (not all(inside(frame) for frame in frames) or not frames[0] < frames[1] or
-                    value.get('presented') is not True or value.get('format') != 'at1-motion-witness-v1' or
-                    value.get('stage') != 'native-scene-before-window-hud' or
-                    [value.get('width'), value.get('height')] != [2560, 1440] or
-                    type(value.get('numerator')) is not int or type(value.get('denominator')) is not int or
-                    not 0 < value['numerator'] < value['denominator'] or
-                    set(hashes) != {'motion-left.ppm', 'motion-middle.ppm', 'motion-right.ppm'} or
-                    not all(is_sha256(h) for h in hashes.values()) or len(set(hashes.values())) != 3 or
-                    run.get('interpolation_hz', {}).get('planned') != 240 or
-                    presentation.get('requested_motion_hz') != 240):
-                reasons.append('successful distinct QHD 240 Hz motion witness inside the timing route required')
-        else:
-            frames = []
-            for item in run.get('presented_frames') or []:
-                frame, name = item.get('source_frame'), item.get('file')
-                if (not inside(frame) or item.get('size') != [2560, 1440] or
-                        item.get('source_size') != [2560, 1440] or name != f'present_{frame:05d}.png' or
-                        archive.namelist().count(name) != 1):
-                    reasons.append('matched native QHD drawable required')
-                    continue
-                with archive.open(name) as image:
-                    header = image.read(24)
-                if (len(header) != 24 or header[:8] != b'\x89PNG\r\n\x1a\n' or header[12:16] != b'IHDR' or
-                        [int.from_bytes(header[i:i+4], 'big') for i in (16,20)] != [2560,1440]):
-                    reasons.append('invalid captured PNG extent')
-                frames.append(frame)
-            if (not frames or len(set(frames)) != len(frames) or
-                    run.get('interpolation_hz', {}).get('planned') != 0 or
-                    presentation.get('requested_motion_hz') != 0):
-                reasons.append('separate original-frame QHD capture required')
+        frames = []
+        for item in run.get('presented_frames') or []:
+            frame, name = item.get('source_frame'), item.get('file')
+            if (not inside(frame) or item.get('size') != [2560, 1440] or
+                    item.get('source_size') != [2560, 1440] or name != f'present_{frame:05d}.png' or
+                    archive.namelist().count(name) != 1):
+                reasons.append('matched native QHD drawable required')
+                continue
+            with archive.open(name) as image:
+                header = image.read(24)
+            if (len(header) != 24 or header[:8] != b'\x89PNG\r\n\x1a\n' or header[12:16] != b'IHDR' or
+                    [int.from_bytes(header[i:i+4], 'big') for i in (16,20)] != [2560,1440]):
+                reasons.append('invalid captured PNG extent')
+            frames.append(frame)
+        if not frames or len(set(frames)) != len(frames):
+            reasons.append('separate source-time QHD capture required')
     return {'status': 'incomplete' if reasons else 'complete', 'reasons': reasons,
             'frames': frames, 'exe_sha256': run.get('runner_sha256')}
 
@@ -664,10 +525,6 @@ def main() -> int:
     p.add_argument('--range', action='append', dest='ranges', default=[])
     p.add_argument('--source-acks', action='store_true',
                    help='compare novel application source gaps from instrumented before/after probe archives')
-    p.add_argument('--motion-presents', action='store_true',
-                   help='join successful motion presents to source ACKs in explicit ranges; reconcile complete journals')
-    p.add_argument('--require-motion-budget', type=float, nargs=2, metavar=('MIN_HZ', 'P99_MS'),
-                   help='require complete, distinct application presents and P99 at or below P99_MS in each range')
     p.add_argument('--require-source-budget', action='store_true',
                    help='exit 1 if the candidate misses the application budget in any explicit range')
     p.add_argument('--require-source-p99', type=float, metavar='MS',
@@ -678,8 +535,6 @@ def main() -> int:
                    help='stock-60 plus exact native QHD/RX 6800 XT, matched isolated route and same-EXE captures')
     p.add_argument('--visual-probes', type=Path, nargs=2, metavar=('BEFORE', 'AFTER'),
                    help='separate original-frame probe archives for the exact QHD gate')
-    p.add_argument('--motion-probes', type=Path, nargs=2, metavar=('BEFORE', 'AFTER'),
-                   help='separate 240 Hz motion-witness probe archives for the exact QHD gate')
     p.add_argument('--strict-20ms', action='store_true',
                    help='reject any source ACK interval above 20 ms, even if p99 passes')
     route_limit = p.add_mutually_exclusive_group()
@@ -694,14 +549,14 @@ def main() -> int:
     a = p.parse_args()
     route_bounds = None
     if a.require_rx6800xt_qhd:
-        if not a.visual_probes or not a.motion_probes:
-            p.error('exact QHD gate requires --visual-probes and --motion-probes')
+        if not a.visual_probes:
+            p.error('exact QHD gate requires --visual-probes')
         a.require_stock_60 = True
-    elif a.visual_probes or a.motion_probes:
+    elif a.visual_probes:
         p.error('capture probes require --require-rx6800xt-qhd')
     if a.require_stock_60:
-        if a.require_source_p99 is not None or a.motion_presents or a.require_motion_budget is not None:
-            p.error('--require-stock-60 does not combine with a different source or motion budget')
+        if a.require_source_p99 is not None:
+            p.error('--require-stock-60 does not combine with a different source budget')
         a.require_source_p99 = STOCK_P99_MS
     require_source_p99 = a.require_source_p99 is not None
     source_budget_gate = a.require_source_budget or require_source_p99 or a.strict_20ms
@@ -726,18 +581,10 @@ def main() -> int:
         p.error('--route-phases requires a strict source route')
     if source_budget_gate and not (a.source_acks and a.ranges):
         p.error('source budget checks need --source-acks and at least one explicit --range')
-    if a.motion_presents and not (a.source_acks and a.ranges):
-        p.error('--motion-presents needs --source-acks and at least one explicit --range')
-    if a.require_motion_budget is not None:
-        if not a.motion_presents or route_bounds is not None:
-            p.error('--require-motion-budget needs --motion-presents on explicit frame ranges')
-        if any(not math.isfinite(value) or value <= 0 for value in a.require_motion_budget):
-            p.error('--require-motion-budget limits must be finite positive numbers')
     before, after = load(a.before), load(a.after)
     paths = {'before': a.before, 'after': a.after}
     acks = {}
     source_traces = {}
-    traces = {}
     if route_bounds is not None:
         first, last = route_bounds
         # A candidate may run extra EE ticks after LAST so its final queued
@@ -750,13 +597,11 @@ def main() -> int:
         if before.keys() != after.keys():
             raise ValueError('before/after frame identities differ')
         if a.source_acks:
-            if a.motion_presents or require_source_p99:
+            if require_source_p99:
                 source_traces = {label: load_source_ack_trace(path) for label, path in paths.items()}
                 acks = {label: source[0] for label, source in source_traces.items()}
             else:
                 acks = {label: load_source_acks(path) for label, path in paths.items()}
-            if a.motion_presents:
-                traces = {label: (source_traces[label], load_motion_presents(path)) for label, path in paths.items()}
         ranges = a.ranges or [f'{next(iter(before))}:{next(reversed(before))}']
     result = {'percentiles': 'nearest rank',
               'scope': 'logged refresh intervals only; process CPU is not GPU time; workload counts retained',
@@ -795,15 +640,6 @@ def main() -> int:
             }
             if stock_runs:
                 result['ranges'][name]['stock_budget'] = stock_source_budget(reports['after'], stock_runs)
-        if traces:
-            result['ranges'][name]['motion_presents'] = {
-                label: summarize_motion_presents(source, motion, first, last)
-                for label, (source, motion) in traces.items()
-            }
-        if a.require_motion_budget is not None:
-            window = result['ranges'][name]
-            window['motion_budget'] = motion_budget(
-                window['motion_presents']['after'], last - first + 1, *a.require_motion_budget)
     if route_bounds is not None:
         route_first, route_last = route_bounds
         assert a.route_ms is not None
@@ -822,14 +658,13 @@ def main() -> int:
         result['source_ack_route'] = route
     if a.require_rx6800xt_qhd:
         bounds = [tuple(map(int, name.split(':'))) for name in ranges]
-        captures = {kind: {label: qhd_capture_evidence(path, stock_runs[label], bounds, motion=kind == 'motion')
-                           for label, path in zip(paths, probes, strict=True)}
-                    for kind, probes in [('visual', a.visual_probes), ('motion', a.motion_probes)]}
-        matched = sorted(captures['visual']['before']['frames']) == sorted(captures['visual']['after']['frames'])
+        captures = {label: qhd_capture_evidence(path, stock_runs[label], bounds)
+                    for label, path in zip(paths, a.visual_probes, strict=True)}
+        matched = sorted(captures['before']['frames']) == sorted(captures['after']['frames'])
         result['qhd_capture_evidence'] = {
             'status': 'complete' if matched and all(value['status'] == 'complete'
-                        for group in captures.values() for value in group.values()) else 'incomplete',
-            'matched_original_frames': matched, 'captures': captures,
+                        for value in captures.values()) else 'incomplete',
+            'matched_source_frames': matched, 'captures': captures,
             'scope': 'RX 6800 XT/QHD/same executable evidence; not a visual correctness or physical scanout verdict',
         }
     a.output.parent.mkdir(parents=True, exist_ok=True)
@@ -840,9 +675,6 @@ def main() -> int:
     if stock_runs and any(window['stock_budget']['status'] != 'passed' for window in result['ranges'].values()):
         return 1
     if a.require_rx6800xt_qhd and result['qhd_capture_evidence']['status'] != 'complete':
-        return 1
-    if a.require_motion_budget is not None and any(window['motion_budget']['status'] != 'passed'
-                                                  for window in result['ranges'].values()):
         return 1
     if source_budget_gate and any(window['app_budget']['after']['status'] != 'passed'
                                   for window in result['ranges'].values()):
