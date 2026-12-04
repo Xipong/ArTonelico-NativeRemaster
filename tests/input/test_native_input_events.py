@@ -23,7 +23,7 @@ class NativeInputEvents(unittest.TestCase):
 
     def test_actual_runtime_frame_adapter(self):
         code=(ROOT/'upstream/runtime/runtime/src/system.cpp').read_text()
-        pad=code[code.index('struct PadSample {'):code.index('// the quick keys F5')]
+        pad='#include "at1_native_controller.hpp"\nnamespace at1_native_controller = ps2::at1_native_controller;\nusing PadSample = at1_native_controller::Sample;'
         latch=code[code.index('std::mutex g_pad_lock;'):code.index('void time_frames()')]
         setters=code[code.index('void submit_native_input('):code.index('std::uint16_t pad_rumble(')]
         self.compile_run('''
@@ -37,11 +37,8 @@ class NativeInputEvents(unittest.TestCase):
 PadSample observed[2];
 bool replay_active(){return false;}
 namespace quick { void pads_hook(PadSample (&)[2],unsigned &){} }
-namespace iop::sio2 {
-void set_buttons(int p,std::uint16_t v){observed[p].buttons=v;}
-void set_axis(int p,int a,std::uint8_t v){observed[p].axes[a]=v;}
-void set_pressure(int p,int b,std::uint8_t v){(b==8?observed[p].l2:observed[p].r2)=v;}
-void set_connected(int p,bool v){observed[p].connected=v;}
+namespace ps2::at1_native_controller {
+void publish(unsigned p,const Sample &sample){observed[p]=sample;}
 }
 '''+latch+setters+'''
 int main(){
@@ -90,7 +87,7 @@ int main(){
     def test_actual_replay_frame_adapter(self):
         code=(ROOT/'upstream/runtime/runtime/src/system.cpp').read_text()
         quick=(ROOT/'upstream/runtime/runtime/src/quick_keys.inc').read_text()
-        pad=code[code.index('struct PadSample {'):code.index('// the quick keys F5')]
+        pad='#include "at1_native_controller.hpp"\nnamespace at1_native_controller = ps2::at1_native_controller;\nusing PadSample = at1_native_controller::Sample;'
         latch=code[code.index('std::mutex g_pad_lock;'):code.index('void time_frames()')]
         setters=code[code.index('void submit_native_input('):code.index('std::uint16_t pad_rumble(')]
         recorder=quick[quick.index('struct Recorder {'):quick.index('\nvoid rec_flush()')]
@@ -118,11 +115,8 @@ void replay_end(int,const std::string&){assert(false);}
 '''+hook+'''
 }
 bool replay_active(){return quick::g_rep.active;}
-namespace iop::sio2 {
-void set_buttons(int p,std::uint16_t v){observed[p].buttons=v;}
-void set_axis(int p,int a,std::uint8_t v){observed[p].axes[a]=v;}
-void set_pressure(int p,int b,std::uint8_t v){(b==8?observed[p].l2:observed[p].r2)=v;}
-void set_connected(int p,bool v){observed[p].connected=v;}
+namespace ps2::at1_native_controller {
+void publish(unsigned p,const Sample &sample){observed[p]=sample;}
 }
 '''+latch+setters+'''
 int main(){

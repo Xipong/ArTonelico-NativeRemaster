@@ -45,6 +45,8 @@ void set_reg(std::uint32_t, std::uint32_t) { std::abort(); }
 #include "render/renderer.hpp"
 #include "ipu/ipu.hpp"
 #include "iop/sio2.hpp"
+#include "at1_native_controller.hpp"
+namespace ps2::at1_native_controller { void publish(unsigned,const Sample &) {} }
 namespace fixture {
 bool fail_snapshot{};
 bool text_cold_boot{}, labels_cold_boot{};
@@ -104,12 +106,6 @@ namespace ipu {void decode_event(){std::abort();}}
 namespace iop {
 void vblank(bool){std::abort();}
 namespace sio2 {
-// The input lifecycle fixture now latches real native events as well. These
-// sinks consume the resulting controller projection without emulating a device.
-void set_buttons(int,std::uint16_t){}
-void set_axis(int,int,std::uint8_t){}
-void set_pressure(int,int,std::uint8_t){}
-void set_connected(int,bool){}
 void flush_cards(){std::abort();}
 }
 }

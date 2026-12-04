@@ -1,4 +1,5 @@
 #include "sio2.hpp"
+#include "at1_native_controller.hpp"
 
 #include "hw.hpp"
 #include "iop.hpp"
@@ -35,24 +36,13 @@ namespace ps2::iop::sio2 {
 namespace {
 
 constexpr std::uint8_t kDigital = 0x41, kAnalog = 0x73, kPressure = 0x79, kConfig = 0xF3;
-constexpr std::array kPressureButtons{5, 7, 4, 6, 12, 13, 14, 15, 10, 11, 8, 9};
 
 struct Pad {
-    bool connected = false;
-    std::uint16_t buttons = 0;
-    std::uint8_t axes[4] = {0x80, 0x80, 0x80, 0x80};
     std::uint8_t mode = kDigital;
     bool config = false;
     bool locked = false;
     std::uint8_t poll_mask[3] = {0xFF, 0xFF, 0x03};
-};
-
-constexpr std::uint8_t kLibpadMotors[6] = {0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF};
-
-struct Feel {
     std::uint8_t motors[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-    std::uint8_t pressure[16] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-    std::atomic<std::uint16_t> rumble{0};
 };
 
 struct Dma {
@@ -96,9 +86,6 @@ std::uint32_t g_index = 0;
 std::uint32_t g_stat = 0;
 std::deque<std::uint8_t> g_in, g_out;
 Pad g_pads[2];
-// which ports the host has a controller in; kept out of save states so loading one does not unplug a pad
-bool g_plugged[2] = {true, false};
-Feel g_feel[2];
 Card g_card;
 Dma g_dma[2];
 
@@ -142,12 +129,12 @@ void log_pad_command(int port, std::uint8_t cmd, const std::vector<std::uint8_t>
 
 void controller(int port, std::size_t at, std::uint32_t out_size) {
     const std::vector<std::uint8_t> in(g_in.begin(), g_in.end());
-    if (port > 1 || !g_pads[port].connected || in.empty() || in[0] != 0x01) {
+    if (port > 1 || !at1_native_controller::sample(port).connected || in.empty() || in[0] != 0x01) {
         no_device();
         return;
     }
     Pad &p = g_pads[port];
-    Feel &f = g_feel[port];
+    const auto &input = at1_native_controller::sample(port);
     const std::uint8_t cmd = in.size() > 1 ? in[1] : 0;
     auto put = [&](std::size_t i, std::uint8_t v) {
         if (i < out_size) g_out[at + i] = v;
@@ -155,19 +142,19 @@ void controller(int port, std::size_t at, std::uint32_t out_size) {
     put(0, 0xFF);
     put(1, p.config ? kConfig : p.mode);
     put(2, 0x5A);
-    const std::uint16_t raw = static_cast<std::uint16_t>(~p.buttons);
+    const std::uint16_t raw = static_cast<std::uint16_t>(~input.buttons);
     auto data = [&]() {
         put(3, static_cast<std::uint8_t>(raw));
         put(4, static_cast<std::uint8_t>(raw >> 8));
         if (p.mode != kDigital) {
-            put(5, p.axes[0]);
-            put(6, p.axes[1]);
-            put(7, p.axes[2]);
-            put(8, p.axes[3]);
+            put(5, input.axes[0]);
+            put(6, input.axes[1]);
+            put(7, input.axes[2]);
+            put(8, input.axes[3]);
         }
         if (p.mode == kPressure)
-            for (std::size_t i = 0; i < kPressureButtons.size(); ++i)
-                put(9 + i, (p.buttons >> kPressureButtons[i]) & 1u ? f.pressure[kPressureButtons[i]] : 0);
+            for (std::size_t i = 0; i < 12; ++i)
+                put(9 + i, input.pressure(i));
     };
     switch (cmd) {
     case 0x40:
@@ -181,10 +168,10 @@ void controller(int port, std::size_t at, std::uint32_t out_size) {
         data();
         std::uint8_t small = 0, large = 0;
         for (std::size_t i = 0; i < 6 && 3 + i < in.size(); ++i) {
-            if (f.motors[i] == 0x00) small = in[3 + i] & 1u;
-            if (f.motors[i] == 0x01) large = in[3 + i];
+            if (p.motors[i] == 0x00) small = in[3 + i] & 1u;
+            if (p.motors[i] == 0x01) large = in[3 + i];
         }
-        set_controller_motors(port, small != 0, large);
+        at1_native_controller::drive_motors(port, small != 0, large);
         break;
     }
     case 0x43:
@@ -217,8 +204,8 @@ void controller(int port, std::size_t at, std::uint32_t out_size) {
         break;
     case 0x4D:
         for (int i = 3; i < 9; ++i) put(static_cast<std::size_t>(i), 0xFF);
-        for (std::size_t i = 0; i < 6 && 3 + i < in.size(); ++i) f.motors[i] = in[3 + i];
-        f.rumble.store(0, std::memory_order_relaxed);
+        for (std::size_t i = 0; i < 6 && 3 + i < in.size(); ++i) p.motors[i] = in[3 + i];
+        at1_native_controller::drive_motors(port, false, 0);
         break;
     case 0x4F:
         if (in.size() > 5) {
@@ -854,12 +841,8 @@ void reset() {
     g_out.clear();
     g_pads[0] = Pad{};
     g_pads[1] = Pad{};
-    g_pads[0].connected = g_plugged[0];
-    g_pads[1].connected = g_plugged[1];
-    for (Feel &f : g_feel) {
-        std::fill(std::begin(f.motors), std::end(f.motors), 0xFF);
-        f.rumble.store(0);
-    }
+    for (unsigned port = 0; port < 2; ++port)
+        at1_native_controller::drive_motors(port, false, 0);
     g_dma[0] = g_dma[1] = Dma{};
     load_card();
 }
@@ -1224,43 +1207,6 @@ void arm_dma(int channel, std::uint32_t madr, std::uint32_t block_words, std::ui
     d.blocks = blocks;
 }
 
-void set_buttons(int pad, std::uint16_t pressed_mask) {
-    if (pad >= 0 && pad < 2) g_pads[pad].buttons = pressed_mask;
-}
-
-void set_axis(int pad, int axis, std::uint8_t value) {
-    if (pad >= 0 && pad < 2 && axis >= 0 && axis < 4) g_pads[pad].axes[axis] = value;
-}
-
-void set_pressure(int pad, int button, std::uint8_t value) {
-    if (pad >= 0 && pad < 2 && button >= 0 && button < 16) g_feel[pad].pressure[button] = value;
-}
-
-void set_connected(int pad, bool connected) {
-    if (pad < 0 || pad >= 2) return;
-    g_pads[pad].connected = g_plugged[pad] = connected;
-    if (!connected) g_feel[pad].rumble.store(0, std::memory_order_relaxed);
-}
-
-ControllerSample controller_sample(unsigned port) {
-    if (port >= std::size(g_pads)) return {};
-    const auto &pad = g_pads[port];
-    ControllerSample sample{pad.connected, pad.buttons};
-    std::ranges::copy(pad.axes, sample.axes.begin());
-    for (std::size_t i = 0; i < kPressureButtons.size(); ++i) {
-        const auto button = kPressureButtons[i];
-        if ((pad.buttons >> button) & 1u) sample.pressure[i] = g_feel[port].pressure[button];
-    }
-    return sample;
-}
-
-bool set_controller_motors(unsigned port, bool small, std::uint8_t large) {
-    if (port >= std::size(g_pads) || !g_pads[port].connected) return false;
-    g_feel[port].rumble.store(static_cast<std::uint16_t>(small | (large << 8)), std::memory_order_relaxed);
-    return true;
-}
-
-std::uint16_t rumble(int pad) { return pad >= 0 && pad < 2 ? g_feel[pad].rumble.load(std::memory_order_relaxed) : 0; }
 
 }
 
@@ -1276,14 +1222,7 @@ void state(ps2::state::Stream &s) {
     s.deque(g_in);
     s.deque(g_out);
     s.pod(g_pads);
-    if (s.loading()) {
-        g_pads[0].connected = g_plugged[0];
-        g_pads[1].connected = g_plugged[1];
-        for (Feel &f : g_feel) {
-            std::copy(std::begin(kLibpadMotors), std::end(kLibpadMotors), f.motors);
-            f.rumble.store(0);
-        }
-    }
+    if (s.loading()) at1_native_controller::neutralize_ports();
     s.pod(g_dma);
     s.size(g_card.address);
     s.pod(g_card.term);

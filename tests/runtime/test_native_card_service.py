@@ -35,7 +35,7 @@ def build_witness(result, *extra):
         *extra,
         ROOT / 'tests/runtime/native_card_service_cpu.cpp', ROOT / 'native/at1_card_service.cpp',
         RUNTIME / 'runtime/src/iop/card_filesystem.cpp', RUNTIME / 'runtime/src/iop/sio2.cpp',
-        RUNTIME / 'runtime/src/os.cpp', '-o', result,
+        ROOT / 'native/at1_native_controller.cpp', RUNTIME / 'runtime/src/os.cpp', '-o', result,
     )
 
 

@@ -1197,9 +1197,7 @@ def main() -> int:
             if mode in NATIVE_API_TRANSFORMS:
                 if mode == 'controller':
                     modules = ('native/at1_native_controller.cpp', 'native/at1_native_controller.hpp')
-                    adapters = ('runtime/src/iop/sio2.cpp', 'runtime/src/iop/sio2.hpp')
                     expected = {name: canonical_sources[name] for name in modules}
-                    expected.update({'upstream/runtime/' + name: source['source_files'][name] for name in adapters})
                     same_binding(transformed.get('module_sources', {}), expected, 'controller module source binding')
                 if mode == 'card':
                     modules = ('native/at1_card_service.cpp', 'native/at1_card_service.hpp')

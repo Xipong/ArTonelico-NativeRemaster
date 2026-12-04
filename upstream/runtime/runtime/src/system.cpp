@@ -19,6 +19,7 @@
 #include "at1_mono_audio.hpp"
 #include "at1_sequence_source.hpp"
 #include "at1_card_service.hpp"
+#include "at1_native_controller.hpp"
 #include "at1_movie_file.hpp"
 #include "dmac.hpp"
 #include "graphics_sync.hpp"
@@ -106,15 +107,7 @@ bool frame_capture_requested(std::uint64_t frame) {
 // What the game's controller port gets: the pad state of one port as the host tells it. The host (window thread) writes g_pad_in at any
 // time; the emulation takes it over once per frame (latch_pads), so a run is the same however the host's timing falls. The recording
 // (quick_keys.inc) notes what was taken over.
-struct PadSample {
-    std::uint16_t buttons = 0;
-    std::uint8_t axes[4] = {0x80, 0x80, 0x80, 0x80};  // right x, right y, left x, left y (as set_pad_axis numbers them)
-    std::uint8_t l2 = 0xFF, r2 = 0xFF;                // pressure of L2 and R2
-    bool connected = false;
-    bool operator==(const PadSample &o) const {
-        return buttons == o.buttons && std::memcmp(axes, o.axes, 4) == 0 && l2 == o.l2 && r2 == o.r2 && connected == o.connected;
-    }
-};
+using PadSample = at1_native_controller::Sample;
 
 // the quick keys F5, F8 and F9 (quick_keys.inc, further down in this file)
 namespace quick {
@@ -239,7 +232,7 @@ void apply_presses() {
 }
 
 std::mutex g_pad_lock;
-PadSample g_pad_in[2];
+PadSample g_pad_in[2]{PadSample{.connected = true}, PadSample{}};
 at1::input::Timeline<> g_input_events;
 at1::input::Frame g_input_frame;
 // Only the EE owner reads quick::Replay. Host producers consult this flag
@@ -264,21 +257,12 @@ void clear_native_input_locked() {
     g_pad_dirty = 3;
 }
 
-void pad_init() {
-    static const bool once = [] {
-        g_pad_in[0].connected = true;  // port 1 is plugged in from the start (g_plugged in sio2.cpp), port 2 is not
-        return true;
-    }();
-    (void)once;
-}
-
 void latch_pads() {
     const bool replay = replay_active(); // EE owner only
     PadSample pads[2];
     unsigned apply;
     {
         std::lock_guard<std::mutex> hold(g_pad_lock);
-        pad_init();
         if (replay != g_input_replaying) {
             clear_native_input_locked();
             g_input_replaying = replay;
@@ -312,11 +296,7 @@ void latch_pads() {
     }
     for (int p = 0; p < 2; ++p) {
         if (!(apply & (1u << p))) continue;
-        iop::sio2::set_buttons(p, pads[p].buttons);
-        for (int a = 0; a < 4; ++a) iop::sio2::set_axis(p, a, pads[p].axes[a]);
-        iop::sio2::set_pressure(p, 8, pads[p].l2);
-        iop::sio2::set_pressure(p, 9, pads[p].r2);
-        iop::sio2::set_connected(p, pads[p].connected);
+        at1_native_controller::publish(p, pads[p]);
     }
 }
 
@@ -601,7 +581,7 @@ std::uint32_t video_options() { return g_video_options.load(std::memory_order_re
 namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t kStateVersion = 52;
+constexpr std::uint32_t kStateVersion = 53;
 
 enum class TimelineOperation { state, elf, boot };
 
@@ -1275,7 +1255,7 @@ void submit_native_input(at1::input::Event event) {
     std::lock_guard<std::mutex> hold(g_pad_lock);
     if (g_input_replaying || (event.action==at1::input::Action::skip_movie &&
         (event.source!=at1::input::Source::desktop || event.port!=0))) return;
-    pad_init(); g_input_events.submit(event);
+    g_input_events.submit(event);
 }
 void revoke_native_input(at1::input::Source source, int port) {
     if(port<0 || port>1) return;
@@ -1310,14 +1290,12 @@ void set_pad_buttons(std::uint16_t pressed, int pad) {
     if (pad < 0 || pad > 1) return;
     std::lock_guard<std::mutex> hold(g_pad_lock);
     if (g_input_replaying) return;
-    pad_init();
     g_input_events.replace(at1::input::Source::automation,unsigned(pad),at1::input::native_actions(pressed));
 }
 void set_pad_axis(int axis, std::uint8_t value, int pad) {
     if (pad < 0 || pad > 1 || axis < 0 || axis > 3) return;
     std::lock_guard<std::mutex> hold(g_pad_lock);
     if (g_input_replaying) return;
-    pad_init();
     if (g_pad_in[pad].axes[axis] != value) g_pad_dirty |= 1u << pad;
     g_pad_in[pad].axes[axis] = value;
 }
@@ -1325,7 +1303,6 @@ void set_pad_pressure(int button, std::uint8_t value, int pad) {
     if (pad < 0 || pad > 1 || (button != 8 && button != 9)) return;
     std::lock_guard<std::mutex> hold(g_pad_lock);
     if (g_input_replaying) return;
-    pad_init();
     std::uint8_t &slot = button == 8 ? g_pad_in[pad].l2 : g_pad_in[pad].r2;
     if (slot != value) g_pad_dirty |= 1u << pad;
     slot = value;
@@ -1333,7 +1310,6 @@ void set_pad_pressure(int button, std::uint8_t value, int pad) {
 void set_pad_connected(int pad, bool connected) {
     if (pad < 0 || pad > 1) return;
     std::lock_guard<std::mutex> hold(g_pad_lock);
-    pad_init();
     // Keep physical presence current while replay owns the effective ports.
     // The host only sends connection changes, so dropping one would resurrect
     // an unplugged controller when normal input resumes after replay.
@@ -1343,7 +1319,7 @@ void set_pad_connected(int pad, bool connected) {
 }
 // For tests without a running emulation (host/pad_test.cpp): take over the host's pad state now, as the next frame boundary would.
 void latch_pads_now() { latch_pads(); }
-std::uint16_t pad_rumble(int pad) { return iop::sio2::rumble(pad); }
+std::uint16_t pad_rumble(int pad) { return at1_native_controller::rumble(pad); }
 void set_audio_sink(std::function<void(const std::int16_t *, std::size_t)> sink) { iop::spu2::set_sink(std::move(sink)); }
 void set_audio_discontinuity_sink(std::function<void()> sink) { iop::spu2::set_output_discontinuity_sink(std::move(sink)); }
 

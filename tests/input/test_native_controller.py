@@ -23,8 +23,7 @@ def run_controller(binary, *extra):
     compile_cpp(
         '-O2', '-g', '-Wall', '-Wextra', '-Werror', '-ffunction-sections', '-fdata-sections',
         '-Wl,--gc-sections', ROOT / 'tests/input/native_controller_cpu.cpp',
-        ROOT / 'native/at1_native_controller.cpp', RUNTIME / 'runtime/src/iop/sio2.cpp',
-        RUNTIME / 'runtime/src/os.cpp',
+        ROOT / 'native/at1_native_controller.cpp',
         *extra, '-o', binary,
     )
     run = subprocess.run([binary], capture_output=True, text=True, timeout=20)

@@ -382,9 +382,7 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, tamper_on_bui
                 runtime = options['runtime']
                 assert runtime == cache['runtime']
                 owner = 'at1_native_controller' if mode == 'controller' else 'at1_card_service'
-                adapters = ('sio2.cpp', 'sio2.hpp')
-                if mode == 'card':
-                    adapters += ('card_filesystem.cpp', 'card_filesystem.hpp')
+                adapters = ('sio2.cpp', 'sio2.hpp', 'card_filesystem.cpp', 'card_filesystem.hpp') if mode == 'card' else ()
                 result['module_sources'] = {
                     'native/' + name: module.digest(ROOT / 'native' / name)
                     for name in (owner + '.cpp', owner + '.hpp')

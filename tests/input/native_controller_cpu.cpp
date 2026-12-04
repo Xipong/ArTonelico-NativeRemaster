@@ -1,5 +1,4 @@
 #include "at1_native_controller.hpp"
-#include "iop/sio2.hpp"
 #include "ps2/memory.hpp"
 
 #include <algorithm>
@@ -23,7 +22,8 @@ void slow_st32(std::uint32_t, std::uint32_t) { std::abort(); }
 int main() {
     using namespace ps2;
     namespace input = at1_native_controller;
-    namespace device = iop::sio2;
+    input::Sample pad0{};
+    auto connect = [&](bool connected) { pad0.connected = connected; input::publish(0, pad0); };
 
     constexpr std::uint32_t pad = 0xadeaa0, patterns = 0xa7d3c0, modules = 0xa7d440;
     constexpr std::uint32_t caller = 0x145674;
@@ -39,28 +39,26 @@ int main() {
         assert(ld32(pattern + 4) == 0 && ld32(pattern + 8) == 0 && ld32(pattern + 12) == 0);
     }
 
-    device::set_connected(0, false);
-    device::set_connected(1, true);
-    device::set_buttons(1, 0xffff);
+    connect(false);
+    input::publish(1, {.buttons = 0xffff, .connected = true});
     assert(input::refresh() == input::Update::reset);
     assert(std::equal(neutral.begin(), neutral.end(), PS2_RAM + pad + 28));
-    device::set_connected(0, true);
+    connect(true);
     assert(input::refresh() == input::Update::reset);
     assert(ld32(pad + 8) == 1 && ld8(pad + 46) == 3 && ld32(pad + 12) == 0);
 
     constexpr unsigned right = 5, circle = 13, r2 = 9;
-    device::set_buttons(0, (1 << right) | (1 << circle) | (1 << r2));
-    device::set_pressure(0, right, 30);
-    device::set_pressure(0, r2, 200);
-    device::set_pressure(0, 7, 42); // A released left direction has no pressure.
-    constexpr std::array<std::uint8_t, 4> axes{0, 255, 17, 143};
-    for (int axis = 0; axis != 4; ++axis) device::set_axis(0, axis, axes[axis]);
+    pad0.buttons = (1 << right) | (1 << circle) | (1 << r2);
+    pad0.r2 = 200;
+    pad0.axes = {0, 255, 17, 143};
+    input::publish(0, pad0);
     assert(input::refresh() == input::Update::sample);
     const std::array<std::uint8_t, 18> expected{0xdf, 0xdd, 0, 255, 17, 143,
-                                                30, 0, 0, 0, 0, 0xff, 0, 0, 0, 0, 0, 200};
+                                                255, 0, 0, 0, 0, 0xff, 0, 0, 0, 0, 0, 200};
     assert(std::equal(expected.begin(), expected.end(), PS2_RAM + pad + 28));
     assert(ld32(pad + 12) == expected.size());
-    device::set_buttons(0, 0);
+    pad0.buttons = 0;
+    input::publish(0, pad0);
     assert(input::refresh() == input::Update::sample);
     assert(std::equal(neutral.begin() + 6, neutral.end(), PS2_RAM + pad + 34));
     assert(ld8(pad + 28) == 0xff && ld8(pad + 29) == 0xff);
@@ -68,20 +66,20 @@ int main() {
     st8(pad + 47, 0x39);
     st8(pad + 48, 0x01);
     input::set_motors(cpu);
-    assert(cpu.r[2].sd[0] == 1 && device::rumble(0) == 0x9c01 && device::rumble(1) == 0);
-    device::set_connected(0, false);
+    assert(cpu.r[2].sd[0] == 1 && input::rumble(0) == 0x9c01 && input::rumble(1) == 0);
+    connect(false);
     assert(input::refresh() == input::Update::reset);
     assert(std::equal(neutral.begin(), neutral.end(), PS2_RAM + pad + 28));
     assert(ld32(pad + 8) == 0 && ld32(pad + 12) == 0);
     input::set_motors(cpu);
-    assert(cpu.r[2].sd[0] != 1 && device::rumble(0) == 0);
-    device::set_connected(0, true);
+    assert(cpu.r[2].sd[0] != 1 && input::rumble(0) == 0);
+    connect(true);
     assert(input::refresh() == input::Update::reset);
     assert(input::refresh() == input::Update::sample);
     input::set_motors(cpu);
-    assert(device::rumble(0) != 0);
+    assert(input::rumble(0) != 0);
     input::close(cpu);
-    assert(cpu.pc == caller && input::refresh() == input::Update::closed && device::rumble(0) == 0);
+    assert(cpu.pc == caller && input::refresh() == input::Update::closed && input::rumble(0) == 0);
 
     st32(modules + 2 * 4, 17);
     st32(modules + 4 * 4, 19);
@@ -103,7 +101,7 @@ int main() {
     for(unsigned i=0;i<4;++i)assert(ld32(patterns+20*i)==UINT32_MAX);
     assert(input::refresh()!=input::Update::closed);
     call(0x10808c,gen::entries_0002,gen::unit_0002);
-    assert(input::refresh()==input::Update::closed && device::rumble(0)==0);
+    assert(input::refresh()==input::Update::closed && input::rumble(0)==0);
     cpu.r[4].w[0]=3;
     st32(modules+12,0);
     call(0x108c30,gen::entries_0002,gen::unit_0002);
