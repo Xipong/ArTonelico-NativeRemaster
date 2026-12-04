@@ -41,16 +41,20 @@ void verify_frame_masks() {
     }
     constexpr SceneDisplay display{fixture_color,width,height,0};
     need(scene_picture(display,true,true).width==pw,"masked native source selection");
-    const auto output=make_buffer(pitch*ph,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
+    auto readback=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
+    readback.size=pitch*ph;readback.usage=At1HalBufferUsage_CopyDst;readback.memory=At1HalMemory_Readback;
+    const auto output=at1HalDeviceCreateBuffer(g_device,&readback);
+    need(output,"allocate masked native source readback");
     need(bool(scene_seal_texture()),"seal masked native source");scene_prepare();
     const auto encoder=at1HalBeginEncoding(g_device,nullptr);
     scene_encode(encoder,0,nullptr);scene_submitted();copy_scene_color(encoder,output,pitch);
     const auto command=at1HalEncoderFinish(encoder,nullptr);
-    at1HalSubmit(g_device,1,&command);
+    const auto producing=at1HalSubmit(g_device,1,&command);
     at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
-    std::array<std::uint32_t,pitch*ph/4> pixels{};
-    need(read_replay_buffer(output,sizeof pixels,pixels.data()),"masked native source readback");
-    at1HalBufferRelease(output);
+    need(producing,"submit masked native source");at1HalDevicePoll(g_device,true,&producing);
+    need(at1HalBufferInvalidate(output,0,readback.size),"invalidate masked native source readback");
+    const auto *pixels=static_cast<const std::uint32_t *>(at1HalBufferHostPointer(output));
+    need(pixels,"map masked native source readback");
     for(unsigned y=0;y<ph;++y)for(unsigned x=0;x<pw;++x) {
         const auto sx=(2*x+1)*width/(2*pw),sy=(2*y+1)*height/(2*ph);
         std::uint32_t mask=0;
@@ -60,6 +64,7 @@ void verify_frame_masks() {
         need(pixels[y*pitch/4+x]==((background&mask)|(foreground&~mask)),
             "native frame mask lost an authored RGBA lane or bit");
     }
+    at1HalBufferRelease(output);
 }
 int exercise(bool fixed_color) {
     immutable_color=fixed_color;
