@@ -54,9 +54,10 @@ def test_native_mono_archive(tmp_path):
         *shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-O1', '-g', '-pthread',
         '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
         *('-I' + str(path) for path in (ROOT / 'native', runtime / 'include', runtime / 'src/iop')),
-        str(ROOT / 'tests/audio/native_mono_archive_cpu.cpp'), str(runtime / 'src/iop/at1_mono_audio.cpp'),
+        str(ROOT / 'tests/audio/native_mono_archive_cpu.cpp'), str(ROOT / 'native/at1_game_data_layout.cpp'),
+        str(runtime / 'src/iop/at1_mono_audio.cpp'),
         *(str(runtime / 'src/iop' / name) for name in ('native_adx.cpp', 'native_lossless_game.cpp', 'native_lossless_music.cpp')),
         '-o', str(fixture),
     ], check=True, timeout=120)
-    subprocess.run([str(fixture), str(Path(media) / 'audio'), str(gain_fixture), *manifests], check=True, timeout=60,
+    subprocess.run([str(fixture), str(media), str(gain_fixture), *manifests], check=True, timeout=60,
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
