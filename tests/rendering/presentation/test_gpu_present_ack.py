@@ -154,14 +154,11 @@ def compile_presentation_fixture(source: str, out: Path, name: str, support=None
     return binary
 
 
-def run_presentation_case(binary: Path, mode: int, *args, depth=None):
+def run_presentation_case(binary: Path, mode: int, *args):
     env = os.environ.copy()
-    for key in ('PS2_PRESENT_FAKE', 'PS2_PRESENT_LOG', 'PS2_HITCH_LOG',
-                'AT1_GPU_SUBMISSION_DEPTH_QA'):
+    for key in ('PS2_PRESENT_FAKE', 'PS2_PRESENT_LOG', 'PS2_HITCH_LOG'):
         env.pop(key, None)
     env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
-    if depth is not None:
-        env['AT1_GPU_SUBMISSION_DEPTH_QA'] = str(depth)
     try:
         return subprocess.run([str(binary), *args], env=env, capture_output=True, text=True, timeout=20)
     except subprocess.TimeoutExpired as exc:
@@ -256,7 +253,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
 
     def test_bounded_trace_identifies_the_submission_that_blocks_a_source(self):
         with patch.dict(os.environ, {'AT1_RENDER_TAIL_TRACE': '100:101'}):
-            proc = run_presentation_case(self.binary, 0, 'submission-index', depth=2)
+            proc = run_presentation_case(self.binary, 0, 'submission-index')
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         receipt = re.search(r'waited fence=(\d+) epoch=(\d+)', proc.stdout)
         self.assertIsNotNone(receipt, proc.stdout)
@@ -311,31 +308,15 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         for mode in (0, 1):
             for scenario in ('acquire-cross-source', 'acquire-cross-capped', 'acquire-expiry'):
                 with self.subTest(submit_thread=mode, scenario=scenario):
-                    proc = run_presentation_case(self.binary, mode, 'runtime-motion', scenario, depth=2)
+                    proc = run_presentation_case(self.binary, mode, 'runtime-motion', scenario)
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                     self.assertIn(f'native runtime motion {scenario}: PASS', proc.stdout)
-
-    def test_depth_four_preserves_motion_fences_and_source_acks(self):
-        for mode in (0, 1):
-            for scenario in ('source-fence', 'draw-fence', 'completion-poll', 'reset', 'acquire-failure',
-                             'acquire-resize'):
-                with self.subTest(submit_thread=mode, scenario=scenario):
-                    proc = run_presentation_case(self.binary, mode, 'runtime-motion', scenario, depth=4)
-                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                    self.assertIn(f'native runtime motion {scenario}: PASS', proc.stdout)
-            proc = run_presentation_case(self.binary, mode, 'slow-motion', depth=4)
-            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            self.assertIn('spare midpoint: completed exact fence, one native turn, canonical deadline unchanged PASS', proc.stdout)
-            proc = run_presentation_case(self.binary, mode, 'lose-on-oldest-fence', depth=4)
-            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-            self.assertIn('terminal source ACK 99 0', proc.stderr)
 
     def test_idle_repeats_preserve_source_ownership_and_last_queue_credit(self):
         for mode in RETAINED_VISIBILITY_ROUTES:
-            for depth in (None, 4):
-                with self.subTest(submit_thread=mode, depth=depth):
-                    proc = run_presentation_case(self.binary, mode, 'retained-visibility', depth=depth)
-                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            with self.subTest(submit_thread=mode):
+                proc = run_presentation_case(self.binary, mode, 'retained-visibility')
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
     def test_source_retention_handles_duplicate_skipped_and_rewound_frames(self):
         for mode in (0, 1):

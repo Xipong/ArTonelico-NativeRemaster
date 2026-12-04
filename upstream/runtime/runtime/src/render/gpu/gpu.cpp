@@ -1276,25 +1276,9 @@ struct LiveStep {
 // admits live work before submitting or handing a slot to the single post
 // worker. The next owner drains before reusing queue or CPU bookkeeping.
 struct LiveSubmissions {
-    static constexpr unsigned default_limit = 2, max_limit = 4, capture_limit = 1;
-    // Private same-binary QA selection, fixed before first admission. Invalid
-    // values never silently opt into a different latency/memory budget.
-    static unsigned limit() {
-        static const unsigned depth = [] {
-            const char *value = std::getenv("AT1_GPU_SUBMISSION_DEPTH_QA");
-            if (!value || !*value) return default_limit;
-            if (value[0] >= '2' && value[0] <= '4' && value[1] == '\0') {
-                const auto selected = static_cast<unsigned>(value[0] - '0');
-                std::fprintf(stderr, "[gpu] qualification: live submission depth=%u\n", selected);
-                return selected;
-            }
-            std::fprintf(stderr, "[gpu] invalid AT1_GPU_SUBMISSION_DEPTH_QA; using depth=%u (expected 2, 3 or 4)\n",
-                         default_limit);
-            return default_limit;
-        }();
-        return depth;
-    }
-    std::array<At1HalSubmissionIndex, max_limit> fences{};
+    static constexpr unsigned limit = 2, capture_limit = 1;
+
+    std::array<At1HalSubmissionIndex, limit> fences{};
     At1HalSubmissionIndex last{}, completed{}, seal_index{};
     std::uint64_t epoch{}, seal_frame{};
     host_presentation::Clock::time_point seal_produced{};
@@ -1313,7 +1297,7 @@ struct LiveSubmissions {
         // A successful completion for this queue also completes its prefix.
         if (index<=completed || index>last) return;
         completed=index;
-        while (size && fences[(next+max_limit-size)%max_limit]<=completed) --size;
+        while (size && fences[(next+limit-size)%limit]<=completed) --size;
     }
 
     void collect() {
@@ -1330,7 +1314,7 @@ struct LiveSubmissions {
         // A source-bound capture can allocate a full drawable readback.
         // Keep less overlapping work from attach until its exact capture(s)
         // retire. This is independent of the driver's swapchain image hint.
-        const unsigned budget = g_present_capture.armed() ? capture_limit : limit();
+        const unsigned budget = g_present_capture.armed() ? capture_limit : limit;
         if (size>=budget) {
             collect();
             // Refresh the actual completed prefix without waiting before
@@ -1339,7 +1323,7 @@ struct LiveSubmissions {
         }
         while (size >= budget) {
             const LiveStep step{LiveStep::fence, route, frame, 0, size};
-            const auto oldest = fences[(next + max_limit - size) % max_limit];
+            const auto oldest = fences[(next + limit - size) % limit];
             hitch_history::mark("wait-for-submission", route, frame, oldest, epoch);
             at1HalDevicePoll(g_device, true, &oldest);
             require_live_device();
@@ -1353,7 +1337,7 @@ struct LiveSubmissions {
     // credit for canonical work; neither motion nor a repeat waits on a fence.
     bool try_spare(bool refresh_completion = false) {
         if (g_present_capture.armed()) return false;
-        const auto optional_limit = limit()-1;
+        const auto optional_limit = limit-1;
         // Motion also consumes exact source/draw/last-reader fences even
         // when queue occupancy is below the limit; idle repeats don't.
         if (refresh_completion || size >= optional_limit) collect();
@@ -1390,7 +1374,7 @@ struct LiveSubmissions {
         g_window_payload_pool.submitted(fence);
         if (motion_seal) { seal_frame=motion_seal; seal_index=fence; seal_produced=host_presentation::Clock::now(); }
         fences[next] = fence;
-        next = (next + 1) % max_limit;
+        next = (next + 1) % limit;
         ++size;
         collect();
         return fence;
@@ -2255,14 +2239,10 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
     const tail_trace::Scope source_submit("host-submit",trace_frame,g_commands.size(),present_view != nullptr);
 
     post::drain(); // reuse shared GPU command and surface state only after handoff
-    static const bool encode_before_fence = [] {
-        const auto *value = std::getenv("AT1_VULKAN_SOURCE_ENCODE_BEFORE_FENCE_QA");
-        return !value || !*value || std::strcmp(value, "1") == 0;
-    }();
-    const bool late_admission = encode_before_fence && !present_view && !can_post() &&
+    const bool late_admission = !present_view && !can_post() &&
         g_scheduled_presentation && hw::scene_pending() && !motion::enabled() &&
         !g_present_capture.armed();
-    // Queue writes only stage copies. The HAL keeps staging pages and
+    // Uploads stage copies. The HAL keeps their reservations and
     // command buffer resources live until their own fence, and the next
     // submit orders these copies after all older reads.
     if (!late_admission) g_live_submissions.admit("source", trace_frame);
@@ -3794,7 +3774,7 @@ void stats() {
     for (int i = 0; i < kPipelines; ++i) std::fprintf(stderr, " %s %llu", kEntryPoints[i], static_cast<unsigned long long>(g_dispatches[i]));
     std::fprintf(stderr, "\n");
     std::fprintf(stderr, "[gpu] live submission limit=%u capture limit=%u oldest-fence waits=%llu partial-completions=%llu\n",
-                 LiveSubmissions::limit(), LiveSubmissions::capture_limit,
+                 LiveSubmissions::limit, LiveSubmissions::capture_limit,
                  static_cast<unsigned long long>(g_live_submissions.waits.load(std::memory_order_relaxed)),
                  static_cast<unsigned long long>(g_live_submissions.partial_retirements.load(std::memory_order_relaxed)));
     std::fprintf(stderr, "[gpu] mipmaps: %llu setups (%llu shapes) read levels above 0, %llu setups (%llu shapes) only pick the filter per pixel\n",
@@ -4953,7 +4933,7 @@ bool scheduled_picture_turn_available() {
             post::request_idle_wake();
             return false;
         }
-        if (g_live_submissions.size>=g_live_submissions.limit()) return false;
+        if (g_live_submissions.size>=g_live_submissions.limit) return false;
         eligible=true;
     }
     const bool own_stamp=eligible && motion::held(picture,now);
@@ -5075,7 +5055,7 @@ PictureAdmission present_retained(bool handoff_idle, const AcquiredDrawable *acq
         // retire. The optional caller still owns its claim and drawable.
         if (!g_scheduled_presentation || g_delayed_count || !pending || pending!=g_picture.pointer_source ||
             g_present_capture.armed() ||
-            g_live_submissions.size>=g_live_submissions.limit() || !scheduled_picture_turn_available())
+            g_live_submissions.size>=g_live_submissions.limit || !scheduled_picture_turn_available())
             return PictureAdmission::deferred;
     } else if (g_scheduled_presentation && !scheduled_picture_available()) return PictureAdmission::deferred;
     const bool older=g_scheduled_presentation && g_delayed_count;
@@ -5090,9 +5070,9 @@ PictureAdmission present_retained(bool handoff_idle, const AcquiredDrawable *acq
         }
         // Native work may spend a credit while acquire blocks. A ready
         // image waits for that fence without parking the render owner.
-        if (g_live_submissions.size>=g_live_submissions.limit()) {
+        if (g_live_submissions.size>=g_live_submissions.limit) {
             g_live_submissions.poll();
-            if (g_live_submissions.size>=g_live_submissions.limit()) return PictureAdmission::pending;
+            if (g_live_submissions.size>=g_live_submissions.limit) return PictureAdmission::pending;
         }
     }
     const auto source_cap=original ? (waiting_drawable ? retained_acquire.source_cap() :

@@ -411,7 +411,7 @@ int main(int argc, char **argv) {
         LiveSubmissions busy;
         fake::queue_empty = false;
         const auto start = fake::submissions;
-        for (unsigned i=0; i<LiveSubmissions::limit()+3; ++i) {
+        for (unsigned i=0; i<LiveSubmissions::limit+3; ++i) {
             busy.admit(); busy.submit(reinterpret_cast<At1HalCommandBuffer>(12)); busy.poll();
         }
         check(!busy.try_spare(), "saturated queue admitted optional work ahead of canonical work");
@@ -426,14 +426,14 @@ int main(int argc, char **argv) {
         busy.bind_queue();
         const auto first=busy.submit(command);
         At1HalSubmissionIndex abandoned=first;
-        for(unsigned n=1;n<LiveSubmissions::limit();++n)abandoned=busy.submit(command);
+        for(unsigned n=1;n<LiveSubmissions::limit;++n)abandoned=busy.submit(command);
         fake::complete_work(first); busy.poll();
         check(!busy.try_spare(),"one completion released newer unfinished work");
         busy.admit();
         check(fake::waited.size()==3,"confirmed completion did not restore submission credit");
         busy.bind_queue();
         const auto current=busy.submit(command);
-        for(unsigned n=1;n<LiveSubmissions::limit()-1;++n)busy.submit(command);
+        for(unsigned n=1;n<LiveSubmissions::limit-1;++n)busy.submit(command);
         fake::complete_work(abandoned); busy.poll();
         check(!busy.try_spare(),"abandoned queue completion admitted new optional work");
         fake::complete_work(current); busy.poll();
@@ -455,7 +455,7 @@ int main(int argc, char **argv) {
                 traced.bind_queue();
                 fake::queue_empty=false;
                 const auto fence=traced.submit(command,"motion-draw",100);
-                for(unsigned n=1;n<LiveSubmissions::limit();++n) traced.submit(command,"source",100);
+                for(unsigned n=1;n<LiveSubmissions::limit;++n) traced.submit(command,"source",100);
                 const auto before=fake::waited.size();
                 traced.admit("source",101);
                 check(fake::waited.size()==before+1 && fake::waited.back()==fence,"trace scenario did not wait for the intended submission");
@@ -723,7 +723,7 @@ int main(int argc, char **argv) {
             fake::lose_on_view = where=="lose-on-retained-view" || where=="lose-on-view";
             if (where=="lose-on-oldest-fence") {
                 fake::queue_empty=false;
-                for (unsigned i=0;i<LiveSubmissions::limit();++i) { submit(); post::drain(); }
+                for (unsigned i=0;i<LiveSubmissions::limit;++i) { submit(); post::drain(); }
                 fake::lose_on_oldest_fence=true;
             }
             if(where=="surface-error" || where=="retained-surface-error") fake::present_status=At1HalStatus_Error;

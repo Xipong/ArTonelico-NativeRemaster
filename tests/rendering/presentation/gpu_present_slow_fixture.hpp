@@ -467,7 +467,7 @@ void verify_retained_visibility(const ps2::renderer::gpu::DisplaySource &src) {
     // and leave a newer submission outstanding when testing a deeper queue.
     fake::queue_empty=false;
     At1HalSubmissionIndex oldest{};
-    for (unsigned reserved=1;reserved<LiveSubmissions::limit();++reserved) {
+    for (unsigned reserved=1;reserved<LiveSubmissions::limit;++reserved) {
         const auto encoder=at1HalBeginEncoding(g_device);
         const auto command=at1HalEncoderFinish(encoder);
         check(command!=nullptr,"fixture native command was not recorded");

@@ -195,9 +195,9 @@ python -B tools/probe_portable.py --route --root "$PLAYER" --game-data "$GAME_DA
 <a id="same-windows-executable-fxc-versus-app-local-dxc"></a>
 ### Устройство и очередь
 
-Берите фактические GPU, Vulkan API и версию драйвера из PLAYER log. Сравнение swapchain buffering не измеряет лимит `LiveSubmissions`. Для A/B на одном PLAYER установите `AT1_GPU_SUBMISSION_DEPTH_QA=2`, `3` или `4` в дочернем процессе; проверьте значение в `[gpu] live submission limit`. Штатное значение остаётся 2, точный захват — 1. [`test_live_submission_depth_vulkan.py`](../../../tests/test_live_submission_depth_vulkan.py) проверяет одну сборку с разными кредитами; [`test_native_resource_runtime.py`](../../../tests/rendering/resources/test_native_resource_runtime.py) проверяет упорядоченное наследование CLUT при обороте слотов. Offscreen не измеряет задержку ввода или выигрыш в кампании.
+Берите фактические GPU, Vulkan API и версию драйвера из PLAYER log. Сравнение swapchain buffering не измеряет лимит `LiveSubmissions`: движок допускает два незавершённых submission, а точный захват — один. [`test_live_submission_depth_vulkan.py`](../../../tests/test_live_submission_depth_vulkan.py) проверяет очередь и readback с точными квитанциями; [`test_native_resource_runtime.py`](../../../tests/rendering/resources/test_native_resource_runtime.py) проверяет упорядоченное наследование CLUT при обороте слотов. Offscreen не измеряет задержку ввода или выигрыш в кампании.
 
-Нативный HAL использует [свою политику памяти](../native-render-ownership.md#нативный-vulkan-hal) с раздельными пулами buffers/images и ограниченными размерами блоков. На синхронном Vulkan-пути без интерполяции и захвата готовится и записывается сцена до ожидания submission credit; кредит по-прежнему проверяется перед submit. `AT1_VULKAN_SOURCE_ENCODE_BEFORE_FENCE_QA=0` отключает это перекрытие для сравнения. Эти настройки не увеличивают глубину очереди и не меняют частоту EE.
+Нативный HAL использует [свою политику памяти](../native-render-ownership.md#нативный-vulkan-hal) с раздельными пулами buffers/images и ограниченными размерами блоков. Запись независимой сцены может предшествовать ожиданию submission credit; допуск по-прежнему проверяется перед submit. Квитанции ресурсов определяют их время жизни. Глубина очереди и частота EE от этого не меняются.
 
 ### Полный конвейер PLAYER
 
