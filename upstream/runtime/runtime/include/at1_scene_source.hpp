@@ -58,6 +58,10 @@ struct Frame {
 class WorldAnimation {
 public:
     virtual ~WorldAnimation()=default;
+    // Dynamic owner bindings resolve once at the render-operation boundary.
+    // An empty lease means this provider is already immutable; its caller's
+    // existing shared ownership keeps it alive for all joint samples.
+    virtual std::shared_ptr<const WorldAnimation> lease_at(std::int64_t) const { return {}; }
     virtual bool sample(std::int64_t game_time_ns,unsigned joint,Matrix &world,Matrix &normal) const=0;
 };
 struct WorldAnimationBinding {

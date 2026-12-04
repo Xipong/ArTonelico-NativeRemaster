@@ -232,8 +232,49 @@ void early_publication() {
     near(world[3][0],double(tick/3)*130./1.e9,
          "a new epoch replaced an already retained skeleton binding");
 }
+
+void same_time_publications() {
+    // Deterministically interleave a source publication with the model draw.
+    // Its skin entries must use the same acquired pose, while a later draw
+    // at the identical game time must observe the final source publication.
+    struct PublishingPose final : ps2::scene_source::WorldAnimation {
+        float x;
+        std::shared_ptr<SkeletonChannel> channel;
+        std::shared_ptr<const SkeletonPublication> next;
+        mutable bool published{};
+        explicit PublishingPose(float value):x(value) {}
+        bool sample(std::int64_t,unsigned joint,Matrix &world,Matrix &normal) const override {
+            if(joint)return false;
+            world=normal=identity;world[3][0]=x;
+            if(next && !published) {published=true;channel->publish(next);}
+            return true;
+        }
+    };
+    constexpr ps2::scene_source::VisualTime time{19,10'000'000};
+    auto channel=std::make_shared<SkeletonChannel>();
+    auto before=std::make_shared<PublishingPose>(1),after=std::make_shared<PublishingPose>(2);
+    const auto first=std::make_shared<const SkeletonPublication>(SkeletonPublication{time,before});
+    before->channel=channel;
+    before->next=std::make_shared<const SkeletonPublication>(SkeletonPublication{time,after});
+    channel->publish(first);
+    const auto binding=std::make_shared<SkeletonBinding>(channel,first);
+    auto program=std::make_shared<ps2::scene_source::WorldModelState>();
+    for(unsigned i=0;i<2;++i) {
+        auto inverse=identity;inverse[3][0]=10.f*(i+1);
+        program->blend_animation[i]={binding,0,inverse,{19,0}};
+    }
+    ps2::scene_source::WorldDraw draw;draw.animation=binding;draw.program=program;
+    const auto a=ps2::visual_state::evaluate(draw,time);
+    near(a.model[3][0],1,"model did not acquire its initial owner publication");
+    near((*a.visual_blend)[0][3][0],11,"a mid-draw publication split the model and skin pose");
+    near((*a.visual_blend)[1][3][0],21,"skin entries acquired different owner publications");
+    const auto b=ps2::visual_state::evaluate(draw,time);
+    near(b.model[3][0],2,"same-time source coalescing retained a stale cached pose");
+    near((*b.visual_blend)[0][3][0],12,"same-time source coalescing retained a stale skin pose");
+    near((*b.visual_blend)[1][3][0],22,"repeated game time did not refresh the complete skin palette");
+}
 }
 int main() {
-    curves();arbitrary_rates();source_order();hierarchy();clip_events();early_publication();
+    curves();arbitrary_rates();source_order();hierarchy();clip_events();early_publication();same_time_publications();
     std::cout<<checks<<" authored fractional animation checks passed\n";
 }

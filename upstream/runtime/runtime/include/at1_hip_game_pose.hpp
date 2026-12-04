@@ -389,22 +389,18 @@ using SkeletonChannel=visual_state::CoefficientChannel<SkeletonPublication>;
 class SkeletonBinding final : public scene_source::WorldAnimation {
     std::shared_ptr<const SkeletonChannel> channel_;
     std::shared_ptr<const SkeletonPublication> captured_;
-    mutable std::shared_ptr<const SkeletonPublication> sampled_;
-    mutable std::optional<std::int64_t> sampled_time_;
 public:
     SkeletonBinding(std::shared_ptr<const SkeletonChannel> channel,
                     std::shared_ptr<const SkeletonPublication> captured)
         :channel_(std::move(channel)),captured_(std::move(captured)) {}
+    std::shared_ptr<const scene_source::WorldAnimation> lease_at(std::int64_t game_time_ns) const override {
+        const auto current=channel_->lease();
+        return current && current->time.epoch==captured_->time.epoch && current->covers(game_time_ns)
+            ? current->pose : captured_->pose;
+    }
     bool sample(std::int64_t game_time_ns,unsigned joint,Matrix &world,Matrix &normal) const override {
-        if(sampled_time_!=game_time_ns) {
-            auto current=channel_->lease();
-            sampled_=current && current->time.epoch==captured_->time.epoch && current->covers(game_time_ns)
-                ? std::move(current) : captured_;
-            sampled_time_=game_time_ns;
-        }
-        // All joints and weighted palette entries at this render time share
-        // one acquired immutable provider, rather than one atomic per joint.
-        return sampled_->pose && sampled_->pose->sample(game_time_ns,joint,world,normal);
+        const auto pose=lease_at(game_time_ns);
+        return pose && pose->sample(game_time_ns,joint,world,normal);
     }
 };
 
@@ -705,7 +701,8 @@ struct Hierarchy {
     mutable std::vector<bool> changed_joints;
     mutable Matrix parent_matrix{};
     mutable scene_source::VisualTime parent_time{};
-    mutable std::vector<LocalJoint> local_channels;
+    mutable scene_source::VisualTime previous_time{};
+    mutable std::vector<LocalJoint> local_channels,previous_channels;
     mutable std::uint64_t pose_revision{};
     mutable std::uint64_t joint_generation{}, joint_revision{},animation_revision{};
     mutable bool evaluated{};
@@ -750,6 +747,10 @@ struct Hierarchy {
         const bool moved=std::memcmp(world.data(),parent_matrix.data(),sizeof(world))!=0;
         const bool pose_replaced=pose_revision!=pose->revision;
         const auto time=visual_time();
+        if(evaluated && time!=parent_time) {
+            previous_time=parent_time;
+            previous_channels.clear(); // unchanged callbacks need no channel copies
+        }
         if (!topology_changed && joint_revision==joints.revision &&
             animation_revision==joints.animation_revision && !pose_replaced && !moved && evaluated) {
             // A later edit starts at the most recent owner update, even after
@@ -782,11 +783,13 @@ struct Hierarchy {
         std::vector<LocalJoint> channels;channels.reserve(joints.rows.size());
         for(const auto &row:joints.rows)channels.push_back(row.local);
         const bool cut=topology_changed || !evaluated || parent_time.epoch!=time.epoch;
-        const ParentMotion motion{cut ? time : parent_time,time,
+        if(cut) {previous_channels=channels;previous_time=time;}
+        else if(previous_channels.empty())previous_channels=local_channels;
+        const ParentMotion motion{previous_time,time,
             visual_state::TransformKey(cut ? world : parent_matrix),visual_state::TransformKey(world)};
         auto visual=std::make_shared<VisualSkeletonPose>(order,channels,pose->rows,
             world,joints.rotation_order,joints.animation,time,motion,
-            cut ? channels : local_channels,cut ? time : parent_time);
+            previous_channels,previous_time);
         const auto publication=std::make_shared<const SkeletonPublication>(SkeletonPublication{
             time,visual_events.publish(std::move(visual),joints.animation,time,motion,cut)});
         if(!pose->animation_updates)pose->animation_updates=std::make_shared<SkeletonChannel>();

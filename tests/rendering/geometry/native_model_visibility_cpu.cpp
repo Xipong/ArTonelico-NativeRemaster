@@ -1072,6 +1072,14 @@ void check_visual_animation_owner() {
               "root or procedural motion smeared across the stationary interval");
     near_pose(visual_state::evaluate(idle,1'008'333'333).model[3][0],7.f,
               "root and procedural channels did not share the latest idle anchor");
+    near_pose(visual_state::evaluate(idle,1'016'666'666).model[3][0],14.f,
+              "the first same-time author did not publish its exact pose");
+    local.translation[0]=8;procedural.replace(0,local);
+    hip_pose::update_hierarchy(pose_state,pose_parent); // a later author at the same EE time
+    near_pose(visual_state::evaluate(idle,1'016'666'666).model[3][0],18.f,
+              "a repeated render timestamp kept the preceding author publication");
+    near_pose(visual_state::evaluate(idle,1'008'333'333).model[3][0],9.f,
+              "same-time procedural authors lost the preceding distinct channel key");
     at1_geometry::world_resources.clear();
     visual_cycles=0;
 }

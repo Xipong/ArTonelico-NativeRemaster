@@ -451,15 +451,28 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
             draw.source.camera=camera->sample(time.time_ns);has_camera=true;
         }
     }
+    bool animated=false;
+    if(draw.program)for(const auto &binding:draw.program->blend_animation)animated|=bool(binding.animation);
+    if(!draw.animation && !animated)return;
+    // One render operation pins each distinct skeleton once. Source authors
+    // may publish another value at the same game timestamp, so the next
+    // operation must acquire anew rather than memoizing by timestamp alone.
+    struct Lease { const scene_source::WorldAnimation *source{};std::shared_ptr<const scene_source::WorldAnimation> value; };
+    std::array<Lease,5> leases;unsigned count{}; // one model plus four skin bindings
+    const auto lease=[&](const std::shared_ptr<const scene_source::WorldAnimation> &source)
+            ->const scene_source::WorldAnimation & {
+        for(unsigned i=0;i<count;++i)if(leases[i].source==source.get())return *leases[i].value;
+        auto &entry=leases[count++];entry.source=source.get();entry.value=source->lease_at(time.time_ns);
+        if(!entry.value)entry.value=source;
+        return *entry.value;
+    };
     if(draw.animation) {
         Matrix normal;
-        if(!draw.animation->sample(time.time_ns,draw.animation_joint,draw.model,normal))
+        if(!lease(draw.animation).sample(time.time_ns,draw.animation_joint,draw.model,normal))
             throw std::runtime_error("Invalid visual animation joint");
         draw.visual_normal=normal;
     }
     if(draw.program) {
-        bool animated=false;
-        for(const auto &binding:draw.program->blend_animation)animated|=bool(binding.animation);
         if(animated) {
             draw.visual_blend=draw.program->blend;
             for(unsigned i=0;i<draw.program->blend_animation.size();++i) {
@@ -470,7 +483,7 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
                 // the continuous native skeleton and inverse-bind product.
                 if(binding.time.time_ns==time.time_ns)continue;
                 Matrix world,normal;
-                if(!binding.animation->sample(time.time_ns,binding.joint,world,normal))
+                if(!lease(binding.animation).sample(time.time_ns,binding.joint,world,normal))
                     throw std::runtime_error("Invalid visual skin joint");
                 (*draw.visual_blend)[i]=scene_camera::multiply(world,binding.inverse_bind);
             }
