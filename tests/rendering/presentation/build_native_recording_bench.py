@@ -10,16 +10,13 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE = ROOT / 'tests/rendering/materials/native_pc_recording_bench.cpp'
-WRAPS = ('at1HalEncoderBeginRenderPass', 'at1HalSubmit', 'at1HalDeviceCreateTexture',
-         'at1HalEncoderCopyTextureToTexture', 'at1HalQueueWriteRgba8MipChain',
-         'at1HalEncoderDispatch', 'at1HalRenderPassDrawWithState',
-         'at1HalRenderPassDrawIndirectWithState', 'at1HalRenderPassDrawIndirectCountWithState',
-         'at1HalDeviceCreateRenderPipeline')
+
 
 
 def main():
@@ -47,12 +44,16 @@ def main():
     obj = output / 'recording_bench.o'
     binary = output / 'recording-bench'
     subprocess.run([args.compiler, *flags, '-c', SOURCE, '-o', obj], check=True, timeout=300)
+    # The fixture owns its call observers. Derive link wrapping from the actual
+    # object so its observer set stays exact for the selected source revision.
+    undefined = subprocess.check_output(['nm', '-u', obj], text=True)
+    observers = sorted(set(re.findall(r'\b__real_(at1Hal\w+)\b', undefined)))
     names = ('at1_hd_textures', 'authored_painter', 'boundaries', 'hse_geometry', 'material_pipeline',
              'motion_presenter', 'scene_motion', 'scene_renderer', 'shaders', 'texture_resource_manager',
              'wgpu_effect', 'wgpu_scene', 'wgpu_scene_playback')
     support = [(objects / (name + '.o')).resolve(strict=True) for name in names]
     subprocess.run([args.compiler, obj, *support, '-Wl,--gc-sections',
-                    *['-Wl,--wrap=' + name for name in WRAPS], '-pthread', library,
+                    *['-Wl,--wrap=' + name for name in observers], '-pthread', library,
                     '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
     sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
     tracked = ('upstream/runtime/runtime/src/render/gpu/hwdraw.cpp',
@@ -64,7 +65,7 @@ def main():
     manifest = dict(head=revision.stdout.strip() if revision.returncode == 0 else None,
                     benchmark_sha256=sha(SOURCE), binary_sha256=sha(binary), library_sha256=sha(library),
                     source_hashes={p: sha(root / p) for p in tracked},
-                    support_objects={p.name: sha(p) for p in support}, flags=flags)
+                    support_objects={p.name: sha(p) for p in support}, native_observers=observers, flags=flags)
     (output / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
     print(binary, flush=True)
 
