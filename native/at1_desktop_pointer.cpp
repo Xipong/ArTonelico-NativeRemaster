@@ -1504,7 +1504,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             publish_surface(surface);
         } else if (native_menu_spec(owner_)!=nullptr) {
             const auto *shop = owner_ == Owner::shop
-                ? &s.menu<ShopActions>() : nullptr;
+                ? &s.template menu<ShopActions>() : nullptr;
             const auto &binding = shop ? shop->equipment : std::get<KeyboardMenuBinding>(s.data);
             if (!(binding == keyboard_menu_binding(ram))) continue;
             if(shop) {
@@ -1550,7 +1550,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             battle_navigation_=image.binding;
             desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
         } else if(owner_==Owner::items_target) {
-            const auto &ui = s.menu<at1_items_target::Snapshot>();
+            const auto &ui = s.template menu<at1_items_target::Snapshot>();
             if(ui.binding!=item_target_.binding()||!at1_items_target::active(ram,item_target_.binding()))continue;
             const bool pointer=viewport_matches&&geometry;
             if(pointer!=item_target_presented_valid_||(pointer&&!at1_items_target::same_surface(item_target_presented_,ui))){
@@ -1560,7 +1560,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             if(pointer)publish_surface({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,true});else transport_.clear();
             items_navigation_=items_.binding();desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
         } else if(owner_==Owner::items_confirmation) {
-            const auto &ui = s.menu<at1_items_confirmation::Snapshot>();
+            const auto &ui = s.template menu<at1_items_confirmation::Snapshot>();
             if(!(ui.binding==items_.binding())||!at1_items_confirmation::active(ram,items_.binding()))continue;
             const bool pointer=viewport_matches&&geometry;
             if(pointer!=item_confirm_presented_valid_ || (pointer&&!at1_items_confirmation::same_surface(item_confirm_presented_,ui))) {
@@ -1570,7 +1570,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             if(pointer)publish_surface({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,true});else transport_.clear();
             items_navigation_=items_.binding();desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
         } else if (owner_==Owner::items) {
-            const auto &ui = s.menu<ItemsActions>();
+            const auto &ui = s.template menu<ItemsActions>();
             const auto binding=items_.binding();
             if (((ui.items_list_valid||ui.items_empty_valid) && !(ui.items.binding==binding)) ||
                 (ui.items_tabs_valid && !(ui.item_tabs.binding==binding))) continue;
@@ -1594,7 +1594,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             items_navigation_=binding;
             desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
         } else if (owner_==Owner::recipe) {
-            const auto &ui = s.menu<at1_recipe_pointer::Snapshot>();
+            const auto &ui = s.template menu<at1_recipe_pointer::Snapshot>();
             if (!(ui.binding==recipe_.binding()) || consumed_recipe_==ui.binding.generation) continue;
             if (!recipe_presented_valid_ || !at1_recipe_pointer::same_surface(recipe_presented_,ui) || !geometry) {
                 transport_.clear(); recipe_.cancel_actions(); recipe_pending_=false;
@@ -1606,7 +1606,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             recipe_navigation_=ui.binding;
             desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
         } else if (owner_==Owner::choice) {
-            const auto &ui = s.menu<at1_pointer::Snapshot>();
+            const auto &ui = s.template menu<at1_pointer::Snapshot>();
             if (!(ui.binding==choice_.binding()) || consumed_choice_==ui.binding.generation) continue;
             // Runtime supplies only native lifetime. Its old same-clock queue is
             // not submitted: all consumers share THIS producer-token mailbox.
@@ -1625,14 +1625,14 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             choice_navigation_=ui.binding;
             desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
         } else if (owner_==Owner::dialogue) {
-            const auto &ui = s.menu<at1_dialogue_pointer::Snapshot>();
+            const auto &ui = s.template menu<at1_dialogue_pointer::Snapshot>();
             if (!geometry || !ui.frame) {
                 dialogue_.revoke_presented();
                 continue;
             }
             dialogue_.publish_presented(ram,ui,frame_,geometry);
         } else if (owner_==Owner::main_menu) {
-            const auto &ui = s.menu<at1_crafting_pointer::Snapshot>();
+            const auto &ui = s.template menu<at1_crafting_pointer::Snapshot>();
             if (!(ui.binding==main_menu_binding()) || consumed_menu_==ui.binding.generation) continue;
             if (!presented_valid_ || !same_menu(presented_,ui)) {
                 main_cancel_pending_=false;main_cancel_image_={};
