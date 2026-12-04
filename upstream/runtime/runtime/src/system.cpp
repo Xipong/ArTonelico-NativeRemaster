@@ -56,6 +56,9 @@
 #include "../../host/desktop_pointer.hpp"
 
 #include <algorithm>
+#ifdef _WIN32
+#include <io.h>
+#endif
 #ifndef _WIN32
 #include <pthread.h>
 #endif
@@ -1355,7 +1358,6 @@ void *__stdcall GetCurrentThread();
 unsigned long __stdcall TlsAlloc();
 void *__stdcall TlsGetValue(unsigned long);
 int __stdcall TlsSetValue(unsigned long, void *);
-int __cdecl _close(int);
 }
 #endif
 namespace crash {
@@ -1421,7 +1423,7 @@ std::string g_test_here;  // main, emu or tee: PS2_CRASH_TEST's thread when it i
     case Kind::thrown: throw std::runtime_error("PS2_CRASH_TEST");
     case Kind::param:
 #ifdef _WIN32
-        _close(12345);  // the C runtime calls its invalid-parameter handler for a file number that is not open
+        ::_close(12345);  // the C runtime calls its invalid-parameter handler for a file number that is not open
 #endif
         break;
     }

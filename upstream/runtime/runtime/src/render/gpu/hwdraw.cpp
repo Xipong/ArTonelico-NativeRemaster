@@ -9214,7 +9214,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const auto instances=1u+unsigned(state.parameters[2]!=0.f);
     // A destination effect can preserve its incoming Z on FB_ONLY failure
     // in the same pass when the shared float attachment is certified.
-    bool fused=false;
     if (destination && exact && node.mesh->arity==3 &&
         z.exact_float_view && field_capture_material(look,setup)) {
         auto mode=look;

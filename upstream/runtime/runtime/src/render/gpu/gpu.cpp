@@ -923,12 +923,6 @@ std::uint32_t arena_append(const void *bytes, std::size_t size) {
     return offset;
 }
 
-float u2f(std::uint32_t u) {
-    float f;
-    std::memcpy(&f, &u, 4);
-    return f;
-}
-
 #include "at1_hd_gpu.inc"
 
 bool scene_requires_mip_selection(std::span<const hw::SceneMaterial> materials) {
@@ -1047,10 +1041,6 @@ void on_error(At1VkDevice , At1VkErrorType type, At1VkStringView message, void *
 
 void pump() {
     if (g_device) at1VkDevicePoll(g_device, true, nullptr);
-}
-
-void wait_until(const bool &flag) {
-    while (!flag) pump();
 }
 
 // Observe native owners without changing submission or presentation scheduling.
