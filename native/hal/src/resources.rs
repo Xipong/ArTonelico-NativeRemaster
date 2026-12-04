@@ -8,7 +8,6 @@ use gpu_allocator::{
 };
 use std::{
     ptr::{self, NonNull},
-    sync::atomic::AtomicU64,
 };
 
 #[derive(Clone, Copy, Default)]
@@ -27,25 +26,12 @@ pub(crate) struct Buffer {
     pub allocation: Option<Allocation>,
     boundary: BufferState,
     pub upload_reserved: AtomicBool,
-    pub map_generation: AtomicU64,
-    cpu_owned: AtomicBool,
-    pub mapping: Mutex<commands::Mapping>,
 }
 unsafe impl Sync for Buffer {}
 impl Buffer {
     pub fn boundary(&self) -> BufferState { self.boundary }
     pub fn raw(&self) -> vk::Buffer {
         self.raw
-    }
-    pub fn can_be_cpu_owned(&self) -> bool {
-        self.usage & (At1HalBufferUsage_MapRead | At1HalBufferUsage_MapWrite) != 0
-            || self.is_cpu_owned()
-    }
-    pub fn is_cpu_owned(&self) -> bool {
-        self.cpu_owned.load(Ordering::Acquire)
-    }
-    pub fn set_cpu_owned(&self, value: bool) {
-        self.cpu_owned.store(value, Ordering::Release)
     }
     pub fn mapped_ptr(&self) -> Option<NonNull<u8>> {
         self.allocation.as_ref()?.mapped_ptr().map(NonNull::cast)
@@ -117,7 +103,6 @@ impl Buffer {
 impl Drop for Buffer {
     fn drop(&mut self) {
         unsafe {
-            commands::cleanup_mapping(self);
             self.device.raw.destroy_buffer(self.raw, None);
         }
         if let Some(allocation) = self.allocation.take() {
@@ -377,7 +362,7 @@ fn buffer_memory_policy(
     }
     let readback = memory == At1HalMemory_Readback;
     let copy_only =
-        !readback && usage & !(At1HalBufferUsage_MapWrite | At1HalBufferUsage_CopySrc) == 0;
+        !readback && usage == At1HalBufferUsage_CopySrc;
     let selected = if copy_only && host_only != 0 {
         host_only
     } else {
@@ -405,27 +390,11 @@ fn buffer_memory_policy(
     }
 }
 
-pub(crate) fn create_buffer(
-    device: Arc<Device>,
-    size: u64,
-    usage: u64,
-    mapped: bool,
-) -> Result<Arc<Buffer>, String> {
-    let memory = if usage & At1HalBufferUsage_MapRead != 0 {
-        At1HalMemory_Readback
-    } else if mapped || usage & At1HalBufferUsage_MapWrite != 0 {
-        At1HalMemory_Upload
-    } else {
-        At1HalMemory_Device
-    };
-    create_buffer_named(device, size, usage, memory, mapped, "AT1 buffer")
-}
-fn create_buffer_named(
+pub(crate) fn create_buffer_named(
     device: Arc<Device>,
     size: u64,
     usage: u64,
     memory: u32,
-    mapped: bool,
     label: &str,
 ) -> Result<Arc<Buffer>, String> {
     if device.lost.load(Ordering::Acquire) {
@@ -445,9 +414,6 @@ fn create_buffer_named(
         return Err("invalid Vulkan buffer memory class".into());
     }
     let host = memory != At1HalMemory_Device;
-    if mapped && !host {
-        return Err("mapped creation requires explicit host-visible memory".into());
-    }
     let buffer_usage = convert::buffer_usage(usage);
     unsafe {
         let raw = device
@@ -532,25 +498,7 @@ fn create_buffer_named(
             allocation: Some(allocation),
             boundary: buffer_read_scope(usage, memory),
             upload_reserved: AtomicBool::new(false),
-            map_generation: AtomicU64::new(1),
-            cpu_owned: AtomicBool::new(mapped),
-            mapping: Mutex::new(if mapped {
-                commands::Mapping::initial(size as usize)
-            } else {
-                commands::Mapping::default()
-            }),
         });
-        if mapped {
-            ptr::write_bytes(
-                buffer.mapped_ptr().unwrap().as_ptr(),
-                0,
-                actual_size as usize,
-            );
-            buffer
-                .flush(0, actual_size)
-                .map_err(|e| format!("flush initial mapped buffer: {e}"))?;
-
-        }
         Ok(buffer)
     }
 }
@@ -571,7 +519,6 @@ pub unsafe extern "C" fn at1HalDeviceCreateBuffer(
         d.size,
         d.usage,
         d.memory,
-        d.mappedAtCreation != 0,
         &label,
     ) {
         Ok(buffer) => arc_handle(buffer),

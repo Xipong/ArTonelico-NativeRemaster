@@ -1203,19 +1203,6 @@ mod tests {
             count: usize,
             commands: *const At1HalCommandBuffer,
         ) -> At1HalSubmissionIndex;
-        fn at1HalBufferMapAsync(
-            buffer: At1HalBuffer,
-            mode: At1HalMapMode,
-            offset: usize,
-            size: usize,
-            callback: At1HalBufferMapCallbackInfo,
-        );
-        fn at1HalBufferGetConstMappedRange(
-            buffer: At1HalBuffer,
-            offset: usize,
-            size: usize,
-        ) -> *const std::ffi::c_void;
-        fn at1HalBufferUnmap(buffer: At1HalBuffer);
         fn at1HalDevicePoll(
             device: At1HalDevice,
             wait: At1HalBool,
@@ -1258,40 +1245,14 @@ mod tests {
         }
     }
 
-    unsafe extern "C" fn map_complete(
-        status: At1HalMapAsyncStatus,
-        _: At1HalStringView,
-        userdata: *mut std::ffi::c_void,
-    ) {
-        (&*userdata.cast::<AtomicUsize>()).store(
-            if status == At1HalMapAsyncStatus_Success {
-                1
-            } else {
-                2
-            },
-            Ordering::Release,
-        );
-    }
-
     unsafe fn test_readback(device: At1HalDevice, buffer: At1HalBuffer, bytes: usize) -> Vec<u8> {
-        let mapped = AtomicUsize::new(0);
-        at1HalBufferMapAsync(
-            buffer,
-            At1HalMapMode_Read,
-            0,
-            bytes,
-            At1HalBufferMapCallbackInfo {
-                callback: Some(map_complete),
-                userdata1: (&mapped as *const AtomicUsize).cast_mut().cast(),
-            },
-        );
-        at1HalDevicePoll(device, 1, ptr::null());
-        assert_eq!(mapped.load(Ordering::Acquire), 1, "readback map completed");
-        let data = at1HalBufferGetConstMappedRange(buffer, 0, bytes).cast::<u8>();
+        let index = ref_handle::<Device,_>(device).state.lock().last;
+        assert_ne!(index, 0);
+        assert_ne!(at1HalDevicePoll(device, 1, &index), 0);
+        assert_ne!(at1HalBufferInvalidate(buffer, 0, bytes as u64), 0);
+        let data = at1HalBufferHostPointer(buffer).cast::<u8>();
         assert!(!data.is_null());
-        let result = std::slice::from_raw_parts(data, bytes).to_vec();
-        at1HalBufferUnmap(buffer);
-        result
+        std::slice::from_raw_parts(data, bytes).to_vec()
     }
 
     unsafe fn submit_test_encoder(device: At1HalDevice, encoder: At1HalEncoder) {
@@ -1321,7 +1282,8 @@ mod tests {
             device,
             &At1HalBufferDescriptor {
                 size: bytes as u64,
-                usage: At1HalBufferUsage_MapRead | At1HalBufferUsage_CopyDst,
+                usage: At1HalBufferUsage_CopyDst,
+                memory: At1HalMemory_Readback,
                 ..Default::default()
             },
         );
@@ -1360,6 +1322,25 @@ mod tests {
         result
     }
 
+    unsafe fn storage_pipeline_layout(device: At1HalDevice) -> At1HalPipelineLayout {
+        let entry = At1HalBindGroupLayoutEntry {
+            binding: 0, visibility: At1HalShaderStage_Compute,
+            buffer: At1HalBufferBindingLayout {
+                type_: At1HalBufferBindingType_Storage, ..Default::default()
+            }, ..Default::default()
+        };
+        let group = at1HalDeviceCreateBindGroupLayout(device, &At1HalBindGroupLayoutDescriptor {
+            entryCount: 1, entries: &entry, ..Default::default()
+        });
+        assert!(!group.is_null());
+        let layout = at1HalDeviceCreatePipelineLayout(device, &At1HalPipelineLayoutDescriptor {
+            bindGroupLayoutCount: 1, bindGroupLayouts: &group, ..Default::default()
+        });
+        at1HalBindGroupLayoutRelease(group);
+        assert!(!layout.is_null());
+        layout
+    }
+
     unsafe fn baseline_shader_outputs(device: At1HalDevice) {
         let shader = at1HalCompileShader(
             device,
@@ -1380,6 +1361,9 @@ mod tests {
             },
         );
         assert!(!shader.is_null());
+        let compute_layout = storage_pipeline_layout(device);
+        let graphics_layout = at1HalDeviceCreatePipelineLayout(device, &At1HalPipelineLayoutDescriptor::default());
+        assert!(!graphics_layout.is_null());
         let mut compute = Vec::new();
         // Include repeated specialization and a different value. Actual
         // results must survive releasing every source/native shader module.
@@ -1391,6 +1375,7 @@ mod tests {
             let pipeline = at1HalDeviceCreateComputePipeline(
                 device,
                 &At1HalComputePipelineDescriptor {
+                    layout: compute_layout,
                     compute: At1HalComputeState {
                         module: shader,
                         entryPoint: message_view("cs"),
@@ -1416,6 +1401,7 @@ mod tests {
             ..Default::default()
         };
         let graphics_desc = At1HalRenderPipelineDescriptor {
+            layout: graphics_layout,
             vertex: At1HalVertexState {
                 module: shader,
                 entryPoint: message_view("vs"),
@@ -1456,6 +1442,8 @@ mod tests {
             ..graphics_desc
         };
         assert!(at1HalDeviceCreateRenderPipeline(device, &different_desc).is_null());
+        at1HalPipelineLayoutRelease(compute_layout);
+        at1HalPipelineLayoutRelease(graphics_layout);
         at1HalShaderModuleRelease(shader);
         for (pipeline, expected) in compute {
             assert_eq!(
@@ -1487,7 +1475,8 @@ mod tests {
             device,
             &At1HalBufferDescriptor {
                 size: 512,
-                usage: At1HalBufferUsage_MapRead | At1HalBufferUsage_CopyDst,
+                usage: At1HalBufferUsage_CopyDst,
+                memory: At1HalMemory_Readback,
                 ..Default::default()
             },
         );
@@ -1570,9 +1559,11 @@ mod tests {
             },
         );
         assert!(!shader.is_null());
+        let layout = storage_pipeline_layout(device);
         let pipeline = at1HalDeviceCreateComputePipeline(
             device,
             &At1HalComputePipelineDescriptor {
+                layout,
                 compute: At1HalComputeState {
                     module: shader,
                     entryPoint: message_view("cs"),
@@ -1582,6 +1573,7 @@ mod tests {
             },
         );
         assert!(!pipeline.is_null());
+        at1HalPipelineLayoutRelease(layout);
         at1HalShaderModuleRelease(shader);
         let bytes = compute_readback(device, pipeline, 48);
         let words: Vec<_> = bytes

@@ -32,7 +32,6 @@ struct At1HalBlendComponent;
 struct At1HalBlendState;
 struct At1HalBufferBindingLayout;
 struct At1HalBufferDescriptor;
-struct At1HalBufferMapCallbackInfo;
 struct At1HalColor;
 struct At1HalColorTargetState;
 struct At1HalCommandBufferDescriptor;
@@ -283,13 +282,6 @@ typedef enum At1HalLoadOp {
     At1HalLoadOp_Force32 = 0x7FFFFFFF
 } At1HalLoadOp;
 
-typedef enum At1HalMapAsyncStatus {
-    At1HalMapAsyncStatus_Success = 0x00000001,
-    At1HalMapAsyncStatus_Error = 0x00000003,
-    At1HalMapAsyncStatus_Aborted = 0x00000004,
-    At1HalMapAsyncStatus_Force32 = 0x7FFFFFFF
-} At1HalMapAsyncStatus;
-
 typedef enum At1HalMipmapFilterMode {
     At1HalMipmapFilterMode_Undefined = 0x00000000,
     At1HalMipmapFilterMode_Linear = 0x00000002,
@@ -469,10 +461,6 @@ typedef At1HalFlags At1HalBufferUsage;
 
 static const At1HalBufferUsage At1HalBufferUsage_None = 0x0000000000000000;
 
-static const At1HalBufferUsage At1HalBufferUsage_MapRead = 0x0000000000000001;
-
-static const At1HalBufferUsage At1HalBufferUsage_MapWrite = 0x0000000000000002;
-
 static const At1HalBufferUsage At1HalBufferUsage_CopySrc = 0x0000000000000004;
 
 static const At1HalBufferUsage At1HalBufferUsage_CopyDst = 0x0000000000000008;
@@ -498,12 +486,6 @@ static const At1HalColorWriteMask At1HalColorWriteMask_Green = 0x000000000000000
 static const At1HalColorWriteMask At1HalColorWriteMask_Blue = 0x0000000000000004;
 
 static const At1HalColorWriteMask At1HalColorWriteMask_All = 0x000000000000000F;
-
-typedef At1HalFlags At1HalMapMode;
-
-static const At1HalMapMode At1HalMapMode_Read = 0x0000000000000001;
-
-static const At1HalMapMode At1HalMapMode_Write = 0x0000000000000002;
 
 typedef At1HalFlags At1HalShaderStage;
 
@@ -535,23 +517,12 @@ static const At1HalTextureUsage At1HalTextureUsage_RenderAttachment = 0x00000000
 // published color plane or a sampled texture with this flag.
 static const At1HalTextureUsage At1HalTextureUsage_ScratchWriteBeforeRead = 0x0000000000000020;
 
-typedef void (*At1HalBufferMapCallback)(At1HalMapAsyncStatus status, At1HalStringView message, void* userdata1);
 
 typedef void (*At1HalDeviceLostCallback)(At1HalDevice  device, At1HalStringView message, void* userdata1);
 
 typedef void (*At1HalQueueWorkDoneCallback)(At1HalQueueWorkDoneStatus status, At1HalStringView message, void* userdata1);
 
 typedef void (*At1HalUncapturedErrorCallback)(At1HalDevice  device, At1HalErrorType type, At1HalStringView message, void* userdata1);
-
-typedef struct At1HalBufferMapCallbackInfo {
-    At1HalBufferMapCallback callback;
-    void* userdata1;
-} At1HalBufferMapCallbackInfo;
-
-#define AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalBufferMapCallbackInfo, { \
-    NULL AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
-})
 
 typedef struct At1HalDeviceLostCallbackInfo {
     At1HalDeviceLostCallback callback;
@@ -632,7 +603,6 @@ typedef struct At1HalBufferDescriptor {
     At1HalBufferUsage usage;
     At1HalMemory memory;
     uint64_t size;
-    At1HalBool mappedAtCreation;
 } At1HalBufferDescriptor;
 
 #define AT1_HAL_BUFFER_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalBufferDescriptor, { \
@@ -640,7 +610,6 @@ typedef struct At1HalBufferDescriptor {
     At1HalBufferUsage_None AT1_HAL_COMMA \
     At1HalMemory_Device AT1_HAL_COMMA \
     0 AT1_HAL_COMMA \
-    AT1_HAL_FALSE AT1_HAL_COMMA \
 })
 
 typedef struct At1HalColor {
@@ -1330,7 +1299,6 @@ typedef struct At1HalRasterMaterialState {
     size_t colorCount;
     At1HalColorTargetState const * colors;
 } At1HalRasterMaterialState;
-At1HalRenderPipeline at1HalCreateRasterMaterial(At1HalRenderPipeline program, At1HalRasterMaterialState const * state);
 
 typedef enum At1HalNativeSurfaceGetCurrentTextureStatus
 {
@@ -1397,15 +1365,11 @@ At1HalStatus at1HalDeviceGetInfo(At1HalDevice device, At1HalDeviceInfo * info);
 void at1HalBindGroupAddRef(At1HalBindGroup bindGroup);
 void at1HalBindGroupRelease(At1HalBindGroup bindGroup);
 void at1HalBindGroupLayoutRelease(At1HalBindGroupLayout bindGroupLayout);
-void const * at1HalBufferGetConstMappedRange(At1HalBuffer buffer, size_t offset, size_t size);
-void * at1HalBufferGetMappedRange(At1HalBuffer buffer, size_t offset, size_t size);
 uint64_t at1HalBufferGetSize(At1HalBuffer buffer);
 At1HalBufferUsage at1HalBufferGetUsage(At1HalBuffer buffer);
 void * at1HalBufferHostPointer(At1HalBuffer buffer);
 At1HalBool at1HalBufferFlush(At1HalBuffer buffer, uint64_t offset, uint64_t size);
 At1HalBool at1HalBufferInvalidate(At1HalBuffer buffer, uint64_t offset, uint64_t size);
-void at1HalBufferMapAsync(At1HalBuffer buffer, At1HalMapMode mode, size_t offset, size_t size, At1HalBufferMapCallbackInfo callbackInfo);
-void at1HalBufferUnmap(At1HalBuffer buffer);
 void at1HalBufferAddRef(At1HalBuffer buffer);
 void at1HalBufferRelease(At1HalBuffer buffer);
 void at1HalCommandBufferRelease(At1HalCommandBuffer commandBuffer);
@@ -1446,6 +1410,7 @@ At1HalComputePipeline at1HalDeviceCreateComputePipeline(At1HalDevice device, At1
 At1HalPipelineLayout at1HalDeviceCreatePipelineLayout(At1HalDevice device, At1HalPipelineLayoutDescriptor const * descriptor);
 At1HalQuerySet at1HalDeviceCreateQuerySet(At1HalDevice device, At1HalQuerySetDescriptor const * descriptor);
 At1HalRenderPipeline at1HalDeviceCreateRenderPipeline(At1HalDevice device, At1HalRenderPipelineDescriptor const * descriptor);
+At1HalRenderPipeline at1HalCreateRasterMaterial(At1HalRenderPipeline program, At1HalRasterMaterialState const * state);
 At1HalSampler at1HalDeviceCreateSampler(At1HalDevice device, At1HalSamplerDescriptor const * descriptor);
 At1HalShaderModule at1HalCompileShader(At1HalDevice device, At1HalShaderModuleDescriptor const * descriptor);
 At1HalTexture at1HalDeviceCreateTexture(At1HalDevice device, At1HalTextureDescriptor const * descriptor);
@@ -1457,7 +1422,9 @@ At1HalSurface at1HalCreateSurface(At1HalInstance instance, At1HalSurfaceDescript
 void at1HalInstanceRelease(At1HalInstance instance);
 void at1HalPipelineLayoutRelease(At1HalPipelineLayout pipelineLayout);
 void at1HalQuerySetRelease(At1HalQuerySet querySet);
-void at1HalQueueOnSubmittedWorkDone(At1HalDevice queue, At1HalQueueWorkDoneCallbackInfo callbackInfo);
+/* Notification for an already submitted timeline value. Never flushes or
+ * submits hidden work. The callback runs outside the queue lock. */
+void at1HalOnSubmissionComplete(At1HalDevice device, At1HalSubmissionIndex submission, At1HalQueueWorkDoneCallbackInfo callbackInfo);
 void at1HalQueueWriteBuffer(At1HalDevice queue, At1HalBuffer buffer, uint64_t bufferOffset, void const * data, size_t size);
 void at1HalQueueWriteTexture(At1HalDevice queue, At1HalTexelCopyTextureInfo const * destination, void const * data, size_t dataSize, At1HalTexelCopyBufferLayout const * dataLayout, At1HalExtent3D const * writeSize);
 

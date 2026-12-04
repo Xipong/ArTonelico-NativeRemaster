@@ -17,9 +17,6 @@ fn copy_destination() -> BufferState {
         vk::AccessFlags2::TRANSFER_WRITE,
     )
 }
-pub(super) fn host_write() -> BufferState {
-    buffer_access(vk::PipelineStageFlags2::HOST, vk::AccessFlags2::HOST_WRITE)
-}
 fn image_source() -> TextureState {
     image_access(
         vk::PipelineStageFlags2::COPY,
@@ -671,11 +668,12 @@ impl QueueState {
                     .max(1024 * 1024)
                     .checked_next_power_of_two()
                     .ok_or("Upload page size overflow")?;
-                let buffer = resources::create_buffer(
+                let buffer = resources::create_buffer_named(
                     device.clone(),
                     capacity,
-                    At1HalBufferUsage_MapWrite | At1HalBufferUsage_CopySrc,
-                    false,
+                    At1HalBufferUsage_CopySrc,
+                    At1HalMemory_Upload,
+                    "native transfer upload",
                 )?;
                 self.uploads.push(UploadPage {
                     buffer,
@@ -750,7 +748,6 @@ pub unsafe extern "C" fn at1HalQueueWriteBuffer(
         || size % 4 != 0
         || (size != 0 && data.is_null())
         || buffer.usage & At1HalBufferUsage_CopyDst == 0
-        || buffer.is_cpu_owned()
     {
         fail(&device, "Invalid queued buffer write");
         return;

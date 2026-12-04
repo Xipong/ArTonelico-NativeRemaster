@@ -18,7 +18,6 @@ fn fail_submission(
 pub(super) unsafe fn submit(
     device: &Arc<Device>,
     handles: &[At1HalCommandBuffer],
-    mapping: Option<(Recorded, PendingMap)>,
 ) -> u64 {
     let mut queue = device.state.lock();
     if device.lost.load(Ordering::Acquire) {
@@ -26,20 +25,10 @@ pub(super) unsafe fn submit(
     }
     let mut surfaces = Vec::<Arc<Texture>>::new();
     let mut seen = HashSet::new();
-    // Rejected submissions leave command lists and queued writes untouched.
-    // In particular, a list refused while a CPU map owns its buffer must be
-    // retryable after unmap. The queue lock also serializes WSI retirement.
+    // Validate the one-shot command and acquired image ownership before moving
+    // any lists. Queue ownership also serializes presentation retirement.
     let preflight = (|| -> Result<(), &'static str> {
         let mut resources = |native: &PooledEncoder| -> Result<(), &'static str> {
-            for use_ in native.buffers.values() {
-                if use_.buffer.is_cpu_owned()
-                    && mapping
-                        .as_ref()
-                        .is_none_or(|(_, m)| !Arc::ptr_eq(&m.buffer, &use_.buffer))
-                {
-                    return Err("Submission uses a CPU-mapped buffer");
-                }
-            }
             for use_ in native.textures.values() {
                 if let Some(frame) = use_.texture.surface_frame() {
                     if frame.retired.load(Ordering::Acquire) || frame.submitted() != 0 {
@@ -68,9 +57,6 @@ pub(super) unsafe fn submit(
         }
         if let Some(pending) = &queue.pending {
             resources(pending.native.as_ref().unwrap())?;
-        }
-        if let Some((record, _)) = &mapping {
-            resources(record.native.as_ref().unwrap())?;
         }
         Ok(())
     })();
@@ -104,13 +90,6 @@ pub(super) unsafe fn submit(
                 .unwrap(),
         );
     }
-    let map = match mapping {
-        Some((record, pending)) => {
-            lists.push(record);
-            Some(pending)
-        }
-        None => None,
-    };
     let index = match queue.last.checked_add(1) {
         Some(index) => index,
         None => {
@@ -292,10 +271,6 @@ pub(super) unsafe fn submit(
         lists.push(record);
     }
     queue.inflight.push_back(Submission { index, lists, tail });
-    if let Some(mut map) = map {
-        map.index = index;
-        queue.maps.push_back(map);
-    }
     if timing_pair.is_some() {
         queue.timing.as_mut().unwrap().record(index);
     }
@@ -311,7 +286,7 @@ pub unsafe extern "C" fn at1HalSubmit(
         return 0;
     }
     let device = clone_handle::<Device, _>(q);
-    submit(&device, slice(commands, count), None)
+    submit(&device, slice(commands, count))
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1HalQueueGetTimestampPeriod(q: At1HalDevice) -> f32 {
@@ -322,19 +297,25 @@ pub unsafe extern "C" fn at1HalQueueGetTimestampPeriod(q: At1HalDevice) -> f32 {
         .timestamp_period
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalQueueOnSubmittedWorkDone(
-    q: At1HalDevice,
+pub unsafe extern "C" fn at1HalOnSubmissionComplete(
+    h: At1HalDevice,
+    index: At1HalSubmissionIndex,
     info: At1HalQueueWorkDoneCallbackInfo,
 ) {
-    let device = clone_handle::<Device, _>(q);
-    if device.state.lock().pending.is_some() {
-        submit(&device, &[], None);
-    }
+    let device = ref_handle::<Device, _>(h);
     let mut queue = device.state.lock();
-    let index = queue.last;
-    queue.callbacks.push_back(DoneCallback { index, info });
+    if index > queue.last || device.lost.load(Ordering::Acquire) {
+        drop(queue);
+        if let Some(callback) = info.callback {
+            callback(At1HalQueueWorkDoneStatus_Error,
+                message_view("Invalid or lost submission timeline"), info.userdata1);
+        }
+        return;
+    }
+    let at = queue.callbacks.partition_point(|pending| pending.index <= index);
+    queue.callbacks.insert(at, DoneCallback { index, info });
     drop(queue);
-    poll(&device, false, None);
+    poll(device, false, None);
 }
 pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> bool {
     let target = {
@@ -382,31 +363,9 @@ pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> b
     {
         callbacks.push(queue.callbacks.pop_front().unwrap());
     }
-    let mut maps = Vec::new();
-    while queue.maps.front().is_some_and(|s| s.index <= completed) {
-        maps.push(queue.maps.pop_front().unwrap());
-    }
     let empty = queue.completed >= queue.last;
     drop(queue);
     drop(retired);
-    for pending in maps {
-        let success = mapping::complete_map(&pending);
-        if let Some(callback) = pending.info.callback {
-            callback(
-                if success {
-                    At1HalMapAsyncStatus_Success
-                } else {
-                    At1HalMapAsyncStatus_Error
-                },
-                message_view(if success {
-                    ""
-                } else {
-                    "Mapping cancelled or unavailable"
-                }),
-                pending.info.userdata1,
-            );
-        }
-    }
     for done in callbacks {
         if let Some(callback) = done.info.callback {
             callback(
@@ -419,11 +378,10 @@ pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> b
     empty
 }
 unsafe fn cancel_lost(device: &Device) {
-    let (callbacks, maps, submissions, pending, uploads) = {
+    let (callbacks, submissions, pending, uploads) = {
         let mut queue = device.state.lock();
         (
             std::mem::take(&mut queue.callbacks),
-            std::mem::take(&mut queue.maps),
             std::mem::take(&mut queue.inflight),
             queue.pending.take(),
             std::mem::take(&mut queue.uploads),
@@ -432,16 +390,6 @@ unsafe fn cancel_lost(device: &Device) {
     drop(submissions);
     drop(pending);
     drop(uploads);
-    for map in maps {
-        mapping::cancel_map(&map.buffer, map.generation);
-        if let Some(callback) = map.info.callback {
-            callback(
-                At1HalMapAsyncStatus_Error,
-                message_view("Vulkan device lost"),
-                map.info.userdata1,
-            );
-        }
-    }
     for done in callbacks {
         if let Some(callback) = done.info.callback {
             callback(
@@ -474,7 +422,7 @@ pub(crate) fn wait_idle(device: &Device) -> bool {
 }
 pub(crate) unsafe fn drain(device: &Arc<Device>) {
     if device.state.lock().pending.is_some() {
-        submit(device, &[], None);
+        submit(device, &[]);
     }
     if wait_idle(device) {
         device.state.lock().uploads.clear();
@@ -545,9 +493,9 @@ mod tests {
             // the production terminal-submit path without a driver fault or
             // a production-only failure-injection switch.
             device.state.lock().last = u64::MAX;
-            assert_eq!(submit(&device, &[], None), 0);
+            assert_eq!(submit(&device, &[]), 0);
             assert_eq!(callbacks.load(Ordering::Acquire), 1);
-            assert_eq!(submit(&device, &[], None), 0);
+            assert_eq!(submit(&device, &[]), 0);
             assert_eq!(callbacks.load(Ordering::Acquire), 1);
             device.state.lock().last = 0;
             drop(device);

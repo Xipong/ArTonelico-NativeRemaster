@@ -11,17 +11,14 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     ffi::c_void,
     hash::{BuildHasherDefault, Hasher},
-    ops::Range,
     ptr,
 };
 
 mod compute;
-mod mapping;
 mod queue;
 mod recording;
 mod render;
 mod transfer;
-pub(crate) use mapping::cleanup_mapping;
 pub(crate) use queue::{drain, finish_timing};
 use recording::*;
 pub(crate) use transfer::initialize_texture;
@@ -220,35 +217,9 @@ struct Timestamps {
     end: Option<u32>,
 }
 
-pub(crate) enum Mapping {
-    Unmapped,
-    Initial(usize),
-    Pending(u64),
-    Ready { range: Range<u64>, mode: u64 },
-}
-impl Default for Mapping {
-    fn default() -> Self {
-        Self::Unmapped
-    }
-}
-impl Mapping {
-    pub(crate) fn initial(size: usize) -> Self {
-        Self::Initial(size)
-    }
-}
-
 struct DoneCallback {
     index: u64,
     info: At1HalQueueWorkDoneCallbackInfo,
-}
-struct PendingMap {
-    index: u64,
-    generation: u64,
-    buffer: Arc<Buffer>,
-    offset: u64,
-    size: u64,
-    mode: u64,
-    info: At1HalBufferMapCallbackInfo,
 }
 struct Submission {
     index: u64,
@@ -267,7 +238,6 @@ pub(crate) struct QueueState {
     uploads: Vec<UploadPage>,
     inflight: VecDeque<Submission>,
     callbacks: VecDeque<DoneCallback>,
-    maps: VecDeque<PendingMap>,
     timing: Option<queue_timing::QueueTiming>,
 }
 unsafe impl Send for QueueState {}
@@ -280,7 +250,6 @@ impl QueueState {
             uploads: Vec::new(),
             inflight: VecDeque::new(),
             callbacks: VecDeque::new(),
-            maps: VecDeque::new(),
             timing: timing.then(queue_timing::QueueTiming::default),
         }
     }
@@ -288,7 +257,6 @@ impl QueueState {
         self.pending.take();
         self.inflight.clear();
         self.uploads.clear();
-        self.maps.clear();
         self.callbacks.clear();
         if let Some(mut timing) = self.timing.take() {
             unsafe {
