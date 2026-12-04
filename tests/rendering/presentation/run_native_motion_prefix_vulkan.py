@@ -196,7 +196,7 @@ def main():
             args.append(source)
             selected = env | {'AT1_RENDER_TAIL_TRACE': f'{source}:{source}', 'AT1_WORLD_DRAW_SPLIT_TRACE': '1'}
         run = subprocess.run(args, env=selected, capture_output=True, text=True, timeout=120)
-        if run.returncode or 'Validation Error' in run.stderr or '[gpu] graphics API: Vulkan' not in run.stdout + run.stderr:
+        if run.returncode or 'Validation Error' in run.stdout + run.stderr or '[gpu] graphics API: Vulkan' not in run.stdout + run.stderr:
             raise RuntimeError(f'prefix ({fixture or "all"}) '
                                f'exit {run.returncode}\n{run.stdout}{run.stderr}')
         if fixture in ('native-draw-frame', 'native-draw-sample'):

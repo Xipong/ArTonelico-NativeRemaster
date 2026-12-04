@@ -47,7 +47,7 @@ def main():
                 image = out / f'{material}-{ordering}'
                 result = subprocess.run([binary, image, ordering, material], env=env,
                                         capture_output=True, text=True, timeout=120)
-                if result.returncode or 'Validation Error' in result.stderr or '[gpu] graphics API: Vulkan' not in result.stdout + result.stderr:
+                if result.returncode or 'Validation Error' in result.stdout + result.stderr or '[gpu] graphics API: Vulkan' not in result.stdout + result.stderr:
                     raise RuntimeError(f'{material}/{ordering} exit {result.returncode}\n{result.stdout}{result.stderr}')
                 print(result.stdout, end='', flush=True)
                 images.append(image.read_bytes())
@@ -60,7 +60,7 @@ def main():
             result = subprocess.run([binary, image, route, seed],
                                     env=env | {'AT1_RENDER_TAIL_TRACE': '1:1'},
                                     capture_output=True, text=True, timeout=120)
-            if result.returncode or 'Validation Error' in result.stderr or '[gpu] graphics API: Vulkan' not in result.stdout + result.stderr:
+            if result.returncode or 'Validation Error' in result.stdout + result.stderr or '[gpu] graphics API: Vulkan' not in result.stdout + result.stderr:
                 raise RuntimeError(f'authored/{seed}/{route} exit {result.returncode}\n{result.stdout}{result.stderr}')
             print(result.stdout, end='', flush=True)
             for line in result.stderr.splitlines():
@@ -73,7 +73,7 @@ def main():
         image = out / f'cold-world-{route}'
         result = subprocess.run([binary, image, route, 'mesh-only'], env=env,
                                 capture_output=True, text=True, timeout=120)
-        if result.returncode or 'Validation Error' in result.stderr or '[gpu] graphics API: Vulkan' not in result.stdout + result.stderr:
+        if result.returncode or 'Validation Error' in result.stdout + result.stderr or '[gpu] graphics API: Vulkan' not in result.stdout + result.stderr:
             raise RuntimeError(f'cold World/{route} exit {result.returncode}\n{result.stdout}{result.stderr}')
         print(result.stdout, end='', flush=True)
         meshes.append(image.read_bytes())
@@ -82,7 +82,7 @@ def main():
         image = out / f'compare-{layout}'
         result = subprocess.run([binary, image, 'compare', layout], env=env,
                                 capture_output=True, text=True, timeout=120)
-        if result.returncode or 'Validation Error' in result.stderr or '[gpu] graphics API: Vulkan' not in result.stdout + result.stderr:
+        if result.returncode or 'Validation Error' in result.stdout + result.stderr or '[gpu] graphics API: Vulkan' not in result.stdout + result.stderr:
             raise RuntimeError(f'{layout} exit {result.returncode}\n{result.stdout}{result.stderr}')
         print(result.stdout, end='', flush=True)
 
