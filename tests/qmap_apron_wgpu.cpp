@@ -14,6 +14,7 @@ std::uint64_t world_mesh_allocations{},world_mesh_bytes{},world_material_allocat
 std::uint64_t world_texture_allocations{};
 std::uint64_t world_parameter_writes{},world_parameter_bytes{},world_model_writes{},world_camera_writes{};
 std::uint64_t world_uv_writes{},world_uv_dispatches{};
+At1HalComputePipeline observed_world_uv_pipeline{};
 enum class ParameterPage { other, immediate, replay, world, model, camera };
 std::unordered_map<At1HalBuffer,ParameterPage> parameter_pages;
 std::uint64_t native_parameter_queue_writes{},native_parameter_queue_bytes{};
@@ -57,9 +58,9 @@ extern "C" void __wrap_at1HalQueueWriteBuffer(At1HalDevice queue,At1HalBuffer bu
         ++world_uv_writes;
     __real_at1HalQueueWriteBuffer(queue,buffer,offset,data,bytes);
 }
-extern "C" At1HalBool __real_at1HalEncoderSealBufferPrefix(At1HalEncoder,At1HalBuffer,std::uint64_t);
-extern "C" At1HalBool __wrap_at1HalEncoderSealBufferPrefix(At1HalEncoder encoder,At1HalBuffer dest,std::uint64_t size) {
-    const auto sealed=__real_at1HalEncoderSealBufferPrefix(encoder,dest,size);
+extern "C" At1HalBool __real_at1HalEncoderSealUpload(At1HalEncoder,At1HalBuffer,std::uint64_t);
+extern "C" At1HalBool __wrap_at1HalEncoderSealUpload(At1HalEncoder encoder,At1HalBuffer dest,std::uint64_t size) {
+    const auto sealed=__real_at1HalEncoderSealUpload(encoder,dest,size);
     if(const auto it=parameter_pages.find(dest);sealed && size && it!=parameter_pages.end() && it->second==ParameterPage::replay) {
         replay_uniform_bytes+=size;
         if(capture_replay_uniform && !captured_replay_uniform) {
@@ -69,10 +70,18 @@ extern "C" At1HalBool __wrap_at1HalEncoderSealBufferPrefix(At1HalEncoder encoder
     }
     return sealed;
 }
+extern "C" At1HalComputePipeline __real_at1HalDeviceCreateComputePipeline(At1HalDevice,const At1HalComputePipelineDescriptor *);
+extern "C" At1HalComputePipeline __wrap_at1HalDeviceCreateComputePipeline(At1HalDevice device,const At1HalComputePipelineDescriptor *desc) {
+    const auto pipeline=__real_at1HalDeviceCreateComputePipeline(device,desc);
+    const auto entry=desc->compute.entryPoint;
+    if(entry.data && std::string_view(entry.data,entry.length==AT1_HAL_STRLEN ? std::strlen(entry.data) : entry.length)=="resolve_world_uv")
+        observed_world_uv_pipeline=pipeline;
+    return pipeline;
+}
 extern "C" void __real_at1HalEncoderDispatch(At1HalEncoder,const At1HalComputeDispatch *,std::size_t);
 extern "C" void __wrap_at1HalEncoderDispatch(At1HalEncoder encoder,const At1HalComputeDispatch *dispatches,std::size_t count) {
     for(std::size_t i=0;i<count;++i)
-        world_uv_dispatches+=dispatches[i].pipeline==ps2::renderer::gpu::hw::live::g_gpu.world_uv_pipeline;
+        world_uv_dispatches+=dispatches[i].pipeline==observed_world_uv_pipeline;
     __real_at1HalEncoderDispatch(encoder,dispatches,count);
 }
 extern "C" At1HalTexture __real_at1HalDeviceCreateTexture(At1HalDevice,const At1HalTextureDescriptor *);
@@ -1656,7 +1665,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     std::cout<<"Resident world: "<<world_mesh_bytes-bytes_before<<" immutable bytes once; 32 visual samples, "
         <<world_parameter_bytes-object_bytes_before+(world_model_writes-model_writes_before)*640+
           (world_camera_writes-camera_writes_before)*128<<" queued parameter bytes, "
-        <<replay_uniform_bytes-copy_bytes_before<<" encoder-copy bytes, 0 geometry bytes; record+submit "
+        <<replay_uniform_bytes-copy_bytes_before<<" encoder-owned parameter bytes, 0 geometry bytes; record+submit "
         <<micros<<" us/sample.\n";
     if(affine) std::cout<<"Shared camera: "<<instances<<" stationary Qmap instances, "<<world_camera_writes-camera_writes_before
         <<" camera writes and "<<world_parameter_writes-writes_before<<" object writes over 32 visual poses.\n";
