@@ -1220,7 +1220,9 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
         std::uint32_t width = 0, height = 0;
         const bool copied = copy && renderer::display(picture, frame, width, height);
         if (copied) copy(frame.data(), width, height);
-        else if (!surface && copy) {
+        // Headless rendering/readback is not a displayed image. Its marker
+        // still retires the source submission even when no copy was requested.
+        if (!surface) {
             if (const auto source = renderer::present_pointer_source()) native_pointer_presented(source, false);
         }
     }, budget_ms);

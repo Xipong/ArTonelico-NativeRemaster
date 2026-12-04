@@ -1474,8 +1474,11 @@ bool present() {
 }
 
 bool present(const DisplayPicture &picture) {
-    if (!gpu::has_surface()) return false;
-    if (!picture) { gpu::advance_blank_source(g_next_scene_aspect); return true; }
+    if (!gpu::has_surface() || !picture) {
+        if (gpu::has_surface()) gpu::advance_blank_source(g_next_scene_aspect);
+        native_pointer_presented(present_pointer_source(), false);
+        return false;
+    }
     const gpu::DisplaySource src{picture.native_color,picture.width,picture.height,g_present_movie};
     return gpu::present(src, g_source_frame, present_aspect(), g_next_scene_aspect);
 }

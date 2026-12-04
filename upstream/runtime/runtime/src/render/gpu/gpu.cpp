@@ -3524,6 +3524,13 @@ static void audit_scene(std::uint64_t frame, bool sealed, bool non_movie_source,
 }
 
 void advance_blank_source(::at1::camera::AspectRatio next_aspect) {
+    // No source image exists for this marker. Retire the older pending receipt
+    // before acknowledging the blank source; it cannot re-admit stale UI.
+    if (g_picture.available) {
+        suspend_presentation();
+        g_picture.available=false;
+        desktop_input::pointer_bridge().forget_scene();
+    }
     if (!g_pc_scene || g_hardware_scene_aspect == next_aspect) return;
     // Finish preceding work in its old chart even if a blank scanout has no
     // picture to seal. The next source must agree with the EE producer.
