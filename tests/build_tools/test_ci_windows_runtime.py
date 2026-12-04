@@ -21,8 +21,7 @@ class WindowsRuntimeCI(unittest.TestCase):
         spec=importlib.util.spec_from_file_location('ci_native_source_preflight',ROOT/'tools/build_windows.py')
         assert spec is not None and spec.loader is not None
         builder=importlib.util.module_from_spec(spec);spec.loader.exec_module(builder)
-        sources=builder.validate_native_sources(ROOT/'upstream/runtime',ui_text_hooks=True,
-            name_text_hooks=True,battle_pointer_hooks=True,texture_label_hooks=True)
+        sources=builder.validate_native_sources(ROOT/'upstream/runtime')
         self.assertTrue(sources)
 
     def test_dependencies(self):

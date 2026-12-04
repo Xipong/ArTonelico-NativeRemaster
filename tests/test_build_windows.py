@@ -140,64 +140,6 @@ def build_inputs(fixture_repo, tmp_path):
             'compile': compile_binding, 'sdk': sdk}
 
 
-def stage_ru_sources(runtime):
-    sources = {**module.TEXT_NATIVE_SOURCES, **module.RU_NATIVE_SOURCES}
-    cmake = runtime / 'CMakeLists.txt'
-    cmake.write_text((cmake.read_text() if cmake.exists() else '') + '\n' +
-                     'target_include_directories(ps2runtime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include" "${AT1_NATIVE_SOURCE_DIR}")\n' +
-                     '\n'.join(module._NATIVE_SOURCES.direct_cmake_source(public)
-                               for public, staged in sources.items() if public == staged) + '\n')
-    for public, staged in sources.items():
-        if public == staged:
-            continue
-        target = runtime / staged
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / public, target)
-    # A shared owner can require another shared header. Stage the actual
-    # include closure (text renderer -> native UI -> source coordinates),
-    # without staging unrelated optional modules from the full runtime.
-    while support := module.host_support_sources(runtime).items() - sources.items():
-        for public, staged in support:
-            if public == staged:
-                with cmake.open('a') as stream:
-                    stream.write(module._NATIVE_SOURCES.direct_cmake_source(public) + '\n')
-            else:
-                target = runtime / staged
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(ROOT / public, target)
-            sources[public] = staged
-    return {public: module.digest(ROOT / public) for public in sources}
-
-
-def stage_name_sources(runtime):
-    cmake = runtime / 'CMakeLists.txt'
-    cmake.write_text((cmake.read_text() if cmake.exists() else '') + '\n' +
-                     '\n'.join(module._NATIVE_SOURCES.direct_cmake_source(public)
-                               for public in module.NAME_NATIVE_SOURCES) + '\n')
-    return {public: module.digest(ROOT / public) for public in module.NAME_NATIVE_SOURCES}
-
-
-def stage_system_sources(runtime):
-    # The GPU bridge is a direct dependency even without a text hook receipt.
-    consumer = runtime / 'runtime/src/render/gpu/hwdraw.cpp'
-    if not consumer.exists():
-        consumer.parent.mkdir(parents=True, exist_ok=True)
-        consumer.write_text('#include "at1_native_ui_bridge.hpp"\n')
-    sources = {**module.SYSTEM_NATIVE_SOURCES,
-               **module.host_support_sources(ROOT / 'upstream/runtime')}
-    for public, staged in sources.items():
-        if public == staged:
-            continue
-        target = runtime / staged
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / public, target)
-    cmake = runtime / 'CMakeLists.txt'
-    cmake.write_text((cmake.read_text() if cmake.exists() else '') + '\n' +
-                     '\n'.join(module._NATIVE_SOURCES.direct_cmake_source(public)
-                               for public, staged in sources.items() if public == staged) + '\n')
-    return {public: module.digest(ROOT / public) for public in sources}
-
-
 @pytest.mark.parametrize('directive,message', [
     ('#include "missing.hpp"\n', 'missing quoted header'),
     ('#define HEADER "ps2/generated.hpp"\n#include HEADER\n', 'unbound macro include'),
@@ -635,8 +577,6 @@ def test_widescreen_receipt_or_source_drift_prevents_publication(build_inputs, t
 @pytest.mark.parametrize('artifact', ['binding', 'receipt', 'raw_source', 'direct_header', 'direct_system', 'direct_ui_source', 'direct_prompt_source'])
 def test_ui_bound_artifact_drift_never_publishes(build_inputs, tmp_path, monkeypatch, artifact):
     cache = build_inputs
-    stage_ru_sources(cache['runtime'])
-    stage_system_sources(cache['runtime'])
     def tamper(build, generated):
         path = {'binding': generated/'ui_text-hooks-binding.json',
                 'receipt': generated/'at1-ui-instrumentation.json',
@@ -668,10 +608,6 @@ def test_ui_bound_artifact_drift_never_publishes(build_inputs, tmp_path, monkeyp
 ])
 def test_ui_instrumenter_module_source_claim_must_match_staged_canonical_sources(build_inputs, tmp_path, monkeypatch, mode, source, change):
     cache = build_inputs
-    stage_ru_sources(cache['runtime'])
-    stage_system_sources(cache['runtime'])
-    if mode == 'name_text':
-        stage_name_sources(cache['runtime'])
     argv, events, destination, out = install_fake_windows_boundary(cache, tmp_path, monkeypatch)
     boundary = module.subprocess.run
     def drift(command, **kwargs):

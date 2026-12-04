@@ -359,8 +359,7 @@ def main():
         (out / 'frozen-source-hashes.json').write_text(json.dumps(frozen_inputs, sort_keys=True, indent=2) + '\n')
         report['frozen_source_inventory'] = bound(out / 'frozen-source-hashes.json')
         build = module(source / 'tools/build_windows.py', '_at1_source_check_build')
-        report['validated_native_sources'] = build.validate_native_sources(runtime, ui_text_hooks=True,
-            name_text_hooks=True, battle_pointer_hooks=True, texture_label_hooks=True)
+        report['validated_native_sources'] = build.validate_native_sources(runtime)
         sdk = args.sdk_root.resolve(strict=True)
         import fcntl
         native_lock = (sdk / '.at1-windows-build.lock').open('a+b')

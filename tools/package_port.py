@@ -758,7 +758,6 @@ package_native_sources = _NATIVE_SOURCES.package_native_sources
 
 
 def validate_native_sources(args, runtime: dict) -> dict:
-    _NATIVE_SOURCES.check_project_mirrors(args.project)
     build_helper().ui_layout_tools().check_generated(args.project, args.runtime_source)
     bound = verified_source_files(runtime)
     def read_runtime(name):
@@ -778,9 +777,7 @@ def validate_native_sources(args, runtime: dict) -> dict:
             fail('canonical native source missing from runtime binding: ' + staged)
         result[public] = canonical
     for public in direct:
-        if _NATIVE_SOURCES.native_mirrors(Path(public).name)[public] in bound:
-            fail('retired native runtime mirror in source binding: ' + public)
-        result[public] = digest(_NATIVE_SOURCES.direct_native_source(args.project, args.runtime_source, cmake, public))
+        result[public] = digest(_NATIVE_SOURCES.source_file(args.project, public))
     builder = build_helper()
     for name in (*(staged for public, staged in mappings.items() if public != staged),
                  *ADX_SOURCES, *builder.FMV_PRODUCER_HEADERS, *_NATIVE_SOURCES.SCENE_CAMERA_HEADERS):
@@ -1664,8 +1661,6 @@ def verify_native_profile(archive, manifest, names, required):
     provenance = manifest['provenance']
     if provenance.get('build_profile') != 'at1-native-pc-v1':
         fail('archive requires the complete native PC build profile')
-    if any(name in names for name in _NATIVE_SOURCES.RETIRED_PROJECT_MIRRORS):
-        fail('archive contains a retired project mirror of a runtime owner')
     canonical = provenance.get('canonical_native_sources', {})
     bound = verified_source_files(provenance['runtime_source'])
     mappings = package_native_sources()
@@ -1684,22 +1679,12 @@ def verify_native_profile(archive, manifest, names, required):
                 if member in names and manifest['files'][member]['sha256'] != value:
                     fail('archive canonical native source binding mismatch: ' + member)
     for public in direct:
-        staged = _NATIVE_SOURCES.native_mirrors(Path(public).name)[public]
-        if (not isinstance(canonical[public], str) or not SHA.fullmatch(canonical[public])
-                or staged in bound or 'upstream/runtime/' + staged in names):
+        if not isinstance(canonical[public], str) or not SHA.fullmatch(canonical[public]):
             fail('archive direct native source binding mismatch: ' + public)
         if manifest['kind'] == 'source':
             required.add(public)
             if public in names and manifest['files'][public]['sha256'] != canonical[public]:
                 fail('archive direct native source binding mismatch: ' + public)
-            cmake = 'upstream/runtime/CMakeLists.txt'
-            if cmake in names and _NATIVE_SOURCES.direct_cmake_source(public).encode() not in archive.read(cmake):
-                fail('archive native CMake consumer missing: ' + public)
-            if public.endswith('.inc'):
-                owner = 'native/at1_native_music.cpp'
-                marker = ('#include "' + Path(public).name + '"').encode()
-                if owner in names and archive.read(owner).splitlines().count(marker) != 1:
-                    fail('archive native audio fragment consumer missing or repeated: ' + public)
     builder = build_helper()
     for name in (*builder.FMV_PRODUCER_HEADERS, *_NATIVE_SOURCES.SCENE_CAMERA_HEADERS):
         value = bound.get(name)

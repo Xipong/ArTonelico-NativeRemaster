@@ -263,7 +263,7 @@ def test_real_source_runner_production_chain(tmp_path):
     obj.mkdir(); out.mkdir()
     native = {'build_profile': 'at1-native-pc-v1', 'elf_sha256': aot['elf_sha256'],
               'resource_manifest': build.resource_manifest_binding(project),
-              'canonical_native_sources': build.validate_native_sources(runtime, texture_label_hooks=True)}
+              'canonical_native_sources': build.validate_native_sources(runtime)}
     final = runner.instrument_sources(build, project, runtime, raw, elf, obj, out, native)
     for mode, filename in build.NATIVE_TRANSFORMS:
         hooks = native[mode + '_hooks']

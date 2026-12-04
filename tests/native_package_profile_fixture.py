@@ -109,7 +109,7 @@ def install(test, port, project, put, json_put):
     put(test.runtime, 'CMakeLists.txt', '# complete synthetic native source inventory\n' +
         '\n'.join(sorted({n for n in (*(path for public, path in mappings.items() if public != path), *build.ADX_SOURCES)
                           if n.endswith('.cpp') or n == 'runtime/src/render/gpu/hwdraw.wgsl'}
-                         | {build._NATIVE_SOURCES.direct_cmake_source(public) for public in direct})) + '\n')
+                         | {"${AT1_NATIVE_SOURCE_DIR}/" + Path(public).name for public in direct if public.endswith(".cpp")})) + '\n')
     test.native_receipt['canonical_native_sources'] = {name: port.digest(test.project / name) for name in (*mappings, *direct)}
     test.native_receipt['entrypoint_source_files'] = {name: port.digest(test.project / name) for name in port.EMBEDDED_ENTRY_SOURCES}
     fonts = build.font_profile_tools()

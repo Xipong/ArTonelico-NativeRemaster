@@ -131,7 +131,7 @@ def prepare_notices(root, output, prepare):
 def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings, cache, optimization=None):
     helpers=build_helpers()
     from build_windows import bootstrap_entries,retail_aot_args,run_native_stage,NATIVE_TRANSFORMS,NATIVE_API_TRANSFORMS,font_profile_tools,build_optimization_tools
-    from native_sources import direct_native_source
+    from native_sources import source_file
     from source_tree_binding import capture
     optimization=optimization or build_optimization_tools().Optimization()
     llvm,cc,cmake,ninja,sdl=(sdk[name] for name in ('llvm','cc','cmake','ninja','sdl'))
@@ -144,8 +144,7 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     font_reader=Path(font_tools.READER).name
     reader_sha=native_binding['files'].get(font_reader)
     if reader_sha:
-        cmake_source=(runtime_source/'CMakeLists.txt').read_text(encoding='utf-8')
-        reader=direct_native_source(src,runtime_source,cmake_source,font_tools.READER)
+        reader=source_file(src,font_tools.READER)
         if digest(reader)!=reader_sha:
             raise ValueError('font profile canonical source binding mismatch')
     font_assets=font_tools.admit(src) if reader_sha else None
@@ -306,8 +305,7 @@ def main():
     sys.path.insert(0,str(src/'tools'))
     from ci_vulkan_notices import prepare as prepare_vulkan_notices
     from build_windows import validate_native_sources
-    validate_native_sources(src/'upstream/runtime',ui_text_hooks=True,name_text_hooks=True,
-                            battle_pointer_hooks=True,texture_label_hooks=True)
+    validate_native_sources(src/'upstream/runtime')
     total_started=time.perf_counter();started=total_started;timings={};cache={'enabled':not a.no_build_cache}
     (out/'notices').mkdir()
     with helpers.Workspace(cache_root/'sdk',{'dependencies':dependency_key()}) as sdk_workspace:
