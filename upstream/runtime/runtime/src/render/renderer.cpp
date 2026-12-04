@@ -1483,15 +1483,6 @@ struct QueuedPicture {
     DisplayPicture scanout;
     ::at1::camera::AspectRatio next_scene_aspect;
 };
-// Decompose the conversion so the EE cycle count can never overflow a
-// multiplication by one billion. Unrepresentable time disables motion only.
-std::int64_t source_time_ns(std::uint64_t cycles) noexcept {
-    constexpr std::uint64_t second=1'000'000'000;
-    static_assert(kEeClock<=UINT64_MAX/second);
-    const auto fraction=(cycles%kEeClock)*second/kEeClock;
-    const auto seconds=cycles/kEeClock;
-    return seconds>(INT64_MAX-fraction)/second ? -1 : std::int64_t(seconds*second+fraction);
-}
 // EE only. Guest clocks are serialized; this host generation never is.
 struct SourceAspectTimeline {
     std::uint64_t sealed_frame{};
@@ -1511,7 +1502,8 @@ std::uint32_t reset_source_timeline(std::uint64_t next_frame) {
         throw std::runtime_error("invalid native presentation timeline start");
     g_source_aspect.sealed_frame=0;
     g_source_aspect.queued_aspect=0;
-    return ++g_source_aspect.generation;
+    scene_source::visual_epoch=++g_source_aspect.generation;
+    return g_source_aspect.generation;
 }
 
 std::uint32_t present_frame() { return g_source_frame.token; }
@@ -1557,15 +1549,17 @@ static std::uint32_t submit_source_aspect(std::uint64_t frame) {
     // may queue a 4:3 surface while the host normalizes clicks for 16:9.
     const bool pointer_viewport_matches = native_pointer_viewport_matches(
         g_options.widescreen, wide.enabled(), queued_aspect);
-    native_pointer_submitted(frame,pointer_viewport_matches,
-        host_presentation::source_edge.motion_timing(frame).playout_ticks);
+    native_pointer_submitted(frame,pointer_viewport_matches,1);
     return queued_aspect;
 }
 
 static void stamp_direct_present() {
     const auto frame = frame_count();
     const auto aspect = submit_source_aspect(frame);
-    g_source_frame = {static_cast<std::uint32_t>(frame),g_source_aspect.generation};
+    g_source_frame = {static_cast<std::uint32_t>(frame),g_source_aspect.generation,
+        scene_source::source_time_ns(ps2::now(),kEeClock),
+        std::chrono::duration_cast<std::chrono::nanoseconds>(host_presentation::Clock::now().time_since_epoch()).count(),
+        1'000'000'000/(g_options.pal ? 50 : 60)};
     session_timing::session.ready(g_source_frame.token, g_source_frame.epoch);
     session_timing::session.published(g_source_frame.token, g_source_frame.epoch);
     session_timing::session.received(g_source_frame.token, g_source_frame.epoch);
@@ -1578,7 +1572,13 @@ void post_present() {
     const auto frame = frame_count();
     const auto queued_aspect = submit_source_aspect(frame);
     const auto movie = at1_widescreen::session().take_movie_packet();
-    const scene_source::Frame source{static_cast<std::uint32_t>(frame),g_source_aspect.generation,source_time_ns(ps2::now())};
+    const auto &stamp=host_presentation::source_stamp;
+    const auto host=stamp.token==frame ? stamp.deadline : host_presentation::Clock::now();
+    const auto period=stamp.token==frame ? stamp.period : std::chrono::nanoseconds(1'000'000'000/(g_options.pal ? 50 : 60));
+    const scene_source::Frame source{static_cast<std::uint32_t>(frame),g_source_aspect.generation,
+        scene_source::source_time_ns(ps2::now(),kEeClock),
+        std::chrono::duration_cast<std::chrono::nanoseconds>(host.time_since_epoch()).count(),
+        std::chrono::duration_cast<std::chrono::nanoseconds>(period).count()};
     const QueuedPicture picture{source,display_picture(),::at1::camera::latch_aspect()};
     session_timing::session.ready(source.token, source.epoch);
     {
@@ -1589,12 +1589,7 @@ void post_present() {
     session_timing::session.published(source.token, source.epoch);
     hitch_history::observe(hitch_history::Counter::source_publish, source.token);
     ++g_published_sources;
-    for (auto received = g_received_sources.load(std::memory_order_acquire);
-         g_published_sources - received > 2; received = g_received_sources.load(std::memory_order_acquire)) {
-        tail_trace::Scope span("ee-ack-wait", frame, g_published_sources-2, received);
-        const hitch_history::Scope wait("source-receipt-wait", "ee", frame, g_published_sources-2, received);
-        queue::wait(g_received_sources, received);
-    }
+
 }
 
 Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_present, double budget_ms) {
@@ -1602,8 +1597,6 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
     // A diagnostic selected the exact retained source. Yield to the host's
     // ordinary deadline pump before later screen/display work can replace it.
     if (gpu_on() && gpu::capture_source_pending()) return Rendered::busy;
-    static host_presentation::SourceTurn source_turn; // one render owner
-    std::optional<gpu::PreparedOriginal> original_before_work;
     queue::Header h;
     const std::uint8_t *payload = nullptr;
     const auto start = std::chrono::steady_clock::now();
@@ -1623,36 +1616,6 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
         if (n > 1 && std::chrono::duration<double, std::milli>(now - start).count() >= budget_ms) return Rendered::busy;
         // An atomic native draw can cross the source deadline even when it
         // is the first item in the slice. Interpolation also has exact originals.
-        if (const bool motion=host_presentation::source_edge.motion_hz()!=0;
-            (h.type == queue::kWorldScene || h.type == queue::kAuthoredScene || h.type == queue::kNativeUi ||
-             (motion && h.type==queue::kPresent)) &&
-            (motion || host_presentation::source_edge.original_clocked())) {
-            if (!original_before_work) original_before_work = gpu::prepared_original();
-            const auto &original = *original_before_work;
-            if (original.token) {
-                using Turn = host_presentation::SourceTurn::WorkTurn;
-                const auto turn = source_turn.before_work(original.token, original.deadline, now,
-                    queue::render().producer_waiting_for_space());
-                if (turn == Turn::wait) return Rendered::source_turn;
-                if (turn == Turn::present) return Rendered::busy;
-            }
-        }
-        if (h.type == queue::kPresent && gpu::hold_for_canonical_present()) return Rendered::busy;
-        // Keep the future marker at the head, before the next scene seal can replace the
-        // eligible predecessor. Return to the normal host pump, not an EE
-        // fence, capture hold, sleep or new presentation slot.
-        const auto world_draws=h.type==queue::kPresent && host_presentation::source_edge.original_clocked()
-            ? gpu::pending_world_draws() : 0;
-        bool exact_original=false;
-        if (h.type == queue::kPresent && gpu::pending_source_precedes(h.arg0,&exact_original)) {
-            const auto original_due=host_presentation::source_edge.original_clocked()
-                ? gpu::scheduled_source_deadline() : host_presentation::Clock::time_point{};
-            const auto now=std::chrono::steady_clock::now();
-            const auto forecast=exact_original && !queue::render().producer_waiting_for_space() ? world_draws : 0;
-            if (source_turn.yield(h.arg0,g_options.pal ? 50 : 60,now,original_due,forecast))
-                return source_turn.clocked_deadline()>now ? Rendered::source_turn : Rendered::busy;
-        }
-        if (h.type != queue::kPresent && gpu::pending_midpoint_turn()) return Rendered::busy;
         bool presented = false;
         hitch::Clock::time_point step_start{};
         double step_cpu = 0;
@@ -1725,12 +1688,9 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
                 g_present_aspect = aspect == 1 ? 0 : aspect == 2 ? 1 : -1;
                 g_present_movie = (h.arg1 & 4u) != 0;
             }
-            const auto seal_begin=world_draws>=128 ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             on_present(picture.scanout);
             draw_trace::seal_source(h.arg0);
             last_draw_seal=h.arg0;
-            if (world_draws>=128)
-                source_turn.observe_world_seal(h.arg0,world_draws,std::chrono::steady_clock::now()-seal_begin);
             presented = true;
             break;
         }

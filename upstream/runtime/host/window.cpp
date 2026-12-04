@@ -939,7 +939,6 @@ bool set_player_video(const host_settings::Video &target,std::string &error) {
     if(!g_window){error="no game window";return false;}
     try{(void)at1_player_settings::video_patch(target);}catch(const std::exception &e){error=e.what();return false;}
     const auto before=g_live_video;
-    host_presentation::source_edge.configure_motion(0); // drawable/settings transaction
     static bool window_state_uncertain=false;
     const bool client_change=target.width!=before.width||target.height!=before.height;
     if(!g_gpu_present && (target.render_percent!=before.render_percent||
@@ -990,7 +989,6 @@ bool set_player_video(const host_settings::Video &target,std::string &error) {
     }
     window_state_uncertain=false;
     host_presentation::boundary.configure(target.fps);
-    host_presentation::set_interpolation_hz(target.interpolation_hz);
     g_cursor.set_scale(target.cursor);g_cursor.update(g_window);
     // Only request callback-owned changes after fallible window/GPU operations.
     // Preview cancellation/timeout uses this same setter and restores audio too.
@@ -999,7 +997,6 @@ bool set_player_video(const host_settings::Video &target,std::string &error) {
     // Store only the values consumed by this live transaction.
     g_live_video.width=target.width;g_live_video.height=target.height;g_live_video.fullscreen=target.fullscreen;
     g_live_video.fps=target.fps;g_live_video.cursor=target.cursor;
-    g_live_video.interpolation_hz=target.interpolation_hz;
     g_live_video.render_percent=target.render_percent;g_live_video.present_mode=target.present_mode;
     g_live_video.frame_latency=target.frame_latency;
     if(target.audio_mode>=0)g_live_video.audio_mode=target.audio_mode;
@@ -1235,7 +1232,6 @@ ps2::at1_system_menu::HostView system_settings_view() {
     result.next_installed_soundtrack = video.soundtrack == Soundtrack::installed;
     result.soundtrack_pending = video.soundtrack != g_settings.boot.soundtrack;
     result.render_percent=video.render_percent;
-    result.interpolation_hz=video.interpolation_hz;
     result.width=video.width; result.height=video.height; result.fullscreen=video.fullscreen;
     // Before applying a fullscreen draft there is no fullscreen drawable to
     // report. Auto is more honest than the windowed restore size or a guessed
@@ -1390,7 +1386,7 @@ void service_system_settings() {
                     else if(!(accepted=host_settings::step_language(g_settings.draft,g_settings.russian_available)))
                         g_settings.note="Russian package unavailable";
                     else g_settings.note.clear();
-                } else if(advanced_field&&(!g_system_advanced || (request.command==page::Command::interpolation_hz ? !g_system_audio : g_system_audio)))g_settings.note="Open Advanced display first.";
+                } else if(advanced_field&&(!g_system_advanced || g_system_audio))g_settings.note="Open Advanced display first.";
                 else if(audio_field&&(!g_system_audio||g_system_advanced))g_settings.note="Open Audio settings first.";
                 else {
                     // Homogeneous draft edits share one member/choice dispatch;
@@ -1405,7 +1401,6 @@ void service_system_settings() {
                     static const std::array adjustments{
                         Adjustment{page::Command::present_mode,&host_settings::Video::present_mode,modes,true},
                         Adjustment{page::Command::frame_latency,&host_settings::Video::frame_latency,latencies,true},
-                        Adjustment{page::Command::interpolation_hz,&host_settings::Video::interpolation_hz,at1_player_settings::interpolation_rates},
                         Adjustment{page::Command::audio_mode,&host_settings::Video::audio_mode,binary},
                         Adjustment{page::Command::background_audio,&host_settings::Video::audio_background,binary},
                         Adjustment{page::Command::audio_buffer,&host_settings::Video::audio_buffer,at1_player_settings::audio_buffers},
@@ -1510,135 +1505,43 @@ void menu_show_again() {
     g_menu_redraw = false;
 }
 
+void service_gpu_presentation([[maybe_unused]] bool idle = true,
+                              [[maybe_unused]] ps2::tail_trace::WindowPresentTrace *trace = nullptr,
+                              [[maybe_unused]] bool pre = false) {
 #ifdef PS2_GPU
-struct WindowMotion {
-    std::uint64_t before{}, after{};
-    unsigned consumed{};
-    host_presentation::Clock::time_point retry{};
-};
-WindowMotion g_window_motion;
-
-struct MotionWork {
-    ps2::renderer::gpu::ScheduledMotionSlot slot{};
-    host_presentation::Clock::time_point wake{};
-    bool owns_interval{};
-    bool adaptive{};
-};
-
-MotionWork next_motion_work(host_presentation::Clock::time_point now) {
-    namespace hp = host_presentation;
-    const int hz = hp::source_edge.motion_hz();
-    if (!hz) { g_window_motion = {}; return {}; }
-    const auto pair = ps2::renderer::gpu::scheduled_motion_pair();
-    const bool adaptive=pair.midpoint!=hp::Clock::time_point{};
-    if (!pair.before || !pair.after ||
-        hp::source_edge.motion_deadline(pair.before) != pair.before_deadline ||
-        hp::source_edge.motion_deadline(pair.after) != pair.after_deadline ||
-        now >= pair.after_deadline) return {};
-    for (unsigned i=0;i<pair.held_deadlines.size();++i)
-        if (pair.held_deadlines[i]!=hp::Clock::time_point{} &&
-            hp::source_edge.motion_deadline(pair.before+i+1)!=pair.held_deadlines[i]) return {};
-    auto &turn = g_window_motion;
-    if (pair.before != turn.before || pair.after != turn.after) turn = {pair.before,pair.after};
-    const auto window = adaptive ? (!turn.consumed && now<pair.midpoint_expires ?
-        hp::MotionWindow{pair.midpoint,pair.midpoint_expires,1} : hp::MotionWindow{}) :
-        hp::motion_window(hz,pair.before_deadline,pair.after_deadline,pair.shown,now,turn.consumed,pair.held_deadlines);
-    if (!window.ordinal) return {{},{},true};
-    const auto lead = adaptive ? hp::slow_motion_record_lead : hp::motion_record_lead;
-    return {{pair.before, pair.after, window.deadline, window.expires, static_cast<unsigned>(hz), window.ordinal},
-            std::max(window.deadline - lead, turn.retry), true, adaptive};
-}
-#endif
-
-void service_gpu_presentation([[maybe_unused]] bool allow_repeat = true, [[maybe_unused]] ps2::tail_trace::WindowPresentTrace *trace = nullptr, [[maybe_unused]] bool pre = false) {
-#ifdef PS2_GPU
-    if (g_scheduled_gpu) {
-        using ps2::tail_trace::WindowDecision;
-        const auto begin = trace ? ps2::tail_trace::Clock::now() : ps2::tail_trace::Clock::time_point{};
-        const auto observe = [&](WindowDecision result) {
-            if (!trace) return;
-            const auto marker = ps2::picture_frame();
-            const auto deadline = ps2::tail_trace::includes(marker) ? host_presentation::boundary.deadline()
-                                                                       : host_presentation::Clock::time_point{};
-            trace->decision(marker,pre,result,allow_repeat,begin,deadline);
-        };
-        if (!g_window || (SDL_GetWindowFlags(g_window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN))) {
-            ps2::renderer::gpu::suspend_presentation(); // no ACK resurrection when restored
-            observe(WindowDecision::hidden);
-            return;
-        }
-        using ps2::renderer::gpu::PictureAdmission;
-        const auto attempt = [&](bool repeat, const ps2::renderer::gpu::ScheduledMotionSlot *slot = nullptr) {
-            const auto admission = ps2::renderer::gpu::present_scheduled_picture(repeat,g_menu_redraw,slot);
-            switch (admission) {
-            case PictureAdmission::no_work: observe(WindowDecision::no_work); break;
-            case PictureAdmission::deferred: observe(WindowDecision::deferred); break;
-            case PictureAdmission::pending: observe(WindowDecision::pending); break;
-            case PictureAdmission::completed:
-                g_menu_redraw = false;
-                observe(WindowDecision::submitted);
-                break;
-            case PictureAdmission::rejected: observe(WindowDecision::rejected); break;
-            }
-            return admission;
-        };
-        const bool available = ps2::renderer::gpu::scheduled_picture_available();
-        if (available && (g_menu_redraw || ps2::renderer::gpu::scheduled_picture_needs_present())) {
-            // A prepared original owns first refusal on its source clock.
-            // Other pictures still wait for the ordinary surface cap.
-            const auto original_due=host_presentation::source_edge.original_clocked()
-                ? ps2::renderer::gpu::scheduled_source_deadline() : host_presentation::Clock::time_point{};
-            const bool ready=original_due==host_presentation::Clock::time_point{}
-                ? host_presentation::boundary.ready() : host_presentation::Clock::now() >= original_due;
-            if (ready) attempt(false);
-            else observe(WindowDecision::capped);
-            return;
-        }
-        // A busy source queue suppresses idle repeats, not an already sealed
-        // pose with a held successor. The GPU owner still checks both fences,
-        // spare capacity and the endpoint deadline before doing any work.
-        if (!g_menu_redraw && ((!pre && allow_repeat) || (!available && host_presentation::source_edge.motion_hz()))) {
-            const auto now = host_presentation::Clock::now();
-            const auto next_source = ps2::renderer::gpu::scheduled_source_deadline();
-            if (next_source != host_presentation::Clock::time_point{} && now >= next_source) {
-                observe(WindowDecision::deferred);
-                return; // source is due but still owns an unresolved gate / handoff
-            }
-            const auto work = next_motion_work(now);
-            if (pre && !work.adaptive) return; // pre-work turns are only for a sealed slow midpoint
-            if (work.owns_interval) {
-                if (work.slot.ordinal && now >= work.wake) {
-                    const auto outcome = attempt(false,&work.slot); // never turn an expired/refused pose into a repeat
-                    if (outcome == PictureAdmission::completed || outcome == PictureAdmission::rejected)
-                        g_window_motion.consumed = work.slot.ordinal;
-                    g_window_motion.retry = now + std::chrono::microseconds(250);
-                } else observe(WindowDecision::no_work);
-                return;
-            }
-            if (next_source != host_presentation::Clock::time_point{}) {
-                observe(WindowDecision::no_work);
-                return; // spare capacity remains with the waiting source, not an old repeat
-            }
-        }
-        if (!available) observe(WindowDecision::unavailable);
-        else if (!allow_repeat || !ps2::renderer::gpu::scheduled_repeat_due()) observe(WindowDecision::no_work);
-        else if (!host_presentation::boundary.ready()) observe(WindowDecision::capped);
-        else attempt(true);
+    if (!g_scheduled_gpu) return;
+    using ps2::tail_trace::WindowDecision;
+    const auto begin = trace ? ps2::tail_trace::Clock::now() : ps2::tail_trace::Clock::time_point{};
+    const auto observe = [&](WindowDecision result) {
+        if (trace) trace->decision(ps2::picture_frame(),pre,result,idle,begin,
+                                   host_presentation::boundary.deadline());
+    };
+    if (!g_window || (SDL_GetWindowFlags(g_window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN))) {
+        ps2::renderer::gpu::suspend_presentation();
+        observe(WindowDecision::hidden);
+        return;
+    }
+    if (!ps2::renderer::gpu::scheduled_picture_available()) {
+        observe(WindowDecision::unavailable);
+        return;
+    }
+    if (!host_presentation::boundary.ready()) {
+        observe(WindowDecision::capped);
+        return;
+    }
+    using ps2::renderer::gpu::PictureAdmission;
+    switch (ps2::renderer::gpu::present_scheduled_picture(g_menu_redraw)) {
+    case PictureAdmission::no_work: observe(WindowDecision::no_work); break;
+    case PictureAdmission::deferred: observe(WindowDecision::deferred); break;
+    case PictureAdmission::pending: observe(WindowDecision::pending); break;
+    case PictureAdmission::completed:
+        g_menu_redraw = false;
+        observe(WindowDecision::submitted);
+        break;
+    case PictureAdmission::rejected: observe(WindowDecision::rejected); break;
     }
 #endif
 }
-
-#ifdef PS2_GPU
-// A sealed slow midpoint may use a spare turn before the next native source.
-// Mandatory source deadlines retain their existing priority.
-void service_midpoint_before_native(ps2::tail_trace::WindowPresentTrace *trace) {
-    if (g_menu_redraw) return;
-    const auto now=host_presentation::Clock::now();
-    const auto work=next_motion_work(now);
-    if (!work.slot.ordinal) return;
-    if (work.adaptive && now>=work.wake) service_gpu_presentation(false,trace,true);
-}
-#endif
 
 bool capture_holds_source() {
 #ifdef PS2_GPU
@@ -1651,28 +1554,8 @@ bool capture_holds_source() {
 int presentation_wait_timeout() {
     if (!g_window || (SDL_GetWindowFlags(g_window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN))) return 4;
 #ifdef PS2_GPU
-    if (g_scheduled_gpu) {
-        namespace hp = host_presentation;
-        const auto now = hp::Clock::now();
-        const auto slice = [now](hp::Clock::time_point target) {
-            if (target == hp::Clock::time_point{}) return 4;
-            return int(std::clamp(std::chrono::duration_cast<std::chrono::milliseconds>(target - now).count(),
-                                  std::chrono::milliseconds::rep{0}, std::chrono::milliseconds::rep{4}));
-        };
-        const auto available = ps2::renderer::gpu::scheduled_picture_available();
-        if (available && (g_menu_redraw || ps2::renderer::gpu::scheduled_picture_needs_present())) {
-            const auto original_due=hp::source_edge.original_clocked()
-                ? ps2::renderer::gpu::scheduled_source_deadline() : hp::Clock::time_point{};
-            return original_due==hp::Clock::time_point{} ? hp::boundary.wait_timeout_ms(4,now) : slice(original_due);
-        }
-        const auto motion = next_motion_work(now);
-        const auto next_source = ps2::renderer::gpu::scheduled_source_deadline();
-        const auto timeout = next_source > now ? slice(next_source) : 4;
-        if (motion.owns_interval) return std::min(timeout,slice(motion.wake));
-        if (next_source == hp::Clock::time_point{} && available && ps2::renderer::gpu::scheduled_repeat_due())
-            return hp::boundary.wait_timeout_ms(timeout,now);
-        return timeout;
-    }
+    if (g_scheduled_gpu && ps2::renderer::gpu::scheduled_picture_available())
+        return host_presentation::boundary.wait_timeout_ms(4);
 #endif
     return 4;
 }
@@ -1681,7 +1564,6 @@ void open_menu(const char *why) {
 
     if (g_menu.is_open()) return;
     if (!reset_system_settings()) return;
-    host_presentation::source_edge.configure_motion(0);
     reload_keys_if_changed();
     g_note_text.clear();
     g_key_note.clear();
@@ -2221,7 +2103,6 @@ void poll() {
             if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_RESIZED ||
                 e.window.event == SDL_WINDOWEVENT_MINIMIZED || e.window.event == SDL_WINDOWEVENT_HIDDEN ||
                 e.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED)
-                host_presentation::source_edge.configure_motion(0);
             // A window notice is not a gameplay suspension. Publishing a
             // transient false here retires the ACK and any queued click even
             // for ENTER/EXPOSED. State handles actual focus/geometry changes.
@@ -2272,7 +2153,6 @@ void poll() {
             if (e.key.keysym.scancode == SDL_SCANCODE_F2) cycle_look();
             if (e.key.keysym.scancode == SDL_SCANCODE_F5) request_quick(ps2::QuickKey::save);
             else if (e.key.keysym.scancode == SDL_SCANCODE_F8 || e.key.keysym.scancode == SDL_SCANCODE_F9) {
-                host_presentation::source_edge.configure_motion(0);
                 request_quick(e.key.keysym.scancode == SDL_SCANCODE_F8 ? ps2::QuickKey::load : ps2::QuickKey::report);
             }
         }
@@ -2362,47 +2242,19 @@ void wait_until(std::uint64_t target) {
                                                SDL_Delay, std::this_thread::yield);
 }
 
-#ifdef PS2_GPU
-bool wait_for_original_deadline(bool held_marker, std::uint32_t observed_wake) {
-    namespace hp = host_presentation;
-    using namespace std::chrono_literals;
-    const bool clocked=hp::source_edge.original_clocked();
-    const bool held_motion=held_marker && hp::source_edge.motion_hz()!=0;
-    if ((!clocked && !held_motion) ||
-        ps2::render_wake_ticket()!=observed_wake) return false;
-    namespace gpu = ps2::renderer::gpu;
-    // The protected turn also accounts for the presentation cap, which can
-    // still be closed after the original's motion stamp has passed.
-    const auto deadline=held_motion ? gpu::prepared_original().deadline : gpu::scheduled_source_deadline();
-    const auto now=hp::Clock::now();
-    const auto remaining=deadline-now;
-    // Switch before the short millisecond ring wait can overshoot an exact
-    // original. A queued marker needs short slices even when further away.
-    if (remaining<=hp::Clock::duration{} || (!held_marker && remaining>6ms) ||
-        ps2::render_wake_ticket()!=observed_wake) return false;
-    // Keep polling SDL during idle waits and checking ring pressure behind a held marker.
-    const auto limit=clocked && !held_marker ? 4ms : 2ms;
-    const auto slice=std::min(remaining,std::chrono::duration_cast<hp::Clock::duration>(limit));
-    return ps2::wait_render_deadline(now+slice,observed_wake,held_marker,clocked);
-}
-#endif
-
 // Optional clock-paced source staging. The target already belongs to the EE
 // wait. Publish it before the exact queued marker, without moving that wait.
 struct TimedSourcePost {
     using Clock = std::chrono::steady_clock;
-    std::uint64_t source, epoch;
+    std::uint64_t source;
     Clock::time_point &begin, &end;
 
-    void post(std::uint64_t target = 0, std::uint64_t frequency = 0, bool clock_only_wait = false) const {
-        if (frequency) {
-            const auto natural = host_simulation::observe_deadline(target, frequency,
-                SDL_GetPerformanceCounter, Clock::now);
-            const auto nominal = std::chrono::ceil<Clock::duration>(std::chrono::seconds(1)) /
-                                 host_simulation::Clock::source_hz(ps2::g_options.pal);
-            const auto observed=host_presentation::source_edge.motion_hz()==360 ? Clock::now() : Clock::time_point{};
-            host_presentation::source_edge.time_motion_source(epoch, source, natural, nominal, observed, clock_only_wait);
-        }
+    void post(std::uint64_t target = 0, std::uint64_t frequency = 0, [[maybe_unused]] bool clock_only_wait = false) const {
+        const auto natural = frequency ? host_simulation::observe_deadline(target, frequency,
+            SDL_GetPerformanceCounter, Clock::now) : Clock::now();
+        const auto nominal = std::chrono::ceil<Clock::duration>(std::chrono::seconds(1)) /
+                             host_simulation::Clock::source_hz(ps2::g_options.pal);
+        host_presentation::source_stamp = {source,natural,nominal};
         begin = Clock::now();
         {
             const ps2::hitch_history::Scope post("source-post", "ee", source);
@@ -3106,7 +2958,6 @@ bool open_window(bool fullscreen) {
     g_settings.current.wall_textures = at1_player_settings::wall_textures(ps2::os::env("PS2_PLAYER_WALL_TEXTURES"));
     g_settings.current.soundtrack = at1_player_settings::soundtrack(ps2::os::env("PS2_PLAYER_SOUNDTRACK"));
     g_settings.current.fps=present_fps;g_settings.current.cursor=cursor_scale;
-    g_settings.current.interpolation_hz=host_presentation::interpolation_hz();
     g_settings.current.audio_mode=ps2::os::env("PS2_AUDIO_STRETCH")=="0"?1:0;
     g_settings.current.audio_device=ps2::os::env("PS2_AUDIO_DEVICE");
     try{at1_player_settings::valid_audio_device(g_settings.current.audio_device);g_settings.current.audio_device_known=true;}catch(...){g_settings.current.audio_device_known=false;}
@@ -3389,7 +3240,7 @@ static void report_presentation_statistics() {
         auto *file=ps2::os::open(scene_path,"wx"); // never replace an existing file
         bool ok=file && ps2::at1_scene_capture::write_report(file);
         if(file && std::fclose(file))ok=false;
-        std::fprintf(stderr,"[scene-capture] %s; original raster fallback, interpolation disabled\n",ok?"observation saved":"cannot save new observation file");
+        std::fprintf(stderr,"[scene-capture] %s; exact authored-time capture\n",ok?"observation saved":"cannot save new observation file");
     }
     const auto s = host_presentation::boundary.snapshot();
     std::fprintf(stderr, "[window-stats] ee=%llu presents=%llu failed=%llu capped=%llu intervals=%llu interval_total_ms=%.3f p95_ms=%.3f max_ms=%.3f median_ms=%.3f p99_ms=%.3f recent_intervals=%zu session_max_ms=%.3f\n",
@@ -3403,14 +3254,12 @@ static void report_presentation_statistics() {
                      static_cast<unsigned long long>(s.deadline_resyncs));
 }
 
-static void report_presentation_settings(bool motion_session) {
+static void report_presentation_settings() {
     const int display=g_window ? SDL_GetWindowDisplayIndex(g_window) : -1;
     SDL_DisplayMode display_mode{};
     const int display_hz=display>=0 && SDL_GetCurrentDisplayMode(display,&display_mode)==0 ? display_mode.refresh_rate : 0;
-    const int requested_motion=host_presentation::interpolation_hz();
-    std::fprintf(stderr,"[present-settings] requested_cap=%d requested_motion_hz=%d motion_grid_hz=%d desktop_mode_hz=%d\n",
-        g_live_video.fps,requested_motion,motion_session ? host_presentation::boundary.effective_motion_rate(requested_motion) : 0,
-        display_hz);
+    std::fprintf(stderr,"[present-settings] requested_cap=%d desktop_mode_hz=%d owner_history_ticks=1\n",
+                 g_live_video.fps,display_hz);
 }
 
 int run_window(const std::function<int()> &emulate) {
@@ -3442,10 +3291,10 @@ int run_window(const std::function<int()> &emulate) {
     g_scheduled_gpu = threads;
     ps2::renderer::gpu::set_scheduled_presentation(g_scheduled_gpu,ps2::wake_render_thread);
 #endif
-    std::fprintf(stderr, "[present] scheduling=%s; repeats are native presents, not new game pictures\n",
-                 g_scheduled_gpu ? "independent Vulkan deadline" : "source-bound capture");
+    std::fprintf(stderr, "[present] scheduling=%s; EE and display clocks are independent\n",
+                 g_scheduled_gpu ? "continuous visual scene" : "deterministic source capture");
     if (!threads) {
-        report_presentation_settings(false);
+        report_presentation_settings();
         ps2::g_options.on_vblank = on_vblank;
         int result = emulate();
         if (!write_closing_native_snapshot() && result == 0) result = 1;
@@ -3462,47 +3311,22 @@ int run_window(const std::function<int()> &emulate) {
         host_presentation::finish_source_ack_route();
         return result;
     }
-    // Keep presentation on the simulation edge. On Windows, the renderer
-    // can prepare that source while the simulation waits for the same edge.
-    // Unpaced, device-clock and exact diagnostic paths never defer a source.
-    const bool align_source_clock = g_scheduled_gpu && !drain_diagnostic_sources && !no_limit() && !audio_paced();
-    const bool motion_session = align_source_clock && ps2::os::env("PS2_SCENE_CAPTURE").empty();
-    [[maybe_unused]] const unsigned motion_playout_ticks = ps2::os::env("AT1_MOTION_TWO_TICKS_QA")=="1"
-        ? 2 : host_presentation::max_motion_playout_ticks;
-#ifdef _WIN32
-    const bool prepare_source_early = align_source_clock;
-#else
-    constexpr bool prepare_source_early = false;
-#endif
-    if (prepare_source_early) std::fputs("[pace] preparing source images before their display edge\n",stderr);
-    ps2::g_options.on_vblank = [align_source_clock, stage_on_edge=prepare_source_early] {
+    // The host may receive a scene before its paced EE edge. Only its time
+    // mapping crosses threads; simulation waits are unchanged and render
+    // frequency never decides which EE tick may execute next.
+    ps2::g_options.on_vblank = [] {
         host_presentation::boundary.ee_vblank();
         const auto pace_begin = WaitLog::Clock::now();
-        const auto epoch = host_presentation::source_edge.timing_epoch();
-        const bool staged = stage_on_edge || epoch;
-        if (align_source_clock && !staged) pace();
-        const auto source = staged ? ps2::frames_run() : 0;
-        if (source) host_presentation::source_edge.defer(source);
-        auto t0 = WaitLog::Clock::now(), t1 = t0;
-        const TimedSourcePost post{source, epoch, t0, t1};
-        if (source && epoch) pace(&post);
-        else {
-            post.post();
-            if (!align_source_clock || staged) pace();
-        }
-        const double sound_ms = align_source_clock && !staged
-            ? std::chrono::duration<double, std::milli>(t0 - pace_begin).count() : WaitLog::ms(t1);
-        const bool released = host_presentation::source_edge.release(source);
-        const bool trace_edge = released && ps2::tail_trace::includes(source);
-        const auto released_at = trace_edge ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
-        if (released) ps2::wake_render_thread();
-        if (ps2::tail_trace::range().first) {
-            const auto frame=ps2::frames_run();
-            if (ps2::tail_trace::includes(frame)) ps2::tail_trace::event("ee-vblank",frame,0,0,t0,t1);
-            // End at gate release, not the window's later wake or native ACK.
-            if (trace_edge) ps2::tail_trace::event("ee-source-edge",source,0,0,t1,released_at);
-        }
-        ps2::hitch_history::observe(ps2::hitch_history::Counter::ee, ps2::frames_run());
+        const auto source = ps2::frames_run();
+        auto t0 = pace_begin, t1 = t0;
+        const TimedSourcePost post{source,t0,t1};
+        pace(&post);
+        const double sound_ms = std::max(0.0,WaitLog::ms(pace_begin) -
+            std::chrono::duration<double,std::milli>(t1-t0).count());
+        ps2::wake_render_thread();
+        if (ps2::tail_trace::includes(source))
+            ps2::tail_trace::event("ee-vblank",source,0,0,t0,t1);
+        ps2::hitch_history::observe(ps2::hitch_history::Counter::ee,source);
         hold_for_menu();
         if (ps2::hitch::on()) {  // PS2_HITCH_LOG=<ms>: a frame of the emulation thread that took long, and what it waited for (docs/hitches.md)
             static auto last = WaitLog::Clock::now();
@@ -3523,7 +3347,7 @@ int run_window(const std::function<int()> &emulate) {
             g_waits.emulation_frame();
         }
     };
-    report_presentation_settings(motion_session);
+    report_presentation_settings();
     const bool trace_slow = g_scheduled_gpu && ps2::os::env("AT1_HOST_PRESENT_TAIL") == "1";
     const bool trace_window = g_scheduled_gpu && (trace_slow || ps2::tail_trace::range().first);
     const bool hitch_history = ps2::hitch_history::enabled();
@@ -3574,44 +3398,10 @@ int run_window(const std::function<int()> &emulate) {
 #ifdef PS2_GPU
         if (g_scheduled_gpu) {
             const bool visible = g_window && !(SDL_GetWindowFlags(g_window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN));
-            const auto requested_motion=host_presentation::interpolation_hz();
-            const auto hz=host_presentation::boundary.effective_motion_rate(requested_motion);
-            const bool timing = motion_session && visible && !g_menu.is_open() && !g_overlay_on &&
-                                !g_menu_redraw && ps2::renderer::gpu::has_surface();
-            const auto source_hz=host_simulation::Clock::source_hz(ps2::g_options.pal);
-            const bool clock_originals=timing && prepare_source_early && !requested_motion &&
-                g_live_video.fps==int(source_hz);
-            host_presentation::source_edge.configure_motion(timing ? hz : 0,clock_originals ? 0 : motion_playout_ticks,clock_originals);
             ps2::renderer::gpu::set_scheduled_surface_visible(visible);
-        }
-        // Once this source's simulation edge is open, try the already
-        // prepared picture before starting a potentially long native render job.
-        // A requested motion rate does not make an intermediate pose ready.
-        if (g_scheduled_gpu && !drain_diagnostic_sources && !g_menu_redraw &&
-            ps2::renderer::gpu::scheduled_picture_available() &&
-            ps2::renderer::gpu::scheduled_picture_needs_present())
+            ps2::renderer::gpu::set_visual_running(visible && !g_menu.is_open() && !g_overlay_on);
             service_gpu_presentation(false,trace_slow || trace_prior ? present_trace.get() : nullptr,true);
-        if (g_scheduled_gpu && (g_menu_redraw || (ps2::renderer::gpu::scheduled_picture_available() &&
-                                                  ps2::renderer::gpu::scheduled_picture_needs_present()))) {
-            const auto original_due=host_presentation::source_edge.original_clocked()
-                ? ps2::renderer::gpu::scheduled_source_deadline() : host_presentation::Clock::time_point{};
-            budget=original_due==host_presentation::Clock::time_point{}
-                ? host_presentation::boundary.work_budget_ms(8.0)
-                : std::clamp(std::chrono::duration<double,std::milli>(original_due-host_presentation::Clock::now()).count(),
-                             0.25,8.0);
-        } else if (g_scheduled_gpu && (host_presentation::source_edge.motion_hz() ||
-                                     host_presentation::source_edge.original_clocked())) {
-            service_midpoint_before_native(trace_slow || trace_prior ? present_trace.get() : nullptr);
-            const auto now = host_presentation::Clock::now();
-            const auto work = next_motion_work(now);
-            const auto source = ps2::renderer::gpu::scheduled_source_deadline();
-            if (source != host_presentation::Clock::time_point{})
-                budget = std::clamp(std::chrono::duration<double,std::milli>(source-now).count(),0.25,budget);
-            // Bound the queue slice by the next sealed pose. Ordinary frames
-            // keep their budget when no optional slot is available.
-            if (work.slot.ordinal) {
-                budget = std::clamp(std::chrono::duration<double,std::milli>(work.wake-now).count(),0.25,budget);
-            }
+            budget=host_presentation::boundary.work_budget_ms(8.0);
         }
 #endif
         const bool capture_held = capture_holds_source();
@@ -3631,21 +3421,15 @@ int run_window(const std::function<int()> &emulate) {
                 now - render_begin >= std::chrono::milliseconds(trace_marker ? 1 : 6))
                 present_trace->record("window-render",marker,prior_marker,static_cast<unsigned>(rendered),render_begin,now);
         }
-        service_gpu_presentation(idle,trace_slow || trace_marker ? present_trace.get() : nullptr); // only repeat when idle
+        service_gpu_presentation(idle,trace_slow || trace_marker ? present_trace.get() : nullptr);
         const auto t1 = WaitLog::Clock::now();
-        const bool held_marker=rendered==ps2::Rendered::source_turn;
-        if (idle || held_marker) {
+        if (idle) {
             window_stage("waiting for source work or the native presentation deadline");
-            const ps2::hitch_history::Scope wait("window-wait", "window", marker, observed_wake, held_marker,
+            const ps2::hitch_history::Scope wait("window-wait", "window", marker, observed_wake, 0,
                                                 std::chrono::milliseconds(1));
             const auto wait_begin = trace_slow || trace_marker ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
-#ifdef PS2_GPU
-            const bool timed=wait_for_original_deadline(held_marker,observed_wake);
-#else
-            constexpr bool timed=false;
-#endif
-            const char *wait_kind=timed ? "window-source-wait" : "window-yield";
-            if (idle && !timed) {
+            const char *wait_kind="window-yield";
+            {
                 const int timeout = presentation_wait_timeout();
                 if (timeout) {
                     wait_kind="window-wait";
@@ -3696,7 +3480,7 @@ int run_window(const std::function<int()> &emulate) {
     if (!write_closing_native_snapshot() && result == 0) result = 1;
 #ifdef PS2_GPU
     if (g_scheduled_gpu) ps2::renderer::gpu::set_scheduled_presentation(false); // drain before stats/SDL teardown
-    ps2::renderer::gpu::finish_motion_output();
+    ps2::renderer::gpu::finish_visual_output();
 #endif
     ps2::report_render_statistics();
 
