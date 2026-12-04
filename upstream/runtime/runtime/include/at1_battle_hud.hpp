@@ -126,7 +126,7 @@ bool submit_harmonics(Cpu &c,const screen_source::Draw &draw,Submit submit) {
     const auto scale=coord::source_x_scale();
     if(scale<=0.f || scale>=1.f || draw.count!=2 || !draw.textured || !draw.fixed_uv || draw.canvas || draw.paint ||
        draw.topology!=scene_source::WorldTopology::rectangle ||
-       (draw.hud && draw.hud->first.family!=::at1::hud_source::Family::source_sprite))return false;
+       draw.hud)return false;
     const auto source=detail::harmonics_source(c,draw);
     if(!source)return false;
     const auto &a=draw.vertices[0],&b=draw.vertices[1];
@@ -296,7 +296,6 @@ inline void screen(BurstFills &p,packets::Family family,std::uint64_t context,
     packets::Vertex v{};
     v.owner=p.sp;v.family=family;v.reserved=p.next++;
     v.frame=p.frame;v.epoch=p.epoch;v.display=p.display;v.scene_invocation=p.invocation;
-    v.texture=draw.texture;
     const auto position=[](const screen_source::Vertex &v) {
         return std::uint64_t(v.x)|(std::uint64_t(v.y)<<16)|(std::uint64_t(v.z)<<32);
     };

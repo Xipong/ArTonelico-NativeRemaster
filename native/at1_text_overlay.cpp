@@ -982,7 +982,6 @@ void observe_screen(const Cpu &c,screen_source::Draw &draw) {
     hud::Vertex first{};
     first.owner=balloon_draw.slot;first.family=hud::Family::dialogue_actor_tip;
     first.frame=balloon_draw.source;first.epoch=balloon_draw.timeline;first.scene_invocation=scope.ticket.serial;
-    first.texture=draw.texture;
     first.original=first.actual=std::uint64_t(a.x)|(std::uint64_t(a.y)<<16)|(std::uint64_t(a.z)<<32);
     hud::Pair pair{first,first};
     pair.second.original=pair.second.actual=std::uint64_t(b.x)|(std::uint64_t(b.y)<<16)|(std::uint64_t(b.z)<<32);

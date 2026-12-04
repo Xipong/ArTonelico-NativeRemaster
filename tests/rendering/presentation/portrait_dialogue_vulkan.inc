@@ -337,17 +337,17 @@ void qhd_portrait_dialogue_pixels() {
             const auto &v=tip[i];
             auto &proof=i==0 ? source.first : source.second;
             proof.owner=ticket.slot;
-            proof.family=actor ? hud::Family::dialogue_actor_tip : hud::Family::source_sprite;
+            proof.family=hud::Family::dialogue_actor_tip;
             proof.frame=ticket.source;proof.epoch=hud::epoch.load();proof.display=display;
             proof.scene_invocation=actor ? ticket.serial : 0;
             proof.original=proof.actual=std::uint64_t(v.x)|(std::uint64_t(v.y)<<16)|(std::uint64_t(v.z)<<32);
-            proof.texture={pal.ctx[0].tex0,{tail_image,0,0},
-                {{tail_palette,1,0},0,16,0,0,scene_source::PaletteSource::Order::index4}};
         }
+        const hud::TextureSource sample{pal.ctx[0].tex0,{tail_image,0,0},
+            {{tail_palette,1,0},0,16,0,0,scene_source::PaletteSource::Order::index4}};
         {
-            const hud::Scope proof(&source);
+            const hud::Scope proof(actor ? &source : nullptr);
             ++g_setup_generation;
-            gpu::draw(pal,tip.data(),tip.size(),source.first.texture);
+            gpu::draw(pal,tip.data(),tip.size(),sample);
             gpu::emit_all();
         }
         if (body_visible && !draw_native_ui(ps2::renderer::gpu::canvas_target(text.ctx[0]),text_body,&reason))

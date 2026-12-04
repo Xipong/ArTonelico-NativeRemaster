@@ -47,9 +47,9 @@ void reference(const char *directory) {
 }
 
 bool draw(const ps2::renderer::State &state,const std::array<ps2::renderer::Vertex,2> &vertices,
-          const fixture::Pair &pair) {
+          const fixture::Pair &pair,const at1::hud_source::TextureSource &sample={}) {
     at1::hud_source::Scope owner(&pair);
-    return draw_original_hud(state,vertices.data(),vertices.size(),pair.first.texture);
+    return draw_original_hud(state,vertices.data(),vertices.size(),sample);
 }
 
 bool caption(const ps2::renderer::State &state,const at1::native_ui::Canvas &canvas,const fixture::Pair &pair) {
@@ -75,8 +75,8 @@ void stage_samples(const char *directory) {
         {reinterpret_cast<const std::uint8_t *>(texels.data()),texels.size()*sizeof texels[0]})),
         "native dialogue indicator publication refused");
     auto state=fixture::state();state.ctx[0].tex0=fixture::tex0(ps2::renderer::PSMCT32,5,6);
-    image.first.texture=image.second.texture={state.ctx[0].tex0,{image_id,0,0},{}};
-    fixture::check(draw(state,fixture::vertices(image,.5,.5,32.5,39.5),image),
+    const at1::hud_source::TextureSource sample{state.ctx[0].tex0,{image_id,0,0},{}};
+    fixture::check(draw(state,fixture::vertices(image,.5,.5,32.5,39.5),image,sample),
                    "real window stage rejected source-owned image without packed upload");
     const auto bar=owner(500.25,110.25,564.25,116.25);
     fixture::check(draw(fixture::state(false),fixture::vertices(bar,.5,.5,8.5,4.5,0x401234e7),bar),
