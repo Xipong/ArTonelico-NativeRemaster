@@ -1658,6 +1658,7 @@ struct Binding {
     unsigned common{},program{},blend{};
     std::array<unsigned,4> coefficients{};
     std::array<scene_source::Matrix,4> blend_values{};
+    std::array<scene_source::WorldAnimationBinding,4> blend_animation{};
     scene_source::Basis transformed_lights{};
     bool blend_known{},lights_known{};
     bool input_side{};
@@ -1669,6 +1670,7 @@ inline void reset_source(bool known_zero) {
     binding={};binding.epoch=scene_source::world_epoch.load(std::memory_order_acquire);
     ordered_shapes.clear();ordered_models.clear();scroll_channels.clear();
     binding.blend_known=binding.lights_known=known_zero;
+    binding.blend_animation={};
     binding.uv.reset(known_zero);
 }
 inline void source_state(state::Stream &stream) {
@@ -1682,6 +1684,7 @@ inline void source_state(state::Stream &stream) {
     hip_pose::joint_state(stream);
     hip_pose::clip_state(stream);
     if(stream.loading()) {
+        binding.blend_animation={};
         binding.epoch=scene_source::world_epoch.load(std::memory_order_acquire);
         if(binding.program)(void)program_index(binding.program);
         if(binding.common)source(binding.common,832);
@@ -1693,6 +1696,8 @@ inline void binding_epoch() {
 inline void bind_blend(unsigned address) {
     binding.blend=physical(address);
     binding.blend_values=read<std::array<scene_source::Matrix,4>>(binding.blend);
+    for(unsigned i=0;i<binding.blend_animation.size();++i)
+        binding.blend_animation[i]=hip_pose::blend_animation(binding.blend+64*i);
     binding.blend_known=true;
     binding.uv.words(72,binding.blend_values.data(),16);
 }
@@ -1833,7 +1838,10 @@ inline scene_source::WorldModelState model_state(const scene_source::Matrix &nor
     result.lights=read<scene_source::Basis>(binding.common+256);
     result.light_color=read<std::array<scene_source::Vector,4>>(binding.common+384);
     for(unsigned i=0;i<4;++i)result.coefficients[i]=coefficient_value(coefficients[i]);
-    if(binding.blend_known)result.blend=binding.blend_values;
+    if(binding.blend_known) {
+        result.blend=binding.blend_values;
+        result.blend_animation=binding.blend_animation;
+    }
     else if(result.program==5)throw std::runtime_error("HiP weighted model has no restored blend parameters");
     return result;
 }
@@ -1846,7 +1854,7 @@ inline bool same_model_state(const scene_source::WorldModelState &a,
     return a.program==b.program && a.uv==b.uv && same(a.camera,b.camera) && same(a.normal,b.normal) &&
         same(a.eye,b.eye) && same(a.fog,b.fog) && same(a.clip,b.clip) && same(a.color,b.color) &&
         same(a.coefficients,b.coefficients) && same(a.lights,b.lights) && same(a.light_color,b.light_color) &&
-        same(a.blend,b.blend);
+        same(a.blend,b.blend) && a.blend_animation==b.blend_animation;
 }
 // Sample live game values at each Shape invocation. Meshes share the
 // resulting immutable lease. Reuse an identical section snapshot when the
@@ -2074,6 +2082,7 @@ inline void draw(Cpu &c,unsigned state) {
                     const auto &prior=roster->row(m);
                     if(prior && prior->material==material && (!mesh.geometry ||
                        (prior->program==program && prior->prim==primitive &&
+                        prior->animation==transforms->animation && prior->animation_joint==index &&
                         !std::memcmp(&prior->model,&model,sizeof(model)))))continue;
                 }
                 scene_source::WorldDraw item;
@@ -2081,7 +2090,7 @@ inline void draw(Cpu &c,unsigned state) {
                 item.frame=camera.sample;item.material=material;
                 if(mesh.geometry) {
                     item.geometry=mesh.geometry;item.space=scene_source::WorldSpace::world;
-                    item.model=model;
+                    item.model=model;item.animation=transforms->animation;item.animation_joint=index;
                     item.source.version=scene_source::qmap_version;item.source.kind=scene_source::qmap_quad;
                     item.source.camera=camera;item.prim=primitive;
                     item.program=std::move(program);

@@ -65,8 +65,51 @@ void source_order() {
     near(joints[1].translation[0],1.5,"later joint receives the authored reduced cursor");
     near(joints[0].scale[0],2.5,"later channel keeps graph ordering");
 }
+
+void hierarchy() {
+    constexpr double pi=3.14159265358979323846;
+    auto clip=std::make_shared<AnimationClip>();
+    auto turn=translation(Interpolation::linear);
+    turn.joint=1;turn.group={false,true,false};turn.times={0,120};
+    turn.keys={{0,0,0,0},{0,0,float(2*pi),0}};
+    clip->tracks={turn};clip->destinations={1};
+    const auto order=std::make_shared<const std::vector<HierarchyJoint>>(
+        std::initializer_list<HierarchyJoint>{{1,~0u,{1,0,0,1}},{0,1,{}}});
+    std::vector<LocalJoint> local(2,LocalJoint{{0,0,0,1},{0,0,0,0},{1,1,1,0}});
+    local[0].translation={2,0,0,1};clip->sample(30u,local);
+    std::vector<JointTransform> exact(2,JointTransform{identity,identity});
+    exact[0].world[3]={1,1,0,1};exact[1].world[3]={1,-1,0,1};
+    AnimationClock clock{clip,{1,500'000'000},0,30,60.};
+    VisualSkeletonPose pose(order,local,exact,identity,512,clock,{1,500'000'000});
+    Matrix world{},normal{};
+    for(double rate:{70.,117.,144.,165.,170.}) {
+        for(unsigned sample=0;sample<60;++sample) {
+            const auto ns=std::int64_t(sample*1.e9/rate);
+            if(!pose.sample(ns,0,world,normal))throw std::runtime_error("lost visual skeleton joint");
+            const auto angle=pi*double(ns)/1.e9;
+            near(world[3][0],1+std::cos(angle),"hierarchy follows rotation around the author pivot");
+            near(world[3][1],std::sin(angle),"child follows curved skeletal motion");
+            near(std::hypot(world[3][0]-1.f,world[3][1]),1,"bone length is independent of output rate");
+        }
+    }
+    if(!pose.sample(500'000'000,0,world,normal) || world!=exact[0].world || normal!=exact[0].normal)
+        throw std::runtime_error("source pose is not bit-exact");
+    if(pose.sample(500'000'000,9,world,normal))throw std::runtime_error("invalid joint accepted");
+    clock.rate=0.;VisualSkeletonPose paused(order,local,exact,identity,512,clock,{1,500'000'000});
+    paused.sample(9'000'000'000,0,world,normal);
+    if(world!=exact[0].world)throw std::runtime_error("paused source clock advanced on render");
+    clock.rate=60.;clock.start_ns=500'000'000;
+    VisualSkeletonPose seek(order,local,exact,identity,512,clock,{2,500'000'000});
+    seek.sample(0,0,world,normal);
+    if(world!=exact[0].world)throw std::runtime_error("seek evaluated before the new author origin");
+    // Both the clip and local input outlive neither the publication nor the
+    // renderer. A later source edit cannot change an already queued pose.
+    local[0].translation[0]=100;
+    pose.sample(250'000'000,0,world,normal);
+    near(world[3][0],1+std::cos(pi/4),"source mutation changed a retained visual binding");
+}
 }
 int main() {
-    curves();arbitrary_rates();source_order();
+    curves();arbitrary_rates();source_order();hierarchy();
     std::cout<<checks<<" authored fractional animation checks passed\n";
 }
