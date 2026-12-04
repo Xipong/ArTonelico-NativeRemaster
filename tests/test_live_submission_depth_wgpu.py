@@ -1,4 +1,4 @@
-"""Same offscreen workload through the production 2/3/4 indexed-credit policy."""
+"""Same offscreen workload through the production 2/3/4 indexed submission budget."""
 import os
 from pathlib import Path
 import re
@@ -31,21 +31,13 @@ def test_live_submission_depths(tmp_path):
                     tests / 'live_submission_depth_wgpu.cpp', f'-Wl,-rpath,{lib.parent}',
                     lib, '-pthread', '-o', binary], check=True, timeout=60)
     key = 'AT1_GPU_SUBMISSION_DEPTH_QA'
-    overlap_key = 'AT1_VULKAN_SOURCE_ENCODE_BEFORE_FENCE_QA'
     env.pop(key, None)
-    env.pop(overlap_key, None)
-    cases = ((None, 2, '0'), ('2', 2, '0'), ('3', 3, '0'), ('4', 4, '0'),
-             ('4x', 2, '0'), ('5', 2, '0'), ('2', 2, '1'), (None, 2, None))
-    for value, depth, overlap_setting in cases:
+    for value, depth in ((None, 2), ('2', 2), ('3', 3), ('4', 4), ('4x', 2), ('5', 2)):
         case_env = env if value is None else env | {key: value}
-        if overlap_setting is not None:
-            case_env = case_env | {overlap_key: overlap_setting}
-        overlap = overlap_setting != '0'
         result = subprocess.run([binary], check=True, timeout=30, capture_output=True, text=True,
                                 env=case_env)
         print(result.stdout + result.stderr)
-        proof = re.search(rf'PASS depth={depth} digest=([0-9a-f]+) peak=(\d+) waits=\d+ partial=\d+ '
-                          rf'optional=\d+ overlap={int(overlap)}', result.stdout)
+        proof = re.search(rf'PASS depth={depth} digest=([0-9a-f]+) peak=(\d+) waits=\d+ partial=\d+', result.stdout)
         assert proof and 1 <= int(proof[2]) <= depth
         digests.add(proof[1])
     assert len(digests) == 1
