@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fast model/game-free guards for the isolated SOURCE verification runner."""
 import importlib.util
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -187,18 +188,20 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         args = self.source_chain()
         build, source, runtime, raw, elf, obj, out, native = args
         final = runner.instrument_sources(*args)
-        self.assertEqual(final, obj / 'generated-texture_label')
+        self.assertEqual(final, obj / 'generated')
         self.assertNotIn('qualify_native_models', native)
         self.assertEqual(native['authored_effect_hooks']['asset_instrumenter'],
                          runner.bound(source / 'tools/instrument_effect_asset_units.py'))
         self.assertEqual(native['authored_effect_hooks']['glyph_instrumenter'],
                          runner.bound(source / 'tools/instrument_glyph_cache_units.py'))
+        previous_digest = runner.sha(raw / 'unit_0000.cpp')
         for mode, filename in build.NATIVE_TRANSFORMS:
             hooks = native[mode + '_hooks']
             self.assertEqual(hooks['receipt'], {'path': str(final / filename), **runner.bound(final / filename)})
             self.assertEqual((out / filename).read_bytes(), (final / filename).read_bytes())
             if mode == 'fastboot':
                 self.assertNotIn('binding', hooks)
+                previous_digest = hashlib.sha256((raw / 'unit_0000.cpp').read_bytes() + b'// fastboot\n').hexdigest()
                 continue
             label = mode + '-hooks-binding.json'
             self.assertEqual(hooks['binding'], {'path': str(final / label), **runner.bound(final / label)})
@@ -207,17 +210,18 @@ with pathlib.Path('observed.jsonl').open('a') as out:
                              ['snapshot ' + mode, 'apply ' + mode])
             record = json.loads((final / filename).read_text())
             self.assertFalse(any(name.endswith('-hooks-binding.json') for name in record['input']['files']))
-            previous = Path(hooks['raw_generated'])
-            self.assertEqual(record['units']['unit_0000.cpp']['before'], runner.sha(previous / 'unit_0000.cpp'))
-        build.validate_transform_inputs(native, runtime)
+            unit = record['units']['unit_0000.cpp']
+            self.assertEqual(unit['before'], previous_digest)
+            previous_digest = unit['after']
+        self.assertEqual(runner.sha(final / 'unit_0000.cpp'), previous_digest)
+        build.validate_transform_inputs(native)
         binding = final / 'authored_effect-hooks-binding.json'
         binding.write_bytes(binding.read_bytes() + b' ')
         with self.assertRaisesRegex(RuntimeError, 'authored_effect.*binding drift'):
-            build.validate_transform_inputs(native, runtime)
+            build.validate_transform_inputs(native)
 
     def test_source_chain_refuses_changed_predecessor_receipt_and_snapshot(self):
-        for mutant, expected in (('predecessor', 'inputs changed.*intermediate generated input'),
-                                 ('receipt', 'producer receipt changed in a successor'),
+        for mutant, expected in (('receipt', 'producer receipt changed in a successor'),
                                  ('snapshot', 'snapshot binding changed during composition')):
             with self.subTest(mutant=mutant):
                 args = self.source_chain(mutant)
@@ -225,10 +229,8 @@ with pathlib.Path('observed.jsonl').open('a') as out:
                 def changed(mode, hooks, log):
                     if mode != 'texture_label':
                         return
-                    if mutant == 'predecessor':
-                        path = obj / 'generated-authored_effect/unit_0000.cpp'
-                    elif mutant == 'receipt':
-                        path = obj / 'generated-texture_label' / dict(build.NATIVE_TRANSFORMS)['authored_effect']
+                    if mutant == 'receipt':
+                        path = obj / 'generated' / dict(build.NATIVE_TRANSFORMS)['authored_effect']
                     else:
                         path = out / 'authored_effect-hooks-binding.json'
                     path.write_bytes(path.read_bytes() + b' ')

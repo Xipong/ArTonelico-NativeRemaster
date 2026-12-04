@@ -23,6 +23,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -404,9 +405,6 @@ def qualify_authored_transition(generated: Path, native: dict, previous: dict, p
             raise ValueError('authored HSE timeline instrumenter binding drift')
         if hooks.get('hse_pose_instrumenter') != file_binding(project / 'tools/instrument_hse_pose.py'):
             raise ValueError('authored HSE pose instrumenter binding drift')
-    raw = hooks.get('raw_inputs', {}).get('generated_files', {})
-    if {n:b.get('sha256') for n,b in raw.items()} != {n:h for n,h in previous.items() if Path(n).suffix in CPP_SUFFIXES}:
-        raise ValueError('authored effect predecessor inventory drift')
     updated = authored_transition_units(previous, units)
     updated[path.name] = digest(path)
     return updated, {'script':file_binding(script),'receipt':file_binding(path),'units':units}
@@ -472,9 +470,6 @@ def validate_slice_receipts(generated: Path, runtime: Path, native: dict, projec
         inputs, outputs = record.get('input', {}).get('files', {}), record.get('files', {})
         if not inputs or set(inputs)!=set(outputs):
             raise ValueError('native slice generated inventory drift: '+mode)
-        raw = hooks.get('raw_inputs', {}).get('generated_files', {})
-        if {n:b.get('sha256') for n,b in raw.items()} != {n:h for n,h in inputs.items() if Path(n).suffix in CPP_SUFFIXES}:
-            raise ValueError('native slice raw input receipt drift: '+mode)
         if previous is not None and inputs!=previous:
             raise ValueError('native slice transform chain drift: '+mode)
         previous = {**outputs, filename: digest(path)}
@@ -571,9 +566,6 @@ def qualify_screen_transition(generated: Path, native: dict, previous: dict, pro
             record.get('module_sources')!=helper.module_sources(project) or
             inputs!=previous or not isinstance(outputs,dict) or set(outputs)!=set(inputs)):
         raise ValueError('native screen source/ELF/transition binding drift')
-    raw = hooks.get('raw_inputs',{}).get('generated_files',{})
-    if {n:b.get('sha256') for n,b in raw.items()} != {n:h for n,h in inputs.items() if Path(n).suffix in CPP_SUFFIXES}:
-        raise ValueError('native screen raw input receipt drift')
     return {**outputs,filename:digest(path)}
 
 
@@ -621,9 +613,6 @@ def validate_texture_label_receipt(generated: Path, runtime: Path, native: dict,
     inputs, outputs = record.get('input', {}).get('files', {}), record.get('files', {})
     if not inputs or set(inputs) != set(outputs):
         raise ValueError('texture-label generated inventory drift')
-    raw = hooks.get('raw_inputs', {}).get('generated_files', {})
-    if {n: b.get('sha256') for n, b in raw.items()} != {n: h for n, h in inputs.items() if Path(n).suffix in CPP_SUFFIXES}:
-        raise ValueError('texture-label raw input receipt drift')
     expected_files = qualify_screen_transition(generated,native,
         {**outputs,TEXTURE_LABEL_RECEIPT:digest(path)},project)
     for key, owner in native.items():
@@ -734,13 +723,8 @@ def same_binding(actual: dict, expected: dict, label: str) -> None:
         raise ValueError(f'{label} drift (missing={missing}, extra={extra}, changed={changed})')
 
 
-def validate_transform_inputs(receipt: dict, runtime: Path) -> None:
-    """Recheck executed transforms and retained evidence before publication.
-
-    Binding only the final C++ misses edited scripts, intermediate source and
-    sidecars, making the published receipt describe a build that did not run.
-    The final generated tree is checked separately by the compiler-input gate.
-    """
+def validate_transform_inputs(receipt: dict) -> None:
+    """Recheck producer identities and the receipts shipped with the compiled tree."""
     for key, record in receipt.items():
         if not key.endswith('_hooks') or not isinstance(record, dict) or 'script' not in record:
             continue
@@ -752,8 +736,6 @@ def validate_transform_inputs(receipt: dict, runtime: Path) -> None:
                 bound = record[field]
                 actual = file_binding(Path(bound['path']))
                 same_binding(actual, {k: v for k, v in bound.items() if k != 'path'}, field)
-            same_binding(game_inputs(Path(record['raw_generated']), runtime), record['raw_inputs'],
-                         'intermediate generated input')
         except (OSError, KeyError, TypeError, ValueError) as error:
             raise RuntimeError(f'{mode} transform inputs changed during native compilation: {error}') from error
 
@@ -928,6 +910,18 @@ NATIVE_TRANSFORMS = (
     ('texture_label', 'at1-texture-label-instrumentation.json'),
     ('screen', 'at1-screen-instrumentation.json'),
 )
+
+
+def native_stage_paths(raw, final, stages):
+    """Keep only the predecessor and its successor while composing generated code."""
+    previous = raw
+    with tempfile.TemporaryDirectory(prefix='at1-aot-', dir=raw.parent) as scratch:
+        for index, (mode, receipt) in enumerate(stages):
+            destination = final if index + 1 == len(stages) else Path(scratch) / mode
+            yield mode, receipt, previous, destination
+            if previous != raw:
+                shutil.rmtree(previous)
+            previous = destination
 
 
 def run_native_stage(mode, script, source, output, elf, receipt_name, binding, run, *,
@@ -1195,12 +1189,8 @@ def main() -> int:
             cache=workspace.root / 'raw-translation' if persistent else None)
         stage_cache = (workspace_tools.TransformCache(workspace.root / 'native-stages', project, runtime, elf)
                        if persistent else None)
-        stage = raw
-        for index, (mode, script, result_name) in enumerate(transforms):
-            # The text instrumenter's flat inventory reads EVERY file. Never
-            # transform in place or mutate a stage after the next snapshot.
-            result = generated if index == len(transforms) - 1 else Path(os.environ['AGENT_OBJ_DIR']) / (mode + '-generated')
-            raw_inputs = game_inputs(stage, runtime)
+        for mode, result_name, stage, result in native_stage_paths(raw, generated, NATIVE_TRANSFORMS):
+            script = hook_script(mode)
             binding = None if mode in NATIVE_API_TRANSFORMS else out / (mode + '-hooks-binding.json')
             transformed = run_native_stage(mode, script, stage, result, elf, result_name, binding,
                                            run, runtime=runtime, cache=stage_cache)
@@ -1275,9 +1265,8 @@ def main() -> int:
                         same_binding(transformed.get('source_profile', {}), expected_profile,
                                      'UI source profile')
                         receipt[mode+'_hooks']['source_profile'] = expected_profile
-            receipt[mode + '_hooks'].update({'raw_generated': str(stage), 'raw_inputs': raw_inputs,
-                'receipt': {'path': str(generated / result_name), **file_binding(result / result_name)}})
-            stage = result
+            receipt[mode + '_hooks']['receipt'] = {
+                'path': str(generated / result_name), **file_binding(result / result_name)}
         if stage_cache is not None:
             stage_cache.verify()
             receipt['native_stage_cache_hits'] = stage_cache.hits
@@ -1376,7 +1365,7 @@ def main() -> int:
         optimization.verify(profile_snapshot)
         if file_binding(translator) != {k: v for k, v in receipt['translator'].items() if k != 'path'}:
             raise RuntimeError('translator changed during native compilation')
-        validate_transform_inputs(receipt, runtime)
+        validate_transform_inputs(receipt)
         validate_texture_label_receipt(generated, runtime, receipt)
         if validate_ui_profile_receipt(generated, receipt) != receipt.get('ui_source_profile', {}):
             raise RuntimeError('UI source profile changed during native compilation')

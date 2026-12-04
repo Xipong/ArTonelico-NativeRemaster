@@ -139,9 +139,7 @@ def install(test, port, project, put, json_put):
         record = {'format': 'synthetic-exporter-' + mode, 'fixture': True,
                   'instrumenter_sha256': port.digest(script),
                   'input': {'elf_sha256': port.RESOURCE_ELF_SHA, 'files': inputs}, 'files': dict(inputs)}
-        hooks = {'script': {'path': '/synthetic/' + script.name, **port.binding(script)},
-                 'raw_inputs': {'generated_files': {name: {'sha256': value} for name, value in inputs.items()
-                                                    if Path(name).suffix in build.CPP_SUFFIXES}}}
+        hooks = {'script': {'path': '/synthetic/' + script.name, **port.binding(script)}}
         if mode == 'ui_text':
             by_group = lambda group: [f"{int(h['address'], 16):08X}" for h in ui_profile['hooks'] if h['group'] == group]
             modules = build.UI_INSTRUMENTATION_SOURCES
@@ -258,8 +256,6 @@ def bind_invented_elf(test, port, elf_sha256, json_put):
         json_put(generated, filename, record)
         hooks = test.native_receipt[mode + '_hooks']
         hooks['receipt'] = {'path': str(path), **port.binding(path)}
-        hooks['raw_inputs'] = {'generated_files': {name: {'sha256': value} for name, value in inputs.items()
-                                                 if Path(name).suffix in build.CPP_SUFFIXES}}
         if mode == 'authored_effect':
             label = mode + '-hooks-binding.json'
             hooks['binding'] = {'path': label, **port.binding(json_put(generated, label, record))}

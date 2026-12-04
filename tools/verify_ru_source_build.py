@@ -183,13 +183,12 @@ def instrument_sources(build, source, runtime, raw, elf, obj, out, native, *, co
     if native.get('build_profile') != 'at1-native-pc-v1' or native.get('elf_sha256') != sha(elf):
         raise ValueError('SOURCE transforms require the bound native PC profile')
 
-    prior, sidecars = raw, {}
-    for mode, receipt_name in build.NATIVE_TRANSFORMS:
+    final = obj / 'generated'
+    sidecars = {}
+    for mode, receipt_name, prior, destination in build.native_stage_paths(raw, final, build.NATIVE_TRANSFORMS):
         script = source / ('tools/instrument_' + mode + '_units.py')
-        destination = obj / ('generated-' + mode)
         hooks = {'script': {'path': str(script), **bound(script)},
-                 'interpreter': {'path': sys.executable, **bound(sys.executable)},
-                 'raw_generated': str(prior), 'raw_inputs': build.game_inputs(prior, runtime)}
+                 'interpreter': {'path': sys.executable, **bound(sys.executable)}}
         binding = None if mode in build.NATIVE_API_TRANSFORMS else out / (mode + '-hooks-binding.json')
         log = out / ('transform-' + mode + '.log') if binding is not None else None
 
@@ -223,7 +222,6 @@ def instrument_sources(build, source, runtime, raw, elf, obj, out, native, *, co
             hooks['staged_module_sources'] = {
                 mirror: native['canonical_native_sources'][name] for name, mirror in mappings.items()}
         native[mode + '_hooks'] = hooks
-        prior = destination
         if completed:
             completed(mode, hooks, log)
     # Recheck the retained binding before copying it. The destination is fresh;
@@ -233,7 +231,7 @@ def instrument_sources(build, source, runtime, raw, elf, obj, out, native, *, co
         expected = {key: value for key, value in hooks['binding'].items() if key != 'path'}
         if bound(binding) != expected:
             raise ValueError(mode + ' snapshot binding changed during composition')
-        selected = prior / binding.name
+        selected = final / binding.name
         with binding.open('rb') as src, selected.open('xb') as dst:
             shutil.copyfileobj(src, dst)
         if bound(selected) != expected:
@@ -241,13 +239,13 @@ def instrument_sources(build, source, runtime, raw, elf, obj, out, native, *, co
         hooks['binding']['path'] = str(selected)
     for mode, receipt_name in build.NATIVE_TRANSFORMS:
         hooks = native[mode + '_hooks']
-        selected = prior / receipt_name
+        selected = final / receipt_name
         expected = {key: value for key, value in hooks['receipt'].items() if key != 'path'}
         if bound(selected) != expected:
             raise ValueError(mode + ' producer receipt changed in a successor')
         hooks['receipt']['path'] = str(selected)
-    build.validate_transform_inputs(native, runtime)
-    return prior
+    build.validate_transform_inputs(native)
+    return final
 
 
 def main():
@@ -406,7 +404,7 @@ def main():
         report['compile_contract'] = compile_contract(native, runtime, prior)
         if build.game_inputs(prior, runtime) != report['compiled_game_inputs']:
             raise ValueError('generated/header compile inputs changed during build')
-        build.validate_transform_inputs(slice_native, runtime)
+        build.validate_transform_inputs(slice_native)
         if inventory(source) != frozen_inputs or sha(args.elf) != ELF_SHA:
             raise ValueError('source/ELF changed during build')
         for path, wanted in report['toolchain'].items():

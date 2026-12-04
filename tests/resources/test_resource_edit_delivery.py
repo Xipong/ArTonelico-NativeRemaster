@@ -89,11 +89,8 @@ audio.instrument(w/'resource',w/'audio',elf,audio.snapshot(w/'resource',elf))
         native={'elf_sha256':port.RESOURCE_ELF_SHA,'generated':str(work/'audio'),
                 'resource_manifest':build.resource_manifest_binding(case.project),
                 'canonical_native_sources':{n:build.digest(case.project/n) for n in build.SLICE_NATIVE_SOURCES}}
-        for mode,prior in (('resource',predecessor),('audio',work/'resource')):
+        for mode in ('resource', 'audio'):
             native[mode+'_hooks']={'script':build.file_binding(case.project/('tools/instrument_'+mode+'_units.py')),
-                # The supplied AOT header closure is read from the real checkout;
-                # ExportTests models native compilation/runtime packaging separately.
-                'raw_inputs':build.game_inputs(prior,ROOT/'upstream/runtime'),
                 'receipt':build.file_binding(work/'audio'/build.SLICE_RECEIPTS[mode])}
         native['native_slices']=build.validate_slice_receipts(work/'audio',case.runtime,native,case.project)
         case.native_receipt.update({k:native[k] for k in ('resource_hooks','audio_hooks','native_slices','generated','elf_sha256','resource_manifest')})
