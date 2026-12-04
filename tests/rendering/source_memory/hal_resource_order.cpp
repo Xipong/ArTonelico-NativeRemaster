@@ -21,7 +21,6 @@ struct Context {
     At1HalInstance instance{};
 
     At1HalDevice device{};
-    At1HalDevice queue{};
     bool timestamps{}, encoder_timestamps{};
     bool expect_validation{};
     unsigned validations{};
@@ -57,7 +56,6 @@ struct Context {
             At1HalFeatureName_TimestampQuery, At1HalFeatureName_TimestampQueryInsideEncoders,
         };
         encoder_timestamps = timestamps && at1HalDeviceHasFeature(device, features[1]);
-        queue = device;
     }
     ~Context() {
         at1HalDevicePoll(device, true, nullptr);
@@ -74,7 +72,7 @@ struct Context {
         require(command, "finish command encoder"); at1HalEncoderRelease(encoder); return command;
     }
     At1HalSubmissionIndex submit(At1HalCommandBuffer command) {
-        const auto index = at1HalSubmit(queue, 1, &command);
+        const auto index = at1HalSubmit(device, 1, &command);
         at1HalCommandBufferRelease(command);
         return index;
     }
@@ -105,12 +103,12 @@ static void buffers(Context &c) {
     auto b = c.encoder(); at1HalEncoderCopyBufferToBuffer(b, target, 0, readback, 0, bytes);
     auto second = c.finish(b);
     const At1HalCommandBuffer commands[]{first, second};
-    const auto fence = at1HalSubmit(c.queue, 2, commands);
+    const auto fence = at1HalSubmit(c.device, 2, commands);
     require(fence != 0, "submission fence");
     at1HalCommandBufferRelease(first); at1HalCommandBufferRelease(second);
 
     const std::uint32_t v = 47;
-    at1HalQueueWriteBuffer(c.queue, target, 0, &v, sizeof(v));
+    at1HalQueueWriteBuffer(c.device, target, 0, &v, sizeof(v));
     auto after_write = c.encoder(); at1HalEncoderCopyBufferToBuffer(after_write, target, 0, readback, bytes, bytes);
     c.submit(c.finish(after_write));
 
@@ -122,8 +120,8 @@ static void buffers(Context &c) {
 
     auto partial = c.buffer(bytes, At1HalBufferUsage_CopyDst | At1HalBufferUsage_CopySrc);
     std::array<std::uint32_t, bytes / 4> initialized{};
-    at1HalQueueWriteBuffer(c.queue, partial, 0, initialized.data(), bytes);
-    at1HalQueueWriteBuffer(c.queue, partial, 8, &v, sizeof(v));
+    at1HalQueueWriteBuffer(c.device, partial, 0, initialized.data(), bytes);
+    at1HalQueueWriteBuffer(c.device, partial, 8, &v, sizeof(v));
     auto p = c.encoder(); at1HalEncoderCopyBufferToBuffer(p, partial, 0, readback, bytes * 3, bytes);
     auto pc = c.finish(p); at1HalBufferRelease(partial); c.submit(pc);
 
@@ -197,7 +195,7 @@ static void upload_pages(Context &c) {
     for (unsigned round = 0; round < rounds; ++round) {
         staging.front() = 0x12340000u + round;
         staging.back() = 0x87650000u + round;
-        at1HalQueueWriteBuffer(c.queue, source, 0, staging.data(), bytes);
+        at1HalQueueWriteBuffer(c.device, source, 0, staging.data(), bytes);
         staging.front() = staging.back() = 0; // caller memory may be reused immediately
         std::array<std::uint32_t, source_start + layers * source_rows * source_pitch> pixels{};
         for (unsigned layer = 0; layer < layers; ++layer)
@@ -207,10 +205,10 @@ static void upload_pages(Context &c) {
         const auto dest = image(target);
         const At1HalTexelCopyBufferLayout layout{4 * source_start, 4 * source_pitch, source_rows};
         const At1HalExtent3D image_extent{width, height, layers};
-        at1HalQueueWriteTexture(c.queue, &dest, pixels.data(), sizeof(pixels), &layout, &image_extent);
+        at1HalQueueWriteTexture(c.device, &dest, pixels.data(), sizeof(pixels), &layout, &image_extent);
         pixels.fill(0);
         const std::uint32_t tail = 0x98760000u + round;
-        at1HalQueueWriteBuffer(c.queue, source, bytes - 4, &tail, sizeof tail);
+        at1HalQueueWriteBuffer(c.device, source, bytes - 4, &tail, sizeof tail);
         const auto e = c.encoder();
         const auto base = round * receipt_bytes;
         at1HalEncoderCopyBufferToBuffer(e, source, 0, readback, base, 4);
@@ -224,7 +222,7 @@ static void upload_pages(Context &c) {
             at1HalEncoderCopyTextureToBuffer(e, &from, &to, &area);
         }
         const auto command = c.finish(e);
-        const auto fence = at1HalSubmit(c.queue, 1, &command);
+        const auto fence = at1HalSubmit(c.device, 1, &command);
         require(fence, "upload submission");
         producing = fence;
         at1HalCommandBufferRelease(command);
@@ -252,7 +250,7 @@ static void upload_pages(Context &c) {
     at1HalBufferRelease(readback);
     std::puts("PASS staged uploads: oversized buffers, strided array layers, caller reuse and indexed retirement");
 }
-static void copy_read(Context &c, At1HalEncoder e, At1HalTexture t, At1HalBuffer b, unsigned offset, unsigned mip = 0, unsigned layer = 0) {
+static void copy_read(Context &, At1HalEncoder e, At1HalTexture t, At1HalBuffer b, unsigned offset, unsigned mip = 0, unsigned layer = 0) {
     auto src = image(t, mip, layer); auto dst = AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
     dst.buffer = b; dst.layout = {offset, 256, 4u >> mip};
     const At1HalExtent3D extent{4u >> mip, 4u >> mip, 1}; at1HalEncoderCopyTextureToBuffer(e, &src, &dst, &extent);
@@ -261,13 +259,13 @@ static void textures(Context &c) {
     auto t = texture(c, At1HalTextureFormat_RGBA8Unorm, At1HalTextureUsage_CopySrc | At1HalTextureUsage_CopyDst, 2, 2);
     const std::array<std::uint32_t, 16> red{0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff};
     auto dest = image(t); const At1HalTexelCopyBufferLayout layout{0, 16, 4}; const At1HalExtent3D full{4,4,1};
-    at1HalQueueWriteTexture(c.queue, &dest, red.data(), sizeof(red), &layout, &full);
+    at1HalQueueWriteTexture(c.device, &dest, red.data(), sizeof(red), &layout, &full);
     const std::array<std::uint32_t, 4> green{0xff00ff00,0xff00ff00,0xff00ff00,0xff00ff00};
     dest = image(t, 1); const At1HalTexelCopyBufferLayout small_layout{0, 8, 2}; const At1HalExtent3D small{2,2,1};
-    at1HalQueueWriteTexture(c.queue, &dest, green.data(), sizeof(green), &small_layout, &small);
+    at1HalQueueWriteTexture(c.device, &dest, green.data(), sizeof(green), &small_layout, &small);
     const std::array<std::uint32_t, 4> blue{0xffff0000,0xffff0000,0xffff0000,0xffff0000};
     dest = image(t, 1, 1);
-    at1HalQueueWriteTexture(c.queue, &dest, blue.data(), sizeof(blue), &small_layout, &small);
+    at1HalQueueWriteTexture(c.device, &dest, blue.data(), sizeof(blue), &small_layout, &small);
     auto b = c.buffer(4096, At1HalBufferUsage_CopyDst, At1HalMemory_Readback);
     auto e = c.encoder();
     copy_read(c,e,t,b,0,0,0); copy_read(c,e,t,b,1024,1,0); copy_read(c,e,t,b,2048,1,1);
@@ -317,7 +315,6 @@ static void released_device_recordings(Context &c) {
         };
         const auto device = at1HalCreateDevice(c.instance, &dd);
         require(device, "early release device");
-        const auto queue = device;
         auto bd = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
         bd.size = 64;
         bd.usage = At1HalBufferUsage_CopyDst;
@@ -354,13 +351,12 @@ static void error_callback_reentry(Context &c) {
     };
     const auto device = at1HalCreateDevice(c.instance, &descriptor);
     require(device, "callback reentry device");
-    const auto queue = device;
     auto desc = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
     desc.size = 4;
     desc.usage = At1HalBufferUsage_CopyDst;
     const auto buffer = at1HalDeviceCreateBuffer(device, &desc);
     const std::uint32_t pixel = 0xffabcdef;
-    at1HalQueueWriteBuffer(queue, buffer, 4, &pixel, 4);
+    at1HalQueueWriteBuffer(device, buffer, 4, &pixel, 4);
     require(errors == 1, "error callback reentered timeline query exactly once");
     at1HalBufferRelease(buffer);
 
@@ -464,7 +460,7 @@ static void concurrent_completion(Context &c) {
                             "completion callback cannot precede its submission fence");
                     ++receipt.calls;
                 };
-                at1HalQueueOnSubmittedWorkDone(c.queue, callback);
+                at1HalOnSubmissionComplete(c.device, receipt.index, callback);
                 at1HalDevicePoll(c.device, true, &receipt.index);
                 require(at1HalDeviceGetCompletedSubmissionIndex(c.device) >= receipt.index,
                         "indexed wait observes its exact submission while other threads submit and poll");
@@ -505,14 +501,14 @@ static void completion(Context &c) {
     const auto completed_before = at1HalDeviceGetCompletedSubmissionIndex(c.device);
     At1HalSubmissionIndex submitted = 0;
     for(unsigned i=0;i<2;++i){
-        const std::uint32_t value=19+i;at1HalQueueWriteBuffer(c.queue,source,0,&value,sizeof(value));
+        const std::uint32_t value=19+i;at1HalQueueWriteBuffer(c.device,source,0,&value,sizeof(value));
         const auto observed_before_submit = at1HalDeviceGetCompletedSubmissionIndex(c.device);
         auto e=c.encoder();at1HalEncoderCopyBufferToBuffer(e,source,0,readback,i*4,4);submitted=c.submit(c.finish(e));
         require(at1HalDeviceGetCompletedSubmissionIndex(c.device) == observed_before_submit,
                 "completion getter only returns the observed fence without polling or waiting");
         auto callback=AT1_HAL_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;callback.userdata1=&receipts[i];
         callback.callback=[](At1HalQueueWorkDoneStatus status,At1HalStringView,void*p){require(status==At1HalQueueWorkDoneStatus_Success,"queue callback status");++*static_cast<unsigned*>(p);};
-        at1HalQueueOnSubmittedWorkDone(c.queue,callback);
+        at1HalOnSubmissionComplete(c.device,submitted,callback);
     }
     require(submitted > completed_before, "new submission follows the observed completed prefix");
     // Registering a completion callback may poll and publish newly finished
@@ -546,7 +542,7 @@ static void completion(Context &c) {
         const auto data=c.read(mapped,bytes,producing);
         std::uint64_t ticks[4]{};
         std::memcpy(ticks,data.data(),bytes);
-        const auto period=at1HalQueueGetTimestampPeriod(c.queue);
+        const auto period=at1HalQueueGetTimestampPeriod(c.device);
         if (!(ticks[0]>0 && ticks[1]>=ticks[0] && period>0)) {
             std::fprintf(stderr, "timestamp values: pass=%llu,%llu encoder=%llu,%llu period_ns=%g\n",
                          static_cast<unsigned long long>(ticks[0]), static_cast<unsigned long long>(ticks[1]),

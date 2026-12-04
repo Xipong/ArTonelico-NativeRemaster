@@ -35,7 +35,6 @@ int main(int argc, char **argv) {
         (!software && info.deviceType == At1HalDeviceType_CPU)) return 4;
     std::fprintf(stderr, "%.*s\n", int(info.device.length), info.device.data);
 
-    auto queue = device;
     auto shader_desc = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
     shader_desc.code = text(grouped ? R"(
 @group(0) @binding(0) var<storage, read> a: array<u32>;
@@ -109,8 +108,8 @@ int main(int argc, char **argv) {
         buffer_desc.size = 2 * stride;
         params = at1HalDeviceCreateBuffer(device, &buffer_desc);
         const std::uint32_t one = 1, three = 3;
-        at1HalQueueWriteBuffer(queue, params, 0, &one, sizeof(one));
-        at1HalQueueWriteBuffer(queue, params, stride, &three, sizeof(three));
+        at1HalQueueWriteBuffer(device, params, 0, &one, sizeof(one));
+        at1HalQueueWriteBuffer(device, params, stride, &three, sizeof(three));
     }
     std::array<At1HalBindGroup, 2> groups{};
     for (unsigned i = 0; i < 2; ++i) {
@@ -166,7 +165,7 @@ int main(int argc, char **argv) {
         const auto finish_start = Clock::now();
         auto cmd = at1HalEncoderFinish(enc, nullptr);
         const auto submit_start = Clock::now();
-        const auto submitted = at1HalSubmit(queue, 1, &cmd);
+        const auto submitted = at1HalSubmit(device, 1, &cmd);
         const auto submit_end = Clock::now();
         at1HalDevicePoll(device, true, &submitted);
         if (!at1HalBufferInvalidate(readback, 0, readback_bytes)) return 6;
