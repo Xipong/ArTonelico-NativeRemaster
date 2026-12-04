@@ -676,20 +676,22 @@ void partial_replay_snapshot_pixels() {
                                &layout_bytes,&pixel);
     }
 
-    const auto run=[&](unsigned x,unsigned y,bool first) {
+    const auto run=[&](unsigned x,unsigned y,std::optional<Pixel> new_source) {
         const auto encoder=at1VkBeginEncoding(g_device);
-        if(first) {
+        if(new_source) {
             At1VkRenderPassColorAttachment planes[]{
                 AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
             planes[0].view=source->color;
-            planes[0].clearValue={16./255,50./255,84./255,118./255};
+            const auto code=(*new_source)[0];
+            const auto byte=[code](unsigned shift) { return double((code>>shift)&255u)/255.; };
+            planes[0].clearValue={byte(0),byte(8),byte(16),byte(24)};
             planes[1].view=source->depth_owner->integer;
-            planes[1].clearValue={double(raw_z),0,0,0};
+            planes[1].clearValue={double((*new_source)[1]),0,0,0};
             for(auto &plane:planes) {
                 plane.loadOp=At1VkLoadOp_Clear;plane.storeOp=At1VkStoreOp_Store;
             }
             auto pass_desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-            pass_desc.colorAttachmentCount=2;pass_desc.colorAttachments=planes;
+            pass_desc.colorAttachmentCount=2;pass_desc.colorAttachments=planes;pass_desc.snapshotFeedback=true;
             const auto pass=at1VkEncoderBeginRenderPass(encoder,&pass_desc);
             need(pass,"write the reference color and exact Z planes");
             at1VkRenderPassEnd(pass);
@@ -721,10 +723,13 @@ void partial_replay_snapshot_pixels() {
         return pixels;
     };
 
-    need(run(17,11,true)==Readback{copied,untouched,untouched,untouched},
+    need(run(17,11,copied)==Readback{copied,untouched,untouched,untouched},
          "first partial replay copy did not preserve payload and untouched RGBA/Z sentinels");
-    need(run(23,37,false)==Readback{copied,copied,untouched,untouched},
+    need(run(23,37,std::nullopt)==Readback{copied,copied,untouched,untouched},
          "next partial replay copy lost prior coverage or changed untouched RGBA/Z");
+    const Pixel changed{0xf6281bbeu,0xc3ac77ebu};
+    need(run(17,11,changed)==Readback{changed,copied,untouched,untouched},
+         "later color and exact Z writes must reach the next copy without altering unrequested pixels");
     at1VkDescriptorSetRelease(group);at1VkBufferRelease(result);
     at1VkComputePipelineRelease(pipeline);at1VkShaderModuleRelease(module);
     std::puts("PASS 3200x1800 private replay snapshots: partial RGBA/R32Uint copies preserve nonzero untouched sentinels across submissions.");

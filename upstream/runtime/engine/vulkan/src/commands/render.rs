@@ -2,6 +2,7 @@ use super::*;
 
 struct ColorAttachment<'a> {
     view: &'a Texture,
+    layout: vk::ImageLayout,
     load: u32,
     store: u32,
     clear: At1VkColor,
@@ -90,11 +91,14 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
     }
     let attachments = slice(desc.colorAttachments, desc.colorAttachmentCount);
     let colors = std::array::from_fn(|i| attachments.get(i).and_then(|a| {
-            (!a.view.is_null()).then(|| ColorAttachment {
-                view: ref_handle::<Texture, _>(a.view),
-                load: a.loadOp,
-                store: a.storeOp,
-                clear: a.clearValue,
+            (!a.view.is_null()).then(|| {
+                let view = ref_handle::<Texture, _>(a.view);
+                let layout = if desc.snapshotFeedback != 0 && view.boundary().layout == vk::ImageLayout::GENERAL {
+                    vk::ImageLayout::GENERAL
+                } else {
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
+                };
+                ColorAttachment { view, layout, load: a.loadOp, store: a.storeOp, clear: a.clearValue }
             })
         }));
     let depth = desc.depthStencilAttachment.as_ref().and_then(|a| {
@@ -469,16 +473,12 @@ impl RenderTargets<'_> {
                 vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE,
                 vk::ImageLayout::GENERAL));
         }
-        let color_access = image_access(
-            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-            vk::AccessFlags2::COLOR_ATTACHMENT_READ | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-        );
         for color in self.colors.iter().flatten() {
-            encoder.use_texture(
-                &color.view,
-                color.view.range(),
-                color_access);
+            encoder.use_texture(color.view, color.view.range(), image_access(
+                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                vk::AccessFlags2::COLOR_ATTACHMENT_READ | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                color.layout,
+            ));
         }
         if let Some(depth) = &self.depth {
             let readonly = depth.depth_readonly
@@ -545,7 +545,7 @@ impl RenderTargets<'_> {
                     };
                     vk::RenderingAttachmentInfo::default()
                         .image_view(color.view.image_view())
-                        .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                        .image_layout(color.layout)
                         .load_op(load_op(color.load))
                         .store_op(store_op(color.store))
                         .clear_value(clear)

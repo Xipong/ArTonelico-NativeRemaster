@@ -3023,6 +3023,7 @@ void make_depth(Gen &g,bool working_float=true,std::uint64_t trace_source=0) {
         exact.integer = memlog::new_texture(g_gpu.ctx->device,&td);
     }
     td.usage = At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopyDst;
+    td.sceneSnapshot = 1;
     const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-depth-snapshot" : nullptr,
                                        "window",trace_source,g.w,g.h,std::chrono::microseconds(250));
     exact.snapshot = memlog::new_texture(g_gpu.ctx->device,&td);
@@ -3129,6 +3130,7 @@ bool create_shadow(SceneShadow &shadow,int width,int height) {
     td.mipLevelCount = 1;
     td.format = At1VkTextureFormat_RGBA8Unorm;
     td.usage = At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopyDst;
+    td.sceneSnapshot = 1;
     shadow.texture = memlog::new_texture(g_gpu.ctx->device, &td);
     return shadow.texture != nullptr;
 }
@@ -9905,15 +9907,16 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
     for(auto &color:colors)color.storeOp=At1VkStoreOp_Store;
     auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
     z.view=actual.depth;z.depthStoreOp=At1VkStoreOp_Store;z.depthClearValue=0;
-    const auto pass_descriptor=[&](bool clear_pass) {
+    const auto pass_descriptor=[&](bool clear_pass,bool snapshot_feedback=false) {
         for(auto &color:colors)color.loadOp=clear_pass ? At1VkLoadOp_Clear : At1VkLoadOp_Load;
         z.depthLoadOp=clear_pass ? At1VkLoadOp_Clear : At1VkLoadOp_Load;
         auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
         desc.colorAttachmentCount=2;desc.colorAttachments=colors;desc.depthStencilAttachment=&z;
+        desc.snapshotFeedback=snapshot_feedback;
         return desc;
     };
-    const auto pass=[&](bool clear_pass) {
-        const auto desc=pass_descriptor(clear_pass);
+    const auto pass=[&](bool clear_pass,bool snapshot_feedback=false) {
+        const auto desc=pass_descriptor(clear_pass,snapshot_feedback);
         return at1VkEncoderBeginRenderPass(encoder,&desc);
     };
     const auto end_pass=[](At1VkRenderPass &rp) {
@@ -9994,23 +9997,31 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
     const auto advance_field=[&](std::size_t &w,std::size_t &b) {
         if (++b==waves[w].batches.size()) { ++w; b=0; }
     };
-    // Only claim coverage of the last actual copy. Color-only draws and
-    // changes of pass do not invalidate exact Z; any authoritative write
-    // or scratch-using import does.
-    Box cached_depth{};
+    // Exact Z copies remain valid across color-only and disjoint writers.
+    // Keep a small window of real copy rectangles, never a speculative union.
+    namespace snapshot=scene_snapshot_batch;
+    std::array<Box,8> cached_depth{};
+    unsigned next_depth=0;
     const auto covered_depth=[&](Box box) {
-        return cached_depth.area() && box.x>=cached_depth.x && box.y>=cached_depth.y &&
-            box.x+box.w<=cached_depth.x+cached_depth.w && box.y+box.h<=cached_depth.y+cached_depth.h;
+        return std::ranges::any_of(cached_depth,[&](Box old) {
+            return old.area() && box.x>=old.x && box.y>=old.y &&
+                box.x+box.w<=old.x+old.w && box.y+box.h<=old.y+old.h;
+        });
+    };
+    const auto raw_depth_write=[&](const Run &run) {
+        if (!run.look.zwrite && !run.look.two_pass) return;
+        const auto *sc=run.scissor;
+        const Box bounds{sc[0],sc[1],sc[2],sc[3]};
+        for (auto &old:cached_depth)
+            if (snapshot::snapshot_conflict(old,snapshot::depth,bounds,snapshot::depth)) old={};
     };
     const auto snapshot_frontier=[&](std::size_t i,const Draw &first) {
-        finish_pass();
-        // Coalesce adjacent destination-dependent operations into one pass
-        // only when their actual guarded sample rectangles don't intersect.
-        // Each snapshot is still taken before its original ordered consumer.
+        // Merge adjacent reads when earlier draws cannot alter their plane
+        // within the guarded sample rectangles. Keep every consumer ordered.
         // Feedback, imports, draw-mode changes and scratch reuse split this
         // frontier even when their eventual scene footprint looks disjoint.
         std::array<Box,128> boxes;
-        std::array<std::uint8_t,128> planes;
+        std::array<std::uint8_t,128> planes,writes;
         unsigned count=0;
         auto d=n;
         for (auto j=i; j<actions.size() && count<boxes.size();) {
@@ -10021,10 +10032,20 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
             const bool color=draw->destination;
             const bool depth=scene_copy_exact_depth(draw->run.look);
             const auto box=sampled[d];
-            if (!(color || depth) || !box.area() || !std::all_of(boxes.begin(),boxes.begin()+count,[box](Box other) {
-                return scene_snapshot_batch::disjoint({other,{},false},{box,{},false});
-            })) break;
+            const unsigned reads=unsigned(color)|unsigned(depth)<<1;
+            if (!reads || !box.area()) break;
+            bool ordered=true;
+            for (unsigned k=0;k<count;++k) {
+                // Older writes cannot change a later snapshot hoisted into
+                // this frontier. Color/depth dependencies stay independent.
+                if (snapshot::snapshot_conflict(boxes[k],writes[k],box,reads)) {
+                    ordered=false;break;
+                }
+            }
+            if (!ordered) break;
             boxes[count]=box;
+            writes[count]=snapshot::color |
+                (draw->run.look.zwrite || draw->run.look.two_pass ? snapshot::depth : 0u);
             planes[count++]=unsigned(color)|unsigned(depth && !covered_depth(box))<<1;
             ++d;++j;copied_until=j;
         }
@@ -10034,11 +10055,12 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
             for (unsigned slot=0;slot<count;++slot)
                 if (planes[slot]&(1u<<plane)) regions[used++]=boxes[slot];
             if (!used) continue;
+            finish_pass();
             if (plane) replay_depth.ensure_integer(encoder,width,height,actual.depth);
             scene_snapshot_batch::emit_copy_regions(std::span(regions).first(used),[&](Box region) {
                 copy_box(plane ? target.depth_owner->integer : output.color(),
                          plane ? target.depth_owner->snapshot : shadow->texture,region,At1VkTextureAspect_All);
-                if (plane) cached_depth=region;
+                if (plane) cached_depth[next_depth++ % cached_depth.size()]=region;
             });
         }
         snapshot_groups+=count>1;
@@ -10188,7 +10210,7 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
         const auto bind=bind_for(draw,draw.destination);
         if (!bind) return false;
         if (!rp) {
-            rp=pass(false);
+            rp=pass(false,snapshots);
             if (!rp) return false;
             start_vertices(rp);
         }
@@ -10217,12 +10239,13 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
                     !(next->run.look==look) || next->run.first_vertex!=at+count ||
                     std::memcmp(run.scissor,next->run.scissor,sizeof run.scissor)) break;
                 after_draw_depth(look,setup_for(*next).data());
+                raw_depth_write(next->run);
                 count+=next->run.vertices;
             }
             paint(pipeline_for(look,false,false),look,false,false,at,count);
         }
         if (!valid) return false;
-        if (look.zwrite || look.two_pass) cached_depth={};
+        raw_depth_write(run);
     }
     finish_pass();
     if (!world_pass.finish() || !uploads.finish()) return false;

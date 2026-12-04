@@ -296,7 +296,15 @@ fn image_read_scope(usage: u32) -> TextureState {
         (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_READ,
          vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
     };
-    TextureState { stage, access, layout }
+    // A storage-backed scene plane can be read by a later copy while
+    // staying in GENERAL. Publish that reader even if an independent
+    // operation ended the local transition chain before the copy.
+    let stable_copy = layout == vk::ImageLayout::GENERAL && usage & At1VkTextureUsage_CopySrc != 0;
+    TextureState {
+        stage: stage | if stable_copy { vk::PipelineStageFlags2::COPY } else { vk::PipelineStageFlags2::empty() },
+        access: access | if stable_copy { vk::AccessFlags2::TRANSFER_READ } else { vk::AccessFlags2::empty() },
+        layout,
+    }
 }
 
 // Copy-only uploads are consumed once by the transfer engine. Prefer system
@@ -598,6 +606,18 @@ unsafe fn create_texture(
         return Err("texture dimensions/mip levels exceed limits".into());
     }
     let usage = d.usage;
+    let mut boundary = image_read_scope(usage);
+    if d.sceneSnapshot != 0 {
+        if usage != (At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopyDst)
+            || size.depth != 1 || d.mipLevelCount != 1
+            || !matches!(format, vk::Format::R8G8B8A8_UNORM | vk::Format::R32_UINT)
+        {
+            return Err("Scene snapshots require a single sampled/copy-destination color plane".into());
+        }
+        // Leave the scratch in the same layout for copies and descriptor reads.
+        // Transfer writes still publish visibility to shader reads.
+        boundary.layout = vk::ImageLayout::GENERAL;
+    }
     let vk_usage = vk::ImageUsageFlags::from_raw(usage);
     if vk_usage.is_empty() {
         return Err("texture has no Vulkan usage".into());
@@ -690,7 +710,7 @@ unsafe fn create_texture(
         format,
         usage,
         view: None,
-        boundary: image_read_scope(usage),
+        boundary,
     };
     if usage & (At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_DepthStencilAttachment | At1VkTextureUsage_TextureBinding
         | At1VkTextureUsage_StorageBinding) != 0 {
