@@ -24,7 +24,6 @@ struct Surface {
     std::array<DragRegion,2> drag_regions{};
     PointerSpace space{PointerSpace::source_scene};
     ScenePointer scene_pointer{}; // spatial actions use the displayed scene
-    std::uint64_t geometry_serial{}, geometry_image{}; // receipt owned by PointerBridge, not this value ABI
 };
 struct PointerCommand {
     PointerAction action{};
@@ -47,10 +46,7 @@ struct HostEnvironment {
 // deferred dispatch. Source and host consumers are rebuilt together.
 struct PointerDispatch {
     PointerCommand command{};
-    std::uint64_t epoch{}, viewport_revision{}, drag_owner{};
-    bool widescreen{};
-    std::array<DragRegion,2> drag_regions{};
-    PointerSpace space{PointerSpace::source_scene};
+    std::uint64_t epoch{};
 };
 
 } // namespace desktop_input

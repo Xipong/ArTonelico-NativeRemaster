@@ -90,6 +90,27 @@ int main(int argc,char **argv){try{
   Cpu c{};c.budget=1000000;c.r[4].w[0]=SEL;c.r[29].w[0]=SP;c.r[31].w[0]=0x77777770;
   extern unsigned fixture_operand;fixture_operand=operand;input_native(c,0,0);check(c.r[2].w[0]==1,"actual native selector accepts clicked Item");
  }
+ // The displayed, populated category is replaced by an empty category.
+ fixture(4, 0);
+ check(bridge.empty_snapshot(ram(), 10, {0, 0, 640, 448, 1}, snapshot),
+       "capture empty Items after populated category");
+ check(handle(event(rp::EventKind::primary_down)).kind == rp::ActionKind::none,
+       "empty category has no confirmable row");
+ auto arm_empty_cancel = [&] {
+   return bridge.cancel_input(event(rp::EventKind::cancel), snapshot, bridge.binding(), ram(), {0x2c4ca8, R});
+ };
+ constexpr unsigned stack = R - 128;
+ st32(stack + 32, 0x31ade8);
+ st32(stack + 48, 0x2c490c);
+ st32(stack + 72, 0x13ccf8);
+ auto cancel_operand = [&] {
+   return bridge.pressed_read(ram(), bridge.binding(), {0x11e900, SEL, stack, 0x1422b0}, 0);
+ };
+ check(arm_empty_cancel() && cancel_operand() == 0x4000 && cancel_operand() == 0,
+       "empty list permits one scoped Cancel");
+ check(arm_empty_cancel(), "arm another empty list Cancel");
+ st8(SEL + 1023, 1);
+ check(cancel_operand() == 0, "changed empty selector invalidates pending Cancel");
  fixture();draw();auto wheel=bridge.scroll(event(rp::EventKind::move),1,snapshot,bridge.binding(),ram(),{0x2c4ca8,R});
  check(wheel.kind==rp::ActionKind::focus&&wheel.ordinal==1&&read()==0,"wheel never confirms");
  check(bridge.scroll(event(rp::EventKind::move),-1,snapshot,bridge.binding(),ram(),{0x2c4ca8,R}).kind==rp::ActionKind::none,"wheel no wrap");

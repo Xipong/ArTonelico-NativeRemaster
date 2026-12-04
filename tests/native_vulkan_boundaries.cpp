@@ -32,15 +32,9 @@ void wait(std::atomic<unsigned>&,unsigned){throw std::runtime_error("unexpected 
 void notify(std::atomic<unsigned>&){throw std::runtime_error("unexpected queue notify");}
 }
 namespace ps2::at1_system_menu {bool rasterize_pc_glyph(char32_t,at1::native_ui::Glyph&){throw std::runtime_error("unexpected native glyph");}}
-namespace ps2 {void native_pointer_presented(std::uint64_t token,bool){if(token)throw std::runtime_error("unexpected live present token");}}
-namespace ps2 {void native_pointer_presented(std::uint64_t token,bool success,bool){native_pointer_presented(token,success);}}
 namespace ps2 {
-void native_pointer_presented(std::uint64_t frame, bool success, bool viewport, const ::at1::dialogue_scene::Receipt &) {
-    native_pointer_presented(frame,success,viewport);
-}
-void native_pointer_presented(std::uint64_t frame, bool success, bool viewport, const ::at1::dialogue_scene::Receipt &side,
-                              desktop_input::GeometryReceipt) {
-    native_pointer_presented(frame,success,viewport,side);
+void native_pointer_presented(std::uint64_t token, bool, bool, desktop_input::GeometryReceipt) {
+    if (token) throw std::runtime_error("unexpected live present token");
 }
 }
 namespace ps2::crash {void enter_thread(Thread){}}

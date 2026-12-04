@@ -179,7 +179,7 @@ void acknowledge_present(std::uint64_t frame,bool success,WindowReceipts receipt
     const auto scanout=native_pointer_source_frame(source);
     if (!side.shown_at(scanout)) side={};
     if (source) {
-        native_pointer_presented(source,success,source_viewport_matches,side,std::move(geometry));
+        native_pointer_presented(source,success,source_viewport_matches,std::move(geometry));
         session_timing::session.acknowledged(scanout, native_pointer_source_timeline(source), success);
         if (success) hitch_history::observe(hitch_history::Counter::original_ack, scanout);
     }

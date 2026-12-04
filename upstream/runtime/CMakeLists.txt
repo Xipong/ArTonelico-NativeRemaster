@@ -222,6 +222,7 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_draw_evidence_buffer.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_source_ram_view.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_source_item_list.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_list_records.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_extra_source.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_source_media.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_field_pointer.hpp"

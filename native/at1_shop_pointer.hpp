@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_pointer.hpp"
+#include "at1_list_records.hpp"
 namespace ps2::at1_shop_pointer {
 using at1_pointer::Rect; using at1_pointer::Viewport; using at1_pointer::Event;
 using at1_pointer::EventKind; using at1_pointer::ActionKind;
@@ -16,15 +17,17 @@ struct FinishDraw {std::uint32_t pc{},widget{},stack{};};
 struct Update {std::uint32_t pc{},owner{},stack{},return_pc{};};
 struct Read {std::uint32_t pc{},selector{},stack{},return_pc{};};
 struct Row {Rect rect{};int ordinal{-1},item_id{-1};};
-struct Snapshot {
- Binding binding{};Viewport viewport{};std::uint64_t frame{};
- int count{},scroll{},visible{},selected{};
- std::uint16_t selector_flags{};
- std::array<std::int16_t,566> ids{};
- std::array<std::uint8_t,566> flags{};
- std::array<std::uint8_t,58864> customization{};
- std::array<Row,5> rows{};
- std::array<std::uint32_t,2> layout{};
+struct ListState {
+    Binding binding{};
+    int count{}, scroll{}, visible{}, selected{};
+    std::uint16_t selector_flags{};
+    std::array<std::uint32_t, 2> layout{};
+};
+struct Snapshot : ListState {
+    Viewport viewport{};
+    std::uint64_t frame{};
+    ::at1::source_ui::ListRecords records;
+    std::array<Row, 5> rows{};
 };
 bool same_surface(const Snapshot&,const Snapshot&);
 struct Action {ActionKind kind{};int ordinal{-1},item_id{-1};std::uint32_t setter_pc{},widget{};};

@@ -68,9 +68,11 @@ def test_recipe_composed_source_and_runtime(tmp_path, desktop_text_inputs):
             recipe.transform_unit(name, (final/name).read_text(), desktop_modal=True)
     with pytest.raises(ValueError):
         recipe.instrument(final, tmp_path/'twice', elf, desktop_modal=True)
-    inc = ['-I'+str(ROOT/'native'), '-I'+str(RUNTIME/'runtime/include'), '-I'+str(RUNTIME/'host')]
-    checked([cxx, '-std=c++20', '-fsyntax-only', *inc, '-I'+str(final),
-             *[final/n for n in recipe.UNIT_SHA256]])
+    # The screen stage replaces provisional rendering calls in these units.
+    # The composition suite compiles every final unit. Here the extracted
+    # Recipe hooks are compiled and executed with the current coordinator.
+    inc = ['-I'+str(ROOT/'native'), '-I'+str(RUNTIME/'runtime/include'),
+           '-I'+str(RUNTIME/'engine/include'), '-I'+str(RUNTIME/'host')]
     # Reuse the existing private-source witness, retaining every original trap.
     case = fixture.RecipeTests('test_exact_native_chain')
     # The legacy bundle supplies a text stage only; the source witness checks

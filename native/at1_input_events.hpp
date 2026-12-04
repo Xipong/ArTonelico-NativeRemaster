@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 
@@ -26,19 +27,27 @@ struct Event {
 constexpr std::uint32_t bit(Action action) {
     return unsigned(action) < unsigned(Action::count) ? 1u << unsigned(action) : 0;
 }
+// Original controller-port bit order, shared by keyboard projection, controller
+// polling and recorded input. Stick directions and host-only intents have no bit.
+inline constexpr std::array<Action,16> pad_actions{
+    Action::select, Action::l3, Action::r3, Action::start,
+    Action::up, Action::right, Action::down, Action::left,
+    Action::l2, Action::r2, Action::l1, Action::r1,
+    Action::triangle, Action::confirm, Action::cancel, Action::square
+};
 constexpr std::uint16_t source_buttons(std::uint32_t actions) {
-    constexpr std::uint16_t masks[]{1u<<4,1u<<6,1u<<7,1u<<5,
-        0,0,0,0,0,0,0,0,1u<<14,1u<<13,1u<<15,1u<<12,
-        1u<<10,1u<<11,1u<<8,1u<<9,1u<<1,1u<<2,1u<<3,1u<<0};
-    std::uint16_t result=0;
-    for (unsigned i=0;i<24;++i) if (actions&(1u<<i)) result|=masks[i];
-    return result;
+    std::uint16_t buttons = 0;
+    for (unsigned i = 0; i < pad_actions.size(); ++i)
+        if (actions & bit(pad_actions[i])) buttons |= 1u << i;
+    return buttons;
 }
 constexpr std::uint32_t native_actions(std::uint16_t buttons) {
-    std::uint32_t result=0;
-    for (unsigned i=0;i<24;++i)
-        if (source_buttons(1u<<i)&buttons) result|=1u<<i;
-    return result;
+    std::uint32_t actions = 0;
+    while (buttons) {
+        actions |= bit(pad_actions[std::countr_zero(buttons)]);
+        buttons &= buttons - 1;
+    }
+    return actions;
 }
 
 // An ordered, bounded stream, shared by all device adapters. No SDL, clock,

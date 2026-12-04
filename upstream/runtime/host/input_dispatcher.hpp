@@ -4,6 +4,7 @@
 #include "native_input_protocol.hpp"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <functional>
 
@@ -66,7 +67,6 @@ public:
         for(unsigned port=0;port<2;++port) {
             revoke(Source::desktop,port,time);
             revoke(Source::pointer,port,time);
-            revoke(Source::navigation,port,time);
             revoke(Source::controller,port,time);
         }
     }
@@ -113,10 +113,12 @@ public:
     }
     void revoke(Source source,unsigned port,std::uint32_t time=0) {
         if(port>=2 || unsigned(source)>=unsigned(Source::count)) return;
-        const bool active=active_[unsigned(source)][port];
-        held_[unsigned(source)][port]=0;
-        active_[unsigned(source)][port]=false;
         if(source==Source::desktop) { desktop_.reset(); revoke(Source::navigation,port,time); }
+        // A previous reset can still be waiting for delivery to the game.
+        // Leave it in place when this owner has received no new input.
+        if (!active_[unsigned(source)][port]) return;
+        active_[unsigned(source)][port]=false;
+        held_[unsigned(source)][port]=0;
         std::size_t keep=0;
         for(std::size_t i=0;i<size_;++i) {
             const auto &entry=queued(i);
@@ -126,7 +128,6 @@ public:
             ++keep;
         }
         size_=keep;
-        if(!active)return;
         enqueue({{Action{},Edge::reset,source,std::uint8_t(port),0,time},Target::game});
     }
     template<class Consumer> void drain(Consumer consume) {
@@ -177,10 +178,16 @@ private:
     bool replace(Source source,unsigned port,std::uint32_t actions,std::uint32_t time,bool activity=true) {
         if(port>=2) return false;
         auto &held=held_[unsigned(source)][port];
-        const auto changed=held^actions; held=actions;
-        if(changed)active_[unsigned(source)][port]=true;
-        for(unsigned a=0;a<unsigned(Action::count);++a) if(changed&(1u<<a))
-            if(!enqueue({{Action(a),(actions&(1u<<a))?Edge::press:Edge::release,source,std::uint8_t(port),0,time},Target::game,false,{},activity})) return false;
+        auto changed = held ^ actions;
+        if (!changed) return true;
+        held = actions;
+        active_[unsigned(source)][port] = true;
+        while (changed) {
+            const auto action = Action(std::countr_zero(changed));
+            const auto edge = (actions & at1::input::bit(action)) ? Edge::press : Edge::release;
+            if (!enqueue({{action,edge,source,std::uint8_t(port),0,time},Target::game,false,{},activity})) return false;
+            changed &= changed - 1;
+        }
         return true;
     }
     RoutedAction &queued(std::size_t offset) { return queue_[(head_+offset)%queue_.size()]; }

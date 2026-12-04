@@ -36,7 +36,8 @@ struct Body {
     Quad quad{};
     unsigned triangles{};
 };
-struct Snapshot {
+// Sufficient to revalidate the original selector after a click or wheel event.
+struct SelectorState {
     Binding binding{};
     Viewport viewport{};
     std::uint64_t frame{};
@@ -46,18 +47,20 @@ struct Snapshot {
     std::array<int,10> ids{};
     std::array<std::uint32_t,10> sources{};
     std::array<std::uint8_t,10> flags{};
-    std::array<Quad,10> icons{}; // authored projected XYZ per native ring ordinal
-    Rect label{};
-    bool label_valid{};
     // Native single-enemy Attack list, in T+4 order (NOT visible actor-slot order).
     std::array<Target,8> targets{};
     std::array<int,8> horizontal_ids{};
-    int target_kind{-1}, horizontal_selected{}, body_count{};
+    int target_kind{-1}, horizontal_selected{};
+};
+struct Snapshot : SelectorState {
+    std::array<Quad,10> icons{}; // authored projected XYZ per native ring ordinal
+    Rect label{};
+    bool label_valid{};
+    int body_count{};
     std::array<Body,128> bodies{}; // accepted source body quads in draw order
-
 };
 // The publisher keeps immutable ACKed geometry during ordinary icon pulses.
-bool same_identity_surface(const Snapshot &, const Snapshot &);
+bool same_identity_surface(const SelectorState &, const SelectorState &);
 struct IconCall { std::uint32_t pc{}, ring{}, item{}, stack{}, return_pc{}; }; // PRE 2ba288
 struct PrimitiveDraw {
     std::uint32_t stack{}, primitive{};
@@ -99,9 +102,9 @@ public:
     // One host activation on button-down, bound to the image it actually hit.
     Action activate(Event, const Snapshot &presented, Binding live,
                     std::span<const std::uint8_t>, Update, Environment);
-    bool cancel_input(const Snapshot &, Binding, std::span<const std::uint8_t>, Update, Environment);
+    bool cancel_input(const SelectorState &, Binding, std::span<const std::uint8_t>, Update, Environment);
     bool cancel_pending() const { return pending_valid_ && pending_target_==-2; }
-    bool wheel_input(const Snapshot &, Binding, std::span<const std::uint8_t>, Update, Environment, int direction);
+    bool wheel_input(const SelectorState &, Binding, std::span<const std::uint8_t>, Update, Environment, int direction);
     bool ring_wheel_input(Event, const Snapshot &, Binding, std::span<const std::uint8_t>, Update, Environment, int direction);
     std::uint32_t ring_navigation_read(std::span<const std::uint8_t>, Binding, Read, Environment, std::uint32_t original);
     bool wheel_pending() const { return pending_valid_ && (pending_target_==-3 || pending_target_==-4); }
@@ -112,7 +115,8 @@ public:
                                Read, Environment, std::uint32_t original);
 private:
     bool supported_{}, drawing_{};
-    Snapshot staged_{}, pending_{};
+    Snapshot staged_{};
+    SelectorState pending_{};
     std::uint32_t icon_stack_{}, update_stack_{}, body_actor_{}, body_stack_{}, sprite_stack_{};
     int icon_ordinal_{-1}, body_ordinal_{-1}, pending_target_{-1};
     bool pending_valid_{};

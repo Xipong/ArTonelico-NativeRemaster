@@ -873,7 +873,7 @@ void state(ps2::state::Stream &s) {
         s.pod(m.entry);
         s.pod(m.gp);
     });
-    s.string_map(g_libraries, [&s](std::uint32_t &table) { s.pod(table); });
+    s.map(g_libraries);
     s.map(g_used);
     s.map(g_interrupts);
     std::vector<Event> events;
