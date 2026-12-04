@@ -628,6 +628,20 @@ void partial_replay_snapshot_pixels() {
     const auto group=at1HalDeviceCreateBindGroup(g_device,&binds);
     need(group,"bind the real private replay snapshots");
 
+    const Pixel copied{rgba,raw_z},untouched{0xa1b2c3d4u,0x13579bdfu};
+    auto layout_bytes=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+    layout_bytes.bytesPerRow=sizeof(std::uint32_t);layout_bytes.rowsPerImage=1;
+    const At1HalExtent3D pixel{1,1,1};
+    const std::array observed{std::array{17u,11u},std::array{23u,37u},
+                              std::array{18u,11u},std::array{3199u,1799u}};
+    const std::array snapshots{shadow.texture,scratch->depth_owner->snapshot};
+    for(const auto point:observed)for(unsigned plane=0;plane<snapshots.size();++plane) {
+        auto destination=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
+        destination.texture=snapshots[plane];destination.origin={point[0],point[1],0};
+        at1HalQueueWriteTexture(g_device,&destination,&untouched[plane],sizeof(untouched[plane]),
+                               &layout_bytes,&pixel);
+    }
+
     const auto run=[&](unsigned x,unsigned y,bool first) {
         const auto encoder=at1HalBeginEncoding(g_device);
         if(first) {
@@ -666,18 +680,17 @@ void partial_replay_snapshot_pixels() {
         need(commands && at1HalSubmit(g_device,1,&commands),"submit partial replay and readback");
         at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
         Readback pixels{};
-        need(read_replay_buffer(result,sizeof pixels,pixels.data()),"map the replay pixel results");
+        need(read_replay_buffer(result,sizeof pixels,pixels.data()),"read the replay pixel results");
         return pixels;
     };
 
-    const Pixel copied{rgba,raw_z},untouched{0,0};
     need(run(17,11,true)==Readback{copied,untouched,untouched,untouched},
-         "first partial replay copy did not preserve payload and zero untouched RGBA/Z");
+         "first partial replay copy did not preserve payload and untouched RGBA/Z sentinels");
     need(run(23,37,false)==Readback{copied,copied,untouched,untouched},
          "next partial replay copy lost prior coverage or changed untouched RGBA/Z");
     at1HalBindGroupRelease(group);at1HalBufferRelease(result);
     at1HalComputePipelineRelease(pipeline);at1HalShaderModuleRelease(module);
-    std::puts("PASS 3200x1800 private replay snapshots: first partial RGBA/R32Uint copy, zero outside, and preservation across submissions.");
+    std::puts("PASS 3200x1800 private replay snapshots: partial RGBA/R32Uint copies preserve nonzero untouched sentinels across submissions.");
 }
 
 void recycled_color_scratch_fixture(unsigned width,unsigned height,bool two_snapshots) {

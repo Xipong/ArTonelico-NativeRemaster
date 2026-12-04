@@ -3193,7 +3193,6 @@ void make_depth(Gen &g,bool working_float=true,std::uint64_t trace_source=0) {
         if (exact.integer) exact.integer_view = at1HalTextureCreateView(exact.integer,nullptr);
     }
     td.usage = At1HalTextureUsage_TextureBinding | At1HalTextureUsage_CopyDst;
-    if (!working_float) td.usage |= At1HalTextureUsage_RenderAttachment;
     const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-depth-snapshot" : nullptr,
                                        "window",trace_source,g.w,g.h,std::chrono::microseconds(250));
     exact.snapshot = memlog::new_texture(g_gpu.ctx->device,&td);
@@ -3299,13 +3298,13 @@ Gen *writable_scene(Gen *old, SceneForkReason reason,std::uint64_t trace_source=
     return result;
 } catch (const std::bad_alloc &) { return nullptr; }
 
-bool create_shadow(SceneShadow &shadow,int width,int height,At1HalTextureUsage extra_usage=0) {
+bool create_shadow(SceneShadow &shadow,int width,int height) {
     At1HalTextureDescriptor td = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
     td.size = {static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height), 1};
     td.mipLevelCount = 1;
     td.sampleCount = 1;
     td.format = At1HalTextureFormat_RGBA8Unorm;
-    td.usage = At1HalTextureUsage_TextureBinding | At1HalTextureUsage_CopyDst | extra_usage;
+    td.usage = At1HalTextureUsage_TextureBinding | At1HalTextureUsage_CopyDst;
     shadow.texture = memlog::new_texture(g_gpu.ctx->device, &td);
     if (shadow.texture) shadow.view = at1HalTextureCreateView(shadow.texture, nullptr);
     return shadow.view != nullptr;
@@ -3422,11 +3421,9 @@ Gen *native_replay_scratch(std::uint32_t width,std::uint32_t height) {
     if (!pixels || pixels>limit/16) return nullptr;
     auto planes=std::make_unique<Gen>();
     planes->w=width; planes->h=height;
-    // Initialize untouched pixels at the first partial replay snapshot copy
-    // with a native attachment clear. This avoids a full-size zero upload.
     make_depth(*planes,false); // the float plane belongs to the exclusive output
     auto shadow=std::make_unique<SceneShadow>();
-    if (!create_shadow(*shadow,width,height,At1HalTextureUsage_RenderAttachment)) return nullptr;
+    if (!create_shadow(*shadow,width,height)) return nullptr;
     make_source_snapshot(*planes,false);
     if (!planes->depth_owner->integer_view || !planes->depth_owner->snapshot_view ||
         !planes->source_snapshot_view) return nullptr;
