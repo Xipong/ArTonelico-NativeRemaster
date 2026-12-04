@@ -102,7 +102,7 @@ bool append_mesh(EffectPlan &plan,const MeshDraw &draw,const EffectTarget &targe
 }
 } // namespace
 
-SceneRenderer::SceneRenderer(At1HalDevice device,At1HalQueue queue) noexcept : device_(device),queue_(queue) {}
+SceneRenderer::SceneRenderer(At1HalDevice device,At1HalDevice queue) noexcept : device_(device),queue_(queue) {}
 
 SceneRenderer::~SceneRenderer() {
     for (auto &entry:vertex_cache) if (entry.buffer) at1HalBufferRelease(entry.buffer);

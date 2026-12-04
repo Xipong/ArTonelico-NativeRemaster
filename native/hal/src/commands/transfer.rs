@@ -736,7 +736,7 @@ pub(super) unsafe fn record_buffer_upload(
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1HalQueueWriteBuffer(
-    q: At1HalQueue,
+    q: At1HalDevice,
     b: At1HalBuffer,
     offset: u64,
     data: *const c_void,
@@ -809,7 +809,7 @@ unsafe fn record_image_upload(
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1HalQueueWriteTexture(
-    q: At1HalQueue,
+    q: At1HalDevice,
     dst: *const At1HalTexelCopyTextureInfo,
     data: *const c_void,
     data_size: usize,
@@ -844,7 +844,7 @@ pub unsafe extern "C" fn at1HalQueueWriteTexture(
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1HalQueueWriteRgba8MipChain(
-    q: At1HalQueue,
+    q: At1HalDevice,
     t: At1HalTexture,
     count: u32,
     mips: *const At1HalRgba8MipData,

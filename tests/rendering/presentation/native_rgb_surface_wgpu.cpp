@@ -16,7 +16,7 @@ struct Context {
     At1HalInstance instance=at1HalCreateInstance(nullptr);
 
     At1HalDevice device{};
-    At1HalQueue queue{};
+    At1HalDevice queue{};
     std::atomic_uint errors{};
     Context() {
         assert(instance);
@@ -27,11 +27,11 @@ struct Context {
             ++*static_cast<std::atomic_uint *>(owner);std::cerr.write(text.data,text.length)<<'\n';
         };
         device=at1HalCreateDevice(instance,&descriptor);assert(device);
-        queue=at1HalDeviceGetQueue(device);assert(queue);
+        queue=device;assert(queue);
     }
     ~Context() {
         at1HalDevicePoll(device,true,nullptr);assert(!errors);
-        at1HalQueueRelease(queue);at1HalDeviceRelease(device);
+        at1HalDeviceRelease(device);
         at1HalInstanceRelease(instance);
     }
 };

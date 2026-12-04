@@ -1521,7 +1521,7 @@ using SceneBuffer=std::shared_ptr<std::remove_pointer_t<At1HalBuffer>>;
 // can consume many distinct meshes without rebinding either geometry stream.
 class WorldGeometryPages {
     At1HalDevice device_{};
-    At1HalQueue queue_{};
+    At1HalDevice queue_{};
     SceneBuffer page_;
     std::unique_ptr<std::uint32_t[]> words_;
     std::size_t used_{},published_{},capacity_{},cpu_capacity_{};
@@ -1547,7 +1547,7 @@ public:
             throw std::runtime_error("Cannot query resident world geometry limits");
         return std::min(limits.maxBufferSize,limits.maxStorageBufferBindingSize)/sizeof(std::uint32_t);
     }
-    void make_room(At1HalDevice device,At1HalQueue queue,std::size_t count,
+    void make_room(At1HalDevice device,At1HalDevice queue,std::size_t count,
                    std::size_t preferred=1u<<18) {
         if(device_!=device || queue_!=queue) {reset();device_=device;queue_=queue;}
         if(!page_ || count>capacity_-used_) {
@@ -2262,7 +2262,7 @@ struct SceneWork {
     std::uint64_t motion_held_source{};
     struct ReplayScratch {
         At1HalDevice device{};
-        At1HalQueue queue{};
+        At1HalDevice queue{};
         std::uint32_t width{},height{};
         std::unique_ptr<Gen> planes;
         std::unique_ptr<SceneShadow> shadow;
@@ -12209,7 +12209,7 @@ void memlog_report(void *device, void *queue, std::uint64_t frame) {
     if (queue) {  // one callback per submit: submits minus callbacks is how far the card is behind
         At1HalQueueWorkDoneCallbackInfo cb = AT1_HAL_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
         cb.callback = [](At1HalQueueWorkDoneStatus, At1HalStringView, void *) { memlog::S.done.fetch_add(1); };
-        at1HalQueueOnSubmittedWorkDone(static_cast<At1HalQueue>(queue), cb);
+        at1HalQueueOnSubmittedWorkDone(static_cast<At1HalDevice>(queue), cb);
         const std::uint64_t sub = memlog::S.submits.fetch_add(1) + 1, done = memlog::S.done.load();
         if (sub > done) memlog::S.max_inflight = std::max(memlog::S.max_inflight, sub - done);
         memlog::S.max_passes = std::max(memlog::S.max_passes, memlog::S.sub_passes);

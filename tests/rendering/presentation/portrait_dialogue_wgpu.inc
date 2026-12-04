@@ -133,7 +133,7 @@ void battle_party_pixels() {
             const At1HalExtent3D size{width,height,1};
             at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
             const auto commands=at1HalEncoderFinish(encoder,nullptr);
-            need(commands && at1HalSubmit(g_queue,1,&commands),"copy battle party color");
+            need(commands && at1HalSubmit(g_device,1,&commands),"copy battle party color");
             at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
             std::vector<unsigned> pixels(pitch/4*height);
             need(read_replay_buffer(buffer,std::uint64_t(pitch)*height,pixels.data()),"battle party color readback");
@@ -388,7 +388,7 @@ void qhd_portrait_dialogue_pixels() {
         const auto encoder=at1HalBeginEncoding(g_device,nullptr);
         copy_scene_color(encoder,buffer,pitch);
         const auto command=at1HalEncoderFinish(encoder,nullptr);
-        need(command && at1HalSubmit(g_queue,1,&command),"copy selected portrait color");
+        need(command && at1HalSubmit(g_device,1,&command),"copy selected portrait color");
         at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
 
         std::vector<unsigned> pixels(pitch * height / 4);
@@ -498,7 +498,7 @@ void retained_pointer_geometry_pixels() {
         const At1HalExtent3D extent{1,1,1};
         at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
         const auto commands=at1HalEncoderFinish(encoder,nullptr);
-        at1HalEncoderRelease(encoder);at1HalSubmit(g_queue,1,&commands);at1HalCommandBufferRelease(commands);
+        at1HalEncoderRelease(encoder);at1HalSubmit(g_device,1,&commands);at1HalCommandBufferRelease(commands);
         std::array<unsigned,64> words{};
         need(read_replay_buffer(read,sizeof words,words.data()),"read selected pointer color");
         at1HalBufferRelease(read);return words[0]&0xffffffu;

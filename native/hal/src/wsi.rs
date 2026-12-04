@@ -1624,12 +1624,12 @@ mod tests {
         fn at1HalEncoderRelease(encoder: At1HalEncoder);
         fn at1HalCommandBufferRelease(command: At1HalCommandBuffer);
         fn at1HalSubmit(
-            queue: At1HalQueue,
+            queue: At1HalDevice,
             count: usize,
             commands: *const At1HalCommandBuffer,
         ) -> At1HalSubmissionIndex;
         fn at1HalQueueWriteTexture(
-            queue: At1HalQueue,
+            queue: At1HalDevice,
             destination: *const At1HalTexelCopyTextureInfo,
             data: *const c_void,
             data_size: usize,
@@ -1774,7 +1774,7 @@ mod tests {
         acquired.texture
     }
 
-    unsafe fn clear_submit(device: At1HalDevice, queue: At1HalQueue, texture: At1HalTexture) {
+    unsafe fn clear_submit(device: At1HalDevice, queue: At1HalDevice, texture: At1HalTexture) {
         let view = at1HalTextureCreateView(texture, ptr::null());
         assert!(!view.is_null());
         let encoder = at1HalBeginEncoding(device, ptr::null());
@@ -1850,7 +1850,7 @@ mod tests {
                 maintenance,
                 "the integration run must exercise its requested WSI capability path"
             );
-            let queue = at1HalDeviceGetQueue(device);
+            let queue = device;
             let mut capabilities = At1HalSurfaceCapabilities::default();
             assert_eq!(
                 at1HalSurfaceGetCapabilities(surface, device, &mut capabilities),
@@ -2022,7 +2022,7 @@ mod tests {
             at1HalTextureRelease(retained);
             at1HalTextureViewRelease(retained_view);
             assert_ne!(at1HalDevicePoll(device, 1, ptr::null()), 0);
-            at1HalQueueRelease(queue);
+
             at1HalDeviceRelease(device);
             at1HalInstanceRelease(context);
             drop(validation);

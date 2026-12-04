@@ -32,12 +32,10 @@ std::mutex shader_mutex;
 std::condition_variable shader_ready;
 int shader_in_flight = 0;
 bool hold_shaders = false, allow_shader_finish = true;
-struct Pipeline { bool released{}, compute{}; };
-struct AutomaticLayout { bool released{}; };
+struct Pipeline { bool released{}, compute{}; std::string entry{}; };
 // The fake driver outlives application static owners, just as the loaded
 // graphics library does; their destructors still release through this API.
 auto &pipelines=*new std::deque<Pipeline>;
-auto &automatic_layouts=*new std::deque<AutomaticLayout>;
 auto live_pipelines() {
     return std::ranges::count_if(pipelines, [&](const auto &p) { return !p.released; });
 }
@@ -59,6 +57,7 @@ bool authored_available=false;
 At1HalDeviceLostCallbackInfo lost_callback=AT1_HAL_DEVICE_LOST_CALLBACK_INFO_INIT;
 std::vector<std::uint64_t> buffer_sizes;
 std::vector<bool> buffer_live;
+std::map<At1HalBuffer,std::vector<std::byte>> host_memory;
 std::uint32_t scene_grid = 0;
 std::array<std::uint32_t, 2> scene_target{};
 unsigned instance_attempts = 0;
@@ -91,12 +90,12 @@ void reset() {
     software_vulkan = software_all = false; timestamp = dual = true;
     init_failure.clear(); buffers_created = 0;
     shader_in_flight=0;hold_shaders=false;allow_shader_finish=true;
-    pipelines.clear();automatic_layouts.clear();module_refs.clear();g_device_lost=false;
+    pipelines.clear();module_refs.clear();g_device_lost=false;
     texture_configs = locale_prepares = 0;
     compiling = false;
     setenv("PS2_AT1_TEXTURE_LOCALE_ROOT", "test-locale", 1);
     authored_starts = authored_resets = 0;authored_available=false;
-    buffer_sizes.clear();buffer_live.clear();scene_grid = 0; scene_target = {};
+    buffer_sizes.clear();buffer_live.clear();host_memory.clear();scene_grid = 0; scene_target = {};
     instances_created=devices_created=0;
     instances_released = devices_released = 0;
     unsetenv("PS2_GPU_BACKEND"); unsetenv("AT1_TEST_SOFTWARE_ADAPTER"); unsetenv("PS2_GPU_LOW_POWER");
@@ -105,18 +104,18 @@ void reset() {
 }
 void capture_prepared() {
     using namespace ps2::renderer::gpu;
-    check(std::ranges::count_if(automatic_layouts,[](const auto &layout){return !layout.released;})==1,
-          "startup did not retain the capture pipeline layout");
-    const auto pipeline_count=pipelines.size(),layout_count=automatic_layouts.size();
+    check(std::ranges::count_if(pipelines,[](const auto &p){return !p.released && p.entry=="capture";})==1,
+          "startup did not prepare the capture program");
+    const auto pipeline_count=pipelines.size();
     const auto buffer_count=buffers_created;
     g_capture_readback.prepare(g_device);
-    check(pipelines.size()==pipeline_count && automatic_layouts.size()==layout_count &&
+    check(pipelines.size()==pipeline_count &&
           buffers_created==buffer_count,"prepared capture workspace recompiled or reallocated on reuse");
 }
 void release_capture() {
     ps2::renderer::gpu::g_capture_readback.reset();
-    check(std::ranges::all_of(automatic_layouts,[](const auto &layout){return layout.released;}),
-          "capture owner retained an automatic pipeline layout after reset");
+    check(std::ranges::none_of(pipelines,[](const auto &p){return !p.released && p.entry=="capture";}),
+          "capture owner retained a live program after reset");
 }
 }
 namespace ps2 {
@@ -146,7 +145,7 @@ bool scene_init(Context &ctx) {
     at1HalComputePipelineRelease(pipeline);
     fake::scene_grid=ctx.scale;return true;
 }
-bool authored_scene_init(At1HalDevice device,At1HalQueue queue) {
+bool authored_scene_init(At1HalDevice device,At1HalDevice queue) {
     fake::check(device==fake::device && queue,"material startup has no usable device or queue");
     fake::check(!ps2::renderer::authored_scene::wide_geometry_owner.load(),
                 "renderer admission published before required material setup completed");
@@ -318,6 +317,20 @@ At1HalBuffer at1HalDeviceCreateBuffer(At1HalDevice, const At1HalBufferDescriptor
     fake::buffer_live.push_back(fake::init_failure!="buffer");
     return fake::init_failure == "buffer" ? nullptr : reinterpret_cast<At1HalBuffer>(fake::buffers_created);
 }
+void *at1HalBufferHostPointer(At1HalBuffer buffer) {
+    const auto index=reinterpret_cast<std::uintptr_t>(buffer)-1;
+    fake::check(index<fake::buffer_live.size() && fake::buffer_live[index],"host pointer requested for an unavailable buffer");
+    auto &memory=fake::host_memory[buffer];
+    memory.resize(fake::buffer_sizes[index]);
+    return memory.data();
+}
+At1HalBool at1HalBufferFlush(At1HalBuffer buffer,std::uint64_t offset,std::uint64_t bytes) {
+    const auto index=reinterpret_cast<std::uintptr_t>(buffer)-1;
+    fake::check(index<fake::buffer_live.size() && fake::buffer_live[index] &&
+                offset<=fake::buffer_sizes[index] && bytes<=fake::buffer_sizes[index]-offset,
+                "invalid upload flush");
+    return true;
+}
 At1HalTexture at1HalDeviceCreateTexture(At1HalDevice device, const At1HalTextureDescriptor *d) {
     fake::check(device==fake::device && d->size.width && d->size.height && d->size.depthOrArrayLayers,
                 "invalid startup texture request");
@@ -328,19 +341,8 @@ At1HalTextureView at1HalTextureCreateView(At1HalTexture texture, const At1HalTex
     return fake::blit_dummy_view;
 }
 At1HalBindGroup at1HalDeviceCreateBindGroup(At1HalDevice, const At1HalBindGroupDescriptor *) { return reinterpret_cast<At1HalBindGroup>(15); }
-At1HalBindGroupLayout at1HalComputePipelineGetBindGroupLayout(At1HalComputePipeline pipeline, std::uint32_t group) {
-    std::lock_guard lock(fake::shader_mutex);
-    const auto found=std::ranges::find_if(fake::pipelines,[&](const auto &entry){return &entry==reinterpret_cast<void *>(pipeline);});
-    fake::check(found!=fake::pipelines.end() && !found->released && found->compute && group==0,
-                "automatic layout requested from an unavailable compute pipeline or group");
-    fake::automatic_layouts.push_back({});
-    return reinterpret_cast<At1HalBindGroupLayout>(&fake::automatic_layouts.back());
-}
 void at1HalBindGroupLayoutRelease(At1HalBindGroupLayout layout) {
-    if(layout==reinterpret_cast<At1HalBindGroupLayout>(11))return; // explicit startup layouts
-    const auto found=std::ranges::find_if(fake::automatic_layouts,[&](const auto &entry){return &entry==reinterpret_cast<void *>(layout);});
-    fake::check(found!=fake::automatic_layouts.end() && !found->released,"unknown or already released automatic layout");
-    found->released=true;
+    fake::check(layout==reinterpret_cast<At1HalBindGroupLayout>(11),"unknown explicit descriptor layout");
 }
 void at1HalBindGroupRelease(At1HalBindGroup) {}
 void at1HalPipelineLayoutRelease(At1HalPipelineLayout) {}
@@ -367,7 +369,7 @@ At1HalComputePipeline at1HalDeviceCreateComputePipeline(At1HalDevice device, con
     if(hold_shaders)shader_ready.wait(lock,[]{return allow_shader_finish;});
     --shader_in_flight;
     if(init_failure=="canvas-null" && text(d->compute.entryPoint)=="canvas")return nullptr;
-    pipelines.push_back({false,true});
+    pipelines.push_back({false,true,std::string(text(d->compute.entryPoint))});
     return reinterpret_cast<At1HalComputePipeline>(&pipelines.back());
 }
 void at1HalShaderModuleRelease(At1HalShaderModule module) {
@@ -376,22 +378,16 @@ void at1HalShaderModuleRelease(At1HalShaderModule module) {
     auto &refs=fake::module_refs[module];
     fake::check(refs>0,"unknown or already released shader module");--refs;
 }
-At1HalQueue at1HalDeviceGetQueue(At1HalDevice) { return reinterpret_cast<At1HalQueue>(17); }
-void at1HalQueueRelease(At1HalQueue queue) {
-    fake::check(queue==reinterpret_cast<At1HalQueue>(17) &&
-                fake::devices_created>fake::devices_released,
-                "queue released after its device or with an unknown handle");
-}
 At1HalQuerySet at1HalDeviceCreateQuerySet(At1HalDevice, const At1HalQuerySetDescriptor *) {
     fake::check(false, "ordinary startup allocated a GPU profiling query");
     return nullptr;
 }
-void at1HalQueueWriteBuffer(At1HalQueue, At1HalBuffer, std::uint64_t, const void *, std::size_t) {}
+void at1HalQueueWriteBuffer(At1HalDevice, At1HalBuffer, std::uint64_t, const void *, std::size_t) {}
 void at1HalBufferMapAsync(At1HalBuffer, At1HalMapMode, std::size_t, std::size_t, At1HalBufferMapCallbackInfo) { std::abort(); }
 void at1HalBufferUnmap(At1HalBuffer) { std::abort(); }
 const void *at1HalBufferGetConstMappedRange(At1HalBuffer, std::size_t, std::size_t) { std::abort(); }
 At1HalBool at1HalDevicePoll(At1HalDevice, At1HalBool, const At1HalSubmissionIndex *) { return true; }
-float at1HalQueueGetTimestampPeriod(At1HalQueue) { return 1.0f; }
+float at1HalQueueGetTimestampPeriod(At1HalDevice) { return 1.0f; }
 }
 
 int main(int argc, char **argv) {

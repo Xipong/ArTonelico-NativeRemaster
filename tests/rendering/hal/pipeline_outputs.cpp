@@ -15,7 +15,7 @@ constexpr unsigned width=8,height=4,pitch=256;
 using Pixel=std::array<std::uint8_t,4>;
 At1HalStringView text(const char *value){return {value,std::strlen(value)};}
 At1HalDevice device{};
-At1HalQueue queue{};
+At1HalDevice queue{};
 unsigned errors{};
 
 At1HalBuffer buffer(std::uint64_t size,At1HalBufferUsage usage,const void *data=nullptr){
@@ -891,7 +891,7 @@ int main(int argc, char **argv){
     auto desc=AT1_HAL_DEVICE_DESCRIPTOR_INIT;
     desc.preference = cache_probe ? At1HalDevicePreference_Software : At1HalDevicePreference_HighPerformance;
     desc.uncapturedErrorCallbackInfo.callback=[](At1HalDevice ,At1HalErrorType,At1HalStringView message,void*){++errors;std::fprintf(stderr,"HAL error: %.*s\n",int(message.length),message.data);};
-    device = at1HalCreateDevice(instance,&desc);assert(device);queue=at1HalDeviceGetQueue(device);assert(queue);
+    device = at1HalCreateDevice(instance,&desc);assert(device);queue=device;assert(queue);
     auto info = AT1_HAL_DEVICE_INFO_INIT;
     assert(at1HalDeviceGetInfo(device, &info) == At1HalStatus_Success);
     if (cache_probe) assert(info.deviceType == At1HalDeviceType_CPU);
@@ -922,5 +922,5 @@ int main(int argc, char **argv){
     discard_output(false);discard_output(true);aliased_attachments();dynamic_binding_lifetime();unused_attachment_binding();whole_mip_chain();
     at1HalDevicePoll(device,true,nullptr);assert(!errors);
     if (save_cache) cache::save(device);
-    at1HalQueueRelease(queue);at1HalDeviceRelease(device);at1HalInstanceRelease(instance);
+    at1HalDeviceRelease(device);at1HalInstanceRelease(instance);
 }

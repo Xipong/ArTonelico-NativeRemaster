@@ -10,8 +10,8 @@ extern "C" At1HalRenderPass __real_at1HalEncoderBeginRenderPass(At1HalEncoder,co
 extern "C" At1HalRenderPass __wrap_at1HalEncoderBeginRenderPass(At1HalEncoder encoder,const At1HalRenderPassDescriptor *desc) {
     ++render_passes;return __real_at1HalEncoderBeginRenderPass(encoder,desc);
 }
-extern "C" At1HalSubmissionIndex __real_at1HalSubmit(At1HalQueue,std::size_t,const At1HalCommandBuffer *);
-extern "C" At1HalSubmissionIndex __wrap_at1HalSubmit(At1HalQueue queue,std::size_t size,const At1HalCommandBuffer *commands) {
+extern "C" At1HalSubmissionIndex __real_at1HalSubmit(At1HalDevice,std::size_t,const At1HalCommandBuffer *);
+extern "C" At1HalSubmissionIndex __wrap_at1HalSubmit(At1HalDevice queue,std::size_t size,const At1HalCommandBuffer *commands) {
     ++queue_submits;return __real_at1HalSubmit(queue,size,commands);
 }
 namespace ps2::renderer::gpu {
@@ -27,7 +27,7 @@ bool read_replay_buffer(At1HalBuffer source,std::uint64_t bytes,void *out) {
     const auto encoder=at1HalBeginEncoding(g_device,nullptr);
     at1HalEncoderCopyBufferToBuffer(encoder,source,0,staging,0,bytes);
     const auto command=at1HalEncoderFinish(encoder,nullptr);
-    at1HalSubmit(g_queue,1,&command);at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
+    at1HalSubmit(g_device,1,&command);at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
     std::atomic_int status{};
     auto callback=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;callback.userdata1=&status;
     callback.callback=[](At1HalMapAsyncStatus result,At1HalStringView,void *owner) {
@@ -129,7 +129,7 @@ int cold_states() {
     hw::scene_submitted();
     copy_scene_color(enc,output,pitch);
     const auto buf=at1HalEncoderFinish(enc,nullptr);
-    at1HalSubmit(g_queue,1,&buf);
+    at1HalSubmit(g_device,1,&buf);
     at1HalCommandBufferRelease(buf); at1HalEncoderRelease(enc);
     std::array<unsigned,pitch*ph/4> pixels{};
     need(read_replay_buffer(output,sizeof pixels,pixels.data()),"cold-state readback");
@@ -193,7 +193,7 @@ int authored_batch() {
 
     copy_scene_color(encoder,output,pitch);
     const auto commands=at1HalEncoderFinish(encoder,nullptr);
-    at1HalSubmit(g_queue,1,&commands);
+    at1HalSubmit(g_device,1,&commands);
     at1HalCommandBufferRelease(commands);
     at1HalEncoderRelease(encoder);
     hw::scene_submitted();
@@ -297,7 +297,7 @@ int authored_capacity(unsigned limit) {
     need(!hw::scene_pending() && queue_submits==submits,"scene recording submitted work early");
     copy_scene_color(encoder,output,pitch);
     const auto commands=at1HalEncoderFinish(encoder,nullptr);
-    at1HalSubmit(g_queue,1,&commands);
+    at1HalSubmit(g_device,1,&commands);
     at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder);
     hw::scene_submitted();
 

@@ -3,7 +3,7 @@
 #ifdef NDEBUG
 #error "The motion fixture must run with its assertion oracles enabled."
 #endif
-void benchmark_qhd_motion(At1HalDevice device, At1HalQueue queue, bool gpu_timestamps) {
+void benchmark_qhd_motion(At1HalDevice device, At1HalDevice queue, bool gpu_timestamps) {
     constexpr unsigned W=3200,H=1800,columns=20,rows=12;
     constexpr gpu::PoseTarget layout{1,W,H};
     constexpr std::int64_t tick=16'666'667;

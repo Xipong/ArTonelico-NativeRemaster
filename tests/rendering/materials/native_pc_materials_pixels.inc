@@ -29,7 +29,7 @@ void submit(At1HalEncoder encoder) {
     flush_world_parameters();
     const auto command=draw_trace::finish(encoder);
     need(command,"finish PC material frame");
-    need(at1HalSubmit(g_queue,1,&command)!=0,"submit PC material frame");
+    need(at1HalSubmit(g_device,1,&command)!=0,"submit PC material frame");
     if(tail_trace::range().first)draw_trace::pending().submit(std::span(&command,1));
     at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
     hw::scene_submitted();
@@ -41,7 +41,7 @@ void fence() {
     callback.callback=[](At1HalQueueWorkDoneStatus status,At1HalStringView,void *data) {
         *static_cast<std::atomic_int *>(data)=status==At1HalQueueWorkDoneStatus_Success?1:-1;
     };
-    at1HalQueueOnSubmittedWorkDone(g_queue,callback);
+    at1HalQueueOnSubmittedWorkDone(g_device,callback);
     while(!done)at1HalDevicePoll(g_device,true,nullptr);
     need(done==1,"PC material queue completed");
 }

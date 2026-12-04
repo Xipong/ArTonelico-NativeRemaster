@@ -282,7 +282,7 @@ void at1HalTextureRelease(At1HalTexture texture) {
     ++fake::texture_releases;
     if (fake::trace_present_completion) fake::present_completion_steps.push_back("release");
 }
-void at1HalQueueWriteBuffer(At1HalQueue, At1HalBuffer, std::uint64_t, const void *, std::size_t) {}
+void at1HalQueueWriteBuffer(At1HalDevice, At1HalBuffer, std::uint64_t, const void *, std::size_t) {}
 At1HalEncoder at1HalBeginEncoding(At1HalDevice, const At1HalCommandEncoderDescriptor *) {
     return reinterpret_cast<At1HalEncoder>(++fake::encoder_id);
 }
@@ -322,7 +322,7 @@ void at1HalRenderPassRelease(At1HalRenderPass) {}
 
 void at1HalEncoderCopyTextureToBuffer(At1HalEncoder,const At1HalTexelCopyTextureInfo *,
                                            const At1HalTexelCopyBufferInfo *,const At1HalExtent3D *) { std::abort(); }
-At1HalSubmissionIndex at1HalSubmit(At1HalQueue, std::size_t count, const At1HalCommandBuffer *commands) {
+At1HalSubmissionIndex at1HalSubmit(At1HalDevice, std::size_t count, const At1HalCommandBuffer *commands) {
 
     ++fake::submissions;
     fake::submitted_commands.insert(fake::submitted_commands.end(), commands, commands + count);
@@ -332,7 +332,7 @@ At1HalSubmissionIndex at1HalSubmit(At1HalQueue, std::size_t count, const At1HalC
 }
 void at1HalCommandBufferRelease(At1HalCommandBuffer) {}
 void at1HalEncoderRelease(At1HalEncoder) {}
-void at1HalQueueOnSubmittedWorkDone(At1HalQueue, At1HalQueueWorkDoneCallbackInfo callback) {
+void at1HalQueueOnSubmittedWorkDone(At1HalDevice, At1HalQueueWorkDoneCallbackInfo callback) {
     fake::completion.push_back({At1HalSubmissionIndex(fake::submissions),callback});
 }
 void at1HalFinishQueueTiming(At1HalDevice) {}

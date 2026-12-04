@@ -10,7 +10,7 @@ using Pixel=at1::hse_source::Pixel;
 constexpr unsigned W=320,H=224,pitch=W*4;
 constexpr Pixel bg{120,160,200,255};
 
-void render_quads(At1HalDevice dev,At1HalQueue queue,std::span<const author::Group> groups,
+void render_quads(At1HalDevice dev,At1HalDevice queue,std::span<const author::Group> groups,
                   std::span<const std::uint8_t> reference) {
     const auto texture=[&](auto fmt,auto usage) {
         auto d=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
@@ -163,9 +163,9 @@ void draw_offscreen(std::span<const author::Group> groups,std::span<const std::u
     };
     dev = at1HalCreateDevice(inst,&desc);
     assert(dev);
-    const auto queue=at1HalDeviceGetQueue(dev); assert(queue);
+    const auto queue=dev; assert(queue);
     render_quads(dev,queue,groups,reference);
     at1HalDevicePoll(dev,true,nullptr); assert(!errors);
-    at1HalQueueRelease(queue); at1HalDeviceRelease(dev);  at1HalInstanceRelease(inst);
+     at1HalDeviceRelease(dev);  at1HalInstanceRelease(inst);
 }
 }

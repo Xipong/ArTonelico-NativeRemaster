@@ -28,7 +28,6 @@ inline At1HalStringView text(std::string_view value) { return {value.data(), val
 struct Gpu {
     Owned<At1HalInstance, at1HalInstanceRelease> context;
     Owned<At1HalDevice, at1HalDeviceRelease> device;
-    Owned<At1HalQueue, at1HalQueueRelease> queue;
     std::string name;
 
     explicit Gpu(std::string_view backend, const At1HalDeviceDescriptor *desc = nullptr) {
@@ -44,8 +43,6 @@ struct Gpu {
         require(at1HalDeviceGetInfo(device.get(), &info) == At1HalStatus_Success, "Vulkan device identity");
         require(backend != "vulkan-cpu" || info.deviceType == At1HalDeviceType_CPU, "requested software Vulkan device");
         name.assign(info.device.data, info.device.length);
-        queue.reset(at1HalDeviceGetQueue(device.get()));
-        require(bool(queue), "HAL queue");
     }
 
     Owned<At1HalBuffer, at1HalBufferRelease> buffer(std::size_t size, At1HalBufferUsage usage,
@@ -80,7 +77,7 @@ struct Gpu {
         Owned<At1HalCommandBuffer, at1HalCommandBufferRelease> commands(at1HalEncoderFinish(encoder, nullptr));
         require(bool(commands), "finish HAL commands");
         const auto recorded = commands.get();
-        const auto index = at1HalSubmit(queue.get(), 1, &recorded);
+        const auto index = at1HalSubmit(device.get(), 1, &recorded);
         require(index != 0, "submit HAL commands");
         return index;
     }

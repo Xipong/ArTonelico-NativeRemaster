@@ -95,7 +95,7 @@ void fence() {
         state.status = s;
         state.done = true;
     };
-    at1HalQueueOnSubmittedWorkDone(g_queue, info);
+    at1HalQueueOnSubmittedWorkDone(g_device, info);
     at1HalDevicePoll(g_device, true, nullptr);
     wait_until(done);
     need(status == At1HalQueueWorkDoneStatus_Success, "queue completion failed");
@@ -154,7 +154,7 @@ std::uint64_t verify(const hw::SceneTexture &seal, U phase) {
     const At1HalExtent3D size{qhd_w, qhd_h, 1};
     at1HalEncoderCopyTextureToBuffer(enc, &src, &dst, &size);
     auto cmd = at1HalEncoderFinish(enc, nullptr);
-    at1HalSubmit(g_queue, 1, &cmd);
+    at1HalSubmit(g_device, 1, &cmd);
     at1HalCommandBufferRelease(cmd);
     at1HalEncoderRelease(enc);
     At1HalMapAsyncStatus status{};

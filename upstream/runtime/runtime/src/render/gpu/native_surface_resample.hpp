@@ -223,7 +223,7 @@ public:
         rgb_layout_=nullptr;rgb_pipeline_=nullptr;
         capture_layout_=nullptr;capture_pipeline_=nullptr;
     }
-    void draw(At1HalDevice device,At1HalQueue queue,At1HalEncoder encoder,
+    void draw(At1HalDevice device,At1HalDevice queue,At1HalEncoder encoder,
               Attachments source,Chart from,Attachments destination,Chart to) {
         initialize(device);
         const std::array<std::uint32_t,8> values{
@@ -299,7 +299,7 @@ public:
     }
     // Sample the held raster at the destination's pixel centers. The RGB
     // attachment mask preserves the target's alpha, with no depth attachment.
-    void copy_rgb(At1HalDevice device,At1HalQueue queue,At1HalEncoder encoder,At1HalTextureView source,
+    void copy_rgb(At1HalDevice device,At1HalDevice queue,At1HalEncoder encoder,At1HalTextureView source,
                   float source_scale,At1HalTextureView destination,Chart target) {
         prepare_capture(device);
         const std::array<std::uint32_t,8> chart{
@@ -317,7 +317,7 @@ public:
     // Recorded work retains immutable upload buffers. In particular, restoring
     // another surface before submission cannot replace the first one's data.
     // Large attachments are split into full rows at the device binding limit.
-    void restore(At1HalDevice device,At1HalQueue /*queue*/,At1HalEncoder encoder,
+    void restore(At1HalDevice device,At1HalDevice /*queue*/,At1HalEncoder encoder,
                  Attachments destination,std::uint32_t width,std::uint32_t height,
                  std::span<const std::uint32_t> color,
                  std::span<const std::uint32_t> raw_depth,

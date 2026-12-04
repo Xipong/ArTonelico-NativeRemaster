@@ -52,7 +52,7 @@ int main(int argc, char **argv) {
         dd.uncapturedErrorCallbackInfo.callback = [](At1HalDevice , At1HalErrorType, At1HalStringView m, void *) { ++errors; message(m); };
         auto device = at1HalCreateDevice(instance, &dd);
         require(device, "device");
-        auto queue = at1HalDeviceGetQueue(device);
+        auto queue = device;
         auto info = AT1_HAL_DEVICE_INFO_INIT;
         require(at1HalDeviceGetInfo(device, &info) == At1HalStatus_Success, "adapter type");
         std::cout << "adapter=" << std::string_view(info.device.data, info.device.length) << " backend=" << argv[1] << std::endl;

@@ -134,8 +134,6 @@ typedef struct At1HalPipelineLayoutImpl* At1HalPipelineLayout;
 
 typedef struct At1HalQuerySetImpl* At1HalQuerySet;
 
-typedef struct At1HalQueueImpl* At1HalQueue;
-
 typedef struct At1HalRenderPassImpl* At1HalRenderPass;
 
 typedef struct At1HalRenderPipelineImpl* At1HalRenderPipeline;
@@ -1453,24 +1451,22 @@ At1HalShaderModule at1HalCompileShader(At1HalDevice device, At1HalShaderModuleDe
 At1HalTexture at1HalDeviceCreateTexture(At1HalDevice device, At1HalTextureDescriptor const * descriptor);
 At1HalBool at1HalDeviceHasFeature(At1HalDevice device, At1HalFeatureName feature);
 At1HalStatus at1HalDeviceGetLimits(At1HalDevice device, At1HalLimits * limits);
-At1HalQueue at1HalDeviceGetQueue(At1HalDevice device);
 void at1HalDeviceAddRef(At1HalDevice device);
 void at1HalDeviceRelease(At1HalDevice device);
 At1HalSurface at1HalCreateSurface(At1HalInstance instance, At1HalSurfaceDescriptor const * descriptor);
 void at1HalInstanceRelease(At1HalInstance instance);
 void at1HalPipelineLayoutRelease(At1HalPipelineLayout pipelineLayout);
 void at1HalQuerySetRelease(At1HalQuerySet querySet);
-void at1HalQueueOnSubmittedWorkDone(At1HalQueue queue, At1HalQueueWorkDoneCallbackInfo callbackInfo);
-void at1HalQueueWriteBuffer(At1HalQueue queue, At1HalBuffer buffer, uint64_t bufferOffset, void const * data, size_t size);
-void at1HalQueueWriteTexture(At1HalQueue queue, At1HalTexelCopyTextureInfo const * destination, void const * data, size_t dataSize, At1HalTexelCopyBufferLayout const * dataLayout, At1HalExtent3D const * writeSize);
+void at1HalQueueOnSubmittedWorkDone(At1HalDevice queue, At1HalQueueWorkDoneCallbackInfo callbackInfo);
+void at1HalQueueWriteBuffer(At1HalDevice queue, At1HalBuffer buffer, uint64_t bufferOffset, void const * data, size_t size);
+void at1HalQueueWriteTexture(At1HalDevice queue, At1HalTexelCopyTextureInfo const * destination, void const * data, size_t dataSize, At1HalTexelCopyBufferLayout const * dataLayout, At1HalExtent3D const * writeSize);
 
 /* Complete, tightly packed RGBA8 mip levels from level 0. No partial upload on invalid input. */
 typedef struct At1HalRgba8MipData {
     uint32_t const * pixels;
     size_t wordCount;
 } At1HalRgba8MipData;
-At1HalBool at1HalQueueWriteRgba8MipChain(At1HalQueue queue, At1HalTexture texture, uint32_t mipCount, At1HalRgba8MipData const * mips);
-void at1HalQueueRelease(At1HalQueue queue);
+At1HalBool at1HalQueueWriteRgba8MipChain(At1HalDevice queue, At1HalTexture texture, uint32_t mipCount, At1HalRgba8MipData const * mips);
 void at1HalRenderPassDraw(At1HalRenderPass renderPassEncoder, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);
 /* Apply the pending state and record this draw under the same encoder lease. */
 void at1HalRenderPassDrawWithState(At1HalRenderPass pass, At1HalRenderDrawState const * state, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);
@@ -1517,8 +1513,8 @@ void at1HalTextureRelease(At1HalTexture texture);
 void at1HalTextureViewAddRef(At1HalTextureView textureView);
 void at1HalTextureViewRelease(At1HalTextureView textureView);
 void at1HalGetResourceCounts(At1HalDevice device, At1HalResourceCounts *counts);
-At1HalSubmissionIndex at1HalSubmit(At1HalQueue queue, size_t commandCount, At1HalCommandBuffer const *commands);
-float at1HalQueueGetTimestampPeriod(At1HalQueue queue);
+At1HalSubmissionIndex at1HalSubmit(At1HalDevice queue, size_t commandCount, At1HalCommandBuffer const *commands);
+float at1HalQueueGetTimestampPeriod(At1HalDevice queue);
 At1HalBool at1HalDevicePoll(At1HalDevice device, At1HalBool wait, At1HalSubmissionIndex const *submissionIndex);
 /* Last fence completion already observed by the HAL; never polls or waits itself. */
 At1HalSubmissionIndex at1HalDeviceGetCompletedSubmissionIndex(At1HalDevice device);

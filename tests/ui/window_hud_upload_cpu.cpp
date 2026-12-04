@@ -23,7 +23,7 @@ extern "C" At1HalBindGroup at1HalDeviceCreateBindGroup(At1HalDevice,const At1Hal
     return fail_group?nullptr:new At1HalBindGroupImpl;
 }
 extern "C" void at1HalBindGroupRelease(At1HalBindGroup g) {delete g;}
-extern "C" void at1HalQueueWriteBuffer(At1HalQueue,At1HalBuffer b,std::uint64_t off,const void *data,std::size_t bytes) {
+extern "C" void at1HalQueueWriteBuffer(At1HalDevice,At1HalBuffer b,std::uint64_t off,const void *data,std::size_t bytes) {
     assert(bytes && !(bytes%4) && !(off%4) && off<=b->bytes.size() && bytes<=b->bytes.size()-off);
     std::memcpy(b->bytes.data()+off,data,bytes);bytes_written+=bytes;++writes;
 }
@@ -38,7 +38,6 @@ enum class Mode { primary };
 constexpr auto g_mode=Mode::primary;
 const auto g_device=reinterpret_cast<At1HalDevice>(1);
 const auto g_surface=reinterpret_cast<At1HalSurface>(1);
-At1HalQueue g_queue=nullptr;
 At1HalBindGroupLayout g_window_layout=nullptr;
 std::atomic<bool> g_device_lost=false;
 unsigned g_surface_width=1920,g_surface_height=1080;

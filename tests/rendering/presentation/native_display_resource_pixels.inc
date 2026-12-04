@@ -19,7 +19,7 @@ void native_display_resource_pixels() {
     const auto finish=[](At1HalEncoder encoder) {
         const auto command=at1HalEncoderFinish(encoder,nullptr);
         need(command,"finish display surface operations");
-        need(at1HalSubmit(g_queue,1,&command)!=0,"submit display surface operations");
+        need(at1HalSubmit(g_device,1,&command)!=0,"submit display surface operations");
         at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
         hw::scene_submitted();
     };

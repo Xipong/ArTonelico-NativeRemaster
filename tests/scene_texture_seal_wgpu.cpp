@@ -82,7 +82,7 @@ std::vector<unsigned> seal_depth_read(std::uint64_t resource=fixture_color,bool 
     const At1HalExtent3D size{source.color.width,source.color.height,1};
     at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
     const auto command=at1HalEncoderFinish(encoder,nullptr);
-    need(command && at1HalSubmit(g_queue,1,&command),"copy native exact depth");
+    need(command && at1HalSubmit(g_device,1,&command),"copy native exact depth");
     at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
     std::vector<unsigned> padded(bytes/4),result(std::size_t(size.width)*size.height);
     need(read_replay_buffer(output,bytes,padded.data()),"read native exact depth");
@@ -117,7 +117,7 @@ void seal_submit() {
     auto pass=hw::scene_encode(encoder,UINT32_MAX,nullptr,nullptr);
     need(!pass,"unexpected open compute pass");
     auto commands=at1HalEncoderFinish(encoder,nullptr);
-    at1HalSubmit(g_queue,1,&commands);
+    at1HalSubmit(g_device,1,&commands);
     at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder);
     hw::scene_submitted();
 }
@@ -132,7 +132,7 @@ std::vector<unsigned> seal_read(const hw::SceneTexture &image) {
     const At1HalExtent3D size{image.width,image.height,1};
     at1HalEncoderCopyTextureToBuffer(encoder,&source,&target,&size);
     auto commands=at1HalEncoderFinish(encoder,nullptr);
-    at1HalSubmit(g_queue,1,&commands);
+    at1HalSubmit(g_device,1,&commands);
     at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder);
     std::vector<unsigned> result(std::size_t(row/4)*image.height);
     need(read_replay_buffer(output,bytes,result.data()),"pinned image readback");
@@ -216,7 +216,7 @@ void dense_scene_order() {
         hw::scene_prepare();
         const auto finish=[](At1HalEncoder encoder) {
             const auto commands=at1HalEncoderFinish(encoder,nullptr);
-            at1HalSubmit(g_queue,1,&commands);
+            at1HalSubmit(g_device,1,&commands);
             at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
         };
         auto encoder=at1HalBeginEncoding(g_device,nullptr);
@@ -255,7 +255,7 @@ void cached_texture_pixels() {
     hw::scene_prepare();
     const auto finish=[](At1HalEncoder enc) {
         const auto cmd=at1HalEncoderFinish(enc,nullptr);
-        at1HalSubmit(g_queue,1,&cmd);
+        at1HalSubmit(g_device,1,&cmd);
         at1HalCommandBufferRelease(cmd);at1HalEncoderRelease(enc);
     };
     auto enc=at1HalBeginEncoding(g_device,nullptr);

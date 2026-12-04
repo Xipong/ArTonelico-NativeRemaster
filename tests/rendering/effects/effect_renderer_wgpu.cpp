@@ -84,8 +84,8 @@ std::uint64_t __wrap_at1HalBufferGetSize(At1HalBuffer b) {
     ++buffer_sizes;
     return __real_at1HalBufferGetSize(b);
 }
-void __real_at1HalQueueWriteBuffer(At1HalQueue,At1HalBuffer,std::uint64_t,const void *,std::size_t);
-void __wrap_at1HalQueueWriteBuffer(At1HalQueue q,At1HalBuffer b,std::uint64_t offset,const void *data,std::size_t size) {
+void __real_at1HalQueueWriteBuffer(At1HalDevice,At1HalBuffer,std::uint64_t,const void *,std::size_t);
+void __wrap_at1HalQueueWriteBuffer(At1HalDevice q,At1HalBuffer b,std::uint64_t offset,const void *data,std::size_t size) {
     if (observe_vertices) writes.push_back({b,offset,size});
     __real_at1HalQueueWriteBuffer(q,b,offset,data,size);
 }
@@ -100,9 +100,9 @@ At1HalRenderPass __wrap_at1HalEncoderBeginRenderPass(At1HalEncoder encoder,const
     ++render_passes;
     return __real_at1HalEncoderBeginRenderPass(encoder,desc);
 }
-void __real_at1HalQueueWriteTexture(At1HalQueue, const At1HalTexelCopyTextureInfo *, const void *, std::size_t,
+void __real_at1HalQueueWriteTexture(At1HalDevice, const At1HalTexelCopyTextureInfo *, const void *, std::size_t,
                                   const At1HalTexelCopyBufferLayout *, const At1HalExtent3D *);
-void __wrap_at1HalQueueWriteTexture(At1HalQueue q, const At1HalTexelCopyTextureInfo *dst, const void *data,
+void __wrap_at1HalQueueWriteTexture(At1HalDevice q, const At1HalTexelCopyTextureInfo *dst, const void *data,
                                  std::size_t size, const At1HalTexelCopyBufferLayout *layout,
                                  const At1HalExtent3D *extent) {
     ++uploads;
@@ -147,7 +147,7 @@ auto group() {
     return g;
 }
 
-void read_pixels(At1HalDevice device,At1HalQueue queue,const Texture &color,At1HalEncoder encoder,
+void read_pixels(At1HalDevice device,At1HalDevice queue,const Texture &color,At1HalEncoder encoder,
                  Pixel left=red,Pixel right=red,const Texture *depth=nullptr,std::array<float,2> z={},
                  std::optional<Pixel> last_column={},std::span<const Pixel> exact={}) {
     constexpr std::size_t pitch=256, plane=pitch*side;
@@ -193,7 +193,7 @@ void read_pixels(At1HalDevice device,At1HalQueue queue,const Texture &color,At1H
     at1HalCommandBufferRelease(commands);
 }
 
-void exercise_image_ordinals(At1HalDevice device,At1HalQueue queue) {
+void exercise_image_ordinals(At1HalDevice device,At1HalDevice queue) {
     gpu::Painter painter;assert(painter.init(device,gpu::NearDepth::large));
     gpu::TextureResourceManager resources(painter.materials(),device,queue);
     gpu::SceneRenderer renderer(device,queue);
@@ -239,7 +239,7 @@ void exercise_image_ordinals(At1HalDevice device,At1HalQueue queue) {
     }
 }
 
-void exercise_world_aperture(At1HalDevice device,At1HalQueue queue) {
+void exercise_world_aperture(At1HalDevice device,At1HalDevice queue) {
     gpu::EffectRenderer renderer;
     assert(renderer.init(device,queue,gpu::NearDepth::large));
     gpu::Painter clear;
@@ -268,7 +268,7 @@ void exercise_world_aperture(At1HalDevice device,At1HalQueue queue) {
     }
 }
 
-void exercise(At1HalDevice device,At1HalQueue queue) {
+void exercise(At1HalDevice device,At1HalDevice queue) {
     gpu::EffectRenderer renderer;
     assert(renderer.init(device,queue,gpu::NearDepth::large));
     std::cout<<"prewarm: "<<pipelines<<" live pipeline creations, host ms="<<pipeline_ms<<std::endl;
@@ -312,7 +312,7 @@ void exercise(At1HalDevice device,At1HalQueue queue) {
     at1HalEncoderRelease(fresh);
 }
 
-void exercise_internal_coverage_snapshot(At1HalDevice device,At1HalQueue queue) {
+void exercise_internal_coverage_snapshot(At1HalDevice device,At1HalDevice queue) {
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
     assert(renderer.init(device,queue,gpu::NearDepth::large));
@@ -361,7 +361,7 @@ void exercise_internal_coverage_snapshot(At1HalDevice device,At1HalQueue queue) 
     at1HalEncoderRelease(encoder);
 }
 
-void exercise_typed_material(At1HalDevice device,At1HalQueue queue) {
+void exercise_typed_material(At1HalDevice device,At1HalDevice queue) {
     constexpr Pixel black{0,0,0,255};
     using Material = author::Material;
     using enum Material::AlphaCompare;
@@ -541,7 +541,7 @@ void exercise_typed_material(At1HalDevice device,At1HalQueue queue) {
     std::cout<<"resident HSE/wave: five sampled poses match independent pixel masks\n";
 }
 
-void exercise_sprite_publication(At1HalDevice device,At1HalQueue queue) {
+void exercise_sprite_publication(At1HalDevice device,At1HalDevice queue) {
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
     assert(renderer.init(device,queue,gpu::NearDepth::large));
@@ -640,7 +640,7 @@ void exercise_sprite_publication(At1HalDevice device,At1HalQueue queue) {
              <<" unchanged writes="<<unchanged_writes<<'\n';
 }
 
-void exercise_sprite_identity(At1HalDevice device,At1HalQueue queue) {
+void exercise_sprite_identity(At1HalDevice device,At1HalDevice queue) {
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
     assert(renderer.init(device,queue,gpu::NearDepth::large));
@@ -706,7 +706,7 @@ void exercise_sprite_identity(At1HalDevice device,At1HalQueue queue) {
     std::cout<<"sprite motion identities: reordered, missing and duplicate parts preserve existing match pixels\n";
 }
 
-void exercise_resident_working_set(At1HalDevice device,At1HalQueue queue) {
+void exercise_resident_working_set(At1HalDevice device,At1HalDevice queue) {
     gpu::Painter painter;
     assert(painter.init(device,gpu::NearDepth::large));
     const Texture color(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
@@ -758,7 +758,7 @@ void exercise_resident_working_set(At1HalDevice device,At1HalQueue queue) {
 
 }
 
-void exercise_indexed_upload(At1HalDevice device,At1HalQueue queue) {
+void exercise_indexed_upload(At1HalDevice device,At1HalDevice queue) {
     namespace src=at1::hse_source;
     gpu::Painter painter;
     assert(painter.init(device,gpu::NearDepth::large));
@@ -841,7 +841,7 @@ void exercise_indexed_upload(At1HalDevice device,At1HalQueue queue) {
     std::cout<<"TIM8 upload: exact previous bytes, shared sampler texels, opacity/revision identity, retained recordings and Vulkan pixels passed\n";
 }
 
-void exercise_shared_texture_budget(At1HalDevice device,At1HalQueue queue) {
+void exercise_shared_texture_budget(At1HalDevice device,At1HalDevice queue) {
     gpu::Painter painter;assert(painter.init(device,gpu::NearDepth::large));
     gpu::TextureResourceManager resources(painter.materials(),device,queue);
     // Eight RGBA textures fill 32 MiB exactly. A second sampler does not
@@ -873,7 +873,7 @@ void exercise_shared_texture_budget(At1HalDevice device,At1HalQueue queue) {
     std::cout<<"shared texture budget: 8 textures with 9 bindings; last-binding eviction passed\n";
 }
 
-void exercise_sampler_images(At1HalDevice device,At1HalQueue queue) {
+void exercise_sampler_images(At1HalDevice device,At1HalDevice queue) {
     gpu::Painter painter;assert(painter.init(device,gpu::NearDepth::large));
     gpu::TextureResourceManager resources(painter.materials(),device,queue);
     auto pixels=std::make_shared<author::RgbaImage>(author::RgbaImage{2,1,{{255,0,0,255},{0,0,255,255}}});
@@ -934,7 +934,7 @@ void exercise_sampler_images(At1HalDevice device,At1HalQueue queue) {
     at1HalBufferRelease(vertices);
 }
 
-void exercise_recording_batch(At1HalDevice device,At1HalQueue queue) {
+void exercise_recording_batch(At1HalDevice device,At1HalDevice queue) {
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
     assert(renderer.init(device,queue,gpu::NearDepth::large));
@@ -1038,7 +1038,7 @@ void exercise_recording_batch(At1HalDevice device,At1HalQueue queue) {
     std::cout<<"ordered color/depth fixture: exact scissor, target and surface pixels\n";
 }
 
-void exercise_straight_sampling(At1HalDevice device,At1HalQueue queue) {
+void exercise_straight_sampling(At1HalDevice device,At1HalDevice queue) {
     gpu::EffectRenderer renderer;
     assert(renderer.init(device,queue,gpu::NearDepth::large));
     const Texture color(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
@@ -1098,7 +1098,7 @@ void exercise_straight_sampling(At1HalDevice device,At1HalQueue queue) {
     at1HalEncoderRelease(darken);
 }
 
-void exercise_vertex_stream(At1HalDevice device,At1HalQueue queue) {
+void exercise_vertex_stream(At1HalDevice device,At1HalDevice queue) {
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
     assert(renderer.init(device,queue,gpu::NearDepth::large));
@@ -1209,7 +1209,7 @@ int main() {
     auto info=AT1_HAL_DEVICE_INFO_INIT;
     assert(at1HalDeviceGetInfo(device,&info)==At1HalStatus_Success);
     std::cout<<"Vulkan adapter: "<<std::string_view(info.description.data,info.description.length)<<'\n';
-    const auto queue=at1HalDeviceGetQueue(device); assert(queue);
+    const auto queue=device; assert(queue);
     exercise(device,queue);
     exercise_typed_material(device,queue);
     exercise_sprite_publication(device,queue);
@@ -1226,5 +1226,5 @@ int main() {
     exercise_vertex_stream(device,queue);
     at1HalDevicePoll(device,true,nullptr);
     assert(!errors.load());
-    at1HalQueueRelease(queue); at1HalDeviceRelease(device);  at1HalInstanceRelease(instance);
+     at1HalDeviceRelease(device);  at1HalInstanceRelease(instance);
 }

@@ -52,7 +52,7 @@ void resident_material_pixels() {
         rectangle(x, 2, stamp_size, stamp_size, color);
     };
     auto &cache=hw::live::native_texture_decoder;
-    need(cache.init(g_device,g_queue,false),"initialize sampled texture residency budget");
+    need(cache.init(g_device,g_device,false),"initialize sampled texture residency budget");
     const auto add_pressure=[&] {
         // The two resident textures together exceed the 96 MiB cache.
         constexpr unsigned size=3584;
@@ -122,7 +122,7 @@ void resident_material_pixels() {
     const auto encoder = at1HalBeginEncoding(g_device, nullptr);
     copy_scene_color(encoder, pixels, width * sizeof(unsigned));
     const auto commands = at1HalEncoderFinish(encoder, nullptr);
-    need(commands && at1HalSubmit(g_queue, 1, &commands), "submit resident material readback");
+    need(commands && at1HalSubmit(g_device, 1, &commands), "submit resident material readback");
     at1HalCommandBufferRelease(commands);
     at1HalEncoderRelease(encoder);
     std::array<unsigned, expected.size()> actual{};

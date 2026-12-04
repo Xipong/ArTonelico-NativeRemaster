@@ -75,7 +75,7 @@ class Witness {
     At1HalInstance instance{};
 
     At1HalDevice device{};
-    At1HalQueue queue{};
+    At1HalDevice queue{};
     std::atomic_uint errors{};
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
@@ -205,7 +205,7 @@ public:
         assert(device);        auto info = AT1_HAL_DEVICE_INFO_INIT;
         assert(at1HalDeviceGetInfo(device,&info)==At1HalStatus_Success);
         std::cout << family_name << " Vulkan: " << std::string_view(info.description.data,info.description.length) << '\n';
-        queue = at1HalDeviceGetQueue(device); assert(queue);
+        queue = device; assert(queue);
         assert(renderer.init(device,queue,gpu::NearDepth::large));
         assert(clear.init(device,gpu::NearDepth::large));
     }
@@ -234,7 +234,7 @@ public:
                   << " layered_cases=" << layered_cases << " coverage_cases=" << coverage_cases
                   << " texture_refusals=" << texture_refusals << " vertex_refusals=" << vertex_refusals << '\n';
         renderer.reset(); clear.reset();
-        at1HalQueueRelease(queue); at1HalDeviceRelease(device);
+         at1HalDeviceRelease(device);
          at1HalInstanceRelease(instance);
     }
     void compare(const model::Group &original,const model::Group &native,std::uint32_t mode,std::uint32_t subtype) {

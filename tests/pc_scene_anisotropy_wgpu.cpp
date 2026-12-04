@@ -45,7 +45,7 @@ int main(int argc, char **argv) try {
     std::cout << "adapter="; std::cout.write(info.device.data, info.device.length);
     std::cout << " backend=" << argv[4] << '\n';
 
-    auto q = at1HalDeviceGetQueue(d);
+    auto q = d;
     std::ifstream shader_file(argv[1], std::ios::binary);
     std::string shader{std::istreambuf_iterator<char>(shader_file), {}};
     check(!shader.empty(), "shader read failed");

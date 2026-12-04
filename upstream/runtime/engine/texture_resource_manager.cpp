@@ -42,7 +42,7 @@ bool ImageMaterial::reuse_texture(const MaterialPipeline &materials,At1HalDevice
     return true;
 }
 
-bool ImageMaterial::upload(const MaterialPipeline &materials, At1HalDevice device, At1HalQueue queue,
+bool ImageMaterial::upload(const MaterialPipeline &materials, At1HalDevice device, At1HalDevice queue,
                            std::uint32_t width, std::uint32_t height,
                            std::span<const std::byte> rgba, bool linear,Encoding encoding) {
     if (view_ || !device || !queue) return false;
@@ -53,7 +53,7 @@ bool ImageMaterial::upload(const MaterialPipeline &materials, At1HalDevice devic
                           limits.maxTextureDimension2D,scratch);
 }
 
-bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1HalDevice device,At1HalQueue queue,
+bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1HalDevice device,At1HalDevice queue,
         std::uint32_t width,std::uint32_t height,std::span<const std::byte> rgba,
         bool linear,Encoding encoding,std::uint32_t max_extent,std::vector<std::byte> &prepared) {
     if (view_ || !device || !queue || !width || !height ||
@@ -102,7 +102,7 @@ bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1HalDevic
 }
 
 TextureResourceManager::TextureResourceManager(const MaterialPipeline &materials,
-        At1HalDevice device, At1HalQueue queue)
+        At1HalDevice device, At1HalDevice queue)
     : materials_(materials), device_(device), queue_(queue) {
     auto limits = AT1_HAL_LIMITS_INIT;
     if (materials.ready() && device && queue && at1HalDeviceGetLimits(device, &limits) == At1HalStatus_Success)

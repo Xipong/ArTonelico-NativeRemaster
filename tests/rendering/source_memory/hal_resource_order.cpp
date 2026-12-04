@@ -20,7 +20,7 @@ struct Context {
     At1HalInstance instance{};
 
     At1HalDevice device{};
-    At1HalQueue queue{};
+    At1HalDevice queue{};
     bool timestamps{}, encoder_timestamps{};
     bool expect_validation{};
     unsigned validations{};
@@ -56,11 +56,11 @@ struct Context {
             At1HalFeatureName_TimestampQuery, At1HalFeatureName_TimestampQueryInsideEncoders,
         };
         encoder_timestamps = timestamps && at1HalDeviceHasFeature(device, features[1]);
-        queue = at1HalDeviceGetQueue(device);
+        queue = device;
     }
     ~Context() {
         at1HalDevicePoll(device, true, nullptr);
-        at1HalQueueRelease(queue); at1HalDeviceRelease(device);
+         at1HalDeviceRelease(device);
          at1HalInstanceRelease(instance);
     }
     At1HalBuffer buffer(std::uint64_t size, At1HalBufferUsage usage, bool mapped = false) {
@@ -387,7 +387,7 @@ static void released_device_recordings(Context &c) {
         };
         const auto device = at1HalCreateDevice(c.instance, &dd);
         require(device, "early release device");
-        const auto queue = at1HalDeviceGetQueue(device);
+        const auto queue = device;
         auto bd = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
         bd.size = 64;
         bd.usage = At1HalBufferUsage_CopyDst;
@@ -402,7 +402,7 @@ static void released_device_recordings(Context &c) {
             at1HalEncoderRelease(encoder);
         }
         at1HalBufferRelease(buffer);
-        at1HalQueueRelease(queue);
+
         at1HalDeviceRelease(device);
         // The final recording owns everything needed for cleanup. No queue
         // submission or public device handle is required to abandon its work.
@@ -424,7 +424,7 @@ static void error_callback_reentry(Context &c) {
     };
     const auto device = at1HalCreateDevice(c.instance, &descriptor);
     require(device, "callback reentry device");
-    const auto queue = at1HalDeviceGetQueue(device);
+    const auto queue = device;
     auto desc = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
     desc.size = 4;
     desc.usage = At1HalBufferUsage_CopyDst;
@@ -433,7 +433,7 @@ static void error_callback_reentry(Context &c) {
     at1HalQueueWriteBuffer(queue, buffer, 4, &pixel, 4);
     require(errors == 1, "error callback reentered timeline query exactly once");
     at1HalBufferRelease(buffer);
-    at1HalQueueRelease(queue);
+
     at1HalDeviceRelease(device);
     std::puts("PASS native validation callback reenters completion without internal locks");
 }
@@ -658,7 +658,7 @@ static void surface_acquisition(Context &c, const X11Window &x11) {
     const auto surface = at1HalCreateSurface(c.instance, &desc);
     require(surface, "X11 surface");
     auto caps = AT1_HAL_SURFACE_CAPABILITIES_INIT;
-    require(at1HalSurfaceGetCapabilities(surface,c.adapter,&caps)==At1HalStatus_Success &&
+    require(at1HalSurfaceGetCapabilities(surface,c.device,&caps)==At1HalStatus_Success &&
             caps.formatCount && caps.alphaModeCount, "surface capabilities");
     auto config = AT1_HAL_SURFACE_CONFIGURATION_INIT;
     config.device=c.device; config.width=64; config.height=64;

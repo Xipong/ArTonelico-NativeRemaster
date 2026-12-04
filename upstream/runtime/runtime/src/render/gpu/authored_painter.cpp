@@ -7,7 +7,7 @@ namespace ps2::renderer::gpu::hw {
 namespace {
 ::at1::wgpu_scene::EffectRenderer authored_renderer;
 }
-bool authored_scene_init(At1HalDevice device,At1HalQueue queue) {
+bool authored_scene_init(At1HalDevice device,At1HalDevice queue) {
     return authored_renderer.init(device,queue,::at1::wgpu_scene::NearDepth::large,
         ::at1::wgpu_scene::Interpolation::enabled);
 }

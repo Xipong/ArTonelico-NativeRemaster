@@ -303,7 +303,7 @@ pub(super) unsafe fn submit(
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1HalSubmit(
-    q: At1HalQueue,
+    q: At1HalDevice,
     count: usize,
     commands: *const At1HalCommandBuffer,
 ) -> At1HalSubmissionIndex {
@@ -314,7 +314,7 @@ pub unsafe extern "C" fn at1HalSubmit(
     submit(&device, slice(commands, count), None)
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalQueueGetTimestampPeriod(q: At1HalQueue) -> f32 {
+pub unsafe extern "C" fn at1HalQueueGetTimestampPeriod(q: At1HalDevice) -> f32 {
     ref_handle::<Device, _>(q)
         .adapter
         .properties
@@ -323,7 +323,7 @@ pub unsafe extern "C" fn at1HalQueueGetTimestampPeriod(q: At1HalQueue) -> f32 {
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1HalQueueOnSubmittedWorkDone(
-    q: At1HalQueue,
+    q: At1HalDevice,
     info: At1HalQueueWorkDoneCallbackInfo,
 ) {
     let device = clone_handle::<Device, _>(q);

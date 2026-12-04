@@ -18,8 +18,8 @@ namespace {
 thread_local bool measuring{};
 thread_local std::uint64_t writes{}, uploaded{}, buffers{};
 }
-extern "C" void __real_at1HalQueueWriteBuffer(At1HalQueue,At1HalBuffer,std::uint64_t,const void *,std::size_t);
-extern "C" void __wrap_at1HalQueueWriteBuffer(At1HalQueue q,At1HalBuffer b,std::uint64_t offset,const void *data,std::size_t size) {
+extern "C" void __real_at1HalQueueWriteBuffer(At1HalDevice,At1HalBuffer,std::uint64_t,const void *,std::size_t);
+extern "C" void __wrap_at1HalQueueWriteBuffer(At1HalDevice q,At1HalBuffer b,std::uint64_t offset,const void *data,std::size_t size) {
     if (measuring) { ++writes; uploaded+=size; }
     __real_at1HalQueueWriteBuffer(q,b,offset,data,size);
 }
@@ -77,7 +77,7 @@ author::Group group() {
     return g;
 }
 
-std::vector<Color> readback(At1HalDevice device,At1HalQueue queue,const Texture &target,
+std::vector<Color> readback(At1HalDevice device,At1HalDevice queue,const Texture &target,
                           const std::function<void(At1HalEncoder)> &record) {
     auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
     bd.size=pitch*height; bd.usage=At1HalBufferUsage_CopyDst|At1HalBufferUsage_MapRead;
@@ -107,7 +107,7 @@ std::vector<Color> readback(At1HalDevice device,At1HalQueue queue,const Texture 
     return result;
 }
 
-void exercise(At1HalDevice device,At1HalQueue queue) {
+void exercise(At1HalDevice device,At1HalDevice queue) {
     const Texture color(device,gpu::Painter::color_format),other(device,gpu::Painter::color_format);
     const Texture depth(device,gpu::Painter::depth_format),other_depth(device,gpu::Painter::depth_format);
     const gpu::EffectTarget target{color.view,depth.view,nullptr,width,height,999};
@@ -241,7 +241,7 @@ void exercise(At1HalDevice device,At1HalQueue queue) {
     std::cout<<"Native geometry lifetime: exact bytes, independent material/scissor/targets, depth, eviction and reset passed\n";
 }
 
-void benchmark(At1HalDevice device,At1HalQueue queue,unsigned draws) {
+void benchmark(At1HalDevice device,At1HalDevice queue,unsigned draws) {
     assert(draws && draws<=128);
     const Texture color(device,gpu::Painter::color_format),depth(device,gpu::Painter::depth_format);
     const gpu::EffectTarget target{color.view,depth.view,nullptr,width,height,999};
@@ -294,9 +294,9 @@ int main(int argc,char **argv) {
     };
     device = at1HalCreateDevice(instance,&desc);
     assert(device);
-    const auto queue=at1HalDeviceGetQueue(device); assert(queue);
+    const auto queue=device; assert(queue);
     if (argc>1) benchmark(device,queue,argc>2?std::stoul(argv[2]):16);
     else exercise(device,queue);
     at1HalDevicePoll(device,true,nullptr); assert(!errors.load());
-    at1HalQueueRelease(queue); at1HalDeviceRelease(device);  at1HalInstanceRelease(instance);
+     at1HalDeviceRelease(device);  at1HalInstanceRelease(instance);
 }

@@ -40,10 +40,10 @@ bool matching_sprites(std::span<const EffectPlan::Sprite> left,std::span<const s
 } // namespace
 
 struct EffectRenderer::Storage {
-    Storage(At1HalDevice device, At1HalQueue queue) : geometry(device,queue) {}
+    Storage(At1HalDevice device, At1HalDevice queue) : geometry(device,queue) {}
     Painter painter;
     At1HalDevice device{};
-    At1HalQueue queue{};
+    At1HalDevice queue{};
     NearDepth depth{};
     Interpolation interpolation{};
     std::unique_ptr<TextureResourceManager> textures;
@@ -81,7 +81,7 @@ EffectRenderer::Recording::~Recording() {
     if (vertices_) at1HalBufferRelease(vertices_);
 }
 
-bool EffectRenderer::init(At1HalDevice device,At1HalQueue queue,NearDepth depth,Interpolation interpolation) {
+bool EffectRenderer::init(At1HalDevice device,At1HalDevice queue,NearDepth depth,Interpolation interpolation) {
     if (!device || !queue) return false;
     if (storage_ && storage_->device==device && storage_->queue==queue && storage_->depth==depth &&
         storage_->interpolation==interpolation) return true;

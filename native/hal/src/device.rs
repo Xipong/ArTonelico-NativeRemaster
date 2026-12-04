@@ -980,14 +980,7 @@ pub unsafe extern "C" fn at1HalDeviceGetLimits(
     *out = ref_handle::<Device, _>(h).limits;
     At1HalStatus_Success
 }
-#[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceGetQueue(h: At1HalDevice) -> At1HalQueue {
-    if h.is_null() {
-        ptr::null_mut()
-    } else {
-        arc_handle(clone_handle::<Device, _>(h))
-    }
-}
+
 #[no_mangle]
 pub unsafe extern "C" fn at1HalDeviceAddRef(h: At1HalDevice) {
     add_ref::<Device, _>(h)
@@ -1009,13 +1002,7 @@ pub unsafe extern "C" fn at1HalDeviceRelease(h: At1HalDevice) {
         release::<Device, _>(h);
     }
 }
-#[no_mangle]
-pub unsafe extern "C" fn at1HalQueueRelease(h: At1HalQueue) {
-    if !h.is_null() {
-        commands::drain(&clone_handle::<Device, _>(h));
-        release::<Device, _>(h);
-    }
-}
+
 #[no_mangle]
 pub unsafe extern "C" fn at1HalInstanceRelease(h: At1HalInstance) {
     release::<Instance, _>(h)
@@ -1212,7 +1199,7 @@ mod tests {
         fn at1HalEncoderRelease(encoder: At1HalEncoder);
         fn at1HalCommandBufferRelease(command: At1HalCommandBuffer);
         fn at1HalSubmit(
-            queue: At1HalQueue,
+            queue: At1HalDevice,
             count: usize,
             commands: *const At1HalCommandBuffer,
         ) -> At1HalSubmissionIndex;
@@ -1310,11 +1297,11 @@ mod tests {
     unsafe fn submit_test_encoder(device: At1HalDevice, encoder: At1HalEncoder) {
         let command = at1HalEncoderFinish(encoder, ptr::null());
         assert!(!command.is_null());
-        let queue = at1HalDeviceGetQueue(device);
+        let queue = device;
         assert_ne!(at1HalSubmit(queue, 1, &command), 0);
         at1HalCommandBufferRelease(command);
         at1HalEncoderRelease(encoder);
-        at1HalQueueRelease(queue);
+
     }
 
     unsafe fn compute_readback(

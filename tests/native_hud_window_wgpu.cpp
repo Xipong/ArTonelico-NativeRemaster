@@ -13,7 +13,6 @@ namespace connected_window {
 using Mode=ps2::renderer::gpu::Mode;
 Mode g_mode=Mode::primary;
 At1HalDevice g_device=nullptr;
-At1HalQueue g_queue=nullptr;
 // The admission code only tests attachment availability. No real surface API
 // is called; the actual render target is supplied by the offscreen pass.
 bool g_surface=true;
@@ -83,8 +82,7 @@ int hud_window_begin(unsigned width,unsigned height,const char *shader_path,cons
         fixture::check(at1HalDeviceGetInfo(connected_window::g_device,&info)==At1HalStatus_Success,"unexpected HAL adapter");
         adapter_name.assign(info.device.data,info.device.length);
 
-        connected_window::g_queue=at1HalDeviceGetQueue(connected_window::g_device);
-        fixture::check(connected_window::g_queue,"HAL queue unavailable");
+        fixture::check(connected_window::g_device,"HAL queue unavailable");
         connected_window::g_surface_width=width;connected_window::g_surface_height=height;
         fixture::check(at1HalDeviceGetLimits(connected_window::g_device,&connected_window::g_video_limits)==At1HalStatus_Success,
                        "cannot read real device limits");
@@ -201,7 +199,7 @@ std::uint64_t hud_window_render(std::uint64_t frame,int x,int y,int w,int h,
         auto commands=own<at1HalCommandBufferRelease>(at1HalEncoderFinish(encoder.get(),nullptr));
         fixture::check(bool(commands),"finish HUD frame");
         auto recorded=commands.get();
-        const auto fence=at1HalSubmit(g_queue,1,&recorded);
+        const auto fence=at1HalSubmit(g_device,1,&recorded);
         fixture::check(fence!=0,"submit HUD frame");
         g_window_payload_pool.submitted(fence);
         auto mapped=At1HalMapAsyncStatus_Force32;
@@ -227,11 +225,10 @@ void hud_window_end() {
     if(connected_window::g_window_pipeline)at1HalRenderPipelineRelease(connected_window::g_window_pipeline);
     if(connected_window::g_window_layout)at1HalBindGroupLayoutRelease(connected_window::g_window_layout);
     connected_window::g_window_pipeline=nullptr;connected_window::g_window_layout=nullptr;
-    if(connected_window::g_queue)at1HalQueueRelease(connected_window::g_queue);
+
     if(connected_window::g_device)at1HalDeviceRelease(connected_window::g_device);
-    if(adapter)
     if(instance)at1HalInstanceRelease(instance);
-    connected_window::g_device=nullptr;connected_window::g_queue=nullptr;
+    connected_window::g_device=nullptr;
     instance=nullptr;
 }
 }

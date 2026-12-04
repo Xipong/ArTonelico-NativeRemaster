@@ -35,7 +35,7 @@ int main(int argc, char **argv) {
         (!software && info.deviceType == At1HalDeviceType_CPU)) return 4;
     std::fprintf(stderr, "%.*s\n", int(info.device.length), info.device.data);
 
-    auto queue = at1HalDeviceGetQueue(device);
+    auto queue = device;
     auto shader_desc = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
     shader_desc.code = text(grouped ? R"(
 @group(0) @binding(0) var<storage, read> a: array<u32>;
@@ -202,7 +202,7 @@ int main(int argc, char **argv) {
     at1HalBindGroupLayoutRelease(layout);
     at1HalComputePipelineRelease(pipeline);
     at1HalShaderModuleRelease(shader);
-    at1HalQueueRelease(queue);
+
     at1HalDeviceRelease(device);
 
     at1HalInstanceRelease(instance);

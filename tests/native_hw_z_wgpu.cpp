@@ -148,7 +148,7 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
         need(!hw::scene_encode(enc,~0u,nullptr,nullptr),"unexpected cold World compute");
         copy_native_planes(enc,buf,0);
         const auto commands=at1HalEncoderFinish(enc,nullptr);
-        at1HalSubmit(g_queue,1,&commands);hw::scene_submitted();
+        at1HalSubmit(g_device,1,&commands);hw::scene_submitted();
         at1HalCommandBufferRelease(commands);at1HalEncoderRelease(enc);
         need(read_replay_buffer(buf,sizeof pixels,pixels.data()),"cold World source readback");
         at1HalBufferRelease(buf);
@@ -210,7 +210,7 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
     need(!hw::scene_encode(enc,5,nullptr,nullptr),"unexpected whole-plane overwrite compute");
     copy_native_planes(enc,buf,2*bytes*plane_count);
     const auto commands=at1HalEncoderFinish(enc,nullptr);
-    at1HalSubmit(g_queue,1,&commands);hw::scene_submitted();
+    at1HalSubmit(g_device,1,&commands);hw::scene_submitted();
     at1HalCommandBufferRelease(commands);at1HalEncoderRelease(enc);
     std::array<unsigned,3*plane_count*w*h> actual{};
     need(read_replay_buffer(buf,sizeof actual,actual.data()),"paired depth readback");
@@ -298,7 +298,7 @@ void run_z(const char *output,bool control,bool z16,bool authored_snapshot) {
     }
     snapshot(1);
     auto commands=at1HalEncoderFinish(enc,nullptr);
-    at1HalSubmit(g_queue,1,&commands); hw::scene_submitted();
+    at1HalSubmit(g_device,1,&commands); hw::scene_submitted();
     at1HalCommandBufferRelease(commands);at1HalEncoderRelease(enc);
     std::array<unsigned,2*3*w*h> actual{};
     need(read_replay_buffer(buf,sizeof actual,actual.data()),"three attachment readback");

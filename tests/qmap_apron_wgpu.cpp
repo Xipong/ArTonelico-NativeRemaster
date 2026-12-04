@@ -21,7 +21,7 @@ bool capture_replay_uniform{};
 At1HalBuffer captured_replay_uniform{};
 }
 extern "C" At1HalBuffer __real_at1HalDeviceCreateBuffer(At1HalDevice,const At1HalBufferDescriptor *);
-extern "C" void __real_at1HalQueueWriteBuffer(At1HalQueue,At1HalBuffer,std::uint64_t,const void *,std::size_t);
+extern "C" void __real_at1HalQueueWriteBuffer(At1HalDevice,At1HalBuffer,std::uint64_t,const void *,std::size_t);
 extern "C" At1HalBuffer __wrap_at1HalDeviceCreateBuffer(At1HalDevice dev,const At1HalBufferDescriptor *d) {
     const std::string_view label=d->label.data ? std::string_view(d->label.data,
         d->label.length==AT1_HAL_STRLEN ? std::strlen(d->label.data) : d->label.length) : std::string_view{};
@@ -39,7 +39,7 @@ extern "C" At1HalBuffer __wrap_at1HalDeviceCreateBuffer(At1HalDevice dev,const A
         label=="native parameter arena" ? ParameterPage::immediate : ParameterPage::other;
     return buffer;
 }
-extern "C" void __wrap_at1HalQueueWriteBuffer(At1HalQueue queue,At1HalBuffer buffer,std::uint64_t offset,const void *data,std::size_t bytes) {
+extern "C" void __wrap_at1HalQueueWriteBuffer(At1HalDevice queue,At1HalBuffer buffer,std::uint64_t offset,const void *data,std::size_t bytes) {
     const auto it=parameter_pages.find(buffer);
     const auto kind=it!=parameter_pages.end() ? it->second : ParameterPage::other;
     if(kind==ParameterPage::immediate || kind==ParameterPage::world || kind==ParameterPage::model || kind==ParameterPage::camera) {
@@ -157,7 +157,7 @@ void seal_scene_pixels(At1HalBuffer output,unsigned row_pitch) {
     const At1HalExtent3D size{source.width,source.height,1};
     at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
     const auto commands=at1HalEncoderFinish(encoder,nullptr);
-    at1HalSubmit(g_queue,1,&commands);
+    at1HalSubmit(g_device,1,&commands);
     at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
 }
 std::array<unsigned,256> apron_palette(unsigned high,unsigned low) {
@@ -208,7 +208,7 @@ struct ApronDepthProbe {
         at1HalComputePassDispatchWorkgroups(pass,(w+7)/8,(h+7)/8,1);
         at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
         const auto commands=at1HalEncoderFinish(encoder,nullptr);
-        at1HalSubmit(g_queue,1,&commands);
+        at1HalSubmit(g_device,1,&commands);
         at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);at1HalBindGroupRelease(group);
         std::vector<unsigned> result(std::size_t(w)*h);
         need(read_replay_buffer(output,bytes,result.data()),"native depth readback");
@@ -959,7 +959,7 @@ void complete_motion_regression() {
         const At1HalExtent3D size{w,h,1};
         at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
         const auto commands=at1HalEncoderFinish(encoder,nullptr);
-        at1HalSubmit(g_queue,1,&commands);
+        at1HalSubmit(g_device,1,&commands);
         at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
         std::array<unsigned,w*h> out{};
         need(read_replay_buffer(buffer,sizeof out,out.data()),"motion color readback");
@@ -998,7 +998,7 @@ void complete_motion_regression() {
         const auto encoder=at1HalBeginEncoding(g_device,nullptr);
         need(record(encoder),"actual producer replay refused");
         const auto cmd=at1HalEncoderFinish(encoder,nullptr);
-        at1HalSubmit(g_queue,1,&cmd);
+        at1HalSubmit(g_device,1,&cmd);
         at1HalCommandBufferRelease(cmd); at1HalEncoderRelease(encoder);
     };
     encode([&](auto encoder){return left_draw->record(renderer,encoder,target->layout(),target->views());});
@@ -1489,7 +1489,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         const At1HalExtent3D size{w,h,1};
         at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
         const auto cmds=at1HalEncoderFinish(encoder,nullptr);
-        at1HalSubmit(g_queue,1,&cmds);
+        at1HalSubmit(g_device,1,&cmds);
         at1HalCommandBufferRelease(cmds);at1HalEncoderRelease(encoder);
         std::vector<unsigned> words(w*h);
         need(read_replay_buffer(buf,words.size()*sizeof(unsigned),words.data()),"Qmap color readback");
@@ -1544,7 +1544,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         const auto enc=at1HalBeginEncoding(g_device,nullptr);
         need(left_pose->scene->record_to(*right_pose->scene,sample,enc,*target),"GPU Qmap camera sample");
         const auto cmd=at1HalEncoderFinish(enc,nullptr);
-        at1HalSubmit(g_queue,1,&cmd);at1HalCommandBufferRelease(cmd);at1HalEncoderRelease(enc);
+        at1HalSubmit(g_device,1,&cmd);at1HalCommandBufferRelease(cmd);at1HalEncoderRelease(enc);
         const auto rgba=read_color(out);
         const auto depth=probe.read(target->views().depth,w,h);
         if(right_panorama) {
@@ -1611,7 +1611,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         const auto command=at1HalEncoderFinish(enc,nullptr);
         need(command,"finish resident scene sample");
         if (queued) {
-            slot=at1HalSubmit(g_queue,1,&command);
+            slot=at1HalSubmit(g_device,1,&command);
             need(slot,"submit resident scene sample");
             next_submission=(next_submission+1)%pending.size();
         }
@@ -1731,7 +1731,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
         const At1HalExtent3D extent{w,h,1};
         at1HalEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
         const auto commands=at1HalEncoderFinish(enc,nullptr);
-        at1HalSubmit(g_queue,1,&commands);
+        at1HalSubmit(g_device,1,&commands);
         at1HalCommandBufferRelease(commands);at1HalEncoderRelease(enc);
         std::vector<unsigned> pixels(w*h);
         need(read_replay_buffer(buf,pixels.size()*4,pixels.data()),"actor cel color readback");
@@ -1843,7 +1843,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
             const auto encoder=at1HalBeginEncoding(g_device,nullptr);
             need(a->scene->record_to(*b->scene,{step,6},encoder,*target),"ordered dialogue sample refused");
             const auto commands=at1HalEncoderFinish(encoder,nullptr);
-            at1HalSubmit(g_queue,1,&commands);
+            at1HalSubmit(g_device,1,&commands);
             at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
         };
         for (unsigned step=1;step<6;++step) {
@@ -1912,7 +1912,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
     const auto enc=at1HalBeginEncoding(g_device,nullptr);
     need(left->scene->record_to(*right->scene,{1,2},enc,*target),"actor-only midpoint encode");
     const auto commands=at1HalEncoderFinish(enc,nullptr);
-    at1HalSubmit(g_queue,1,&commands);
+    at1HalSubmit(g_device,1,&commands);
     at1HalCommandBufferRelease(commands);at1HalEncoderRelease(enc);
     need(read_color(out)==reference,"midpoint does not match independently drawn left cel at the new origin");
     at1HalTextureRelease(depth);at1HalTextureRelease(out);

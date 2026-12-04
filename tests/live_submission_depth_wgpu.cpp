@@ -17,7 +17,6 @@ template<class... Args> void report(const char *, Args...) {}
 
 namespace {
 At1HalDevice g_device;
-At1HalQueue g_queue;
 std::atomic<unsigned> errors{};
 namespace host_presentation { using Clock = std::chrono::steady_clock; }
 struct CaptureGate { bool active{}; bool armed() const { return active; } } g_present_capture;
@@ -91,7 +90,7 @@ int main() {
     };
     g_device = at1HalCreateDevice(instance, &dd);
     require(g_device, "Vulkan device");
-    g_queue = at1HalDeviceGetQueue(g_device);
+
     g_live_submissions.bind_queue();
 
     constexpr unsigned frames = 48, bytes = 128*1024;
@@ -123,7 +122,7 @@ int main() {
         g_present_capture.active = capture;
         // Reuse the same range while older submissions may still read it.
         for (unsigned word=0; word<bytes/4; ++word) data[word]=pattern(frame, word);
-        at1HalQueueWriteBuffer(g_queue, src, 0, data.data(), bytes);
+        at1HalQueueWriteBuffer(g_device, src, 0, data.data(), bytes);
         if (frame % 8 == 0) {
             // Fixed optional workload, after the prior capture retired.
             // Optional submit must itself leave room for the canonical one.
@@ -174,7 +173,7 @@ int main() {
     at1HalBufferUnmap(dst);
     at1HalBufferRelease(dst);
     at1HalBufferRelease(src);
-    at1HalQueueRelease(g_queue);
+
     at1HalDeviceRelease(g_device);
 
     at1HalInstanceRelease(instance);

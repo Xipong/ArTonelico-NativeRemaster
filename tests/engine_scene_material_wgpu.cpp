@@ -61,7 +61,7 @@ void quad(std::vector<scene::Vertex> &vertices, unsigned top, unsigned bottom, f
     for (auto i:{0,1,2,1,3,2}) vertices.push_back(corners[i]);
 }
 
-void exercise(At1HalDevice device, At1HalQueue queue, NearDepth near, bool perspective) {
+void exercise(At1HalDevice device, At1HalDevice queue, NearDepth near, bool perspective) {
     scene::Painter painter; assert(painter.init(device,near));
     scene::ImageMaterial back, front, subject, probe;
     const auto upload=[&](scene::ImageMaterial &material, const Color &color) {
@@ -183,7 +183,7 @@ void exercise(At1HalDevice device, At1HalQueue queue, NearDepth near, bool persp
     run(Paint::solid,{{AlphaCompare::greater,0}},0b1110,true,true);
     at1HalBufferRelease(rb); at1HalBufferRelease(vb);
 }
-void exercise_image_identity(At1HalDevice device,At1HalQueue queue) {
+void exercise_image_identity(At1HalDevice device,At1HalDevice queue) {
     namespace author=at1::effect_author;
     namespace source=at1::hse_source;
     scene::Painter painter;
@@ -235,12 +235,12 @@ int main() {
     auto info=AT1_HAL_DEVICE_INFO_INIT;
     assert(at1HalDeviceGetInfo(device,&info)==At1HalStatus_Success);
     std::cout<<"Vulkan: "<<std::string_view(info.device.data,info.device.length)<<std::endl;
-    auto queue=at1HalDeviceGetQueue(device); assert(queue);
+    auto queue=device; assert(queue);
     for (const auto near:{NearDepth::small,NearDepth::large})
         for (const bool perspective:{false,true}) exercise(device,queue,near,perspective);
     exercise_image_identity(device,queue);
     at1HalDevicePoll(device,true,nullptr);
     assert(!errors.load());
-    at1HalQueueRelease(queue); at1HalDeviceRelease(device);  at1HalInstanceRelease(instance);
+     at1HalDeviceRelease(device);  at1HalInstanceRelease(instance);
     std::cout<<"Native Painter: perspective-correct UV, all alpha comparisons, independent color/depth effects, both depth conventions, and legacy paint defaults\n";
 }

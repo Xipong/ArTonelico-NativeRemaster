@@ -59,7 +59,7 @@ void at1HalTextureRelease(At1HalTexture texture) {
 void at1HalTextureViewRelease(At1HalTextureView view) {
     at1HalTextureRelease(view->texture);delete view;
 }
-At1HalBool at1HalQueueWriteRgba8MipChain(At1HalQueue,At1HalTexture texture,
+At1HalBool at1HalQueueWriteRgba8MipChain(At1HalDevice,At1HalTexture texture,
                                       std::uint32_t count,const At1HalRgba8MipData *mips) {
     require(count==texture->desc.mipLevelCount,"upload covers the declared mip chain");
     allocated_bytes-=bytes(texture);
@@ -69,7 +69,7 @@ At1HalBool at1HalQueueWriteRgba8MipChain(At1HalQueue,At1HalTexture texture,
     allocated_bytes+=bytes(texture);++uploads;
     return true;
 }
-void at1HalQueueWriteTexture(At1HalQueue,const At1HalTexelCopyTextureInfo *destination,
+void at1HalQueueWriteTexture(At1HalDevice,const At1HalTexelCopyTextureInfo *destination,
                             const void *data,std::size_t count,const At1HalTexelCopyBufferLayout*,
                             const At1HalExtent3D *extent) {
     auto texture=destination->texture;

@@ -553,7 +553,6 @@ bool g_discrete_adapter = false;
 std::uint32_t g_vendor_id = 0;  // PCI vendor id of the chosen adapter (0x8086 Intel), 0 when unknown
 At1HalDevice g_device = nullptr;
 At1HalLimits g_video_limits = AT1_HAL_LIMITS_INIT;
-At1HalQueue g_queue = nullptr;
 At1HalBuffer g_params = nullptr, g_data = nullptr;
 std::uint64_t g_params_size = 0, g_data_size = 0;
 At1HalBindGroupLayout g_layout = nullptr;
@@ -684,7 +683,7 @@ void frame() {
     std::fprintf(stderr, "\n");
     restart();
 }
-inline void write(At1HalQueue queue, At1HalBuffer buffer, std::uint64_t offset, const void *data, std::size_t size) {
+inline void write(At1HalDevice queue, At1HalBuffer buffer, std::uint64_t offset, const void *data, std::size_t size) {
     Scope s(kWrite);
     if (g_on) g_bytes += size;
     at1HalQueueWriteBuffer(queue, buffer, offset, data, size);
@@ -800,7 +799,7 @@ public:
     void flush() {
         for(const auto &upload:pending) {
             const auto &samples=upload.ink->samples;
-            wt::write(g_queue,upload.target.get(),upload.byte,samples.data(),samples.size()*4);
+            wt::write(g_device,upload.target.get(),upload.byte,samples.data(),samples.size()*4);
         }
         g_resident_cold.fetch_add(pending.size(),std::memory_order_relaxed);
         pending.clear();
@@ -1038,7 +1037,7 @@ Range g_cache_dirty[2];
 void cache_flush_writes() {
     for (Range &r : g_cache_dirty) {
         if (r.lo < r.hi) {
-            wt::write(g_queue, g_cache, r.lo, g_cache_copy.data() + r.lo / 4, r.hi - r.lo);
+            wt::write(g_device, g_cache, r.lo, g_cache_copy.data() + r.lo / 4, r.hi - r.lo);
         }
         r = Range{};
     }
@@ -1373,7 +1372,7 @@ struct LiveSubmissions {
         // HAL owns the submission fence. An error may have executed part of
         // the batch, so it cannot be retried or acknowledged as a picture.
         const LiveStep step{LiveStep::queue, route, frame, commands, size};
-        const auto fence = at1HalSubmit(g_queue,batch.size(),batch.data());
+        const auto fence = at1HalSubmit(g_device,batch.size(),batch.data());
         hitch_history::mark("submission-index", route, frame, fence, epoch);
         require_live_device(); // a returned submit may have reported terminal loss via its callback
         if (!fence) {
@@ -1419,7 +1418,7 @@ namespace post {
 // Reuse the exact queued uniform; compute-only submissions never consume it.
 void write_picture_uniform(const std::uint32_t (&words)[8]) {
     if (g_blit_valid && std::memcmp(g_blit_written, words, sizeof words) == 0) return;
-    wt::write(g_queue, g_blit_params, 0, words, sizeof words);
+    wt::write(g_device, g_blit_params, 0, words, sizeof words);
     std::memcpy(g_blit_written, words, sizeof words);
     g_blit_valid = true;
 }
@@ -1631,7 +1630,7 @@ void rebuild_group() {
 
 // Stage shader-readable source and material data. Native shape inputs are CPU-only.
 void upload_data() {
-    if(!g_arena.empty())wt::write(g_queue,g_data,0,g_arena.data(),g_arena.size()*4);
+    if(!g_arena.empty())wt::write(g_device,g_data,0,g_arena.data(),g_arena.size()*4);
 }
 
 void ensure_capacity() {
@@ -2158,7 +2157,7 @@ void submit_retained_picture(At1HalTextureView view,std::uint64_t frame,const Re
         at1HalCommandBufferRelease(cmd);
         at1HalEncoderRelease(enc);
     }
-    hw::memlog_tick(g_device, g_queue, frame_count());
+    hw::memlog_tick(g_device, g_device, frame_count());
     // The inline caller polls after completing the acquired surface image.
 }
 
@@ -2292,7 +2291,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
     auto *const trace = frontier ? &*frontier : nullptr;
     write_blit();
     upload_data();
-    wt::write(g_queue, g_params, 0, g_param_records.data(), g_param_records.size() * kParamStride);
+    wt::write(g_device, g_params, 0, g_param_records.data(), g_param_records.size() * kParamStride);
     if (wt::g_on) ++wt::g_submits;
     At1HalEncoder enc;
     {
@@ -2368,7 +2367,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
 
     if (wt::g_on) --wt::g_calls[wt::kSubmit];
     if (card_work) hw::scene_submitted();
-    hw::memlog_tick(g_device, g_queue, frame_count());  // PS2_GPU_MEMLOG=<n>
+    hw::memlog_tick(g_device, g_device, frame_count());  // PS2_GPU_MEMLOG=<n>
     if (!present_view) {
         wt::Scope s(wt::kPoll);
         g_live_submissions.poll();
@@ -2702,7 +2701,6 @@ bool init(Mode m, const SurfaceTarget *target) {
                      target->width, target->height, g_video_limits.maxTextureDimension2D);
         return false;
     }
-    g_queue = at1HalDeviceGetQueue(g_device);
     g_live_submissions.bind_queue();
     g_capture_readback.prepare(g_device);
 
@@ -2764,13 +2762,13 @@ bool init(Mode m, const SurfaceTarget *target) {
     ensure_capacity();
 
     if (window_scene) {
-        hw::Context hc{g_device, g_queue, g_layout, g_scale, kNativeCanvasShader, true, post::drain, g_discrete_adapter};
+        hw::Context hc{g_device, g_device, g_layout, g_scale, kNativeCanvasShader, true, post::drain, g_discrete_adapter};
         // The canvas uses the checked native canvas shader. A trusted
         // transfer module must never silently relax canvas runtime checks.
         hc.startup_canvas_module=module.get();
         g_pc_scene = hw::scene_init(hc);
         if (!g_pc_scene) throw std::runtime_error("native PC scene initialization failed");
-        const auto authored_ready=hw::authored_scene_init(g_device,g_queue);
+        const auto authored_ready=hw::authored_scene_init(g_device,g_device);
         if (!authored_ready)
             throw std::runtime_error("native scene material pipeline initialization failed");
         const auto aspect = ::at1::camera::drawable_aspect(target ? int(target->width) : 0, target ? int(target->height) : 0, g_options.widescreen);
@@ -3066,10 +3064,10 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
             const auto draws=pending->packet.draws.size(),pixels=pending->packet.atlas.size();
             const auto draw_offset=draws*sizeof(at1::window_ui::Draw);
             const auto atlas_offset=pixels*sizeof(std::uint32_t);
-            at1HalQueueWriteBuffer(g_queue,pending->gpu->draws,draw_offset,packet.draws.data()+draws,draw_bytes-draw_offset);
+            at1HalQueueWriteBuffer(g_device,pending->gpu->draws,draw_offset,packet.draws.data()+draws,draw_bytes-draw_offset);
             if(atlas_bytes>atlas_offset)
                 packet.atlas.visit(pixels,[&](std::size_t offset,std::span<const std::uint32_t> block){
-                    at1HalQueueWriteBuffer(g_queue,pending->gpu->atlas,offset*sizeof(std::uint32_t),block.data(),block.size_bytes());
+                    at1HalQueueWriteBuffer(g_device,pending->gpu->atlas,offset*sizeof(std::uint32_t),block.data(),block.size_bytes());
                 });
             pending->packet=std::move(packet);return true;
         }
@@ -3107,10 +3105,10 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
         }
         auto &gpu=*payload;
         const float surface[]{float(current.drawable_width),float(current.drawable_height),float(canvas.space.width),float(canvas.space.height)};
-        at1HalQueueWriteBuffer(g_queue,gpu.surface,0,surface,sizeof surface);
-        at1HalQueueWriteBuffer(g_queue,gpu.draws,0,layer->packet.draws.data(),draw_bytes);
+        at1HalQueueWriteBuffer(g_device,gpu.surface,0,surface,sizeof surface);
+        at1HalQueueWriteBuffer(g_device,gpu.draws,0,layer->packet.draws.data(),draw_bytes);
         layer->packet.atlas.visit(0,[&](std::size_t offset,std::span<const std::uint32_t> block){
-            at1HalQueueWriteBuffer(g_queue,gpu.atlas,offset*sizeof(std::uint32_t),block.data(),block.size_bytes());
+            at1HalQueueWriteBuffer(g_device,gpu.atlas,offset*sizeof(std::uint32_t),block.data(),block.size_bytes());
         });
         // A late/dropped source cannot overwrite a retained page. Once sealed
         // a layer is immutable; an encoded async job owns its references.
@@ -3762,7 +3760,7 @@ void wait_idle() {
     At1HalQueueWorkDoneCallbackInfo cb = AT1_HAL_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
     cb.callback = [](At1HalQueueWorkDoneStatus, At1HalStringView, void *flag) { *static_cast<bool *>(flag) = true; };
     cb.userdata1 = &done;
-    at1HalQueueOnSubmittedWorkDone(g_queue, cb);
+    at1HalQueueOnSubmittedWorkDone(g_device, cb);
     wait_until(done);
 }
 
@@ -4896,9 +4894,9 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
     if (texels>limit/4) { hide(); return; }
     const std::uint64_t bytes=texels*4;
     if (!prepare_overlay_resources(bytes)) { hide(); return; }
-    at1HalQueueWriteBuffer(g_queue,g_overlay.pixels,0,rgba,bytes);
+    at1HalQueueWriteBuffer(g_device,g_overlay.pixels,0,rgba,bytes);
     const std::uint32_t rect[4]={x,y,width,height};
-    at1HalQueueWriteBuffer(g_queue,g_overlay.rect,0,rect,sizeof rect);
+    at1HalQueueWriteBuffer(g_device,g_overlay.rect,0,rect,sizeof rect);
     g_overlay.x=x;g_overlay.y=y;g_overlay.width=width;g_overlay.height=height;
     g_overlay.on=true;
     ++g_overlay_revision;
@@ -5734,7 +5732,6 @@ static void shutdown_native(bool process_exit) noexcept {
     for (auto *buffer:{&g_params,&g_data,&g_cache}) release(*buffer,at1HalBufferRelease);
     if (g_surface) at1HalSurfaceUnconfigure(g_surface);
     release(g_surface,at1HalSurfaceRelease);
-    release(g_queue,at1HalQueueRelease);
     release(g_device,at1HalDeviceRelease);
     release(g_instance,at1HalInstanceRelease);
     g_pc_scene=false;

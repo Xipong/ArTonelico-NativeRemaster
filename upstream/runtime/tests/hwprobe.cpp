@@ -28,7 +28,6 @@ At1HalStringView sv(const char *s) { return At1HalStringView{s, AT1_HAL_STRLEN};
 
 At1HalInstance g_instance;
 At1HalDevice g_device;
-At1HalQueue g_queue;
 int g_errors = 0;
 std::string g_last_error;
 bool g_has_dual, g_has_prim, g_has_d32s8, g_has_ts;
@@ -45,12 +44,12 @@ void wait_gpu() {
     At1HalQueueWorkDoneCallbackInfo cb = AT1_HAL_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
     cb.callback = [](At1HalQueueWorkDoneStatus, At1HalStringView, void *flag) { *static_cast<bool *>(flag) = true; };
     cb.userdata1 = &done;
-    at1HalQueueOnSubmittedWorkDone(g_queue, cb);
+    at1HalQueueOnSubmittedWorkDone(g_device, cb);
     wait_until(done);
 }
 void submit(At1HalEncoder enc) {
     At1HalCommandBuffer cmd = at1HalEncoderFinish(enc, nullptr);
-    at1HalSubmit(g_queue, 1, &cmd);
+    at1HalSubmit(g_device, 1, &cmd);
     at1HalCommandBufferRelease(cmd);
     at1HalEncoderRelease(enc);
 }
@@ -156,7 +155,7 @@ bool open_device() {
     at1HalDeviceGetLimits(g_device, &limits);
     std::printf("[probe] device offers: DualSourceBlending %s, PrimitiveIndex %s, Depth32FloatStencil8 %s, TimestampQuery %s; maxStorageBuffersPerShaderStage %u\n", g_has_dual ? "yes" : "NO",
                 g_has_prim ? "yes" : "NO", g_has_d32s8 ? "yes" : "NO", g_has_ts ? "yes" : "NO", limits.maxStorageBuffersPerShaderStage);
-    g_queue = at1HalDeviceGetQueue(g_device);
+
     return true;
 }
 
@@ -374,7 +373,7 @@ struct U { half: f32 };
         else {
             const float tri[12] = {-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1};
             At1HalBuffer sb = make_buffer(sizeof tri, At1HalBufferUsage_Storage | At1HalBufferUsage_CopyDst);
-            at1HalQueueWriteBuffer(g_queue, sb, 0, tri, sizeof tri);
+            at1HalQueueWriteBuffer(g_device, sb, 0, tri, sizeof tri);
             At1HalBindGroupEntry be = AT1_HAL_BIND_GROUP_ENTRY_INIT;
             be.binding = 0;
             be.buffer = sb;
@@ -474,7 +473,7 @@ void row2(int reps) {
                 float *b = &boxes_data[static_cast<std::size_t>(i) * kStride / 4];
                 b[0] = static_cast<float>((i * 37) % static_cast<int>(W - box)), b[1] = static_cast<float>((i * 53) % static_cast<int>(H - box)), b[2] = static_cast<float>(box), b[3] = static_cast<float>(box);
             }
-            at1HalQueueWriteBuffer(g_queue, ub, 0, boxes_data.data(), boxes_data.size() * 4);
+            at1HalQueueWriteBuffer(g_device, ub, 0, boxes_data.data(), boxes_data.size() * 4);
             std::vector<double> t_single, t_pass, t_copy, cpu_copy;
             for (int rep = 0; rep < reps + 2; ++rep) {
                 for (int mode = 0; mode < 3; ++mode) {
@@ -556,7 +555,7 @@ void row3(int reps, int shapes, float side, bool ascending) {
     }
     std::printf("[probe] row3 shape: %.2f Mpixels covered per frame (%.1f layers deep on average)\n", covered / 1e6, covered / (W * H));
     At1HalBuffer vbuf = make_buffer(verts.size() * sizeof(V), At1HalBufferUsage_Vertex | At1HalBufferUsage_CopyDst);
-    at1HalQueueWriteBuffer(g_queue, vbuf, 0, verts.data(), verts.size() * sizeof(V));
+    at1HalQueueWriteBuffer(g_device, vbuf, 0, verts.data(), verts.size() * sizeof(V));
     // a 256 x 256 texture whose alpha fails the test (below 0.1) in about 12 % of the texels
     std::vector<std::uint8_t> texels(256 * 256 * 4);
     for (int i = 0; i < 256 * 256; ++i) {
@@ -570,7 +569,7 @@ void row3(int reps, int shapes, float side, bool ascending) {
     layout.bytesPerRow = 256 * 4;
     layout.rowsPerImage = 256;
     const At1HalExtent3D ext = {256, 256, 1};
-    at1HalQueueWriteTexture(g_queue, &dst, texels.data(), texels.size(), &layout, &ext);
+    at1HalQueueWriteTexture(g_device, &dst, texels.data(), texels.size(), &layout, &ext);
     At1HalTextureView texv = view_of(tex);
     At1HalBindGroupLayoutEntry le = AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
     le.binding = 0;

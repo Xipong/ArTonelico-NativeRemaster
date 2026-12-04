@@ -57,7 +57,7 @@ public:
     // The device/queue are borrowed for this generation. Resetting the outer
     // render session destroys this owner; published recordings keep their own
     // references to the immutable ranges they already received.
-    SceneRenderer(At1HalDevice device,At1HalQueue queue) noexcept;
+    SceneRenderer(At1HalDevice device,At1HalDevice queue) noexcept;
     ~SceneRenderer();
     SceneRenderer(const SceneRenderer &) = delete;
     SceneRenderer &operator=(const SceneRenderer &) = delete;
@@ -142,7 +142,7 @@ private:
     std::uint64_t sprite_epoch_{};
     std::vector<std::byte> sprite_upload_; // reused staging for one immutable page span
     At1HalDevice device_{};
-    At1HalQueue queue_{};
+    At1HalDevice queue_{};
     At1HalBuffer vertex_page{};
     std::uint64_t vertex_tail{};
     std::array<CachedVertices,vertex_cache_slots> vertex_cache;

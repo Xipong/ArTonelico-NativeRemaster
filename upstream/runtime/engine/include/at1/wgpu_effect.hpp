@@ -47,7 +47,7 @@ public:
     // same device/queue/depth/interpolation preserves resources and recordings;
     // reset or a successful change starts a new generation. The caller keeps
     // the device and queue alive until reset or replacement.
-    bool init(At1HalDevice device, At1HalQueue queue, NearDepth depth,
+    bool init(At1HalDevice device, At1HalDevice queue, NearDepth depth,
               Interpolation interpolation = Interpolation::disabled);
     void reset();
     std::unique_ptr<Recording> prepare(const effect_author::Group &source, EffectTarget scene,

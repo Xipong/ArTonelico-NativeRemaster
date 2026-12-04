@@ -43,7 +43,7 @@ void native_source_image_pixels() {
             at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
         }
         const auto command=at1HalEncoderFinish(encoder,nullptr);
-        need(command && at1HalSubmit(g_queue,1,&command),"submit source-only World pixels");
+        need(command && at1HalSubmit(g_device,1,&command),"submit source-only World pixels");
         at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);hw::scene_submitted();
         need(read_replay_buffer(output,result.size()*sizeof(unsigned),result.data()),"read source-only World planes");
         at1HalBufferRelease(output);

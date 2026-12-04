@@ -87,7 +87,7 @@ At1HalBuffer buffer(At1HalDevice d, std::size_t bytes, At1HalBufferUsage usage) 
     auto b=at1HalDeviceCreateBuffer(d,&bd); assert(b); return b;
 }
 
-std::vector<Color> readback(At1HalDevice device, At1HalQueue queue, const Texture &target,
+std::vector<Color> readback(At1HalDevice device, At1HalDevice queue, const Texture &target,
                             const std::function<void(At1HalEncoder)> &record) {
     auto rb=buffer(device,pitch*height,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst);
     auto enc=at1HalBeginEncoding(device,nullptr); assert(enc);
@@ -118,7 +118,7 @@ std::vector<Color> readback(At1HalDevice device, At1HalQueue queue, const Textur
     return image;
 }
 
-std::vector<Color> render_scene(At1HalDevice device, At1HalQueue queue, const gpu::Painter &p,
+std::vector<Color> render_scene(At1HalDevice device, At1HalDevice queue, const gpu::Painter &p,
                                 const Texture &target, std::span<const gpu::Vertex> vertices,
                                 std::span<const gpu::ScenePass> passes, const gpu::EffectPlan *effect=nullptr,
                                 const std::function<void(At1HalEncoder)> &further = {}) {
@@ -142,14 +142,14 @@ std::vector<Color> render_scene(At1HalDevice device, At1HalQueue queue, const gp
     return image;
 }
 
-std::vector<Color> render(At1HalDevice device, At1HalQueue queue, const gpu::Painter &p,
+std::vector<Color> render(At1HalDevice device, At1HalDevice queue, const gpu::Painter &p,
                           const gpu::Pass &pass, const Texture &target,
                           std::span<const gpu::Vertex> vertices, std::span<const gpu::Draw> draws) {
     const gpu::ScenePass step{pass,draws};
     return render_scene(device,queue,p,target,vertices,std::span(&step,1));
 }
 
-void exercise(At1HalDevice device, At1HalQueue queue) {
+void exercise(At1HalDevice device, At1HalDevice queue) {
     gpu::Painter standard; assert(standard.init(device));
     gpu::Painter p; assert(p.init(device,gpu::NearDepth::small,gpu::Interpolation::enabled));
     auto background=std::make_shared<gpu::ImageMaterial>();
@@ -596,7 +596,7 @@ std::array<ScheduledFixtureSlot,3> scheduled_fixture_slots(std::int64_t a,std::i
     return slots;
 }
 
-void ordered_replay_slots(At1HalDevice device, At1HalQueue queue) {
+void ordered_replay_slots(At1HalDevice device, At1HalDevice queue) {
     constexpr gpu::PoseTarget layout{7,width,height};
     constexpr std::int64_t t0=20'000'000, span=16'666'667;
     const auto make_color=[&] { return Texture(device,gpu::Painter::color_format,
@@ -821,7 +821,7 @@ public:
     }
 };
 
-void qhd_motion_bank_reuse(At1HalDevice device,At1HalQueue queue) {
+void qhd_motion_bank_reuse(At1HalDevice device,At1HalDevice queue) {
     namespace hp=host_presentation;
     using namespace std::chrono;
     using Output=ps2::renderer::gpu::SceneMotionOutput;
@@ -988,7 +988,7 @@ void qhd_motion_bank_reuse(At1HalDevice device,At1HalQueue queue) {
     std::cout<<"QHD/125%: 11 logical motion slots in 3 banks, exact fallback pixel, worker and GPU reader leases\n";
 }
 
-void authored_motion_slots(At1HalDevice device,At1HalQueue queue) {
+void authored_motion_slots(At1HalDevice device,At1HalDevice queue) {
     namespace author=at1::effect_author;
     constexpr gpu::PoseTarget layout{7,width,height};
     constexpr std::int64_t t0=20'000'000, span=16'666'667;
@@ -1369,7 +1369,7 @@ void authored_motion_slots(At1HalDevice device,At1HalQueue queue) {
 
 // Data from the installed archive, not a captured framebuffer. The camera
 // and opacity choices below are fixture inputs, not recovered game state.
-void retail_effect(At1HalDevice device,At1HalQueue queue,char **paths) {
+void retail_effect(At1HalDevice device,At1HalDevice queue,char **paths) {
     namespace source=at1::hse_source;
     namespace wave=at1::effect_wave;
     namespace hse=at1::hse_geometry;
@@ -1560,7 +1560,7 @@ int main(int argc,char **argv) {
     assert(at1HalDeviceGetInfo(device,&info)==At1HalStatus_Success);
     std::cout<<"adapter "<<std::string_view(info.device.data,info.device.length)<<" Vulkan"<<'\n';
 
-    auto q=at1HalDeviceGetQueue(device); assert(q);
+    auto q=device; assert(q);
     if (gpu_timestamps || (argc==2 && std::string_view(argv[1])=="--bench-qhd")) benchmark_qhd_motion(device,q,gpu_timestamps);
     else {
         exercise(device,q);
@@ -1571,7 +1571,7 @@ int main(int argc,char **argv) {
     }
     at1HalDevicePoll(device,true,nullptr);
     assert(!errors.load());
-    at1HalQueueRelease(q); at1HalDeviceRelease(device);  at1HalInstanceRelease(instance);
+     at1HalDeviceRelease(device);  at1HalInstanceRelease(instance);
     if (argc!=2)
         std::cout<<"Native Vulkan: immutable source tickets, 240/120 Hz geometry and occlusion, Off/cut/target/reset controls; ordered texture reuse and both wave orientations\n";
 }

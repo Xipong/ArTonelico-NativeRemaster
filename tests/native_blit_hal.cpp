@@ -29,7 +29,6 @@ At1HalStringView text(std::string_view value) {
 struct BlitProbe {
     Owned<At1HalInstance, at1HalInstanceRelease> context;
     Owned<At1HalDevice, at1HalDeviceRelease> device;
-    Owned<At1HalQueue, at1HalQueueRelease> queue;
     std::array<Owned<At1HalRenderPipeline, at1HalRenderPipelineRelease>, 2> pipelines;
     std::string name;
 
@@ -47,8 +46,6 @@ struct BlitProbe {
         auto info = AT1_HAL_DEVICE_INFO_INIT;
         require(at1HalDeviceGetInfo(device.get(), &info) == At1HalStatus_Success, "device identity");
         name.assign(info.device.data, info.device.length);
-        queue.reset(at1HalDeviceGetQueue(device.get()));
-        require(bool(queue), "no queue");
 
         const std::array shaders{shader, prior};
         for (std::size_t i = 0; i < shaders.size(); ++i) {
@@ -118,7 +115,7 @@ struct BlitProbe {
         auto destination=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
         destination.texture=uploaded.get();
         const At1HalTexelCopyBufferLayout rows{0,sw*4,sh};
-        at1HalQueueWriteTexture(queue.get(),&destination,fields,field_bytes,&rows,&source_size);
+        at1HalQueueWriteTexture(device.get(),&destination,fields,field_bytes,&rows,&source_size);
         Owned<At1HalTextureView,at1HalTextureViewRelease> source_view(at1HalTextureCreateView(uploaded.get(),nullptr));
         require(bool(source_view),"blit input view");
         std::array<At1HalBindGroupEntry,2> entries{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
@@ -169,7 +166,7 @@ struct BlitProbe {
         Owned<At1HalCommandBuffer, at1HalCommandBufferRelease> commands(at1HalEncoderFinish(encoder.get(), nullptr));
         require(bool(commands), "finish blit pass and copy");
         const auto recorded = commands.get();
-        require(at1HalSubmit(queue.get(), 1, &recorded) != 0, "submit blit");
+        require(at1HalSubmit(device.get(), 1, &recorded) != 0, "submit blit");
         auto status = At1HalMapAsyncStatus_Force32;
         auto callback = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
         callback.userdata1 = &status;

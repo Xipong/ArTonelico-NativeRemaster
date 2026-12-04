@@ -93,7 +93,7 @@ void native_z_only_snapshot_order() {
         count_seal_work=false;
 
         const auto commands=at1HalEncoderFinish(encoder,nullptr);
-        at1HalSubmit(g_queue,1,&commands);
+        at1HalSubmit(g_device,1,&commands);
         at1HalCommandBufferRelease(commands);
         at1HalEncoderRelease(encoder);
         hw::scene_submitted();
@@ -120,7 +120,7 @@ void native_z_only_snapshot_order() {
         need(seal_copy_planes[0]==color_copies,"depth-only write must not snapshot destination RGBA");
 
         const auto depth_commands=at1HalEncoderFinish(depth_encoder,nullptr);
-        at1HalSubmit(g_queue,1,&depth_commands);
+        at1HalSubmit(g_device,1,&depth_commands);
         at1HalCommandBufferRelease(depth_commands);at1HalEncoderRelease(depth_encoder);
         hw::scene_submitted();
         need(seal_read(later)==result.rgba && seal_read(image)==result.rgba,"depth-only write changed a published pixel");
@@ -565,7 +565,7 @@ void native_compose_without_snapshot_order() {
         count_seal_work=false;
 
         const auto commands=at1HalEncoderFinish(encoder,nullptr);
-        at1HalSubmit(g_queue,1,&commands);
+        at1HalSubmit(g_device,1,&commands);
         at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
         hw::scene_submitted();
         Result result;

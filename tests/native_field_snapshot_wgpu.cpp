@@ -111,7 +111,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
     auto buf=make_buffer(bytes*plane_count,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
     copy_native_planes(enc,buf);
     const auto commands=at1HalEncoderFinish(enc,nullptr);
-    at1HalSubmit(g_queue,1,&commands); hw::scene_submitted();
+    at1HalSubmit(g_device,1,&commands); hw::scene_submitted();
     at1HalCommandBufferRelease(commands); at1HalEncoderRelease(enc);
     std::array<unsigned,3*w*h> actual{};
     need(read_replay_buffer(buf,sizeof actual,actual.data()),"field three-plane readback");

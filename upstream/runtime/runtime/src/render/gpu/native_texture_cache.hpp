@@ -114,7 +114,7 @@ inline std::shared_ptr<DecodedTexture> make_sampled_texture(At1HalDevice device,
     return value;
 }
 
-inline void upload_sampled_texture(At1HalQueue queue,At1HalTexture texture,unsigned level,
+inline void upload_sampled_texture(At1HalDevice queue,At1HalTexture texture,unsigned level,
         unsigned width,unsigned height,std::span<const std::uint32_t> words) {
     auto copy=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
     copy.texture=texture;
@@ -126,7 +126,7 @@ inline void upload_sampled_texture(At1HalQueue queue,At1HalTexture texture,unsig
 
 class TextureDecoder {
     At1HalDevice device_{};
-    At1HalQueue queue_{};
+    At1HalDevice queue_{};
     std::array<At1HalSampler,4> linear_samplers_{};
     bool supports_bc_{};
     struct OwnedEntry {
@@ -243,7 +243,7 @@ public:
             sampler=nullptr;
         }
     }
-    bool init(At1HalDevice device,At1HalQueue queue,bool discrete_adapter=false) {
+    bool init(At1HalDevice device,At1HalDevice queue,bool discrete_adapter=false) {
         if(device_!=device) {
             reset();device_=device;queue_=queue;
             supports_bc_=at1HalDeviceHasFeature(device_,At1HalFeatureName_TextureCompressionBC);

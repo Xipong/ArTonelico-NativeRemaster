@@ -103,7 +103,7 @@ void native_backdrop_no_copies() {
         if(auto pass=hw::scene_encode(enc,~0u,nullptr,nullptr)){at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
 
         const auto commands=at1HalEncoderFinish(enc,nullptr);
-        at1HalSubmit(g_queue,1,&commands);
+        at1HalSubmit(g_device,1,&commands);
         at1HalCommandBufferRelease(commands);
         at1HalEncoderRelease(enc);
         hw::scene_submitted();

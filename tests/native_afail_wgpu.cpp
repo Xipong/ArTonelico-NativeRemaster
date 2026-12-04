@@ -101,7 +101,7 @@ void run_afail(const char *output) {
     const auto buf = make_buffer(plane_bytes * plane_count, At1HalBufferUsage_CopySrc | At1HalBufferUsage_CopyDst);
     copy_native_planes(encoder,buf);
     const auto commands = at1HalEncoderFinish(encoder, nullptr);
-    at1HalSubmit(g_queue, 1, &commands);
+    at1HalSubmit(g_device, 1, &commands);
     hw::scene_submitted();
     at1HalCommandBufferRelease(commands);
     at1HalEncoderRelease(encoder);
