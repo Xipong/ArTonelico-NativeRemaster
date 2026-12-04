@@ -305,7 +305,10 @@ fn image_read_scope(usage: u64, aspects: vk::ImageAspectFlags) -> TextureState {
     let shaders = vk::PipelineStageFlags2::VERTEX_SHADER
         | vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::COMPUTE_SHADER;
     let (stage, access, layout) = if usage & At1HalTextureUsage_StorageBinding != 0 {
-        (shaders, vk::AccessFlags2::SHADER_STORAGE_READ, vk::ImageLayout::GENERAL)
+        (shaders, vk::AccessFlags2::SHADER_STORAGE_READ
+            | if usage & At1HalTextureUsage_TextureBinding != 0 {
+                vk::AccessFlags2::SHADER_SAMPLED_READ
+            } else { vk::AccessFlags2::empty() }, vk::ImageLayout::GENERAL)
     } else if usage & At1HalTextureUsage_TextureBinding != 0 {
         (shaders, vk::AccessFlags2::SHADER_SAMPLED_READ, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
     } else if usage & At1HalTextureUsage_RenderAttachment != 0 {

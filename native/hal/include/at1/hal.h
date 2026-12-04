@@ -1373,6 +1373,10 @@ void at1HalCommandBufferRelease(At1HalCommandBuffer commandBuffer);
  * ordered dispatches; the encoder inserts the required Vulkan dependency. */
 void at1HalEncoderDispatch(At1HalEncoder encoder, At1HalComputeDispatch const * dispatches, size_t count);
 void at1HalEncoderInsertDebugMarker(At1HalEncoder encoder, At1HalStringView label);
+/* One scope maps to one Vulkan dynamic rendering instance. Prepare producer
+ * outputs before opening it. Storage writes within a scope must be independent
+ * or explicitly ordered by the shader's native interlock; dependencies between
+ * separate draws belong at an explicit scope boundary. */
 At1HalRenderPass at1HalEncoderBeginRenderPass(At1HalEncoder commandEncoder, At1HalRenderPassDescriptor const * descriptor);
 void at1HalEncoderClearBuffer(At1HalEncoder commandEncoder, At1HalBuffer buffer, uint64_t offset, uint64_t size);
 /* A native Upload page has one recording/submission owner. Reservation returns

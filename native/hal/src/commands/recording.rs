@@ -96,7 +96,7 @@ impl EncoderState {
             if writes(next.access) {
                 buffer_barrier(&self.raw, native.command, buffer, buffer.boundary(), next);
             }
-            native.buffers.insert(key, BufferUse { buffer: buffer.clone(), last: next });
+            native.buffers.insert(key, BufferUse { buffer: buffer.clone(), last: next, render_scope: 0 });
         }
     }
     pub(super) unsafe fn use_texture(
@@ -113,7 +113,7 @@ impl EncoderState {
                     let mut entry = texture.entry();
                     if texture.is_surface() { entry.stage = next.stage; }
                     TextureUse { texture: texture.clone(), mip, layer,
-                        first_stage: next.stage, last: entry }
+                        first_stage: next.stage, last: entry, render_scope: 0 }
                 });
                 let mut next = next;
                 if writes(old.last.access) && !writes(next.access) {
@@ -226,6 +226,7 @@ pub(super) unsafe fn new_state(device: &Device) -> Result<EncoderState, vk::Resu
         raw: device.raw.clone(),
         active: false,
         failed: false,
+        render_scope: 0,
     };
     if let Err(error) = device.raw.begin_command_buffer(
         state.command(),
@@ -290,6 +291,7 @@ pub unsafe extern "C" fn at1HalEncoderFinish(
         raw: locked.raw.clone(),
         active: false,
         failed: false,
+        render_scope: 0,
     };
     match state.finish() {
         Ok(recorded) => arc_handle(Arc::new(CommandBuffer {

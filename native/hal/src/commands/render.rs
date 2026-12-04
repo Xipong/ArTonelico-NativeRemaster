@@ -38,16 +38,16 @@ struct RenderState {
     blend: [f32; 4],
     stencil: u32,
     dependencies: PassResources,
-    segment_buffers: HashSet<usize>,
-    segment_images: HashSet<(usize, u32, u32)>,
-    dependencies_dirty: bool,
+    scope: u64,
+    resource_groups: u64,
+    resource_vertices: u32,
+    indirect_dirty: bool,
     pipeline_dirty: bool,
     material_dirty: bool,
     groups_dirty: u64,
     applied_groups: u64,
     vertices_dirty: u32,
     native_open: bool,
-    continued: bool,
     ended: bool,
 }
 pub(crate) struct RenderPass {
@@ -61,6 +61,10 @@ fn load_op(value: u32) -> vk::AttachmentLoadOp {
         At1HalLoadOp_Load => vk::AttachmentLoadOp::LOAD,
         _ => vk::AttachmentLoadOp::DONT_CARE,
     }
+}
+fn store_op(value: u32) -> vk::AttachmentStoreOp {
+    if value == At1HalStoreOp_Discard { vk::AttachmentStoreOp::DONT_CARE }
+    else { vk::AttachmentStoreOp::STORE }
 }
 fn overlap(a: &TextureView, b: &TextureView) -> bool {
     Arc::ptr_eq(&a.texture, &b.texture)
@@ -208,6 +212,8 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
         }
     }
     locked.active = true;
+    locked.render_scope += 1;
+    let scope = locked.render_scope;
     let pad_colorless = encoder.device.adapter.driver_id == vk::DriverId::MESA_LLVMPIPE;
     arc_handle(Arc::new(RenderPass {
         encoder,
@@ -237,16 +243,16 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
             blend: [0.; 4],
             stencil: 0,
             dependencies: PassResources::default(),
-            segment_buffers: HashSet::new(),
-            segment_images: HashSet::new(),
-            dependencies_dirty: true,
+            scope,
+            resource_groups: 0,
+            resource_vertices: 0,
+            indirect_dirty: true,
             pipeline_dirty: true,
             material_dirty: true,
             groups_dirty: 0,
             applied_groups: 0,
             vertices_dirty: u32::MAX,
             native_open: false,
-            continued: false,
             ended: false,
         }),
     }))
@@ -315,7 +321,10 @@ unsafe fn set_pipeline(
     state.pipeline = Some(pipeline);
     state.pipeline_dirty |= program_changed;
     state.material_dirty = true;
-    state.dependencies_dirty |= program_changed;
+    if program_changed {
+        state.resource_groups |= state.pipeline.as_ref().unwrap().used_groups;
+        state.resource_vertices |= state.pipeline.as_ref().unwrap().used_vertex_slots;
+    }
     if layout_changed { state.applied_groups = 0; }
 }
 unsafe fn set_group(
@@ -328,7 +337,7 @@ unsafe fn set_group(
 ) {
     match update_group(&mut state.groups, index, handle, offsets) {
         Some(changed) => {
-            state.dependencies_dirty |= changed == GroupChange::Resources;
+            if changed == GroupChange::Resources { state.resource_groups |= 1u64 << index; }
             if changed != GroupChange::Unchanged {
                 state.groups_dirty |= 1u64 << index;
             }
@@ -350,7 +359,8 @@ unsafe fn set_vertex(
         return;
     };
     if handle.is_null() {
-        state.dependencies_dirty |= slot.take().is_some();
+        *slot = None;
+        state.resource_vertices |= 1 << index;
         state.vertices_dirty |= 1 << index;
         return;
     }
@@ -383,7 +393,7 @@ unsafe fn set_vertex(
             offset,
             size,
         });
-        state.dependencies_dirty = true;
+        state.resource_vertices |= 1 << index;
     }
     state.vertices_dirty |= 1 << index;
 }
@@ -538,17 +548,13 @@ impl RenderState {
                 &color.view.texture,
                 color.view.range,
                 color_access);
-            if !self.continued {
-                encoder.keep(Keep::View(color.view.clone()));
-            }
+            encoder.keep(Keep::View(color.view.clone()));
             if let Some(resolve) = &color.resolve {
                 encoder.use_texture(
                     &resolve.texture,
                     resolve.range,
                     color_access);
-                if !self.continued {
-                    encoder.keep(Keep::View(resolve.clone()));
-                }
+                encoder.keep(Keep::View(resolve.clone()));
             }
         }
         if let Some(depth) = &self.depth {
@@ -578,17 +584,11 @@ impl RenderState {
                 &depth.view.texture,
                 depth.view.range,
                 usage);
-            if !self.continued {
-                encoder.keep(Keep::View(depth.view.clone()));
-            }
+            encoder.keep(Keep::View(depth.view.clone()));
         }
-        if !self.continued {
-            if let Some(t) = &self.timestamps {
-                t.prepare(encoder);
-                if !encoder.failed {
-                    t.write_begin(encoder);
-                }
-            }
+        if let Some(t) = &self.timestamps {
+            t.prepare(encoder);
+            if !encoder.failed { t.write_begin(encoder); }
         }
         if encoder.failed {
             return false;
@@ -632,12 +632,8 @@ impl RenderState {
                     let mut info = vk::RenderingAttachmentInfo::default()
                         .image_view(color.view.raw)
                         .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                        .load_op(if self.continued {
-                            vk::AttachmentLoadOp::LOAD
-                        } else {
-                            load_op(color.load)
-                        })
-                        .store_op(vk::AttachmentStoreOp::STORE)
+                        .load_op(load_op(color.load))
+                        .store_op(store_op(color.store))
                         .clear_value(clear);
                     if let Some(resolve) = &color.resolve {
                         info = info
@@ -698,12 +694,8 @@ impl RenderState {
                 depth_info = vk::RenderingAttachmentInfo::default()
                     .image_view(depth.view.raw)
                     .image_layout(layout)
-                    .load_op(if self.continued {
-                        vk::AttachmentLoadOp::LOAD
-                    } else {
-                        load_op(depth.depth_load)
-                    })
-                    .store_op(vk::AttachmentStoreOp::STORE)
+                    .load_op(load_op(depth.depth_load))
+                    .store_op(store_op(depth.depth_store))
                     .clear_value(vk::ClearValue {
                         depth_stencil: depth.clear,
                     });
@@ -718,12 +710,8 @@ impl RenderState {
                 stencil_info = vk::RenderingAttachmentInfo::default()
                     .image_view(depth.view.raw)
                     .image_layout(layout)
-                    .load_op(if self.continued {
-                        vk::AttachmentLoadOp::LOAD
-                    } else {
-                        load_op(depth.stencil_load)
-                    })
-                    .store_op(vk::AttachmentStoreOp::STORE)
+                    .load_op(load_op(depth.stencil_load))
+                    .store_op(store_op(depth.stencil_store))
                     .clear_value(vk::ClearValue {
                         depth_stencil: depth.clear,
                     });
@@ -747,11 +735,12 @@ impl RenderState {
         let pipeline = self.pipeline.as_ref().unwrap();
         self.dependencies.clear();
         for (index, positions) in &pipeline.used_bindings {
+            if self.resource_groups & (1 << index) == 0 { continue; }
             self.dependencies
                 .add_group(&self.groups[*index].as_ref().unwrap().group, positions);
         }
         for slot in 0..self.vertices.len() {
-            if pipeline.used_vertex_slots & (1 << slot) != 0 {
+            if (self.resource_vertices & pipeline.used_vertex_slots) & (1 << slot) != 0 {
                 let Some(stream) = &self.vertices[slot] else {
                     render_error(device, encoder, "Missing vertex stream");
                     return false;
@@ -765,7 +754,7 @@ impl RenderState {
                 );
             }
         }
-        for buffer in self.indirect.iter().flatten() {
+        for buffer in self.indirect.iter().flatten().filter(|_| self.indirect_dirty) {
             self.dependencies.add_buffer(
                 buffer,
                 buffer_access(
@@ -783,94 +772,52 @@ impl RenderState {
             render_error(device, encoder, "Render shader aliases an attachment");
             return false;
         }
-        let native = encoder.native.as_ref().unwrap();
-        let mut barrier = false;
         for (buffer, usage) in &self.dependencies.buffers {
             let key = Arc::as_ptr(buffer) as usize;
-            if let Some(old) = native.buffers.get(&key) {
-                let same = old.last.stage == usage.stage && old.last.access == usage.access;
-                barrier |= buffer_hazard(old.last, *usage)
-                    && !(same && self.segment_buffers.contains(&key));
-            } else {
-                barrier |= writes(usage.access);
+            let native = encoder.native.as_mut().unwrap();
+            if let Some(old) = native.buffers.get_mut(&key) {
+                if old.render_scope == self.scope {
+                    old.last.stage |= usage.stage;
+                    old.last.access |= usage.access;
+                    continue;
+                }
             }
+            let prior = native.buffers.get(&key).map_or(buffer.boundary(), |old| old.last);
+            if self.native_open && buffer_hazard(prior, *usage) {
+                render_error(device, encoder, "Render input must be prepared by its producer before rendering");
+                return false;
+            }
+            encoder.use_buffer(buffer, *usage);
+            encoder.native.as_mut().unwrap().buffers.get_mut(&key).unwrap().render_scope = self.scope;
         }
         for (view, usage) in &self.dependencies.textures {
-            for mip in view.range.base_mip_level..view.range.base_mip_level + view.range.level_count
-            {
-                for layer in view.range.base_array_layer
-                    ..view.range.base_array_layer + view.range.layer_count
-                {
+            for mip in view.range.base_mip_level..view.range.base_mip_level + view.range.level_count {
+                for layer in view.range.base_array_layer..view.range.base_array_layer + view.range.layer_count {
                     let key = (Arc::as_ptr(&view.texture) as usize, mip, layer);
-                    if let Some(old) = native.textures.get(&key) {
-                        let same = old.last.layout == usage.layout
-                            && old.last.access == usage.access
-                            && old.last.stage == usage.stage;
-                        barrier |= image_hazard(old.last, *usage)
-                            && !(same && self.segment_images.contains(&key));
-                    } else {
-                        barrier |= image_hazard(view.texture.entry(), *usage);
+                    let native = encoder.native.as_mut().unwrap();
+                    if let Some(old) = native.textures.get_mut(&key) {
+                        if old.render_scope == self.scope && old.last.layout == usage.layout {
+                            old.last.stage |= usage.stage;
+                            old.last.access |= usage.access;
+                            continue;
+                        }
                     }
+                    let prior = native.textures.get(&key).map_or(view.texture.entry(), |old| old.last);
+                    if self.native_open && image_hazard(prior, *usage) {
+                        render_error(device, encoder, "Render image must be prepared by its producer before rendering");
+                        return false;
+                    }
+                    let mut range = image_range(&view.texture, mip, layer);
+                    range.aspect_mask = view.range.aspect_mask;
+                    encoder.use_texture(&view.texture, range, *usage);
+                    encoder.native.as_mut().unwrap().textures.get_mut(&key).unwrap().render_scope = self.scope;
                 }
             }
         }
-        if barrier && self.native_open {
-            encoder.raw.cmd_end_rendering(encoder.command());
-            self.native_open = false;
-            self.continued = true;
-            self.pipeline_dirty = true;
-            self.applied_groups = 0;
-            self.vertices_dirty = u32::MAX;
-            self.segment_buffers.clear();
-            self.segment_images.clear();
-        }
-        for (buffer, usage) in &self.dependencies.buffers {
-            let key = Arc::as_ptr(buffer) as usize;
-            let same = encoder
-                .native
-                .as_ref()
-                .unwrap()
-                .buffers
-                .get(&key)
-                .is_some_and(|old| {
-                    old.last.stage == usage.stage && old.last.access == usage.access
-                });
-            if !same || !self.segment_buffers.contains(&key) {
-                encoder.use_buffer(buffer, *usage);
-                self.segment_buffers.insert(key);
-            }
-        }
-        for (view, usage) in &self.dependencies.textures {
-            for mip in view.range.base_mip_level..view.range.base_mip_level + view.range.level_count
-            {
-                for layer in view.range.base_array_layer
-                    ..view.range.base_array_layer + view.range.layer_count
-                {
-                    let key = (Arc::as_ptr(&view.texture) as usize, mip, layer);
-                    let same = encoder
-                        .native
-                        .as_ref()
-                        .unwrap()
-                        .textures
-                        .get(&key)
-                        .is_some_and(|old| {
-                            old.last.stage == usage.stage
-                                && old.last.access == usage.access
-                                && old.last.layout == usage.layout
-                        });
-                    if !same || !self.segment_images.contains(&key) {
-                        let mut range = image_range(&view.texture, mip, layer);
-                        range.aspect_mask = view.range.aspect_mask;
-                        encoder.use_texture(
-                            &view.texture,
-                            range,
-                            *usage);
-                        self.segment_images.insert(key);
-                    }
-                }
-            }
-        }
-        self.dependencies_dirty = false;
+        self.resource_groups &= !pipeline.used_groups;
+        self.resource_vertices &= !pipeline.used_vertex_slots;
+        self.indirect_dirty = false;
+        self.dependencies.clear();
         !encoder.failed
     }
     unsafe fn ready(&mut self, device: &Device, encoder: &mut EncoderState) -> bool {
@@ -886,7 +833,9 @@ impl RenderState {
                 return false;
             }
         }
-        if self.dependencies_dirty && !self.record_dependencies(device, encoder) {
+        let resources_changed = self.resource_groups & pipeline.used_groups != 0
+            || self.resource_vertices & pipeline.used_vertex_slots != 0 || self.indirect_dirty;
+        if resources_changed && !self.record_dependencies(device, encoder) {
             return false;
         }
         if !self.native_open && !self.begin_native(encoder) {
@@ -1032,7 +981,7 @@ unsafe fn set_indirect(state: &mut RenderState, handles: [At1HalBuffer; 2]) {
     for (slot, handle) in state.indirect.iter_mut().zip(handles) {
         if slot.as_ref().map_or(ptr::null(), Arc::as_ptr) != handle.cast() {
             *slot = (!handle.is_null()).then(|| clone_handle::<Buffer, _>(handle));
-            state.dependencies_dirty = true;
+            state.indirect_dirty = true;
         }
     }
 }

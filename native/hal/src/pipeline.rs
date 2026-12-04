@@ -841,7 +841,9 @@ pub unsafe extern "C" fn at1HalDeviceCreateBindGroup(
                             (
                                 binding.texture.viewDimension,
                                 vk::AccessFlags2::SHADER_SAMPLED_READ,
-                                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                                if view.texture.usage & At1HalTextureUsage_StorageBinding != 0 {
+                                    vk::ImageLayout::GENERAL
+                                } else { vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL },
                             )
                         };
                         let dimension = if dimension == At1HalTextureViewDimension_Undefined {

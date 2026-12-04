@@ -109,6 +109,7 @@ fn same_device(device: &Device, other: &Device) -> bool {
 struct BufferUse {
     buffer: Arc<Buffer>,
     last: BufferState,
+    render_scope: u64,
 }
 struct TextureUse {
     texture: Arc<Texture>,
@@ -116,6 +117,7 @@ struct TextureUse {
     layer: u32,
     first_stage: vk::PipelineStageFlags2,
     last: TextureState,
+    render_scope: u64,
 }
 enum Keep {
     Group(Arc<BindGroup>),
@@ -183,6 +185,7 @@ struct EncoderState {
     raw: ash::Device,
     active: bool,
     failed: bool,
+    render_scope: u64,
 }
 /// A recorder has one CPU owner, transferred only at the engine handoff.
 /// Like VkCommandPool, its mutation is externally synchronized.

@@ -578,7 +578,7 @@ pub(crate) unsafe fn initialize_texture(device: &Arc<Device>, texture: &Arc<Text
     for mip in 0..texture.mip_count {
         for layer in 0..texture.layers() {
             native.textures.insert((Arc::as_ptr(texture) as usize, mip, layer), TextureUse {
-                texture: texture.clone(), mip, layer, first_stage: boundary.stage, last: boundary,
+                texture: texture.clone(), mip, layer, first_stage: boundary.stage, last: boundary, render_scope: 0,
             });
         }
     }
