@@ -52,11 +52,13 @@ python3 tests/run_portable.py --suite tests/audio/test_native_spu2_contracts.py 
 
 Для отдельных проверок реального SDL-адаптера нужны `AT1_SDL_INCLUDE` и `AT1_SDL_LIBRARY` при прямом запуске pytest; portable runner очищает эти переменные намеренно. Синтетические CPU-проверки при этом остаются доступными. Там же находятся `tests/audio/test_audio_cpu.py` и проверки ADX; для retail-вариантов нужны указанные в тесте исходные данные.
 
-## Показ и промежуточные кадры
+## Непрерывное визуальное состояние и показ
 
 ```sh
 python3 tests/run_portable.py --suite tests/rendering/presentation/test_gpu_present_ack.py \
-  --suite tests/rendering/presentation/test_runtime_scene_motion.py
+  --suite tests/rendering/presentation/test_runtime_scene_motion.py \
+  --suite tests/rendering/presentation/test_visual_clock.py \
+  --suite tests/rendering/presentation/test_visual_timing.py
 ```
 
 Это production CPU-логика с контролируемыми границами GPU/растра. Для
@@ -64,7 +66,7 @@ python3 tests/run_portable.py --suite tests/rendering/presentation/test_gpu_pres
 `python -B tests/run_qmap_apron_wgpu.py --world-motion-only` с отдельными рабочими каталогами
 и `AT1_LINUX_VULKAN_ROOT` (SDK с `include/at1/hal.h` и `lib/libat1_vulkan_hal.so`).
 `--complete-motion-only` проверяет полную упорядоченную композицию,
-`--particle-motion-only` — источник частиц и промежуточные позы. Эти тесты не запускают PLAYER.
+`--particle-motion-only` — источник частиц и выборку траектории на игровом времени. Эти тесты не запускают PLAYER.
 
 ## Быстрая проверка текстур и нативного текста
 
