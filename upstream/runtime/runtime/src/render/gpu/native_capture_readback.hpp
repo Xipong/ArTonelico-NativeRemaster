@@ -4,7 +4,6 @@
 #include <at1/hal.h>
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -15,7 +14,7 @@ namespace ps2::renderer::gpu {
 
 // The guest consumes RGB tiles at the authored resolution. Sample those tiles
 // on the GPU before crossing the bus; the retained raster remains full density.
-// One render owner uses this workspace, and completes its map before reusing it.
+// One render owner uses this workspace and completes its producing submission before reuse.
 class CaptureReadback {
     static constexpr unsigned width=at1::backdrop::width,height=at1::backdrop::height;
     static constexpr std::uint64_t bytes=at1::backdrop::rgb_bytes;
@@ -24,8 +23,6 @@ class CaptureReadback {
     At1HalBindGroupLayout layout_{};
     At1HalBuffer coordinates_{},pixels_{},staging_{};
     std::uint32_t *coordinates_host_{};
-    std::atomic<bool> map_done_{};
-    bool map_ok_{};
     static constexpr char shader_[]=R"WGSL(
 @group(0) @binding(0) var source:texture_2d<f32>;
 @group(0) @binding(1) var<storage,read> coordinates:array<u32>;
@@ -113,7 +110,7 @@ public:
             coordinates_host_=static_cast<std::uint32_t *>(at1HalBufferHostPointer(coordinates_));
             if(!coordinates_host_)throw std::runtime_error("Native capture coordinates are not host visible");
             pixels_=buffer(bytes,At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc);
-            staging_=buffer(bytes,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst,At1HalMemory_Readback);
+            staging_=buffer(bytes,At1HalBufferUsage_CopyDst,At1HalMemory_Readback);
         } catch(...) {
             if(pipeline_layout)at1HalPipelineLayoutRelease(pipeline_layout);
             at1HalShaderModuleRelease(module);reset();throw;
@@ -159,20 +156,12 @@ public:
         at1HalEncoderCopyBufferToBuffer(encoder,pixels_,0,staging_,0,bytes);
     }
 
-    template<class Pump> bool read(std::vector<std::uint8_t> &output,Pump &&pump) {
-        map_ok_=false;map_done_.store(false,std::memory_order_relaxed);
-        auto callback=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-        callback.callback=[](At1HalMapAsyncStatus status,At1HalStringView,void *context) {
-            auto &owner=*static_cast<CaptureReadback *>(context);
-            owner.map_ok_=status==At1HalMapAsyncStatus_Success;
-            owner.map_done_.store(true,std::memory_order_release);
-        };
-        callback.userdata1=this;
-        at1HalBufferMapAsync(staging_,At1HalMapMode_Read,0,bytes,callback);
-        while(!map_done_.load(std::memory_order_acquire))pump();
-        if(!map_ok_)return false;
-        struct Unmap {At1HalBuffer buffer;~Unmap(){at1HalBufferUnmap(buffer);}} unmap{staging_};
-        const auto *pixels=at1HalBufferGetConstMappedRange(staging_,0,bytes);
+    template<class Pump> bool read(At1HalSubmissionIndex producing,
+                                   std::vector<std::uint8_t> &output,Pump &&pump) {
+        if(!producing)throw std::logic_error("native capture has no producing submission");
+        while(at1HalDeviceGetCompletedSubmissionIndex(device_)<producing)pump();
+        if(!at1HalBufferInvalidate(staging_,0,bytes))return false;
+        const auto *pixels=at1HalBufferHostPointer(staging_);
         if(!pixels)return false;
         output.resize(bytes);
         std::memcpy(output.data(),pixels,bytes);

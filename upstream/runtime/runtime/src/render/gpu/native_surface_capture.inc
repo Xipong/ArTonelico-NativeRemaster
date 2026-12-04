@@ -7,9 +7,12 @@ bool read_native_surface_pixels(At1HalTexture texture,unsigned width,unsigned he
     const auto bytes=std::uint64_t(pitch)*height;
     struct Staging {
         At1HalBuffer value{};
-        bool mapped{};
-        ~Staging() {if(mapped)at1HalBufferUnmap(value);if(value)at1HalBufferRelease(value);}
-    } staging{make_buffer(bytes,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst)};
+        ~Staging() {if(value)at1HalBufferRelease(value);}
+    } staging;
+    auto descriptor=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
+    descriptor.size=bytes;descriptor.usage=At1HalBufferUsage_CopyDst;
+    descriptor.memory=At1HalMemory_Readback;
+    staging.value=at1HalDeviceCreateBuffer(g_device,&descriptor);
     if(!staging.value)return false;
     if(!g_commands.empty() || hw::scene_pending())submit();
     post::drain();
@@ -24,20 +27,11 @@ bool read_native_surface_pixels(At1HalTexture texture,unsigned width,unsigned he
     at1HalEncoderCopyTextureToBuffer(encoder,&source,&destination,&extent);
     auto commands=at1HalEncoderFinish(encoder,nullptr);
     require_live_device();
-    g_live_submissions.submit(commands);
+    const auto producing=g_live_submissions.submit(commands);
     at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
-    struct Result {bool done{},success{};} result;
-    auto callback=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-    callback.callback=[](At1HalMapAsyncStatus status,At1HalStringView,void *context) {
-        auto &result=*static_cast<Result *>(context);
-        result.success=status==At1HalMapAsyncStatus_Success;result.done=true;
-    };
-    callback.userdata1=&result;
-    at1HalBufferMapAsync(staging.value,At1HalMapMode_Read,0,bytes,callback);
-    while(!result.done)pump();
-    if(!result.success)return false;
-    staging.mapped=true;
-    const auto *pixels=at1HalBufferGetConstMappedRange(staging.value,0,bytes);
+    while(at1HalDeviceGetCompletedSubmissionIndex(g_device)<producing)pump();
+    if(!at1HalBufferInvalidate(staging.value,0,bytes))return false;
+    const auto *pixels=at1HalBufferHostPointer(staging.value);
     if(!pixels)return false;
     output.resize(std::size_t(width)*height);
     for(unsigned row=0;row<height;++row)
@@ -66,8 +60,8 @@ bool read_native_surface_pixels(At1HalTexture texture,unsigned width,unsigned he
         const hitch_history::Scope capture("capture-readback","window",frame_count(),
             std::uint64_t(image.width)*image.height*4,rgb_bytes);
         if(!g_commands.empty() || hw::scene_pending())submit();
-        // Join the CPU submit handoff to preserve queue order. Mapping waits
-        // for this transfer only; no extra GPU idle fence is introduced.
+        // Join the CPU submit handoff to preserve queue order. The readback
+        // waits for this transfer's exact submission receipt.
         post::drain();
         g_live_submissions.admit();
         const auto encoder=at1HalBeginEncoding(g_device,nullptr);
@@ -78,14 +72,15 @@ bool read_native_surface_pixels(At1HalTexture texture,unsigned width,unsigned he
         const auto commands=at1HalEncoderFinish(encoder,nullptr);
         at1HalEncoderRelease(encoder);
         if(!commands)throw std::runtime_error("Cannot finish native capture readback");
+        At1HalSubmissionIndex producing{};
         try {
             require_live_device();
-            g_live_submissions.submit(commands);
+            producing=g_live_submissions.submit(commands);
         } catch(...) {at1HalCommandBufferRelease(commands);throw;}
         at1HalCommandBufferRelease(commands);
         {
-            const hitch_history::Scope map("capture-map-wait","window",frame_count(),rgb_bytes);
-            if(!g_capture_readback.read(next.rgb,[] {pump();}))return {};
+            const hitch_history::Scope wait("capture-readback-wait","window",frame_count(),rgb_bytes);
+            if(!g_capture_readback.read(producing,next.rgb,[] {pump();}))return {};
         }
         cache=std::move(next);
     }
