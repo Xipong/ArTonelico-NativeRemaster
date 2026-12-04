@@ -2,9 +2,11 @@
 
 #include "at1/visual_scene.hpp"
 #include "ps2/at1_draw_trace.hpp"
+#include <algorithm>
 #include <array>
 #include <stdexcept>
 #include <limits>
+#include <span>
 
 namespace ps2::renderer::gpu {
 
@@ -25,7 +27,8 @@ public:
         std::int64_t time_ns{};
         explicit operator bool() const noexcept { return bool(encoder); }
     };
-    explicit VisualSceneOutput(At1HalDevice device) : device_(device) {}
+    explicit VisualSceneOutput(At1HalDevice device,unsigned bank_count=3)
+        :device_(device),bank_count_(std::clamp(bank_count,1u,4u)) {}
     bool publish(Scene::Lease scene,Lease target) noexcept {
         if (!scene || !target) { reset(); return false; }
         scene_=std::move(scene);target_=std::move(target);return true;
@@ -36,10 +39,10 @@ public:
         if (!target_) return;
         const auto layout=target_->layout();
         const auto views=target_->views();
-        auto needed=banks_.size();
-        for (const auto &bank:banks_)
+        auto needed=bank_count_;
+        for (const auto &bank:banks())
             if (needed && bank.compatible(*target_) && bank.reusable(completed)) --needed;
-        for (auto &bank:banks_) {
+        for (auto &bank:banks()) {
             if (!needed) break;
             if (bank.compatible(*target_) || !bank.reusable(completed)) continue;
             bank.clear();
@@ -73,7 +76,7 @@ public:
 
     Recording record_at(std::int64_t game_time_ns,Fence completed) {
         if (!scene_ || !target_ || game_time_ns<0) return {};
-        for (auto &bank:banks_) {
+        for (auto &bank:banks()) {
             if (!bank.compatible(*target_) || !bank.reusable(completed)) continue;
             Recording recording{bank.target,scene_,Encoder{at1HalBeginEncoding(device_,nullptr)},game_time_ns};
             if (!recording.encoder || !recording.scene->record_at(game_time_ns,recording.encoder.get(),*recording.target))
@@ -87,11 +90,11 @@ public:
     }
     std::uint64_t content_key() const noexcept { return scene_ ? scene_->content_key() : 0; }
     At1HalBindGroup group(const Lease &target) const noexcept {
-        for (const auto &bank:banks_) if (target && bank.target==target) return bank.group;
+        for (const auto &bank:banks()) if (target && bank.target==target) return bank.group;
         return nullptr;
     }
     void consumed(const Lease &target,Fence fence) noexcept {
-        for (auto &bank:banks_) if (target && bank.target==target) {
+        for (auto &bank:banks()) if (target && bank.target==target) {
             if (fence.epoch && fence.index && (!bank.used.index ||
                 (bank.used.epoch==fence.epoch && fence.index>=bank.used.index))) bank.used=fence;
             return;
@@ -118,7 +121,10 @@ private:
     At1HalDevice device_;
     Scene::Lease scene_;
     Lease target_;
-    std::array<Bank,3> banks_{};
+    unsigned bank_count_;
+    std::array<Bank,4> banks_{};
+    std::span<Bank> banks() noexcept { return std::span(banks_).first(bank_count_); }
+    std::span<const Bank> banks() const noexcept { return std::span(banks_).first(bank_count_); }
     std::uint64_t next_generation_=std::numeric_limits<std::uint64_t>::max();
 };
 } // namespace ps2::renderer::gpu

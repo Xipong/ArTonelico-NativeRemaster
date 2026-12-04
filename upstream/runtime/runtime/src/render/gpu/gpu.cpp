@@ -1487,7 +1487,7 @@ void reset() {
 void publish() {
     if (const auto frame=std::exchange(request,0)) {
         if (auto publication=hw::take_visual_scene(frame,layout)) {
-            if (!output) output=std::make_unique<VisualSceneOutput>(g_device);
+            if (!output) output=std::make_unique<VisualSceneOutput>(g_device,std::max(3u,LiveSubmissions::limit()));
             source_target=publication->target;
             if (!output->publish(std::move(publication->scene),publication->target))
                 throw std::runtime_error("invalid visual scene publication");
