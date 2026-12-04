@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -34,6 +35,7 @@ public:
     std::vector<Component> components() const;
     void read_component(std::size_t ordinal, std::uint64_t offset, void *out, std::size_t size);
     std::uint32_t named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output) const;
+    void read_resource_range(std::string_view name, std::uint64_t offset, std::span<std::uint8_t> output) const;
     struct ArchiveMember { std::uint32_t ordinal, bytes; };
     std::optional<ArchiveMember> archive_member(std::string_view name) const;
     // Mounted immutable payload owner. Revalidates backing identity on reuse;

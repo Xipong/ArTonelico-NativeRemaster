@@ -359,7 +359,7 @@ struct Layout::State {
         if (!named_bank) fail("RPK bank unavailable");
         return archive.acquire(member.ordinal, member.bytes,
             [&] { named_bank->validate_member(member.ordinal, member.bytes); },
-            [&](auto *out) { named_bank->read_member(member.ordinal, reinterpret_cast<char *>(out), member.bytes); });
+            [&](auto *out) { named_bank->read_member(member.ordinal, 0, reinterpret_cast<char *>(out), member.bytes); });
     }
 #endif
 };
@@ -577,6 +577,19 @@ std::uint32_t Layout::named_resource(std::string_view name, std::size_t limit, s
     }
 #endif
     return 0;
+}
+
+void Layout::read_resource_range(std::string_view name, std::uint64_t offset, std::span<std::uint8_t> output) const {
+    const std::shared_lock lock(mutex_);
+#if defined(_WIN32) || defined(__linux__)
+    if (state_ && state_->named_bank) {
+        if (const auto member = state_->named_bank->find(name)) {
+            state_->named_bank->read_member(member->ordinal, offset, reinterpret_cast<char *>(output.data()), output.size());
+            return;
+        }
+    }
+#endif
+    throw std::runtime_error("missing installed resource: " + std::string(name));
 }
 
 std::optional<Layout::ArchiveMember> Layout::archive_member(std::string_view name) const {

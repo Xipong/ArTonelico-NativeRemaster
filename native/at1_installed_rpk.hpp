@@ -117,10 +117,13 @@ public:
         return MemberInfo{static_cast<std::uint32_t>(found->second), member.end - member.offset};
     }
 
-    void read_member(std::uint32_t ordinal, char *out, std::size_t size) const {
-        if (ordinal >= members_.size() || size != members_[ordinal].end - members_[ordinal].offset || !out)
-            fail("wrong named archive member extent");
-        read_member(members_[ordinal], 0, out, size);
+    void read_member(std::uint32_t ordinal, std::uint64_t offset, char *out, std::size_t size) const {
+        if (ordinal >= members_.size()) fail("unknown named member");
+        const auto &member = members_[ordinal];
+        const auto length = member.end - member.offset;
+        if (offset > length || size > length - offset || (size && !out))
+            fail("read outside named member");
+        if (size) read_member(member, offset, out, size);
     }
 
     // Resident payloads still authenticate the current leaf and its ancestors.
