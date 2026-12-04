@@ -271,6 +271,10 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
             for(unsigned i=0;i<draw.program->blend_animation.size();++i) {
                 const auto &binding=draw.program->blend_animation[i];
                 if(!binding.animation)continue;
+                // The authored source palette uses EE multiply/add rounding.
+                // Keep those exact bytes at its anchor; visual timestamps use
+                // the continuous native skeleton and inverse-bind product.
+                if(binding.time.time_ns==time.time_ns)continue;
                 Matrix world,normal;
                 if(!binding.animation->sample(time.time_ns,binding.joint,world,normal))
                     throw std::runtime_error("Invalid visual skin joint");

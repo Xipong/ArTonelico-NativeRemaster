@@ -58,6 +58,7 @@ struct WorldAnimationBinding {
     std::shared_ptr<const WorldAnimation> animation;
     unsigned joint{};
     Matrix inverse_bind{};
+    VisualTime time{};
     bool operator==(const WorldAnimationBinding &) const = default;
 };
 struct VisualWorldState;

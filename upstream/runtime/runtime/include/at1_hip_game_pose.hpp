@@ -381,6 +381,7 @@ struct ClipTransforms {
     mutable std::uint64_t revision{};
     mutable bool published{};
     mutable std::shared_ptr<const scene_source::WorldAnimation> animation;
+    mutable scene_source::VisualTime animation_time;
 
     void import(unsigned block) const {
         const auto count=row_count(block);
@@ -391,7 +392,7 @@ struct ClipTransforms {
         for(unsigned i=0;i<count;++i)
             rows[i]=read<JointTransform>(block+block_header+clip_stride*i+16);
         layout.sample();
-        published=false;animation.reset();
+        published=false;animation.reset();animation_time={};
         revision=at1_geometry::world_resources.next_revision();
     }
 
@@ -674,6 +675,7 @@ struct Hierarchy {
         pose->animation=std::make_shared<VisualSkeletonPose>(order,channels,pose->rows,
             world,joints.rotation_order,joints.animation,time,motion,
             cut ? channels : local_channels,cut ? time : parent_time);
+        pose->animation_time=time;
         local_channels=std::move(channels);
         parent_time=time;
         pivots.sample();
@@ -786,7 +788,7 @@ inline void update_blend_matrix(unsigned destination,unsigned clips,unsigned joi
     store(destination,clip_product(pose->rows.at(joint).world,inverse));
     const auto &entry=owner<BlendTransform>(destination,sizeof(Matrix));
     entry.output.bind<BlendTransform>(destination,sizeof(Matrix));
-    entry.binding={pose->animation,joint,inverse};
+    entry.binding={pose->animation,joint,inverse,pose->animation_time};
     entry.output.sample();
 }
 
