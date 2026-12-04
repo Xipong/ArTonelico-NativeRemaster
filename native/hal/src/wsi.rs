@@ -9,7 +9,6 @@ use crate::*;
 use ash::{ext, khr, vk, vk::TaggedStructure};
 use ffi::*;
 use std::{
-    cell::UnsafeCell,
     ffi::CStr,
     ptr,
     sync::{
@@ -1466,7 +1465,7 @@ pub unsafe extern "C" fn at1HalSurfaceGetCurrentTexture(
                 format_c: generation.format_c,
                 usage: generation.usage,
                 view_formats: vec![generation.format],
-                states: UnsafeCell::new(vec![TextureState::NEW]),
+                boundary: TextureState::NEW,
                 storage: TextureStorage::Surface(SurfaceFrame {
                     surface: Arc::downgrade(&surface),
                     public_refs: AtomicUsize::new(1),

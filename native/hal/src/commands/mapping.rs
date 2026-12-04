@@ -61,7 +61,7 @@ pub unsafe extern "C" fn at1HalBufferMapAsync(
     }
     let buffer = clone_handle::<Buffer, _>(b);
     let device = buffer.device.clone();
-    let queue = device.state.lock();
+    let mut queue = device.state.lock();
     let mut mapping = buffer.mapping.lock();
     let size = if size == usize::MAX {
         buffer.size.saturating_sub(offset as u64) as usize
@@ -95,57 +95,13 @@ pub unsafe extern "C" fn at1HalBufferMapAsync(
     *mapping = Mapping::Pending(generation);
     buffer.set_cpu_owned(true);
     drop(mapping);
-    drop(queue);
-    let recorded = (|| {
-        let mut state = new_state(&device)?;
-        state.use_buffer(
-            &buffer,
-            buffer_access(
-                vk::PipelineStageFlags2::HOST,
-                if mode == At1HalMapMode_Read {
-                    vk::AccessFlags2::HOST_READ
-                } else {
-                    vk::AccessFlags2::HOST_WRITE
-                },
-            ),
-            false,
-        );
-        state.finish()
-    })();
-    let record = match recorded {
-        Ok(record) => record,
-        Err(error) => {
-            cancel_map(&buffer, generation);
-            driver_error(&device, error);
-            if let Some(callback) = info.callback {
-                callback(
-                    At1HalMapAsyncStatus_Error,
-                    message_view("Cannot encode map visibility"),
-                    info.userdata1,
-                );
-            }
-            return;
-        }
-    };
-    let pending = PendingMap {
-        index: 0,
-        generation,
-        buffer: buffer.clone(),
-        offset: offset as u64,
-        size: size as u64,
-        mode,
-        info,
-    };
-    if queue::submit(&device, &[], Some((record, pending))) == 0 {
-        cancel_map(&buffer, generation);
-        if let Some(callback) = info.callback {
-            callback(
-                At1HalMapAsyncStatus_Error,
-                message_view("Cannot submit map visibility"),
-                info.userdata1,
-            );
-        }
-    }
+    // Native readback visibility is part of the producing command list's
+    // boundary. A map is a CPU receipt for its timeline, never another GPU job.
+    let index = queue.last;
+    queue.maps.push_back(PendingMap {
+        index, generation, buffer: buffer.clone(), offset: offset as u64,
+        size: size as u64, mode, info,
+    });
 }
 unsafe fn mapped_range(b: At1HalBuffer, offset: usize, size: usize, writable: bool) -> *mut c_void {
     if b.is_null() {
@@ -207,7 +163,6 @@ pub unsafe extern "C" fn at1HalBufferUnmap(b: At1HalBuffer) {
     };
     let flush_error = if let Some(range) = write {
         let error = buffer.flush(range.start, range.end - range.start).err();
-        *buffer.state.get() = host_write();
         error
     } else {
         None

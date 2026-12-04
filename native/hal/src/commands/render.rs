@@ -814,6 +814,8 @@ impl RenderState {
                 let same = old.last.stage == usage.stage && old.last.access == usage.access;
                 barrier |= buffer_hazard(old.last, *usage)
                     && !(same && self.segment_buffers.contains(&key));
+            } else {
+                barrier |= writes(usage.access);
             }
         }
         for (view, usage) in &self.dependencies.textures {
@@ -827,9 +829,10 @@ impl RenderState {
                         let same = old.last.layout == usage.layout
                             && old.last.access == usage.access
                             && old.last.stage == usage.stage;
-                        barrier |= old.discarded_after.intersects(view.range.aspect_mask)
-                            || (image_hazard(old.last, *usage)
-                                && !(same && self.segment_images.contains(&key)));
+                        barrier |= image_hazard(old.last, *usage)
+                            && !(same && self.segment_images.contains(&key));
+                    } else {
+                        barrier |= image_hazard(view.texture.entry(), *usage);
                     }
                 }
             }
@@ -877,7 +880,6 @@ impl RenderState {
                             old.last.stage == usage.stage
                                 && old.last.access == usage.access
                                 && old.last.layout == usage.layout
-                                && old.discarded_after.is_empty()
                         });
                     if !same || !self.segment_images.contains(&key) {
                         let mut range = image_range(&view.texture, mip, layer);
@@ -1172,25 +1174,6 @@ pub unsafe extern "C" fn at1HalRenderPassEnd(h: At1HalRenderPass) {
         state.native_open = false;
         if let Some(t) = &state.timestamps {
             t.write_end(&encoder);
-        }
-        for color in state.colors.iter().flatten() {
-            if color.store == At1HalStoreOp_Discard {
-                encoder.discard(
-                    &color.view.texture,
-                    color.view.range,
-                    vk::ImageAspectFlags::COLOR,
-                );
-            }
-        }
-        if let Some(depth) = &state.depth {
-            let mut discard = vk::ImageAspectFlags::empty();
-            if depth.depth_store == At1HalStoreOp_Discard && !depth.depth_readonly {
-                discard |= vk::ImageAspectFlags::DEPTH;
-            }
-            if depth.stencil_store == At1HalStoreOp_Discard && !depth.stencil_readonly {
-                discard |= vk::ImageAspectFlags::STENCIL;
-            }
-            encoder.discard(&depth.view.texture, depth.view.range, discard);
         }
     }
     state.ended = true;

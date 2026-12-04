@@ -1396,14 +1396,13 @@ void at1HalCommandBufferRelease(At1HalCommandBuffer commandBuffer);
 At1HalComputePass at1HalEncoderBeginComputePass(At1HalEncoder commandEncoder, At1HalComputePassDescriptor const * descriptor);
 At1HalRenderPass at1HalEncoderBeginRenderPass(At1HalEncoder commandEncoder, At1HalRenderPassDescriptor const * descriptor);
 void at1HalEncoderClearBuffer(At1HalEncoder commandEncoder, At1HalBuffer buffer, uint64_t offset, uint64_t size);
-/* Reserve mapped staging for a private destination's next command batch.
- * An outstanding reservation returns null until its command is discarded or
- * its submission retires. Write no more than capacity bytes and seal the
- * initialized prefix before finishing the encoder. All readers must be in
- * the same submission, at or after this encoder.
+/* A native Upload page has one recording/submission owner. Reservation returns
+ * its permanent mapped pointer, or null until a previous owner retires. Publish
+ * the initialized bytes before Finish. Cancellation releases the page directly;
+ * submission releases it at its exact timeline value. No staging copy occurs.
  */
-void *at1HalEncoderReserveBufferPrefix(At1HalEncoder encoder, At1HalBuffer buffer, uint64_t capacity);
-At1HalBool at1HalEncoderSealBufferPrefix(At1HalEncoder encoder, At1HalBuffer buffer, uint64_t bytes);
+void *at1HalEncoderReserveUpload(At1HalEncoder encoder, At1HalBuffer buffer, uint64_t capacity);
+At1HalBool at1HalEncoderSealUpload(At1HalEncoder encoder, At1HalBuffer buffer, uint64_t bytes);
 void at1HalEncoderCopyBufferToBuffer(At1HalEncoder commandEncoder, At1HalBuffer source, uint64_t sourceOffset, At1HalBuffer destination, uint64_t destinationOffset, uint64_t size);
 void at1HalEncoderCopyBufferToTexture(At1HalEncoder commandEncoder, At1HalTexelCopyBufferInfo const * source, At1HalTexelCopyTextureInfo const * destination, At1HalExtent3D const * copySize);
 void at1HalEncoderCopyTextureToBuffer(At1HalEncoder commandEncoder, At1HalTexelCopyTextureInfo const * source, At1HalTexelCopyBufferInfo const * destination, At1HalExtent3D const * copySize);

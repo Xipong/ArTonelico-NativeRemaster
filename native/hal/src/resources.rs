@@ -7,7 +7,6 @@ use gpu_allocator::{
     MemoryLocation,
 };
 use std::{
-    cell::UnsafeCell,
     ptr::{self, NonNull},
     sync::atomic::AtomicU64,
 };
@@ -16,7 +15,6 @@ use std::{
 pub(crate) struct BufferState {
     pub stage: vk::PipelineStageFlags2,
     pub access: vk::AccessFlags2,
-    pub initialized: bool,
 }
 
 pub(crate) struct Buffer {
@@ -27,16 +25,15 @@ pub(crate) struct Buffer {
     pub usage: u64,
     pub memory: u32,
     pub allocation: Option<Allocation>,
-    // Queue state serializes global last-use transitions. Encoders keep private
-    // first/last states until submission, so recording never invents queue order.
-    pub state: UnsafeCell<BufferState>,
+    boundary: BufferState,
+    pub upload_reserved: AtomicBool,
     pub map_generation: AtomicU64,
     cpu_owned: AtomicBool,
     pub mapping: Mutex<commands::Mapping>,
-    pub prefix_staging: Mutex<Option<Arc<commands::PrefixStaging>>>,
 }
 unsafe impl Sync for Buffer {}
 impl Buffer {
+    pub fn boundary(&self) -> BufferState { self.boundary }
     pub fn raw(&self) -> vk::Buffer {
         self.raw
     }
@@ -144,14 +141,12 @@ pub(crate) struct TextureState {
     pub stage: vk::PipelineStageFlags2,
     pub access: vk::AccessFlags2,
     pub layout: vk::ImageLayout,
-    pub initialized: vk::ImageAspectFlags,
 }
 impl TextureState {
     pub const NEW: Self = Self {
         stage: vk::PipelineStageFlags2::NONE,
         access: vk::AccessFlags2::NONE,
         layout: vk::ImageLayout::UNDEFINED,
-        initialized: vk::ImageAspectFlags::empty(),
     };
 }
 pub(crate) struct Texture {
@@ -166,10 +161,19 @@ pub(crate) struct Texture {
     pub format_c: u32,
     pub usage: u64,
     pub view_formats: Vec<vk::Format>,
-    pub states: UnsafeCell<Vec<TextureState>>,
+    pub boundary: TextureState,
 }
 unsafe impl Sync for Texture {}
 impl Texture {
+    pub fn boundary(&self) -> TextureState {
+        if self.is_surface() { TextureState {
+            stage: vk::PipelineStageFlags2::NONE, access: vk::AccessFlags2::NONE,
+            layout: vk::ImageLayout::PRESENT_SRC_KHR,
+        } } else { self.boundary }
+    }
+    pub fn entry(&self) -> TextureState {
+        if self.is_surface() { TextureState::NEW } else { self.boundary }
+    }
     pub fn raw(&self) -> vk::Image {
         self.raw
     }
@@ -270,6 +274,68 @@ impl Drop for QuerySet {
             .query_sets
             .fetch_sub(1, Ordering::Relaxed);
     }
+}
+
+/// Native command-list entry/exit contract. Upload writes are made available
+/// by vkQueueSubmit2; device writes publish to these declared reader roles.
+fn buffer_read_scope(usage: u64, memory: u32) -> BufferState {
+    let mut state = BufferState::default();
+    let shaders = vk::PipelineStageFlags2::VERTEX_SHADER
+        | vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::COMPUTE_SHADER;
+    if usage & At1HalBufferUsage_Uniform != 0 {
+        state.stage |= shaders; state.access |= vk::AccessFlags2::UNIFORM_READ;
+    }
+    if usage & At1HalBufferUsage_Storage != 0 {
+        state.stage |= shaders; state.access |= vk::AccessFlags2::SHADER_STORAGE_READ;
+    }
+    if usage & At1HalBufferUsage_Vertex != 0 {
+        state.stage |= vk::PipelineStageFlags2::VERTEX_INPUT;
+        state.access |= vk::AccessFlags2::VERTEX_ATTRIBUTE_READ;
+    }
+    if usage & At1HalBufferUsage_Index != 0 {
+        state.stage |= vk::PipelineStageFlags2::INDEX_INPUT;
+        state.access |= vk::AccessFlags2::INDEX_READ;
+    }
+    if usage & At1HalBufferUsage_Indirect != 0 {
+        state.stage |= vk::PipelineStageFlags2::DRAW_INDIRECT;
+        state.access |= vk::AccessFlags2::INDIRECT_COMMAND_READ;
+    }
+    if usage & At1HalBufferUsage_CopySrc != 0 {
+        state.stage |= vk::PipelineStageFlags2::COPY;
+        state.access |= vk::AccessFlags2::TRANSFER_READ;
+    }
+    if memory == At1HalMemory_Readback {
+        state.stage |= vk::PipelineStageFlags2::HOST;
+        state.access |= vk::AccessFlags2::HOST_READ;
+    }
+    // Copy-only destinations have no shader reader. Their transfer scope also
+    // forms the execution chain for a later overwrite of the same allocation.
+    if state.stage.is_empty() {
+        state.stage = vk::PipelineStageFlags2::COPY;
+        state.access = vk::AccessFlags2::TRANSFER_READ;
+    }
+    state
+}
+fn image_read_scope(usage: u64, aspects: vk::ImageAspectFlags) -> TextureState {
+    let shaders = vk::PipelineStageFlags2::VERTEX_SHADER
+        | vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::COMPUTE_SHADER;
+    let (stage, access, layout) = if usage & At1HalTextureUsage_StorageBinding != 0 {
+        (shaders, vk::AccessFlags2::SHADER_STORAGE_READ, vk::ImageLayout::GENERAL)
+    } else if usage & At1HalTextureUsage_TextureBinding != 0 {
+        (shaders, vk::AccessFlags2::SHADER_SAMPLED_READ, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+    } else if usage & At1HalTextureUsage_RenderAttachment != 0 {
+        if aspects.intersects(vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL) {
+            (vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
+             vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ, vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+        } else {
+            (vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_READ,
+             vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+        }
+    } else {
+        (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_READ,
+         vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+    };
+    TextureState { stage, access, layout }
 }
 
 // Copy-only uploads are consumed once by the transfer engine. Prefer system
@@ -382,8 +448,7 @@ fn create_buffer_named(
     if mapped && !host {
         return Err("mapped creation requires explicit host-visible memory".into());
     }
-    // TRANSFER_DST supports the renderer's explicit initial clear and uploads.
-    let buffer_usage = convert::buffer_usage(usage) | vk::BufferUsageFlags::TRANSFER_DST;
+    let buffer_usage = convert::buffer_usage(usage);
     unsafe {
         let raw = device
             .raw
@@ -465,15 +530,8 @@ fn create_buffer_named(
             usage,
             memory,
             allocation: Some(allocation),
-            state: UnsafeCell::new(if memory == At1HalMemory_Upload {
-                BufferState {
-                    stage: vk::PipelineStageFlags2::HOST,
-                    access: vk::AccessFlags2::HOST_WRITE,
-                    initialized: true,
-                }
-            } else {
-                BufferState::default()
-            }),
+            boundary: buffer_read_scope(usage, memory),
+            upload_reserved: AtomicBool::new(false),
             map_generation: AtomicU64::new(1),
             cpu_owned: AtomicBool::new(mapped),
             mapping: Mutex::new(if mapped {
@@ -481,7 +539,6 @@ fn create_buffer_named(
             } else {
                 commands::Mapping::default()
             }),
-            prefix_staging: Mutex::new(None),
         });
         if mapped {
             ptr::write_bytes(
@@ -492,11 +549,7 @@ fn create_buffer_named(
             buffer
                 .flush(0, actual_size)
                 .map_err(|e| format!("flush initial mapped buffer: {e}"))?;
-            *buffer.state.get() = BufferState {
-                stage: vk::PipelineStageFlags2::HOST,
-                access: vk::AccessFlags2::HOST_WRITE,
-                initialized: true,
-            };
+
         }
         Ok(buffer)
     }
@@ -664,9 +717,6 @@ unsafe fn create_texture(
     } else if d.sampleCount > 1 {
         vk_usage |= vk::ImageUsageFlags::COLOR_ATTACHMENT;
     }
-    if d.sampleCount == 1 && !scratch {
-        vk_usage |= vk::ImageUsageFlags::TRANSFER_DST;
-    }
     if vk_usage.is_empty() {
         return Err("texture has no Vulkan usage".into());
     }
@@ -772,11 +822,10 @@ unsafe fn create_texture(
     }
     device.debug_name(raw, &label);
     device.counters.textures.fetch_add(1, Ordering::Relaxed);
-    let count = u64::from(d.mipLevelCount) * u64::from(size.depth);
-    Ok(Arc::new(Texture {
+    let texture = Arc::new(Texture {
         raw,
         storage: TextureStorage::Owned(Some(allocation)),
-        device,
+        device: device.clone(),
         size,
         mip_count: d.mipLevelCount,
         sample_count: d.sampleCount,
@@ -784,18 +833,10 @@ unsafe fn create_texture(
         format_c: d.format,
         usage,
         view_formats,
-        states: UnsafeCell::new(vec![
-            if scratch {
-                TextureState {
-                    initialized: aspects,
-                    ..TextureState::NEW
-                }
-            } else {
-                TextureState::NEW
-            };
-            count as usize
-        ]),
-    }))
+        boundary: image_read_scope(usage, aspects),
+    });
+    commands::initialize_texture(&device, &texture)?;
+    Ok(texture)
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1HalDeviceCreateTexture(

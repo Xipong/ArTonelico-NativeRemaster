@@ -572,98 +572,71 @@ pub unsafe extern "C" fn at1HalEncoderResolveQuerySet(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalEncoderReserveBufferPrefix(
+pub unsafe extern "C" fn at1HalEncoderReserveUpload(
     h: At1HalEncoder,
     b: At1HalBuffer,
     capacity: u64,
 ) -> *mut c_void {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(state) = encoder.outside_pass() else {
-        return ptr::null_mut();
-    };
+    let Some(state) = encoder.outside_pass() else { return ptr::null_mut(); };
     let buffer = clone_handle::<Buffer, _>(b);
     if !same_device(&encoder.device, &buffer.device)
-        || capacity == 0
-        || capacity > buffer.size
-        || capacity % 4 != 0
-        || buffer.usage & At1HalBufferUsage_CopyDst == 0
+        || buffer.memory != At1HalMemory_Upload || capacity == 0 || capacity > buffer.size
     {
         state.failed = true;
-        fail(&encoder.device, "Invalid prefix upload reservation");
+        fail(&encoder.device, "Upload reservation requires a native host-upload buffer");
         return ptr::null_mut();
     }
-    let mut slot = buffer.prefix_staging.lock();
-    if slot
-        .as_ref()
-        .is_some_and(|s| s.reserved.load(Ordering::Acquire))
-    {
-        return ptr::null_mut();
-    }
-    if slot.as_ref().is_none_or(|s| s.buffer.size < capacity) {
-        let staging = match resources::create_buffer(
-            encoder.device.clone(),
-            capacity,
-            At1HalBufferUsage_MapWrite | At1HalBufferUsage_CopySrc,
-            false,
-        ) {
-            Ok(b) => b,
-            Err(message) => {
-                fail(&encoder.device, message);
-                return ptr::null_mut();
-            }
-        };
-        *slot = Some(Arc::new(PrefixStaging {
-            buffer: staging,
-            reserved: AtomicBool::new(false),
-        }));
-    }
-    let staging = slot.as_ref().unwrap().clone();
-    if staging.reserved.swap(true, Ordering::AcqRel) {
-        return ptr::null_mut();
-    }
-    drop(slot);
-    let pointer = staging.buffer.mapped_ptr().unwrap().as_ptr();
-    state.native.as_mut().unwrap().prefixes.push(PrefixUpload {
-        destination: buffer,
-        staging,
-        capacity,
-        bytes: None,
-    });
+    if buffer.upload_reserved.swap(true, Ordering::AcqRel) { return ptr::null_mut(); }
+    let pointer = buffer.mapped_ptr().unwrap().as_ptr();
+    state.native.as_mut().unwrap().uploads.push(UploadLease { buffer, capacity, bytes: None });
     pointer.cast()
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalEncoderSealBufferPrefix(
+pub unsafe extern "C" fn at1HalEncoderSealUpload(
     h: At1HalEncoder,
     b: At1HalBuffer,
     bytes: u64,
 ) -> At1HalBool {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(state) = encoder.outside_pass() else {
-        return 0;
+    let Some(state) = encoder.outside_pass() else { return 0; };
+    let Some(upload) = state.native.as_mut().unwrap().uploads.iter_mut()
+        .find(|p| Arc::as_ptr(&p.buffer) == b.cast()) else {
+        fail(&encoder.device, "Upload page has no recording owner"); return 0;
     };
-    let Some(upload) = state
-        .native
-        .as_mut()
-        .unwrap()
-        .prefixes
-        .iter_mut()
-        .find(|p| Arc::as_ptr(&p.destination) == b.cast())
-    else {
-        fail(&encoder.device, "No reservation for prefix");
-        return 0;
-    };
-    if upload.bytes.is_some() || bytes > upload.capacity || bytes % 4 != 0 {
+    if upload.bytes.is_some() || bytes > upload.capacity {
         state.failed = true;
-        fail(&encoder.device, "Invalid sealed prefix");
-        return 0;
+        fail(&encoder.device, "Invalid upload publication"); return 0;
     }
-    if let Err(error) = upload.staging.buffer.flush(0, bytes) {
-        driver_error(&encoder.device, error);
-        state.failed = true;
-        return 0;
+    if let Err(error) = upload.buffer.flush(0, bytes) {
+        driver_error(&encoder.device, error); state.failed = true; return 0;
     }
     upload.bytes = Some(bytes);
     1
+}
+
+/// The allocation owner establishes its native image layout once. Contents are
+/// undefined until the engine explicitly uploads, clears or writes them.
+pub(crate) unsafe fn initialize_texture(device: &Arc<Device>, texture: &Arc<Texture>) -> Result<(), String> {
+    let mut queue = device.state.lock();
+    if queue.pending.is_none() {
+        queue.pending = Some(new_state(device).map_err(|e| format!("Image initialization commands: {e}"))?);
+    }
+    let state = queue.pending.as_mut().unwrap();
+    let native = state.native.as_mut().unwrap();
+    let boundary = texture.boundary();
+    let range = vk::ImageSubresourceRange::default()
+        .aspect_mask(convert::aspects(texture.format)).base_mip_level(0)
+        .level_count(texture.mip_count).base_array_layer(0).layer_count(texture.layers());
+    texture_barrier(&device.raw, native.command, texture, range, TextureState::NEW, boundary);
+    for mip in 0..texture.mip_count {
+        for layer in 0..texture.layers() {
+            native.textures.insert((Arc::as_ptr(texture) as usize, mip, layer), TextureUse {
+                texture: texture.clone(), mip, layer, first_stage: boundary.stage, last: boundary,
+            });
+        }
+    }
+    Ok(())
 }
 
 impl QueueState {

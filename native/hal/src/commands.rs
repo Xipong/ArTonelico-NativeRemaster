@@ -1,9 +1,9 @@
-//! Native Vulkan recording and timeline ownership for the renderer's single queue.
+//! Native Vulkan command lists with stable resource boundary contracts.
 //!
-//! Recording tracks only resources actually used by a pipeline. The first use of
-//! each resource is reconciled in a small command buffer at submission, so two
-//! independently recorded lists remain correct when submitted in either order.
-//! No device-wide wait occurs in the ordinary upload/encode/submit path.
+//! Resources declare their read scopes and image layout at allocation. Each
+//! list enters and leaves that state; only dependencies inside the list are
+//! tracked. Submission never rebuilds resource histories, and cancelling an
+//! unsubmitted list cannot mutate another list's resource state.
 use crate::ffi::*;
 use crate::*;
 use std::{
@@ -22,9 +22,9 @@ mod recording;
 mod render;
 mod transfer;
 pub(crate) use mapping::cleanup_mapping;
-pub(crate) use queue::{drain, finish_timing, wait_idle};
+pub(crate) use queue::{drain, finish_timing};
 use recording::*;
-use transfer::*;
+pub(crate) use transfer::initialize_texture;
 
 #[derive(Default)]
 struct FxHasher(u64);
@@ -81,7 +81,6 @@ fn buffer_access(stage: vk::PipelineStageFlags2, access: vk::AccessFlags2) -> Bu
     BufferState {
         stage,
         access,
-        initialized: true,
     }
 }
 fn image_access(
@@ -93,7 +92,6 @@ fn image_access(
         stage,
         access,
         layout,
-        initialized: vk::ImageAspectFlags::empty(),
     }
 }
 fn subresource(texture: &Texture, mip: u32, layer: u32) -> usize {
@@ -113,19 +111,14 @@ fn same_device(device: &Device, other: &Device) -> bool {
 
 struct BufferUse {
     buffer: Arc<Buffer>,
-    first: BufferState,
     last: BufferState,
-    first_initializes: bool,
 }
 struct TextureUse {
     texture: Arc<Texture>,
     mip: u32,
     layer: u32,
-    first: TextureState,
+    first_stage: vk::PipelineStageFlags2,
     last: TextureState,
-    initialize_before: vk::ImageAspectFlags,
-    initialized_after: vk::ImageAspectFlags,
-    discarded_after: vk::ImageAspectFlags,
 }
 enum Keep {
     Group(Arc<BindGroup>),
@@ -141,11 +134,10 @@ pub(crate) type EncoderPool = Arc<Mutex<Vec<PooledEncoder>>>;
 pub(crate) struct PooledEncoder {
     pool: vk::CommandPool,
     command: vk::CommandBuffer,
-    prepare: vk::CommandBuffer,
     buffers: FastMap<usize, BufferUse>,
     textures: FastMap<(usize, u32, u32), TextureUse>,
     keep: Vec<Keep>,
-    prefixes: Vec<PrefixUpload>,
+    uploads: Vec<UploadLease>,
 }
 pub(crate) unsafe fn destroy_pool(pool: &EncoderPool, device: &Device) {
     for native in pool.lock().drain(..) {
@@ -154,20 +146,15 @@ pub(crate) unsafe fn destroy_pool(pool: &EncoderPool, device: &Device) {
     }
 }
 
-/// A staging page reserved for a late-written prefix, reused only after retirement.
-pub(crate) struct PrefixStaging {
+/// A mapped upload page has one recording/submission owner until retirement.
+struct UploadLease {
     buffer: Arc<Buffer>,
-    reserved: AtomicBool,
-}
-struct PrefixUpload {
-    destination: Arc<Buffer>,
-    staging: Arc<PrefixStaging>,
     capacity: u64,
     bytes: Option<u64>,
 }
-impl Drop for PrefixUpload {
+impl Drop for UploadLease {
     fn drop(&mut self) {
-        self.staging.reserved.store(false, Ordering::Release);
+        self.buffer.upload_reserved.store(false, Ordering::Release);
     }
 }
 struct Recorded {
@@ -186,7 +173,7 @@ impl Drop for Recorded {
             native.buffers.clear();
             native.textures.clear();
             native.keep.clear();
-            native.prefixes.clear();
+            native.uploads.clear();
             self.recycle.lock().push(native);
         }
     }
