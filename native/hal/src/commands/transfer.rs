@@ -424,34 +424,19 @@ pub unsafe extern "C" fn at1HalEncoderCopyTextureToTexture(
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalEncoderPrepareSampledView(h: At1HalEncoder, v: At1HalTextureView) {
+pub unsafe extern "C" fn at1HalEncoderPrepareReads(h: At1HalEncoder,
+    buffer_count: usize, buffers: *const At1HalBuffer,
+    view_count: usize, views: *const At1HalTextureView) {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(state) = encoder.outside_pass() else {
-        return;
-    };
-    let view = clone_handle::<TextureView, _>(v);
-    if !same_device(&encoder.device, &view.texture.device) {
-        state.failed = true;
-        return;
+    let Some(state) = encoder.outside_pass() else { return; };
+    for &handle in slice(buffers, buffer_count) {
+        let buffer = clone_handle::<Buffer, _>(handle);
+        state.use_buffer(&buffer, buffer.boundary());
     }
-    let layout = if view
-        .range
-        .aspect_mask
-        .intersects(vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL)
-    {
-        vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL
-    } else {
-        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
-    };
-    state.use_texture(
-        &view.texture,
-        view.range,
-        image_access(
-            vk::PipelineStageFlags2::ALL_GRAPHICS | vk::PipelineStageFlags2::COMPUTE_SHADER,
-            vk::AccessFlags2::SHADER_SAMPLED_READ,
-            layout,
-        ));
-    state.keep(Keep::View(view));
+    for &handle in slice(views, view_count) {
+        let view = ref_handle::<TextureView, _>(handle);
+        state.use_texture(&view.texture, view.range, view.texture.boundary());
+    }
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1HalEncoderWriteTimestamp(

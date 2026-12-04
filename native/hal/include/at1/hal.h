@@ -1387,7 +1387,11 @@ void at1HalEncoderCopyBufferToTexture(At1HalEncoder commandEncoder, At1HalTexelC
 void at1HalEncoderCopyTextureToBuffer(At1HalEncoder commandEncoder, At1HalTexelCopyTextureInfo const * source, At1HalTexelCopyBufferInfo const * destination, At1HalExtent3D const * copySize);
 void at1HalEncoderCopyTextureToTexture(At1HalEncoder commandEncoder, At1HalTexelCopyTextureInfo const * source, At1HalTexelCopyTextureInfo const * destination, At1HalExtent3D const * copySize);
 /* Prepare a producer's sampled output after its final copy and before the consumer pass. */
-void at1HalEncoderPrepareSampledView(At1HalEncoder encoder, At1HalTextureView view);
+/* Publish producer results before opening a native rendering scope. The owner
+ * names the actual results consumed by that scope; immutable allocation usage
+ * supplies their read stages and image layouts. No submission or wait occurs. */
+void at1HalEncoderPrepareReads(At1HalEncoder encoder, size_t bufferCount, At1HalBuffer const * buffers,
+                              size_t viewCount, At1HalTextureView const * views);
 At1HalCommandBuffer at1HalEncoderFinish(At1HalEncoder commandEncoder, At1HalCommandBufferDescriptor const * descriptor);
 void at1HalEncoderResolveQuerySet(At1HalEncoder commandEncoder, At1HalQuerySet querySet, uint32_t firstQuery, uint32_t queryCount, At1HalBuffer destination, uint64_t destinationOffset);
 void at1HalEncoderWriteTimestamp(At1HalEncoder commandEncoder, At1HalQuerySet querySet, uint32_t queryIndex);
