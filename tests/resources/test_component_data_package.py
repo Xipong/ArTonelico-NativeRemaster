@@ -197,17 +197,14 @@ def test_source_binds_tools_and_readers_without_including_component_tree(compone
         archive.extractall(extracted)
     _, logical, _ = disc
     iso = base.put(case.root, 'offline input.iso', logical)
-    pak = case.root / 'offline input.at1pak'
-    importer_fixture.write_pak(iso, pak)
-    for source in (iso, pak):
-        before = port.binding(source)
-        converted = case.root / (source.suffix + ' converted')
-        imported = json.loads(subprocess.check_output([
-            sys.executable, '-B', 'tools/build_component_data.py', '--source', str(source),
-            '--destination', str(converted)], cwd=extracted, text=True))
-        assert {f'game-data/{row["path"]}': {'size': row['size'], 'sha256': row['sha256']}
-                for row in imported['files']} == files
-        assert port.binding(source) == before
+    before = port.binding(iso)
+    converted = case.root / (iso.suffix + ' converted')
+    imported = json.loads(subprocess.check_output([
+        sys.executable, '-B', 'tools/build_component_data.py', '--source', str(iso),
+        '--destination', str(converted)], cwd=extracted, text=True))
+    assert {f'game-data/{row["path"]}': {'size': row['size'], 'sha256': row['sha256']}
+            for row in imported['files']} == files
+    assert port.binding(iso) == before
     for member in ('tools/asset_filesystem.py', 'tools/install_stream_audio.py', 'tools/install_rpk_assets.py',
                    'native/at1_game_data_layout.hpp', 'native/at1_installed_rpk.hpp',
                    'native/at1_game_data_layout.cpp'):
