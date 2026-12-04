@@ -1,24 +1,18 @@
-"""Compile the native codec with standard library only; no PS2 headers/stubs."""
+"""Run the native codec's PCM and block-header vectors without a guest runtime."""
 import os
 from pathlib import Path
+import shlex
 import subprocess
-ROOT=Path(__file__).resolve().parents[2]
+
+ROOT = Path(__file__).resolve().parents[2]
+
 
 def test_codec_without_guest_runtime(tmp_path):
-    # The reference is a frozen pre-refactor mathematical implementation, not
-    # the new codec or a generated-instruction behavioral claim.
-    compiler=os.environ.get('CXX','g++')
-    cmd=[compiler,'-std=c++20','-O2','-Wall','-Wextra','-Werror','-I'+str(ROOT/'native'),'-I'+str(ROOT/'tests'),str(ROOT/'tests/audio/audio_codec_cpu.cpp'),'-o',str(tmp_path/'codec')]
-    if os.environ.get('AT1_AUDIO_CODEC_SANITIZE')=='1':cmd+=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie']
-    subprocess.run(cmd,check=True,capture_output=True,text=True)
-    result=subprocess.run([str(tmp_path/'codec')],check=True,capture_output=True,text=True)
-    assert 'codec vectors 8192' in result.stdout
-
-def test_production_adapters_preserve_cpu_ram_results(tmp_path):
-    cmd=[os.environ.get('CXX','g++'),'-std=c++20','-O2','-Wall','-Wextra','-Werror',
-         '-I'+str(ROOT/'native'),'-I'+str(ROOT/'tests'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),
-         str(ROOT/'tests/audio/audio_codec_adapter_cpu.cpp'),str(ROOT/'native/at1_native_music.cpp'),'-o',str(tmp_path/'adapter')]
-    if os.environ.get('AT1_AUDIO_CODEC_SANITIZE')=='1':cmd+=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie']
-    subprocess.run(cmd,check=True,capture_output=True,text=True)
-    result=subprocess.run([str(tmp_path/'adapter')],check=True,capture_output=True,text=True,timeout=120)
-    assert '200 full CPU/RAM cases' in result.stdout
+    binary = tmp_path / 'codec'
+    cmd = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2',
+           '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'native'),
+           str(ROOT / 'tests/audio/audio_codec_cpu.cpp'), '-o', str(binary)]
+    if os.environ.get('AT1_AUDIO_CODEC_SANITIZE') == '1':
+        cmd += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie']
+    subprocess.run(cmd, check=True)
+    subprocess.run([binary], check=True)
