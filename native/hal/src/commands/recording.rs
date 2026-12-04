@@ -72,11 +72,11 @@ impl EncoderState {
     }
     pub(super) unsafe fn use_buffer(
         &mut self,
-        buffer: &Arc<Buffer>,
+        buffer: &Buffer,
         mut next: BufferState,
     ) {
         let native = self.native.as_mut().unwrap();
-        let key = Arc::as_ptr(buffer) as usize;
+        let key = buffer as *const Buffer as usize;
         if let Some(old) = native.buffers.get_mut(&key) {
             if writes(old.last.access) && !writes(next.access) {
                 let boundary = buffer.boundary();
@@ -96,23 +96,23 @@ impl EncoderState {
             if writes(next.access) {
                 buffer_barrier(&self.raw, native.command, buffer, buffer.boundary(), next);
             }
-            native.buffers.insert(key, BufferUse { buffer: buffer.clone(), last: next, render_scope: 0 });
+            native.buffers.insert(key, BufferUse { buffer: retain(buffer), last: next, render_scope: 0 });
         }
     }
     pub(super) unsafe fn use_texture(
         &mut self,
-        texture: &Arc<Texture>,
+        texture: &Texture,
         range: vk::ImageSubresourceRange,
         next: TextureState,
     ) {
         let native = self.native.as_mut().unwrap();
         for mip in range.base_mip_level..range.base_mip_level + range.level_count {
             for layer in range.base_array_layer..range.base_array_layer + range.layer_count {
-                let key = (Arc::as_ptr(texture) as usize, mip, layer);
+                let key = (texture as *const Texture as usize, mip, layer);
                 let old = native.textures.entry(key).or_insert_with(|| {
                     let mut entry = texture.entry();
                     if texture.is_surface() { entry.stage = next.stage; }
-                    TextureUse { texture: texture.clone(), mip, layer,
+                    TextureUse { texture: retain(texture), mip, layer,
                         first_stage: next.stage, last: entry, render_scope: 0 }
                 });
                 let mut next = next;

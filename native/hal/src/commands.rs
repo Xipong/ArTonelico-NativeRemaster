@@ -277,26 +277,30 @@ impl QueueState {
     }
 }
 
+/// Borrowed scratch for one dependency preparation. Bound sets/streams or the
+/// dispatch call own these resources until record() completes; the encoder then
+/// retains each actual allocation once in its existing resource-use map.
 #[derive(Default)]
 struct PassResources {
-    buffers: Vec<(Arc<Buffer>, BufferState)>,
-    textures: Vec<(Arc<TextureView>, TextureState)>,
+    buffers: Vec<(*const Buffer, BufferState)>,
+    textures: Vec<(*const TextureView, TextureState)>,
 }
 impl PassResources {
     fn clear(&mut self) {
         self.buffers.clear();
         self.textures.clear();
     }
-    fn add_buffer(&mut self, buffer: &Arc<Buffer>, usage: BufferState) {
+    fn add_buffer(&mut self, buffer: &Buffer, usage: BufferState) {
+        let buffer = buffer as *const Buffer;
         if let Some((_, old)) = self
             .buffers
             .iter_mut()
-            .find(|(b, _)| Arc::ptr_eq(b, buffer))
+            .find(|(b, _)| *b == buffer)
         {
             old.stage |= usage.stage;
             old.access |= usage.access;
         } else {
-            self.buffers.push((buffer.clone(), usage));
+            self.buffers.push((buffer, usage));
         }
     }
     fn add_group(&mut self, group: &BindGroup, positions: &[usize]) {
@@ -306,8 +310,9 @@ impl PassResources {
                     self.add_buffer(buffer, buffer_access(stage, access))
                 }
                 BindingResourceRef::Texture(view, stage, access, layout) => {
+                    let view = Arc::as_ptr(view);
                     if let Some((_, old)) =
-                        self.textures.iter_mut().find(|(v, _)| Arc::ptr_eq(v, view))
+                        self.textures.iter_mut().find(|(v, _)| *v == view)
                     {
                         old.stage |= stage;
                         old.access |= access;
@@ -316,7 +321,7 @@ impl PassResources {
                         }
                     } else {
                         self.textures
-                            .push((view.clone(), image_access(stage, access, layout)));
+                            .push((view, image_access(stage, access, layout)));
                     }
                 }
             }
@@ -324,9 +329,10 @@ impl PassResources {
     }
     unsafe fn record(&self, encoder: &mut EncoderState) {
         for (buffer, usage) in &self.buffers {
-            encoder.use_buffer(buffer, *usage);
+            encoder.use_buffer(&**buffer, *usage);
         }
         for (view, usage) in &self.textures {
+            let view = &**view;
             encoder.use_texture(
                 &view.texture,
                 view.range,

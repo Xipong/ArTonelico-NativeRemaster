@@ -761,6 +761,7 @@ impl RenderState {
             );
         }
         if self.dependencies.textures.iter().any(|(view, _)| {
+            let view = &**view;
             self.colors.iter().flatten().any(|color| {
                 overlap(view, &color.view)
                     || color.resolve.as_ref().is_some_and(|r| overlap(view, r))
@@ -770,7 +771,8 @@ impl RenderState {
             return false;
         }
         for (buffer, usage) in &self.dependencies.buffers {
-            let key = Arc::as_ptr(buffer) as usize;
+            let key = *buffer as usize;
+            let buffer = &**buffer;
             let native = encoder.native.as_mut().unwrap();
             if let Some(old) = native.buffers.get_mut(&key) {
                 if old.render_scope == self.scope {
@@ -788,6 +790,7 @@ impl RenderState {
             encoder.native.as_mut().unwrap().buffers.get_mut(&key).unwrap().render_scope = self.scope;
         }
         for (view, usage) in &self.dependencies.textures {
+            let view = &**view;
             for mip in view.range.base_mip_level..view.range.base_mip_level + view.range.level_count {
                 for layer in view.range.base_array_layer..view.range.base_array_layer + view.range.layer_count {
                     let key = (Arc::as_ptr(&view.texture) as usize, mip, layer);

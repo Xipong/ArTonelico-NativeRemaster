@@ -430,8 +430,8 @@ pub unsafe extern "C" fn at1HalEncoderPrepareReads(h: At1HalEncoder,
     let encoder = ref_handle::<Encoder, _>(h);
     let Some(state) = encoder.outside_pass() else { return; };
     for &handle in slice(buffers, buffer_count) {
-        let buffer = clone_handle::<Buffer, _>(handle);
-        state.use_buffer(&buffer, buffer.boundary());
+        let buffer = ref_handle::<Buffer, _>(handle);
+        state.use_buffer(buffer, buffer.boundary());
     }
     for &handle in slice(views, view_count) {
         let view = ref_handle::<TextureView, _>(handle);
