@@ -1977,7 +1977,7 @@ struct OwnedScene final : ::at1::wgpu_scene::VisualScene {
         const auto first=held_vertices.insert(held_vertices.end(),vertices.begin(),vertices.end());
         for (auto v=first;v!=held_vertices.end();++v)
             v->si=(v->si&0xc0000000u)|draw.setup_index;
-        actions.emplace_back(std::move(draw));
+        actions.emplace_back(std::move(draw));geometry_current=false;
     }
 
     std::unordered_set<const DecodedTexture *> texture_keys;
@@ -3053,7 +3053,7 @@ void record_motion_authored(const LOp &op,const SceneWork::AuthoredWork &work) {
     }
     if (!g.motion || !g.motion->native || g.motion->layout!=work.motion_layout) return;
     auto &scene=*g.motion->native;
-    scene.actions.emplace_back(OwnedScene::Authored{group,work.resident});
+    scene.actions.emplace_back(OwnedScene::Authored{group,work.resident});scene.geometry_current=false;
 
 }
 
@@ -10859,7 +10859,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             close();
             if (op.kind==LOp::SourceCopy && op.g->motion && op.g->motion->native) {
                 auto &t=*op.g->motion->native;
-                t.actions.emplace_back(OwnedScene::Copy::source);
+                t.actions.emplace_back(OwnedScene::Copy::source);t.geometry_current=false;
                 t.has_source_copy=true;
             }
             namespace batch = scene_snapshot_batch;
@@ -11330,7 +11330,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 throw std::runtime_error("World owner lost its ordered resource dependency");
             motion_mark_written(op);
             auto &frame=*g.motion->native;
-            frame.actions.emplace_back(std::shared_ptr<const WorldInstance>(op.world));
+            frame.actions.emplace_back(std::shared_ptr<const WorldInstance>(op.world));frame.geometry_current=false;
             for (const auto &state:{node.source.object.visual,node.source.object.placement_visual})
                 if (state)frame.source_time_ns=std::max(frame.source_time_ns,state->time.time_ns);
             frame.source_time_ns=std::max(frame.source_time_ns,node.source.object.source.camera.time.time_ns);
