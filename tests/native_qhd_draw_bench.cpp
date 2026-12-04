@@ -85,20 +85,9 @@ const auto textures = [] {
 }();
 
 void fence() {
-    At1HalQueueWorkDoneStatus status{};
-    bool done = false;
-    struct Wait { At1HalQueueWorkDoneStatus &status; bool &done; } wait{status, done};
-    auto info = AT1_HAL_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
-    info.userdata1 = &wait;
-    info.callback = [](At1HalQueueWorkDoneStatus s, At1HalStringView, void *opaque) {
-        auto &state = *static_cast<Wait *>(opaque);
-        state.status = s;
-        state.done = true;
-    };
-    at1HalQueueOnSubmittedWorkDone(g_device, info);
-    at1HalDevicePoll(g_device, true, nullptr);
-    wait_until(done);
-    need(status == At1HalQueueWorkDoneStatus_Success, "queue completion failed");
+    post::drain();
+    const auto producing=g_live_submissions.last;
+    if(producing)need(at1HalDevicePoll(g_device,true,&producing),"submission completion failed");
 }
 
 hw::SceneTexture frame(U phase, bool stream, std::uint64_t id) {

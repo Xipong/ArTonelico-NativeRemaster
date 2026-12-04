@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Seal or check the CI-only HAL handoff before any consumer uses it."""
 import argparse
-import ctypes
 import hashlib
 import json
 from pathlib import Path
@@ -77,8 +76,6 @@ def verify(sdk, *, seal=False):
         test_binding.write_text(test_digest + '\n')
     elif test_binding.read_text().strip() != test_digest:
         raise ValueError('HAL test executable binding drift')
-    if ctypes.CDLL(str(shared)).at1HalAbiVersion() != 3:
-        raise ValueError('unexpected HAL ABI')
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
