@@ -222,28 +222,6 @@ impl Drop for Sampler {
         unsafe { self.device.raw.destroy_sampler(self.raw, None) }
     }
 }
-pub(crate) struct TimestampPool {
-    pub raw: vk::QueryPool,
-    pub device: Arc<Device>,
-    pub count: u32,
-}
-impl TimestampPool {
-    pub fn raw(&self) -> vk::QueryPool {
-        self.raw
-    }
-}
-impl Drop for TimestampPool {
-    fn drop(&mut self) {
-        unsafe { self.device.raw.destroy_query_pool(self.raw, None) }
-        self.device
-            .counters
-            .timestamp_pools
-            .fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
-/// Native command-list entry/exit contract. Upload writes are made available
-/// by vkQueueSubmit2; device writes publish to these declared reader roles.
 fn buffer_read_scope(usage: u32, memory: u32) -> BufferState {
     let mut state = BufferState::default();
     let shaders = vk::PipelineStageFlags2::VERTEX_SHADER
@@ -869,55 +847,9 @@ pub unsafe extern "C" fn at1VkDeviceCreateSampler(
         }
     }
 }
-#[no_mangle]
-pub unsafe extern "C" fn at1VkDeviceCreateTimestampPool(
-    device: At1VkDevice,
-    desc: *const At1VkTimestampPoolDescriptor,
-) -> At1VkTimestampPool {
-    if device.is_null() || desc.is_null() {
-        return ptr::null_mut();
-    }
-    let device = clone_handle::<Device, _>(device);
-    let d = &*desc;
-    if !device.has_feature(At1VkFeatureName_TimestampQuery) {
-        device.report_error(At1VkErrorType_Validation, "device has no timestamp capability");
-        return ptr::null_mut();
-    }
-    if d.count == 0 {
-        device.report_error(At1VkErrorType_Validation, "query count is zero");
-        return ptr::null_mut();
-    }
-    match device.raw.create_query_pool(
-        &vk::QueryPoolCreateInfo::default()
-            .query_type(vk::QueryType::TIMESTAMP)
-            .query_count(d.count),
-        None,
-    ) {
-        Ok(raw) => {
-            if let Some(label) = label_view(d.label) {
-                device.debug_name(raw, &label);
-            }
-            device.counters.timestamp_pools.fetch_add(1, Ordering::Relaxed);
-            arc_handle(Arc::new(TimestampPool {
-                raw,
-                device,
-                count: d.count,
-            }))
-        }
-        Err(e) => {
-            device.report_error(
-                At1VkErrorType_OutOfMemory,
-                &format!("vkCreateQueryPool: {e}"),
-            );
-            ptr::null_mut()
-        }
-    }
-}
-
 reference_api!(Buffer, at1VkBufferRelease, At1VkBuffer, at1VkBufferAddRef);
 reference_api!(Texture, at1VkTextureViewRelease, At1VkTextureView, at1VkTextureViewAddRef);
 reference_api!(Sampler, at1VkSamplerRelease, At1VkSampler);
-reference_api!(TimestampPool, at1VkTimestampPoolRelease, At1VkTimestampPool);
 #[no_mangle]
 pub unsafe extern "C" fn at1VkTextureAddRef(h: At1VkTexture) {
     if h.is_null() {

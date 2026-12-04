@@ -22,7 +22,6 @@ struct Context {
     At1VkInstance instance{};
 
     At1VkDevice device{};
-    bool timestamps{}, encoder_timestamps{};
     bool expect_validation{};
     unsigned validations{};
     explicit Context(const char *backend) {
@@ -52,11 +51,6 @@ struct Context {
         std::printf("Vulkan backend %s: %.*s (vendor %04x, device %04x)\n", backend,
                     int(info.device.length), info.device.data, info.vendorID, info.deviceID);
 
-        timestamps = at1VkDeviceHasFeature(device, At1VkFeatureName_TimestampQuery);
-        const At1VkFeatureName features[] = {
-            At1VkFeatureName_TimestampQuery,
-        };
-        encoder_timestamps = timestamps && at1VkDeviceHasFeature(device, features[1]);
     }
     ~Context() {
         at1VkDevicePoll(device, true, nullptr);
@@ -525,35 +519,7 @@ static void completion(Context &c) {
     require(at1VkDeviceGetCompletedSubmissionIndex(c.device) >= completed_after,
             "observed completion never moves backwards");
     at1VkBufferRelease(source);at1VkBufferRelease(readback);
-    if(c.timestamps){
-        auto qd=AT1_VK_TIMESTAMP_POOL_DESCRIPTOR_INIT;
-        qd.count=c.encoder_timestamps ? 4 : 2;
-        const auto bytes=qd.count*sizeof(std::uint64_t);
-        auto query=at1VkDeviceCreateTimestampPool(c.device,&qd);require(query,"timestamp query");
-        auto mapped=c.buffer(bytes,At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
-        auto e=c.encoder();
-        at1VkEncoderWriteTimestamp(e,query,0);
-        at1VkEncoderWriteTimestamp(e,query,1);
-        if (c.encoder_timestamps) {
-            at1VkEncoderWriteTimestamp(e,query,2);
-            at1VkEncoderWriteTimestamp(e,query,3);
-        }
-        at1VkEncoderResolveTimestampPool(e,query,0,qd.count,mapped,0);
-        auto command=c.finish(e);at1VkTimestampPoolRelease(query);const auto producing=c.submit(command);
-        const auto data=c.read(mapped,bytes,producing);
-        std::uint64_t ticks[4]{};
-        std::memcpy(ticks,data.data(),bytes);
-        const auto period=at1VkDeviceTimestampPeriod(c.device);
-        if (!(ticks[0]>0 && ticks[1]>=ticks[0] && period>0)) {
-            std::fprintf(stderr, "timestamp values: pass=%llu,%llu encoder=%llu,%llu period_ns=%g\n",
-                         static_cast<unsigned long long>(ticks[0]), static_cast<unsigned long long>(ticks[1]),
-                         static_cast<unsigned long long>(ticks[2]), static_cast<unsigned long long>(ticks[3]), period);
-            require(false,"timestamp query values and conversion period");
-        }
-        if (c.encoder_timestamps) require(ticks[2]>0 && ticks[3]>=ticks[2],"direct encoder timestamp values");
-        at1VkBufferRelease(mapped);
-    }
-    std::puts("PASS completion: queue prefix callbacks and timestamp readback");
+    std::puts("PASS completion: indexed queue prefix callbacks");
 }
 
 #ifdef AT1_TEST_XLIB

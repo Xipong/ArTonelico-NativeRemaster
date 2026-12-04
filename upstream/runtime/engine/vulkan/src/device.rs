@@ -143,7 +143,6 @@ pub(crate) struct ResourceCounters {
     pub compute_pipelines: AtomicUsize,
     pub pipeline_layouts: AtomicUsize,
     pub shader_modules: AtomicUsize,
-    pub timestamp_pools: AtomicUsize,
     pub encoders: AtomicUsize,
 }
 
@@ -573,7 +572,6 @@ unsafe fn inspect_adapter(
             v12.draw_indirect_count != 0 && base.multi_draw_indirect != 0,
             At1VkFeatureName_MultiDrawIndirectCount,
         ),
-        (timestamp_valid_bits != 0, At1VkFeatureName_TimestampQuery),
     ] {
         if supported {
             features.push(name);
@@ -695,7 +693,7 @@ unsafe fn open_device(
     desc: &At1VkDeviceDescriptor,
 ) -> Result<Arc<Device>, String> {
     let timing = queue_timing::requested();
-    if timing && !adapter.has_feature(At1VkFeatureName_TimestampQuery) {
+    if timing && adapter.timestamp_valid_bits == 0 {
         return Err("AT1_VK_QUEUE_TIMING requires a timestamp-capable queue".into());
     }
     let mut extensions = Vec::new();
@@ -968,10 +966,6 @@ pub unsafe extern "C" fn at1VkDeviceGetLimits(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1VkDeviceAddRef(h: At1VkDevice) {
-    add_ref::<Device, _>(h)
-}
-#[no_mangle]
 pub unsafe extern "C" fn at1VkFinishQueueTiming(h: At1VkDevice) {
     if !h.is_null() && queue_timing::requested() {
         let device = clone_handle::<Device, _>(h);
@@ -1013,7 +1007,6 @@ pub unsafe extern "C" fn at1VkGetResourceCounts(
         computePipelines: c.compute_pipelines.load(Ordering::Relaxed),
         pipelineLayouts: c.pipeline_layouts.load(Ordering::Relaxed),
         shaderModules: c.shader_modules.load(Ordering::Relaxed),
-        timestampPools: c.timestamp_pools.load(Ordering::Relaxed),
         encoders: c.encoders.load(Ordering::Relaxed),
     };
 }

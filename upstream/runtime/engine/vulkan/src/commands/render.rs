@@ -27,7 +27,6 @@ pub(super) struct RenderState {
     pad_colorless: bool,
     depth: Option<DepthAttachment>,
     extent: vk::Extent2D,
-    timestamps: Option<Timestamps>,
     pipeline: Option<Arc<RenderPipeline>>,
     sets: [Option<BoundDescriptorSet>; MAX_DESCRIPTOR_SETS as usize],
     vertices: [Option<VertexRange>; MAX_VERTEX_BUFFERS as usize],
@@ -147,7 +146,6 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
         pad_colorless,
         depth,
         extent,
-        timestamps: Timestamps::read(desc.timestampWrites),
         pipeline: None,
         sets: std::array::from_fn(|_| None),
         vertices: std::array::from_fn(|_| None),
@@ -499,13 +497,6 @@ impl RenderState {
                 &depth.view,
                 depth.view.range(),
                 usage);
-        }
-        if let Some(t) = &self.timestamps {
-            t.prepare(encoder);
-            if !encoder.failed { t.write_begin(encoder); }
-        }
-        if encoder.failed {
-            return false;
         }
         let mut colors = [vk::RenderingAttachmentInfo::default(); 8];
         for (native, color) in colors.iter_mut().zip(&self.colors[..self.color_count]) {
@@ -1002,16 +993,15 @@ pub unsafe extern "C" fn at1VkRenderPassEnd(h: At1VkRenderPass) {
         return;
     }
     let owner = ref_handle::<Encoder, _>(h);
-    let Some(mut pass) = (*owner.pass.get()).take() else {
+    let scope = &mut *owner.pass.get();
+    let Some(pass) = scope.as_mut() else {
         return;
     };
     let encoder = owner.state_mut();
     if pass.native_open || (!encoder.failed && pass.begin_native(encoder)) {
         encoder.raw.cmd_end_rendering(encoder.command());
-        if let Some(timestamps) = &pass.timestamps {
-            timestamps.write_end(encoder);
-        }
     }
     pass.dependencies.clear();
-    encoder.native.as_mut().unwrap().resources = pass.dependencies;
+    encoder.native.as_mut().unwrap().resources = std::mem::take(&mut pass.dependencies);
+    *scope = None;
 }

@@ -14,7 +14,7 @@ struct Texture {
     std::array<std::uint8_t,8> pixels{30,20,10,255,60,50,40,255};
 } texture;
 struct Buffer { std::vector<std::uint8_t> bytes; bool invalidated=false; };
-unsigned buffers{}, reads{}, devices{};
+unsigned buffers{}, reads{};
 constexpr At1VkSubmissionIndex submission=71;
 At1VkSubmissionIndex waited{};
 }
@@ -24,8 +24,6 @@ std::uint32_t at1VkTextureGetWidth(At1VkTexture) { return fake::texture.width; }
 std::uint32_t at1VkTextureGetHeight(At1VkTexture) { return fake::texture.height; }
 At1VkTextureFormat at1VkTextureGetFormat(At1VkTexture) { return fake::texture.format; }
 At1VkTextureUsage at1VkTextureGetUsage(At1VkTexture) { return fake::texture.usage; }
-void at1VkDeviceAddRef(At1VkDevice) { ++fake::devices; }
-void at1VkDeviceRelease(At1VkDevice) { --fake::devices; }
 At1VkBuffer at1VkDeviceCreateBuffer(At1VkDevice, const At1VkBufferDescriptor *descriptor) {
     assert(descriptor->memory==At1VkMemory_Readback);
     auto *buffer=new fake::Buffer;

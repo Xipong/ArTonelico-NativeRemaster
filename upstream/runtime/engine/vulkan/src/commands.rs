@@ -123,7 +123,6 @@ enum Keep {
     Group(Arc<DescriptorSet>),
     Compute(Arc<ComputePipeline>),
     Render(Arc<RenderPipeline>),
-    Query(Arc<TimestampPool>),
     Upload(Arc<Buffer>),
 }
 
@@ -221,12 +220,6 @@ struct BoundDescriptorSet {
     set: Arc<DescriptorSet>,
     offsets: Vec<u32>,
     retained: bool,
-}
-#[derive(Clone)]
-struct Timestamps {
-    set: Arc<TimestampPool>,
-    begin: Option<u32>,
-    end: Option<u32>,
 }
 
 struct DoneCallback {

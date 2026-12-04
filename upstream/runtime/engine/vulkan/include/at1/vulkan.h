@@ -44,10 +44,8 @@ struct At1VkInstanceDescriptor;
 struct At1VkLimits;
 struct At1VkMultisampleState;
 struct At1VkOrigin3D;
-struct At1VkPassTimestampWrites;
 struct At1VkPipelineLayoutDescriptor;
 struct At1VkPrimitiveState;
-struct At1VkTimestampPoolDescriptor;
 struct At1VkSubmissionCallbackInfo;
 struct At1VkRenderPassColorAttachment;
 struct At1VkRenderPassDepthStencilAttachment;
@@ -76,7 +74,6 @@ struct At1VkVertexState;
 
 #define AT1_VK_COPY_STRIDE_UNDEFINED (UINT32_MAX)
 
-#define AT1_VK_TIMESTAMP_POOL_INDEX_UNDEFINED (UINT32_MAX)
 
 #define AT1_VK_STRLEN (SIZE_MAX)
 
@@ -114,7 +111,6 @@ typedef struct At1VkInstanceImpl* At1VkInstance;
 
 typedef struct At1VkPipelineLayoutImpl* At1VkPipelineLayout;
 
-typedef struct At1VkTimestampPoolImpl* At1VkTimestampPool;
 
 typedef struct At1VkRenderPassImpl* At1VkRenderPass;
 
@@ -234,7 +230,6 @@ typedef enum At1VkErrorType {
 } At1VkErrorType;
 
 typedef enum At1VkFeatureName {
-    At1VkFeatureName_TimestampQuery = 0x00000009,
     At1VkFeatureName_TextureCompressionBC = 0x0000000B,
     At1VkFeatureName_DualSourceBlending = 0x00000011,
     At1VkFeatureName_PrimitiveIndex = 0x00000015,
@@ -593,12 +588,6 @@ typedef struct At1VkOrigin3D {
     0 AT1_VK_COMMA \
 })
 
-typedef struct At1VkPassTimestampWrites {
-    At1VkTimestampPool timestampPool;
-    uint32_t beginningOfPassWriteIndex;
-    uint32_t endOfPassWriteIndex;
-} At1VkPassTimestampWrites;
-
 typedef struct At1VkPipelineLayoutDescriptor {
     At1VkStringView label;
     size_t descriptorSetLayoutCount;
@@ -623,16 +612,6 @@ typedef struct At1VkPrimitiveState {
     At1VkPrimitiveTopology_Undefined AT1_VK_COMMA \
     At1VkFrontFace_Undefined AT1_VK_COMMA \
     At1VkCullMode_Undefined AT1_VK_COMMA \
-})
-
-typedef struct At1VkTimestampPoolDescriptor {
-    At1VkStringView label;
-    uint32_t count;
-} At1VkTimestampPoolDescriptor;
-
-#define AT1_VK_TIMESTAMP_POOL_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkTimestampPoolDescriptor, { \
-    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
 })
 
 typedef struct At1VkRenderPassDepthStencilAttachment {
@@ -1055,13 +1034,11 @@ typedef struct At1VkRenderPassDescriptor {
     size_t colorAttachmentCount;
     At1VkRenderPassColorAttachment const * colorAttachments;
     At1VkRenderPassDepthStencilAttachment const * depthStencilAttachment;
-    At1VkPassTimestampWrites const * timestampWrites;
 } At1VkRenderPassDescriptor;
 
 #define AT1_VK_RENDER_PASS_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkRenderPassDescriptor, { \
     AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
     0 AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
     NULL AT1_VK_COMMA \
     NULL AT1_VK_COMMA \
 })
@@ -1157,7 +1134,7 @@ typedef void (*At1VkLogCallback)(At1VkLogLevel level, At1VkStringView message, v
 
 typedef struct At1VkResourceCounts {
         size_t buffers, textures, textureViews, descriptorSets, descriptorSetLayouts;
-        size_t renderPipelines, computePipelines, pipelineLayouts, shaderModules, timestampPools, encoders;
+        size_t renderPipelines, computePipelines, pipelineLayouts, shaderModules, encoders;
 } At1VkResourceCounts;
 
 typedef struct At1VkRenderDrawBinding {
@@ -1245,8 +1222,6 @@ void at1VkEncoderCopyTextureToTexture(At1VkEncoder commandEncoder, At1VkTexelCop
 void at1VkEncoderPrepareReads(At1VkEncoder encoder, size_t bufferCount, At1VkBuffer const * buffers,
                               size_t viewCount, At1VkTextureView const * views);
 At1VkCommandBuffer at1VkEncoderFinish(At1VkEncoder commandEncoder);
-void at1VkEncoderResolveTimestampPool(At1VkEncoder commandEncoder, At1VkTimestampPool timestampPool, uint32_t firstQuery, uint32_t queryCount, At1VkBuffer destination, uint64_t destinationOffset);
-void at1VkEncoderWriteTimestamp(At1VkEncoder commandEncoder, At1VkTimestampPool timestampPool, uint32_t queryIndex);
 void at1VkEncoderRelease(At1VkEncoder commandEncoder);
 void at1VkComputePipelineRelease(At1VkComputePipeline computePipeline);
 At1VkDescriptorSet at1VkDeviceCreateDescriptorSet(At1VkDevice device, At1VkDescriptorSetDescriptor const * descriptor);
@@ -1255,7 +1230,6 @@ At1VkBuffer at1VkDeviceCreateBuffer(At1VkDevice device, At1VkBufferDescriptor co
 At1VkEncoder at1VkBeginEncoding(At1VkDevice device);
 At1VkComputePipeline at1VkDeviceCreateComputePipeline(At1VkDevice device, At1VkComputePipelineDescriptor const * descriptor);
 At1VkPipelineLayout at1VkDeviceCreatePipelineLayout(At1VkDevice device, At1VkPipelineLayoutDescriptor const * descriptor);
-At1VkTimestampPool at1VkDeviceCreateTimestampPool(At1VkDevice device, At1VkTimestampPoolDescriptor const * descriptor);
 At1VkRenderPipeline at1VkDeviceCreateRenderPipeline(At1VkDevice device, At1VkRenderPipelineDescriptor const * descriptor);
 At1VkRenderPipeline at1VkCreateRasterMaterial(At1VkRenderPipeline program, At1VkRasterMaterialState const * state);
 At1VkSampler at1VkDeviceCreateSampler(At1VkDevice device, At1VkSamplerDescriptor const * descriptor);
@@ -1263,12 +1237,10 @@ At1VkShaderModule at1VkCompileShader(At1VkDevice device, At1VkShaderModuleDescri
 At1VkTexture at1VkDeviceCreateTexture(At1VkDevice device, At1VkTextureDescriptor const * descriptor);
 At1VkBool at1VkDeviceHasFeature(At1VkDevice device, At1VkFeatureName feature);
 At1VkStatus at1VkDeviceGetLimits(At1VkDevice device, At1VkLimits * limits);
-void at1VkDeviceAddRef(At1VkDevice device);
 void at1VkDeviceRelease(At1VkDevice device);
 At1VkSurface at1VkCreateSurface(At1VkInstance instance, At1VkSurfaceDescriptor const * descriptor);
 void at1VkInstanceRelease(At1VkInstance instance);
 void at1VkPipelineLayoutRelease(At1VkPipelineLayout pipelineLayout);
-void at1VkTimestampPoolRelease(At1VkTimestampPool timestampPool);
 /* Notification for an already submitted timeline value. Never flushes or
  * submits hidden work. The callback runs outside the queue lock. */
 void at1VkOnSubmissionComplete(At1VkDevice device, At1VkSubmissionIndex submission, At1VkSubmissionCallbackInfo callbackInfo);
@@ -1326,7 +1298,6 @@ void at1VkTextureViewAddRef(At1VkTextureView textureView);
 void at1VkTextureViewRelease(At1VkTextureView textureView);
 void at1VkGetResourceCounts(At1VkDevice device, At1VkResourceCounts *counts);
 At1VkSubmissionIndex at1VkSubmit(At1VkDevice device, size_t commandCount, At1VkCommandBuffer const *commands);
-float at1VkDeviceTimestampPeriod(At1VkDevice device);
 At1VkBool at1VkDevicePoll(At1VkDevice device, At1VkBool wait, At1VkSubmissionIndex const *submissionIndex);
 /* Last fence completion already observed by the Vulkan; never polls or waits itself. */
 At1VkSubmissionIndex at1VkDeviceGetCompletedSubmissionIndex(At1VkDevice device);

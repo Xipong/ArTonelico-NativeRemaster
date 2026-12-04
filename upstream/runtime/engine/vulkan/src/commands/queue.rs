@@ -285,14 +285,6 @@ pub unsafe extern "C" fn at1VkSubmit(
     submit(&device, slice(commands, count))
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1VkDeviceTimestampPeriod(q: At1VkDevice) -> f32 {
-    ref_handle::<Device, _>(q)
-        .adapter
-        .properties
-        .limits
-        .timestamp_period
-}
-#[no_mangle]
 pub unsafe extern "C" fn at1VkOnSubmissionComplete(
     h: At1VkDevice,
     index: At1VkSubmissionIndex,
@@ -432,8 +424,13 @@ pub(crate) unsafe fn drain(device: &Arc<Device>) {
 }
 pub(crate) unsafe fn finish_timing(device: &Device) {
     let mut queue = device.state.lock();
-    if let Some(timing) = queue.timing.as_mut() {
+    if queue.completed < queue.last {
+        return;
+    }
+    if let Some(mut timing) = queue.timing.take() {
+        drop(queue);
         timing.report(device);
+        timing.destroy(&device.raw);
     }
 }
 #[no_mangle]
