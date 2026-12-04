@@ -217,7 +217,7 @@ Snapshot подтверждает конкретное дерево; стару�
 
 Для прямых Windows GPU fixtures явно задайте `AT1_WINDOWS_CXX` на
 Windows-компилятор и `AT1_VULKAN_ROOT` на SDK рендерера. Общий helper
-`tests/vulkan_fixture.py` разрешает эти пути; он не доказывает наличие
+`tests/vulkan_test_support.py` разрешает эти пути; он не доказывает наличие
 драйвера или доступность физического GPU. Linux fixtures используют
 отдельный `AT1_LINUX_VULKAN_ROOT`.
 

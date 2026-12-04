@@ -28,14 +28,6 @@ DESKTOP_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('desktop')
 RECIPE_DESKTOP_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('recipe_desktop')
 
 
-def native_mirrors(*filenames: str) -> dict[str, str]:
-    """Former runtime paths for native adapters, including the host settings owner."""
-    return {'native/' + name: ('host/' if name == 'at1_player_settings.hpp' else
-            'runtime/src/render/gpu/' if name == 'at1_native_ui_bridge.hpp' else
-            'runtime/' + ('src/' if name.endswith('.cpp') else 'include/')) + name
-            for name in filenames}
-
-
 TEXT_NATIVE_SOURCES = {
     'native/' + name: 'native/' + name
     for name in ('at1_text_bootstrap.hpp', 'at1_text_bootstrap.cpp', 'at1_text_overlay.hpp',
@@ -262,10 +254,11 @@ def package_native_sources() -> dict[str, str]:
 DIRECT_NATIVE_SOURCES = ('native/at1_fastboot.cpp', 'native/at1_widescreen.cpp')
 
 
+_PACKAGE_PATHS = package_native_sources()
+
+
 def runtime_native_path(name: str) -> str:
-    """Resolve explicit mappings; historical runtime-only owners use normal paths."""
-    mapped = package_native_sources().get('native/' + name)
-    return mapped if mapped is not None else native_mirrors(name)['native/' + name]
+    return _PACKAGE_PATHS['native/' + name]
 
 
 def source_file(root: Path, name: str) -> Path:
