@@ -74,7 +74,6 @@ impl EncoderState {
         &mut self,
         buffer: &Arc<Buffer>,
         mut next: BufferState,
-        _full_overwrite: bool,
     ) {
         let native = self.native.as_mut().unwrap();
         let key = Arc::as_ptr(buffer) as usize;
@@ -105,7 +104,6 @@ impl EncoderState {
         texture: &Arc<Texture>,
         range: vk::ImageSubresourceRange,
         next: TextureState,
-        _overwritten: vk::ImageAspectFlags,
     ) {
         let native = self.native.as_mut().unwrap();
         for mip in range.base_mip_level..range.base_mip_level + range.level_count {

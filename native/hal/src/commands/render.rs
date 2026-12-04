@@ -527,10 +527,6 @@ pub unsafe extern "C" fn at1HalRenderPassSetStencilReference(h: At1HalRenderPass
 }
 
 impl RenderState {
-    fn covers_view(&self, view: &TextureView) -> bool {
-        self.extent.width == (view.texture.size.width >> view.range.base_mip_level).max(1)
-            && self.extent.height == (view.texture.size.height >> view.range.base_mip_level).max(1)
-    }
     unsafe fn begin_native(&mut self, encoder: &mut EncoderState) -> bool {
         let color_access = image_access(
             vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
@@ -538,19 +534,10 @@ impl RenderState {
             vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
         );
         for color in self.colors.iter().flatten() {
-            let full = !self.continued
-                && color.load == At1HalLoadOp_Clear
-                && self.covers_view(&color.view);
             encoder.use_texture(
                 &color.view.texture,
                 color.view.range,
-                color_access,
-                if full {
-                    vk::ImageAspectFlags::COLOR
-                } else {
-                    vk::ImageAspectFlags::empty()
-                },
-            );
+                color_access);
             if !self.continued {
                 encoder.keep(Keep::View(color.view.clone()));
             }
@@ -558,28 +545,13 @@ impl RenderState {
                 encoder.use_texture(
                     &resolve.texture,
                     resolve.range,
-                    color_access,
-                    if self.covers_view(resolve) {
-                        vk::ImageAspectFlags::COLOR
-                    } else {
-                        vk::ImageAspectFlags::empty()
-                    },
-                );
+                    color_access);
                 if !self.continued {
                     encoder.keep(Keep::View(resolve.clone()));
                 }
             }
         }
         if let Some(depth) = &self.depth {
-            let mut overwritten = vk::ImageAspectFlags::empty();
-            if !self.continued && self.covers_view(&depth.view) {
-                if depth.depth_load == At1HalLoadOp_Clear {
-                    overwritten |= vk::ImageAspectFlags::DEPTH;
-                }
-                if depth.stencil_load == At1HalLoadOp_Clear {
-                    overwritten |= vk::ImageAspectFlags::STENCIL;
-                }
-            }
             let readonly = depth.depth_readonly
                 && (!depth
                     .view
@@ -605,9 +577,7 @@ impl RenderState {
             encoder.use_texture(
                 &depth.view.texture,
                 depth.view.range,
-                usage,
-                overwritten & depth.view.range.aspect_mask,
-            );
+                usage);
             if !self.continued {
                 encoder.keep(Keep::View(depth.view.clone()));
             }
@@ -866,7 +836,7 @@ impl RenderState {
                     old.last.stage == usage.stage && old.last.access == usage.access
                 });
             if !same || !self.segment_buffers.contains(&key) {
-                encoder.use_buffer(buffer, *usage, false);
+                encoder.use_buffer(buffer, *usage);
                 self.segment_buffers.insert(key);
             }
         }
@@ -894,9 +864,7 @@ impl RenderState {
                         encoder.use_texture(
                             &view.texture,
                             range,
-                            *usage,
-                            vk::ImageAspectFlags::empty(),
-                        );
+                            *usage);
                         self.segment_images.insert(key);
                     }
                 }

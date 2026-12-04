@@ -315,15 +315,13 @@ impl PassResources {
     }
     unsafe fn record(&self, encoder: &mut EncoderState) {
         for (buffer, usage) in &self.buffers {
-            encoder.use_buffer(buffer, *usage, false);
+            encoder.use_buffer(buffer, *usage);
         }
         for (view, usage) in &self.textures {
             encoder.use_texture(
                 &view.texture,
                 view.range,
-                *usage,
-                vk::ImageAspectFlags::empty(),
-            );
+                *usage);
         }
     }
 }

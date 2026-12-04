@@ -67,9 +67,7 @@ pub unsafe extern "C" fn at1HalEncoderClearBuffer(
         buffer_access(
             vk::PipelineStageFlags2::CLEAR,
             vk::AccessFlags2::TRANSFER_WRITE,
-        ),
-        offset == 0 && size == buffer.size,
-    );
+        ));
     state
         .raw
         .cmd_fill_buffer(state.command(), buffer.raw, offset, size, 0);
@@ -105,12 +103,10 @@ pub unsafe extern "C" fn at1HalEncoderCopyBufferToBuffer(
     if bytes == 0 {
         return;
     }
-    state.use_buffer(&source, copy_source(), false);
+    state.use_buffer(&source, copy_source());
     state.use_buffer(
         &destination,
-        copy_destination(),
-        dst_offset == 0 && bytes == destination.size,
-    );
+        copy_destination());
     state.raw.cmd_copy_buffer(
         state.command(),
         source.raw,
@@ -126,7 +122,6 @@ struct ImageRegion {
     texture: Arc<Texture>,
     range: vk::ImageSubresourceRange,
     region: vk::BufferImageCopy,
-    full: bool,
 }
 unsafe fn image_region(
     info: &At1HalTexelCopyTextureInfo,
@@ -209,10 +204,7 @@ unsafe fn image_region(
         texture,
         range,
         region,
-        full: info.origin.x == 0
-            && info.origin.y == 0
-            && extent.width == width
-            && extent.height == height,
+
     })
 }
 fn copy_layout(
@@ -298,17 +290,11 @@ pub unsafe extern "C" fn at1HalEncoderCopyBufferToTexture(
         {
             return Err("Invalid buffer-to-image copy resources");
         }
-        state.use_buffer(&buffer, copy_source(), false);
+        state.use_buffer(&buffer, copy_source());
         state.use_texture(
             &region.texture,
             region.range,
-            image_destination(),
-            if region.full {
-                region.range.aspect_mask
-            } else {
-                vk::ImageAspectFlags::empty()
-            },
-        );
+            image_destination());
         state.raw.cmd_copy_buffer_to_image(
             state.command(),
             buffer.raw,
@@ -341,7 +327,7 @@ pub unsafe extern "C" fn at1HalEncoderCopyTextureToBuffer(
     let buffer = clone_handle::<Buffer, _>(dst.buffer);
     let result = (|| {
         let mut region = image_region(src, size)?;
-        let bytes = copy_layout(&mut region, &dst.layout, buffer.size)?;
+        copy_layout(&mut region, &dst.layout, buffer.size)?;
         if !same_device(&encoder.device, &buffer.device)
             || !same_device(&encoder.device, &region.texture.device)
             || buffer.usage & At1HalBufferUsage_CopyDst == 0
@@ -352,20 +338,10 @@ pub unsafe extern "C" fn at1HalEncoderCopyTextureToBuffer(
         state.use_texture(
             &region.texture,
             region.range,
-            image_source(),
-            vk::ImageAspectFlags::empty(),
-        );
-        // Pitched copies leave padding untouched; initialize it only on first use.
-        let (bw, bh, block) = convert::block_info(region.texture.format);
-        let packed = u64::from(size.width.div_ceil(bw))
-            * u64::from(size.height.div_ceil(bh))
-            * u64::from(size.depthOrArrayLayers)
-            * u64::from(block);
+            image_source());
         state.use_buffer(
             &buffer,
-            copy_destination(),
-            dst.layout.offset == 0 && bytes == buffer.size && packed == bytes,
-        );
+            copy_destination());
         state.raw.cmd_copy_image_to_buffer(
             state.command(),
             region.texture.raw,
@@ -421,19 +397,11 @@ pub unsafe extern "C" fn at1HalEncoderCopyTextureToTexture(
         state.use_texture(
             &source.texture,
             source.range,
-            image_source(),
-            vk::ImageAspectFlags::empty(),
-        );
+            image_source());
         state.use_texture(
             &dest.texture,
             dest.range,
-            image_destination(),
-            if dest.full {
-                dest.range.aspect_mask
-            } else {
-                vk::ImageAspectFlags::empty()
-            },
-        );
+            image_destination());
         let copy = vk::ImageCopy::default()
             .src_subresource(source.region.image_subresource)
             .src_offset(source.region.image_offset)
@@ -482,9 +450,7 @@ pub unsafe extern "C" fn at1HalEncoderPrepareSampledView(h: At1HalEncoder, v: At
             vk::PipelineStageFlags2::ALL_GRAPHICS | vk::PipelineStageFlags2::COMPUTE_SHADER,
             vk::AccessFlags2::SHADER_SAMPLED_READ,
             layout,
-        ),
-        vk::ImageAspectFlags::empty(),
-    );
+        ));
     state.keep(Keep::View(view));
 }
 #[no_mangle]
@@ -552,9 +518,7 @@ pub unsafe extern "C" fn at1HalEncoderResolveQuerySet(
         buffer_access(
             vk::PipelineStageFlags2::COPY,
             vk::AccessFlags2::TRANSFER_WRITE,
-        ),
-        offset == 0 && bytes == buffer.size,
-    );
+        ));
     state.raw.cmd_copy_query_pool_results(
         state.command(),
         set.raw,
@@ -717,9 +681,7 @@ pub(super) unsafe fn record_buffer_upload(
     state.keep(Keep::Upload(staging.clone()));
     state.use_buffer(
         buffer,
-        copy_destination(),
-        offset == 0 && data.len() as u64 == buffer.size,
-    );
+        copy_destination());
     device.raw.cmd_copy_buffer(
         state.command(),
         staging.raw,
@@ -788,13 +750,7 @@ unsafe fn record_image_upload(
     state.use_texture(
         &region.texture,
         region.range,
-        image_destination(),
-        if region.full {
-            region.range.aspect_mask
-        } else {
-            vk::ImageAspectFlags::empty()
-        },
-    );
+        image_destination());
     device.raw.cmd_copy_buffer_to_image(
         state.command(),
         staging.raw,
