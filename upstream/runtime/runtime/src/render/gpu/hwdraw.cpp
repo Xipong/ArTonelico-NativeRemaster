@@ -3742,9 +3742,9 @@ static void prepare_scene_pipelines() {
     for(const bool exact:{false,true})for(const bool write:{false,true})
     for(const bool depth:{false,true})for(const bool alpha:{false,true})
     for(const unsigned mask:{0u,7u,15u}) {
-        // World always produces projected fragment depth. Screen may read
-        // live integer Z; its certified zero writes use the same signature.
-        if(path!=WorldPath::none && (!sloped || exact))continue;
+        // World always produces projected fragment depth. Read-only exact
+        // tests sample R32 directly while a single color target is attached.
+        if(path!=WorldPath::none && (!sloped || (exact && (write || depth || alpha))))continue;
         if(exact && hardware)continue;
         if((depth && alpha) || (alpha && !g_native_color_state))continue;
         Look look;look.ok=true;look.native_compose=true;
@@ -7763,7 +7763,7 @@ class HipSnapshotProjection {
     using Corner=std::array<Interval,3>; // GS X/Y and positive homogeneous W
     std::array<std::array<double,4>,3> chart_{},magnitude_{};
     std::array<float,4> clip_;
-    bool check_winding_;
+    bool check_clip_,check_winding_;
     // Strip and fan primitives reuse two source corners. Retain even failed
     // projections, so a pole/clip boundary does not cause repeated work.
     std::array<std::optional<Corner>,3> corners_{};
@@ -7833,7 +7833,9 @@ public:
 
     static bool supports(const WorldUniform &state,const WorldModelUniform &model) {
         const auto program=model.info[0];
-        return (program==6 || program==7 || program==9 || program==10) &&
+        // Only program 5 deforms position before the camera chart. Program
+        // 4's visibility inputs can refer to corners of a preceding shape.
+        return (program<=11 && program!=4 && program!=5) &&
             std::ranges::all_of(model.camera,bounded) && std::ranges::all_of(state.model,bounded) &&
             bounded(model.clip) && bounded(state.xy_kind) &&
             state.xy_kind[3]==0 && state.parameters[2]==0 && !state.floor_info[0] &&
@@ -7842,7 +7844,8 @@ public:
                 [](float extent) {return extent>=1 && extent<=16384;});
     }
     HipSnapshotProjection(const WorldUniform &state,const WorldModelUniform &model)
-        :clip_(model.clip),check_winding_(model.info[0]==6 || model.info[0]==9) {
+        :clip_(model.clip),check_clip_(model.info[0]!=0),
+         check_winding_(model.info[0]==1 || model.info[0]==2 || model.info[0]==3 || model.info[0]==6 || model.info[0]==9) {
         constexpr std::array rows{0u,1u,3u};
         for (unsigned row=0;row<3;++row) for (unsigned col=0;col<4;++col)
             for (unsigned i=0;i<4;++i) {
@@ -7868,13 +7871,17 @@ public:
         next_triangle_=triangle+1;
         const auto &[a,b,c]=corners_;
         if (!a || !b || !c) return result;
-        const std::array clips{inside(*a),inside(*b),inside(*c)};
-        if (std::ranges::find(clips,-1)!=clips.end()) return {};
-        if (std::ranges::find(clips,0)!=clips.end()) return result;
+        if (check_clip_) {
+            const std::array clips{inside(*a),inside(*b),inside(*c)};
+            if (std::ranges::find(clips,-1)!=clips.end()) return {};
+            if (std::ranges::find(clips,0)!=clips.end()) return result;
+        }
         if (check_winding_) {
             const auto left=product(difference((*b)[0],(*a)[0]),difference((*c)[1],(*a)[1]));
             const auto right=product(difference((*b)[1],(*a)[1]),difference((*c)[0],(*a)[0]));
             const auto area=difference(left,right);
+            const bool reversed=mesh.topology==Topology::strip && (triangle&1u);
+            if (reversed ? area.low()>0 : area.high()<0) return {};
             if (area.low()<=0 && area.high()>=0) return result;
         }
         std::array<float,2> lo,hi;
@@ -9048,17 +9055,17 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         world_pass.audit_object(node,depth,pc,nullptr,0,0,"empty_output");
         return true;
     }
-    if(!native && depth.integer_pending() &&
-       (scene_copy_exact_depth(look) || look.zwrite || look.two_pass)) {
-        if(!world_pass.close(world_split_depth))return false;
-        depth.ensure_integer(encoder,target.w,target.h,depth_view);
-    }
     // The depth owner certifies when D32 gives the same comparison as exact
     // integer Z. Source and sampled frames use that same material contract.
     if (!native && look.native_compose && look.ztest && exact_attachment_compare)
         look.hardware_z=true;
     const bool destination=!native && ((look.native_compose && !node.material->setup[51]) || look.gs_source_over);
     const bool exact=!native && scene_copy_exact_depth(look) && !look.hardware_z;
+    if(!native && depth.integer_pending() && (exact || look.zwrite || look.two_pass)) {
+        if(!world_pass.close(world_split_depth))return false;
+        depth.ensure_integer(encoder,target.w,target.h,depth_view);
+    }
+    look.live_exact_depth=exact && !look.zwrite && !split_draws(look);
     const auto *setup=node.material->setup.data();
     const auto &raster=node.material->authored;
     const bool ordered_material=g_gpu.map_ordered_pipeline &&
@@ -9074,7 +9081,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         color && depth.integer && depth_view;
     const auto ordered_targets=ordered_material ? target.bind_ordered_feedback(color) : nullptr;
     const bool snapshot_color=destination && !ordered_targets;
-    const bool snapshot_depth=exact && !ordered_targets;
+    const bool snapshot_depth=exact && !ordered_targets && !look.live_exact_depth;
     const auto &sc=node.scissor;
     std::optional<WorldUniform> packed_particle;
     const auto pose=[&]() -> const WorldUniform & {
@@ -9086,7 +9093,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const bool clipped=state.floor_info[0]!=0;
     // Camera projection treats each point as (x,y,z,1). Homogeneous
     // meshes need the full scissor; particles use their packed billboard bounds.
-    if ((destination || exact) && !state.parameters[2] && !program.info[1] && state.xy_kind[3]<2.f &&
+    if ((snapshot_color || snapshot_depth) && !state.parameters[2] && !program.info[1] && state.xy_kind[3]<2.f &&
         (particle || node.mesh->unit_w))
         bounds=particle ? particle_sample_bounds(bounds,pose()) : world_sample_bounds(node,state,sample_camera);
     // Mixed native coverage is recorded directly, outside the single-pass
@@ -9147,7 +9154,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         native_texture_decoder.sampler((node.material->replacement || node.texture) ? node.material->setup.data() : nullptr),
         node.sampled_surface ? node.sampled_surface.color : LV.dummy_tex,
         snapshot_color ? shadow->texture : LV.dummy_tex,
-        snapshot_depth ? target.depth_owner->snapshot : LV.dummy_depth,true,program_uniform.buffer,
+        look.live_exact_depth ? depth.integer : snapshot_depth ? depth.snapshot : LV.dummy_depth,true,program_uniform.buffer,
         uv ? uv->value.slice.buffer : LV.dummy_buf,
         // A clipped floor takes the fan path before any model UV reads.
         floor_corners ? floor_corners->buffer : uv ? uv->value.slice.buffer : LV.dummy_buf};
@@ -9157,7 +9164,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         key.setup_size=sizeof(node.material->setup);
     }
     const auto &z=depth;
-    const WorldAttachments attachments{color,native ? nullptr : z.integer,depth_view,shadow ? shadow->texture : nullptr,z.snapshot};
+    const WorldAttachments attachments{color,native || look.live_exact_depth ? nullptr : z.integer,depth_view,shadow ? shadow->texture : nullptr,z.snapshot};
     WorldPaint paint;
     paint.vertices=clipped ? world_floor_indices.get() : node.mesh->storage.get();
     const auto first_vertex=clipped ? 0u : node.mesh->first_vertex;
@@ -9253,7 +9260,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     }
     // A source rectangle has one depth/sample owner across both triangles.
     // General strips/fans retain original triangle order for composition.
-    const auto step=(destination || exact || split_draws(look)) ? node.mesh->arity : draw_count;
+    const auto step=(snapshot_color || snapshot_depth || split_draws(look)) ? node.mesh->arity : draw_count;
     paint.count=step;
     unsigned pipeline_count=0;
     bool valid=true;
@@ -9301,8 +9308,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     using Topology=scene_source::WorldTopology;
     std::optional<HipSnapshotProjection> hip_bounds;
     if (path==WorldPath::model && sample.object.space==scene_source::WorldSpace::world &&
-        (sample.object.resource>>63)!=0 && pc.effect==pc_material::Effect::extrapolated_blend &&
-        destination && paint.count==3 && instances==1 &&
+        (sample.object.resource>>63)!=0 && (snapshot_color || snapshot_depth) &&
+        paint.count==3 && instances==1 &&
         (topology==Topology::triangles || topology==Topology::strip || topology==Topology::fan) &&
         HipSnapshotProjection::supports(state,program))
         hip_bounds.emplace(state,program);

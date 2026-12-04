@@ -938,8 +938,8 @@ void map_ordered_feedback() {
         {0xd304d020u,425}, // later primitive at equal Z
     };
     const auto interlock=g_gpu.map_ordered_pipeline;
-    need(at1VkDeviceHasOrderedFragmentInterlock(g_device) && interlock,
-         "map feedback fixture requires Vulkan ordered fragment support");
+    need(!at1VkDeviceHasOrderedFragmentInterlock(g_device) || interlock,
+         "a device advertising ordered fragment support must compile the map pipeline");
     for (const bool paletted:{false,true})
     for (const unsigned format:{PSMCT24,PSMCT32}) for (const unsigned zfmt:{PSMZ16,PSMZ16S}) {
         const bool series=paletted && format==PSMCT32 && zfmt==PSMZ16S;
@@ -1006,7 +1006,7 @@ void map_ordered_feedback() {
             SC.gen->depth_owner->exact_float_view=false;
             hw::scene_encode(enc,~0u);
             auto pixels=read(enc,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
-            if (ordered && paletted && format==PSMCT32 && zfmt==PSMZ16S)
+            if ((ordered || !interlock) && paletted && format==PSMCT32 && zfmt==PSMZ16S)
                 check_map_feedback_target_changes(item,pixels);
             return pixels;
         };
@@ -1027,14 +1027,16 @@ void map_ordered_feedback() {
         constexpr unsigned at=12+8*width;
         need(baseline.exact[at]==z && baseline.depth[at]==float(z)*depth_unit && baseline.color[at]==value,
              "independent map oracle for signed RGB, FB_ONLY and masked GEQUAL");
-        const auto actual=render_map(true);
-        need(actual.color==baseline.color && actual.exact==baseline.exact,
-             "map interlock preserves every RGBA8 and raw integer depth bit");
-        need(std::ranges::equal(actual.depth,baseline.depth,[](float a,float b) {
-            return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
-        }),"map interlock preserves every D32 bit");
+        if (interlock) {
+            const auto actual=render_map(true);
+            need(actual.color==baseline.color && actual.exact==baseline.exact,
+                 "map interlock preserves every RGBA8 and raw integer depth bit");
+            need(std::ranges::equal(actual.depth,baseline.depth,[](float a,float b) {
+                return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
+            }),"map interlock preserves every D32 bit");
+        }
         std::cout<<"PASS modeled map signed overlap/FB_ONLY RGBA8 D32 R32, format="<<format
-            <<" z="<<zfmt<<" psmt4="<<paletted<<" meshes="<<meshes<<'\n';
+            <<" z="<<zfmt<<" psmt4="<<paletted<<" meshes="<<meshes<<" interlock="<<bool(interlock)<<'\n';
     }
     g_gpu.map_ordered_pipeline=interlock;
 }
@@ -1305,6 +1307,22 @@ void hip_snapshot_bounds() {
     const auto winding_candidate=render_model(hip);
     need(depth_equal(winding_candidate,winding_baseline),
         "HiP winding preserves exact overlap");
+    auto back_faces=std::make_shared<scene_source::WorldGeometry>(*geometry);
+    for (unsigned at=0;at<back_faces->count;at+=3)
+        std::swap(back_faces->vertices[at+1],back_faces->vertices[at+2]);
+    auto back_model=model,back_hip=hip;
+    back_model.source.geometry=back_hip.source.geometry=back_faces;
+    back_model.source.resource=back_model.source.instance=106;
+    back_hip.source.resource=(1ull<<63)|107;back_hip.source.instance=107;
+    need(depth_equal(render_model(back_model),without_model) && depth_equal(render_model(back_hip),without_model),
+        "back-facing model triangles preserve both attachments");
+    auto strip_winding=std::make_shared<scene_source::WorldModelState>(*winding);
+    strip_winding->program=1;
+    strip_model.source.program=strip_hip.source.program=strip_winding;
+    const auto strip_winding_reference=render_model(strip_model);
+    need(depth_equal(render_model(strip_hip),strip_winding_reference) &&
+         strip_winding_reference.depth[accepted]==200*depth_unit,
+        "lit triangle strip honors alternating winding and still reaches the attachment");
     auto edge=std::make_shared<scene_source::WorldModelState>(*program);
     edge->clip={1,0,0,2040}; // the left vertices sit on the model clip threshold
     model.source.program=hip.source.program=edge;
