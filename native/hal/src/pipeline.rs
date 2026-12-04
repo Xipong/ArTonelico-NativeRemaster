@@ -4,7 +4,7 @@ use crate::ffi::*;
 use crate::*;
 use ash::vk::{self, TaggedStructure};
 use naga::back::{spv, PipelineConstants};
-use std::{collections::BTreeMap, ffi::CString, ptr};
+use std::{collections::BTreeMap, ffi::CString, ptr, sync::OnceLock};
 
 type ShaderBindings = Vec<(u32, At1HalBindGroupLayoutEntry)>;
 type UsedBindings = Vec<(usize, Vec<usize>)>;
@@ -16,7 +16,7 @@ struct ShaderEntry {
     // Owned by the caller's WGSL module. On a device without maintenance5,
     // each specialized entry also caches its native shader module, avoiding
     // repeated driver-object creation for fixed-function pipeline variants.
-    spirv: Mutex<BTreeMap<StageConstants, Arc<ShaderBinary>>>,
+    spirv: Mutex<BTreeMap<StageConstants, Arc<OnceLock<Result<Arc<ShaderBinary>, String>>>>>,
 }
 struct ShaderBinary {
     words: Box<[u32]>,
@@ -1190,12 +1190,20 @@ fn emit_stage(
         .map(|(name, value)| (name.clone(), value.to_bits()))
         .collect();
     key.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    // Serialize only identical WGSL entry owners. No queue/cache ownership lock
-    // is held, and failures reach callbacks after this guard has been dropped.
-    let mut cache = entry.spirv.lock();
-    if let Some(words) = cache.get(&key) {
-        return Ok(words.clone());
-    }
+    // The map publishes a compilation owner for exactly one specialization.
+    // Distinct variants of the same shader can compile concurrently; identical
+    // requests share the result, including a deterministic compilation error.
+    let variant = entry.spirv.lock().entry(key).or_default().clone();
+    variant
+        .get_or_init(|| compile_stage(shader, entry, constants))
+        .clone()
+}
+
+fn compile_stage(
+    shader: &ShaderModule,
+    entry: &ShaderEntry,
+    constants: &PipelineConstants,
+) -> Result<Arc<ShaderBinary>, String> {
     let mut binding_map = spv::BindingMap::new();
     // HAL descriptors use the shader's group/binding numbers without remapping.
     // The pipeline layout is validated before reaching this point; extra unused
@@ -1322,7 +1330,6 @@ fn emit_stage(
         words: words.into_boxed_slice(),
         module,
     });
-    cache.insert(key, binary.clone());
     Ok(binary)
 }
 fn pipeline_result(
@@ -1385,7 +1392,15 @@ pub unsafe extern "C" fn at1HalDeviceCreateComputePipeline(
             let info = vk::ComputePipelineCreateInfo::default()
                 .stage(stage)
                 .layout(layout.raw);
-            let cache = device.pipeline_cache.lock();
+            // The cache is immutable after setup and lives with this Device.
+            // Ordinary VkPipelineCache access is internally synchronized by
+            // Vulkan; holding the host mutex across compilation serializes
+            // otherwise independent worker jobs for no correctness benefit.
+            let cache = device
+                .pipeline_cache
+                .lock()
+                .as_ref()
+                .map_or(vk::PipelineCache::null(), |c| c.raw);
             if trace_vulkan_enabled() {
                 trace_vulkan(format_args!(
                     "begin vkCreateComputePipelines label={:?} entry={:?} words={} inline={}",
@@ -1395,13 +1410,11 @@ pub unsafe extern "C" fn at1HalDeviceCreateComputePipeline(
                     device.maintenance5
                 ));
             }
-            let result = device.raw.create_compute_pipelines(
-                cache.as_ref().map_or(vk::PipelineCache::null(), |c| c.raw),
-                &[info],
-                None,
-            );
-            trace_vulkan(format_args!("end vkCreateComputePipelines result={:?}", result));
-            drop(cache);
+            let result = device.raw.create_compute_pipelines(cache, &[info], None);
+            trace_vulkan(format_args!(
+                "end vkCreateComputePipelines result={:?}",
+                result
+            ));
             let raw = pipeline_result(&device, result)?;
             if let Some(label) = label_view(desc.label) {
                 device.debug_name(raw, &label);
@@ -1704,7 +1717,15 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
             if !color_formats.is_empty() {
                 info = info.color_blend_state(&blend);
             }
-            let cache = device.pipeline_cache.lock();
+            // The cache is immutable after setup and lives with this Device.
+            // Ordinary VkPipelineCache access is internally synchronized by
+            // Vulkan; holding the host mutex across compilation serializes
+            // otherwise independent worker jobs for no correctness benefit.
+            let cache = device
+                .pipeline_cache
+                .lock()
+                .as_ref()
+                .map_or(vk::PipelineCache::null(), |c| c.raw);
             if trace_vulkan_enabled() {
                 trace_vulkan(format_args!(
                     "begin vkCreateGraphicsPipelines label={:?} vs={:?} fs={:?} words={}/{} inline={} colors={:?} depth={:?}",
@@ -1718,13 +1739,11 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                     depth_format
                 ));
             }
-            let result = device.raw.create_graphics_pipelines(
-                cache.as_ref().map_or(vk::PipelineCache::null(), |c| c.raw),
-                &[info],
-                None,
-            );
-            trace_vulkan(format_args!("end vkCreateGraphicsPipelines result={:?}", result));
-            drop(cache);
+            let result = device.raw.create_graphics_pipelines(cache, &[info], None);
+            trace_vulkan(format_args!(
+                "end vkCreateGraphicsPipelines result={:?}",
+                result
+            ));
             let raw = pipeline_result(&device, result)?;
             if let Some(label) = label_view(desc.label) {
                 device.debug_name(raw, &label);
