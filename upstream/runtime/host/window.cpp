@@ -2394,7 +2394,7 @@ void show_speed() {
 }
 
 // PS2_PRESENT_LOG=1: once a second, how long the emulation thread waited per frame for the window thread (post_present: the
-// window thread is two pictures behind) and for the sound (pace), and how the window thread's time was spent (docs/speed.md).
+// ordered transport is full) and for the sound (pace), and how the window thread's time was spent (docs/speed.md).
 struct WaitLog {
     using Clock = std::chrono::steady_clock;
     bool on = std::getenv("PS2_PRESENT_LOG") != nullptr;

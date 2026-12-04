@@ -1675,14 +1675,11 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
     const bool hitch_on = hitch::on();
     const bool hitch_history_on = hitch_history::enabled();
     for (std::uint32_t n = 1; queue::render().peek(h, payload); ++n) {
-        // One native item can consume the entire host slice. Checking only
-        // every eighth message let six more expensive items cross a source
-        // or motion deadline before the host could present its ready image.
-        // Once the first item starts, return only between complete FIFO messages.
+        // One native item can consume the entire host slice. Check between
+        // every complete FIFO message so the single display deadline stays
+        // independent of source publication frequency.
         const auto now = n == 1 ? start : std::chrono::steady_clock::now();
         if (n > 1 && std::chrono::duration<double, std::milli>(now - start).count() >= budget_ms) return Rendered::busy;
-        // An atomic native draw can cross the source deadline even when it
-        // is the first item in the slice. Interpolation also has exact originals.
         bool presented = false;
         hitch::Clock::time_point step_start{};
         double step_cpu = 0;
