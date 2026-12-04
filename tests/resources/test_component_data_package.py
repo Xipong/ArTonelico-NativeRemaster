@@ -287,7 +287,9 @@ def test_native_player_writes_split_stream_and_verifies_physical_and_logical_byt
     monkeypatch.setattr(port, 'installed_stream_helper', lambda: streams)
     raw, tracks, compat = importer_fixture.invented_stream()
     stream_name = 'game-data/' + streams.COMPONENT_PATH
-    expected = {f'{stream_name}/{name}': content for name, content in (tracks | {streams.COMPAT_FILE: compat}).items()}
+    index = streams.track_catalog(streams.from_complement(compat))
+    expected = {f'{stream_name}/{name}': content for name, content in
+                (tracks | {streams.COMPAT_FILE: compat, streams.TRACK_CATALOG: index}).items()}
     archive = data / streams.COMPONENT_PATH
     before = {p.name: p.read_bytes() for p in archive.iterdir()}
     args = ['--player', '--project', case.project, '--runtime-source', case.runtime,
@@ -331,6 +333,7 @@ def test_native_player_writes_split_stream_and_verifies_physical_and_logical_byt
         ({stream_name: raw}, 'split STREAM.AFS binding mismatch'),
         ({stream_name: raw, **dict.fromkeys(expected)}, 'must ship split STREAM.AFS'),
         ({first: None}, 'split STREAM.AFS inventory mismatch'),
+        ({stream_name + '/' + streams.TRACK_CATALOG: index[::-1]}, 'track catalog differs'),
         ({compat_name: b'!' + compat[1:]}, 'complement SHA-256 mismatch'),
         ({first: b'!' + expected[first][1:]}, 'do not reconstruct the retail STREAM.AFS digest'),
     ):
@@ -381,7 +384,7 @@ def test_player_exports_both_virtual_extents_and_verifies_rpk(component, disc, m
     record = receipt['provenance']['game_data']['files']
     assert record == {'game-data/' + r['path']: {'size': r['size'], 'sha256': r['sha256']} for r in local['files']}
     _, tracks, _ = importer_fixture.invented_stream()
-    stream_names = {'game-data/' + streams.COMPONENT_PATH + '/' + name for name in (*tracks, streams.COMPAT_FILE)}
+    stream_names = {'game-data/' + streams.COMPONENT_PATH + '/' + name for name in (*tracks, streams.COMPAT_FILE, streams.TRACK_CATALOG)}
     assert set(record) == (original_files.keys() - absent) | expected.keys() | stream_names
     args.game_data = extracted / 'game-data'
     assert port.prepare(args)[1]['provenance']['game_data']['files'] == record

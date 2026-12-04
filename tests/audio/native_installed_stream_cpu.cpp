@@ -60,7 +60,7 @@ int main(int argc, char **argv) {
         names.emplace_back(name);
         return open(installed / name);
     }, size, read_file);
-    assert(names.size() == 122 && names.front() == music::compatibility_file);
+    assert(names.size() == 122 && names.front() == music::track_catalog);
 
     std::vector<char> baseline((1 << 20) + 37), candidate(baseline.size());
     std::array<char, 8 * 121 + 16> table{};
@@ -86,7 +86,7 @@ int main(int argc, char **argv) {
     refuses([&] {
         const music::Bank<File> corrupt([&](std::string_view name) {
             auto file = open(installed / name);
-            file.corrupt = name == music::compatibility_file;
+            file.corrupt = name == music::track_catalog;
             return file;
         }, size, read_file);
     });

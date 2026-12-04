@@ -466,3 +466,20 @@ def test_validate_cli_bounds_the_number_of_installation_problems(disc, tmp_path,
     error = _validate_cli(out, monkeypatch, capsys)
     assert 0 < error.count('unexpected component') < len(extras)
     assert 'more' in error and all(extra.is_file() for extra in extras)
+
+
+@pytest.mark.parametrize('disc', ['split-stream'], indirect=True)
+def test_previous_soundtrack_gains_native_cue_catalog_without_reimport(disc, tmp_path):
+    iso, _, _ = disc
+    root = tmp_path / 'installed'
+    cd.build_component_data(iso, root)
+    iso.unlink()
+    music = root / cd.streams.COMPONENT_PATH
+    catalog = music / cd.streams.TRACK_CATALOG
+    expected = catalog.read_bytes()
+    tracks = {path: (path.stat().st_ino, path.stat().st_mtime_ns) for path in music.glob('*.adx')}
+    catalog.unlink()
+    assert cd.streams.upgrade_catalog(music) == cd.streams.upgrade_catalog(music)
+    assert catalog.read_bytes() == expected
+    assert all(identity == (p.stat().st_ino, p.stat().st_mtime_ns) for p, identity in tracks.items())
+    assert cd.validate_component_data_dir(root)

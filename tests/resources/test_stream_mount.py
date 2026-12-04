@@ -81,3 +81,42 @@ int main(int argc,char **argv) {
     subprocess.run([*raw_args,'refuse'],check=True)
     track = next(bank.glob('*.adx')); track.rename(tmp_path/'removed-track');track.symlink_to(tmp_path/'removed-track')
     subprocess.run([*args,'refuse'],check=True)
+
+
+def test_ordinal_opens_installed_track_with_only_a_cue_catalog(tmp_path):
+    path = 'audio/STREAM/STREAM.AFS'
+    bank = tmp_path / path
+    bank.mkdir(parents=True)
+    catalog = bytearray()
+    for member in range(121):
+        name = f'track{member:03}.adx'
+        payload = bytes([member]) * (member + 1)
+        (bank / name).write_bytes(payload)
+        catalog.extend(struct.pack('<I32s', len(payload), name.encode('ascii')))
+    (bank / 'tracks.at1').write_bytes(catalog)
+    layout = tmp_path / 'disc.at1layout'
+    start, size = 1895225344, 703291392
+    layout.write_text(f'AT1LAY01\n{start+size}\t{"0"*64}\n'
+                      f'0\t{start}\t{"0"*64}\t_disc/gap-0.bin\n'
+                      f'{start}\t{size}\ted962ae86c218cc2dfa572e029557d144a1079f6e95eb4d1ac5fd3a0853a1def\t{path}\n')
+    unit = tmp_path / 'music.cpp'
+    unit.write_text('''#include "at1_game_data_layout.hpp"
+#include <cassert>
+int main(int argc, char **argv) {
+    ps2::at1::data::Layout game;
+    std::string error;
+    if (argc == 3) { assert(!game.open(argv[1], error)); return 0; }
+    assert(game.open(argv[1], error));
+    for (unsigned member = 0; member < 121; ++member) {
+        assert(game.stream_member_size(member) == member + 1);
+        unsigned char last{};
+        game.read_stream_member(member, member, &last, 1);
+        assert(last == member);
+    }
+}''')
+    exe = tmp_path / 'check'
+    subprocess.run(['g++', '-std=c++20', '-I', ROOT/'native', unit, ROOT/'native/at1_game_data_layout.cpp',
+                    '-o', exe], check=True)
+    subprocess.run([exe, layout], check=True)
+    (bank / 'track037.adx').write_bytes(b'bad length')
+    subprocess.run([exe, layout, 'reject'], check=True)
