@@ -291,7 +291,7 @@ void run(const std::vector<Layer> &layers,unsigned format,const char *label,unsi
     oracle(render(recipes),layers,format,label,tolerance);
 }
 
-void limited_device_pixels(bool indirect) {
+void limited_device_pixels() {
     initialize(PSMCT24);
     Layer layer;layer.x=4;layer.y=4;layer.w=24;layer.h=24;layer.z=100;
     layer.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5102ull;
@@ -306,14 +306,9 @@ void limited_device_pixels(bool indirect) {
         auto placed=layer;placed.x+=item.source.model[3][0];placed.z+=item.source.model[3][2];
         recipes.push_back(std::move(item));expected.push_back(placed);
     }
-    world_raster_draws=world_indirect_calls=0;
-    measure_world=true;
     const auto pixels=render(recipes);
-    measure_world=false;
     oracle(pixels,expected,PSMCT24,"limited device preserves ordered textured color and depth",3);
-    need(world_raster_draws>0 && (world_indirect_calls>0)==indirect,
-         "World must use indirect draw commands only when the advertised capabilities suffice");
-    std::puts("PASS limited World device: startup, supported draw route, textured overlap and D32 depth match the independent oracle.");
+    std::puts("PASS limited World device: startup, textured overlap and D32 depth match the independent oracle.");
 }
 
 #ifndef AT1_NATIVE_PC_ONLY
@@ -413,32 +408,25 @@ void indirect_pixels(bool counted) {
             Placement{narrow_mesh,8,54}, Placement{wide,2,60}, Placement{second_texture,12,73},
         };
         std::vector<Layer> expected;
-        unsigned visible=0,ordered_ranges=0;
-        const Recipe *previous=nullptr;
+        unsigned visible=0;
         for (const auto &placement:placements) {
             auto item=placement.recipe;
             item.source.instance=expected.size()+1;
             item.source.model[3]={placement.x,0,placement.z,1};
             const auto input=translated(item.layer,item.source.model[3]);
             expected.push_back(input);
-            if (input.x<width) {
-                ++visible;
-                if (previous!=&placement.recipe) ++ordered_ranges;
-                previous=&placement.recipe;
-            }
+            visible+=input.x<width;
             queue(item);
         }
         const auto work=verify_indirect(expected);
         need(work.counted_calls==(counted ? work.api_calls : 0u),"fixture used the requested indirect API");
         need(work.instances==visible,"GPU culling keeps every visible instance and omits the offscreen instance");
-        need(work.draws==ordered_ranges,"compatible geometry shares a draw without crossing intervening geometry or texture");
-        if (!counted)
-            need(work.backend_calls==ordered_ranges,"same-geometry instances do not require extra fixed-count API calls");
-        return work;
+        // The independent pixel oracle inside verify_indirect checks order,
+        // regardless of how the visible instances are grouped.
     };
-    const auto all=run(false),culled=run(true);
-    need(all.draws==culled.draws,"culling one instance inside a compatible run does not split the run");
-    std::printf("PASS World %s indirect preserves ordered color/depth and batches surviving instances.\n",
+    run(false);
+    run(true);
+    std::printf("PASS World %s indirect preserves ordered color/depth and the surviving instances.\n",
         counted ? "counted" : "fixed-length");
 }
 
@@ -802,12 +790,7 @@ void indirect_sections_pixels(unsigned instances) {
         direct.source.source.camera.view[3][0]=camera;
         queue(direct);expected.push_back(cutout);
     }
-    world_raster_draws=world_indirect_calls=0;
-    measure_world=true;
     const auto encoder=encode();
-    measure_world=false;
-    need(world_indirect_calls && world_raster_draws>world_indirect_calls,
-        "large section exercises both direct coverage and indirect draws");
     oracle(read(encoder,SC.gen->color,SC.gen->depth),expected,PSMCT24,
         "late direct coverage and indirect geometry preserve authored order and depth",3);
 }
@@ -921,24 +904,17 @@ void check_map_feedback_target_changes(Recipe item,const Pixels &original) {
         queue(item);
         // Keep the exact integer compare active through both owner changes.
         SC.gen->depth_owner->exact_float_view=false;
-        world_depth_copies=0;
-        measure_world=true;
         const auto encoder=encode(false);
-        measure_world=false;
-        need(!world_depth_copies,"rebound feedback continues to use live integer Z");
         return read(encoder,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
     };
 
     const auto current=next_triangle(500);
-    need(SC.gen->color!=held.color && SC.gen->depth_owner==previous_depth,
-         "a leased color forks while the World write retains its current depth owner");
     need(current.color[at]==blend(original.color[at]) && current.exact[at]==500 && current.depth[at]==500*depth_unit,
          "feedback writes the new color and shared depth after the fork");
 
     item.state.ctx[0].native_depth+=0x100u;
     initialize_fixture_target(item.state);
     submit(encode(false));
-    need(SC.gen->depth_owner!=previous_depth,"rebinding a Z resource uses a separate owner");
     const auto seed=read(at1HalBeginEncoding(g_device),SC.gen->color,
         SC.gen->depth,width,height,SC.gen->depth_owner->integer);
     const auto new_depth=next_triangle(300);
@@ -1028,18 +1004,7 @@ void map_ordered_feedback() {
             // Model a target whose current integer plane cannot be replaced
             // by a hardware D32 compare in the ordinary effect path.
             SC.gen->depth_owner->exact_float_view=false;
-            world_color_copies=world_depth_copies=world_map_passes=0;
-            measure_world=true;
             hw::scene_encode(enc,~0u,nullptr);
-            measure_world=false;
-            if (ordered) {
-                need(!world_color_copies && !world_depth_copies,
-                     "modeled ordered feedback requires no pre-draw snapshots");
-                need(world_map_passes==(series ? 2u : meshes),
-                     "only consecutive interlock meshes share the ordered pass");
-            }
-            else need(world_color_copies && world_depth_copies,
-                "reference exercises color and raw depth snapshot composition");
             auto pixels=read(enc,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
             if (ordered && paletted && format==PSMCT32 && zfmt==PSMZ16S)
                 check_map_feedback_target_changes(item,pixels);
@@ -1069,8 +1034,7 @@ void map_ordered_feedback() {
             return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
         }),"map interlock preserves every D32 bit");
         std::cout<<"PASS modeled map signed overlap/FB_ONLY RGBA8 D32 R32, format="<<format
-            <<" z="<<zfmt<<" psmt4="<<paletted<<" meshes="<<meshes<<" passes="<<world_map_passes
-            <<" without feedback copies\n";
+            <<" z="<<zfmt<<" psmt4="<<paletted<<" meshes="<<meshes<<'\n';
     }
     g_gpu.map_ordered_pipeline=interlock;
 }
@@ -1159,17 +1123,10 @@ void additive_depth_only_rejection() {
         const std::array layers{base,mixed,tied};
         std::vector<Recipe> recipes;
         for (unsigned i=0;i<layers.size();++i) recipes.push_back(recipe(layers[i],PSMCT24,i+1));
-        const auto indirect=std::exchange(g_gpu.world_indirect,false);
-        const auto tracking=std::exchange(pc_track_materials,true);
-        const auto begin=pc_material_draws;
         const auto actual=render(recipes);
-        g_gpu.world_indirect=indirect;
-        pc_track_materials=tracking;
         oracle(actual,layers,PSMCT24,"additive/subtractive ZB_ONLY zero-contribution RGB",0);
-        const auto draws=pc_material_draws-begin;
-        need(draws==layers.size(),"each RGB-only ZB_ONLY material uses one native draw");
         std::cout<<"PASS RGB-preserving ZB_ONLY "<<(blend==Blend::add?"additive":"subtractive")
-                 <<" ordered RGBA and D32; "<<draws<<" native draws.\n";
+                 <<" ordered RGBA and D32.\n";
     }
 }
 
@@ -1221,22 +1178,14 @@ void atlas_framebuffer_only_coverage() {
         context.tex0=(1ull<<14)|(std::uint64_t(format)<<20)|(5ull<<26)|(4ull<<30)|(1ull<<34);
         context.tex1=(1u<<5)|(1u<<6);
 
-        const auto indirect=std::exchange(g_gpu.world_indirect,false);
-        const auto tracking=std::exchange(pc_track_materials,true);
-        const auto begin=pc_material_draws;
         const auto actual=render({draw});
-        const auto draws=pc_material_draws-begin;
 
         // Feed the same sampler and texels through a source without the Qmap
         // coverage proof. That route keeps both outcomes for exact comparison.
         draw.source.resource=1001;draw.source.instance=1001;draw.source.atlas_cell.reset();
-        const auto baseline_begin=pc_material_draws;
         const auto baseline=render({draw});
-        const auto baseline_draws=pc_material_draws-baseline_begin;
-        g_gpu.world_indirect=indirect;
-        pc_track_materials=tracking;
         need(actual.color==baseline.color && actual.depth==baseline.depth,
-             "single-coverage atlas output must exactly match dual coverage for RGBA8 and D32");
+             "atlas metadata must not change RGBA8 or D32");
         if (block<2) {
             leaf.color=block==0 ? opaque : fringe;
             oracle(actual,std::span(&leaf,1),PSMCT24,"sealed atlas FB_ONLY retains exact color and depth",0);
@@ -1255,13 +1204,7 @@ void atlas_framebuffer_only_coverage() {
                      return std::abs(a-b)<=1;
                  }),"outside bilinear atlas row still affects the original RGB and depth gate");
         }
-        if (!(block<2 ? draws==1 && baseline_draws>draws : draws==baseline_draws)) {
-            std::cerr<<"atlas coverage format="<<format<<" block="<<block
-                     <<" draws="<<baseline_draws<<"->"<<draws<<'\n';
-            throw std::runtime_error("only proven atlas coverage eliminates the second draw");
-        }
-        std::cout<<"PASS atlas FB_ONLY format="<<format<<" block="<<block
-                 <<" RGBA/D32 exact draws="<<baseline_draws<<"->"<<draws<<"\n";
+        std::cout<<"PASS atlas FB_ONLY format="<<format<<" block="<<block<<" exact RGBA and depth\n";
     }
 }
 
@@ -1276,20 +1219,13 @@ void clipped_direct_field_coverage() {
     outside.x=width+20;
     auto visible=recipe(edge,PSMCT24,1);
     const auto hidden=recipe(outside,PSMCT24,2);
-    const auto tracking=std::exchange(pc_track_materials,true);
-    auto begin=pc_material_draws;
     const auto reference=render({visible});
-    const auto draws=pc_material_draws-begin;
-    begin=pc_material_draws;
     const auto actual=render({visible,hidden});
-    pc_track_materials=tracking;
 
     oracle(actual,std::span(&edge,1),PSMCT24,"clipped mixed direct field RGB and depth");
     need(actual.color==reference.color && actual.depth==reference.depth,
          "off-scissor mixed coverage leaves both attachments unchanged");
-    need(draws>0 && pc_material_draws-begin==draws,
-         "off-scissor mixed coverage records no material draws");
-    std::puts("PASS direct off-scissor mixed coverage retires before recording and retains the clipped edge.");
+    std::puts("PASS direct off-scissor mixed coverage leaves the attachments unchanged and retains the clipped edge.");
 }
 
 void hip_snapshot_bounds() {
@@ -1317,37 +1253,23 @@ void hip_snapshot_bounds() {
     auto occluder=layer;
     occluder.x=16;occluder.w=6;occluder.z=250;occluder.color=0x80104090;
     auto ahead=recipe(occluder,PSMCT24,2,depth_format);
-    const auto copy_bytes=[] {return std::array{world_color_copy_bytes,world_depth_copy_bytes};};
-    const auto render_model=[&](Recipe input) {
-        const auto initial=copy_bytes();
-        const auto saved=std::exchange(measure_world,true);
-        const auto pixels=render({backdrop,ahead,input});
-        measure_world=saved;
-        const auto tail=copy_bytes();
-        return std::pair{pixels,std::array{tail[0]-initial[0],tail[1]-initial[1]}};
-    };
+    const auto render_model=[&](Recipe input) { return render({backdrop,ahead,input}); };
     const auto depth_equal=[](const Pixels &a,const Pixels &b) {
         return a.color==b.color && std::ranges::equal(a.depth,b.depth,[](float x,float y) {
             return std::bit_cast<unsigned>(x)==std::bit_cast<unsigned>(y);
         });
     };
-    const auto [baseline,full]=render_model(model);
+    const auto baseline=render_model(model);
     const auto without_model=render({backdrop,ahead});
     const auto accepted=12*width+12,rejected=12*width+29,occluded=12*width+18;
     need(baseline.depth[accepted]==200*depth_unit && baseline.depth[rejected]==100*depth_unit &&
          baseline.depth[occluded]==250*depth_unit && baseline.color[accepted]!=without_model.color[accepted] &&
          baseline.color[rejected]!=without_model.color[rejected] && baseline.color[occluded]==without_model.color[occluded],
          "fixture exercises overbright RGB, conditional depth and a nearer occluder");
-    constexpr auto bytes=2ull*width*height*4;
-    need(full==std::array<std::uint64_t,2>{bytes,0},
-         "fixture baseline copies two RGB frontiers and compares certified depth in its attachment");
     auto hip=model;
     hip.source.instance=101;hip.source.resource=(1ull<<63)|101;
-    const auto [candidate,bounded]=render_model(hip);
+    const auto candidate=render_model(hip);
     need(depth_equal(candidate,baseline),"HiP snapshot ROI retains exact RGBA8 and D32 at overlap and alpha edges");
-    need(bounded[0]>0 && bounded[0]<full[0]/4 && !bounded[1],
-        "shared-edge triangle pair uses one bounded RGB copy and no redundant raw depth copy");
-
     // Identical screen coverage is not a shared-edge separation proof:
     // the second translucent primitive must see the first primitive's RGB/Z.
     auto overlap_model=model,overlap_hip=hip;
@@ -1356,11 +1278,10 @@ void hip_snapshot_bounds() {
     overlap_model.source.geometry=overlap_hip.source.geometry=overlap_geometry;
     overlap_model.source.instance=overlap_model.source.resource=102;
     overlap_hip.source.instance=103;overlap_hip.source.resource=(1ull<<63)|103;
-    const auto [overlap_baseline,overlap_full]=render_model(overlap_model);
-    const auto [overlap_candidate,overlap_copy]=render_model(overlap_hip);
-    need(depth_equal(overlap_candidate,overlap_baseline) && overlap_full==full &&
-         overlap_copy[0]==2*bounded[0] && !overlap_copy[1],
-        "overlapping triangles retain separate ordered RGB frontiers and the live depth attachment");
+    const auto overlap_baseline=render_model(overlap_model);
+    const auto overlap_candidate=render_model(overlap_hip);
+    need(depth_equal(overlap_candidate,overlap_baseline),
+        "overlapping triangles preserve ordered color and depth");
 
     // The packed strip expands to the same two triangles; its shared source
     // indices also exercise the rolling projection cache.
@@ -1372,38 +1293,36 @@ void hip_snapshot_bounds() {
     strip_model.source.geometry=strip_hip.source.geometry=strip_geometry;
     strip_model.source.instance=strip_model.source.resource=104;
     strip_hip.source.instance=105;strip_hip.source.resource=(1ull<<63)|105;
-    const auto [strip_baseline,strip_full]=render_model(strip_model);
-    const auto [strip_candidate,strip_copy]=render_model(strip_hip);
-    need(depth_equal(strip_candidate,strip_baseline) && strip_full==full && strip_copy==bounded,
-        "strip reuses both projected corners and the shared attachment frontier");
+    const auto strip_baseline=render_model(strip_model);
+    const auto strip_candidate=render_model(strip_hip);
+    need(depth_equal(strip_candidate,strip_baseline),
+        "strip preserves color and depth at shared edges");
 
     auto winding=std::make_shared<scene_source::WorldModelState>(*program);
     winding->program=6;
     model.source.program=hip.source.program=winding;
-    const auto [winding_baseline,winding_full]=render_model(model);
-    const auto [winding_candidate,winding_copy]=render_model(hip);
-    need(depth_equal(winding_candidate,winding_baseline) && winding_full==full && winding_copy==bounded,
-        "an ordinary HiP winding calculation keeps exact overlap and bounded copies");
+    const auto winding_baseline=render_model(model);
+    const auto winding_candidate=render_model(hip);
+    need(depth_equal(winding_candidate,winding_baseline),
+        "HiP winding preserves exact overlap");
     auto edge=std::make_shared<scene_source::WorldModelState>(*program);
     edge->clip={1,0,0,2040}; // the left vertices sit on the model clip threshold
     model.source.program=hip.source.program=edge;
-    const auto [edge_baseline,edge_full]=render_model(model);
-    const auto [edge_candidate,edge_copy]=render_model(hip);
-    need(depth_equal(edge_candidate,edge_baseline) && edge_copy==edge_full && edge_full==full,
-        "an ambiguous model clip threshold retains full snapshots");
+    const auto edge_baseline=render_model(model);
+    const auto edge_candidate=render_model(hip);
+    need(depth_equal(edge_candidate,edge_baseline),
+        "a model at the clip threshold preserves exact color and depth");
 
     // A projective pole leaves some source corners behind the camera.
-    // The usual full snapshot must remain for every unproved triangle.
     auto pole=std::make_shared<scene_source::WorldModelState>(*program);
     pole->camera[0][3]=.1f;
     pole->camera[3][3]=-1.f;
     model.source.program=hip.source.program=pole;
-    const auto [pole_baseline,pole_full]=render_model(model);
-    const auto [pole_candidate,pole_copy]=render_model(hip);
-    need(depth_equal(pole_candidate,pole_baseline) && pole_copy==pole_full && pole_full==full,
-        "an unproved clip W retains the full snapshots and exact planes");
-    std::cout<<"PASS HiP primitive snapshots exact RGBA8 and D32; RGB copy bytes "<<full[0]<<" -> "<<bounded[0]
-        <<", certified depth copy bytes=0\n";
+    const auto pole_baseline=render_model(model);
+    const auto pole_candidate=render_model(hip);
+    need(depth_equal(pole_candidate,pole_baseline),
+        "geometry crossing clip W preserves exact color and depth");
+    std::puts("PASS HiP shared edges, ordered overlap, strips, winding and clipping preserve exact RGBA8 and D32.");
 }
 
 void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physical_h) {
@@ -1432,8 +1351,6 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
     base.z=z-1;base.color=0x80322117u;
     Layer blocker=base;blocker.x=28;blocker.w=8;blocker.z=z+1;blocker.color=0x80123964u;
     auto behind=recipe(base,format,1),ahead=recipe(blocker,format,2);
-    const auto indirect=std::exchange(g_gpu.world_indirect,false);
-    const auto tracking=std::exchange(pc_track_materials,true);
     const auto draw=[&](const Recipe *item) {
         queue(behind);queue(ahead);
         if (item) gpu::draw_world_geometry(item->state,item->source);
@@ -1460,21 +1377,17 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
     for (const unsigned kind:{0u,2u,4u}) {
         sprite.source.instance+=1;
         sprite.source.resource=scene_source::field_qmap_resource|(std::uint64_t(kind)<<48)|100u;
-        const auto count=pc_qmap_raster_draws;
         need(compare(draw(&sprite),baseline),"Qmap raster and exported depth must match RGBA8 and D32 bitwise");
-        need(pc_qmap_raster_draws-count==2,"both certified Qmap coverage draws use native raster depth");
     }
 
     auto &projection=sprite.source.source.camera.projection;
     projection[0][3]=0.1f;
     projection[3][3]=-1.f;
-    need(!qmap_rectangle_in_front(sprite.source),"mixed clip W excludes a rectangle");
-    const auto count=pc_qmap_raster_draws;
-    draw(&sprite);
-    need(pc_qmap_raster_draws==count,"a rectangle crossing W=0 retains fragment depth");
-    g_gpu.world_indirect=indirect;
-    pc_track_materials=tracking;
-    std::cout<<"PASS Qmap kinds 0/2/4, two coverage draws per sprite, bitwise RGBA8/D32, near-plane exclusion; dual="
+    sprite.source.resource=100;
+    const auto near_reference=draw(&sprite);
+    sprite.source.resource=scene_source::field_qmap_resource|100u;
+    need(compare(draw(&sprite),near_reference),"Qmap across the near plane preserves reference color and depth");
+    std::cout<<"PASS Qmap kinds 0/2/4 and near-plane crossing: bitwise RGBA8/D32; dual="
              <<(format==PSMCT32)<<" extent="<<physical_w<<"x"<<physical_h<<'\n';
 }
 

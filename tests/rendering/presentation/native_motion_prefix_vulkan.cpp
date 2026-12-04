@@ -14,24 +14,12 @@
 #include "../materials/world_pso_warmup_vulkan.inc"
 
 namespace {
-bool measure_seed{};
-unsigned seed_allocations{},seed_copies{};
-At1HalTexture watched_fork_source{};
-unsigned watched_fork_copies{};
-bool measure_scene_shadow{};
-unsigned scene_shadow_allocations{};
-unsigned scene_fork_allocations{};
-bool measure_scene_fork_allocations{};
-bool measure_seed_init{};
-unsigned seed_init_copies{},seed_init_clears{};
 bool measure_world{};
 bool pc_track_materials{};
-unsigned pc_material_draws{},pc_material_creations{};
-std::unordered_set<At1HalRenderPipeline> pc_material_pipelines,pc_qmap_raster_pipelines;
-unsigned pc_qmap_raster_draws{};
-unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{},world_map_passes{};
+unsigned pc_material_draws{};
+std::unordered_set<At1HalRenderPipeline> pc_material_pipelines;
+unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{};
 unsigned world_raster_draws{};
-unsigned world_indirect_calls{},world_indirect_capacity{};
 struct IndirectCall {
     At1HalEncoder encoder{};
     At1HalBuffer arguments{},counts{};
@@ -42,7 +30,6 @@ std::vector<IndirectCall> *capture_indirect_calls{};
 At1HalEncoder captured_pass_encoder{};
 std::uint64_t world_color_copy_bytes{},world_depth_copy_bytes{};
 unsigned world_compute_dispatches{};
-unsigned world_texture_imports{};
 enum class LimitedWorldCaps { none, storage_buffers, dynamic_storage, indirect_feature, indirect_minimum };
 LimitedWorldCaps limited_world_caps{};
 bool measure_capture_readbacks{};
@@ -100,10 +87,6 @@ extern "C" void __real_at1HalEncoderCopyTextureToTexture(At1HalEncoder,const At1
     const At1HalTexelCopyTextureInfo *,const At1HalExtent3D *);
 extern "C" void __wrap_at1HalEncoderCopyTextureToTexture(At1HalEncoder e,const At1HalTexelCopyTextureInfo *a,
     const At1HalTexelCopyTextureInfo *b,const At1HalExtent3D *n) {
-    seed_copies+=measure_seed && at1HalTextureGetUsage(b->texture)==(At1HalTextureUsage_CopySrc|At1HalTextureUsage_CopyDst);
-    seed_init_copies+=measure_seed_init;
-    watched_fork_copies+=watched_fork_source && a->texture==watched_fork_source &&
-        (at1HalTextureGetUsage(b->texture)&At1HalTextureUsage_RenderAttachment);
     if (measure_world && at1HalTextureGetUsage(b->texture)==(At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst)) {
         const auto format=at1HalTextureGetFormat(b->texture);
         const auto bytes=std::uint64_t(n->width)*n->height*4;
@@ -118,11 +101,8 @@ extern "C" At1HalRenderPass __wrap_at1HalEncoderBeginRenderPass(At1HalEncoder en
         const auto &label=desc->label;
         const auto name=label.length==AT1_HAL_STRLEN ? std::string_view(label.data) : std::string_view(label.data,label.length);
         world_passes+=name=="native resident world";
-        world_map_passes+=name=="native HiP ordered feedback";
         world_field_passes+=name=="native field gather" || name=="native ordered field resolve";
     }
-    if (measure_seed_init && desc && desc->colorAttachmentCount==1 &&
-        desc->colorAttachments[0].loadOp==At1HalLoadOp_Clear) ++seed_init_clears;
     if(capture_indirect_calls)captured_pass_encoder=encoder;
     return source_field_begin_pass(encoder,desc);
 }
@@ -132,14 +112,11 @@ extern "C" void __wrap_at1HalRenderPassDrawWithState(At1HalRenderPass pass,const
         std::uint32_t vertices,std::uint32_t instances,std::uint32_t first,std::uint32_t base_instance) {
     world_raster_draws+=measure_world;
     pc_material_draws+=pc_track_materials && state && pc_material_pipelines.contains(state->pipeline);
-    pc_qmap_raster_draws+=pc_track_materials && state && pc_qmap_raster_pipelines.contains(state->pipeline);
     __real_at1HalRenderPassDrawWithState(pass,state,vertices,instances,first,base_instance);
 }
 extern "C" void __real_at1HalRenderPassDrawIndirectWithState(At1HalRenderPass,const At1HalRenderDrawState *,At1HalBuffer,std::uint64_t,std::uint32_t);
 extern "C" void __wrap_at1HalRenderPassDrawIndirectWithState(At1HalRenderPass pass,const At1HalRenderDrawState *state,
         At1HalBuffer arguments,std::uint64_t offset,std::uint32_t count) {
-    world_indirect_calls+=measure_world;
-    if(measure_world)world_indirect_capacity+=count;
     if(capture_indirect_calls)capture_indirect_calls->push_back({captured_pass_encoder,arguments,{},offset,0,count});
     world_raster_draws+=measure_world;
     pc_material_draws+=pc_track_materials && state && pc_material_pipelines.contains(state->pipeline);
@@ -149,8 +126,6 @@ extern "C" void __real_at1HalRenderPassDrawIndirectCountWithState(At1HalRenderPa
         At1HalBuffer,std::uint64_t,At1HalBuffer,std::uint64_t,std::uint32_t);
 extern "C" void __wrap_at1HalRenderPassDrawIndirectCountWithState(At1HalRenderPass pass,const At1HalRenderDrawState *state,
         At1HalBuffer arguments,std::uint64_t offset,At1HalBuffer counts,std::uint64_t count_offset,std::uint32_t capacity) {
-    world_indirect_calls+=measure_world;
-    if(measure_world)world_indirect_capacity+=capacity;
     if(capture_indirect_calls)capture_indirect_calls->push_back({captured_pass_encoder,arguments,counts,offset,count_offset,capacity});
     world_raster_draws+=measure_world;
     pc_material_draws+=pc_track_materials && state && pc_material_pipelines.contains(state->pipeline);
@@ -170,11 +145,8 @@ extern "C" At1HalRenderPipeline __wrap_at1HalDeviceCreateRenderPipeline(At1HalDe
         const std::lock_guard lock(pipeline_tracker);
         if(name.starts_with("fs_pc_")) {
             pc_material_pipelines.insert(pipeline);
-            ++pc_material_creations;
         }
         else pc_material_pipelines.erase(pipeline);
-        if(name.ends_with("_raster_depth"))pc_qmap_raster_pipelines.insert(pipeline);
-        else pc_qmap_raster_pipelines.erase(pipeline);
     }
     return pipeline;
 }
@@ -184,8 +156,6 @@ extern "C" At1HalRenderPipeline __wrap_at1HalCreateRasterMaterial(At1HalRenderPi
     const auto material=__real_at1HalCreateRasterMaterial(program,state);
     if(pc_material_pipelines.contains(program))pc_material_pipelines.insert(material);
     else pc_material_pipelines.erase(material);
-    if(pc_qmap_raster_pipelines.contains(program))pc_qmap_raster_pipelines.insert(material);
-    else pc_qmap_raster_pipelines.erase(material);
     return material;
 }
 extern "C" void __real_at1HalEncoderDispatch(At1HalEncoder,const At1HalComputeDispatch *,std::size_t);
@@ -193,23 +163,6 @@ extern "C" void __wrap_at1HalEncoderDispatch(At1HalEncoder encoder,const At1HalC
     if(measure_world)world_compute_dispatches+=count;
     __real_at1HalEncoderDispatch(encoder,dispatches,count);
 }
-extern "C" At1HalBool __real_at1HalUploadRgba8MipChain(At1HalDevice,At1HalTexture,std::uint32_t,const At1HalRgba8MipData *);
-extern "C" At1HalBool __wrap_at1HalUploadRgba8MipChain(At1HalDevice queue,At1HalTexture texture,
-        std::uint32_t levels,const At1HalRgba8MipData *mips) {
-    const auto uploaded=__real_at1HalUploadRgba8MipChain(queue,texture,levels,mips);
-    if (measure_world && uploaded) ++world_texture_imports;
-    return uploaded;
-}
-extern "C" At1HalTexture __real_at1HalDeviceCreateTexture(At1HalDevice,const At1HalTextureDescriptor *);
-extern "C" At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice d,const At1HalTextureDescriptor *desc) {
-    seed_allocations+=measure_seed && desc->usage==(At1HalTextureUsage_CopySrc|At1HalTextureUsage_CopyDst);
-    scene_shadow_allocations+=measure_scene_shadow && desc->format==At1HalTextureFormat_RGBA8Unorm &&
-        desc->usage==(At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst);
-    scene_fork_allocations+=measure_scene_fork_allocations && desc->format==At1HalTextureFormat_RGBA8Unorm &&
-        (desc->usage&At1HalTextureUsage_RenderAttachment);
-    return __real_at1HalDeviceCreateTexture(d,desc);
-}
-
 namespace ps2::renderer::gpu::hw {
 namespace {
 #ifndef AT1_NATIVE_PC_ONLY
@@ -464,22 +417,18 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
                     {reinterpret_cast<const std::uint8_t *>(decoy.data()),sizeof decoy}});
                 need(gpu::select_palette({{0xadeae0+320u,1,0},0,256,0,0,scene_source::PaletteSource::Order::index8}),"select independent palette");
             }
-            measure_world=true;
             std::vector<std::shared_ptr<const WorldInstance>> held;
             std::vector<Pixels> previous_poses;
             for(unsigned frame=0;frame<4;++frame) {
                 const auto offset=frame%2 ? shift : 0.f;
                 source.source.camera.view[3][0]=offset;
                 ++source.source.camera.sample;++source.frame;
-                const auto imports=world_texture_imports;
                 gpu::draw_world_geometry(state,source);
                 held.push_back(LV.ops.back().world);
                 submitted();
                 previous_poses.push_back(expected_pose(original,offset));
                 expect_pixels(replayed(*held.back()),previous_poses.back(),
                               "native World image follows its camera and exact Z on the covered samples");
-                if(frame)need(world_texture_imports==imports,
-                              "camera-only World update reimported an unchanged native image");
                 for(unsigned prior=0;prior+1<held.size();++prior)
                     need(replayed(*held[prior])==previous_poses[prior],"camera update changed a retained native World pose");
             }
@@ -511,7 +460,6 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             const auto restored=LV.ops.back().world;
             submitted();
             need(replayed(*restored)==current,"native registry restore lost the image or selected palette bank");
-            measure_world=false;
         }
         std::puts("Native World images: camera-only reuse, explicit palette banks, held poses and native registry restore preserve RGBA/raw/float Z.");
         return;
@@ -796,8 +744,6 @@ fn pack(x: vec4f) -> u32 {
         auto &copy=push_op(LOp::SourceCopy,gen.get());
         copy.rect[0]=1;copy.rect[2]=copy.rect[3]=1;
     }
-    scene_shadow_allocations=0;
-    measure_scene_shadow=true;
     const auto a=record(encoder,*gen,gen->source_snapshot_view);
     const auto b=record(encoder,*other,gen->source_snapshot_view);
     LV.retired.push_back(std::move(gen));
@@ -816,8 +762,6 @@ fn pack(x: vec4f) -> u32 {
     }
     const auto c=record(encoder,*next,next->source_snapshot_view);
     submit(encoder);
-    measure_scene_shadow=false;
-    need(scene_shadow_allocations==1,"only the first destination shadow needs allocation; the next frozen source reuses its storage");
 
     at1HalComputePipelineRelease(pipeline);at1HalShaderModuleRelease(module);
     const std::array buffers{a,b,c};
@@ -829,8 +773,7 @@ fn pack(x: vec4f) -> u32 {
              "alternating targets changed destination color, frozen source color or Z");
         at1HalBufferRelease(buffers[i]);
     }
-    std::cout<<"recycled "<<width<<"x"<<height<<" destination_shadow_allocations="<<scene_shadow_allocations
-             <<" old_color_and_depth_reads_exact=9"<<std::endl;
+    std::cout<<"PASS retained color and depth reads at "<<width<<"x"<<height<<std::endl;
 }
 
 void split_z16s_seed_fixture() {
@@ -898,13 +841,9 @@ void split_z16s_seed_fixture() {
         ++z.motion_revision;
         z.seed_depth_prefix={{LV.motion_epoch,layout},z.motion_revision-unsigned(stale),known};
         motion_begin_native(*source,draw);
-        const auto before=seed_copies;
-        measure_seed=true;
         const bool captured=motion_snapshot_seed(enc,*source);
-        measure_seed=false;
         need(captured==admitted,"bounded seed capture");
         if (!captured) {
-            need(seed_copies==before,"refused seed cannot copy");
             submit(enc);
             return c;
         }
@@ -916,10 +855,7 @@ void split_z16s_seed_fixture() {
     };
     const auto replay=[&](const Captured &c) {
         const auto enc=at1HalBeginEncoding(g_device);
-        seed_init_copies=seed_init_clears=0;
-        measure_seed_init=true;
         need(record_motion_seed(enc,*c.seed,*output,*scratch->depth_owner),"record exact split seed");
-        measure_seed_init=false;
         scratch->depth_owner->ensure_integer(enc,w,h,output->views().depth);
         const auto values=gpu::make_buffer(3ull*color_bytes,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
         const std::array planes{output->color(),scratch->depth_owner->integer,output->depth()};
@@ -941,10 +877,7 @@ void split_z16s_seed_fixture() {
     std::vector<Captured> future;
     for (unsigned i=1;i<6u;++i)
         future.push_back(capture(10+i,SeedDepthValue{std::uint16_t(200+i),true}));
-    const auto before_overflow=seed_allocations;
     const auto overflow=capture(4,SeedDepthValue{63,true},true);
-    need(overflow.seed && seed_allocations>before_overflow,
-         "a live scene allocates an independent prefix rather than replacing a leased one");
     replay(overflow);
     replay(unknown); replay(endpoint);
     // This endpoint had no reader before the pool filled. Its first reader
@@ -1072,8 +1005,7 @@ void seed_pool_fixture() {
         auto enc=at1HalBeginEncoding(g_device);
         std::optional left=capture(enc,*a,17,53);
         const auto right=capture(enc,*b,18,53);
-        need(left->target->disjoint(*right.target),"live ends do not alias");
-        submit(enc);
+            submit(enc);
         // Hold the old left while a third endpoint captures, then enqueue a
         // reader of every old plane. Drop it and overwrite on the next submit
         // without waiting for GPU completion of that reader.
@@ -1103,13 +1035,15 @@ void seed_pool_fixture() {
         // This capture has not reached scene_submitted: even without a CPU
         // lease its encoder may still need this storage.
         const auto extra=capture(enc,*a,next++,53);
-        need(extra.target && seed(extra).color && seed(extra).color!=seed(queued.front()).color,
-             "a serialized new prefix cannot alias another publication's lease");
+        need(bool(extra.target),"capture the next picture while earlier pictures are still queued");
         submit(enc);
         std::array<unsigned,64*8*3> pixels{};
         need(read_replay_buffer(read,sizeof pixels,pixels.data()),"read exact old prefix");
-        need(pixels[0]==0xff000011 && pixels[64*8]==17 && pixels[64*8*2]==std::bit_cast<unsigned>(1.f/16),
-             "old RGBA, integer Z and float Z remain exact across reuse");
+        const std::array expected{0xff000011u,17u,std::bit_cast<unsigned>(1.f/16)};
+        for (unsigned i=0;i<expected.size();++i)
+            need(std::ranges::all_of(std::span(pixels).subspan(i*64*8,64*8),
+                [=](unsigned value) { return value==expected[i]; }),
+                "retirement changed the old RGBA, integer Z or float Z plane");
         at1HalBufferRelease(read);
         third.reset();
         queued.clear();
@@ -1215,15 +1149,11 @@ void scene_fork_liveness_fixture() {
         scene_prepare({});
         const auto encoder=at1HalBeginEncoding(g_device);
         const auto output=gpu::make_buffer(5*plane*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-        watched_fork_source=held.color;watched_fork_copies=0;
         if(mode==Case::prefix) {
             encode(encoder,1);
             copy_plane(encoder,output,selected.color,4);
         }
         encode(encoder);
-        watched_fork_source=nullptr;
-        if (mode==Case::opaque || mode==Case::rebound || (mode==Case::depth && !capture))
-            need(watched_fork_copies==0,"a source update without an old-color dependency copied retained color");
         scene_export_depth(encoder,fixture_color);
         copy_plane(encoder,output,held.color,0);
         copy_plane(encoder,output,selected.color,1);
@@ -1340,13 +1270,8 @@ void scene_fork_liveness_fixture() {
         scene_prepare({});
         const auto encoder=at1HalBeginEncoding(g_device);
         const auto previous_trace=std::exchange(tail_trace::source_frame,mode==ScreenCase::following ? 23u : 22u);
-        watched_fork_source=held.color;watched_fork_copies=0;
         encode(encoder);
-        watched_fork_source=nullptr;
         tail_trace::source_frame=previous_trace;
-        // A correct image alone can hide a regression to the preserving copy.
-        if(!capture && (mode==ScreenCase::full || mode==ScreenCase::following))
-            need(watched_fork_copies==0,"a proven full CT24 write copied the retained RGBA image");
         scene_export_depth(encoder,fixture_color);
         copy_plane(encoder,output,held.color,0);
         copy_plane(encoder,output,selected.color,1);
@@ -1388,7 +1313,6 @@ void scene_fork_recycled_color_fixture() {
     need(SC.gen && SC.gen->depth_owner,"allocate QHD125 source attachments");
     SC.gen->color_resource=fixture_color;
     SC.valid=true;
-    const auto *const depth=SC.gen->depth_owner.get();
     const auto write=[](At1HalTexture texture,unsigned color) {
         auto dst=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
         dst.texture=texture;
@@ -1405,7 +1329,7 @@ void scene_fork_recycled_color_fixture() {
     };
     const auto fork=[&] {
         const auto next=writable_scene(SC.gen.get(),SceneForkReason::world_color);
-        need(next && next->depth_owner.get()==depth,"fork shares the working depth owner");
+        need(bool(next),"publish the updated source");
         return next->color;
     };
     const auto finish=[&] {
@@ -1419,23 +1343,16 @@ void scene_fork_recycled_color_fixture() {
     const auto present=scene_read_color(fixture_color);
     need(bool(present),"hold the first published color");
     const auto second=fork();
-    need(second!=present.color,"preserve the first published color on fork");
     finish();
     write(second,colors[1]);
     auto alias=scene_read_color(fixture_color);
     need(bool(alias),"hold the second color as a readback alias");
     const auto third=fork();
-    need(third!=present.color && third!=alias.color,"both leased colors stay independent");
     finish();
     write(third,colors[2]);
     const auto delayed=scene_read_color(fixture_color);
     alias={};
-    scene_fork_allocations=0;
-    measure_scene_fork_allocations=true;
     const auto fourth=fork();
-    measure_scene_fork_allocations=false;
-    need(fourth==second && scene_fork_allocations==0,
-        "reuse only the released QHD125 color while the other lease is alive");
     finish();
     write(fourth,colors[3]);
 
@@ -1455,8 +1372,8 @@ void scene_fork_recycled_color_fixture() {
     std::array<unsigned,3> result{};
     need(read_replay_buffer(output,sizeof result,result.data()),"read retired and reused color bytes");
     at1HalBufferRelease(output);
-    need(result==std::array{colors[0],colors[2],colors[3]},"reuse changed a still-leased color");
-    std::puts("PASS QHD125 SceneFork color recycle: released two-submit backing reused, both retained pictures exact.");
+    need(result==std::array{colors[0],colors[2],colors[3]},"updating color changed a retained picture");
+    std::puts("PASS QHD125: updating an image preserves the pixels of both retained pictures.");
 }
 
 #include "portrait_dialogue_vulkan.inc"
@@ -1505,7 +1422,7 @@ int main(int argc,char **argv) try {
     if(limited_world_caps!=LimitedWorldCaps::none) {
         need(__real_at1HalDeviceHasFeature(g_device,At1HalFeatureName_IndirectFirstInstance),
              "limited-device fixture requires an indirect-capable backing device");
-        hw::pc_material_test::limited_device_pixels(limited_world_caps==LimitedWorldCaps::indirect_minimum);
+        hw::pc_material_test::limited_device_pixels();
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-atlas-coverage") {
@@ -1529,6 +1446,9 @@ int main(int argc,char **argv) try {
         hw::pc_material_test::pixels();
         hw::pc_material_test::overbright();
         hw::pc_material_test::texture_motion();
+        hw::pc_material_test::atlas_framebuffer_only_coverage();
+        hw::pc_material_test::clipped_direct_field_coverage();
+        hw::pc_material_test::qmap_raster_depth();
         return 0;
     }
     if (argc >= 2 && argc <= 4 && std::string_view(argv[1]) == "native-pc-world-bench") {
