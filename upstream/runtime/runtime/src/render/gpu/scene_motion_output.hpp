@@ -156,7 +156,7 @@ public:
     bool ready(const Slot &slot) const noexcept { return presenter_.ready(slot); }
     void release_claim(const Slot &slot) noexcept { presenter_.release_claim(slot); }
     void expire(std::int64_t now_ns) noexcept { presenter_.expire_outputs(now_ns); }
-    At1HalBindGroup group(const Lease &target) const noexcept {
+    At1HalDescriptorSet group(const Lease &target) const noexcept {
         for (const auto &bank:banks_) if (target && bank.target==target) return bank.group;
         return nullptr;
     }
@@ -172,10 +172,10 @@ private:
     struct Bank {
         Target::Lease target;
         Fence used;
-        At1HalBindGroup group{};
+        At1HalDescriptorSet group{};
         ~Bank() { clear(); }
         void clear() noexcept {
-            if (group) at1HalBindGroupRelease(group);
+            if (group) at1HalDescriptorSetRelease(group);
             group=nullptr;
             target.reset();
             used={};

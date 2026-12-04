@@ -6,7 +6,7 @@ use ash::vk::{self, TaggedStructure};
 use naga::back::{spv, PipelineConstants};
 use std::{collections::BTreeMap, ffi::CString, ptr, sync::OnceLock};
 
-type ShaderBindings = Vec<(u32, At1HalBindGroupLayoutEntry)>;
+type ShaderBindings = Vec<(u32, At1HalDescriptorSetLayoutEntry)>;
 type UsedBindings = Vec<(usize, Vec<usize>)>;
 type StageConstants = Vec<(String, u64)>;
 struct ShaderEntry {
@@ -59,22 +59,22 @@ struct DescriptorPage {
     raw: vk::DescriptorPool,
     free: u32,
 }
-pub(crate) struct BindGroupLayout {
+pub(crate) struct DescriptorSetLayout {
     pub device: Arc<Device>,
     pub raw: vk::DescriptorSetLayout,
-    pub entries: Vec<At1HalBindGroupLayoutEntry>,
+    pub entries: Vec<At1HalDescriptorSetLayoutEntry>,
     pools: Mutex<Vec<DescriptorPage>>,
 }
 pub(crate) struct PipelineLayout {
     pub device: Arc<Device>,
     pub raw: vk::PipelineLayout,
-    pub groups: Vec<Arc<BindGroupLayout>>,
+    pub sets: Vec<Arc<DescriptorSetLayout>>,
     pub push_constant_bytes: u32,
 }
-pub(crate) struct BindGroup {
+pub(crate) struct DescriptorSet {
     pub device: Arc<Device>,
     pub raw: vk::DescriptorSet,
-    pub layout: Arc<BindGroupLayout>,
+    pub layout: Arc<DescriptorSetLayout>,
     pool: vk::DescriptorPool,
     resources: Vec<BindingResource>,
     /// Dynamic buffer bounds in ascending binding-number order.
@@ -94,7 +94,7 @@ pub(crate) enum BindingResourceRef<'a> {
         vk::ImageLayout,
     ),
 }
-impl BindGroup {
+impl DescriptorSet {
     pub fn dependencies<'a>(
         &'a self,
         positions: &'a [usize],
@@ -117,14 +117,14 @@ pub(crate) struct ComputePipeline {
     pub raw: vk::Pipeline,
     pub layout: Arc<PipelineLayout>,
     pub used_bindings: UsedBindings,
-    pub used_groups: u64,
+    pub used_sets: u64,
 }
 pub(crate) struct RenderProgram {
     pub device: Arc<Device>,
     pub raw: vk::Pipeline,
     pub layout: Arc<PipelineLayout>,
     pub used_bindings: UsedBindings,
-    pub used_groups: u64,
+    pub used_sets: u64,
     pub used_vertex_slots: u32,
     pub color_formats: Vec<vk::Format>,
     pub depth_format: Option<vk::Format>,
@@ -197,9 +197,9 @@ macro_rules! reference_api {
 }
 reference_api!(ShaderModule, at1HalShaderModuleRelease, At1HalShaderModule);
 reference_api!(
-    BindGroupLayout,
-    at1HalBindGroupLayoutRelease,
-    At1HalBindGroupLayout
+    DescriptorSetLayout,
+    at1HalDescriptorSetLayoutRelease,
+    At1HalDescriptorSetLayout
 );
 reference_api!(
     PipelineLayout,
@@ -207,10 +207,10 @@ reference_api!(
     At1HalPipelineLayout
 );
 reference_api!(
-    BindGroup,
-    at1HalBindGroupRelease,
-    At1HalBindGroup,
-    at1HalBindGroupAddRef
+    DescriptorSet,
+    at1HalDescriptorSetRelease,
+    At1HalDescriptorSet,
+    at1HalDescriptorSetAddRef
 );
 reference_api!(
     ComputePipeline,
@@ -233,7 +233,7 @@ impl Drop for ShaderModule {
             .fetch_sub(1, Ordering::Relaxed);
     }
 }
-impl Drop for BindGroupLayout {
+impl Drop for DescriptorSetLayout {
     fn drop(&mut self) {
         unsafe {
             for page in self.pools.get_mut().drain(..) {
@@ -244,7 +244,7 @@ impl Drop for BindGroupLayout {
                 .destroy_descriptor_set_layout(self.raw, None);
             self.device
                 .counters
-                .bind_group_layouts
+                .descriptor_set_layouts
                 .fetch_sub(1, Ordering::Relaxed);
         }
     }
@@ -260,7 +260,7 @@ impl Drop for PipelineLayout {
         }
     }
 }
-impl Drop for BindGroup {
+impl Drop for DescriptorSet {
     fn drop(&mut self) {
         unsafe {
             let mut pools = self.layout.pools.lock();
@@ -276,7 +276,7 @@ impl Drop for BindGroup {
             }
             self.device
                 .counters
-                .bind_groups
+                .descriptor_sets
                 .fetch_sub(1, Ordering::Relaxed);
         }
     }
@@ -422,7 +422,7 @@ pub unsafe extern "C" fn at1HalCompileOrderedFragmentShader(
     )
 }
 
-impl BindGroupLayout {
+impl DescriptorSetLayout {
     unsafe fn allocate(&self) -> Result<(vk::DescriptorPool, vk::DescriptorSet), String> {
         const SETS: u32 = 64;
         let layouts = [self.raw];
@@ -482,7 +482,7 @@ impl BindGroupLayout {
         }
     }
 }
-fn normalize_binding(entry: &mut At1HalBindGroupLayoutEntry) -> Result<(), String> {
+fn normalize_binding(entry: &mut At1HalDescriptorSetLayoutEntry) -> Result<(), String> {
     let types = usize::from(entry.buffer.type_ != At1HalBufferBindingType_BindingNotUsed)
         + usize::from(entry.sampler.type_ != At1HalSamplerBindingType_BindingNotUsed)
         + usize::from(entry.texture.sampleType != At1HalTextureSampleType_BindingNotUsed)
@@ -522,8 +522,8 @@ fn normalize_binding(entry: &mut At1HalBindGroupLayoutEntry) -> Result<(), Strin
 
 unsafe fn make_bgl(
     device: Arc<Device>,
-    mut entries: Vec<At1HalBindGroupLayoutEntry>,
-) -> Result<Arc<BindGroupLayout>, String> {
+    mut entries: Vec<At1HalDescriptorSetLayoutEntry>,
+) -> Result<Arc<DescriptorSetLayout>, String> {
     for entry in &mut entries {
         normalize_binding(entry)?;
     }
@@ -531,7 +531,7 @@ unsafe fn make_bgl(
     if entries.windows(2).any(|p| p[0].binding == p[1].binding) {
         return Err("duplicate descriptor binding".into());
     }
-    if entries.len() > device.limits.maxBindingsPerBindGroup as usize {
+    if entries.len() > device.limits.maxBindingsPerDescriptorSet as usize {
         return Err("descriptor layout exceeds device limit".into());
     }
     let bindings = entries
@@ -553,9 +553,9 @@ unsafe fn make_bgl(
         .map_err(|e| format!("Vulkan descriptor layout: {e}"))?;
     device
         .counters
-        .bind_group_layouts
+        .descriptor_set_layouts
         .fetch_add(1, Ordering::Relaxed);
-    Ok(Arc::new(BindGroupLayout {
+    Ok(Arc::new(DescriptorSetLayout {
         device,
         raw,
         entries,
@@ -563,10 +563,10 @@ unsafe fn make_bgl(
     }))
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceCreateBindGroupLayout(
+pub unsafe extern "C" fn at1HalDeviceCreateDescriptorSetLayout(
     device: At1HalDevice,
-    descriptor: *const At1HalBindGroupLayoutDescriptor,
-) -> At1HalBindGroupLayout {
+    descriptor: *const At1HalDescriptorSetLayoutDescriptor,
+) -> At1HalDescriptorSetLayout {
     if device.is_null() {
         return ptr::null_mut();
     }
@@ -586,13 +586,13 @@ pub unsafe extern "C" fn at1HalDeviceCreateBindGroupLayout(
 }
 unsafe fn make_layout(
     device: Arc<Device>,
-    groups: Vec<Arc<BindGroupLayout>>,
+    sets: Vec<Arc<DescriptorSetLayout>>,
     push_constant_bytes: u32,
 ) -> Result<Arc<PipelineLayout>, String> {
-    if groups.len() > device.limits.maxBindGroups.min(64) as usize {
+    if sets.len() > device.limits.maxDescriptorSets.min(64) as usize {
         return Err("pipeline layout exceeds descriptor-set limit".into());
     }
-    for group in &groups {
+    for group in &sets {
         same_device(&device, &group.device)?;
     }
     if push_constant_bytes % 4 != 0
@@ -603,7 +603,7 @@ unsafe fn make_layout(
     let ranges = [vk::PushConstantRange::default()
         .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
         .size(push_constant_bytes)];
-    let raw_groups: Vec<_> = groups.iter().map(|g| g.raw).collect();
+    let raw_groups: Vec<_> = sets.iter().map(|g| g.raw).collect();
     let raw = device
         .raw
         .create_pipeline_layout(
@@ -624,7 +624,7 @@ unsafe fn make_layout(
     Ok(Arc::new(PipelineLayout {
         device,
         raw,
-        groups,
+        sets,
         push_constant_bytes,
     }))
 }
@@ -643,26 +643,26 @@ pub unsafe extern "C" fn at1HalDeviceCreatePipelineLayout(
             let desc = descriptor
                 .as_ref()
                 .ok_or("null pipeline layout descriptor")?;
-            let groups = slice(desc.bindGroupLayouts, desc.bindGroupLayoutCount)
+            let sets = slice(desc.descriptorSetLayouts, desc.descriptorSetLayoutCount)
                 .iter()
                 .map(|&h| {
                     if h.is_null() {
                         Err("null descriptor set layout".to_owned())
                     } else {
-                        Ok(clone_handle::<BindGroupLayout, _>(h))
+                        Ok(clone_handle::<DescriptorSetLayout, _>(h))
                     }
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            make_layout(device.clone(), groups, desc.pushConstantBytes)
+            make_layout(device.clone(), sets, desc.pushConstantBytes)
         })(),
     )
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceCreateBindGroup(
+pub unsafe extern "C" fn at1HalDeviceCreateDescriptorSet(
     device: At1HalDevice,
-    descriptor: *const At1HalBindGroupDescriptor,
-) -> At1HalBindGroup {
+    descriptor: *const At1HalDescriptorSetDescriptor,
+) -> At1HalDescriptorSet {
     if device.is_null() {
         return ptr::null_mut();
     }
@@ -674,7 +674,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateBindGroup(
             if desc.layout.is_null() {
                 return Err("descriptor layout is required".into());
             }
-            let layout = clone_handle::<BindGroupLayout, _>(desc.layout);
+            let layout = clone_handle::<DescriptorSetLayout, _>(desc.layout);
             same_device(&device, &layout.device)?;
             let mut source: Vec<_> = slice(desc.entries, desc.entryCount).iter().collect();
             source.sort_unstable_by_key(|e| e.binding);
@@ -883,8 +883,8 @@ pub unsafe extern "C" fn at1HalDeviceCreateBindGroup(
                 })
                 .collect();
             device.raw.update_descriptor_sets(&writes, &[]);
-            device.counters.bind_groups.fetch_add(1, Ordering::Relaxed);
-            Ok(Arc::new(BindGroup {
+            device.counters.descriptor_sets.fetch_add(1, Ordering::Relaxed);
+            Ok(Arc::new(DescriptorSet {
                 device: device.clone(),
                 raw,
                 layout,
@@ -991,7 +991,7 @@ fn reflect(
         let Some(binding) = &variable.binding else {
             continue;
         };
-        let mut entry = At1HalBindGroupLayoutEntry {
+        let mut entry = At1HalDescriptorSetLayoutEntry {
             binding: binding.binding,
             visibility,
             ..Default::default()
@@ -1071,8 +1071,8 @@ fn reflect(
     Ok(bindings)
 }
 fn binding_compatible(
-    layout: &At1HalBindGroupLayoutEntry,
-    shader: &At1HalBindGroupLayoutEntry,
+    layout: &At1HalDescriptorSetLayoutEntry,
+    shader: &At1HalDescriptorSetLayoutEntry,
 ) -> bool {
     if layout.buffer.type_ != At1HalBufferBindingType_BindingNotUsed {
         return layout.buffer.type_ == shader.buffer.type_;
@@ -1098,7 +1098,7 @@ unsafe fn pipeline_layout(
     explicit: At1HalPipelineLayout,
     stages: &[(&ShaderModule, usize)],
 ) -> Result<(Arc<PipelineLayout>, UsedBindings), String> {
-    let mut entries = BTreeMap::<(u32, u32), At1HalBindGroupLayoutEntry>::new();
+    let mut entries = BTreeMap::<(u32, u32), At1HalDescriptorSetLayoutEntry>::new();
     for &(shader, index) in stages {
         for &(group, next) in shader.entries[index]
             .bindings
@@ -1132,7 +1132,7 @@ unsafe fn pipeline_layout(
     for ((group, binding), required) in entries {
         let group = group as usize;
         let actual = layout
-            .groups
+            .sets
             .get(group)
             .and_then(|g| {
                 g.entries
@@ -1415,7 +1415,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateComputePipeline(
                 device: device.clone(),
                 raw,
                 layout,
-                used_groups: used_bindings
+                used_sets: used_bindings
                     .iter()
                     .fold(0, |mask, (index, _)| mask | 1 << index),
                 used_bindings,
@@ -1772,7 +1772,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                     color_formats,
                     depth_format,
                     sample_count,
-                    used_groups: used_bindings
+                    used_sets: used_bindings
                         .iter()
                         .fold(0, |mask, (index, _)| mask | 1 << index),
                     used_bindings,

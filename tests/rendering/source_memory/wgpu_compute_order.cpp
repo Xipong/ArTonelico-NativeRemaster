@@ -57,11 +57,11 @@ int main(int argc, char **argv) {
     auto pipeline_desc = AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
     pipeline_desc.compute.module = shader;
     pipeline_desc.compute.entryPoint = text("step");
-    At1HalBindGroupLayout layout{};
+    At1HalDescriptorSetLayout layout{};
     At1HalPipelineLayout pipeline_layout{};
     {
-        std::array entries{AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT, AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT,
-                           AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
+        std::array entries{AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT, AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,
+                           AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
         const At1HalBufferBindingType types[] = {At1HalBufferBindingType_ReadOnlyStorage,
             At1HalBufferBindingType_Storage, At1HalBufferBindingType_Uniform};
         for (unsigned i = 0; i < entries.size(); ++i) {
@@ -71,13 +71,13 @@ int main(int argc, char **argv) {
         }
         entries[2].buffer.hasDynamicOffset = grouped;
         entries[2].buffer.minBindingSize = 4;
-        auto desc = AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+        auto desc = AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
         desc.entryCount = grouped ? entries.size() : 2;
         desc.entries = entries.data();
-        layout = at1HalDeviceCreateBindGroupLayout(device, &desc);
+        layout = at1HalDeviceCreateDescriptorSetLayout(device, &desc);
         auto pld = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-        pld.bindGroupLayoutCount = 1;
-        pld.bindGroupLayouts = &layout;
+        pld.descriptorSetLayoutCount = 1;
+        pld.descriptorSetLayouts = &layout;
         pipeline_layout = at1HalDeviceCreatePipelineLayout(device, &pld);
         pipeline_desc.layout = pipeline_layout;
     }
@@ -106,13 +106,13 @@ int main(int argc, char **argv) {
         buffer_desc.size = 2 * stride;
         params = at1HalDeviceCreateBuffer(device, &buffer_desc);
         const std::uint32_t one = 1, three = 3;
-        at1HalQueueWriteBuffer(device, params, 0, &one, sizeof(one));
-        at1HalQueueWriteBuffer(device, params, stride, &three, sizeof(three));
+        at1HalUploadBuffer(device, params, 0, &one, sizeof(one));
+        at1HalUploadBuffer(device, params, stride, &three, sizeof(three));
     }
-    std::array<At1HalBindGroup, 2> groups{};
+    std::array<At1HalDescriptorSet, 2> groups{};
     for (unsigned i = 0; i < 2; ++i) {
-        std::array entries{AT1_HAL_BIND_GROUP_ENTRY_INIT, AT1_HAL_BIND_GROUP_ENTRY_INIT,
-                           AT1_HAL_BIND_GROUP_ENTRY_INIT};
+        std::array entries{AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT, AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,
+                           AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
         for (unsigned j = 0; j < 2; ++j) {
             entries[j].binding = j;
             entries[j].buffer = buffers[i ^ j];
@@ -123,11 +123,11 @@ int main(int argc, char **argv) {
             entries[2].buffer = params;
             entries[2].size = 4;
         }
-        auto desc = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        auto desc = AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         desc.layout = layout;
         desc.entryCount = grouped ? 3 : 2;
         desc.entries = entries.data();
-        groups[i] = at1HalDeviceCreateBindGroup(device, &desc);
+        groups[i] = at1HalDeviceCreateDescriptorSet(device, &desc);
     }
     using Clock = std::chrono::steady_clock;
     for (unsigned trial = 0; trial < 120; ++trial) {
@@ -178,13 +178,13 @@ int main(int argc, char **argv) {
         std::printf("%u,%lld,%lld,%lld\n", trial, ns(finish_start - record_start),
                     ns(submit_start - finish_start), ns(submit_end - submit_start));
     }
-    for (auto g : groups) at1HalBindGroupRelease(g);
+    for (auto g : groups) at1HalDescriptorSetRelease(g);
     at1HalBufferRelease(readback);
     if (params) at1HalBufferRelease(params);
     for (auto b : buffers) at1HalBufferRelease(b);
     if (twice) at1HalComputePipelineRelease(twice);
     if (pipeline_layout) at1HalPipelineLayoutRelease(pipeline_layout);
-    at1HalBindGroupLayoutRelease(layout);
+    at1HalDescriptorSetLayoutRelease(layout);
     at1HalComputePipelineRelease(pipeline);
     at1HalShaderModuleRelease(shader);
 

@@ -20,7 +20,7 @@ class CaptureReadback {
     static constexpr std::uint64_t bytes=at1::backdrop::rgb_bytes;
     At1HalDevice device_{};
     At1HalComputePipeline pipeline_{};
-    At1HalBindGroupLayout layout_{};
+    At1HalDescriptorSetLayout layout_{};
     At1HalBuffer coordinates_{},pixels_{},staging_{};
     std::uint32_t *coordinates_host_{};
     static constexpr char shader_[]=R"WGSL(
@@ -66,7 +66,7 @@ public:
         if(staging_)at1HalBufferRelease(staging_);
         if(pixels_)at1HalBufferRelease(pixels_);
         if(coordinates_)at1HalBufferRelease(coordinates_);
-        if(layout_)at1HalBindGroupLayoutRelease(layout_);
+        if(layout_)at1HalDescriptorSetLayoutRelease(layout_);
         if(pipeline_)at1HalComputePipelineRelease(pipeline_);
         device_=nullptr;pipeline_=nullptr;layout_=nullptr;
         coordinates_=pixels_=staging_=nullptr;
@@ -83,21 +83,21 @@ public:
         if(!module)throw std::runtime_error("Cannot compile native capture program");
         At1HalPipelineLayout pipeline_layout{};
         try {
-            std::array<At1HalBindGroupLayoutEntry,3> bindings{};
+            std::array<At1HalDescriptorSetLayoutEntry,3> bindings{};
             for(unsigned i=0;i<bindings.size();++i) {
-                bindings[i]=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+                bindings[i]=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
                 bindings[i].binding=i;bindings[i].visibility=At1HalShaderStage_Compute;
             }
             bindings[0].texture.sampleType=At1HalTextureSampleType_Float;
             bindings[0].texture.viewDimension=At1HalTextureViewDimension_2D;
             bindings[1].buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
             bindings[2].buffer.type=At1HalBufferBindingType_Storage;
-            auto group_descriptor=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+            auto group_descriptor=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
             group_descriptor.entryCount=bindings.size();group_descriptor.entries=bindings.data();
-            layout_=at1HalDeviceCreateBindGroupLayout(device_,&group_descriptor);
+            layout_=at1HalDeviceCreateDescriptorSetLayout(device_,&group_descriptor);
             if(!layout_)throw std::runtime_error("Cannot create native capture layout");
             auto layout_descriptor=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-            layout_descriptor.bindGroupLayoutCount=1;layout_descriptor.bindGroupLayouts=&layout_;
+            layout_descriptor.descriptorSetLayoutCount=1;layout_descriptor.descriptorSetLayouts=&layout_;
             pipeline_layout=at1HalDeviceCreatePipelineLayout(device_,&layout_descriptor);
             if(!pipeline_layout)throw std::runtime_error("Cannot create native capture pipeline layout");
             auto descriptor=AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
@@ -138,14 +138,14 @@ public:
         constexpr auto coordinate_bytes=(width+height)*sizeof(std::uint32_t);
         if(!at1HalBufferFlush(coordinates_,0,coordinate_bytes))
             throw std::runtime_error("Cannot publish native capture coordinates");
-        std::array<At1HalBindGroupEntry,3> entries;
-        for(unsigned i=0;i<entries.size();++i) {entries[i]=AT1_HAL_BIND_GROUP_ENTRY_INIT;entries[i].binding=i;}
+        std::array<At1HalDescriptorSetEntry,3> entries;
+        for(unsigned i=0;i<entries.size();++i) {entries[i]=AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;entries[i].binding=i;}
         entries[0].textureView=source;
         entries[1].buffer=coordinates_;entries[1].size=coordinate_bytes;
         entries[2].buffer=pixels_;entries[2].size=bytes;
-        auto descriptor=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        auto descriptor=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         descriptor.layout=layout_;descriptor.entryCount=entries.size();descriptor.entries=entries.data();
-        const auto group=at1HalDeviceCreateBindGroup(device_,&descriptor);
+        const auto group=at1HalDeviceCreateDescriptorSet(device_,&descriptor);
         if(!group)throw std::runtime_error("Cannot bind native capture source");
         At1HalComputeDispatch dispatch{};
         dispatch.pipeline=pipeline_;
@@ -154,7 +154,7 @@ public:
         dispatch.workgroups[1]=1;
         dispatch.workgroups[2]=1;
         at1HalEncoderDispatch(encoder,&dispatch,1);
-        at1HalBindGroupRelease(group);
+        at1HalDescriptorSetRelease(group);
         at1HalEncoderCopyBufferToBuffer(encoder,pixels_,0,staging_,0,bytes);
     }
 

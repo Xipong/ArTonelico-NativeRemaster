@@ -91,7 +91,7 @@ bool stage_scene(std::uint64_t source) {
     g_scene_texture.texture.color=color;
     g_scene_texture.texture.generation=source;
     g_scene_texture.texture.motion_candidate=has_pose ? source : 0;
-    g_scene_texture.group=reinterpret_cast<At1HalBindGroup>(scene_group);
+    g_scene_texture.group=reinterpret_cast<At1HalDescriptorSet>(scene_group);
     g_picture.texture_scene=true;
     return true;
 }
@@ -757,7 +757,7 @@ void verify_held_transport(const ps2::renderer::gpu::DisplaySource &src) {
             layer->packet.layer=ui::Layer::hud;
             layer->packet.draws.resize(1);
             auto gpu=std::make_shared<WindowLayer::Payload>();
-            gpu->group=reinterpret_cast<At1HalBindGroup>(std::uintptr_t(alias));
+            gpu->group=reinterpret_cast<At1HalDescriptorSet>(std::uintptr_t(alias));
             layer->gpu=std::move(gpu);
             check(g_window_pictures.stage(layer),"held-test HUD not staged");
         }
@@ -793,7 +793,7 @@ void verify_held_transport(const ps2::renderer::gpu::DisplaySource &src) {
     check(present_scheduled_picture(false,false,&slot)==PictureAdmission::completed,"H did not display its pose");
     fake::expect_ack(2,source(h),false);
     check(ui::presented(h,revision,owner,ui::Layer::hud) &&
-          fake::encoded_draws.size()==2 && fake::encoded_draws[1].group==reinterpret_cast<At1HalBindGroup>(85) &&
+          fake::encoded_draws.size()==2 && fake::encoded_draws[1].group==reinterpret_cast<At1HalDescriptorSet>(85) &&
           pending_original_frame()==b && scheduled_source_deadline()==first+2*period,
           "composite misidentified the HUD or moved B's original turn");
     advance(first+2*period);
@@ -835,7 +835,7 @@ void verify_held_chain(const ps2::renderer::gpu::DisplaySource &src,unsigned hz,
             layer->packet.space=ui::space();layer->packet.frame=frame;layer->packet.owner_epoch=owner;
             layer->packet.layer=ui::Layer::hud;layer->packet.draws.resize(1);
             auto payload=std::make_shared<WindowLayer::Payload>();
-            payload->group=reinterpret_cast<At1HalBindGroup>(std::uintptr_t(84+frame-a));
+            payload->group=reinterpret_cast<At1HalDescriptorSet>(std::uintptr_t(84+frame-a));
             layer->gpu=std::move(payload);check(g_window_pictures.stage(layer),"held chain HUD not staged");
         }
         fake::scene_x=frame==b ? 48 : 20;

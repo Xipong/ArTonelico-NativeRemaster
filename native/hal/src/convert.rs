@@ -300,7 +300,7 @@ pub(crate) fn pipeline_stages(value: u64) -> vk::PipelineStageFlags2 {
 }
 
 pub(crate) fn descriptor_type(
-    entry: &ffi::At1HalBindGroupLayoutEntry,
+    entry: &ffi::At1HalDescriptorSetLayoutEntry,
 ) -> Result<vk::DescriptorType, String> {
     if entry.buffer.type_ != ffi::At1HalBufferBindingType_BindingNotUsed {
         return Ok(

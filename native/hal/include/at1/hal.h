@@ -23,10 +23,10 @@
 #endif
 
 struct At1HalDeviceInfo;
-struct At1HalBindGroupDescriptor;
-struct At1HalBindGroupEntry;
-struct At1HalBindGroupLayoutDescriptor;
-struct At1HalBindGroupLayoutEntry;
+struct At1HalDescriptorSetDescriptor;
+struct At1HalDescriptorSetEntry;
+struct At1HalDescriptorSetLayoutDescriptor;
+struct At1HalDescriptorSetLayoutEntry;
 struct At1HalBlendComponent;
 struct At1HalBlendState;
 struct At1HalBufferBindingLayout;
@@ -48,8 +48,8 @@ struct At1HalOrigin3D;
 struct At1HalPassTimestampWrites;
 struct At1HalPipelineLayoutDescriptor;
 struct At1HalPrimitiveState;
-struct At1HalQuerySetDescriptor;
-struct At1HalQueueWorkDoneCallbackInfo;
+struct At1HalTimestampPoolDescriptor;
+struct At1HalSubmissionCallbackInfo;
 struct At1HalRenderPassColorAttachment;
 struct At1HalRenderPassDepthStencilAttachment;
 struct At1HalRenderPassDescriptor;
@@ -81,7 +81,7 @@ struct At1HalVertexState;
 
 #define AT1_HAL_COPY_STRIDE_UNDEFINED (UINT32_MAX)
 
-#define AT1_HAL_QUERY_SET_INDEX_UNDEFINED (UINT32_MAX)
+#define AT1_HAL_TIMESTAMP_POOL_INDEX_UNDEFINED (UINT32_MAX)
 
 #define AT1_HAL_STRLEN (SIZE_MAX)
 
@@ -101,9 +101,9 @@ typedef uint64_t At1HalFlags;
 
 typedef uint32_t At1HalBool;
 
-typedef struct At1HalBindGroupImpl* At1HalBindGroup;
+typedef struct At1HalDescriptorSetImpl* At1HalDescriptorSet;
 
-typedef struct At1HalBindGroupLayoutImpl* At1HalBindGroupLayout;
+typedef struct At1HalDescriptorSetLayoutImpl* At1HalDescriptorSetLayout;
 
 typedef struct At1HalBufferImpl* At1HalBuffer;
 
@@ -119,7 +119,7 @@ typedef struct At1HalInstanceImpl* At1HalInstance;
 
 typedef struct At1HalPipelineLayoutImpl* At1HalPipelineLayout;
 
-typedef struct At1HalQuerySetImpl* At1HalQuerySet;
+typedef struct At1HalTimestampPoolImpl* At1HalTimestampPool;
 
 typedef struct At1HalRenderPassImpl* At1HalRenderPass;
 
@@ -309,11 +309,11 @@ typedef enum At1HalPrimitiveTopology {
 
 
 
-typedef enum At1HalQueueWorkDoneStatus {
-    At1HalQueueWorkDoneStatus_Success = 0x00000001,
-    At1HalQueueWorkDoneStatus_Error = 0x00000003,
-    At1HalQueueWorkDoneStatus_Force32 = 0x7FFFFFFF
-} At1HalQueueWorkDoneStatus;
+typedef enum At1HalSubmissionStatus {
+    At1HalSubmissionStatus_Success = 0x00000001,
+    At1HalSubmissionStatus_Error = 0x00000003,
+    At1HalSubmissionStatus_Force32 = 0x7FFFFFFF
+} At1HalSubmissionStatus;
 
 typedef enum At1HalSamplerBindingType {
     At1HalSamplerBindingType_BindingNotUsed = 0x00000000,
@@ -496,7 +496,7 @@ static const At1HalTextureUsage At1HalTextureUsage_RenderAttachment = 0x00000000
 
 typedef void (*At1HalDeviceLostCallback)(At1HalDevice  device, At1HalStringView message, void* userdata1);
 
-typedef void (*At1HalQueueWorkDoneCallback)(At1HalQueueWorkDoneStatus status, At1HalStringView message, void* userdata1);
+typedef void (*At1HalSubmissionCallback)(At1HalSubmissionStatus status, At1HalStringView message, void* userdata1);
 
 typedef void (*At1HalUncapturedErrorCallback)(At1HalDevice  device, At1HalErrorType type, At1HalStringView message, void* userdata1);
 
@@ -510,12 +510,12 @@ typedef struct At1HalDeviceLostCallbackInfo {
     NULL AT1_HAL_COMMA \
 })
 
-typedef struct At1HalQueueWorkDoneCallbackInfo {
-    At1HalQueueWorkDoneCallback callback;
+typedef struct At1HalSubmissionCallbackInfo {
+    At1HalSubmissionCallback callback;
     void* userdata1;
-} At1HalQueueWorkDoneCallbackInfo;
+} At1HalSubmissionCallbackInfo;
 
-#define AT1_HAL_QUEUE_WORK_DONE_CALLBACK_INFO_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalQueueWorkDoneCallbackInfo, { \
+#define AT1_HAL_SUBMISSION_CALLBACK_INFO_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalSubmissionCallbackInfo, { \
     NULL AT1_HAL_COMMA \
     NULL AT1_HAL_COMMA \
 })
@@ -649,21 +649,21 @@ typedef struct At1HalOrigin3D {
 })
 
 typedef struct At1HalPassTimestampWrites {
-    At1HalQuerySet querySet;
+    At1HalTimestampPool timestampPool;
     uint32_t beginningOfPassWriteIndex;
     uint32_t endOfPassWriteIndex;
 } At1HalPassTimestampWrites;
 
 #define AT1_HAL_PASS_TIMESTAMP_WRITES_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalPassTimestampWrites, { \
     NULL AT1_HAL_COMMA \
-    AT1_HAL_QUERY_SET_INDEX_UNDEFINED AT1_HAL_COMMA \
-    AT1_HAL_QUERY_SET_INDEX_UNDEFINED AT1_HAL_COMMA \
+    AT1_HAL_TIMESTAMP_POOL_INDEX_UNDEFINED AT1_HAL_COMMA \
+    AT1_HAL_TIMESTAMP_POOL_INDEX_UNDEFINED AT1_HAL_COMMA \
 })
 
 typedef struct At1HalPipelineLayoutDescriptor {
     At1HalStringView label;
-    size_t bindGroupLayoutCount;
-    At1HalBindGroupLayout const * bindGroupLayouts;
+    size_t descriptorSetLayoutCount;
+    At1HalDescriptorSetLayout const * descriptorSetLayouts;
     uint32_t pushConstantBytes;
 } At1HalPipelineLayoutDescriptor;
 
@@ -690,12 +690,12 @@ typedef struct At1HalPrimitiveState {
     AT1_HAL_FALSE AT1_HAL_COMMA \
 })
 
-typedef struct At1HalQuerySetDescriptor {
+typedef struct At1HalTimestampPoolDescriptor {
     At1HalStringView label;
     uint32_t count;
-} At1HalQuerySetDescriptor;
+} At1HalTimestampPoolDescriptor;
 
-#define AT1_HAL_QUERY_SET_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalQuerySetDescriptor, { \
+#define AT1_HAL_TIMESTAMP_POOL_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalTimestampPoolDescriptor, { \
     AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
     0 AT1_HAL_COMMA \
 })
@@ -862,16 +862,16 @@ typedef struct At1HalVertexAttribute {
     0 AT1_HAL_COMMA \
 })
 
-typedef struct At1HalBindGroupEntry {
+typedef struct At1HalDescriptorSetEntry {
     uint32_t binding;
     At1HalBuffer buffer;
     uint64_t offset;
     uint64_t size;
     At1HalSampler sampler;
     At1HalTextureView textureView;
-} At1HalBindGroupEntry;
+} At1HalDescriptorSetEntry;
 
-#define AT1_HAL_BIND_GROUP_ENTRY_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalBindGroupEntry, { \
+#define AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalDescriptorSetEntry, { \
     0 AT1_HAL_COMMA \
     NULL AT1_HAL_COMMA \
     0 AT1_HAL_COMMA \
@@ -880,16 +880,16 @@ typedef struct At1HalBindGroupEntry {
     NULL AT1_HAL_COMMA \
 })
 
-typedef struct At1HalBindGroupLayoutEntry {
+typedef struct At1HalDescriptorSetLayoutEntry {
     uint32_t binding;
     At1HalShaderStage visibility;
     At1HalBufferBindingLayout buffer;
     At1HalSamplerBindingLayout sampler;
     At1HalTextureBindingLayout texture;
     At1HalStorageTextureBindingLayout storageTexture;
-} At1HalBindGroupLayoutEntry;
+} At1HalDescriptorSetLayoutEntry;
 
-#define AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalBindGroupLayoutEntry, { \
+#define AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalDescriptorSetLayoutEntry, { \
     0 AT1_HAL_COMMA \
     At1HalShaderStage_None AT1_HAL_COMMA \
     AT1_HAL_STRUCT_ZERO_INIT AT1_HAL_COMMA \
@@ -960,8 +960,8 @@ typedef struct At1HalLimits {
     uint64_t nonCoherentAtomSize;
     uint32_t maxTextureDimension2D;
     uint32_t maxTextureArrayLayers;
-    uint32_t maxBindGroups;
-    uint32_t maxBindingsPerBindGroup;
+    uint32_t maxDescriptorSets;
+    uint32_t maxBindingsPerDescriptorSet;
     uint32_t maxDynamicStorageBuffersPerPipelineLayout;
     uint32_t maxStorageBuffersPerShaderStage;
     uint64_t maxUniformBufferBindingSize;
@@ -1082,27 +1082,27 @@ typedef struct At1HalVertexBufferLayout {
     NULL AT1_HAL_COMMA \
 })
 
-typedef struct At1HalBindGroupDescriptor {
+typedef struct At1HalDescriptorSetDescriptor {
     At1HalStringView label;
-    At1HalBindGroupLayout layout;
+    At1HalDescriptorSetLayout layout;
     size_t entryCount;
-    At1HalBindGroupEntry const * entries;
-} At1HalBindGroupDescriptor;
+    At1HalDescriptorSetEntry const * entries;
+} At1HalDescriptorSetDescriptor;
 
-#define AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalBindGroupDescriptor, { \
+#define AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalDescriptorSetDescriptor, { \
     AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
     NULL AT1_HAL_COMMA \
     0 AT1_HAL_COMMA \
     NULL AT1_HAL_COMMA \
 })
 
-typedef struct At1HalBindGroupLayoutDescriptor {
+typedef struct At1HalDescriptorSetLayoutDescriptor {
     At1HalStringView label;
     size_t entryCount;
-    At1HalBindGroupLayoutEntry const * entries;
-} At1HalBindGroupLayoutDescriptor;
+    At1HalDescriptorSetLayoutEntry const * entries;
+} At1HalDescriptorSetLayoutDescriptor;
 
-#define AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalBindGroupLayoutDescriptor, { \
+#define AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalDescriptorSetLayoutDescriptor, { \
     AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
     0 AT1_HAL_COMMA \
     NULL AT1_HAL_COMMA \
@@ -1274,12 +1274,12 @@ typedef uint64_t At1HalSubmissionIndex;
 typedef void (*At1HalLogCallback)(At1HalLogLevel level, At1HalStringView message, void *userdata);
 
 typedef struct At1HalResourceCounts {
-        size_t buffers, textures, textureViews, bindGroups, bindGroupLayouts;
-        size_t renderPipelines, computePipelines, pipelineLayouts, shaderModules, querySets, encoders;
+        size_t buffers, textures, textureViews, descriptorSets, descriptorSetLayouts;
+        size_t renderPipelines, computePipelines, pipelineLayouts, shaderModules, timestampPools, encoders;
 } At1HalResourceCounts;
 
 typedef struct At1HalRenderDrawBinding {
-    At1HalBindGroup group;
+    At1HalDescriptorSet set;
     uint32_t offsets[2];
     uint32_t offsetCount;
 } At1HalRenderDrawBinding;
@@ -1287,7 +1287,7 @@ typedef struct At1HalRenderDrawBinding {
 /* A native compute dispatch declares every descriptor set it uses. Dynamic
  * offsets are borrowed only for this call; recording copies the needed values. */
 typedef struct At1HalComputeBinding {
-    At1HalBindGroup set;
+    At1HalDescriptorSet set;
     size_t offsetCount;
     uint32_t const * offsets;
 } At1HalComputeBinding;
@@ -1305,11 +1305,11 @@ typedef struct At1HalRenderDrawStream {
 
 typedef struct At1HalRenderDrawState {
     At1HalRenderPipeline pipeline;
-    At1HalRenderDrawBinding groups[2];
+    At1HalRenderDrawBinding sets[2];
     At1HalRenderDrawStream streams[2];
     At1HalColor blend;
     uint32_t scissor[4];
-    uint32_t groupMask, vertexMask;
+    uint32_t setMask, vertexMask;
     At1HalBool setPipeline, setBlend, setScissor;
 } At1HalRenderDrawState;
 
@@ -1322,9 +1322,9 @@ At1HalInstance at1HalCreateInstance(At1HalInstanceDescriptor const * descriptor)
  * native features once. No feature/limit renegotiation or secondary adapter owner. */
 At1HalDevice at1HalCreateDevice(At1HalInstance instance, At1HalDeviceDescriptor const * descriptor);
 At1HalStatus at1HalDeviceGetInfo(At1HalDevice device, At1HalDeviceInfo * info);
-void at1HalBindGroupAddRef(At1HalBindGroup bindGroup);
-void at1HalBindGroupRelease(At1HalBindGroup bindGroup);
-void at1HalBindGroupLayoutRelease(At1HalBindGroupLayout bindGroupLayout);
+void at1HalDescriptorSetAddRef(At1HalDescriptorSet descriptorSet);
+void at1HalDescriptorSetRelease(At1HalDescriptorSet descriptorSet);
+void at1HalDescriptorSetLayoutRelease(At1HalDescriptorSetLayout descriptorSetLayout);
 uint64_t at1HalBufferGetSize(At1HalBuffer buffer);
 At1HalBufferUsage at1HalBufferGetUsage(At1HalBuffer buffer);
 void * at1HalBufferHostPointer(At1HalBuffer buffer);
@@ -1363,18 +1363,18 @@ void at1HalEncoderCopyTextureToTexture(At1HalEncoder commandEncoder, At1HalTexel
 void at1HalEncoderPrepareReads(At1HalEncoder encoder, size_t bufferCount, At1HalBuffer const * buffers,
                               size_t viewCount, At1HalTextureView const * views);
 At1HalCommandBuffer at1HalEncoderFinish(At1HalEncoder commandEncoder);
-void at1HalEncoderResolveQuerySet(At1HalEncoder commandEncoder, At1HalQuerySet querySet, uint32_t firstQuery, uint32_t queryCount, At1HalBuffer destination, uint64_t destinationOffset);
-void at1HalEncoderWriteTimestamp(At1HalEncoder commandEncoder, At1HalQuerySet querySet, uint32_t queryIndex);
+void at1HalEncoderResolveTimestampPool(At1HalEncoder commandEncoder, At1HalTimestampPool timestampPool, uint32_t firstQuery, uint32_t queryCount, At1HalBuffer destination, uint64_t destinationOffset);
+void at1HalEncoderWriteTimestamp(At1HalEncoder commandEncoder, At1HalTimestampPool timestampPool, uint32_t queryIndex);
 void at1HalEncoderRelease(At1HalEncoder commandEncoder);
 void at1HalComputePipelineAddRef(At1HalComputePipeline computePipeline);
 void at1HalComputePipelineRelease(At1HalComputePipeline computePipeline);
-At1HalBindGroup at1HalDeviceCreateBindGroup(At1HalDevice device, At1HalBindGroupDescriptor const * descriptor);
-At1HalBindGroupLayout at1HalDeviceCreateBindGroupLayout(At1HalDevice device, At1HalBindGroupLayoutDescriptor const * descriptor);
+At1HalDescriptorSet at1HalDeviceCreateDescriptorSet(At1HalDevice device, At1HalDescriptorSetDescriptor const * descriptor);
+At1HalDescriptorSetLayout at1HalDeviceCreateDescriptorSetLayout(At1HalDevice device, At1HalDescriptorSetLayoutDescriptor const * descriptor);
 At1HalBuffer at1HalDeviceCreateBuffer(At1HalDevice device, At1HalBufferDescriptor const * descriptor);
 At1HalEncoder at1HalBeginEncoding(At1HalDevice device);
 At1HalComputePipeline at1HalDeviceCreateComputePipeline(At1HalDevice device, At1HalComputePipelineDescriptor const * descriptor);
 At1HalPipelineLayout at1HalDeviceCreatePipelineLayout(At1HalDevice device, At1HalPipelineLayoutDescriptor const * descriptor);
-At1HalQuerySet at1HalDeviceCreateQuerySet(At1HalDevice device, At1HalQuerySetDescriptor const * descriptor);
+At1HalTimestampPool at1HalDeviceCreateTimestampPool(At1HalDevice device, At1HalTimestampPoolDescriptor const * descriptor);
 At1HalRenderPipeline at1HalDeviceCreateRenderPipeline(At1HalDevice device, At1HalRenderPipelineDescriptor const * descriptor);
 At1HalRenderPipeline at1HalCreateRasterMaterial(At1HalRenderPipeline program, At1HalRasterMaterialState const * state);
 At1HalSampler at1HalDeviceCreateSampler(At1HalDevice device, At1HalSamplerDescriptor const * descriptor);
@@ -1387,19 +1387,19 @@ void at1HalDeviceRelease(At1HalDevice device);
 At1HalSurface at1HalCreateSurface(At1HalInstance instance, At1HalSurfaceDescriptor const * descriptor);
 void at1HalInstanceRelease(At1HalInstance instance);
 void at1HalPipelineLayoutRelease(At1HalPipelineLayout pipelineLayout);
-void at1HalQuerySetRelease(At1HalQuerySet querySet);
+void at1HalTimestampPoolRelease(At1HalTimestampPool timestampPool);
 /* Notification for an already submitted timeline value. Never flushes or
  * submits hidden work. The callback runs outside the queue lock. */
-void at1HalOnSubmissionComplete(At1HalDevice device, At1HalSubmissionIndex submission, At1HalQueueWorkDoneCallbackInfo callbackInfo);
-void at1HalQueueWriteBuffer(At1HalDevice queue, At1HalBuffer buffer, uint64_t bufferOffset, void const * data, size_t size);
-void at1HalQueueWriteTexture(At1HalDevice queue, At1HalTexelCopyTextureInfo const * destination, void const * data, size_t dataSize, At1HalTexelCopyBufferLayout const * dataLayout, At1HalExtent3D const * writeSize);
+void at1HalOnSubmissionComplete(At1HalDevice device, At1HalSubmissionIndex submission, At1HalSubmissionCallbackInfo callbackInfo);
+void at1HalUploadBuffer(At1HalDevice device, At1HalBuffer buffer, uint64_t bufferOffset, void const * data, size_t size);
+void at1HalUploadTexture(At1HalDevice device, At1HalTexelCopyTextureInfo const * destination, void const * data, size_t dataSize, At1HalTexelCopyBufferLayout const * dataLayout, At1HalExtent3D const * writeSize);
 
 /* Complete, tightly packed RGBA8 mip levels from level 0. No partial upload on invalid input. */
 typedef struct At1HalRgba8MipData {
     uint32_t const * pixels;
     size_t wordCount;
 } At1HalRgba8MipData;
-At1HalBool at1HalQueueWriteRgba8MipChain(At1HalDevice queue, At1HalTexture texture, uint32_t mipCount, At1HalRgba8MipData const * mips);
+At1HalBool at1HalUploadRgba8MipChain(At1HalDevice device, At1HalTexture texture, uint32_t mipCount, At1HalRgba8MipData const * mips);
 void at1HalRenderPassDraw(At1HalRenderPass renderPassEncoder, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);
 /* Apply the pending state and record this draw under the same encoder lease. */
 void at1HalRenderPassDrawWithState(At1HalRenderPass pass, At1HalRenderDrawState const * state, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance);
@@ -1410,7 +1410,7 @@ void at1HalRenderPassDrawWithState(At1HalRenderPass pass, At1HalRenderDrawState 
 void at1HalRenderPassDrawIndirectWithState(At1HalRenderPass pass, At1HalRenderDrawState const * state, At1HalBuffer arguments, uint64_t offset, uint32_t drawCount);
 void at1HalRenderPassDrawIndirectCountWithState(At1HalRenderPass pass, At1HalRenderDrawState const * state, At1HalBuffer arguments, uint64_t offset, At1HalBuffer count, uint64_t countOffset, uint32_t maxDrawCount);
 void at1HalRenderPassEnd(At1HalRenderPass renderPassEncoder);
-void at1HalRenderPassSetBindGroup(At1HalRenderPass renderPassEncoder, uint32_t groupIndex, At1HalBindGroup group, size_t dynamicOffsetCount, uint32_t const * dynamicOffsets);
+void at1HalRenderPassSetDescriptorSet(At1HalRenderPass renderPassEncoder, uint32_t setIndex, At1HalDescriptorSet set, size_t dynamicOffsetCount, uint32_t const * dynamicOffsets);
 void at1HalRenderPassSetBlendConstant(At1HalRenderPass renderPassEncoder, At1HalColor const * color);
 void at1HalRenderPassSetPipeline(At1HalRenderPass renderPassEncoder, At1HalRenderPipeline pipeline);
 void at1HalRenderPassSetScissorRect(At1HalRenderPass renderPassEncoder, uint32_t x, uint32_t y, uint32_t width, uint32_t height);
@@ -1445,8 +1445,8 @@ void at1HalTextureRelease(At1HalTexture texture);
 void at1HalTextureViewAddRef(At1HalTextureView textureView);
 void at1HalTextureViewRelease(At1HalTextureView textureView);
 void at1HalGetResourceCounts(At1HalDevice device, At1HalResourceCounts *counts);
-At1HalSubmissionIndex at1HalSubmit(At1HalDevice queue, size_t commandCount, At1HalCommandBuffer const *commands);
-float at1HalQueueGetTimestampPeriod(At1HalDevice queue);
+At1HalSubmissionIndex at1HalSubmit(At1HalDevice device, size_t commandCount, At1HalCommandBuffer const *commands);
+float at1HalDeviceTimestampPeriod(At1HalDevice device);
 At1HalBool at1HalDevicePoll(At1HalDevice device, At1HalBool wait, At1HalSubmissionIndex const *submissionIndex);
 /* Last fence completion already observed by the HAL; never polls or waits itself. */
 At1HalSubmissionIndex at1HalDeviceGetCompletedSubmissionIndex(At1HalDevice device);

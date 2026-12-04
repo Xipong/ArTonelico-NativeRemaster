@@ -30,7 +30,7 @@ void native_surface_feedback_pixels() {
             auto layout=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;
             layout.bytesPerRow=width*4;layout.rowsPerImage=height;
             const At1HalExtent3D extent{width,height,1};
-            at1HalQueueWriteTexture(g_device,&to,pixels[bank].data(),pixels[bank].size()*4,&layout,&extent);
+            at1HalUploadTexture(g_device,&to,pixels[bank].data(),pixels[bank].size()*4,&layout,&extent);
             SceneDisplay request{resources->colors[bank].value,logical_w,logical_h,bank+1u};
             need(hw::scene_picture(request,true,true).width==width,"select physical feedback source");
         }

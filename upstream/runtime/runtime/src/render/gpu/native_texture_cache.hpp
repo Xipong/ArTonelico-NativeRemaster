@@ -121,7 +121,7 @@ inline void upload_sampled_texture(At1HalDevice device,At1HalTexture texture,uns
     copy.mipLevel=level;
     auto layout=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;
     const At1HalExtent3D extent{width,height,1};
-    at1HalQueueWriteTexture(device,&copy,words.data(),words.size_bytes(),&layout,&extent);
+    at1HalUploadTexture(device,&copy,words.data(),words.size_bytes(),&layout,&extent);
 }
 
 class TextureDecoder {
@@ -327,7 +327,7 @@ public:
         }
         make_room(bytes);
         auto value=make_sampled_texture(device_,At1HalTextureFormat_RGBA8Unorm,width,height,source.levels);
-        if(!at1HalQueueWriteRgba8MipChain(device_,value->texture,source.levels,mips.data()))
+        if(!at1HalUploadRgba8MipChain(device_,value->texture,source.levels,mips.data()))
             throw std::runtime_error("Cannot upload native sampled texture");
         value->bytes=bytes;
         value->alpha=alpha;

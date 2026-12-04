@@ -387,10 +387,10 @@ std::vector<SurfacePrograms> g_surface_programs;
 At1HalRenderPipeline g_blit = nullptr;
 At1HalBuffer g_blit_params = nullptr;
 bool g_pc_scene = false;
-At1HalBindGroupLayout g_blit_layout = nullptr;
+At1HalDescriptorSetLayout g_blit_layout = nullptr;
 struct RetainedSceneTexture {
     hw::SceneTexture texture;
-    At1HalBindGroup group{};
+    At1HalDescriptorSet group{};
 } g_scene_texture;
 struct DelayedSource {
     RetainedPicture picture;
@@ -399,7 +399,7 @@ struct DelayedSource {
 std::array<DelayedSource,delayed_source_capacity> g_delayed_sources;
 std::size_t g_delayed_head{}, g_delayed_count{};
 void retire_scene_texture() {
-    if (g_scene_texture.group) at1HalBindGroupRelease(g_scene_texture.group);
+    if (g_scene_texture.group) at1HalDescriptorSetRelease(g_scene_texture.group);
     g_scene_texture = {};
 }
 void retire_delayed_source(const char *reason,std::uint64_t related=0) {
@@ -411,7 +411,7 @@ void retire_delayed_source(const char *reason,std::uint64_t related=0) {
                              front.picture.held_world_of);
         native_pointer_presented(source,false);
     }
-    if (front.texture.group) at1HalBindGroupRelease(front.texture.group);
+    if (front.texture.group) at1HalDescriptorSetRelease(front.texture.group);
     front={};
     g_delayed_head=(g_delayed_head+1)%g_delayed_sources.size();
     --g_delayed_count;
@@ -421,7 +421,7 @@ void retain_delayed_source() {
     const auto slot=(g_delayed_head+g_delayed_count)%g_delayed_sources.size();
     auto &next=g_delayed_sources[slot];
     next={g_picture,g_scene_texture};
-    at1HalBindGroupAddRef(next.texture.group);
+    at1HalDescriptorSetAddRef(next.texture.group);
     g_delayed_tokens[slot].store(g_pending_present_source.exchange(0));
     ++g_delayed_count;
     source_ledger.record("retain",next.picture.frame,next.picture.held_world_of,next.picture.motion_deadline,g_delayed_count);
@@ -465,8 +465,8 @@ bool begin_source_surface(const RetainedPicture &picture,bool original) {
 // sit in a storage buffer like everything else here (no texture: the same code on every native backend).
 struct Overlay {
     At1HalRenderPipeline pipeline = nullptr;
-    At1HalBindGroupLayout layout = nullptr;
-    At1HalBindGroup group = nullptr;
+    At1HalDescriptorSetLayout layout = nullptr;
+    At1HalDescriptorSet group = nullptr;
     At1HalBuffer pixels = nullptr, rect = nullptr;
     std::uint64_t capacity = 0;  // bytes of `pixels`
     std::uint32_t x = 0, y = 0, width = 0, height = 0;
@@ -477,11 +477,11 @@ struct WindowLayer {
     at1::window_ui::Packet packet;
     // Presentation tickets belong to a source frame; unchanged GPU data does not.
     struct Payload {
-        At1HalBindGroup group=nullptr;
+        At1HalDescriptorSet group=nullptr;
         At1HalBuffer surface=nullptr,draws=nullptr,atlas=nullptr;
         std::size_t draw_capacity{},atlas_capacity{};
         ~Payload() {
-            if(group)at1HalBindGroupRelease(group);
+            if(group)at1HalDescriptorSetRelease(group);
             if(surface)at1HalBufferRelease(surface);
             if(draws)at1HalBufferRelease(draws);
             if(atlas)at1HalBufferRelease(atlas);
@@ -546,7 +546,7 @@ struct WindowLayer {
 at1::window_ui::Pictures<WindowLayer> g_window_pictures;
 WindowLayer::Pool g_window_payload_pool;
 At1HalRenderPipeline g_window_pipeline=nullptr;
-At1HalBindGroupLayout g_window_layout=nullptr;
+At1HalDescriptorSetLayout g_window_layout=nullptr;
 WindowReceipts encode_window_ui(At1HalRenderPass pass,const WindowPicture &window,
                                 at1::window_ui::FittedViewport fitted,bool canonical);
 WindowReceipts g_encoded_window_receipts{}; // sync completion only; async copies into its job
@@ -560,8 +560,8 @@ At1HalDevice g_device = nullptr;
 At1HalLimits g_video_limits = AT1_HAL_LIMITS_INIT;
 At1HalBuffer g_params = nullptr, g_data = nullptr;
 std::uint64_t g_params_size = 0, g_data_size = 0;
-At1HalBindGroupLayout g_layout = nullptr;
-At1HalBindGroup g_group = nullptr;
+At1HalDescriptorSetLayout g_layout = nullptr;
+At1HalDescriptorSet g_group = nullptr;
 struct Command {
     Pipeline pipeline;
     std::uint32_t x, y;
@@ -691,7 +691,7 @@ void frame() {
 inline void write(At1HalDevice device, At1HalBuffer buffer, std::uint64_t offset, const void *data, std::size_t size) {
     Scope s(kWrite);
     if (g_on) g_bytes += size;
-    at1HalQueueWriteBuffer(device, buffer, offset, data, size);
+    at1HalUploadBuffer(device, buffer, offset, data, size);
 }
 }  // namespace wt
 
@@ -1618,18 +1618,18 @@ At1HalBuffer make_buffer(std::uint64_t size, At1HalBufferUsage usage) {
     return buffer;
 }
 
-At1HalBindGroup make_group(At1HalBuffer params, At1HalBuffer data) {
-    At1HalBindGroupEntry entries[3]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+At1HalDescriptorSet make_group(At1HalBuffer params, At1HalBuffer data) {
+    At1HalDescriptorSetEntry entries[3]{AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
     entries[0].binding=2;entries[0].buffer=params;entries[0].size=kParamStride;
     entries[1].binding=3;entries[1].buffer=data;entries[1].size=AT1_HAL_WHOLE_SIZE;
-    At1HalBindGroupDescriptor descriptor=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+    At1HalDescriptorSetDescriptor descriptor=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     entries[2].binding=6;entries[2].buffer=g_cache;entries[2].size=AT1_HAL_WHOLE_SIZE;
     descriptor.layout=g_layout;descriptor.entryCount=3;descriptor.entries=entries;
-    return at1HalDeviceCreateBindGroup(g_device,&descriptor);
+    return at1HalDeviceCreateDescriptorSet(g_device,&descriptor);
 }
 
 void rebuild_group() {
-    if (g_group) at1HalBindGroupRelease(g_group);
+    if (g_group) at1HalDescriptorSetRelease(g_group);
     g_group = make_group(g_params, g_data);
 }
 
@@ -1657,14 +1657,14 @@ void ensure_capacity() {
     if (changed || !g_group) rebuild_group();
 }
 
-At1HalBindGroup make_blit_group(At1HalTextureView texture) {
+At1HalDescriptorSet make_blit_group(At1HalTextureView texture) {
     if (!texture) return nullptr;
-    At1HalBindGroupEntry entries[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+    At1HalDescriptorSetEntry entries[]{AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
     entries[0].binding=1;entries[0].buffer=g_blit_params;entries[0].size=32;
     entries[1].binding=2;entries[1].textureView=texture;
-    auto descriptor=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+    auto descriptor=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     descriptor.layout=g_blit_layout;descriptor.entryCount=2;descriptor.entries=entries;
-    return at1HalDeviceCreateBindGroup(g_device,&descriptor);
+    return at1HalDeviceCreateDescriptorSet(g_device,&descriptor);
 }
 
 using MotionFence = ::at1::wgpu_scene::MotionFence;
@@ -1692,8 +1692,8 @@ struct MidpointTurn {
 At1HalDevice owner{};
 struct Blit {
     RetainedPicture picture{};
-    std::unique_ptr<std::remove_pointer_t<At1HalBindGroup>,decltype(&at1HalBindGroupRelease)> group{nullptr,at1HalBindGroupRelease};
-    At1HalBindGroup binding() const { return group.get(); }
+    std::unique_ptr<std::remove_pointer_t<At1HalDescriptorSet>,decltype(&at1HalDescriptorSetRelease)> group{nullptr,at1HalDescriptorSetRelease};
+    At1HalDescriptorSet binding() const { return group.get(); }
 } left, right, last_interior;
 struct HeldPictures {
     std::array<RetainedPicture,::at1::scene_motion::max_held_sources> pictures{};
@@ -1843,7 +1843,7 @@ void stage() {
     auto &next=future[future_count++];
     next.sealed=std::move(*sealed);
     next.blit.picture=g_picture;
-    at1HalBindGroupAddRef(g_scene_texture.group);
+    at1HalDescriptorSetAddRef(g_scene_texture.group);
     next.blit.group.reset(g_scene_texture.group);
     next.fence={g_live_submissions.epoch,g_live_submissions.seal_index};
     next.produced=g_live_submissions.seal_produced;
@@ -2035,7 +2035,7 @@ bool motion_window_pair(const RetainedPicture &left,const RetainedPicture &right
 }
 
 WindowReceipts encode_picture(At1HalEncoder enc,At1HalTextureView present_view,const RetainedPicture &picture,
-                              const std::uint32_t (&words)[8],At1HalBindGroup retained_group = nullptr,bool canonical = true) {
+                              const std::uint32_t (&words)[8],At1HalDescriptorSet retained_group = nullptr,bool canonical = true) {
     wt::Scope s(wt::kRenderPass);
     At1HalRenderPassColorAttachment color = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     color.view = present_view;
@@ -2052,7 +2052,7 @@ WindowReceipts encode_picture(At1HalEncoder enc,At1HalTextureView present_view,c
     at1HalRenderPassSetViewport(rp, static_cast<float>(rect.x), static_cast<float>(rect.y),
                                     static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
     at1HalRenderPassSetPipeline(rp, g_blit);
-    at1HalRenderPassSetBindGroup(rp, 0, retained_group ? retained_group :
+    at1HalRenderPassSetDescriptorSet(rp, 0, retained_group ? retained_group :
         g_scene_texture.group, 0, nullptr);
     at1HalRenderPassDraw(rp, 3, 1, 0, 0);
     const auto receipts=encode_window_ui(rp,picture.window,rect,canonical);
@@ -2063,7 +2063,7 @@ WindowReceipts encode_picture(At1HalEncoder enc,At1HalTextureView present_view,c
         at1HalRenderPassSetScissorRect(rp, 0, 0, g_surface_width, g_surface_height); // independent of the HUD aperture
         at1HalRenderPassSetViewport(rp, static_cast<float>(ox), static_cast<float>(oy), static_cast<float>(ow), static_cast<float>(oh), 0.0f, 1.0f);
         at1HalRenderPassSetPipeline(rp, g_overlay.pipeline);
-        at1HalRenderPassSetBindGroup(rp, 0, g_overlay.group, 0, nullptr);
+        at1HalRenderPassSetDescriptorSet(rp, 0, g_overlay.group, 0, nullptr);
         at1HalRenderPassDraw(rp, 3, 1, 0, 0);
     }
     at1HalRenderPassEnd(rp);
@@ -2077,7 +2077,7 @@ WindowReceipts encode_picture(At1HalEncoder enc,At1HalTextureView present_view,c
 // complete original left picture, without a second source/window receipt.
 bool encode_motion_picture(At1HalEncoder enc,At1HalTextureView view,
                            const RetainedPicture &left,const RetainedPicture &right,
-                           At1HalBindGroup left_group,At1HalBindGroup interior_group,
+                           At1HalDescriptorSet left_group,At1HalDescriptorSet interior_group,
                            const RetainedPicture *middle=nullptr,WindowReceipts *receipts=nullptr,
                            const motion::Blit *last=nullptr) {
     const auto display=at1::window_ui::display();
@@ -2116,7 +2116,7 @@ void write_blit() {
 // to the next source. Do not stage it or make it share the swapchain command
 // buffer, or retire its source and image leases here.
 void submit_retained_picture(At1HalTextureView view,std::uint64_t frame,const RetainedPicture &picture,
-                             At1HalBindGroup retained_group) {
+                             At1HalDescriptorSet retained_group) {
     // The caller owns the last handoff and admitted this slot before
     // acquire. Never wait on a GPU submission while holding its surface image.
     require_live_device();
@@ -2733,15 +2733,15 @@ bool init(Mode m, const SurfaceTarget *target) {
     g_cache=make_buffer(std::uint64_t(kCacheWords)*4,At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst);
     g_cache_copy.assign(kCacheWords,0);
 
-    At1HalBindGroupLayoutEntry le[3]{AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT,AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT,AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    At1HalDescriptorSetLayoutEntry le[3]{AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
     constexpr unsigned binding[]{2,3,6};
     for(unsigned i=0;i<3;++i) {
         le[i].binding=binding[i];le[i].visibility=At1HalShaderStage_Compute;
         le[i].buffer.type=i ? At1HalBufferBindingType_ReadOnlyStorage : At1HalBufferBindingType_Uniform;
         le[i].buffer.hasDynamicOffset=i==0;le[i].buffer.minBindingSize=i==0 ? kParamStride : 0;
     }
-    At1HalBindGroupLayoutDescriptor ld=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-    ld.entryCount=3;ld.entries=le;g_layout=at1HalDeviceCreateBindGroupLayout(g_device,&ld);
+    At1HalDescriptorSetLayoutDescriptor ld=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+    ld.entryCount=3;ld.entries=le;g_layout=at1HalDeviceCreateDescriptorSetLayout(g_device,&ld);
 
     // Native text coverage has its own immutable-buffer composition program.
     At1HalShaderModuleDescriptor md = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
@@ -2959,14 +2959,14 @@ bool draw_battle_numbers(const State &state, const at1::battle_numbers::Draw &dr
 }
 
 namespace {
-bool create_surface_programs(const char *shader,At1HalBindGroupLayout bindings,
+bool create_surface_programs(const char *shader,At1HalDescriptorSetLayout bindings,
         std::span<SurfacePrograms> programs,At1HalRenderPipeline SurfacePrograms::*slot,bool blending) {
     auto module_desc=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
     module_desc.code=view(shader);
     const auto module=at1HalCompileShader(g_device,&module_desc);
     if(!module)return false;
     auto layout_desc=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-    layout_desc.bindGroupLayoutCount=1;layout_desc.bindGroupLayouts=&bindings;
+    layout_desc.descriptorSetLayoutCount=1;layout_desc.descriptorSetLayouts=&bindings;
     const auto layout=at1HalDeviceCreatePipelineLayout(g_device,&layout_desc);
     if(!layout) {at1HalShaderModuleRelease(module);return false;}
     auto blend=AT1_HAL_BLEND_STATE_INIT;
@@ -2990,16 +2990,16 @@ bool create_surface_programs(const char *shader,At1HalBindGroupLayout bindings,
 }
 
 bool prepare_window_ui_programs(std::span<SurfacePrograms> programs) {
-    At1HalBindGroupLayoutEntry entries[3]={AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT,AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT,AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    At1HalDescriptorSetLayoutEntry entries[3]={AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
     for(unsigned i=0;i<3;++i) {
         entries[i].binding=i;
         entries[i].visibility=i==2?At1HalShaderStage_Fragment:At1HalShaderStage_Vertex|At1HalShaderStage_Fragment;
         entries[i].buffer.type=i?At1HalBufferBindingType_ReadOnlyStorage:At1HalBufferBindingType_Uniform;
     }
     entries[0].buffer.minBindingSize=16;
-    auto descriptor=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    auto descriptor=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     descriptor.entryCount=std::size(entries);descriptor.entries=entries;
-    g_window_layout=at1HalDeviceCreateBindGroupLayout(g_device,&descriptor);
+    g_window_layout=at1HalDeviceCreateDescriptorSetLayout(g_device,&descriptor);
     return g_window_layout && create_surface_programs(kWindowUiShader,g_window_layout,programs,&SurfacePrograms::window,true);
 }
 WindowReceipts encode_window_ui(At1HalRenderPass pass,const WindowPicture &window,
@@ -3009,7 +3009,7 @@ WindowReceipts encode_window_ui(At1HalRenderPass pass,const WindowPicture &windo
        !g_window_pipeline || !window_fits_drawable(window.display) ||
        (canonical && !at1::window_ui::same_display(window.display,at1::window_ui::display())))return receipts;
     std::optional<bool> previous_hud;
-    At1HalBindGroup previous_group{};
+    At1HalDescriptorSet previous_group{};
     const auto draw=[&](const WindowLayer &layer,unsigned draws) {
         if (!draws || !layer.gpu || !layer.gpu->group) return false;
         const bool hud=layer.packet.layer==at1::window_ui::Layer::hud;
@@ -3027,7 +3027,7 @@ WindowReceipts encode_window_ui(At1HalRenderPass pass,const WindowPicture &windo
             previous_hud=hud;
         }
         if(previous_group!=layer.gpu->group)
-            at1HalRenderPassSetBindGroup(pass,0,previous_group=layer.gpu->group,0,nullptr);
+            at1HalRenderPassSetDescriptorSet(pass,0,previous_group=layer.gpu->group,0,nullptr);
         g_window_payload_pool.record(layer.gpu.get());
         at1HalRenderPassDraw(pass,6,draws,0,*instances);
         return true;
@@ -3076,10 +3076,10 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
             const auto draws=pending->packet.draws.size(),pixels=pending->packet.atlas.size();
             const auto draw_offset=draws*sizeof(at1::window_ui::Draw);
             const auto atlas_offset=pixels*sizeof(std::uint32_t);
-            at1HalQueueWriteBuffer(g_device,pending->gpu->draws,draw_offset,packet.draws.data()+draws,draw_bytes-draw_offset);
+            at1HalUploadBuffer(g_device,pending->gpu->draws,draw_offset,packet.draws.data()+draws,draw_bytes-draw_offset);
             if(atlas_bytes>atlas_offset)
                 packet.atlas.visit(pixels,[&](std::size_t offset,std::span<const std::uint32_t> block){
-                    at1HalQueueWriteBuffer(g_device,pending->gpu->atlas,offset*sizeof(std::uint32_t),block.data(),block.size_bytes());
+                    at1HalUploadBuffer(g_device,pending->gpu->atlas,offset*sizeof(std::uint32_t),block.data(),block.size_bytes());
                 });
             pending->packet=std::move(packet);return true;
         }
@@ -3107,20 +3107,20 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
             gpu.draws=buffer(gpu.draw_capacity,At1HalBufferUsage_Storage);
             gpu.atlas=buffer(gpu.atlas_capacity,At1HalBufferUsage_Storage);
             if(!gpu.surface || !gpu.draws || !gpu.atlas)return refuse("window-buffer-allocation");
-            At1HalBindGroupEntry entries[3]={AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+            At1HalDescriptorSetEntry entries[3]={AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
             const At1HalBuffer buffers[]{gpu.surface,gpu.draws,gpu.atlas};
             for(unsigned i=0;i<3;++i){entries[i].binding=i;entries[i].buffer=buffers[i];entries[i].size=AT1_HAL_WHOLE_SIZE;}
-            At1HalBindGroupDescriptor desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;desc.layout=g_window_layout;desc.entryCount=3;desc.entries=entries;
-            gpu.group=at1HalDeviceCreateBindGroup(g_device,&desc);
+            At1HalDescriptorSetDescriptor desc=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;desc.layout=g_window_layout;desc.entryCount=3;desc.entries=entries;
+            gpu.group=at1HalDeviceCreateDescriptorSet(g_device,&desc);
             if(!gpu.group)return refuse("window-group-allocation");
             if(pooled)g_window_payload_pool.remember(payload,completed);
         }
         auto &gpu=*payload;
         const float surface[]{float(current.drawable_width),float(current.drawable_height),float(canvas.space.width),float(canvas.space.height)};
-        at1HalQueueWriteBuffer(g_device,gpu.surface,0,surface,sizeof surface);
-        at1HalQueueWriteBuffer(g_device,gpu.draws,0,layer->packet.draws.data(),draw_bytes);
+        at1HalUploadBuffer(g_device,gpu.surface,0,surface,sizeof surface);
+        at1HalUploadBuffer(g_device,gpu.draws,0,layer->packet.draws.data(),draw_bytes);
         layer->packet.atlas.visit(0,[&](std::size_t offset,std::span<const std::uint32_t> block){
-            at1HalQueueWriteBuffer(g_device,gpu.atlas,offset*sizeof(std::uint32_t),block.data(),block.size_bytes());
+            at1HalUploadBuffer(g_device,gpu.atlas,offset*sizeof(std::uint32_t),block.data(),block.size_bytes());
         });
         // A late/dropped source cannot overwrite a retained page. Once sealed
         // a layer is immutable; an encoded async job owns its references.
@@ -4381,11 +4381,11 @@ bool seal_pc_scene(const DisplaySource &src,native_video::Rect rect,std::uint32_
     bool sealed=false;
     if (scene_extent_fits(produced) && g_blit_layout) {
         hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-        At1HalBindGroup group=nullptr;
+        At1HalDescriptorSet group=nullptr;
         auto owned=hw::scene_seal_texture([](At1HalTextureView view,void *out) {
-            auto &result=*static_cast<At1HalBindGroup *>(out);
+            auto &result=*static_cast<At1HalDescriptorSet *>(out);
             if (g_scene_texture.group && g_scene_texture.texture.view==view) {
-                at1HalBindGroupAddRef(g_scene_texture.group);result=g_scene_texture.group;
+                at1HalDescriptorSetAddRef(g_scene_texture.group);result=g_scene_texture.group;
             } else result=make_blit_group(view);
             return result!=nullptr;
         },&group);
@@ -4395,7 +4395,7 @@ bool seal_pc_scene(const DisplaySource &src,native_video::Rect rect,std::uint32_
             g_scene_texture={std::move(owned),group};
             blit[0]=produced.width;blit[1]=produced.height;blit[2]=blit[3]=blit[4]=0;
             g_picture.texture_scene=true;sealed=true;
-        } else if (group) at1HalBindGroupRelease(group);
+        } else if (group) at1HalDescriptorSetRelease(group);
     }
     if (!sealed) retire_scene_texture();
     if (audit) audit_scene(source_frame,sealed,non_movie_source,blit,
@@ -4718,10 +4718,10 @@ fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
 
 // A panel resize publishes its new buffer and descriptor together.
 struct OverlayAllocation {
-    At1HalBindGroup group{};
+    At1HalDescriptorSet group{};
     At1HalBuffer pixels{};
     ~OverlayAllocation() {
-        if(group)at1HalBindGroupRelease(group);
+        if(group)at1HalDescriptorSetRelease(group);
         if(pixels)at1HalBufferRelease(pixels);
     }
 };
@@ -4742,12 +4742,12 @@ bool prepare_overlay_resources(std::uint64_t bytes) {
         const auto capacity=std::min(limit,std::max<std::uint64_t>(bytes,1u<<20));
         pending.pixels=make_optional_overlay_buffer(capacity,At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst);
         if (!pending.pixels) return false;
-        At1HalBindGroupEntry be[2] = {AT1_HAL_BIND_GROUP_ENTRY_INIT, AT1_HAL_BIND_GROUP_ENTRY_INIT};
+        At1HalDescriptorSetEntry be[2] = {AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT, AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
         be[0].binding=0;be[0].buffer=pending.pixels;be[0].size=AT1_HAL_WHOLE_SIZE;
         be[1].binding=1;be[1].buffer=g_overlay.rect;be[1].size=16;
-        auto bd=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        auto bd=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         bd.layout=g_overlay.layout;bd.entryCount=2;bd.entries=be;
-        pending.group=at1HalDeviceCreateBindGroup(g_device,&bd);
+        pending.group=at1HalDeviceCreateDescriptorSet(g_device,&bd);
         if (!pending.group) return false;
         std::swap(g_overlay.group,pending.group);
         std::swap(g_overlay.pixels,pending.pixels);
@@ -4762,18 +4762,18 @@ static bool prepare_surface_programs(std::span<const At1HalTextureFormat> format
     for(const auto format:formats)
         if(std::ranges::find(g_surface_programs,format,&SurfacePrograms::format)==g_surface_programs.end())
             g_surface_programs.push_back({format});
-    At1HalBindGroupLayoutEntry blit[2]={AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT,AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    At1HalDescriptorSetLayoutEntry blit[2]={AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
     blit[0].binding=1;blit[0].visibility=At1HalShaderStage_Fragment;blit[0].buffer.type=At1HalBufferBindingType_Uniform;
     blit[1].binding=2;blit[1].visibility=At1HalShaderStage_Fragment;
     blit[1].texture.sampleType=At1HalTextureSampleType_UnfilterableFloat;
     blit[1].texture.viewDimension=At1HalTextureViewDimension_2D;
-    auto layout=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;layout.entryCount=std::size(blit);layout.entries=blit;
-    g_blit_layout=at1HalDeviceCreateBindGroupLayout(g_device,&layout);
-    At1HalBindGroupLayoutEntry overlay[2]={AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT,AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    auto layout=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;layout.entryCount=std::size(blit);layout.entries=blit;
+    g_blit_layout=at1HalDeviceCreateDescriptorSetLayout(g_device,&layout);
+    At1HalDescriptorSetLayoutEntry overlay[2]={AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
     overlay[0].binding=0;overlay[0].visibility=At1HalShaderStage_Fragment;overlay[0].buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
     overlay[1].binding=1;overlay[1].visibility=At1HalShaderStage_Fragment;overlay[1].buffer.type=At1HalBufferBindingType_Uniform;
     layout.entryCount=std::size(overlay);layout.entries=overlay;
-    g_overlay.layout=at1HalDeviceCreateBindGroupLayout(g_device,&layout);
+    g_overlay.layout=at1HalDeviceCreateDescriptorSetLayout(g_device,&layout);
     if(!g_blit_layout || !g_overlay.layout)return false;
     const auto started=std::chrono::steady_clock::now();
     auto blit_programs=std::async(std::launch::async,[] {
@@ -4805,9 +4805,9 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
     if (texels>limit/4) { hide(); return; }
     const std::uint64_t bytes=texels*4;
     if (!prepare_overlay_resources(bytes)) { hide(); return; }
-    at1HalQueueWriteBuffer(g_device,g_overlay.pixels,0,rgba,bytes);
+    at1HalUploadBuffer(g_device,g_overlay.pixels,0,rgba,bytes);
     const std::uint32_t rect[4]={x,y,width,height};
-    at1HalQueueWriteBuffer(g_device,g_overlay.rect,0,rect,sizeof rect);
+    at1HalUploadBuffer(g_device,g_overlay.rect,0,rect,sizeof rect);
     g_overlay.x=x;g_overlay.y=y;g_overlay.width=width;g_overlay.height=height;
     g_overlay.on=true;
     ++g_overlay_revision;
@@ -5431,7 +5431,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
         auto &latest=motion::last_interior;
         latest.picture=middle ? *middle : left;
         latest.picture.pointer_geometry=visible_ui;
-        at1HalBindGroupAddRef(interior);
+        at1HalDescriptorSetAddRef(interior);
         latest.group.reset(interior);
         motion::last_interior_target=std::move(bank);
         if (adaptive) motion::midpoint.presented=true;
@@ -5631,15 +5631,15 @@ static void shutdown_native(bool process_exit) noexcept {
     for(auto &program:g_surface_programs)
         for(auto *handle:{&program.blit,&program.window,&program.overlay})release(*handle,at1HalRenderPipelineRelease);
     g_surface_programs.clear();g_blit=g_window_pipeline=g_overlay.pipeline=nullptr;
-    release(g_overlay.group,at1HalBindGroupRelease);
-    release(g_overlay.layout,at1HalBindGroupLayoutRelease);
+    release(g_overlay.group,at1HalDescriptorSetRelease);
+    release(g_overlay.layout,at1HalDescriptorSetLayoutRelease);
     release(g_overlay.pixels,at1HalBufferRelease);
     release(g_overlay.rect,at1HalBufferRelease);
-    release(g_window_layout,at1HalBindGroupLayoutRelease);
-    release(g_blit_layout,at1HalBindGroupLayoutRelease);
+    release(g_window_layout,at1HalDescriptorSetLayoutRelease);
+    release(g_blit_layout,at1HalDescriptorSetLayoutRelease);
     release(g_blit_params,at1HalBufferRelease);
-    release(g_group,at1HalBindGroupRelease);
-    release(g_layout,at1HalBindGroupLayoutRelease);
+    release(g_group,at1HalDescriptorSetRelease);
+    release(g_layout,at1HalDescriptorSetLayoutRelease);
     for (auto *buffer:{&g_params,&g_data,&g_cache}) release(*buffer,at1HalBufferRelease);
     if (g_surface) at1HalSurfaceUnconfigure(g_surface);
     release(g_surface,at1HalSurfaceRelease);

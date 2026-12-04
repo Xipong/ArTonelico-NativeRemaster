@@ -441,14 +441,14 @@ pub unsafe extern "C" fn at1HalEncoderPrepareReads(h: At1HalEncoder,
 #[no_mangle]
 pub unsafe extern "C" fn at1HalEncoderWriteTimestamp(
     h: At1HalEncoder,
-    q: At1HalQuerySet,
+    q: At1HalTimestampPool,
     index: u32,
 ) {
     let encoder = ref_handle::<Encoder, _>(h);
     let Some(state) = encoder.outside_pass() else {
         return;
     };
-    let set = clone_handle::<QuerySet, _>(q);
+    let set = clone_handle::<TimestampPool, _>(q);
     if !same_device(&encoder.device, &set.device)
         || index >= set.count
     {
@@ -468,9 +468,9 @@ pub unsafe extern "C" fn at1HalEncoderWriteTimestamp(
     state.keep(Keep::Query(set));
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalEncoderResolveQuerySet(
+pub unsafe extern "C" fn at1HalEncoderResolveTimestampPool(
     h: At1HalEncoder,
-    q: At1HalQuerySet,
+    q: At1HalTimestampPool,
     first: u32,
     count: u32,
     b: At1HalBuffer,
@@ -480,7 +480,7 @@ pub unsafe extern "C" fn at1HalEncoderResolveQuerySet(
     let Some(state) = encoder.outside_pass() else {
         return;
     };
-    let set = clone_handle::<QuerySet, _>(q);
+    let set = clone_handle::<TimestampPool, _>(q);
     let buffer = clone_handle::<Buffer, _>(b);
     let bytes = u64::from(count) * 8;
     if !same_device(&encoder.device, &set.device)
@@ -679,7 +679,7 @@ pub(super) unsafe fn record_buffer_upload(
     Ok(())
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalQueueWriteBuffer(
+pub unsafe extern "C" fn at1HalUploadBuffer(
     q: At1HalDevice,
     b: At1HalBuffer,
     offset: u64,
@@ -745,7 +745,7 @@ unsafe fn record_image_upload(
     Ok(())
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalQueueWriteTexture(
+pub unsafe extern "C" fn at1HalUploadTexture(
     q: At1HalDevice,
     dst: *const At1HalTexelCopyTextureInfo,
     data: *const c_void,
@@ -780,7 +780,7 @@ pub unsafe extern "C" fn at1HalQueueWriteTexture(
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalQueueWriteRgba8MipChain(
+pub unsafe extern "C" fn at1HalUploadRgba8MipChain(
     q: At1HalDevice,
     t: At1HalTexture,
     count: u32,

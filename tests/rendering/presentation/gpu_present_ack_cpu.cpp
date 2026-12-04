@@ -103,14 +103,14 @@ std::vector<std::string_view> present_completion_steps;
 At1HalSubmissionIndex poll_completed_index{};
 At1HalSubmissionIndex completed_index{};
 std::vector<At1HalSubmissionIndex> waited;
-struct WorkDone { At1HalSubmissionIndex index; At1HalQueueWorkDoneCallbackInfo callback; };
+struct WorkDone { At1HalSubmissionIndex index; At1HalSubmissionCallbackInfo callback; };
 std::vector<WorkDone> completion;
 void complete_work(At1HalSubmissionIndex through) {
     completed_index=std::max(completed_index,through);
     while (!completion.empty() && completion.front().index<=through) {
         const auto cb=completion.front().callback;
         completion.erase(completion.begin());
-        cb.callback(At1HalQueueWorkDoneStatus_Success,{},cb.userdata1);
+        cb.callback(At1HalSubmissionStatus_Success,{},cb.userdata1);
     }
 }
 bool outstanding_image = false;
@@ -124,7 +124,7 @@ bool lose_on_oldest_fence = false;
 std::uint64_t expected_window_frame=0;bool expected_window_receipt=false,window_ack_valid=true;
 at1::window_ui::Layer expected_window_layer=at1::window_ui::Layer::modal;
 struct Draw {
-    At1HalBindGroup group{};
+    At1HalDescriptorSet group{};
     std::array<unsigned,4> viewport{},scissor{};
     unsigned vertices{},instances{},first_instance{};
 };
@@ -264,9 +264,9 @@ void at1HalSurfaceConfigure(At1HalSurface, const At1HalSurfaceConfiguration *) {
     ++fake::surface_configures;
 }
 void at1HalTextureViewRelease(At1HalTextureView) { ++fake::view_releases; }
-void at1HalBindGroupAddRef(At1HalBindGroup) {}
-void at1HalBindGroupRelease(At1HalBindGroup handle) { if (reinterpret_cast<std::uintptr_t>(handle)>1000) fake::release_overlay(handle); }
-void at1HalBindGroupLayoutRelease(At1HalBindGroupLayout handle) { fake::release_overlay(handle); }
+void at1HalDescriptorSetAddRef(At1HalDescriptorSet) {}
+void at1HalDescriptorSetRelease(At1HalDescriptorSet handle) { if (reinterpret_cast<std::uintptr_t>(handle)>1000) fake::release_overlay(handle); }
+void at1HalDescriptorSetLayoutRelease(At1HalDescriptorSetLayout handle) { fake::release_overlay(handle); }
 void at1HalComputePipelineRelease(At1HalComputePipeline) { std::abort(); }
 void at1HalRenderPipelineRelease(At1HalRenderPipeline handle) { fake::release_overlay(handle); }
 void at1HalDeviceAddRef(At1HalDevice) {}
@@ -282,7 +282,7 @@ void at1HalTextureRelease(At1HalTexture texture) {
     ++fake::texture_releases;
     if (fake::trace_present_completion) fake::present_completion_steps.push_back("release");
 }
-void at1HalQueueWriteBuffer(At1HalDevice, At1HalBuffer, std::uint64_t, const void *, std::size_t) {}
+void at1HalUploadBuffer(At1HalDevice, At1HalBuffer, std::uint64_t, const void *, std::size_t) {}
 At1HalEncoder at1HalBeginEncoding(At1HalDevice) {
     return reinterpret_cast<At1HalEncoder>(++fake::encoder_id);
 }
@@ -310,7 +310,7 @@ void at1HalRenderPassSetScissorRect(At1HalRenderPass,std::uint32_t x,std::uint32
     fake::current_draw.scissor={x,y,w,h};
 }
 void at1HalRenderPassSetPipeline(At1HalRenderPass,At1HalRenderPipeline) {}
-void at1HalRenderPassSetBindGroup(At1HalRenderPass,std::uint32_t,At1HalBindGroup group,std::size_t,const std::uint32_t *) {
+void at1HalRenderPassSetDescriptorSet(At1HalRenderPass,std::uint32_t,At1HalDescriptorSet group,std::size_t,const std::uint32_t *) {
     fake::current_draw.group=group;
 }
 void at1HalRenderPassDraw(At1HalRenderPass,std::uint32_t n,std::uint32_t count,std::uint32_t,std::uint32_t first_instance) {
@@ -332,7 +332,7 @@ At1HalSubmissionIndex at1HalSubmit(At1HalDevice, std::size_t count, const At1Hal
 }
 void at1HalCommandBufferRelease(At1HalCommandBuffer) {}
 void at1HalEncoderRelease(At1HalEncoder) {}
-void at1HalOnSubmissionComplete(At1HalDevice, At1HalSubmissionIndex submission, At1HalQueueWorkDoneCallbackInfo callback) {
+void at1HalOnSubmissionComplete(At1HalDevice, At1HalSubmissionIndex submission, At1HalSubmissionCallbackInfo callback) {
     fake::completion.push_back({submission,callback});
 }
 void at1HalFinishQueueTiming(At1HalDevice) {}
@@ -371,11 +371,11 @@ At1HalRenderPipeline at1HalDeviceCreateRenderPipeline(At1HalDevice,const At1HalR
     if (std::exchange(fake::fail_overlay_pipeline, false)) return nullptr;
     return fake::overlay_resource<At1HalRenderPipeline>();
 }
-At1HalBindGroupLayout at1HalDeviceCreateBindGroupLayout(At1HalDevice,const At1HalBindGroupLayoutDescriptor *) { return fake::overlay_resource<At1HalBindGroupLayout>(); }
+At1HalDescriptorSetLayout at1HalDeviceCreateDescriptorSetLayout(At1HalDevice,const At1HalDescriptorSetLayoutDescriptor *) { return fake::overlay_resource<At1HalDescriptorSetLayout>(); }
 At1HalPipelineLayout at1HalDeviceCreatePipelineLayout(At1HalDevice,const At1HalPipelineLayoutDescriptor *) { return fake::overlay_resource<At1HalPipelineLayout>(); }
 void at1HalPipelineLayoutRelease(At1HalPipelineLayout handle) { fake::release_overlay(handle); }
-At1HalBindGroup at1HalDeviceCreateBindGroup(At1HalDevice,const At1HalBindGroupDescriptor *) {
-    return fake::fail_overlay_group ? nullptr : fake::overlay_resource<At1HalBindGroup>();
+At1HalDescriptorSet at1HalDeviceCreateDescriptorSet(At1HalDevice,const At1HalDescriptorSetDescriptor *) {
+    return fake::fail_overlay_group ? nullptr : fake::overlay_resource<At1HalDescriptorSet>();
 }
 
 }
@@ -851,7 +851,7 @@ int main(int argc, char **argv) {
             layer->packet.frame=frame;layer->packet.owner_epoch=epoch;layer->packet.layer=kind;
             layer->packet.draws.resize(count);
             layer->packet.encounter_base_draws=encounter_draws;
-            auto gpu=std::make_shared<WindowLayer::Payload>();gpu->group=reinterpret_cast<At1HalBindGroup>(std::uintptr_t(binding));
+            auto gpu=std::make_shared<WindowLayer::Payload>();gpu->group=reinterpret_cast<At1HalDescriptorSet>(std::uintptr_t(binding));
             layer->gpu=std::move(gpu);
             check(g_window_pictures.stage(layer),"window layer source staging");
         };
@@ -898,8 +898,8 @@ int main(int argc, char **argv) {
             check(fake::window_ack_valid && ui::presented(frame,9,77),
                   "native classic chart revoked independently presented modal");
             check(fake::encoded_draws.size()==3 && fake::encoded_draws[0].vertices==3 &&
-                  fake::encoded_draws[1].group==reinterpret_cast<At1HalBindGroup>(84) &&
-                  fake::encoded_draws[2].group==reinterpret_cast<At1HalBindGroup>(83) &&
+                  fake::encoded_draws[1].group==reinterpret_cast<At1HalDescriptorSet>(84) &&
+                  fake::encoded_draws[2].group==reinterpret_cast<At1HalDescriptorSet>(83) &&
                   fake::encoded_draws[1].scissor==fake::encoded_draws[0].viewport &&
                   fake::encoded_draws[2].scissor==std::array<unsigned,4>{0,0,1280,720},
                   "canonical compositor lost scene -> fitted HUD -> full-window modal order");
@@ -955,7 +955,7 @@ int main(int argc, char **argv) {
         fake::encounter_target=202;
         fake::native_texture_without_motion=true;
         fake::encounter_field=668;
-        g_scene_texture.group=reinterpret_cast<At1HalBindGroup>(89);
+        g_scene_texture.group=reinterpret_cast<At1HalDescriptorSet>(89);
         auto encounter_display=ui::display();
         const auto retire=[&](std::uint32_t frame) {
             for(unsigned i=1;i<=3;++i)
@@ -978,8 +978,8 @@ int main(int argc, char **argv) {
         show(scanout_b,2446);
         check(g_picture.window.encounter_base==h.window.layers[0] &&
               motion_window_pair(h,g_picture,encounter_display) &&
-              fake::encoded_draws.size()==3 && fake::encoded_draws[1].group==reinterpret_cast<At1HalBindGroup>(84) &&
-              fake::encoded_draws[1].instances==3 && fake::encoded_draws[2].group==reinterpret_cast<At1HalBindGroup>(85),
+              fake::encoded_draws.size()==3 && fake::encoded_draws[1].group==reinterpret_cast<At1HalDescriptorSet>(84) &&
+              fake::encoded_draws[1].instances==3 && fake::encoded_draws[2].group==reinterpret_cast<At1HalDescriptorSet>(85),
               "B did not draw exactly H's base below its own overlay");
         check(!ui::presented(2445,encounter_display.revision,epoch,ui::Layer::hud) &&
                ui::presented(2446,encounter_display.revision,epoch,ui::Layer::hud),
@@ -999,7 +999,7 @@ int main(int argc, char **argv) {
             if(refusal==3)stage_layer(frame+1,ui::Layer::hud,85,3,epoch,3);
             if(refusal==4) {++encounter_display.revision;ui::publish_display(encounter_display);}
             if(refusal==5)even.movie_observed=true;
-            if(refusal==6) {g_overlay.on=true;g_overlay.group=reinterpret_cast<At1HalBindGroup>(87);}
+            if(refusal==6) {g_overlay.on=true;g_overlay.group=reinterpret_cast<At1HalDescriptorSet>(87);}
             show(even,frame+1,timeline+unsigned(refusal==7));
             check(!g_picture.window.encounter_base,"wrong bank, field, modal, fresh gauge, resize, movie, overlay, timeline, or unauthenticated kicks reused H");
             if(refusal==1)--fake::encounter_field;
@@ -1103,7 +1103,7 @@ int main(int argc, char **argv) {
         g_picture.motion_deadline=edge.motion_deadline(1080);
         g_picture.texture_scene=true;
         g_picture.pointer_geometry=geometry_a;
-        g_scene_texture.group=reinterpret_cast<At1HalBindGroup>(81);
+        g_scene_texture.group=reinterpret_cast<At1HalDescriptorSet>(81);
         check(!scheduled_picture_available() && fake::events().size()==expected,"qualified A escaped before its presentation edge");
         edge.defer(1081);
         stage_layer(1081,ui::Layer::hud,85,2);
@@ -1136,15 +1136,15 @@ int main(int argc, char **argv) {
         changed=right;changed.blit[5]+=2;
         check(!motion_window_pair(left,changed,display),"different scene viewport admitted a motion pair");
         const auto enc=reinterpret_cast<At1HalEncoder>(11);
-        const auto interior=reinterpret_cast<At1HalBindGroup>(86);
+        const auto interior=reinterpret_cast<At1HalDescriptorSet>(86);
         const auto original=g_delayed_sources[g_delayed_head].texture.group;
         const auto tickets=encode_picture(enc,fake::target,left,left.blit,interior,false);
         check(tickets==WindowReceipts{},"motion blit invented a window receipt");
-        const auto test_motion_blit=[&](At1HalBindGroup available,bool fresh) {
+        const auto test_motion_blit=[&](At1HalDescriptorSet available,bool fresh) {
             check(encode_motion_picture(enc,fake::target,left,right,original,available)==fresh,
                   "post-acquire motion admitted the wrong scene");
             check(fake::encoded_draws.size()==2 && fake::encoded_draws[0].group==(fresh?interior:original) &&
-                  fake::encoded_draws[1].group==reinterpret_cast<At1HalBindGroup>(84) &&
+                  fake::encoded_draws[1].group==reinterpret_cast<At1HalDescriptorSet>(84) &&
                   fake::encoded_draws[1].instances==1 && fake::encoded_draws[1].scissor==fake::encoded_draws[0].viewport &&
                   fake::encoded_draws[1].first_instance==((1280u-left.blit[5])<<ui::draw_index_bits),
                   "motion composition must draw exact left HUD at the scene viewport without any ticket");
@@ -1158,16 +1158,16 @@ int main(int argc, char **argv) {
         edge.configure_motion(0); // normal disable removes A's playout delay, not the original
         fake::expected_window_frame=1080;fake::expected_window_layer=ui::Layer::hud;
         const auto overlay=g_overlay;
-        g_overlay.on=true;g_overlay.group=reinterpret_cast<At1HalBindGroup>(87);g_overlay.width=g_overlay.height=16;
+        g_overlay.on=true;g_overlay.group=reinterpret_cast<At1HalDescriptorSet>(87);g_overlay.width=g_overlay.height=16;
         complete_pointer(geometry_a);g_picture.pointer_geometry=geometry_b;
         g_overlay=overlay;
         fake::expect_ack(++expected,1080,true);
         check(fake::window_ack_valid && ui::presented(1080,10,77,ui::Layer::hud) && !ui::presented(1081,10,77,ui::Layer::hud),
               "older canonical source lost its own HUD ticket or acknowledged the successor's ticket");
-        check(fake::encoded_draws.size()==3 && fake::encoded_draws[1].group==reinterpret_cast<At1HalBindGroup>(84) &&
+        check(fake::encoded_draws.size()==3 && fake::encoded_draws[1].group==reinterpret_cast<At1HalDescriptorSet>(84) &&
               fake::encoded_draws[1].vertices==6 && fake::encoded_draws[1].instances==1,
               "older canonical source did not draw its exact HUD after blit");
-        check(fake::encoded_draws[2].group==reinterpret_cast<At1HalBindGroup>(87) &&
+        check(fake::encoded_draws[2].group==reinterpret_cast<At1HalDescriptorSet>(87) &&
               fake::encoded_draws[2].scissor==std::array<unsigned,4>{0,0,1280,720},
               "older source HUD clipped the independent window overlay");
         check(g_pending_present_source.load()==1081 && !scheduled_picture_available(),"A's present stole the held B token");
@@ -1176,7 +1176,7 @@ int main(int argc, char **argv) {
         fake::expect_ack(++expected,1081,true);
         check(!ui::presented(1080,10,77,ui::Layer::hud) &&
               ui::presented(1081,10,77,ui::Layer::hud) && fake::encoded_draws.size()==2 &&
-              fake::encoded_draws[1].group==reinterpret_cast<At1HalBindGroup>(85) && fake::encoded_draws[1].instances==2,
+              fake::encoded_draws[1].group==reinterpret_cast<At1HalDescriptorSet>(85) && fake::encoded_draws[1].instances==2,
               "canonical successor did not switch to its own HUD");
         fake::expected_window_frame=0;
         set_scheduled_presentation(false);

@@ -33,7 +33,7 @@ public:
         bool supports_paired_depth_{},main_scene_load_only_{};
         std::uint64_t source_owner_{},source_lifetime_{};
         EffectTarget scene_{};
-        At1HalBindGroup scene_sample_{}; // borrowed from the recording's retained draw bindings
+        At1HalDescriptorSet scene_sample_{}; // borrowed from the recording's retained draw bindings
         std::vector<EffectPlan::Sprite> sprites_;
         std::vector<std::uint32_t> sprite_order_; // identity lookup only; draw order stays authored
         std::vector<EffectPlan::Batch> batches_;

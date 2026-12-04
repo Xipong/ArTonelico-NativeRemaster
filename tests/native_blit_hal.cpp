@@ -118,18 +118,18 @@ struct BlitProbe {
         auto destination=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
         destination.texture=uploaded.get();
         const At1HalTexelCopyBufferLayout rows{0,sw*4,sh};
-        at1HalQueueWriteTexture(device.get(),&destination,fields,field_bytes,&rows,&source_size);
+        at1HalUploadTexture(device.get(),&destination,fields,field_bytes,&rows,&source_size);
         Owned<At1HalTextureView,at1HalTextureViewRelease> source_view(at1HalTextureCreateView(uploaded.get(),nullptr));
         require(bool(source_view),"blit input view");
-        std::array<At1HalBindGroupEntry,2> entries{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+        std::array<At1HalDescriptorSetEntry,2> entries{AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
         entries[0].binding=1;entries[0].buffer=params_gpu.get();
         entries[1].binding=2;entries[1].textureView=source_view.get();
-        auto group_desc = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        auto group_desc = AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         group_desc.layout = layouts[prior]->groups[0];
         group_desc.entryCount = entries.size();
         group_desc.entries = entries.data();
-        Owned<At1HalBindGroup, at1HalBindGroupRelease> group(
-            at1HalDeviceCreateBindGroup(device.get(), &group_desc));
+        Owned<At1HalDescriptorSet, at1HalDescriptorSetRelease> group(
+            at1HalDeviceCreateDescriptorSet(device.get(), &group_desc));
         require(bool(group), "blit bind group creation");
 
         auto target = texture(size, At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
@@ -149,7 +149,7 @@ struct BlitProbe {
                 at1HalEncoderBeginRenderPass(encoder.get(), &desc));
             require(bool(pass), "begin blit pass");
             at1HalRenderPassSetPipeline(pass.get(), pipeline);
-            at1HalRenderPassSetBindGroup(pass.get(), 0, group.get(), 0, nullptr);
+            at1HalRenderPassSetDescriptorSet(pass.get(), 0, group.get(), 0, nullptr);
             if (scissor)
                 at1HalRenderPassSetScissorRect(pass.get(), scissor[0], scissor[1], scissor[2], scissor[3]);
             at1HalRenderPassDraw(pass.get(), 3, 1, 0, 0);

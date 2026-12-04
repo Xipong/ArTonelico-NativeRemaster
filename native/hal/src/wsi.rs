@@ -1624,7 +1624,7 @@ mod tests {
             count: usize,
             commands: *const At1HalCommandBuffer,
         ) -> At1HalSubmissionIndex;
-        fn at1HalQueueWriteTexture(
+        fn at1HalUploadTexture(
             queue: At1HalDevice,
             destination: *const At1HalTexelCopyTextureInfo,
             data: *const c_void,
@@ -1921,7 +1921,7 @@ mod tests {
                 // The first upload only initializes one texel. The untouched
                 // image area must be cleared without using an attachment.
                 let texel = [17u8, 34, 51, 255];
-                at1HalQueueWriteTexture(
+                at1HalUploadTexture(
                     queue,
                     &At1HalTexelCopyTextureInfo {
                         texture: transfer_only,

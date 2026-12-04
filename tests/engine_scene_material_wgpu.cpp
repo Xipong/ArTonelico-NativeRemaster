@@ -84,7 +84,7 @@ void exercise(At1HalDevice device, At1HalDevice queue, NearDepth near, bool pers
     quad(vertices,4,height,z(.5f));
     const auto vb=buffer(device,vertices.size()*sizeof(scene::Vertex),At1HalBufferUsage_Vertex|At1HalBufferUsage_CopyDst);
     const auto rb=buffer(device,pitch*height,At1HalBufferUsage_CopyDst,At1HalMemory_Readback);
-    at1HalQueueWriteBuffer(queue,vb,0,vertices.data(),vertices.size()*sizeof(scene::Vertex));
+    at1HalUploadBuffer(queue,vb,0,vertices.data(),vertices.size()*sizeof(scene::Vertex));
     const std::array<scene::Draw,2> seed{{{back.group(),0,6},{front.group(),6,6}}};
     const scene::Draw after{probe.group(),18,6};
 

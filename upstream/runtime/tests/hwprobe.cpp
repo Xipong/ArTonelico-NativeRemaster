@@ -150,7 +150,7 @@ bool open_device() {
 // ---------- row 1 ----------
 struct Pipe {
     At1HalRenderPipeline pipe = nullptr;
-    At1HalBindGroupLayout layout = nullptr;
+    At1HalDescriptorSetLayout layout = nullptr;
 };
 
 // A pipeline with the given entry points, one colour target and an optional depth-stencil state; returns null when creation made an error.
@@ -339,17 +339,17 @@ struct U { half: f32 };
     }
     // 1d a vertex shader that reads a storage buffer (sprites expanded on the card)
     {
-        At1HalBindGroupLayoutEntry le = AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+        At1HalDescriptorSetLayoutEntry le = AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
         le.binding = 0;
         le.visibility = At1HalShaderStage_Vertex;
         le.buffer.type = At1HalBufferBindingType_ReadOnlyStorage;
-        At1HalBindGroupLayoutDescriptor ld = AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+        At1HalDescriptorSetLayoutDescriptor ld = AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
         ld.entryCount = 1;
         ld.entries = &le;
-        At1HalBindGroupLayout bgl = at1HalDeviceCreateBindGroupLayout(g_device, &ld);
+        At1HalDescriptorSetLayout bgl = at1HalDeviceCreateDescriptorSetLayout(g_device, &ld);
         At1HalPipelineLayoutDescriptor pld = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-        pld.bindGroupLayoutCount = 1;
-        pld.bindGroupLayouts = &bgl;
+        pld.descriptorSetLayoutCount = 1;
+        pld.descriptorSetLayouts = &bgl;
         At1HalPipelineLayout pl = at1HalDeviceCreatePipelineLayout(g_device, &pld);
         const char *code = R"(
 @group(0) @binding(0) var<storage, read> corners: array<vec4f>;
@@ -361,16 +361,16 @@ struct U { half: f32 };
         else {
             const float tri[12] = {-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1};
             At1HalBuffer sb = make_buffer(sizeof tri, At1HalBufferUsage_Storage | At1HalBufferUsage_CopyDst);
-            at1HalQueueWriteBuffer(g_device, sb, 0, tri, sizeof tri);
-            At1HalBindGroupEntry be = AT1_HAL_BIND_GROUP_ENTRY_INIT;
+            at1HalUploadBuffer(g_device, sb, 0, tri, sizeof tri);
+            At1HalDescriptorSetEntry be = AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;
             be.binding = 0;
             be.buffer = sb;
             be.size = sizeof tri;
-            At1HalBindGroupDescriptor bd = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+            At1HalDescriptorSetDescriptor bd = AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
             bd.layout = bgl;
             bd.entryCount = 1;
             bd.entries = &be;
-            At1HalBindGroup bg = at1HalDeviceCreateBindGroup(g_device, &bd);
+            At1HalDescriptorSet bg = at1HalDeviceCreateDescriptorSet(g_device, &bd);
             At1HalTexture t = make_texture(4, 4, At1HalTextureFormat_RGBA8Unorm, At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
             At1HalTextureView v = view_of(t);
             At1HalEncoder enc = at1HalBeginEncoding(g_device);
@@ -378,7 +378,7 @@ struct U { half: f32 };
             p.color = v;
             At1HalRenderPass rp = begin_pass(enc, p);
             at1HalRenderPassSetPipeline(rp, pipe);
-            at1HalRenderPassSetBindGroup(rp, 0, bg, 0, nullptr);
+            at1HalRenderPassSetDescriptorSet(rp, 0, bg, 0, nullptr);
             at1HalRenderPassDraw(rp, 3, 1, 0, 0);
             at1HalRenderPassEnd(rp);
             at1HalRenderPassRelease(rp);
@@ -401,7 +401,7 @@ void row2(int reps) {
     constexpr std::uint32_t W = 640, H = 448;
     const int ns[5] = {1, 8, 64, 512, 1000};
     const int boxes[3] = {16, 64, 256};
-    At1HalBindGroupLayoutEntry le[2] = {AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT, AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    At1HalDescriptorSetLayoutEntry le[2] = {AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT, AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
     le[0].binding = 0;
     le[0].visibility = At1HalShaderStage_Fragment;
     le[0].texture.sampleType = At1HalTextureSampleType_Float;
@@ -411,13 +411,13 @@ void row2(int reps) {
     le[1].buffer.type = At1HalBufferBindingType_Uniform;
     le[1].buffer.hasDynamicOffset = true;
     le[1].buffer.minBindingSize = 16;
-    At1HalBindGroupLayoutDescriptor ld = AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    At1HalDescriptorSetLayoutDescriptor ld = AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     ld.entryCount = 2;
     ld.entries = le;
-    At1HalBindGroupLayout bgl = at1HalDeviceCreateBindGroupLayout(g_device, &ld);
+    At1HalDescriptorSetLayout bgl = at1HalDeviceCreateDescriptorSetLayout(g_device, &ld);
     At1HalPipelineLayoutDescriptor pld = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-    pld.bindGroupLayoutCount = 1;
-    pld.bindGroupLayouts = &bgl;
+    pld.descriptorSetLayoutCount = 1;
+    pld.descriptorSetLayouts = &bgl;
     At1HalPipelineLayout pl = at1HalDeviceCreatePipelineLayout(g_device, &pld);
     const std::string code = std::string(kQuad) + R"(
 @group(0) @binding(0) var src: texture_2d<f32>;
@@ -442,17 +442,17 @@ void row2(int reps) {
     At1HalTextureView tv = view_of(target), cv = view_of(copy);
     constexpr std::uint32_t kStride = 256;
     At1HalBuffer ub = make_buffer(static_cast<std::uint64_t>(kStride) * 1000, At1HalBufferUsage_Uniform | At1HalBufferUsage_CopyDst);
-    At1HalBindGroupEntry be[2] = {AT1_HAL_BIND_GROUP_ENTRY_INIT, AT1_HAL_BIND_GROUP_ENTRY_INIT};
+    At1HalDescriptorSetEntry be[2] = {AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT, AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
     be[0].binding = 0;
     be[0].textureView = cv;
     be[1].binding = 1;
     be[1].buffer = ub;
     be[1].size = 16;
-    At1HalBindGroupDescriptor bd = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+    At1HalDescriptorSetDescriptor bd = AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     bd.layout = bgl;
     bd.entryCount = 2;
     bd.entries = be;
-    At1HalBindGroup bg = at1HalDeviceCreateBindGroup(g_device, &bd);
+    At1HalDescriptorSet bg = at1HalDeviceCreateDescriptorSet(g_device, &bd);
     std::printf("[probe] row2 columns: groups per frame, box, single pass (N draws, no copies) | N passes, no copies | N passes + N box copies | per group: pass break only, pass break + copy, in microseconds (CPU encode share of the last in brackets)\n");
     for (int box : boxes) {
         for (int n : ns) {
@@ -461,7 +461,7 @@ void row2(int reps) {
                 float *b = &boxes_data[static_cast<std::size_t>(i) * kStride / 4];
                 b[0] = static_cast<float>((i * 37) % static_cast<int>(W - box)), b[1] = static_cast<float>((i * 53) % static_cast<int>(H - box)), b[2] = static_cast<float>(box), b[3] = static_cast<float>(box);
             }
-            at1HalQueueWriteBuffer(g_device, ub, 0, boxes_data.data(), boxes_data.size() * 4);
+            at1HalUploadBuffer(g_device, ub, 0, boxes_data.data(), boxes_data.size() * 4);
             std::vector<double> t_single, t_pass, t_copy, cpu_copy;
             for (int rep = 0; rep < reps + 2; ++rep) {
                 for (int mode = 0; mode < 3; ++mode) {
@@ -475,7 +475,7 @@ void row2(int reps) {
                         at1HalRenderPassSetPipeline(rp, pipe);
                         for (int i = 0; i < n; ++i) {
                             const std::uint32_t off = static_cast<std::uint32_t>(i) * kStride;
-                            at1HalRenderPassSetBindGroup(rp, 0, bg, 1, &off);
+                            at1HalRenderPassSetDescriptorSet(rp, 0, bg, 1, &off);
                             at1HalRenderPassDraw(rp, 6, 1, 0, 0);
                         }
                         at1HalRenderPassEnd(rp);
@@ -494,7 +494,7 @@ void row2(int reps) {
                             At1HalRenderPass rp = begin_pass(enc, p);
                             at1HalRenderPassSetPipeline(rp, pipe);
                             const std::uint32_t off = static_cast<std::uint32_t>(i) * kStride;
-                            at1HalRenderPassSetBindGroup(rp, 0, bg, 1, &off);
+                            at1HalRenderPassSetDescriptorSet(rp, 0, bg, 1, &off);
                             at1HalRenderPassDraw(rp, 6, 1, 0, 0);
                             at1HalRenderPassEnd(rp);
                             at1HalRenderPassRelease(rp);
@@ -543,7 +543,7 @@ void row3(int reps, int shapes, float side, bool ascending) {
     }
     std::printf("[probe] row3 shape: %.2f Mpixels covered per frame (%.1f layers deep on average)\n", covered / 1e6, covered / (W * H));
     At1HalBuffer vbuf = make_buffer(verts.size() * sizeof(V), At1HalBufferUsage_Vertex | At1HalBufferUsage_CopyDst);
-    at1HalQueueWriteBuffer(g_device, vbuf, 0, verts.data(), verts.size() * sizeof(V));
+    at1HalUploadBuffer(g_device, vbuf, 0, verts.data(), verts.size() * sizeof(V));
     // a 256 x 256 texture whose alpha fails the test (below 0.1) in about 12 % of the texels
     std::vector<std::uint8_t> texels(256 * 256 * 4);
     for (int i = 0; i < 256 * 256; ++i) {
@@ -557,29 +557,29 @@ void row3(int reps, int shapes, float side, bool ascending) {
     layout.bytesPerRow = 256 * 4;
     layout.rowsPerImage = 256;
     const At1HalExtent3D ext = {256, 256, 1};
-    at1HalQueueWriteTexture(g_device, &dst, texels.data(), texels.size(), &layout, &ext);
+    at1HalUploadTexture(g_device, &dst, texels.data(), texels.size(), &layout, &ext);
     At1HalTextureView texv = view_of(tex);
-    At1HalBindGroupLayoutEntry le = AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    At1HalDescriptorSetLayoutEntry le = AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     le.binding = 0;
     le.visibility = At1HalShaderStage_Fragment;
     le.texture.sampleType = At1HalTextureSampleType_Float;
     le.texture.viewDimension = At1HalTextureViewDimension_2D;
-    At1HalBindGroupLayoutDescriptor ld = AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    At1HalDescriptorSetLayoutDescriptor ld = AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     ld.entryCount = 1;
     ld.entries = &le;
-    At1HalBindGroupLayout bgl = at1HalDeviceCreateBindGroupLayout(g_device, &ld);
+    At1HalDescriptorSetLayout bgl = at1HalDeviceCreateDescriptorSetLayout(g_device, &ld);
     At1HalPipelineLayoutDescriptor pld = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-    pld.bindGroupLayoutCount = 1;
-    pld.bindGroupLayouts = &bgl;
+    pld.descriptorSetLayoutCount = 1;
+    pld.descriptorSetLayouts = &bgl;
     At1HalPipelineLayout pl = at1HalDeviceCreatePipelineLayout(g_device, &pld);
-    At1HalBindGroupEntry be = AT1_HAL_BIND_GROUP_ENTRY_INIT;
+    At1HalDescriptorSetEntry be = AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;
     be.binding = 0;
     be.textureView = texv;
-    At1HalBindGroupDescriptor bd = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+    At1HalDescriptorSetDescriptor bd = AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     bd.layout = bgl;
     bd.entryCount = 1;
     bd.entries = &be;
-    At1HalBindGroup bg = at1HalDeviceCreateBindGroup(g_device, &bd);
+    At1HalDescriptorSet bg = at1HalDeviceCreateDescriptorSet(g_device, &bd);
     At1HalVertexAttribute attrs[2] = {{At1HalVertexFormat_Float32x3, 0, 0}, {At1HalVertexFormat_Float32x2, 12, 1}};
     At1HalVertexBufferLayout vbl = AT1_HAL_VERTEX_BUFFER_LAYOUT_INIT;
     vbl.arrayStride = sizeof(V);
@@ -651,7 +651,7 @@ struct FO { @location(0) c: vec4f DEPTH_FIELD };
             p.depth = zv;
             At1HalRenderPass rp = begin_pass(enc, p);
             at1HalRenderPassSetPipeline(rp, v.pipe);
-            at1HalRenderPassSetBindGroup(rp, 0, bg, 0, nullptr);
+            at1HalRenderPassSetDescriptorSet(rp, 0, bg, 0, nullptr);
             at1HalRenderPassSetVertexBuffer(rp, 0, vbuf, 0, verts.size() * sizeof(V));
             at1HalRenderPassDraw(rp, static_cast<std::uint32_t>(verts.size()), 1, 0, 0);
             at1HalRenderPassEnd(rp);

@@ -115,7 +115,7 @@ SceneRenderer::~SceneRenderer() {
     if (vertex_page) at1HalBufferRelease(vertex_page);
     if(unit_quad_)at1HalBufferRelease(unit_quad_);
     if(sprite_page_)at1HalBufferRelease(sprite_page_);
-    if(sprite_group_)at1HalBindGroupRelease(sprite_group_);
+    if(sprite_group_)at1HalDescriptorSetRelease(sprite_group_);
 }
 
 SceneRenderer::SpriteBatch::SpriteBatch(SceneRenderer &owner,const MaterialPipeline &materials)
@@ -185,13 +185,13 @@ std::shared_ptr<const SpriteParameters> SceneRenderer::sprite(const MaterialPipe
         if(!group){at1HalBufferRelease(page);return {};}
         batch.flush();
         if(sprite_page_)at1HalBufferRelease(sprite_page_);
-        if(sprite_group_)at1HalBindGroupRelease(sprite_group_);
+        if(sprite_group_)at1HalDescriptorSetRelease(sprite_group_);
         sprite_page_=page;sprite_group_=group;sprite_tail_=0;
     }
     auto lease=std::make_shared<SpriteParameters>();
     lease->vertices=unit_quad_;at1HalBufferAddRef(unit_quad_);
     lease->buffer=sprite_page_;at1HalBufferAddRef(sprite_page_);
-    lease->group=sprite_group_;at1HalBindGroupAddRef(sprite_group_);
+    lease->group=sprite_group_;at1HalDescriptorSetAddRef(sprite_group_);
     lease->offset=sprite_tail_;
     batch.write(lease->offset,state);
     sprite_tail_+=sprite_stride_;
@@ -432,8 +432,8 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             batch.sampled_views.push_back(view);
     };
     std::size_t author_index=0, emitted=0;
-    const auto emit=[&](unsigned index,Rect rect,At1HalBindGroup material,Paint paint,unsigned first,MaterialPolicy policy,
-                        At1HalTextureView source=nullptr,At1HalBindGroup backdrop=nullptr,At1HalTextureView backdrop_view=nullptr) {
+    const auto emit=[&](unsigned index,Rect rect,At1HalDescriptorSet material,Paint paint,unsigned first,MaterialPolicy policy,
+                        At1HalTextureView source=nullptr,At1HalDescriptorSet backdrop=nullptr,At1HalTextureView backdrop_view=nullptr) {
         const unsigned count=plan.vertices.size()-first;
         if (!count) return;
         if (previous!=index || (plan.batches.back().target.scissor!=rect && !plan.batches.back().draws.empty()))
@@ -579,7 +579,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             const bool wave=resident.wave[3]>0;
             if(wave && (resident.wave[3]>8192 || std::floor(resident.wave[3])!=resident.wave[3] ||
                 resident.box[2]<=0 || resident.box[3]<=0 || resident.wave[1]<=0 || draw.material.uses_surface_coverage()))return {};
-            At1HalBindGroup backdrop{};
+            At1HalDescriptorSet backdrop{};
             At1HalTextureView backdrop_view{};
             if(draw.material.uses_surface_coverage()) {
                 if(snapshots.size()!=targets.size())return {};

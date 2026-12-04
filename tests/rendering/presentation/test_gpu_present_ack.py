@@ -84,7 +84,7 @@ def presentation_scopes(source: str) -> str:
             }
             if (fake::stage_scene(source_frame)) return true;
             g_picture.texture_scene=true;
-            g_scene_texture.group=reinterpret_cast<At1HalBindGroup>(89);
+            g_scene_texture.group=reinterpret_cast<At1HalDescriptorSet>(89);
             if (fake::native_texture_without_motion) {
                 g_picture.texture_scene=true; // exact texture seal, no candidate token
                 g_scene_texture.texture.encounter_field=fake::encounter_field;

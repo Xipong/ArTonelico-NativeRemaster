@@ -15,7 +15,7 @@ use std::{
 };
 
 // Match the bounded state tables used by the game's command recorder.
-pub(crate) const MAX_BIND_GROUPS: u32 = 8;
+pub(crate) const MAX_DESCRIPTOR_SETS: u32 = 8;
 pub(crate) const MAX_VERTEX_BUFFERS: u32 = 16;
 
 fn require_api_version(version: u32, owner: &str) -> Result<(), String> {
@@ -137,13 +137,13 @@ pub(crate) struct ResourceCounters {
     pub buffers: AtomicUsize,
     pub textures: AtomicUsize,
     pub texture_views: AtomicUsize,
-    pub bind_groups: AtomicUsize,
-    pub bind_group_layouts: AtomicUsize,
+    pub descriptor_sets: AtomicUsize,
+    pub descriptor_set_layouts: AtomicUsize,
     pub render_pipelines: AtomicUsize,
     pub compute_pipelines: AtomicUsize,
     pub pipeline_layouts: AtomicUsize,
     pub shader_modules: AtomicUsize,
-    pub query_sets: AtomicUsize,
+    pub timestamp_pools: AtomicUsize,
     pub encoders: AtomicUsize,
 }
 
@@ -1017,13 +1017,13 @@ pub unsafe extern "C" fn at1HalGetResourceCounts(
         buffers: c.buffers.load(Ordering::Relaxed),
         textures: c.textures.load(Ordering::Relaxed),
         textureViews: c.texture_views.load(Ordering::Relaxed),
-        bindGroups: c.bind_groups.load(Ordering::Relaxed),
-        bindGroupLayouts: c.bind_group_layouts.load(Ordering::Relaxed),
+        descriptorSets: c.descriptor_sets.load(Ordering::Relaxed),
+        descriptorSetLayouts: c.descriptor_set_layouts.load(Ordering::Relaxed),
         renderPipelines: c.render_pipelines.load(Ordering::Relaxed),
         computePipelines: c.compute_pipelines.load(Ordering::Relaxed),
         pipelineLayouts: c.pipeline_layouts.load(Ordering::Relaxed),
         shaderModules: c.shader_modules.load(Ordering::Relaxed),
-        querySets: c.query_sets.load(Ordering::Relaxed),
+        timestampPools: c.timestamp_pools.load(Ordering::Relaxed),
         encoders: c.encoders.load(Ordering::Relaxed),
     };
 }
@@ -1033,8 +1033,8 @@ fn physical_limits(l: &vk::PhysicalDeviceLimits, max_buffer_size: u64) -> At1Hal
         nonCoherentAtomSize: l.non_coherent_atom_size,
         maxTextureDimension2D: l.max_image_dimension2_d,
         maxTextureArrayLayers: l.max_image_array_layers,
-        maxBindGroups: l.max_bound_descriptor_sets.min(MAX_BIND_GROUPS),
-        maxBindingsPerBindGroup: l.max_per_stage_resources,
+        maxDescriptorSets: l.max_bound_descriptor_sets.min(MAX_DESCRIPTOR_SETS),
+        maxBindingsPerDescriptorSet: l.max_per_stage_resources,
         maxDynamicStorageBuffersPerPipelineLayout: l.max_descriptor_set_storage_buffers_dynamic,
         maxStorageBuffersPerShaderStage: l.max_per_stage_descriptor_storage_buffers,
         maxUniformBufferBindingSize: u64::from(l.max_uniform_buffer_range),
@@ -1247,7 +1247,7 @@ mod tests {
     unsafe fn compute_readback(
         device: At1HalDevice,
         pipeline: At1HalComputePipeline,
-        layout: At1HalBindGroupLayout,
+        layout: At1HalDescriptorSetLayout,
         bytes: usize,
     ) -> Vec<u8> {
         let output = at1HalDeviceCreateBuffer(
@@ -1268,14 +1268,14 @@ mod tests {
             },
         );
         assert!(!output.is_null() && !readback.is_null());
-        let entry = At1HalBindGroupEntry {
+        let entry = At1HalDescriptorSetEntry {
             buffer: output,
             size: bytes as u64,
             ..Default::default()
         };
-        let group = at1HalDeviceCreateBindGroup(
+        let group = at1HalDeviceCreateDescriptorSet(
             device,
-            &At1HalBindGroupDescriptor {
+            &At1HalDescriptorSetDescriptor {
                 layout,
                 entryCount: 1,
                 entries: &entry,
@@ -1290,25 +1290,25 @@ mod tests {
         at1HalEncoderCopyBufferToBuffer(encoder, output, 0, readback, 0, bytes as u64);
         submit_test_encoder(device, encoder);
         let result = test_readback(device, readback, bytes);
-        at1HalBindGroupRelease(group);
+        at1HalDescriptorSetRelease(group);
         at1HalBufferRelease(output);
         at1HalBufferRelease(readback);
         result
     }
 
-    unsafe fn storage_pipeline_layout(device: At1HalDevice) -> (At1HalPipelineLayout, At1HalBindGroupLayout) {
-        let entry = At1HalBindGroupLayoutEntry {
+    unsafe fn storage_pipeline_layout(device: At1HalDevice) -> (At1HalPipelineLayout, At1HalDescriptorSetLayout) {
+        let entry = At1HalDescriptorSetLayoutEntry {
             binding: 0, visibility: At1HalShaderStage_Compute,
             buffer: At1HalBufferBindingLayout {
                 type_: At1HalBufferBindingType_Storage, ..Default::default()
             }, ..Default::default()
         };
-        let group = at1HalDeviceCreateBindGroupLayout(device, &At1HalBindGroupLayoutDescriptor {
+        let group = at1HalDeviceCreateDescriptorSetLayout(device, &At1HalDescriptorSetLayoutDescriptor {
             entryCount: 1, entries: &entry, ..Default::default()
         });
         assert!(!group.is_null());
         let layout = at1HalDeviceCreatePipelineLayout(device, &At1HalPipelineLayoutDescriptor {
-            bindGroupLayoutCount: 1, bindGroupLayouts: &group, ..Default::default()
+            descriptorSetLayoutCount: 1, descriptorSetLayouts: &group, ..Default::default()
         });
         assert!(!layout.is_null());
         (layout, group)
@@ -1450,7 +1450,7 @@ mod tests {
             );
             at1HalComputePipelineRelease(pipeline);
         }
-        at1HalBindGroupLayoutRelease(compute_group_layout);
+        at1HalDescriptorSetLayoutRelease(compute_group_layout);
         let size = At1HalExtent3D {
             width: 2,
             height: 2,
@@ -1585,7 +1585,7 @@ mod tests {
         at1HalPipelineLayoutRelease(layout);
         at1HalShaderModuleRelease(shader);
         let bytes = compute_readback(device, pipeline, group_layout, 48);
-        at1HalBindGroupLayoutRelease(group_layout);
+        at1HalDescriptorSetLayoutRelease(group_layout);
         let words: Vec<_> = bytes
             .chunks_exact(4)
             .map(|word| u32::from_ne_bytes(word.try_into().unwrap()))

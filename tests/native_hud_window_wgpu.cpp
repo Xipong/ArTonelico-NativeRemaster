@@ -35,7 +35,7 @@ std::array<SurfacePrograms,2> surface_programs{{{At1HalTextureFormat_RGBA8Unorm}
 at1::window_ui::Pictures<WindowLayer> g_window_pictures;
 WindowLayer::Pool g_window_payload_pool;
 At1HalRenderPipeline g_window_pipeline=nullptr;
-At1HalBindGroupLayout g_window_layout=nullptr;
+At1HalDescriptorSetLayout g_window_layout=nullptr;
 #include "hud_window_functions.inc"
 }
 namespace {
@@ -235,7 +235,7 @@ void hud_window_end() {
     for(auto &program:connected_window::surface_programs)
         if(program.window)at1HalRenderPipelineRelease(std::exchange(program.window,nullptr));
     forbid_program_compilation=false;
-    if(connected_window::g_window_layout)at1HalBindGroupLayoutRelease(connected_window::g_window_layout);
+    if(connected_window::g_window_layout)at1HalDescriptorSetLayoutRelease(connected_window::g_window_layout);
     connected_window::g_window_pipeline=nullptr;connected_window::g_window_layout=nullptr;
 
     if(connected_window::g_device)at1HalDeviceRelease(connected_window::g_device);

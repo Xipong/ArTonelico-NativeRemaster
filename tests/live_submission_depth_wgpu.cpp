@@ -123,7 +123,7 @@ int main() {
         g_present_capture.active = capture;
         // Reuse the same range while older submissions may still read it.
         for (unsigned word=0; word<bytes/4; ++word) data[word]=pattern(frame, word);
-        at1HalQueueWriteBuffer(g_device, src, 0, data.data(), bytes);
+        at1HalUploadBuffer(g_device, src, 0, data.data(), bytes);
         if (frame % 8 == 0) {
             // Fixed optional workload, after the prior capture retired.
             // Optional submit must itself leave room for the canonical one.

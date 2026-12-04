@@ -173,7 +173,7 @@ def main():
     wraps = ('at1HalEncoderBeginRenderPass', 'at1HalSubmit', 'at1HalDeviceCreateTexture', 'at1HalEncoderCopyTextureToTexture',
              'at1HalDeviceGetLimits', 'at1HalDeviceHasFeature',
              'at1HalDeviceCreateBuffer', 'at1HalEncoderCopyBufferToBuffer', 'at1HalEncoderCopyTextureToBuffer',
-             'at1HalQueueWriteRgba8MipChain',
+             'at1HalUploadRgba8MipChain',
              'at1HalEncoderDispatch', 'at1HalRenderPassDrawWithState',
              'at1HalRenderPassDrawIndirectWithState', 'at1HalRenderPassDrawIndirectCountWithState',
              'at1HalDeviceCreateRenderPipeline','at1HalCreateRasterMaterial')

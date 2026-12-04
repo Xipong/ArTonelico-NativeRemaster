@@ -109,7 +109,7 @@ static void buffers(Context &c) {
     at1HalCommandBufferRelease(first); at1HalCommandBufferRelease(second);
 
     const std::uint32_t v = 47;
-    at1HalQueueWriteBuffer(c.device, target, 0, &v, sizeof(v));
+    at1HalUploadBuffer(c.device, target, 0, &v, sizeof(v));
     auto after_write = c.encoder(); at1HalEncoderCopyBufferToBuffer(after_write, target, 0, readback, bytes, bytes);
     c.submit(c.finish(after_write));
 
@@ -121,8 +121,8 @@ static void buffers(Context &c) {
 
     auto partial = c.buffer(bytes, At1HalBufferUsage_CopyDst | At1HalBufferUsage_CopySrc);
     std::array<std::uint32_t, bytes / 4> initialized{};
-    at1HalQueueWriteBuffer(c.device, partial, 0, initialized.data(), bytes);
-    at1HalQueueWriteBuffer(c.device, partial, 8, &v, sizeof(v));
+    at1HalUploadBuffer(c.device, partial, 0, initialized.data(), bytes);
+    at1HalUploadBuffer(c.device, partial, 8, &v, sizeof(v));
     auto p = c.encoder(); at1HalEncoderCopyBufferToBuffer(p, partial, 0, readback, bytes * 3, bytes);
     auto pc = c.finish(p); at1HalBufferRelease(partial); c.submit(pc);
 
@@ -196,7 +196,7 @@ static void upload_pages(Context &c) {
     for (unsigned round = 0; round < rounds; ++round) {
         staging.front() = 0x12340000u + round;
         staging.back() = 0x87650000u + round;
-        at1HalQueueWriteBuffer(c.device, source, 0, staging.data(), bytes);
+        at1HalUploadBuffer(c.device, source, 0, staging.data(), bytes);
         staging.front() = staging.back() = 0; // caller memory may be reused immediately
         std::array<std::uint32_t, source_start + layers * source_rows * source_pitch> pixels{};
         for (unsigned layer = 0; layer < layers; ++layer)
@@ -206,10 +206,10 @@ static void upload_pages(Context &c) {
         const auto dest = image(target);
         const At1HalTexelCopyBufferLayout layout{4 * source_start, 4 * source_pitch, source_rows};
         const At1HalExtent3D image_extent{width, height, layers};
-        at1HalQueueWriteTexture(c.device, &dest, pixels.data(), sizeof(pixels), &layout, &image_extent);
+        at1HalUploadTexture(c.device, &dest, pixels.data(), sizeof(pixels), &layout, &image_extent);
         pixels.fill(0);
         const std::uint32_t tail = 0x98760000u + round;
-        at1HalQueueWriteBuffer(c.device, source, bytes - 4, &tail, sizeof tail);
+        at1HalUploadBuffer(c.device, source, bytes - 4, &tail, sizeof tail);
         const auto e = c.encoder();
         const auto base = round * receipt_bytes;
         at1HalEncoderCopyBufferToBuffer(e, source, 0, readback, base, 4);
@@ -260,13 +260,13 @@ static void textures(Context &c) {
     auto t = texture(c, At1HalTextureFormat_RGBA8Unorm, At1HalTextureUsage_CopySrc | At1HalTextureUsage_CopyDst, 2, 2);
     const std::array<std::uint32_t, 16> red{0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff};
     auto dest = image(t); const At1HalTexelCopyBufferLayout layout{0, 16, 4}; const At1HalExtent3D full{4,4,1};
-    at1HalQueueWriteTexture(c.device, &dest, red.data(), sizeof(red), &layout, &full);
+    at1HalUploadTexture(c.device, &dest, red.data(), sizeof(red), &layout, &full);
     const std::array<std::uint32_t, 4> green{0xff00ff00,0xff00ff00,0xff00ff00,0xff00ff00};
     dest = image(t, 1); const At1HalTexelCopyBufferLayout small_layout{0, 8, 2}; const At1HalExtent3D small{2,2,1};
-    at1HalQueueWriteTexture(c.device, &dest, green.data(), sizeof(green), &small_layout, &small);
+    at1HalUploadTexture(c.device, &dest, green.data(), sizeof(green), &small_layout, &small);
     const std::array<std::uint32_t, 4> blue{0xffff0000,0xffff0000,0xffff0000,0xffff0000};
     dest = image(t, 1, 1);
-    at1HalQueueWriteTexture(c.device, &dest, blue.data(), sizeof(blue), &small_layout, &small);
+    at1HalUploadTexture(c.device, &dest, blue.data(), sizeof(blue), &small_layout, &small);
     auto b = c.buffer(4096, At1HalBufferUsage_CopyDst, At1HalMemory_Readback);
     auto e = c.encoder();
     copy_read(c,e,t,b,0,0,0); copy_read(c,e,t,b,1024,1,0); copy_read(c,e,t,b,2048,1,1);
@@ -357,7 +357,7 @@ static void error_callback_reentry(Context &c) {
     desc.usage = At1HalBufferUsage_CopyDst;
     const auto buffer = at1HalDeviceCreateBuffer(device, &desc);
     const std::uint32_t pixel = 0xffabcdef;
-    at1HalQueueWriteBuffer(device, buffer, 4, &pixel, 4);
+    at1HalUploadBuffer(device, buffer, 4, &pixel, 4);
     require(errors == 1, "error callback reentered timeline query exactly once");
     at1HalBufferRelease(buffer);
 
@@ -452,11 +452,11 @@ static void concurrent_completion(Context &c) {
                 receipt.context = &c;
                 receipt.index = c.submit(command);
                 require(receipt.index > completed, "concurrent submit follows the previously completed prefix");
-                auto callback = AT1_HAL_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
+                auto callback = AT1_HAL_SUBMISSION_CALLBACK_INFO_INIT;
                 callback.userdata1 = &receipt;
-                callback.callback = [](At1HalQueueWorkDoneStatus status, At1HalStringView, void *out) {
+                callback.callback = [](At1HalSubmissionStatus status, At1HalStringView, void *out) {
                     auto &receipt = *static_cast<Receipt *>(out);
-                    require(status == At1HalQueueWorkDoneStatus_Success, "concurrent completion callback status");
+                    require(status == At1HalSubmissionStatus_Success, "concurrent completion callback status");
                     require(at1HalDeviceGetCompletedSubmissionIndex(receipt.context->device) >= receipt.index,
                             "completion callback cannot precede its submission fence");
                     ++receipt.calls;
@@ -502,13 +502,13 @@ static void completion(Context &c) {
     const auto completed_before = at1HalDeviceGetCompletedSubmissionIndex(c.device);
     At1HalSubmissionIndex submitted = 0;
     for(unsigned i=0;i<2;++i){
-        const std::uint32_t value=19+i;at1HalQueueWriteBuffer(c.device,source,0,&value,sizeof(value));
+        const std::uint32_t value=19+i;at1HalUploadBuffer(c.device,source,0,&value,sizeof(value));
         const auto observed_before_submit = at1HalDeviceGetCompletedSubmissionIndex(c.device);
         auto e=c.encoder();at1HalEncoderCopyBufferToBuffer(e,source,0,readback,i*4,4);submitted=c.submit(c.finish(e));
         require(at1HalDeviceGetCompletedSubmissionIndex(c.device) == observed_before_submit,
                 "completion getter only returns the observed fence without polling or waiting");
-        auto callback=AT1_HAL_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;callback.userdata1=&receipts[i];
-        callback.callback=[](At1HalQueueWorkDoneStatus status,At1HalStringView,void*p){require(status==At1HalQueueWorkDoneStatus_Success,"queue callback status");++*static_cast<unsigned*>(p);};
+        auto callback=AT1_HAL_SUBMISSION_CALLBACK_INFO_INIT;callback.userdata1=&receipts[i];
+        callback.callback=[](At1HalSubmissionStatus status,At1HalStringView,void*p){require(status==At1HalSubmissionStatus_Success,"queue callback status");++*static_cast<unsigned*>(p);};
         at1HalOnSubmissionComplete(c.device,submitted,callback);
     }
     require(submitted > completed_before, "new submission follows the observed completed prefix");
@@ -526,10 +526,10 @@ static void completion(Context &c) {
             "observed completion never moves backwards");
     at1HalBufferRelease(source);at1HalBufferRelease(readback);
     if(c.timestamps){
-        auto qd=AT1_HAL_QUERY_SET_DESCRIPTOR_INIT;
+        auto qd=AT1_HAL_TIMESTAMP_POOL_DESCRIPTOR_INIT;
         qd.count=c.encoder_timestamps ? 4 : 2;
         const auto bytes=qd.count*sizeof(std::uint64_t);
-        auto query=at1HalDeviceCreateQuerySet(c.device,&qd);require(query,"timestamp query");
+        auto query=at1HalDeviceCreateTimestampPool(c.device,&qd);require(query,"timestamp query");
         auto mapped=c.buffer(bytes,At1HalBufferUsage_CopyDst,At1HalMemory_Readback);
         auto e=c.encoder();
         at1HalEncoderWriteTimestamp(e,query,0);
@@ -538,12 +538,12 @@ static void completion(Context &c) {
             at1HalEncoderWriteTimestamp(e,query,2);
             at1HalEncoderWriteTimestamp(e,query,3);
         }
-        at1HalEncoderResolveQuerySet(e,query,0,qd.count,mapped,0);
-        auto command=c.finish(e);at1HalQuerySetRelease(query);const auto producing=c.submit(command);
+        at1HalEncoderResolveTimestampPool(e,query,0,qd.count,mapped,0);
+        auto command=c.finish(e);at1HalTimestampPoolRelease(query);const auto producing=c.submit(command);
         const auto data=c.read(mapped,bytes,producing);
         std::uint64_t ticks[4]{};
         std::memcpy(ticks,data.data(),bytes);
-        const auto period=at1HalQueueGetTimestampPeriod(c.device);
+        const auto period=at1HalDeviceTimestampPeriod(c.device);
         if (!(ticks[0]>0 && ticks[1]>=ticks[0] && period>0)) {
             std::fprintf(stderr, "timestamp values: pass=%llu,%llu encoder=%llu,%llu period_ns=%g\n",
                          static_cast<unsigned long long>(ticks[0]), static_cast<unsigned long long>(ticks[1]),
@@ -701,16 +701,16 @@ static void upload_reservation(Context &c) {
 static void reader_publication(Context &c) {
     struct Program {
         At1HalDevice device{};
-        At1HalBindGroupLayout group_layout{};
+        At1HalDescriptorSetLayout group_layout{};
         At1HalComputePipeline pipeline{};
         Program(At1HalDevice owner, const char *code,
-                std::initializer_list<At1HalBindGroupLayoutEntry> entries) : device(owner) {
-            auto gd = AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+                std::initializer_list<At1HalDescriptorSetLayoutEntry> entries) : device(owner) {
+            auto gd = AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
             gd.entryCount = entries.size(); gd.entries = entries.begin();
-            group_layout = at1HalDeviceCreateBindGroupLayout(device, &gd);
+            group_layout = at1HalDeviceCreateDescriptorSetLayout(device, &gd);
             require(group_layout, "publication regression descriptor layout");
             auto ld = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-            ld.bindGroupLayoutCount = 1; ld.bindGroupLayouts = &group_layout;
+            ld.descriptorSetLayoutCount = 1; ld.descriptorSetLayouts = &group_layout;
             const auto layout = at1HalDeviceCreatePipelineLayout(device, &ld);
             require(layout, "publication regression pipeline layout");
             auto sd = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT; sd.code = text(code);
@@ -723,12 +723,12 @@ static void reader_publication(Context &c) {
             require(pipeline, "publication regression compute pipeline");
         }
         ~Program() {
-            at1HalComputePipelineRelease(pipeline); at1HalBindGroupLayoutRelease(group_layout);
+            at1HalComputePipelineRelease(pipeline); at1HalDescriptorSetLayoutRelease(group_layout);
         }
-        void dispatch(At1HalEncoder encoder, std::initializer_list<At1HalBindGroupEntry> entries) {
-            auto gd = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        void dispatch(At1HalEncoder encoder, std::initializer_list<At1HalDescriptorSetEntry> entries) {
+            auto gd = AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
             gd.layout = group_layout; gd.entryCount = entries.size(); gd.entries = entries.begin();
-            const auto group = at1HalDeviceCreateBindGroup(device, &gd);
+            const auto group = at1HalDeviceCreateDescriptorSet(device, &gd);
             require(group, "publication regression descriptors");
             At1HalComputeDispatch dispatch{};
             dispatch.pipeline=pipeline;
@@ -737,16 +737,16 @@ static void reader_publication(Context &c) {
             dispatch.workgroups[1]=1;
             dispatch.workgroups[2]=1;
             at1HalEncoderDispatch(encoder,&dispatch,1);
-              at1HalBindGroupRelease(group);
+              at1HalDescriptorSetRelease(group);
         }
     };
     const auto buffer_layout = [](unsigned binding, At1HalBufferBindingType type) {
-        auto entry = AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+        auto entry = AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
         entry.binding = binding; entry.visibility = At1HalShaderStage_Compute; entry.buffer.type = type;
         return entry;
     };
     const auto buffer_entry = [](unsigned binding, At1HalBuffer buffer) {
-        auto entry = AT1_HAL_BIND_GROUP_ENTRY_INIT;
+        auto entry = AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;
         entry.binding = binding; entry.buffer = buffer; entry.size = 4;
         return entry;
     };
@@ -783,14 +783,14 @@ static void reader_publication(Context &c) {
     td.usage = At1HalTextureUsage_StorageBinding | At1HalTextureUsage_TextureBinding | At1HalTextureUsage_CopySrc;
     const auto image = at1HalDeviceCreateTexture(c.device, &td);
     const auto view = at1HalTextureCreateView(image, nullptr);
-    auto storage = AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    auto storage = AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     storage.binding = 0; storage.visibility = At1HalShaderStage_Compute;
     storage.storageTexture.access = At1HalStorageTextureAccess_WriteOnly;
     storage.storageTexture.format = td.format; storage.storageTexture.viewDimension = At1HalTextureViewDimension_2D;
-    auto sampled = AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    auto sampled = AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     sampled.binding = 0; sampled.visibility = At1HalShaderStage_Compute;
     sampled.texture.sampleType = At1HalTextureSampleType_Uint; sampled.texture.viewDimension = At1HalTextureViewDimension_2D;
-    auto texture_entry = AT1_HAL_BIND_GROUP_ENTRY_INIT;
+    auto texture_entry = AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;
     texture_entry.binding = 0; texture_entry.textureView = view;
     Program image_writer(c.device,
         "@group(0) @binding(0) var image:texture_storage_2d<r32uint,write>;"

@@ -13,7 +13,7 @@ namespace ps2::renderer::gpu::hw {
 struct NativeBufferSlice {
     At1HalBuffer buffer{};
     std::uint64_t offset{},size{};
-    void bind(At1HalBindGroupEntry &entry) const {
+    void bind(At1HalDescriptorSetEntry &entry) const {
         entry.buffer=buffer;entry.offset=offset;entry.size=size;
     }
 };

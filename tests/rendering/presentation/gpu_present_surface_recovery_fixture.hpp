@@ -55,7 +55,7 @@ void verify_surface_recovery(const ps2::renderer::gpu::DisplaySource &src,
         layer->packet.layer=ui::Layer::modal;
         layer->packet.draws.resize(1);
         auto payload=std::make_shared<WindowLayer::Payload>();
-        payload->group=reinterpret_cast<At1HalBindGroup>(83);
+        payload->group=reinterpret_cast<At1HalDescriptorSet>(83);
         layer->gpu=std::move(payload);
         check(g_window_pictures.stage(layer),"recovery HUD snapshot was not staged");
         hp::source_edge.defer(frame);

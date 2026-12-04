@@ -33,19 +33,19 @@ struct SpriteState {
 };
 struct SpriteParameters {
     At1HalBuffer vertices{},buffer{};
-    At1HalBindGroup group{};
+    At1HalDescriptorSet group{};
     std::uint32_t offset{};
     ~SpriteParameters();
 };
 
 struct Draw {
-    At1HalBindGroup material{};
+    At1HalDescriptorSet material{};
     std::uint32_t first{}, count{};
     Paint paint{};
     MaterialPolicy policy{};
     // Required only for coverage paints. This is an immutable
     // snapshot of this draw's destination, supplied by the ordered owner.
-    At1HalBindGroup backdrop{};
+    At1HalDescriptorSet backdrop{};
     std::shared_ptr<const SpriteParameters> sprite{};
     std::uint32_t sprite_index=UINT32_MAX; // provisional plan index, resolved before publication
     std::uint32_t instances{}; // procedural source strips; zero denotes one ordinary instance
@@ -81,7 +81,7 @@ public:
     bool init(At1HalDevice device, NearDepth depth = NearDepth::small,
               Interpolation interpolation = Interpolation::disabled);
     void reset();
-    At1HalBindGroup create_material(At1HalDevice device,At1HalTextureView texture,bool linear) const;
+    At1HalDescriptorSet create_material(At1HalDevice device,At1HalTextureView texture,bool linear) const;
     bool encode(At1HalEncoder encoder, const Pass &pass, At1HalBuffer vertices,
                 std::uint32_t vertex_count, std::span<const Draw> ordered_draws) const;
     // Compose transient surfaces and their consumers in one command encoder.
@@ -103,7 +103,7 @@ private:
         std::uint64_t vertex_offset{}, previous_offset{}; // two immutable ranges
     };
     struct DrawSubstitutions {
-        At1HalBindGroup source_material{},sampled_material{};
+        At1HalDescriptorSet source_material{},sampled_material{};
         std::span<const std::shared_ptr<const SpriteParameters>> sprites;
     };
     struct RecordingView {
@@ -121,8 +121,8 @@ private:
         };
         std::array<VertexRange,2> streams{};
         At1HalRenderPipeline pipeline{};
-        At1HalBindGroup material{};
-        At1HalBindGroup backdrop{},sprite{};
+        At1HalDescriptorSet material{};
+        At1HalDescriptorSet backdrop{},sprite{};
         std::uint32_t sprite_offset{};
     };
     bool supports_interpolation() const noexcept { return materials_.supports_interpolation(); }

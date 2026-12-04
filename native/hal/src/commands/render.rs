@@ -31,7 +31,7 @@ struct RenderState {
     samples: u32,
     timestamps: Option<Timestamps>,
     pipeline: Option<Arc<RenderPipeline>>,
-    groups: [Option<BoundGroup>; MAX_BIND_GROUPS as usize],
+    sets: [Option<BoundDescriptorSet>; MAX_DESCRIPTOR_SETS as usize],
     vertices: [Option<VertexRange>; MAX_VERTEX_BUFFERS as usize],
     indirect: [Option<Arc<Buffer>>; 2],
     viewport: vk::Viewport,
@@ -45,8 +45,8 @@ struct RenderState {
     indirect_dirty: bool,
     pipeline_dirty: bool,
     material_dirty: bool,
-    groups_dirty: u64,
-    applied_groups: u64,
+    sets_dirty: u64,
+    applied_sets: u64,
     vertices_dirty: u32,
     native_open: bool,
     ended: bool,
@@ -220,7 +220,7 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
             samples,
             timestamps: Timestamps::read(desc.timestampWrites),
             pipeline: None,
-            groups: std::array::from_fn(|_| None),
+            sets: std::array::from_fn(|_| None),
             vertices: std::array::from_fn(|_| None),
             indirect: [None, None],
             viewport: vk::Viewport {
@@ -244,8 +244,8 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
             indirect_dirty: true,
             pipeline_dirty: true,
             material_dirty: true,
-            groups_dirty: 0,
-            applied_groups: 0,
+            sets_dirty: 0,
+            applied_sets: 0,
             vertices_dirty: u32::MAX,
             native_open: false,
             ended: false,
@@ -317,24 +317,24 @@ unsafe fn set_pipeline(
     state.pipeline_dirty |= program_changed;
     state.material_dirty = true;
     if program_changed {
-        state.resource_groups |= state.pipeline.as_ref().unwrap().used_groups;
+        state.resource_groups |= state.pipeline.as_ref().unwrap().used_sets;
         state.resource_vertices |= state.pipeline.as_ref().unwrap().used_vertex_slots;
     }
-    if layout_changed { state.applied_groups = 0; }
+    if layout_changed { state.applied_sets = 0; }
 }
 unsafe fn set_group(
     device: &Device,
     encoder: &mut EncoderState,
     state: &mut RenderState,
     index: u32,
-    handle: At1HalBindGroup,
+    handle: At1HalDescriptorSet,
     offsets: &[u32],
 ) {
-    match update_group(&mut state.groups, index, handle, offsets) {
+    match update_set(&mut state.sets, index, handle, offsets) {
         Some(changed) => {
-            if changed == GroupChange::Resources { state.resource_groups |= 1u64 << index; }
-            if changed != GroupChange::Unchanged {
-                state.groups_dirty |= 1u64 << index;
+            if changed == DescriptorChange::Resources { state.resource_groups |= 1u64 << index; }
+            if changed != DescriptorChange::Unchanged {
+                state.sets_dirty |= 1u64 << index;
             }
         }
         None => render_error(device, encoder, "Render bind group index out of bounds"),
@@ -423,10 +423,10 @@ pub unsafe extern "C" fn at1HalRenderPassSetPipeline(h: At1HalRenderPass, p: At1
     with_render(h, |d, e, s| set_pipeline(d, e, s, p));
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalRenderPassSetBindGroup(
+pub unsafe extern "C" fn at1HalRenderPassSetDescriptorSet(
     h: At1HalRenderPass,
     i: u32,
-    g: At1HalBindGroup,
+    g: At1HalDescriptorSet,
     n: usize,
     offsets: *const u32,
 ) {
@@ -730,7 +730,7 @@ impl RenderState {
         for (index, positions) in &pipeline.used_bindings {
             if self.resource_groups & (1 << index) == 0 { continue; }
             self.dependencies
-                .add_group(&self.groups[*index].as_ref().unwrap().group, positions);
+                .add_set(&self.sets[*index].as_ref().unwrap().set, positions);
         }
         for slot in 0..self.vertices.len() {
             if (self.resource_vertices & pipeline.used_vertex_slots) & (1 << slot) != 0 {
@@ -810,7 +810,7 @@ impl RenderState {
                 }
             }
         }
-        self.resource_groups &= !pipeline.used_groups;
+        self.resource_groups &= !pipeline.used_sets;
         self.resource_vertices &= !pipeline.used_vertex_slots;
         self.indirect_dirty = false;
         self.dependencies.clear();
@@ -822,14 +822,14 @@ impl RenderState {
             return false;
         };
         for (index, _) in &pipeline.used_bindings {
-            if (self.groups_dirty | !self.applied_groups) & (1 << index) != 0
-                && !validate_group(device, &pipeline.layout, &self.groups, *index)
+            if (self.sets_dirty | !self.applied_sets) & (1 << index) != 0
+                && !validate_set(device, &pipeline.layout, &self.sets, *index)
             {
                 encoder.failed = true;
                 return false;
             }
         }
-        let resources_changed = self.resource_groups & pipeline.used_groups != 0
+        let resources_changed = self.resource_groups & pipeline.used_sets != 0
             || self.resource_vertices & pipeline.used_vertex_slots != 0 || self.indirect_dirty;
         if resources_changed && !self.record_dependencies(device, encoder) {
             return false;
@@ -867,22 +867,22 @@ impl RenderState {
         }
         for (index, _) in &pipeline.used_bindings {
             let bit = 1 << index;
-            if (self.groups_dirty | !self.applied_groups) & bit != 0 {
-                let bound = self.groups[*index].as_mut().unwrap();
+            if (self.sets_dirty | !self.applied_sets) & bit != 0 {
+                let bound = self.sets[*index].as_mut().unwrap();
                 device.raw.cmd_bind_descriptor_sets(
                     command,
                     vk::PipelineBindPoint::GRAPHICS,
                     pipeline.layout.raw,
                     *index as u32,
-                    &[bound.group.raw],
+                    &[bound.set.raw],
                     &bound.offsets,
                 );
                 if !bound.retained {
-                    encoder.keep(Keep::Group(bound.group.clone()));
+                    encoder.keep(Keep::Group(bound.set.clone()));
                     bound.retained = true;
                 }
-                self.applied_groups |= bit;
-                self.groups_dirty &= !bit;
+                self.applied_sets |= bit;
+                self.sets_dirty &= !bit;
             }
         }
         let mut slots = self.vertices_dirty & pipeline.used_vertex_slots;
@@ -910,7 +910,7 @@ unsafe fn apply_state(
     let Some(p) = pending.as_ref() else {
         return;
     };
-    if (p.groupMask | p.vertexMask) & !3 != 0 {
+    if (p.setMask | p.vertexMask) & !3 != 0 {
         render_error(device, encoder, "Invalid batched draw slots");
         return;
     }
@@ -918,8 +918,8 @@ unsafe fn apply_state(
         set_pipeline(device, encoder, state, p.pipeline);
     }
     for index in 0..2 {
-        if p.groupMask & (1 << index) != 0 {
-            let binding = &p.groups[index];
+        if p.setMask & (1 << index) != 0 {
+            let binding = &p.sets[index];
             if binding.offsetCount > 2 {
                 render_error(device, encoder, "Too many dynamic offsets");
                 return;
@@ -929,7 +929,7 @@ unsafe fn apply_state(
                 encoder,
                 state,
                 index as u32,
-                binding.group,
+                binding.set,
                 &binding.offsets[..binding.offsetCount as usize],
             );
         }

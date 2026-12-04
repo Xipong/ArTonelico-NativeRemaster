@@ -18,7 +18,7 @@ namespace author = at1::effect_author;
 namespace gpu = at1::wgpu_scene;
 namespace {
 using Clock = std::chrono::steady_clock;
-unsigned pipelines{}, textures{}, texture_views{}, uploads{}, render_passes{}, bind_groups{}, device_limits{}, buffer_sizes{};
+unsigned pipelines{}, textures{}, texture_views{}, uploads{}, render_passes{}, descriptor_sets{}, device_limits{}, buffer_sizes{};
 double pipeline_ms{};
 struct VertexRange {
     At1HalBuffer buffer;
@@ -35,10 +35,10 @@ std::vector<std::byte> uploaded_texels;
 // Observe real C API calls, with one explicit page-admission failure control.
 // Passthrough measurements are diagnostic, not a CI latency gate.
 extern "C" {
-At1HalBindGroup __real_at1HalDeviceCreateBindGroup(At1HalDevice,const At1HalBindGroupDescriptor *);
-At1HalBindGroup __wrap_at1HalDeviceCreateBindGroup(At1HalDevice d,const At1HalBindGroupDescriptor *desc) {
-    ++bind_groups;
-    return __real_at1HalDeviceCreateBindGroup(d,desc);
+At1HalDescriptorSet __real_at1HalDeviceCreateDescriptorSet(At1HalDevice,const At1HalDescriptorSetDescriptor *);
+At1HalDescriptorSet __wrap_at1HalDeviceCreateDescriptorSet(At1HalDevice d,const At1HalDescriptorSetDescriptor *desc) {
+    ++descriptor_sets;
+    return __real_at1HalDeviceCreateDescriptorSet(d,desc);
 }
 At1HalStatus __real_at1HalDeviceGetLimits(At1HalDevice,At1HalLimits *);
 At1HalStatus __wrap_at1HalDeviceGetLimits(At1HalDevice d,At1HalLimits *limits) {
@@ -84,10 +84,10 @@ std::uint64_t __wrap_at1HalBufferGetSize(At1HalBuffer b) {
     ++buffer_sizes;
     return __real_at1HalBufferGetSize(b);
 }
-void __real_at1HalQueueWriteBuffer(At1HalDevice,At1HalBuffer,std::uint64_t,const void *,std::size_t);
-void __wrap_at1HalQueueWriteBuffer(At1HalDevice q,At1HalBuffer b,std::uint64_t offset,const void *data,std::size_t size) {
+void __real_at1HalUploadBuffer(At1HalDevice,At1HalBuffer,std::uint64_t,const void *,std::size_t);
+void __wrap_at1HalUploadBuffer(At1HalDevice q,At1HalBuffer b,std::uint64_t offset,const void *data,std::size_t size) {
     if (observe_vertices) writes.push_back({b,offset,size});
-    __real_at1HalQueueWriteBuffer(q,b,offset,data,size);
+    __real_at1HalUploadBuffer(q,b,offset,data,size);
 }
 void __real_at1HalRenderPassSetVertexBuffer(At1HalRenderPass,std::uint32_t,At1HalBuffer,std::uint64_t,std::uint64_t);
 void __wrap_at1HalRenderPassSetVertexBuffer(At1HalRenderPass e,std::uint32_t slot,At1HalBuffer b,
@@ -100,9 +100,9 @@ At1HalRenderPass __wrap_at1HalEncoderBeginRenderPass(At1HalEncoder encoder,const
     ++render_passes;
     return __real_at1HalEncoderBeginRenderPass(encoder,desc);
 }
-void __real_at1HalQueueWriteTexture(At1HalDevice, const At1HalTexelCopyTextureInfo *, const void *, std::size_t,
+void __real_at1HalUploadTexture(At1HalDevice, const At1HalTexelCopyTextureInfo *, const void *, std::size_t,
                                   const At1HalTexelCopyBufferLayout *, const At1HalExtent3D *);
-void __wrap_at1HalQueueWriteTexture(At1HalDevice q, const At1HalTexelCopyTextureInfo *dst, const void *data,
+void __wrap_at1HalUploadTexture(At1HalDevice q, const At1HalTexelCopyTextureInfo *dst, const void *data,
                                  std::size_t size, const At1HalTexelCopyBufferLayout *layout,
                                  const At1HalExtent3D *extent) {
     ++uploads;
@@ -110,7 +110,7 @@ void __wrap_at1HalQueueWriteTexture(At1HalDevice q, const At1HalTexelCopyTexture
         const auto *bytes=static_cast<const std::byte *>(data);
         uploaded_texels.assign(bytes,bytes+size);
     }
-    __real_at1HalQueueWriteTexture(q,dst,data,size,layout,extent);
+    __real_at1HalUploadTexture(q,dst,data,size,layout,extent);
 }
 }
 
@@ -872,10 +872,10 @@ void exercise_sampler_images(At1HalDevice device,At1HalDevice queue) {
     std::array<author::Image,2> images{{{7,author::Image::Rgba{pixels},1,false},
                                       {8,author::Image::Rgba{pixels},1,true}}};
     std::array<std::shared_ptr<gpu::ImageMaterial>,2> sampled;
-    const auto before_textures=textures,before_views=texture_views,before_uploads=uploads,before_bindings=bind_groups;
+    const auto before_textures=textures,before_views=texture_views,before_uploads=uploads,before_bindings=descriptor_sets;
     assert(resources.acquire(images,{},sampled));
     std::cout<<"sampler variants: textures="<<textures-before_textures<<" views="<<texture_views-before_views
-             <<" uploads="<<uploads-before_uploads<<" bindings="<<bind_groups-before_bindings<<std::endl;
+             <<" uploads="<<uploads-before_uploads<<" bindings="<<descriptor_sets-before_bindings<<std::endl;
 
     // Generation and straight/premultiplied semantics still invalidate the
     // texels. Sharing a sampler binding must never reuse either stale version.

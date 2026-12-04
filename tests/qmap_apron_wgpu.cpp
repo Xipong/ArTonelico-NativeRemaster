@@ -23,7 +23,7 @@ bool capture_replay_uniform{};
 At1HalBuffer captured_replay_uniform{};
 }
 extern "C" At1HalBuffer __real_at1HalDeviceCreateBuffer(At1HalDevice,const At1HalBufferDescriptor *);
-extern "C" void __real_at1HalQueueWriteBuffer(At1HalDevice,At1HalBuffer,std::uint64_t,const void *,std::size_t);
+extern "C" void __real_at1HalUploadBuffer(At1HalDevice,At1HalBuffer,std::uint64_t,const void *,std::size_t);
 extern "C" At1HalBuffer __wrap_at1HalDeviceCreateBuffer(At1HalDevice dev,const At1HalBufferDescriptor *d) {
     const std::string_view label=d->label.data ? std::string_view(d->label.data,
         d->label.length==AT1_HAL_STRLEN ? std::strlen(d->label.data) : d->label.length) : std::string_view{};
@@ -41,7 +41,7 @@ extern "C" At1HalBuffer __wrap_at1HalDeviceCreateBuffer(At1HalDevice dev,const A
         label=="native parameter arena" ? ParameterPage::immediate : ParameterPage::other;
     return buffer;
 }
-extern "C" void __wrap_at1HalQueueWriteBuffer(At1HalDevice queue,At1HalBuffer buffer,std::uint64_t offset,const void *data,std::size_t bytes) {
+extern "C" void __wrap_at1HalUploadBuffer(At1HalDevice queue,At1HalBuffer buffer,std::uint64_t offset,const void *data,std::size_t bytes) {
     const auto it=parameter_pages.find(buffer);
     const auto kind=it!=parameter_pages.end() ? it->second : ParameterPage::other;
     if(kind==ParameterPage::immediate || kind==ParameterPage::world || kind==ParameterPage::model || kind==ParameterPage::camera) {
@@ -56,7 +56,7 @@ extern "C" void __wrap_at1HalQueueWriteBuffer(At1HalDevice queue,At1HalBuffer bu
         ++world_model_writes;
     if(kind==ParameterPage::immediate && bytes==16)
         ++world_uv_writes;
-    __real_at1HalQueueWriteBuffer(queue,buffer,offset,data,bytes);
+    __real_at1HalUploadBuffer(queue,buffer,offset,data,bytes);
 }
 extern "C" At1HalBool __real_at1HalEncoderSealUpload(At1HalEncoder,At1HalBuffer,std::uint64_t);
 extern "C" At1HalBool __wrap_at1HalEncoderSealUpload(At1HalEncoder encoder,At1HalBuffer dest,std::uint64_t size) {
@@ -208,11 +208,11 @@ struct ApronDepthProbe {
     std::vector<unsigned> read(At1HalTextureView depth,unsigned w,unsigned h) const {
         const auto bytes=std::uint64_t(w)*h*4;
         const auto output=make_buffer(bytes,At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc);
-        At1HalBindGroupEntry entries[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+        At1HalDescriptorSetEntry entries[]{AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
         entries[0].binding=0;entries[0].textureView=depth;
         entries[1].binding=1;entries[1].buffer=output;entries[1].size=bytes;
-        auto desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;desc.layout=layout.groups[0];desc.entries=entries;desc.entryCount=2;
-        const auto group=at1HalDeviceCreateBindGroup(g_device,&desc);
+        auto desc=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;desc.layout=layout.groups[0];desc.entries=entries;desc.entryCount=2;
+        const auto group=at1HalDeviceCreateDescriptorSet(g_device,&desc);
         const auto encoder=at1HalBeginEncoding(g_device);
         At1HalComputeDispatch dispatch{};
         dispatch.pipeline=pipeline;
@@ -224,7 +224,7 @@ struct ApronDepthProbe {
 
         const auto commands=at1HalEncoderFinish(encoder);
         at1HalSubmit(g_device,1,&commands);
-        at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);at1HalBindGroupRelease(group);
+        at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);at1HalDescriptorSetRelease(group);
         std::vector<unsigned> result(std::size_t(w)*h);
         need(read_replay_buffer(output,bytes,result.data()),"native depth readback");
         at1HalBufferRelease(output);

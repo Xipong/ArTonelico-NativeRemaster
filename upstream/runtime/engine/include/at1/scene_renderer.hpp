@@ -11,7 +11,7 @@ namespace at1::wgpu_scene {
 // explicitly cleared by their author before the first draw or sample.
 struct EffectTarget {
     At1HalTextureView color{}, depth{};
-    At1HalBindGroup sampled{};
+    At1HalDescriptorSet sampled{};
     std::uint32_t width{}, height{};
     std::uint32_t depth_max{};
     // Horizontal camera aperture. A wider view keeps the original pixel
@@ -20,11 +20,11 @@ struct EffectTarget {
 };
 struct EffectImage {
     std::uint16_t ordinal{};
-    At1HalBindGroup sampled{};
+    At1HalDescriptorSet sampled{};
 };
 struct EffectSnapshot {
     At1HalTextureView color{}, depth{};
-    At1HalBindGroup sampled{}, original{};
+    At1HalDescriptorSet sampled{}, original{};
 };
 struct EffectPlan {
     struct Batch {
@@ -137,7 +137,7 @@ private:
     };
     std::map<SpriteKey,ResidentSprite> sprites_;
     At1HalBuffer unit_quad_{},sprite_page_{};
-    At1HalBindGroup sprite_group_{};
+    At1HalDescriptorSet sprite_group_{};
     std::uint32_t sprite_tail_{};
     std::uint64_t sprite_epoch_{};
     At1HalDevice device_{};

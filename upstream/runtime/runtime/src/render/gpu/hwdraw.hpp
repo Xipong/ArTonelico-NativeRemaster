@@ -28,7 +28,7 @@ namespace ps2::renderer::gpu::hw {
 namespace native_image { struct Texture; }
 struct Context {
     At1HalDevice device;
-    At1HalBindGroupLayout layout;
+    At1HalDescriptorSetLayout layout;
     std::uint32_t scale;
     const char *canvas_shader;
     void (*drain_pending_submit)() = nullptr; // synchronous callers have no worker to drain
@@ -331,7 +331,7 @@ bool scene_before(std::uint32_t command);
 void scene_prepare(std::span<ScenePartyParam> params={});
 
 // Encode scene work directly into the caller's ordered native command list.
-void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalBindGroup scene_data);
+void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalDescriptorSet scene_data);
 void scene_submitted();
 
 extern bool g_memlog;

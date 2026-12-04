@@ -48,9 +48,9 @@ struct EffectRenderer::Storage {
     std::unique_ptr<TextureResourceManager> textures;
     mutable SceneRenderer geometry;
     mutable At1HalTextureView sampled_scene{};
-    mutable At1HalBindGroup sampled_material{};
+    mutable At1HalDescriptorSet sampled_material{};
     ~Storage() {
-        if(sampled_material)at1HalBindGroupRelease(sampled_material);
+        if(sampled_material)at1HalDescriptorSetRelease(sampled_material);
         if(sampled_scene)at1HalTextureViewRelease(sampled_scene);
     }
     At1HalLimits limits=AT1_HAL_LIMITS_INIT;
@@ -71,8 +71,8 @@ EffectRenderer::~EffectRenderer()=default;
 EffectRenderer::Recording::~Recording() {
     for (const auto &p:passes_) {
         for (const auto &d:p.draws) {
-            at1HalBindGroupRelease(d.material);
-            if (d.backdrop) at1HalBindGroupRelease(d.backdrop);
+            at1HalDescriptorSetRelease(d.material);
+            if (d.backdrop) at1HalDescriptorSetRelease(d.backdrop);
         }
         at1HalTextureViewRelease(p.target.depth);
         at1HalTextureViewRelease(p.target.color);
@@ -195,8 +195,8 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
 
     std::array<EffectSnapshot,TextureResourceManager::max_surfaces+1> snapshots{};
     struct Bindings {
-        std::array<At1HalBindGroup,TextureResourceManager::max_surfaces+1> source{};
-        ~Bindings() { for (const auto group:source) if (group) at1HalBindGroupRelease(group); }
+        std::array<At1HalDescriptorSet,TextureResourceManager::max_surfaces+1> source{};
+        ~Bindings() { for (const auto group:source) if (group) at1HalDescriptorSetRelease(group); }
     } bindings;
     for (std::size_t i=0;i<snapshot_sizes.size();++i) {
         if (!snapshot_sizes[i].width) continue;
@@ -260,8 +260,8 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
                 out->writes_scene_depth_ |= d.policy.writes_depth(d.paint);
                 out->supports_paired_depth_ &= d.paint==Paint::source_over;
             }
-            at1HalBindGroupAddRef(d.material);
-            if (d.backdrop) at1HalBindGroupAddRef(d.backdrop);
+            at1HalDescriptorSetAddRef(d.material);
+            if (d.backdrop) at1HalDescriptorSetAddRef(d.backdrop);
         }
         out->passes_.push_back({pass,batch.draws,batch.sampled_views});
     }
@@ -365,12 +365,12 @@ bool EffectRenderer::record_sample(At1HalEncoder encoder,const Recording &left,c
     if(!owner || !output.color || !output.depth || output.width!=left.scene_.width ||
        output.height!=left.scene_.height || output.depth_max!=left.scene_.depth_max ||
        output.x_scale!=left.scene_.x_scale)return false;
-    At1HalBindGroup scene_material{};
+    At1HalDescriptorSet scene_material{};
     if(left.scene_sample_ && output.color!=left.scene_.color) {
         if(owner->sampled_scene!=output.color) {
             const auto material=owner->painter.create_material(owner->device,output.color,false);
             if(!material)return false;
-            if(owner->sampled_material)at1HalBindGroupRelease(owner->sampled_material);
+            if(owner->sampled_material)at1HalDescriptorSetRelease(owner->sampled_material);
             if(owner->sampled_scene)at1HalTextureViewRelease(owner->sampled_scene);
             owner->sampled_material=material;owner->sampled_scene=output.color;at1HalTextureViewAddRef(output.color);
         }

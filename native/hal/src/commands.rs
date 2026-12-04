@@ -120,11 +120,11 @@ struct TextureUse {
     render_scope: u64,
 }
 enum Keep {
-    Group(Arc<BindGroup>),
+    Group(Arc<DescriptorSet>),
     Compute(Arc<ComputePipeline>),
     Render(Arc<RenderPipeline>),
     View(Arc<TextureView>),
-    Query(Arc<QuerySet>),
+    Query(Arc<TimestampPool>),
     Upload(Arc<Buffer>),
 }
 
@@ -218,21 +218,21 @@ pub(crate) struct CommandBuffer {
 }
 
 #[derive(Clone)]
-struct BoundGroup {
-    group: Arc<BindGroup>,
+struct BoundDescriptorSet {
+    set: Arc<DescriptorSet>,
     offsets: Vec<u32>,
     retained: bool,
 }
 #[derive(Clone)]
 struct Timestamps {
-    set: Arc<QuerySet>,
+    set: Arc<TimestampPool>,
     begin: Option<u32>,
     end: Option<u32>,
 }
 
 struct DoneCallback {
     index: u64,
-    info: At1HalQueueWorkDoneCallbackInfo,
+    info: At1HalSubmissionCallbackInfo,
 }
 struct Submission {
     index: u64,
@@ -311,7 +311,7 @@ impl PassResources {
             self.buffers.push((buffer, usage));
         }
     }
-    fn add_group(&mut self, group: &BindGroup, positions: &[usize]) {
+    fn add_set(&mut self, group: &DescriptorSet, positions: &[usize]) {
         for resource in group.dependencies(positions) {
             match resource {
                 BindingResourceRef::Buffer(buffer, stage, access) => {

@@ -287,7 +287,7 @@ pub unsafe extern "C" fn at1HalSubmit(
     submit(&device, slice(commands, count))
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalQueueGetTimestampPeriod(q: At1HalDevice) -> f32 {
+pub unsafe extern "C" fn at1HalDeviceTimestampPeriod(q: At1HalDevice) -> f32 {
     ref_handle::<Device, _>(q)
         .adapter
         .properties
@@ -298,14 +298,14 @@ pub unsafe extern "C" fn at1HalQueueGetTimestampPeriod(q: At1HalDevice) -> f32 {
 pub unsafe extern "C" fn at1HalOnSubmissionComplete(
     h: At1HalDevice,
     index: At1HalSubmissionIndex,
-    info: At1HalQueueWorkDoneCallbackInfo,
+    info: At1HalSubmissionCallbackInfo,
 ) {
     let device = ref_handle::<Device, _>(h);
     let mut queue = device.state.lock();
     if index > queue.last || device.lost.load(Ordering::Acquire) {
         drop(queue);
         if let Some(callback) = info.callback {
-            callback(At1HalQueueWorkDoneStatus_Error,
+            callback(At1HalSubmissionStatus_Error,
                 message_view("Invalid or lost submission timeline"), info.userdata1);
         }
         return;
@@ -373,7 +373,7 @@ pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> b
     for done in callbacks {
         if let Some(callback) = done.info.callback {
             callback(
-                At1HalQueueWorkDoneStatus_Success,
+                At1HalSubmissionStatus_Success,
                 message_view(""),
                 done.info.userdata1,
             );
@@ -397,7 +397,7 @@ unsafe fn cancel_lost(device: &Device) {
     for done in callbacks {
         if let Some(callback) = done.info.callback {
             callback(
-                At1HalQueueWorkDoneStatus_Error,
+                At1HalSubmissionStatus_Error,
                 message_view("Vulkan device lost"),
                 done.info.userdata1,
             );

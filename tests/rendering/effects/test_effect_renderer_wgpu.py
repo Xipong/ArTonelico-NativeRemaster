@@ -24,7 +24,7 @@ def test_effect_renderer_warmup(tmp_path):
         *(f'-Wl,--wrap=at1Hal{name}' for name in (
             'DeviceCreateRenderPipeline', 'DeviceCreateTexture', 'TextureCreateView', 'QueueWriteTexture',
             'EncoderBeginRenderPass', 'DeviceCreateBuffer', 'QueueWriteBuffer', 'RenderPassSetVertexBuffer',
-            'DeviceCreateBindGroup', 'DeviceGetLimits', 'BufferGetSize',
+            'DeviceCreateDescriptorSet', 'DeviceGetLimits', 'BufferGetSize',
         )),
         f'-Wl,-rpath,{library.parent}', library, '-pthread', '-o', binary,
     ], check=True, timeout=90)

@@ -193,10 +193,10 @@ extern "C" void __wrap_at1HalEncoderDispatch(At1HalEncoder encoder,const At1HalC
     if(measure_world)world_compute_dispatches+=count;
     __real_at1HalEncoderDispatch(encoder,dispatches,count);
 }
-extern "C" At1HalBool __real_at1HalQueueWriteRgba8MipChain(At1HalDevice,At1HalTexture,std::uint32_t,const At1HalRgba8MipData *);
-extern "C" At1HalBool __wrap_at1HalQueueWriteRgba8MipChain(At1HalDevice queue,At1HalTexture texture,
+extern "C" At1HalBool __real_at1HalUploadRgba8MipChain(At1HalDevice,At1HalTexture,std::uint32_t,const At1HalRgba8MipData *);
+extern "C" At1HalBool __wrap_at1HalUploadRgba8MipChain(At1HalDevice queue,At1HalTexture texture,
         std::uint32_t levels,const At1HalRgba8MipData *mips) {
-    const auto uploaded=__real_at1HalQueueWriteRgba8MipChain(queue,texture,levels,mips);
+    const auto uploaded=__real_at1HalUploadRgba8MipChain(queue,texture,levels,mips);
     if (measure_world && uploaded) ++world_texture_imports;
     return uploaded;
 }
@@ -617,15 +617,15 @@ void partial_replay_snapshot_pixels() {
     using Pixel=std::array<unsigned,2>;
     using Readback=std::array<Pixel,4>;
     const auto result=gpu::make_buffer(sizeof(Readback),At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc);
-    At1HalBindGroupEntry entries[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+    At1HalDescriptorSetEntry entries[]{AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
     for(unsigned i=0;i<std::size(entries);i++) entries[i].binding=i;
     const auto &shadow=*LV.replay_scratch.shadow;
     entries[0].textureView=shadow.view;
     entries[1].textureView=scratch->depth_owner->snapshot_view;
     entries[2].buffer=result;entries[2].size=sizeof(Readback);
-    auto binds=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+    auto binds=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     binds.layout=layout;binds.entryCount=std::size(entries);binds.entries=entries;
-    const auto group=at1HalDeviceCreateBindGroup(g_device,&binds);
+    const auto group=at1HalDeviceCreateDescriptorSet(g_device,&binds);
     need(group,"bind the real private replay snapshots");
 
     const Pixel copied{rgba,raw_z},untouched{0xa1b2c3d4u,0x13579bdfu};
@@ -638,7 +638,7 @@ void partial_replay_snapshot_pixels() {
     for(const auto point:observed)for(unsigned plane=0;plane<snapshots.size();++plane) {
         auto destination=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
         destination.texture=snapshots[plane];destination.origin={point[0],point[1],0};
-        at1HalQueueWriteTexture(g_device,&destination,&untouched[plane],sizeof(untouched[plane]),
+        at1HalUploadTexture(g_device,&destination,&untouched[plane],sizeof(untouched[plane]),
                                &layout_bytes,&pixel);
     }
 
@@ -688,7 +688,7 @@ void partial_replay_snapshot_pixels() {
          "first partial replay copy did not preserve payload and untouched RGBA/Z sentinels");
     need(run(23,37,false)==Readback{copied,copied,untouched,untouched},
          "next partial replay copy lost prior coverage or changed untouched RGBA/Z");
-    at1HalBindGroupRelease(group);at1HalBufferRelease(result);
+    at1HalDescriptorSetRelease(group);at1HalBufferRelease(result);
     at1HalComputePipelineRelease(pipeline);at1HalShaderModuleRelease(module);
     std::puts("PASS 3200x1800 private replay snapshots: partial RGBA/R32Uint copies preserve nonzero untouched sentinels across submissions.");
 }
@@ -711,10 +711,10 @@ void recycled_color_scratch_fixture(unsigned width,unsigned height,bool two_snap
         const At1HalExtent3D row_size{2,1,1},pixel_size{1,1,1};
         write.texture=target.color;
         row.bytesPerRow=sizeof colors;row.rowsPerImage=1;
-        at1HalQueueWriteTexture(g_device,&write,colors.data(),sizeof colors,&row,&row_size);
+        at1HalUploadTexture(g_device,&write,colors.data(),sizeof colors,&row,&row_size);
         write.texture=target.depth_owner->integer;
         row.bytesPerRow=sizeof depth;
-        at1HalQueueWriteTexture(g_device,&write,&depth,sizeof depth,&row,&pixel_size);
+        at1HalUploadTexture(g_device,&write,&depth,sizeof depth,&row,&pixel_size);
     };
 
     constexpr std::string_view shader=R"WGSL(
@@ -752,15 +752,15 @@ fn pack(x: vec4f) -> u32 {
         const auto *shadow=scene_shadow(target,false);
         need(shadow,"destination copied by scene recording");
         const auto read=gpu::make_buffer(3*sizeof(unsigned),At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc);
-        At1HalBindGroupEntry entries[4];
-        for(unsigned i=0;i<4;++i) {entries[i]=AT1_HAL_BIND_GROUP_ENTRY_INIT;entries[i].binding=i;}
+        At1HalDescriptorSetEntry entries[4];
+        for(unsigned i=0;i<4;++i) {entries[i]=AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;entries[i].binding=i;}
         entries[0].textureView=shadow->view;
         entries[1].textureView=frozen ? frozen : shadow->view;
         entries[2].textureView=target.depth_owner->integer_view;
         entries[3].buffer=read;entries[3].size=AT1_HAL_WHOLE_SIZE;
-        auto group_desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        auto group_desc=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         group_desc.layout=layout;group_desc.entryCount=4;group_desc.entries=entries;
-        const auto group=at1HalDeviceCreateBindGroup(g_device,&group_desc);
+        const auto group=at1HalDeviceCreateDescriptorSet(g_device,&group_desc);
         At1HalComputeDispatch dispatch{};
         dispatch.pipeline=pipeline;
         dispatch.sets[0]={group,0,nullptr};
@@ -769,7 +769,7 @@ fn pack(x: vec4f) -> u32 {
         dispatch.workgroups[2]=1;
         at1HalEncoderDispatch(encoder,&dispatch,1);
 
-        at1HalBindGroupRelease(group);
+        at1HalDescriptorSetRelease(group);
         return read;
     };
     const auto submit=[](At1HalEncoder encoder) {
@@ -875,7 +875,7 @@ void split_z16s_seed_fixture() {
         const auto write=[&](At1HalTexture dst,const Image &data) {
             auto to=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;to.texture=dst;
             auto rows=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;rows.bytesPerRow=w*4;rows.rowsPerImage=h;
-            at1HalQueueWriteTexture(g_device,&to,data.data(),sizeof data,&rows,&extent);
+            at1HalUploadTexture(g_device,&to,data.data(),sizeof data,&rows,&extent);
         };
         write(source->color,c.rgba);write(z.integer,c.raw);
         const auto enc=at1HalBeginEncoding(g_device);
@@ -1386,7 +1386,7 @@ void scene_fork_recycled_color_fixture() {
         dst.texture=texture;
         const At1HalTexelCopyBufferLayout layout{0,4,1};
         const At1HalExtent3D pixel{1,1,1};
-        at1HalQueueWriteTexture(g_device,&dst,&color,sizeof color,&layout,&pixel);
+        at1HalUploadTexture(g_device,&dst,&color,sizeof color,&layout,&pixel);
     };
     const auto submit=[](At1HalEncoder encoder) {
         const auto command=at1HalEncoderFinish(encoder);

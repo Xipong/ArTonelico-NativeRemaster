@@ -115,7 +115,7 @@ std::vector<Color> render_scene(At1HalDevice device, At1HalDevice queue, const g
                                 std::span<const gpu::ScenePass> passes, const gpu::EffectPlan *effect=nullptr,
                                 const std::function<void(At1HalEncoder)> &further = {}) {
     const auto vb=buffer(device,vertices.size_bytes(),At1HalBufferUsage_Vertex|At1HalBufferUsage_CopyDst);
-    at1HalQueueWriteBuffer(queue,vb,0,vertices.data(),vertices.size_bytes());
+    at1HalUploadBuffer(queue,vb,0,vertices.data(),vertices.size_bytes());
     const auto image=readback(device,queue,target,[&](At1HalEncoder enc) {
         // A late invalid draw has not cleared the surface or begun a partial pass.
         const auto draws=passes.back().draws;
@@ -406,7 +406,7 @@ void exercise(At1HalDevice device, At1HalDevice queue) {
     assert(r[0]==255 && std::abs(int(r[1])-128)<=1 && std::abs(int(r[2])-128)<=1 && r[3]==255);
     const auto b=pixels[35*width+20];
     assert(b[2]==255 && std::abs(int(b[0])-128)<=1 && std::abs(int(b[1])-128)<=1);
-    at1HalBindGroupRelease(image);
+    at1HalDescriptorSetRelease(image);
 
     // Tune motion and depth independently. The moving near half of a
     // patterned additive draw writes depth without replacing target alpha;
@@ -485,7 +485,7 @@ void exercise(At1HalDevice device, At1HalDevice queue) {
     const auto composed=render_scene(device,queue,p,target2,rectangle,composed_passes);
     assert((composed[at(12,11)]==Color{128,0,127,255}));
     assert(composed[at(112,11)]==blue);
-    at1HalBindGroupRelease(retained);
+    at1HalDescriptorSetRelease(retained);
 }
 
 // A complete four-draw test scene, rendered using the real Painter. This
@@ -852,18 +852,18 @@ void qhd_motion_bank_reuse(At1HalDevice device,At1HalDevice queue) {
     at1HalDevicePoll(device,true,&b.sealed.index);
     auto done=b.sealed;
 
-    auto entry=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    auto entry=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     entry.visibility=At1HalShaderStage_Fragment;
     entry.texture.sampleType=At1HalTextureSampleType_Float;
     entry.texture.viewDimension=At1HalTextureViewDimension_2D;
-    auto descriptor=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    auto descriptor=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     descriptor.entryCount=1; descriptor.entries=&entry;
-    const auto bindings=at1HalDeviceCreateBindGroupLayout(device,&descriptor);
+    const auto bindings=at1HalDeviceCreateDescriptorSetLayout(device,&descriptor);
     const auto make_group=[&](At1HalTextureView view) {
-        auto texture=AT1_HAL_BIND_GROUP_ENTRY_INIT; texture.textureView=view;
-        auto desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        auto texture=AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT; texture.textureView=view;
+        auto desc=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         desc.layout=bindings; desc.entryCount=1; desc.entries=&texture;
-        return at1HalDeviceCreateBindGroup(device,&desc);
+        return at1HalDeviceCreateDescriptorSet(device,&desc);
     };
     Output live(device);
     const auto publish=[&] {
@@ -968,7 +968,7 @@ void qhd_motion_bank_reuse(At1HalDevice device,At1HalDevice queue) {
     const auto red_channel=std::lround(255.0*(first_slot.deadline_ns-t0)/(2*interval));
     assert((rgba && *rgba==Color{static_cast<std::uint8_t>(red_channel),0,255,255}));
     at1HalBufferRelease(pixel);
-    at1HalBindGroupLayoutRelease(bindings);
+    at1HalDescriptorSetLayoutRelease(bindings);
     std::cout<<"QHD/125%: 11 logical motion slots in 3 banks, exact fallback pixel, worker and GPU reader leases\n";
 }
 
@@ -1051,25 +1051,25 @@ void authored_motion_slots(At1HalDevice device,At1HalDevice queue) {
             assert(live.paired());
         };
         publish();
-        auto entry=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+        auto entry=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
         entry.visibility=At1HalShaderStage_Fragment;
         entry.texture.sampleType=At1HalTextureSampleType_Float;
         entry.texture.viewDimension=At1HalTextureViewDimension_2D;
-        auto descriptor=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+        auto descriptor=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
         descriptor.entryCount=1; descriptor.entries=&entry;
-        const auto bindings=at1HalDeviceCreateBindGroupLayout(device,&descriptor);
+        const auto bindings=at1HalDeviceCreateDescriptorSetLayout(device,&descriptor);
             const auto make_group=[&](At1HalTextureView view) {
-            auto texture=AT1_HAL_BIND_GROUP_ENTRY_INIT;
+            auto texture=AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;
             texture.textureView=view;
-            auto desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+            auto desc=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
             desc.layout=bindings; desc.entryCount=1; desc.entries=&texture;
-                return at1HalDeviceCreateBindGroup(device,&desc);
+                return at1HalDeviceCreateDescriptorSet(device,&desc);
         };
         live.warm_banks(1,completed,make_group);
         assert(live.paired());
         // A failed additional allocation leaves the first bank usable by
         // any offered ordinal. Prewarm only the requested capacity.
-        live.warm_banks(0b11,completed,[&](At1HalTextureView) -> At1HalBindGroup { return nullptr; });
+        live.warm_banks(0b11,completed,[&](At1HalTextureView) -> At1HalDescriptorSet { return nullptr; });
         assert(live.paired());
         for (const auto &window:plan) {
             const auto [deadline,expires,ordinal]=window;
@@ -1157,7 +1157,7 @@ void authored_motion_slots(At1HalDevice device,At1HalDevice queue) {
             at1HalEncoderCopyTextureToTexture(encoder,&from,&to,&extent);
         });
         assert(rendered[30*width+68]==blue && rendered[30*width+69]==red && rendered[30*width+52]==green);
-        at1HalBindGroupLayoutRelease(bindings);
+        at1HalDescriptorSetLayoutRelease(bindings);
     }
 #if defined(AT1_MOTION_TEST_WRAP_NEW)
     motion_buffer_queries=0;
@@ -1515,7 +1515,7 @@ void retail_effect(At1HalDevice device,At1HalDevice queue,char **paths) {
                  <<" wave_coverage="<<warped<<'\n';
         last=out;
     }
-    at1HalBindGroupRelease(retained);
+    at1HalDescriptorSetRelease(retained);
 }
 #include "qhd_motion_bench.inc"
 } // namespace

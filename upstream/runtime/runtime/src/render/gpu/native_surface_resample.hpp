@@ -22,13 +22,13 @@ class SurfaceResampler {
     At1HalDevice device_{};
     At1HalShaderModule rgb_module_{};
     At1HalRenderPipeline pipeline_{};
-    At1HalBindGroupLayout layout_{};
+    At1HalDescriptorSetLayout layout_{};
     At1HalRenderPipeline rgb_pipeline_{};
-    At1HalBindGroupLayout rgb_layout_{};
+    At1HalDescriptorSetLayout rgb_layout_{};
     At1HalRenderPipeline capture_pipeline_{};
-    At1HalBindGroupLayout capture_layout_{};
+    At1HalDescriptorSetLayout capture_layout_{};
     At1HalRenderPipeline restore_pipeline_{};
-    At1HalBindGroupLayout restore_layout_{};
+    At1HalDescriptorSetLayout restore_layout_{};
     std::uint64_t restore_buffer_limit_{};
     NativeParameterArena<8,At1HalBufferUsage_Uniform> parameters_{"native surface resize"};
     static constexpr char shader_[]=R"WGSL(
@@ -107,7 +107,7 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
 }
 )WGSL";
     static void record_rgb(At1HalEncoder encoder,At1HalTextureView destination,
-                           At1HalRenderPipeline pipeline,At1HalBindGroup group) {
+                           At1HalRenderPipeline pipeline,At1HalDescriptorSet group) {
         auto color=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         color.view=destination;color.loadOp=At1HalLoadOp_Load;color.storeOp=At1HalStoreOp_Store;
         auto descriptor=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
@@ -115,23 +115,23 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
         descriptor.colorAttachmentCount=1;descriptor.colorAttachments=&color;
         const auto pass=at1HalEncoderBeginRenderPass(encoder,&descriptor);
         if(!pass) {
-            at1HalBindGroupRelease(group);
+            at1HalDescriptorSetRelease(group);
             throw std::runtime_error("Cannot begin native RGB surface update");
         }
         at1HalRenderPassSetPipeline(pass,pipeline);
-        at1HalRenderPassSetBindGroup(pass,0,group,0,nullptr);
+        at1HalRenderPassSetDescriptorSet(pass,0,group,0,nullptr);
         draw_trace::direct_draw();
         at1HalRenderPassDraw(pass,3,1,0,0);
-        at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);at1HalBindGroupRelease(group);
+        at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);at1HalDescriptorSetRelease(group);
     }
     At1HalRenderPipeline create_pipeline(At1HalRenderPipelineDescriptor &descriptor,
-            std::span<const At1HalBindGroupLayoutEntry> entries,At1HalBindGroupLayout &bindings) {
-        auto set=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+            std::span<const At1HalDescriptorSetLayoutEntry> entries,At1HalDescriptorSetLayout &bindings) {
+        auto set=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
         set.entryCount=entries.size();set.entries=entries.data();
-        bindings=at1HalDeviceCreateBindGroupLayout(device_,&set);
+        bindings=at1HalDeviceCreateDescriptorSetLayout(device_,&set);
         if(!bindings)throw std::runtime_error("Cannot create native surface descriptors");
         auto layout=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-        layout.bindGroupLayoutCount=1;layout.bindGroupLayouts=&bindings;
+        layout.descriptorSetLayoutCount=1;layout.descriptorSetLayouts=&bindings;
         descriptor.layout=at1HalDeviceCreatePipelineLayout(device_,&layout);
         if(!descriptor.layout)throw std::runtime_error("Cannot create native surface pipeline layout");
         const auto result=at1HalDeviceCreateRenderPipeline(device_,&descriptor);
@@ -143,7 +143,7 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
         if(device_!=device || !pipeline_ || !rgb_pipeline_ || !capture_pipeline_ || !restore_pipeline_)
             throw std::logic_error("native surface programs must be prepared before recording");
     }
-    void initialize_rgb(At1HalDevice device,At1HalRenderPipeline &pipeline,At1HalBindGroupLayout &layout,
+    void initialize_rgb(At1HalDevice device,At1HalRenderPipeline &pipeline,At1HalDescriptorSetLayout &layout,
                         At1HalStringView entry_point) {
         if(device_!=device) {reset();device_=device;}
         if(pipeline && layout)return;
@@ -160,8 +160,8 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
         auto fragment=AT1_HAL_FRAGMENT_STATE_INIT;
         fragment.module=module;fragment.entryPoint=entry_point;
         fragment.targetCount=1;fragment.targets=&target;descriptor.fragment=&fragment;
-        std::array<At1HalBindGroupLayoutEntry,2> entries{
-            AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT,AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
+        std::array<At1HalDescriptorSetLayoutEntry,2> entries{
+            AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
         for(auto &entry:entries)entry.visibility=At1HalShaderStage_Fragment;
         const bool capture=&pipeline==&capture_pipeline_;
         if(capture) {
@@ -189,9 +189,9 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
         auto depth=AT1_HAL_DEPTH_STENCIL_STATE_INIT;
         depth.format=At1HalTextureFormat_Depth32Float;depth.depthWriteEnabled=At1HalOptionalBool_True;
         depth.depthCompare=At1HalCompareFunction_Always;descriptor.depthStencil=&depth;
-        std::array<At1HalBindGroupLayoutEntry,4> entries;
+        std::array<At1HalDescriptorSetLayoutEntry,4> entries;
         for(unsigned i=0;i<entries.size();++i) {
-            entries[i]=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+            entries[i]=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
             entries[i].binding=i;entries[i].visibility=At1HalShaderStage_Fragment;
         }
         entries[0].texture.sampleType=At1HalTextureSampleType_UnfilterableFloat;
@@ -224,7 +224,7 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
         auto depth=AT1_HAL_DEPTH_STENCIL_STATE_INIT;
         depth.format=At1HalTextureFormat_Depth32Float;depth.depthWriteEnabled=At1HalOptionalBool_True;
         depth.depthCompare=At1HalCompareFunction_Always;descriptor.depthStencil=&depth;
-        auto entry=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+        auto entry=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
         entry.visibility=At1HalShaderStage_Fragment;entry.buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
         restore_pipeline_=create_pipeline(descriptor,std::span(&entry,1),restore_layout_);
         at1HalShaderModuleRelease(module);
@@ -247,13 +247,13 @@ public:
     void reset() {
         parameters_.reset();
         if(rgb_module_)at1HalShaderModuleRelease(std::exchange(rgb_module_,nullptr));
-        if(layout_)at1HalBindGroupLayoutRelease(layout_);
+        if(layout_)at1HalDescriptorSetLayoutRelease(layout_);
         if(pipeline_)at1HalRenderPipelineRelease(pipeline_);
-        if(restore_layout_)at1HalBindGroupLayoutRelease(restore_layout_);
+        if(restore_layout_)at1HalDescriptorSetLayoutRelease(restore_layout_);
         if(restore_pipeline_)at1HalRenderPipelineRelease(restore_pipeline_);
-        if(rgb_layout_)at1HalBindGroupLayoutRelease(rgb_layout_);
+        if(rgb_layout_)at1HalDescriptorSetLayoutRelease(rgb_layout_);
         if(rgb_pipeline_)at1HalRenderPipelineRelease(rgb_pipeline_);
-        if(capture_layout_)at1HalBindGroupLayoutRelease(capture_layout_);
+        if(capture_layout_)at1HalDescriptorSetLayoutRelease(capture_layout_);
         if(capture_pipeline_)at1HalRenderPipelineRelease(capture_pipeline_);
         layout_=nullptr;pipeline_=nullptr;device_=nullptr;
         restore_layout_=nullptr;restore_pipeline_=nullptr;restore_buffer_limit_=0;
@@ -268,14 +268,14 @@ public:
             std::bit_cast<std::uint32_t>(from.x_scale),0,
             std::bit_cast<std::uint32_t>(float(to.width)),std::bit_cast<std::uint32_t>(float(to.height)),
             std::bit_cast<std::uint32_t>(to.x_scale),0};
-        std::array<At1HalBindGroupEntry,4> entries;
-        for(unsigned i=0;i<entries.size();++i) {entries[i]=AT1_HAL_BIND_GROUP_ENTRY_INIT;entries[i].binding=i;}
+        std::array<At1HalDescriptorSetEntry,4> entries;
+        for(unsigned i=0;i<entries.size();++i) {entries[i]=AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;entries[i].binding=i;}
         entries[0].textureView=source.color;entries[1].textureView=source.integer;entries[2].textureView=source.depth;
         parameters_.upload(device,values).bind(entries[3]);
         parameters_.flush();
-        auto descriptor=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        auto descriptor=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         descriptor.layout=layout_;descriptor.entryCount=entries.size();descriptor.entries=entries.data();
-        const auto group=at1HalDeviceCreateBindGroup(device,&descriptor);
+        const auto group=at1HalDeviceCreateDescriptorSet(device,&descriptor);
         if(!group)throw std::runtime_error("Cannot bind native surface resize");
         std::array<At1HalRenderPassColorAttachment,2> colors;
         for(auto &color:colors) {
@@ -292,10 +292,10 @@ public:
         pass_descriptor.depthStencilAttachment=&depth;
         const auto pass=at1HalEncoderBeginRenderPass(encoder,&pass_descriptor);
         at1HalRenderPassSetPipeline(pass,pipeline_);
-        at1HalRenderPassSetBindGroup(pass,0,group,0,nullptr);
+        at1HalRenderPassSetDescriptorSet(pass,0,group,0,nullptr);
         draw_trace::direct_draw();
         at1HalRenderPassDraw(pass,3,1,0,0);
-        at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);at1HalBindGroupRelease(group);
+        at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);at1HalDescriptorSetRelease(group);
     }
     // A logical image overwrites only RGB in its native projection. The
     // render attachment mask preserves alpha, and no depth plane is bound.
@@ -327,10 +327,10 @@ public:
         std::memcpy(mapped,header.data(),sizeof(header));
         std::memcpy(mapped+header_words,pixels.data(),pixels.size_bytes());
         if(!at1HalBufferFlush(buffer,0,bytes))throw std::runtime_error("Cannot publish native RGB surface image");
-        auto entry=AT1_HAL_BIND_GROUP_ENTRY_INIT;entry.buffer=buffer;entry.size=bytes;
-        auto binding=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        auto entry=AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;entry.buffer=buffer;entry.size=bytes;
+        auto binding=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         binding.layout=rgb_layout_;binding.entryCount=1;binding.entries=&entry;
-        const auto group=at1HalDeviceCreateBindGroup(device,&binding);
+        const auto group=at1HalDeviceCreateDescriptorSet(device,&binding);
         at1HalBufferRelease(buffer);
         if(!group)throw std::runtime_error("Cannot bind native RGB surface image");
         record_rgb(encoder,destination,rgb_pipeline_,group);
@@ -343,13 +343,13 @@ public:
         const std::array<std::uint32_t,8> chart{
             std::bit_cast<std::uint32_t>(float(target.width)),std::bit_cast<std::uint32_t>(float(target.height)),
             std::bit_cast<std::uint32_t>(source_scale),std::bit_cast<std::uint32_t>(target.x_scale)};
-        std::array<At1HalBindGroupEntry,2> entries{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+        std::array<At1HalDescriptorSetEntry,2> entries{AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
         entries[0].binding=1;entries[0].textureView=source;
         entries[1].binding=2;parameters_.upload(device,chart).bind(entries[1]);
         parameters_.flush();
-        auto descriptor=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        auto descriptor=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         descriptor.layout=capture_layout_;descriptor.entryCount=entries.size();descriptor.entries=entries.data();
-        const auto group=at1HalDeviceCreateBindGroup(device,&descriptor);
+        const auto group=at1HalDeviceCreateDescriptorSet(device,&descriptor);
         if(!group)throw std::runtime_error("Cannot bind captured menu color");
         record_rgb(encoder,destination,capture_pipeline_,group);
     }
@@ -375,8 +375,8 @@ public:
         const auto rows=std::uint32_t(std::min<std::uint64_t>(height,max_samples/width));
         if(!rows)throw std::runtime_error("Native surface restore row exceeds storage binding limit");
         struct Bindings {
-            std::vector<At1HalBindGroup> groups;
-            ~Bindings() {for(const auto group:groups)at1HalBindGroupRelease(group);}
+            std::vector<At1HalDescriptorSet> groups;
+            ~Bindings() {for(const auto group:groups)at1HalDescriptorSetRelease(group);}
         } bindings;
         bindings.groups.reserve((std::uint64_t(height)+rows-1)/rows);
         for(std::uint32_t top=0;top<height;) {
@@ -401,11 +401,11 @@ public:
             std::memcpy(mapped+4+samples,raw_depth.data()+offset,samples*sizeof(std::uint32_t));
             std::memcpy(mapped+4+2*samples,float_depth_bits.data()+offset,samples*sizeof(std::uint32_t));
             if(!at1HalBufferFlush(buffer,0,bytes))throw std::runtime_error("Cannot publish native surface restore");
-            auto entry=AT1_HAL_BIND_GROUP_ENTRY_INIT;
+            auto entry=AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;
             entry.binding=0;entry.buffer=buffer;entry.size=bytes;
-            auto descriptor=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+            auto descriptor=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
             descriptor.layout=restore_layout_;descriptor.entryCount=1;descriptor.entries=&entry;
-            const auto group=at1HalDeviceCreateBindGroup(device,&descriptor);
+            const auto group=at1HalDeviceCreateDescriptorSet(device,&descriptor);
             at1HalBufferRelease(buffer);
             if(!group)throw std::runtime_error("Cannot bind native surface restore planes");
             bindings.groups.push_back(group);
@@ -431,7 +431,7 @@ public:
         for(const auto group:bindings.groups) {
             const auto used_rows=std::min(rows,height-top);
             at1HalRenderPassSetScissorRect(pass,0,top,width,used_rows);
-            at1HalRenderPassSetBindGroup(pass,0,group,0,nullptr);
+            at1HalRenderPassSetDescriptorSet(pass,0,group,0,nullptr);
             draw_trace::direct_draw();
         at1HalRenderPassDraw(pass,3,1,0,0);
             top+=used_rows;

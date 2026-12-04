@@ -240,22 +240,22 @@ impl Drop for Sampler {
         unsafe { self.device.raw.destroy_sampler(self.raw, None) }
     }
 }
-pub(crate) struct QuerySet {
+pub(crate) struct TimestampPool {
     pub raw: vk::QueryPool,
     pub device: Arc<Device>,
     pub count: u32,
 }
-impl QuerySet {
+impl TimestampPool {
     pub fn raw(&self) -> vk::QueryPool {
         self.raw
     }
 }
-impl Drop for QuerySet {
+impl Drop for TimestampPool {
     fn drop(&mut self) {
         unsafe { self.device.raw.destroy_query_pool(self.raw, None) }
         self.device
             .counters
-            .query_sets
+            .timestamp_pools
             .fetch_sub(1, Ordering::Relaxed);
     }
 }
@@ -1028,10 +1028,10 @@ pub unsafe extern "C" fn at1HalDeviceCreateSampler(
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceCreateQuerySet(
+pub unsafe extern "C" fn at1HalDeviceCreateTimestampPool(
     device: At1HalDevice,
-    desc: *const At1HalQuerySetDescriptor,
-) -> At1HalQuerySet {
+    desc: *const At1HalTimestampPoolDescriptor,
+) -> At1HalTimestampPool {
     if device.is_null() || desc.is_null() {
         return ptr::null_mut();
     }
@@ -1055,8 +1055,8 @@ pub unsafe extern "C" fn at1HalDeviceCreateQuerySet(
             if let Some(label) = label_view(d.label) {
                 device.debug_name(raw, &label);
             }
-            device.counters.query_sets.fetch_add(1, Ordering::Relaxed);
-            arc_handle(Arc::new(QuerySet {
+            device.counters.timestamp_pools.fetch_add(1, Ordering::Relaxed);
+            arc_handle(Arc::new(TimestampPool {
                 raw,
                 device,
                 count: d.count,
@@ -1103,10 +1103,10 @@ refs!(
     at1HalSamplerRelease
 );
 refs!(
-    QuerySet,
-    At1HalQuerySet,
-    at1HalQuerySetAddRef,
-    at1HalQuerySetRelease
+    TimestampPool,
+    At1HalTimestampPool,
+    at1HalTimestampPoolAddRef,
+    at1HalTimestampPoolRelease
 );
 #[no_mangle]
 pub unsafe extern "C" fn at1HalTextureAddRef(h: At1HalTexture) {

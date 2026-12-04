@@ -93,7 +93,7 @@ struct Tally {
 struct State {
     std::mutex m;  // pipelines are made on a worker thread
     Tally tex, buf, grp, rpipe, enc, rp;
-    std::uint64_t upload_bytes = 0;                  // bytes the card path wrote with at1HalQueueWriteBuffer (vertices, setups, parameters) since the last line
+    std::uint64_t upload_bytes = 0;                  // bytes the card path wrote with at1HalUploadBuffer (vertices, setups, parameters) since the last line
     std::uint64_t max_inflight = 0;                  // the most submits waiting for the card at the end of any submit since the last line
     std::uint64_t sub_passes = 0, max_passes = 0;    // the card path's render passes in this submit, and the most in any one submit since the last line
     std::uint64_t sub_upload = 0, max_upload = 0;    // the same for the bytes uploaded
@@ -139,14 +139,14 @@ inline void del_buffer(At1HalBuffer b) {
     if (g_memlog && b) drop(S.buf, b);
     at1HalBufferRelease(b);
 }
-inline At1HalBindGroup new_group(At1HalDevice d, const At1HalBindGroupDescriptor *gd) {
-    At1HalBindGroup g = at1HalDeviceCreateBindGroup(d, gd);
+inline At1HalDescriptorSet new_group(At1HalDevice d, const At1HalDescriptorSetDescriptor *gd) {
+    At1HalDescriptorSet g = at1HalDeviceCreateDescriptorSet(d, gd);
     if (g_memlog && g) note(S.grp, g, 0);
     return g;
 }
-inline void del_group(At1HalBindGroup g) {
+inline void del_group(At1HalDescriptorSet g) {
     if (g_memlog && g) drop(S.grp, g);
-    at1HalBindGroupRelease(g);
+    at1HalDescriptorSetRelease(g);
 }
 inline At1HalRenderPipeline new_rpipe(At1HalDevice d, const At1HalRenderPipelineDescriptor *pd) {
     At1HalRenderPipeline p = at1HalDeviceCreateRenderPipeline(d, pd);
@@ -672,42 +672,42 @@ constexpr auto world_path_count=static_cast<unsigned>(WorldPath::none);
 
 struct Gpu {
     Context *ctx = nullptr;
-    At1HalBindGroupLayout render_layout = nullptr;
+    At1HalDescriptorSetLayout render_layout = nullptr;
     At1HalPipelineLayout render_pl = nullptr;
-    At1HalBindGroupLayout fork_alpha_layout = nullptr;
+    At1HalDescriptorSetLayout fork_alpha_layout = nullptr;
     At1HalPipelineLayout fork_alpha_pl = nullptr;
-    At1HalBindGroupLayout world_layout = nullptr;
-    At1HalBindGroupLayout world_camera_layout = nullptr;
+    At1HalDescriptorSetLayout world_layout = nullptr;
+    At1HalDescriptorSetLayout world_camera_layout = nullptr;
     At1HalPipelineLayout world_pl = nullptr;
-    At1HalBindGroupLayout map_ordered_target_layout{};
+    At1HalDescriptorSetLayout map_ordered_target_layout{};
     At1HalRenderPipeline map_ordered_pipeline{};
-    At1HalBindGroupLayout world_indirect_input{},world_indirect_output{};
+    At1HalDescriptorSetLayout world_indirect_input{},world_indirect_output{};
     At1HalPipelineLayout world_indirect_pl{},world_indirect_compute_pl{};
     At1HalComputePipeline world_indirect_compute{};
     At1HalBuffer world_indirect_commands{};
-    At1HalBindGroup world_indirect_output_group{};
+    At1HalDescriptorSet world_indirect_output_group{};
     bool world_indirect{},world_indirect_count{};
-    At1HalBindGroupLayout world_uv_inputs{},world_uv_outputs{};
+    At1HalDescriptorSetLayout world_uv_inputs{},world_uv_outputs{};
     At1HalPipelineLayout world_uv_pl{};
     At1HalComputePipeline world_uv_pipeline{};
     At1HalShaderModule render_module = nullptr;
-    At1HalBindGroupLayout scene_canvas_layout = nullptr;
+    At1HalDescriptorSetLayout scene_canvas_layout = nullptr;
     At1HalComputePipeline scene_canvas = nullptr;
-    At1HalBindGroupLayout canvas_capture_layout{},canvas_replay_layout{};
+    At1HalDescriptorSetLayout canvas_capture_layout{},canvas_replay_layout{};
     At1HalComputePipeline canvas_capture{},canvas_replay{};
-    At1HalBindGroupLayout field_layout{};
+    At1HalDescriptorSetLayout field_layout{};
     At1HalPipelineLayout field_pl{};
     At1HalBuffer field_samples{};
     std::array<At1HalRenderPipeline,3> field_pipelines{};
     bool field_dynamic_meta{};
     std::uint32_t field_storage_alignment{};
     std::uint32_t raster_view_alignment{};
-    At1HalBindGroupLayout field_read_layout{};
+    At1HalDescriptorSetLayout field_read_layout{};
     At1HalPipelineLayout field_write_pl{};
     At1HalComputePipeline field_resolve{};
     std::array<At1HalRenderPipeline,2> field_write{};
     At1HalBuffer field_results{};
-    At1HalBindGroup field_write_group{};
+    At1HalDescriptorSet field_write_group{};
     std::unordered_map<std::uint64_t,At1HalRenderPipeline> pipelines;
     std::array<std::unordered_map<std::uint64_t,At1HalRenderPipeline>,world_path_count> world_pipelines;
     At1HalShaderModule pc_dual_module{};
@@ -1127,12 +1127,12 @@ At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     return result;
 }
 
-At1HalBindGroupLayout make_layout(Context &c, std::initializer_list<At1HalBindGroupLayoutEntry> entries) {
-    std::vector<At1HalBindGroupLayoutEntry> e(entries);
-    At1HalBindGroupLayoutDescriptor d = AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+At1HalDescriptorSetLayout make_layout(Context &c, std::initializer_list<At1HalDescriptorSetLayoutEntry> entries) {
+    std::vector<At1HalDescriptorSetLayoutEntry> e(entries);
+    At1HalDescriptorSetLayoutDescriptor d = AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     d.entryCount = e.size();
     d.entries = e.data();
-    return at1HalDeviceCreateBindGroupLayout(c.device, &d);
+    return at1HalDeviceCreateDescriptorSetLayout(c.device, &d);
 }
 
 constexpr unsigned field_batch_max=16;
@@ -1142,13 +1142,13 @@ using FieldMetadata=std::array<std::uint32_t,8+8*field_batch_max>;
 NativeParameterArena<std::tuple_size_v<FieldMetadata>,At1HalBufferUsage_Storage> field_params;
 
 struct FieldMetadataBinding {
-    At1HalBindGroup group{};
+    At1HalDescriptorSet group{};
     std::uint32_t offset{};
     bool pinned{};
     explicit operator bool() const {return group!=nullptr;}
     void reset() {
         if (group) {
-            if (pinned) at1HalBindGroupRelease(group);
+            if (pinned) at1HalDescriptorSetRelease(group);
             else memlog::del_group(group);
         }
         *this={};
@@ -1157,9 +1157,9 @@ struct FieldMetadataBinding {
 
 class FieldMetadataGroups {
     At1HalBuffer page_{},samples_{};
-    At1HalBindGroupLayout layout_{};
+    At1HalDescriptorSetLayout layout_{};
     std::uint64_t page_range_{};
-    At1HalBindGroup page_group_{};
+    At1HalDescriptorSet page_group_{};
 public:
     FieldMetadataGroups()=default;
     FieldMetadataGroups(const FieldMetadataGroups &)=delete;
@@ -1182,14 +1182,14 @@ public:
         const bool use_page=g_gpu.field_dynamic_meta && meta.offset<=UINT32_MAX;
         if (use_page && page_group_ && page_==meta.buffer && page_range_==meta.size &&
             samples_==g_gpu.field_samples && layout_==g_gpu.field_layout) {
-            at1HalBindGroupAddRef(page_group_);
+            at1HalDescriptorSetAddRef(page_group_);
             return {page_group_,static_cast<std::uint32_t>(meta.offset),true};
         }
-        At1HalBindGroupEntry entries[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+        At1HalDescriptorSetEntry entries[]{AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
         meta.bind(entries[0]);
         if (use_page) entries[0].offset=0; // actual slice selected at bind time
         entries[1].binding=1; entries[1].buffer=g_gpu.field_samples; entries[1].size=field_sample_bytes;
-        auto gd=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        auto gd=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         gd.label=sv("native field metadata");
         gd.layout=g_gpu.field_layout; gd.entryCount=std::size(entries); gd.entries=entries;
         const auto group=memlog::new_group(c.device,&gd);
@@ -1199,7 +1199,7 @@ public:
         if (page_group_) memlog::del_group(page_group_);
         page_=meta.buffer; page_range_=meta.size; page_group_=group;
         samples_=g_gpu.field_samples;layout_=g_gpu.field_layout;
-        at1HalBindGroupAddRef(group);
+        at1HalDescriptorSetAddRef(group);
         return {group,static_cast<std::uint32_t>(meta.offset),true};
     }
 };
@@ -1212,7 +1212,7 @@ bool prepare_field_pipelines() {
         l.maxStorageBufferBindingSize<field_sample_bytes || l.maxBufferSize<field_sample_bytes ||
         l.maxStorageBuffersPerShaderStage<6) return false;
     g.field_storage_alignment=l.minStorageBufferOffsetAlignment;
-    auto meta=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT, samples=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    auto meta=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT, samples=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     samples.visibility=At1HalShaderStage_Fragment|At1HalShaderStage_Compute;
     meta.visibility=samples.visibility|At1HalShaderStage_Vertex;
     static const bool static_meta=[] {
@@ -1224,9 +1224,9 @@ bool prepare_field_pipelines() {
     meta.buffer.hasDynamicOffset=g.field_dynamic_meta;
     samples.binding=1; samples.buffer.type=At1HalBufferBindingType_Storage;
     g.field_layout=make_layout(c,{meta,samples});
-    const At1HalBindGroupLayout groups[]{g.render_layout,g.field_layout};
+    const At1HalDescriptorSetLayout groups[]{g.render_layout,g.field_layout};
     auto pd=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.pushConstantBytes=AT1_HAL_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
-    pd.bindGroupLayoutCount=std::size(groups); pd.bindGroupLayouts=groups;
+    pd.descriptorSetLayoutCount=std::size(groups); pd.descriptorSetLayouts=groups;
     if (g.field_layout) g.field_pl=at1HalDeviceCreatePipelineLayout(c.device,&pd);
     if (g.field_pl) for (unsigned i=0;i<g.field_pipelines.size();++i)
         g.field_pipelines[i]=build_pipeline({},false,false,PipelineUse::Draw,static_cast<FieldPipeline>(i+1));
@@ -1236,7 +1236,7 @@ bool prepare_field_pipelines() {
     if (g.field_samples) return true;
     for (auto &p:g.field_pipelines) if (p) { memlog::del_rpipe(p); p=nullptr; }
     if (g.field_pl) { at1HalPipelineLayoutRelease(g.field_pl); g.field_pl=nullptr; }
-    if (g.field_layout) { at1HalBindGroupLayoutRelease(g.field_layout); g.field_layout=nullptr; }
+    if (g.field_layout) { at1HalDescriptorSetLayoutRelease(g.field_layout); g.field_layout=nullptr; }
     return false;
 }
 
@@ -1248,22 +1248,22 @@ bool prepare_field_resolve() {
     auto &g=g_gpu;
     if (snapshot || !g.field_samples) return false;
     auto &c=*g.ctx;
-    auto color=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT, depth=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    auto color=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT, depth=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     color.binding=9; depth.binding=10;
     color.visibility=depth.visibility=At1HalShaderStage_Compute;
     color.texture.viewDimension=depth.texture.viewDimension=At1HalTextureViewDimension_2D;
     color.texture.sampleType=At1HalTextureSampleType_UnfilterableFloat;
     depth.texture.sampleType=At1HalTextureSampleType_Uint;
-    auto result=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    auto result=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     result.binding=11; result.visibility=At1HalShaderStage_Compute;
     result.buffer.type=At1HalBufferBindingType_Storage;
     g.field_read_layout=make_layout(c,{color,depth,result});
     result.visibility=At1HalShaderStage_Fragment;
     const auto write=make_layout(c,{result});
-    const auto layout=[&](At1HalBindGroupLayout first) {
-        const At1HalBindGroupLayout layouts[]{first,g.field_layout};
+    const auto layout=[&](At1HalDescriptorSetLayout first) {
+        const At1HalDescriptorSetLayout layouts[]{first,g.field_layout};
         auto d=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;d.pushConstantBytes=AT1_HAL_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
-        d.bindGroupLayoutCount=std::size(layouts); d.bindGroupLayouts=layouts;
+        d.descriptorSetLayoutCount=std::size(layouts); d.descriptorSetLayouts=layouts;
         return first ? at1HalDeviceCreatePipelineLayout(c.device,&d) : nullptr;
     };
     const auto compute=layout(g.field_read_layout);
@@ -1281,30 +1281,30 @@ bool prepare_field_resolve() {
     if (write && g.field_resolve && g.field_write[0] && g.field_write[1]) {
         g.field_results=make_buffer(c,field_sample_bytes,At1HalBufferUsage_Storage);
         if (g.field_results) {
-            auto e=AT1_HAL_BIND_GROUP_ENTRY_INIT;
+            auto e=AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;
             e.binding=11; e.buffer=g.field_results; e.size=field_sample_bytes;
-            auto bg=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+            auto bg=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
             bg.layout=write; bg.entryCount=1; bg.entries=&e;
             g.field_write_group=memlog::new_group(c.device,&bg);
         }
     }
-    if (write) at1HalBindGroupLayoutRelease(write);
+    if (write) at1HalDescriptorSetLayoutRelease(write);
     if (g.field_write_group) return true;
     if (g.field_write_group) memlog::del_group(std::exchange(g.field_write_group,nullptr));
     if (g.field_results) memlog::del_buffer(std::exchange(g.field_results,nullptr));
     for (auto &p:g.field_write) if (p) memlog::del_rpipe(std::exchange(p,nullptr));
     if (g.field_write_pl) at1HalPipelineLayoutRelease(std::exchange(g.field_write_pl,nullptr));
     if (g.field_resolve) at1HalComputePipelineRelease(std::exchange(g.field_resolve,nullptr));
-    if (g.field_read_layout) at1HalBindGroupLayoutRelease(std::exchange(g.field_read_layout,nullptr));
+    if (g.field_read_layout) at1HalDescriptorSetLayoutRelease(std::exchange(g.field_read_layout,nullptr));
     return false;
 }
 
 bool build_layouts(Context &c) {
     Gpu &G = g_gpu;
     // layouts and pipelines
-    At1HalBindGroupLayoutEntry rl[9];
+    At1HalDescriptorSetLayoutEntry rl[9];
     for (int i = 0; i < 9; ++i) {
-        rl[i] = AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+        rl[i] = AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
         rl[i].binding = static_cast<std::uint32_t>(i);
     }
     rl[0].visibility = At1HalShaderStage_Fragment;
@@ -1322,12 +1322,12 @@ bool build_layouts(Context &c) {
     rl[7]=rl[6];rl[7].binding=7;
     rl[8]=rl[6];rl[8].binding=8;rl[8].texture.sampleType=At1HalTextureSampleType_Uint;
     G.render_layout = make_layout(c, {rl[0], rl[1], rl[2], rl[4], rl[5], rl[6], rl[7], rl[8]});
-    const auto pipeline_layout = [&](std::initializer_list<At1HalBindGroupLayout> ls) {
-        std::vector<At1HalBindGroupLayout> v(ls);
+    const auto pipeline_layout = [&](std::initializer_list<At1HalDescriptorSetLayout> ls) {
+        std::vector<At1HalDescriptorSetLayout> v(ls);
         At1HalPipelineLayoutDescriptor d = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
         d.pushConstantBytes=AT1_HAL_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
-        d.bindGroupLayoutCount = v.size();
-        d.bindGroupLayouts = v.data();
+        d.descriptorSetLayoutCount = v.size();
+        d.descriptorSetLayouts = v.data();
         return at1HalDeviceCreatePipelineLayout(c.device, &d);
     };
     G.render_pl = pipeline_layout({G.render_layout});
@@ -1340,15 +1340,15 @@ bool build_layouts(Context &c) {
     if (!G.fork_alpha_layout) return false;
     G.fork_alpha_pl=pipeline_layout({G.fork_alpha_layout});
     if (!G.fork_alpha_pl) {
-        at1HalBindGroupLayoutRelease(std::exchange(G.fork_alpha_layout,nullptr));
+        at1HalDescriptorSetLayoutRelease(std::exchange(G.fork_alpha_layout,nullptr));
         return false;
     }
     rl[0].visibility=At1HalShaderStage_Vertex|At1HalShaderStage_Fragment;
     rl[2].buffer.hasDynamicOffset=true;
-    auto model=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    auto model=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     model.binding=9;model.visibility=At1HalShaderStage_Vertex;
     model.buffer.type=At1HalBufferBindingType_Uniform;model.buffer.hasDynamicOffset=true;
-    auto uv_left=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    auto uv_left=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     uv_left.binding=10;uv_left.visibility=At1HalShaderStage_Vertex;
     uv_left.buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
     auto uv_right=uv_left;uv_right.binding=11;
@@ -1357,7 +1357,7 @@ bool build_layouts(Context &c) {
     G.world_camera_layout=make_layout(c,{camera});
     G.world_pl=pipeline_layout({G.world_layout,G.world_camera_layout});
     if (G.world_indirect) {
-        auto candidates=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+        auto candidates=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
         candidates.binding=3; candidates.visibility=At1HalShaderStage_Vertex|At1HalShaderStage_Compute;
         candidates.buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
         candidates.buffer.hasDynamicOffset=true;
@@ -1375,9 +1375,9 @@ bool build_layouts(Context &c) {
     auto local=rl[1],pose=rl[2];
     local.visibility=pose.visibility=model.visibility=uv_left.visibility=uv_right.visibility=At1HalShaderStage_Compute;
     G.world_uv_inputs=make_layout(c,{local,pose,model,uv_left,uv_right});
-    auto output=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    auto output=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     output.binding=0;output.visibility=At1HalShaderStage_Compute;output.buffer.type=At1HalBufferBindingType_Storage;
-    auto operation=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    auto operation=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     operation.binding=1;operation.visibility=At1HalShaderStage_Compute;operation.buffer.type=At1HalBufferBindingType_Uniform;
     operation.buffer.hasDynamicOffset=true;
     G.world_uv_outputs=make_layout(c,{output,operation});
@@ -1539,7 +1539,7 @@ public:
     }
     void flush() {
         if(published_==used_)return;
-        at1HalQueueWriteBuffer(device_,page_.get(),published_*sizeof(std::uint32_t),
+        at1HalUploadBuffer(device_,page_.get(),published_*sizeof(std::uint32_t),
             words_.get()+published_,(used_-published_)*sizeof(std::uint32_t));
         published_=used_;
     }
@@ -1664,7 +1664,7 @@ NativeParameterArena<sizeof(WorldCameraUniform)/sizeof(std::uint32_t),At1HalBuff
 struct WorldCameraLease {
     WorldCameraUniform state;
     NativeBufferSlice slice;
-    std::shared_ptr<std::remove_pointer_t<At1HalBindGroup>> group;
+    std::shared_ptr<std::remove_pointer_t<At1HalDescriptorSet>> group;
 };
 std::array<WorldCameraLease,8> world_camera_leases;
 unsigned next_world_camera{};
@@ -1776,7 +1776,7 @@ struct HeldFieldWave {
     using Box=scene_snapshot_batch::Rect;
     struct Binding {
         std::size_t offset{}, size{};
-        mutable std::shared_ptr<std::remove_pointer_t<At1HalBindGroup>> group;
+        mutable std::shared_ptr<std::remove_pointer_t<At1HalDescriptorSet>> group;
     };
     struct Batch { std::size_t action, first, count; Box bounds; Binding binding; };
     std::vector<Batch> batches;
@@ -1789,7 +1789,7 @@ struct HeldCanvasInk {
     At1HalTexture texture{};
     At1HalTextureView view{};
     At1HalBuffer header{};
-    At1HalBindGroup capture{};
+    At1HalDescriptorSet capture{};
     std::uint32_t width{},height{};
     std::uint64_t bytes() const noexcept { return std::uint64_t(width)*height*4; }
     ~HeldCanvasInk() {
@@ -2015,9 +2015,9 @@ struct Gen {
     At1HalTextureView source_snapshot_view = nullptr;
     std::array<float,4> raster_view{};
     std::uint64_t raster_view_offset{}; // byte offset in the current prepared scene upload
-    At1HalBindGroup ordered_feedback{};
+    At1HalDescriptorSet ordered_feedback{};
     std::array<At1HalTextureView,2> ordered_feedback_views{};
-    At1HalBindGroup bind_ordered_feedback() {
+    At1HalDescriptorSet bind_ordered_feedback() {
         const auto &z=*depth_owner;
         const std::array views{color_view,z.integer_view};
         if (ordered_feedback && ordered_feedback_views==views) return ordered_feedback;
@@ -2027,10 +2027,10 @@ struct Gen {
             at1HalTextureGetFormat(z.texture)!=At1HalTextureFormat_Depth32Float ||
             !(at1HalTextureGetUsage(color)&At1HalTextureUsage_StorageBinding) ||
             !(at1HalTextureGetUsage(z.integer)&At1HalTextureUsage_StorageBinding)) return nullptr;
-        At1HalBindGroupEntry entries[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+        At1HalDescriptorSetEntry entries[]{AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
         entries[0].textureView=views[0];
         entries[1].binding=1; entries[1].textureView=views[1];
-        auto group=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        auto group=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         group.layout=g_gpu.map_ordered_target_layout;
         group.entryCount=std::size(entries); group.entries=entries;
         ordered_feedback=memlog::new_group(g_gpu.ctx->device,&group);
@@ -2091,7 +2091,7 @@ struct LOp {
     bool snapshot_shape = false; // Copy for one ordinary, unrelocated composition shape
     bool backdrop = false, clear_color = false, clear_depth = false;
     std::uint16_t snapshot_probe = 0;
-    At1HalBindGroup canvas_group = nullptr;
+    At1HalDescriptorSet canvas_group = nullptr;
     At1HalTexture canvas_scratch = nullptr;
     std::shared_ptr<WorldInstance> world;
     std::shared_ptr<scene_source::WorldUvValue> world_uv;
@@ -3799,27 +3799,27 @@ void scene_discrete_target_edges(std::size_t begin, unsigned width, unsigned hei
 } // namespace live
 
 static void make_scene_canvas_pipeline(Context &ctx) {
-    At1HalBindGroupLayoutEntry src = AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    At1HalDescriptorSetLayoutEntry src = AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     src.binding = 0;
     src.visibility = At1HalShaderStage_Compute;
     src.texture.sampleType = At1HalTextureSampleType_UnfilterableFloat;
     src.texture.viewDimension = At1HalTextureViewDimension_2D;
-    At1HalBindGroupLayoutEntry dst = AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    At1HalDescriptorSetLayoutEntry dst = AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     dst.binding = 1;
     dst.visibility = At1HalShaderStage_Compute;
     dst.storageTexture.access = At1HalStorageTextureAccess_WriteOnly;
     dst.storageTexture.format = At1HalTextureFormat_RGBA8Unorm;
     dst.storageTexture.viewDimension = At1HalTextureViewDimension_2D;
-    At1HalBindGroupLayoutEntry ink=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    At1HalDescriptorSetLayoutEntry ink=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     ink.binding=2;ink.visibility=At1HalShaderStage_Compute;
     ink.buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
     g_gpu.scene_canvas_layout = make_layout(ctx, {src, dst, ink});
     if (!g_gpu.scene_canvas_layout) return;
 
-    const At1HalBindGroupLayout groups[] = {ctx.layout, g_gpu.scene_canvas_layout};
+    const At1HalDescriptorSetLayout groups[] = {ctx.layout, g_gpu.scene_canvas_layout};
     auto layout_desc = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;layout_desc.pushConstantBytes=AT1_HAL_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
-    layout_desc.bindGroupLayoutCount = std::size(groups);
-    layout_desc.bindGroupLayouts = groups;
+    layout_desc.descriptorSetLayoutCount = std::size(groups);
+    layout_desc.descriptorSetLayouts = groups;
     const auto layout = at1HalDeviceCreatePipelineLayout(ctx.device, &layout_desc);
     auto mod_desc = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
     mod_desc.code = sv(ctx.canvas_shader);
@@ -3839,7 +3839,7 @@ static void make_scene_canvas_pipeline(Context &ctx) {
     if (g_gpu.scene_canvas) {
         auto ink_out=dst;
         ink_out.binding=0;
-        auto header=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+        auto header=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
         header.binding=1;
         header.visibility=At1HalShaderStage_Compute;
         header.buffer.type=At1HalBufferBindingType_Storage;
@@ -3852,9 +3852,9 @@ static void make_scene_canvas_pipeline(Context &ctx) {
         header.binding=10;
         header.buffer.type=At1HalBufferBindingType_Uniform;
         auto replay=make_layout(ctx,{src,ink,dst,header});
-        const auto make=[&](std::span<const At1HalBindGroupLayout> groups,const char *entry) {
+        const auto make=[&](std::span<const At1HalDescriptorSetLayout> groups,const char *entry) {
             auto pd=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.pushConstantBytes=AT1_HAL_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
-            pd.bindGroupLayoutCount=groups.size();pd.bindGroupLayouts=groups.data();
+            pd.descriptorSetLayoutCount=groups.size();pd.descriptorSetLayouts=groups.data();
             const auto pl=at1HalDeviceCreatePipelineLayout(ctx.device,&pd);
             if (!pl) return At1HalComputePipeline{};
             auto cd=AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
@@ -3872,8 +3872,8 @@ static void make_scene_canvas_pipeline(Context &ctx) {
         } else {
             if (capture_pipeline) at1HalComputePipelineRelease(capture_pipeline);
             if (replay_pipeline) at1HalComputePipelineRelease(replay_pipeline);
-            if (capture) at1HalBindGroupLayoutRelease(capture);
-            if (replay) at1HalBindGroupLayoutRelease(replay);
+            if (capture) at1HalDescriptorSetLayoutRelease(capture);
+            if (replay) at1HalDescriptorSetLayoutRelease(replay);
         }
     }
     if (!ctx.startup_canvas_module) at1HalShaderModuleRelease(module);
@@ -3953,9 +3953,9 @@ static bool init_scene(Context &ctx) {
             At1HalBufferUsage_Storage|At1HalBufferUsage_Indirect|At1HalBufferUsage_Vertex|
             At1HalBufferUsage_CopySrc);
         if (!g_gpu.world_indirect_compute || !g_gpu.world_indirect_commands) return false;
-        auto entry=AT1_HAL_BIND_GROUP_ENTRY_INIT;
+        auto entry=AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;
         entry.binding=12;entry.buffer=g_gpu.world_indirect_commands;entry.size=world_indirect_storage_bytes;
-        auto group=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        auto group=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         group.layout=g_gpu.world_indirect_output;group.entryCount=1;group.entries=&entry;
         g_gpu.world_indirect_output_group=memlog::new_group(ctx.device,&group);
         if (!g_gpu.world_indirect_output_group) return false;
@@ -3992,7 +3992,7 @@ namespace { bool field_capture_enabled(); }
 
 static void prepare_map_ordered_pipeline(Context &ctx) {
     if (!at1HalDeviceHasOrderedFragmentInterlock(ctx.device)) return;
-    auto color=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    auto color=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     color.visibility=At1HalShaderStage_Fragment;
     color.storageTexture.access=At1HalStorageTextureAccess_ReadWrite;
     color.storageTexture.format=At1HalTextureFormat_RGBA8Unorm;
@@ -4003,10 +4003,10 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
     const auto target=make_layout(ctx,{color,depth});
     if (!target) return;
 
-    const At1HalBindGroupLayout groups[]{g_gpu.world_layout,g_gpu.world_camera_layout,target};
+    const At1HalDescriptorSetLayout groups[]{g_gpu.world_layout,g_gpu.world_camera_layout,target};
     auto layout_desc=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;layout_desc.pushConstantBytes=AT1_HAL_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
-    layout_desc.bindGroupLayoutCount=std::size(groups);
-    layout_desc.bindGroupLayouts=groups;
+    layout_desc.descriptorSetLayoutCount=std::size(groups);
+    layout_desc.descriptorSetLayouts=groups;
     const auto layout=at1HalDeviceCreatePipelineLayout(ctx.device,&layout_desc);
     auto shader=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
     shader.label=sv("native HiP ordered feedback");
@@ -4086,7 +4086,7 @@ fn fs_map_ordered(raw: VOut) -> @builtin(frag_depth) f32 {
     }
     if (layout) at1HalPipelineLayoutRelease(layout);
     if (!g_gpu.map_ordered_pipeline) {
-        at1HalBindGroupLayoutRelease(target);
+        at1HalDescriptorSetLayoutRelease(target);
         return;
     }
     g_gpu.map_ordered_target_layout=target;
@@ -4400,8 +4400,8 @@ LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32
         SC.canvas_h = td.size.height;
     }
     // A pending op owns the previous scratch and its exact ink atlas page.
-    At1HalBindGroupEntry entries[] = {AT1_HAL_BIND_GROUP_ENTRY_INIT, AT1_HAL_BIND_GROUP_ENTRY_INIT,
-                                     AT1_HAL_BIND_GROUP_ENTRY_INIT};
+    At1HalDescriptorSetEntry entries[] = {AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT, AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,
+                                     AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
     entries[0].binding = 0;
     entries[0].textureView = g.color_view;
     entries[1].binding = 1;
@@ -4409,7 +4409,7 @@ LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32
     entries[2].binding = 2;
     entries[2].buffer = ink_atlas ? ink_atlas : LV.dummy_buf;
     entries[2].size = AT1_HAL_WHOLE_SIZE;
-    auto desc = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+    auto desc = AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     desc.layout = g_gpu.scene_canvas_layout;
     desc.entryCount = std::size(entries);
     desc.entries = entries;
@@ -4487,10 +4487,10 @@ std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::ui
     if (next->texture) next->view=at1HalTextureCreateView(next->texture,nullptr);
     next->header=make_buffer(ctx,32,At1HalBufferUsage_Storage|At1HalBufferUsage_Uniform);
     if (next->view && next->header) {
-        At1HalBindGroupEntry entries[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+        At1HalDescriptorSetEntry entries[]{AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
         entries[0].textureView=next->view;
         entries[1].binding=1;entries[1].buffer=next->header;entries[1].size=32;
-        auto binding=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        auto binding=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         binding.layout=g_gpu.canvas_capture_layout;binding.entryCount=std::size(entries);binding.entries=entries;
         next->capture=memlog::new_group(ctx.device,&binding);
     }
@@ -4499,7 +4499,7 @@ std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::ui
     return next;
 }
 
-At1HalBindGroup retain_motion_canvas(const LOp &op,bool spare) noexcept try {
+At1HalDescriptorSet retain_motion_canvas(const LOp &op,bool spare) noexcept try {
     auto &gen=*op.g;
     if (!LV.motion_capture || !gen.motion) return nullptr;
     const auto fail=[&](const char *reason) {
@@ -5190,9 +5190,9 @@ const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera
     });
     auto group=page==world_camera_leases.end() ? nullptr : page->group;
     if(!group) {
-        auto entry=AT1_HAL_BIND_GROUP_ENTRY_INIT;
+        auto entry=AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;
         entry.binding=2;entry.buffer=slice.buffer;entry.size=sizeof(state);
-        auto desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        auto desc=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         desc.layout=g_gpu.world_camera_layout;desc.entryCount=1;desc.entries=&entry;
         const auto binding=memlog::new_group(g_gpu.ctx->device,&desc);
         if(!binding)return nullptr;
@@ -7225,8 +7225,8 @@ void scene_prepare(std::span<ScenePartyParam> params) {
     changed|=grow(LV.sbuf,LV.scap,sb,At1HalBufferUsage_Storage | At1HalBufferUsage_Uniform | At1HalBufferUsage_CopyDst);
     if (changed) ++LV.render_gen;
     if (g_memlog) memlog::S.upload_bytes += vb + sb, memlog::S.sub_upload += vb + sb;
-    if (vb) at1HalQueueWriteBuffer(c.device,LV.vbuf,0,LV.vertices.data(),vb);
-    if (sb) at1HalQueueWriteBuffer(c.device,LV.sbuf,0,LV.setups.data(),sb);
+    if (vb) at1HalUploadBuffer(c.device,LV.vbuf,0,LV.vertices.data(),vb);
+    if (sb) at1HalUploadBuffer(c.device,LV.sbuf,0,LV.setups.data(),sb);
 }
 
 namespace {
@@ -7265,18 +7265,18 @@ struct FieldBatch {
     std::uint64_t sample_count{};
     FieldMetadataBinding metadata;
     const live::LOp *first{};
-    At1HalBindGroup live_inputs{};
+    At1HalDescriptorSet live_inputs{};
     At1HalTextureView input_color{},input_depth{};
     bool direct{};
     bool bind_live(At1HalTextureView color,At1HalTextureView depth) {
         if (!bool(g_gpu.field_write_group)) return false;
         if (live_inputs && color==input_color && depth==input_depth) return true;
         if (live_inputs) memlog::del_group(std::exchange(live_inputs,nullptr));
-        At1HalBindGroupEntry e[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+        At1HalDescriptorSetEntry e[]{AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
         e[0].binding=9; e[0].textureView=color;
         e[1].binding=10; e[1].textureView=depth;
         e[2].binding=11; e[2].buffer=g_gpu.field_results; e[2].size=field_sample_bytes;
-        auto bg=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        auto bg=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         bg.layout=g_gpu.field_read_layout; bg.entryCount=std::size(e); bg.entries=e;
         live_inputs=memlog::new_group(g_gpu.ctx->device,&bg);
         input_color=color; input_depth=depth;
@@ -7307,15 +7307,15 @@ public:
         state_.pipeline=value;
         state_.setPipeline=true;
     }
-    void binding(unsigned slot,At1HalBindGroup group,const std::uint32_t *dynamic=nullptr,unsigned count=1) {
-        auto &previous=state_.groups[slot];
+    void binding(unsigned slot,At1HalDescriptorSet group,const std::uint32_t *dynamic=nullptr,unsigned count=1) {
+        auto &previous=state_.sets[slot];
         count=dynamic ? std::min(2u,count) : 0u;
-        if (previous.group==group && previous.offsetCount==count &&
+        if (previous.set==group && previous.offsetCount==count &&
             (!count || std::equal(dynamic,dynamic+count,previous.offsets))) return;
-        previous.group=group;
+        previous.set=group;
         previous.offsetCount=count;
         if (count) std::copy_n(dynamic,count,previous.offsets);
-        state_.groupMask|=1u<<slot;
+        state_.setMask|=1u<<slot;
     }
     void vertices(unsigned slot,At1HalBuffer buffer,std::uint64_t offset=0,std::uint64_t size=AT1_HAL_WHOLE_SIZE) {
         auto &previous=state_.streams[slot];
@@ -7339,7 +7339,7 @@ public:
         draw_trace::direct_draw();
         at1HalRenderPassDrawWithState(pass_,&state_,count,1,first,instance);
         state_.setPipeline=state_.setBlend=state_.setScissor=false;
-        state_.groupMask=state_.vertexMask=0;
+        state_.setMask=state_.vertexMask=0;
     }
     void draw_indirect(At1HalBuffer arguments,std::uint64_t offset,unsigned draw_capacity,std::uint64_t count_offset,
                        unsigned candidates) {
@@ -7349,14 +7349,14 @@ public:
         else
             at1HalRenderPassDrawIndirectWithState(pass_,&state_,arguments,offset,draw_capacity);
         state_.setPipeline=state_.setBlend=state_.setScissor=false;
-        state_.groupMask=state_.vertexMask=0;
+        state_.setMask=state_.vertexMask=0;
     }
 };
 
 struct OrderedFieldDraw {
     const std::uint32_t *scissor{};
     std::uint32_t vertices{}, first{};
-    At1HalBindGroup material{};
+    At1HalDescriptorSet material{};
 };
 
 // One executor for source frames and sampled poses: gather per-primitive
@@ -7460,7 +7460,7 @@ struct SceneBindingKeyHash {
 };
 
 class SceneBindings {
-    struct Entry { SceneBindingKey key{}; At1HalBindGroup group{}; std::uint64_t used{}; };
+    struct Entry { SceneBindingKey key{}; At1HalDescriptorSet group{}; std::uint64_t used{}; };
     std::array<Entry,8> entries_{};
     std::uint64_t serial_{};
     unsigned recent_{};
@@ -7470,7 +7470,7 @@ public:
     ~SceneBindings() { for (auto &entry:entries_) if (entry.group) memlog::del_group(entry.group); }
 
     template<class Create>
-    At1HalBindGroup get(const SceneBindingKey &key, Create create, bool &hit) {
+    At1HalDescriptorSet get(const SceneBindingKey &key, Create create, bool &hit) {
         hit=true;
         const auto use=[&](unsigned i) {
             recent_=i; entries_[i].used=++serial_; return entries_[i].group;
@@ -7499,7 +7499,7 @@ class SourceSceneBindings {
     struct Entry {
         SceneBindingKey key{};
         std::shared_ptr<DecodedTexture> texture;
-        At1HalBindGroup group{};
+        At1HalDescriptorSet group{};
         std::uint64_t used{};
     };
     static constexpr unsigned ways=4, sets=8;
@@ -7522,7 +7522,7 @@ public:
         if(render_gen_!=render_gen) {clear();render_gen_=render_gen;}
     }
     template<class Create>
-    At1HalBindGroup get(const SceneBindingKey &key,const std::shared_ptr<DecodedTexture> &texture,
+    At1HalDescriptorSet get(const SceneBindingKey &key,const std::shared_ptr<DecodedTexture> &texture,
                          Create create,bool &hit) {
         hit=true;
         const auto use=[&](Entry &entry) {
@@ -7569,11 +7569,11 @@ void reset_scene_binding_caches() {
     source_field_metadata_groups().reset();
 }
 
-At1HalBindGroup create_scene_material_group(const SceneBindingKey &key) {
-    At1HalBindGroupEntry entries[11]{};
+At1HalDescriptorSet create_scene_material_group(const SceneBindingKey &key) {
+    At1HalDescriptorSetEntry entries[11]{};
     constexpr unsigned bindings[]{0,1,2,4,5,6,7,8,9,10,11};
     for (unsigned i=0;i<std::size(entries);++i) {
-        entries[i]=AT1_HAL_BIND_GROUP_ENTRY_INIT;
+        entries[i]=AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;
         entries[i].binding=bindings[i];entries[i].size=AT1_HAL_WHOLE_SIZE;
     }
     entries[0].buffer=key.setup; entries[1].buffer=key.arena; entries[2].buffer=key.view;
@@ -7585,21 +7585,21 @@ At1HalBindGroup create_scene_material_group(const SceneBindingKey &key) {
     entries[8].buffer=key.program;entries[8].size=sizeof(WorldModelUniform);
     entries[9].buffer=key.uv_left ? key.uv_left : LV.dummy_buf;
     entries[10].buffer=key.uv_right ? key.uv_right : LV.dummy_buf;
-    auto desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+    auto desc=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     desc.layout=key.world ? g_gpu.world_layout : g_gpu.render_layout;
     desc.entryCount=key.world ? 11u : 8u; desc.entries=entries;
     return memlog::new_group(g_gpu.ctx->device,&desc);
 }
 
-At1HalBindGroup create_fork_alpha_group(std::uint64_t view_offset,At1HalTextureView retained) {
-    auto setup=AT1_HAL_BIND_GROUP_ENTRY_INIT;
+At1HalDescriptorSet create_fork_alpha_group(std::uint64_t view_offset,At1HalTextureView retained) {
+    auto setup=AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;
     setup.binding=0;setup.buffer=LV.sbuf;setup.size=LV.raster_setup_bytes;
-    auto viewport=AT1_HAL_BIND_GROUP_ENTRY_INIT;
+    auto viewport=AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;
     viewport.binding=2;viewport.buffer=LV.sbuf;viewport.offset=view_offset;viewport.size=4*sizeof(float);
-    auto alpha=AT1_HAL_BIND_GROUP_ENTRY_INIT;
+    auto alpha=AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;
     alpha.binding=7;alpha.textureView=retained;
-    const At1HalBindGroupEntry entries[]{setup,viewport,alpha};
-    auto desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+    const At1HalDescriptorSetEntry entries[]{setup,viewport,alpha};
+    auto desc=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     desc.layout=g_gpu.fork_alpha_layout;
     desc.entryCount=std::size(entries);desc.entries=entries;
     return memlog::new_group(g_gpu.ctx->device,&desc);
@@ -7684,23 +7684,23 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1HalEncoder encoder,
     input.uv_left=input.uv_right=dependency ? dependency->value.slice.buffer : LV.dummy_buf;
     bool hit=false;
     const auto inputs=mesh.uv_bindings->get(input,[&] {
-        std::array<At1HalBindGroupEntry,5> entries{};
+        std::array<At1HalDescriptorSetEntry,5> entries{};
         constexpr std::array ids{1u,2u,9u,10u,11u};
-        for(unsigned i=0;i<entries.size();++i) {entries[i]=AT1_HAL_BIND_GROUP_ENTRY_INIT;entries[i].binding=ids[i];entries[i].size=AT1_HAL_WHOLE_SIZE;}
+        for(unsigned i=0;i<entries.size();++i) {entries[i]=AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;entries[i].binding=ids[i];entries[i].size=AT1_HAL_WHOLE_SIZE;}
         entries[0].buffer=input.arena;entries[1].buffer=input.view;entries[1].size=sizeof(WorldUniform);
         entries[2].buffer=input.program;entries[2].size=sizeof(WorldModelUniform);
         entries[3].buffer=input.uv_left;entries[4].buffer=input.uv_right;
-        auto descriptor=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;descriptor.layout=g_gpu.world_uv_inputs;
+        auto descriptor=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;descriptor.layout=g_gpu.world_uv_inputs;
         descriptor.entryCount=entries.size();descriptor.entries=entries.data();
         return memlog::new_group(LV.ctx.device,&descriptor);
     },hit);
     static SceneBindings output_bindings;
     SceneBindingKey output{};output.arena=result->value.slice.buffer;output.view=operation.buffer;
     const auto outputs=output_bindings.get(output,[&] {
-        At1HalBindGroupEntry entries[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+        At1HalDescriptorSetEntry entries[]{AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
         entries[0].binding=0;entries[0].buffer=output.arena;entries[0].size=AT1_HAL_WHOLE_SIZE;
         entries[1].binding=1;entries[1].buffer=output.view;entries[1].size=16;
-        auto descriptor=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;descriptor.layout=g_gpu.world_uv_outputs;
+        auto descriptor=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;descriptor.layout=g_gpu.world_uv_outputs;
         descriptor.entryCount=2;descriptor.entries=entries;
         return memlog::new_group(LV.ctx.device,&descriptor);
     },hit);
@@ -8196,7 +8196,7 @@ enum WorldBucketSplit : unsigned {
 
 struct WorldPaint {
     At1HalBuffer vertices{};
-    At1HalBindGroup material{},camera{};
+    At1HalDescriptorSet material{},camera{};
     std::array<std::uint32_t,2> material_offsets{};
     std::uint32_t camera_offset{};
     std::array<std::uint32_t,4> scissor{};
@@ -8253,7 +8253,7 @@ struct WorldPaint {
         return {mesh_bounds[0],mesh_bounds[1],scissor,{count,first,instance,unsigned(cull)},
             {material_offsets[0]/4,camera_offset/4,setup_words,0}};
     }
-    void paint_indirect(NativePassCommands &commands,At1HalBindGroup input,std::uint32_t offset,
+    void paint_indirect(NativePassCommands &commands,At1HalDescriptorSet input,std::uint32_t offset,
                         unsigned first_candidate,unsigned candidates,unsigned draw_capacity,unsigned bucket,
                         std::uint64_t command_base) const {
         commands.vertices(0,vertices);
@@ -8526,7 +8526,7 @@ struct ReplayWorldUploads {
 class SceneRenderPass {
     At1HalRenderPass pass_{};
     At1HalEncoder pass_encoder_{};
-    At1HalBindGroup ordered_targets_{};
+    At1HalDescriptorSet ordered_targets_{};
     NativePassCommands commands_;
     std::array<At1HalTextureView,3> views_{};
     bool contains_world_{},contains_effects_{},traced_visible_on_cpu_{};
@@ -8559,9 +8559,9 @@ class SceneRenderPass {
     void discard_pending() {
         for (const auto &item:pending_) {
             const auto &run=item.paint;
-            at1HalBindGroupRelease(run.material);
+            at1HalDescriptorSetRelease(run.material);
             at1HalBufferRelease(run.vertices);
-            if (run.camera) at1HalBindGroupRelease(run.camera);
+            if (run.camera) at1HalDescriptorSetRelease(run.camera);
             if (run.pose_page) at1HalBufferRelease(run.pose_page);
             if (run.camera_page) at1HalBufferRelease(run.camera_page);
         }
@@ -8651,9 +8651,9 @@ class SceneRenderPass {
 
     struct PreparedIndirect {
         unsigned candidates{},buckets{};
-        At1HalBindGroup input{};
+        At1HalDescriptorSet input{};
         std::uint32_t offset{};
-        ~PreparedIndirect() { if (input) at1HalBindGroupRelease(input); }
+        ~PreparedIndirect() { if (input) at1HalDescriptorSetRelease(input); }
     };
 
     bool prepare_indirect(At1HalEncoder encoder,unsigned index,PreparedIndirect &prepared) {
@@ -8674,19 +8674,19 @@ class SceneRenderPass {
         key.arena=slice.buffer;key.view=input_page.pose;key.program=input_page.camera;
         bool hit=false;
         const auto input=indirect_bindings_.get(key,[&] {
-            std::array<At1HalBindGroupEntry,3> entries{
-                AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+            std::array<At1HalDescriptorSetEntry,3> entries{
+                AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
             entries[0].binding=3;entries[0].buffer=key.arena;entries[0].size=sizeof(WorldIndirectBlock);
             entries[1].binding=4;entries[1].buffer=key.view;entries[1].size=AT1_HAL_WHOLE_SIZE;
             entries[2].binding=5;entries[2].buffer=key.program;entries[2].size=AT1_HAL_WHOLE_SIZE;
-            auto desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+            auto desc=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
             desc.layout=g_gpu.world_indirect_input;desc.entryCount=entries.size();desc.entries=entries.data();
             return memlog::new_group(LV.ctx.device,&desc);
         },hit);
         if (!input) return false;
         // More than eight pages can be prepared before recording. Pin each
         // exact descriptor across the small bind-group cache's evictions.
-        at1HalBindGroupAddRef(input);
+        at1HalDescriptorSetAddRef(input);
         prepared.candidates=input_page.candidates;prepared.buckets=input_page.buckets;
         prepared.input=input;prepared.offset=static_cast<std::uint32_t>(slice.offset);
         return true;
@@ -8821,9 +8821,9 @@ class SceneRenderPass {
         pending_.push_back(item);
         // Bindings and arena pages can be evicted during subsequent source
         // admission. Keep exact resource identities until the encoder owns them.
-        at1HalBindGroupAddRef(run.material);
+        at1HalDescriptorSetAddRef(run.material);
         at1HalBufferAddRef(run.vertices);
-        if (run.camera) at1HalBindGroupAddRef(run.camera);
+        if (run.camera) at1HalDescriptorSetAddRef(run.camera);
         if (run.pose_page) at1HalBufferAddRef(run.pose_page);
         if (run.camera_page) at1HalBufferAddRef(run.camera_page);
         return true;
@@ -8885,7 +8885,7 @@ public:
         commands_.reset(pass_);
         return pass_;
     }
-    bool record_map_ordered(At1HalEncoder encoder,At1HalTextureView depth_view,At1HalBindGroup targets,
+    bool record_map_ordered(At1HalEncoder encoder,At1HalTextureView depth_view,At1HalDescriptorSet targets,
                             const WorldPaint &run) {
         static const bool coalesce=os::env("AT1_VULKAN_MAP_PASS_COALESCE_QA")=="1";
         if (!coalesce || ordered_targets_!=targets || pass_encoder_!=encoder || views_[2]!=depth_view ||
@@ -8907,7 +8907,7 @@ public:
             views_={nullptr,nullptr,depth_view};
             ordered_targets_=targets;
             commands_.reset(pass_);
-            at1HalRenderPassSetBindGroup(pass_,2,targets,0,nullptr);
+            at1HalRenderPassSetDescriptorSet(pass_,2,targets,0,nullptr);
             ++pass_count;
         }
         commands_.pipeline(g_gpu.map_ordered_pipeline);
@@ -8974,7 +8974,7 @@ struct WorldPreparedNative {
     pc_material::Material material;
     SceneBindingKey key;
     WorldCameraLease camera;
-    At1HalBindGroup source_group{},sample_group{};
+    At1HalDescriptorSet source_group{},sample_group{};
     At1HalBuffer sample_pose_page{};
     unsigned vertices{},instances{};
     bool ready{};
@@ -8983,8 +8983,8 @@ struct WorldPreparedNative {
     WorldPreparedNative(const WorldPreparedNative &)=delete;
     ~WorldPreparedNative() { reset(); }
     void reset() {
-        if (source_group) at1HalBindGroupRelease(std::exchange(source_group,nullptr));
-        if (sample_group) at1HalBindGroupRelease(std::exchange(sample_group,nullptr));
+        if (source_group) at1HalDescriptorSetRelease(std::exchange(source_group,nullptr));
+        if (sample_group) at1HalDescriptorSetRelease(std::exchange(sample_group,nullptr));
         for (auto &pipeline:paint.pipelines)
             if (pipeline) at1HalRenderPipelineRelease(std::exchange(pipeline,nullptr));
         camera={};sample_pose_page=nullptr;ready=false;
@@ -8996,7 +8996,7 @@ struct WorldPreparedNative {
         paint=source;material=contract;key=binding;camera=view;
         vertices=vertex_count;instances=instance_count;
         source_group=source.material;
-        at1HalBindGroupAddRef(source_group);
+        at1HalDescriptorSetAddRef(source_group);
         for (const auto pipeline:paint.pipelines) if(pipeline) at1HalRenderPipelineAddRef(pipeline);
         ready=true;
     }
@@ -9114,8 +9114,8 @@ bool record_prepared_world(At1HalEncoder encoder,SceneRenderPass &world_pass,
             const auto &texture=node.material->replacement ? node.material->replacement->texture : node.texture;
             const auto group=world_scene_bindings().get(key,texture,[&]{return create_scene_material_group(key);},hit);
             if(!group)return false;
-            at1HalBindGroupAddRef(group);
-            if(prepared.sample_group)at1HalBindGroupRelease(prepared.sample_group);
+            at1HalDescriptorSetAddRef(group);
+            if(prepared.sample_group)at1HalDescriptorSetRelease(prepared.sample_group);
             prepared.sample_group=group;prepared.sample_pose_page=uniform.buffer;
         }
         paint.material=prepared.sample_group;
@@ -9554,9 +9554,9 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         } else paint.material=recording_bindings.get(key,[&]{return create_scene_material_group(key);},hit);
         world_pass.binding_audit.record(hit);
         if(!paint.material)return false;
-        at1HalBindGroupAddRef(paint.material);
-        const std::unique_ptr<std::remove_pointer_t<At1HalBindGroup>,decltype(&at1HalBindGroupRelease)>
-            material_lease(paint.material,at1HalBindGroupRelease);
+        at1HalDescriptorSetAddRef(paint.material);
+        const std::unique_ptr<std::remove_pointer_t<At1HalDescriptorSet>,decltype(&at1HalDescriptorSetRelease)>
+            material_lease(paint.material,at1HalDescriptorSetRelease);
         const auto instances=1u+unsigned(state.parameters[2]!=0.f);
         if(!replay && LV.motion_capture && held && !sample.object.program && !clipped) {
             if(!node.prepared_native)node.prepared_native=std::make_shared<WorldPreparedNative>();
@@ -9633,9 +9633,9 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     world_pass.binding_audit.record(hit);
     if (!paint.material) return false;
     // Keep the exact resource views alive while recording every primitive.
-    at1HalBindGroupAddRef(paint.material);
-    const std::unique_ptr<std::remove_pointer_t<At1HalBindGroup>,decltype(&at1HalBindGroupRelease)>
-        material_lease(paint.material,at1HalBindGroupRelease);
+    at1HalDescriptorSetAddRef(paint.material);
+    const std::unique_ptr<std::remove_pointer_t<At1HalDescriptorSet>,decltype(&at1HalDescriptorSetRelease)>
+        material_lease(paint.material,at1HalDescriptorSetRelease);
     world_pass.audit_object(node,depth,pc,&paint,draw_count,instances,pc.hardware() ? "depth_domain" : "material_effect");
     const auto &geometry=*node.mesh->source;
     const auto topology=geometry.topology;
@@ -9990,13 +9990,13 @@ static bool replay_held_canvas(At1HalEncoder encoder,At1HalTexture color,At1HalT
     const auto &ink=*canvas.ink;
     const auto &r=canvas.bounds;
     if (!g_gpu.canvas_replay || !SC.canvas_view || r.w>SC.canvas_w || r.h>SC.canvas_h) return false;
-    At1HalBindGroupEntry entries[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT,
-                                AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+    At1HalDescriptorSetEntry entries[]{AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,
+                                AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
     entries[0].binding=7;entries[0].textureView=color_view;
     entries[1].binding=8;entries[1].textureView=ink.view;
     entries[2].binding=9;entries[2].textureView=SC.canvas_view;
     entries[3].binding=10;entries[3].buffer=ink.header;entries[3].size=32;
-    auto desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+    auto desc=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     desc.layout=g_gpu.canvas_replay_layout;desc.entryCount=std::size(entries);desc.entries=entries;
     const auto group=memlog::new_group(LV.ctx.device,&desc);
     if (!group) return false;
@@ -10144,7 +10144,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
     const auto copy=[&](At1HalTexture src,At1HalTexture dst,At1HalTextureAspect aspect=At1HalTextureAspect_All) {
         copy_box(src,dst,{0,0,width,height},aspect);
     };
-    const auto bind_for=[&](const Draw &draw,bool destination) -> At1HalBindGroup {
+    const auto bind_for=[&](const Draw &draw,bool destination) -> At1HalDescriptorSet {
         const SceneBindingKey key{sb,LV.dummy_buf,view,
             draw.texture ? draw.texture->view : LV.dummy_view,
             native_texture_decoder.sampler(draw.texture ? setup_for(draw).data() : nullptr),
@@ -10154,16 +10154,16 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
         bool hit=false;
         return geometry->bindings->get(key,[&]{++binding_creates;return create_scene_material_group(key);},hit);
     };
-    At1HalBindGroup field_binding{};
+    At1HalDescriptorSet field_binding{};
     constexpr std::uint32_t zero_offset=0;
     const unsigned field_offsets=g_gpu.field_dynamic_meta?1u:0u;
     const auto *field_offset=field_offsets?&zero_offset:nullptr;
     const auto bind_field=[&](const HeldFieldWave::Binding &range) {
         if(!range.group) {
-            At1HalBindGroupEntry entries[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+            At1HalDescriptorSetEntry entries[]{AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
             entries[0].buffer=metadata;entries[0].offset=range.offset;entries[0].size=range.size;
             entries[1].binding=1;entries[1].buffer=g_gpu.field_samples;entries[1].size=field_sample_bytes;
-            auto desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+            auto desc=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
             desc.layout=g_gpu.field_layout;desc.entryCount=std::size(entries);desc.entries=entries;
             ++binding_creates;
             range.group={memlog::new_group(device,&desc),memlog::del_group};
@@ -10718,7 +10718,7 @@ public:
 };
 } // namespace
 
-void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalBindGroup scene_data) {
+void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalDescriptorSet scene_data) {
     using namespace live;
     SceneRenderPass world_pass;
     bool world_ok=true;
@@ -10762,7 +10762,7 @@ void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalBindGroup scene_dat
     SceneBindings bindings;
     // The proven writer is the next color operation within this encode.
     // Hold its group until then, even if an intervening operation aborts.
-    std::unique_ptr<std::remove_pointer_t<At1HalBindGroup>,decltype(&memlog::del_group)>
+    std::unique_ptr<std::remove_pointer_t<At1HalDescriptorSet>,decltype(&memlog::del_group)>
         fork_alpha_group(nullptr,&memlog::del_group);
     auto &source_bindings=source_scene_bindings();
     source_bindings.begin_source(LV.render_gen);
@@ -11400,7 +11400,7 @@ void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalBindGroup scene_dat
             struct DrawItem {
                 const LOp *op{};
                 const Run *run{};
-                At1HalBindGroup group{};
+                At1HalDescriptorSet group{};
                 ZCompare compare=ZCompare::snapshot;
                 unsigned depth_write_bound{};
                 bool seed_z_write{},seed_fragment_z{};
@@ -11408,7 +11408,7 @@ void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalBindGroup scene_dat
                 bool owned{},retained{};
                 ~DrawItem() {
                     if (owned) memlog::del_group(group);
-                    else if (retained) at1HalBindGroupRelease(group);
+                    else if (retained) at1HalDescriptorSetRelease(group);
                 }
             };
             std::array<DrawItem,max_group_ops> inline_items{};
@@ -11505,7 +11505,7 @@ void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalBindGroup scene_dat
                         // A later material may evict this cache entry before
                         // encoding this draw. Pin the exact bound handles.
                         if (binding.group) {
-                            at1HalBindGroupAddRef(binding.group);
+                            at1HalDescriptorSetAddRef(binding.group);
                             binding.retained=true;
                         }
                     }
@@ -11963,7 +11963,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
                       &g_gpu.map_ordered_target_layout,&g_gpu.world_indirect_input,&g_gpu.world_indirect_output,
                       &g_gpu.world_uv_inputs,&g_gpu.world_uv_outputs,&g_gpu.scene_canvas_layout,
                       &g_gpu.canvas_capture_layout,&g_gpu.canvas_replay_layout,&g_gpu.field_layout,&g_gpu.field_read_layout})
-        release(*layout,at1HalBindGroupLayoutRelease);
+        release(*layout,at1HalDescriptorSetLayoutRelease);
     release(g_gpu.render_module,at1HalShaderModuleRelease);
     release(g_gpu.pc_dual_module,at1HalShaderModuleRelease);
     g_gpu.ctx=nullptr;
@@ -12004,8 +12004,8 @@ void memlog_report(At1HalDevice device, At1HalSubmissionIndex submitted, std::ui
                  ull(frame), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), memlog::resident_mb(), ull(tex.made - tex.freed), mb(tex_live), ull(buf.made - buf.freed), mb(buf_live),
                  ull(grp.made - grp.freed), ull(rpipe.made - rpipe.freed), ull(tex.made - p_tex.made), ull(buf.made - p_buf.made), ull(grp.made - p_grp.made), ull(rpipe.made - p_rpipe.made),
                  ull(enc.made - p_enc.made), ull(rp.made - p_rp.made), sp.anon, sp.file, sp.shmem, sp.commit, mb(memlog::S.upload_bytes), sp.threads, ull(submitted), ull(inflight), ull(memlog::S.max_inflight), ull(counts.buffers), ull(counts.textures),
-                 ull(counts.textureViews), ull(counts.bindGroups), ull(counts.renderPipelines), ull(counts.computePipelines),
-                 ull(counts.encoders), ull(counts.shaderModules), ull(counts.bindGroupLayouts), ull(counts.pipelineLayouts), ull(counts.querySets));
+                 ull(counts.textureViews), ull(counts.descriptorSets), ull(counts.renderPipelines), ull(counts.computePipelines),
+                 ull(counts.encoders), ull(counts.shaderModules), ull(counts.descriptorSetLayouts), ull(counts.pipelineLayouts), ull(counts.timestampPools));
     std::fprintf(stderr, " scene_retired=%zu scene_pipes=%zu scene_shadow_mb=%.1f max_passes=%llu max_upload_mb=%.1f\n",
                  LV.retired.size(), g_gpu.pipelines.size(), mb(g_scene_shadow_bytes), ull(memlog::S.max_passes), mb(memlog::S.max_upload));
     p_tex = tex, p_buf = buf, p_grp = grp, p_rpipe = rpipe, p_enc = enc, p_rp = rp;

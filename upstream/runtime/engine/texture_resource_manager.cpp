@@ -24,7 +24,7 @@ std::optional<TextureExtent> texture_extent(const Image &image) noexcept {
 }
 
 ImageMaterial::~ImageMaterial() {
-    if (group_) at1HalBindGroupRelease(group_);
+    if (group_) at1HalDescriptorSetRelease(group_);
     if (view_) at1HalTextureViewRelease(view_);
 }
 
@@ -93,7 +93,7 @@ bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1HalDevic
     auto layout=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;
     layout.bytesPerRow=width*4;
     layout.rowsPerImage=height;
-    at1HalQueueWriteTexture(device,&dst,rgba.data(),rgba.size(),&layout,&desc.size);
+    at1HalUploadTexture(device,&dst,rgba.data(),rgba.size(),&layout,&desc.size);
     at1HalTextureRelease(texture); // view_ retains the uploaded texture
     view_=view;
     group_=group;
@@ -120,7 +120,7 @@ void TextureResourceManager::reset() noexcept {
 }
 
 TextureSurface::~TextureSurface() {
-    if (sampled) at1HalBindGroupRelease(sampled);
+    if (sampled) at1HalDescriptorSetRelease(sampled);
     if (color) at1HalTextureViewRelease(color);
     if (depth) at1HalTextureViewRelease(depth);
     if (image_) at1HalTextureRelease(image_);

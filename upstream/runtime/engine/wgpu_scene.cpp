@@ -32,7 +32,7 @@ bool finite_atlas(const Vertex &v) noexcept {
 } // namespace
 
 SpriteParameters::~SpriteParameters() {
-    if(group)at1HalBindGroupRelease(group);
+    if(group)at1HalDescriptorSetRelease(group);
     if(buffer)at1HalBufferRelease(buffer);
     if(vertices)at1HalBufferRelease(vertices);
 }
@@ -44,7 +44,7 @@ bool Painter::init(At1HalDevice device, NearDepth depth, Interpolation interpola
     return materials_.init(device, depth, interpolation);
 }
 
-At1HalBindGroup Painter::create_material(At1HalDevice device, At1HalTextureView texture, bool linear) const {
+At1HalDescriptorSet Painter::create_material(At1HalDevice device, At1HalTextureView texture, bool linear) const {
     return materials_.create_material(device, texture, linear);
 }
 
@@ -264,13 +264,13 @@ void Painter::record_draws(At1HalRenderPass render, Streams streams, std::uint64
         const auto p = materials_.select(draw.paint,draw.policy,!resident && streams.previous!=nullptr,resident,paired_depth);
         if (state.pipeline != p) at1HalRenderPassSetPipeline(render, state.pipeline = p);
         const auto material=material_for(draw);
-        if (state.material!=material) at1HalRenderPassSetBindGroup(render,0,state.material=material,0,nullptr);
+        if (state.material!=material) at1HalRenderPassSetDescriptorSet(render,0,state.material=material,0,nullptr);
         const auto backdrop=draw.backdrop;
         if(backdrop && state.backdrop!=backdrop)
-            at1HalRenderPassSetBindGroup(render,1,state.backdrop=backdrop,0,nullptr);
+            at1HalRenderPassSetDescriptorSet(render,1,state.backdrop=backdrop,0,nullptr);
         if(resident && (state.sprite!=sprite->group || state.sprite_offset!=sprite->offset)) {
             state.sprite=sprite->group;state.sprite_offset=sprite->offset;
-            at1HalRenderPassSetBindGroup(render,2,state.sprite,1,&state.sprite_offset);
+            at1HalRenderPassSetDescriptorSet(render,2,state.sprite,1,&state.sprite_offset);
         }
         // Each draw has one instance and no instance-rate buffers. Use its
         // firstInstance to carry the material policy and optional sample

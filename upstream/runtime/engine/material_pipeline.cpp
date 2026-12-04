@@ -397,9 +397,9 @@ void MaterialPipeline::reset() {
         if (s) at1HalSamplerRelease(s);
         s = nullptr;
     }
-    if (materials_) at1HalBindGroupLayoutRelease(materials_);
+    if (materials_) at1HalDescriptorSetLayoutRelease(materials_);
     materials_ = nullptr;
-    if(sprites_)at1HalBindGroupLayoutRelease(sprites_);
+    if(sprites_)at1HalDescriptorSetLayoutRelease(sprites_);
     sprites_=nullptr;
 }
 
@@ -408,16 +408,16 @@ bool MaterialPipeline::init(At1HalDevice device, NearDepth depth, Interpolation 
     if (!device || (depth!=NearDepth::small && depth!=NearDepth::large) ||
         (interpolation!=Interpolation::disabled && interpolation!=Interpolation::enabled)) return false;
     depth_ = depth;
-    At1HalBindGroupLayoutEntry entries[] = {AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT, AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    At1HalDescriptorSetLayoutEntry entries[] = {AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT, AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
     entries[0].visibility = entries[1].visibility = At1HalShaderStage_Fragment;
     entries[0].texture.sampleType = At1HalTextureSampleType_Float;
     entries[0].texture.viewDimension = At1HalTextureViewDimension_2D;
     entries[1].binding = 1;
     entries[1].sampler.type = At1HalSamplerBindingType_Filtering;
-    auto material_desc = AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    auto material_desc = AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     material_desc.entryCount = 2;
     material_desc.entries = entries;
-    materials_ = at1HalDeviceCreateBindGroupLayout(device, &material_desc);
+    materials_ = at1HalDeviceCreateDescriptorSetLayout(device, &material_desc);
     if (!materials_) return false;
     for (unsigned i = 0; i < samplers_.size(); ++i) {
         auto sampler = AT1_HAL_SAMPLER_DESCRIPTOR_INIT;
@@ -425,23 +425,23 @@ bool MaterialPipeline::init(At1HalDevice device, NearDepth depth, Interpolation 
         samplers_[i] = at1HalDeviceCreateSampler(device, &sampler);
         if (!samplers_[i]) { reset(); return false; }
     }
-    auto sprite_entry=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    auto sprite_entry=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     sprite_entry.visibility=At1HalShaderStage_Vertex;sprite_entry.buffer.type=At1HalBufferBindingType_Uniform;
     sprite_entry.buffer.hasDynamicOffset=true;sprite_entry.buffer.minBindingSize=sizeof(SpriteState);
-    auto sprite_desc=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    auto sprite_desc=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     sprite_desc.entryCount=1;sprite_desc.entries=&sprite_entry;
-    sprites_=at1HalDeviceCreateBindGroupLayout(device,&sprite_desc);
-    auto empty_desc=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-    const auto empty=at1HalDeviceCreateBindGroupLayout(device,&empty_desc);
+    sprites_=at1HalDeviceCreateDescriptorSetLayout(device,&sprite_desc);
+    auto empty_desc=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+    const auto empty=at1HalDeviceCreateDescriptorSetLayout(device,&empty_desc);
     if (!sprites_ || !empty) {
-        if (empty) at1HalBindGroupLayoutRelease(empty);
+        if (empty) at1HalDescriptorSetLayoutRelease(empty);
         reset();
         return false;
     }
-    const auto make_layout=[&](std::span<const At1HalBindGroupLayout> groups) {
+    const auto make_layout=[&](std::span<const At1HalDescriptorSetLayout> groups) {
         auto desc=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-        desc.bindGroupLayouts=groups.data();
-        desc.bindGroupLayoutCount=groups.size();
+        desc.descriptorSetLayouts=groups.data();
+        desc.descriptorSetLayoutCount=groups.size();
         return at1HalDeviceCreatePipelineLayout(device,&desc);
     };
     const auto layout=make_layout(std::array{materials_});
@@ -450,7 +450,7 @@ bool MaterialPipeline::init(At1HalDevice device, NearDepth depth, Interpolation 
     // entry points do not read group 1 and need no descriptor set there.
     const auto sprite_layout=make_layout(std::array{materials_,empty,sprites_});
     const auto sprite_coverage_layout=make_layout(std::array{materials_,materials_,sprites_});
-    at1HalBindGroupLayoutRelease(empty);
+    at1HalDescriptorSetLayoutRelease(empty);
     const auto release_layouts=[&] {
         for (auto handle:{layout,coverage_layout,sprite_layout,sprite_coverage_layout})
             if (handle) at1HalPipelineLayoutRelease(handle);
@@ -500,24 +500,24 @@ bool MaterialPipeline::init(At1HalDevice device, NearDepth depth, Interpolation 
     return ready;
 }
 
-At1HalBindGroup MaterialPipeline::create_material(At1HalDevice device,At1HalTextureView texture,bool linear) const {
+At1HalDescriptorSet MaterialPipeline::create_material(At1HalDevice device,At1HalTextureView texture,bool linear) const {
     if (!materials_ || !device || !texture) return nullptr;
-    At1HalBindGroupEntry entries[] = {AT1_HAL_BIND_GROUP_ENTRY_INIT, AT1_HAL_BIND_GROUP_ENTRY_INIT};
+    At1HalDescriptorSetEntry entries[] = {AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT, AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
     entries[0].textureView = texture;
     entries[1].binding = 1;
     entries[1].sampler = samplers_[linear];
-    auto desc = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+    auto desc = AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     desc.layout = materials_;
     desc.entryCount = 2;
     desc.entries = entries;
-    return at1HalDeviceCreateBindGroup(device, &desc);
+    return at1HalDeviceCreateDescriptorSet(device, &desc);
 }
 
-At1HalBindGroup MaterialPipeline::create_sprite(At1HalDevice device,At1HalBuffer buffer,std::uint64_t bytes) const {
+At1HalDescriptorSet MaterialPipeline::create_sprite(At1HalDevice device,At1HalBuffer buffer,std::uint64_t bytes) const {
     if(!sprites_ || !device || !buffer || bytes!=sizeof(SpriteState))return nullptr;
-    auto entry=AT1_HAL_BIND_GROUP_ENTRY_INIT;entry.buffer=buffer;entry.size=bytes;
-    auto desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;desc.layout=sprites_;desc.entryCount=1;desc.entries=&entry;
-    return at1HalDeviceCreateBindGroup(device,&desc);
+    auto entry=AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;entry.buffer=buffer;entry.size=bytes;
+    auto desc=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;desc.layout=sprites_;desc.entryCount=1;desc.entries=&entry;
+    return at1HalDeviceCreateDescriptorSet(device,&desc);
 }
 
 At1HalRenderPipeline MaterialPipeline::select(Paint paint, const MaterialPolicy &policy,

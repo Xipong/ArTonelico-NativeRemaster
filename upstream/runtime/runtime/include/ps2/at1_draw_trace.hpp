@@ -147,10 +147,10 @@ class Pending {
     std::unordered_map<At1HalEncoder,EncoderWork> encoders_;
     std::unordered_map<At1HalCommandBuffer,EncoderWork> commands_;
 
-    static void readback_complete(At1HalQueueWorkDoneStatus status, At1HalStringView, void *data) {
+    static void readback_complete(At1HalSubmissionStatus status, At1HalStringView, void *data) {
         std::unique_ptr<Readback> item(static_cast<Readback *>(data));
         auto &frame=*item->frame;
-        if (status!=At1HalQueueWorkDoneStatus_Success || !at1HalBufferInvalidate(item->buffer,0,item->bytes)) {
+        if (status!=At1HalSubmissionStatus_Success || !at1HalBufferInvalidate(item->buffer,0,item->bytes)) {
             frame.incomplete=true;
             return;
         }
@@ -257,7 +257,7 @@ public:
             for (const auto &frame:item.frames) ++frame->submissions;
             for (auto &readback:item.readbacks) {
                 auto *data=readback.release();
-                auto cb=AT1_HAL_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
+                auto cb=AT1_HAL_SUBMISSION_CALLBACK_INFO_INIT;
                 cb.callback=readback_complete;
                 cb.userdata1=data;
                 at1HalOnSubmissionComplete(device,submission,cb);

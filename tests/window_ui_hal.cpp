@@ -9,15 +9,15 @@ using namespace hal_test;
 
 struct WindowProbe {
     Gpu gpu;
-    Owned<At1HalBindGroupLayout, at1HalBindGroupLayoutRelease> layout;
+    Owned<At1HalDescriptorSetLayout, at1HalDescriptorSetLayoutRelease> layout;
     Owned<At1HalPipelineLayout, at1HalPipelineLayoutRelease> pipeline_layout;
     std::map<std::pair<std::string, At1HalTextureFormat>,
              Owned<At1HalRenderPipeline, at1HalRenderPipelineRelease>> pipelines;
 
     explicit WindowProbe(const char *backend) : gpu(backend) {
-        std::array<At1HalBindGroupLayoutEntry, 3> entries;
+        std::array<At1HalDescriptorSetLayoutEntry, 3> entries;
         for (std::uint32_t i = 0; i < entries.size(); ++i) {
-            entries[i] = AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+            entries[i] = AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
             entries[i].binding = i;
             entries[i].visibility = i == 2 ? At1HalShaderStage_Fragment
                 : At1HalShaderStage_Vertex | At1HalShaderStage_Fragment;
@@ -25,15 +25,15 @@ struct WindowProbe {
                 : At1HalBufferBindingType_Uniform;
         }
         entries[0].buffer.minBindingSize = 16;
-        auto binds = AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+        auto binds = AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
         binds.entryCount = entries.size();
         binds.entries = entries.data();
-        layout.reset(at1HalDeviceCreateBindGroupLayout(gpu.device.get(), &binds));
+        layout.reset(at1HalDeviceCreateDescriptorSetLayout(gpu.device.get(), &binds));
         require(bool(layout), "window UI bind group layout");
         const auto bind_group = layout.get();
         auto desc = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-        desc.bindGroupLayoutCount = 1;
-        desc.bindGroupLayouts = &bind_group;
+        desc.descriptorSetLayoutCount = 1;
+        desc.descriptorSetLayouts = &bind_group;
         pipeline_layout.reset(at1HalDeviceCreatePipelineLayout(gpu.device.get(), &desc));
         require(bool(pipeline_layout), "window UI pipeline layout");
     }
@@ -83,18 +83,18 @@ struct WindowProbe {
             gpu.buffer(draw_bytes, At1HalBufferUsage_Storage, draws),
             gpu.buffer(atlas_bytes, At1HalBufferUsage_Storage, atlas),
         };
-        std::array<At1HalBindGroupEntry, 3> entries;
+        std::array<At1HalDescriptorSetEntry, 3> entries;
         for (std::uint32_t i = 0; i < entries.size(); ++i) {
-            entries[i] = AT1_HAL_BIND_GROUP_ENTRY_INIT;
+            entries[i] = AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;
             entries[i].binding = i;
             entries[i].buffer = buffers[i].get();
         }
-        auto binds = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        auto binds = AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         binds.layout = layout.get();
         binds.entryCount = entries.size();
         binds.entries = entries.data();
-        const Owned<At1HalBindGroup, at1HalBindGroupRelease> group(
-            at1HalDeviceCreateBindGroup(gpu.device.get(), &binds));
+        const Owned<At1HalDescriptorSet, at1HalDescriptorSetRelease> group(
+            at1HalDeviceCreateDescriptorSet(gpu.device.get(), &binds));
         require(bool(group), "window UI bind group");
         auto target = gpu.texture({width, height, 1}, format,
             At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
@@ -114,7 +114,7 @@ struct WindowProbe {
                 at1HalEncoderBeginRenderPass(encoder.get(), &pass_desc));
             require(bool(pass), "window UI render pass");
             at1HalRenderPassSetPipeline(pass.get(), render);
-            at1HalRenderPassSetBindGroup(pass.get(), 0, group.get(), 0, nullptr);
+            at1HalRenderPassSetDescriptorSet(pass.get(), 0, group.get(), 0, nullptr);
             if (scissor)
                 at1HalRenderPassSetScissorRect(pass.get(), scissor[0], scissor[1], scissor[2], scissor[3]);
             at1HalRenderPassDraw(pass.get(), 6, draw_bytes / draw_size, 0, first_instance);

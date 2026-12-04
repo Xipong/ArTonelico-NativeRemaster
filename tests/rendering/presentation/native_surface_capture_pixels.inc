@@ -43,7 +43,7 @@ void native_surface_capture_pixels() {
             auto destination=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;destination.texture=SC.gen->color;
             auto layout=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;layout.bytesPerRow=width*4;layout.rowsPerImage=height;
             const At1HalExtent3D extent{width,height,1};
-            at1HalQueueWriteTexture(g_device,&destination,pixels.data(),pixels.size()*4,&layout,&extent);
+            at1HalUploadTexture(g_device,&destination,pixels.data(),pixels.size()*4,&layout,&extent);
         }
         unsigned captures=0;
         const auto capture=[&](unsigned bank,unsigned x,unsigned y,unsigned count=1) {
@@ -167,7 +167,7 @@ void native_surface_capture_pixels() {
         auto raw_destination=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;raw_destination.texture=SC.gen->depth_owner->integer;
         auto raw_layout=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;raw_layout.bytesPerRow=width*4;raw_layout.rowsPerImage=height;
         const At1HalExtent3D raw_extent{width,height,1};
-        at1HalQueueWriteTexture(g_device,&raw_destination,raw_depth.data(),raw_depth.size()*4,&raw_layout,&raw_extent);
+        at1HalUploadTexture(g_device,&raw_destination,raw_depth.data(),raw_depth.size()*4,&raw_layout,&raw_extent);
         const auto depth_encoder=at1HalBeginEncoding(g_device);
         auto depth_attachment=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
         depth_attachment.view=SC.gen->depth_view;depth_attachment.depthLoadOp=At1HalLoadOp_Clear;

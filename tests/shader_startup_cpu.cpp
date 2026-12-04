@@ -302,7 +302,7 @@ At1HalShaderModule at1HalCompileShader(At1HalDevice, const At1HalShaderModuleDes
     fake::check(d->code.data && d->code.length,"shader input missing");
     std::lock_guard lock(fake::shader_mutex);++fake::module_refs[result];return result;
 }
-At1HalBindGroupLayout at1HalDeviceCreateBindGroupLayout(At1HalDevice, const At1HalBindGroupLayoutDescriptor *) { return reinterpret_cast<At1HalBindGroupLayout>(11); }
+At1HalDescriptorSetLayout at1HalDeviceCreateDescriptorSetLayout(At1HalDevice, const At1HalDescriptorSetLayoutDescriptor *) { return reinterpret_cast<At1HalDescriptorSetLayout>(11); }
 At1HalPipelineLayout at1HalDeviceCreatePipelineLayout(At1HalDevice, const At1HalPipelineLayoutDescriptor *) { return reinterpret_cast<At1HalPipelineLayout>(12); }
 At1HalRenderPipeline at1HalDeviceCreateRenderPipeline(At1HalDevice device, const At1HalRenderPipelineDescriptor *d) {
     std::lock_guard lock(fake::shader_mutex);
@@ -340,11 +340,11 @@ At1HalTextureView at1HalTextureCreateView(At1HalTexture texture, const At1HalTex
     fake::check(texture == fake::blit_dummy, "unexpected startup texture view");
     return fake::blit_dummy_view;
 }
-At1HalBindGroup at1HalDeviceCreateBindGroup(At1HalDevice, const At1HalBindGroupDescriptor *) { return reinterpret_cast<At1HalBindGroup>(15); }
-void at1HalBindGroupLayoutRelease(At1HalBindGroupLayout layout) {
-    fake::check(layout==reinterpret_cast<At1HalBindGroupLayout>(11),"unknown explicit descriptor layout");
+At1HalDescriptorSet at1HalDeviceCreateDescriptorSet(At1HalDevice, const At1HalDescriptorSetDescriptor *) { return reinterpret_cast<At1HalDescriptorSet>(15); }
+void at1HalDescriptorSetLayoutRelease(At1HalDescriptorSetLayout layout) {
+    fake::check(layout==reinterpret_cast<At1HalDescriptorSetLayout>(11),"unknown explicit descriptor layout");
 }
-void at1HalBindGroupRelease(At1HalBindGroup) {}
+void at1HalDescriptorSetRelease(At1HalDescriptorSet) {}
 void at1HalPipelineLayoutRelease(At1HalPipelineLayout) {}
 void at1HalBufferRelease(At1HalBuffer buffer) {
     const auto index=reinterpret_cast<std::uintptr_t>(buffer)-1;
@@ -378,14 +378,14 @@ void at1HalShaderModuleRelease(At1HalShaderModule module) {
     auto &refs=fake::module_refs[module];
     fake::check(refs>0,"unknown or already released shader module");--refs;
 }
-At1HalQuerySet at1HalDeviceCreateQuerySet(At1HalDevice, const At1HalQuerySetDescriptor *) {
+At1HalTimestampPool at1HalDeviceCreateTimestampPool(At1HalDevice, const At1HalTimestampPoolDescriptor *) {
     fake::check(false, "ordinary startup allocated a GPU profiling query");
     return nullptr;
 }
-void at1HalQueueWriteBuffer(At1HalDevice, At1HalBuffer, std::uint64_t, const void *, std::size_t) {}
+void at1HalUploadBuffer(At1HalDevice, At1HalBuffer, std::uint64_t, const void *, std::size_t) {}
 At1HalBool at1HalBufferInvalidate(At1HalBuffer, std::uint64_t, std::uint64_t) { std::abort(); }
 At1HalBool at1HalDevicePoll(At1HalDevice, At1HalBool, const At1HalSubmissionIndex *) { return true; }
-float at1HalQueueGetTimestampPeriod(At1HalDevice) { return 1.0f; }
+float at1HalDeviceTimestampPeriod(At1HalDevice) { return 1.0f; }
 }
 
 int main(int argc, char **argv) {

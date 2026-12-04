@@ -13,21 +13,21 @@ public:
     // A native depth owner may cache its own immutable view tuple. The
     // pipeline owner must not retain retired full-screen depth surfaces.
     struct CachedGroup {
-        At1HalBindGroupLayout layout{};
+        At1HalDescriptorSetLayout layout{};
         At1HalTextureView source{},target{};
-        At1HalBindGroup group{};
+        At1HalDescriptorSet group{};
         CachedGroup()=default;
         CachedGroup(const CachedGroup &)=delete;
         CachedGroup &operator=(const CachedGroup &)=delete;
         ~CachedGroup(){reset();}
         void reset() {
-            if(group)at1HalBindGroupRelease(std::exchange(group,nullptr));
+            if(group)at1HalDescriptorSetRelease(std::exchange(group,nullptr));
             layout=nullptr;source=target=nullptr;
         }
     };
 private:
     At1HalDevice device_{};
-    At1HalBindGroupLayout depth_sync_layout_[2]{};
+    At1HalDescriptorSetLayout depth_sync_layout_[2]{};
     At1HalComputePipeline depth_sync_pipeline_[2]{};
 public:
     NativeDepthSync()=default;
@@ -36,7 +36,7 @@ public:
     ~NativeDepthSync() {reset();}
     void reset() {
         for(auto &pipeline:depth_sync_pipeline_)if(pipeline)at1HalComputePipelineRelease(std::exchange(pipeline,nullptr));
-        for(auto &layout:depth_sync_layout_)if(layout)at1HalBindGroupLayoutRelease(std::exchange(layout,nullptr));
+        for(auto &layout:depth_sync_layout_)if(layout)at1HalDescriptorSetLayoutRelease(std::exchange(layout,nullptr));
         device_=nullptr;
     }
     bool initialize(At1HalDevice device) {
@@ -75,16 +75,16 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
     textureStore(output_depth,at,vec4<u32>(export_depth(at,textureLoad(source,at,0)),0u,0u,0u));
 }
 )WGSL";
-        At1HalBindGroupLayoutEntry e[2]={AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT,AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
+        At1HalDescriptorSetLayoutEntry e[2]={AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
         e[0].visibility=e[1].visibility=At1HalShaderStage_Compute;e[1].binding=2;
         e[0].texture.sampleType=At1HalTextureSampleType_Depth;e[0].texture.viewDimension=At1HalTextureViewDimension_2D;
         e[1].storageTexture.access=derive?At1HalStorageTextureAccess_WriteOnly:At1HalStorageTextureAccess_ReadWrite;
         e[1].storageTexture.format=At1HalTextureFormat_R32Uint;e[1].storageTexture.viewDimension=At1HalTextureViewDimension_2D;
-        auto ld=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;ld.entryCount=2;ld.entries=e;
+        auto ld=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;ld.entryCount=2;ld.entries=e;
         auto &binding=depth_sync_layout_[mode];
-        binding=at1HalDeviceCreateBindGroupLayout(device_,&ld);
+        binding=at1HalDeviceCreateDescriptorSetLayout(device_,&ld);
         if(!binding) return false;
-        auto pd=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.bindGroupLayoutCount=1;pd.bindGroupLayouts=&binding;
+        auto pd=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.descriptorSetLayoutCount=1;pd.descriptorSetLayouts=&binding;
         const auto layout=at1HalDeviceCreatePipelineLayout(device_,&pd);
         auto md=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
         md.code = {source.data(),source.size()};const auto module=at1HalCompileShader(device_,&md);
@@ -108,14 +108,14 @@ public:
         const unsigned mode=unsigned(derive);
         if(!depth_sync_pipeline_[mode]) throw std::runtime_error("Native depth export unavailable");
         const auto layout=depth_sync_layout_[mode];
-        At1HalBindGroup group=nullptr;
+        At1HalDescriptorSet group=nullptr;
         if(cache && cache->group && cache->layout==layout && cache->source==source &&
            cache->target==target)group=cache->group;
         if(!group) {
-            At1HalBindGroupEntry e[2]={AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+            At1HalDescriptorSetEntry e[2]={AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
             e[0].textureView=source;e[1].binding=2;e[1].textureView=target;
-            auto gd=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=layout;gd.entryCount=2;gd.entries=e;
-            group=at1HalDeviceCreateBindGroup(device_,&gd);
+            auto gd=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;gd.layout=layout;gd.entryCount=2;gd.entries=e;
+            group=at1HalDeviceCreateDescriptorSet(device_,&gd);
             if(!group)throw std::runtime_error("Native depth export bindings unavailable");
             if(cache) {
                 cache->reset();cache->layout=layout;cache->source=source;
@@ -129,7 +129,7 @@ public:
         dispatch.workgroups[2]=1;
         at1HalEncoderDispatch(encoder,&dispatch,1);
 
-        if(!cache)at1HalBindGroupRelease(group);
+        if(!cache)at1HalDescriptorSetRelease(group);
     }
 };
 }

@@ -36,7 +36,7 @@ public:
     bool upload(const MaterialPipeline &materials, At1HalDevice device,
                 std::uint32_t width, std::uint32_t height,
                 std::span<const std::byte> rgba, bool linear,Encoding encoding=Encoding::premultiply);
-    At1HalBindGroup group() const noexcept { return group_; }
+    At1HalDescriptorSet group() const noexcept { return group_; }
     bool supports(Paint paint) const noexcept {
         return group_ && paint<Paint::count &&
             (encoding_==Encoding::preserve_straight)==samples_straight(paint);
@@ -49,7 +49,7 @@ private:
                         std::uint32_t, std::uint32_t, std::span<const std::byte>,
                         bool, Encoding, std::uint32_t max_extent, std::vector<std::byte> &scratch);
     At1HalTextureView view_{};
-    At1HalBindGroup group_{};
+    At1HalDescriptorSet group_{};
     Encoding encoding_=Encoding::premultiply;
 };
 
@@ -57,7 +57,7 @@ private:
 // The scene owner supplies clear/order/depth interpretation separately.
 struct TextureSurface {
     At1HalTextureView color{}, depth{};
-    At1HalBindGroup sampled{};
+    At1HalDescriptorSet sampled{};
     TextureExtent extent{};
     TextureSurface() = default;
     ~TextureSurface();

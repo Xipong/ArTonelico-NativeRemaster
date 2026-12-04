@@ -319,30 +319,30 @@ pub unsafe extern "C" fn at1HalCommandBufferRelease(handle: At1HalCommandBuffer)
     release::<CommandBuffer, _>(handle);
 }
 
-pub(super) fn validate_group(
+pub(super) fn validate_set(
     device: &Device,
     layout: &PipelineLayout,
-    groups: &[Option<BoundGroup>],
+    sets: &[Option<BoundDescriptorSet>],
     index: usize,
 ) -> bool {
-    let Some(Some(bound)) = groups.get(index) else {
+    let Some(Some(bound)) = sets.get(index) else {
         fail(device, "Pipeline bind group is missing");
         return false;
     };
-    let Some(expected) = layout.groups.get(index) else {
+    let Some(expected) = layout.sets.get(index) else {
         return false;
     };
-    if !same_device(device, &bound.group.device)
-        || !Arc::ptr_eq(expected, &bound.group.layout)
+    if !same_device(device, &bound.set.device)
+        || !Arc::ptr_eq(expected, &bound.set.layout)
     {
         fail(device, "Bind group does not match pipeline layout/device");
         return false;
     }
-    if bound.offsets.len() != bound.group.dynamic.len() {
+    if bound.offsets.len() != bound.set.dynamic.len() {
         fail(device, "Dynamic offset count mismatch");
         return false;
     }
-    for (&offset, &(base, size, total, alignment)) in bound.offsets.iter().zip(&bound.group.dynamic)
+    for (&offset, &(base, size, total, alignment)) in bound.offsets.iter().zip(&bound.set.dynamic)
     {
         if u64::from(offset) % alignment.max(1) != 0
             || base
@@ -357,58 +357,58 @@ pub(super) fn validate_group(
     true
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum GroupChange {
+pub(super) enum DescriptorChange {
     Unchanged,
     Offsets,
     Resources,
 }
-pub(super) unsafe fn update_group(
-    groups: &mut [Option<BoundGroup>],
+pub(super) unsafe fn update_set(
+    sets: &mut [Option<BoundDescriptorSet>],
     index: u32,
-    handle: At1HalBindGroup,
+    handle: At1HalDescriptorSet,
     offsets: &[u32],
-) -> Option<GroupChange> {
-    let slot = groups.get_mut(index as usize)?;
+) -> Option<DescriptorChange> {
+    let slot = sets.get_mut(index as usize)?;
     let change = if handle.is_null() {
         if slot.take().is_some() {
-            GroupChange::Resources
+            DescriptorChange::Resources
         } else {
-            GroupChange::Unchanged
+            DescriptorChange::Unchanged
         }
     } else if let Some(old) = slot {
-        let changed = Arc::as_ptr(&old.group) != handle.cast();
+        let changed = Arc::as_ptr(&old.set) != handle.cast();
         if !changed && old.offsets == offsets {
-            return Some(GroupChange::Unchanged);
+            return Some(DescriptorChange::Unchanged);
         }
         if changed {
-            old.group = clone_handle::<BindGroup, _>(handle);
+            old.set = clone_handle::<DescriptorSet, _>(handle);
             old.retained = false;
         }
         old.offsets.clear();
         old.offsets.extend_from_slice(offsets);
         if changed {
-            GroupChange::Resources
+            DescriptorChange::Resources
         } else {
-            GroupChange::Offsets
+            DescriptorChange::Offsets
         }
     } else {
-        *slot = Some(BoundGroup {
-            group: clone_handle::<BindGroup, _>(handle),
+        *slot = Some(BoundDescriptorSet {
+            set: clone_handle::<DescriptorSet, _>(handle),
             offsets: offsets.to_vec(),
             retained: false,
         });
-        GroupChange::Resources
+        DescriptorChange::Resources
     };
     Some(change)
 }
 impl Timestamps {
     pub(super) unsafe fn read(pointer: *const At1HalPassTimestampWrites) -> Option<Self> {
         let desc = pointer.as_ref()?;
-        if desc.querySet.is_null() {
+        if desc.timestampPool.is_null() {
             return None;
         }
         Some(Self {
-            set: clone_handle::<QuerySet, _>(desc.querySet),
+            set: clone_handle::<TimestampPool, _>(desc.timestampPool),
             begin: (desc.beginningOfPassWriteIndex != u32::MAX)
                 .then_some(desc.beginningOfPassWriteIndex),
             end: (desc.endOfPassWriteIndex != u32::MAX).then_some(desc.endOfPassWriteIndex),

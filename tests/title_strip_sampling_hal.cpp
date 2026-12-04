@@ -12,7 +12,7 @@ namespace {
 using namespace hal_test;
 using U32 = std::uint32_t;
 using View = Owned<At1HalTextureView, at1HalTextureViewRelease>;
-using Group = Owned<At1HalBindGroup, at1HalBindGroupRelease>;
+using Group = Owned<At1HalDescriptorSet, at1HalDescriptorSetRelease>;
 constexpr unsigned strip_width = 640, strip_height = 32, strips = 14;
 constexpr unsigned source_height = strip_height * strips, pitch = 1024;
 
@@ -34,7 +34,7 @@ U32 picture(unsigned x, unsigned y) {
 struct Probe {
     Gpu gpu{"vulkan"};
     Owned<At1HalRenderPipeline, at1HalRenderPipelineRelease> pipeline;
-    Owned<At1HalBindGroupLayout, at1HalBindGroupLayoutRelease> layout;
+    Owned<At1HalDescriptorSetLayout, at1HalDescriptorSetLayoutRelease> layout;
     std::array<std::array<View, strips>, 2> source;
     std::array<Owned<At1HalSampler, at1HalSamplerRelease>,2> samplers;
     View dummy_color, dummy_depth;
@@ -83,9 +83,9 @@ struct Probe {
         desc.fragment = &fragment;
         desc.primitive.topology = At1HalPrimitiveTopology_TriangleList;
         constexpr std::array<unsigned,7> numbers{0,2,4,5,6,7,8};
-        std::array<At1HalBindGroupLayoutEntry,numbers.size()> bindings;
+        std::array<At1HalDescriptorSetLayoutEntry,numbers.size()> bindings;
         for(unsigned i=0;i<bindings.size();++i) {
-            bindings[i]=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+            bindings[i]=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
             bindings[i].binding=numbers[i];bindings[i].visibility=At1HalShaderStage_Fragment;
         }
         bindings[0].visibility=At1HalShaderStage_Vertex|At1HalShaderStage_Fragment;
@@ -97,13 +97,13 @@ struct Probe {
             bindings[i].texture.viewDimension=At1HalTextureViewDimension_2D;
         }
         bindings[3].sampler.type=At1HalSamplerBindingType_Filtering;
-        auto group_descriptor=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+        auto group_descriptor=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
         group_descriptor.entryCount=bindings.size();group_descriptor.entries=bindings.data();
-        layout.reset(at1HalDeviceCreateBindGroupLayout(gpu.device.get(),&group_descriptor));
+        layout.reset(at1HalDeviceCreateDescriptorSetLayout(gpu.device.get(),&group_descriptor));
         require(bool(layout), "scene bind group layout");
         const auto group_layout=layout.get();
         auto layout_descriptor=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-        layout_descriptor.bindGroupLayoutCount=1;layout_descriptor.bindGroupLayouts=&group_layout;
+        layout_descriptor.descriptorSetLayoutCount=1;layout_descriptor.descriptorSetLayouts=&group_layout;
         layout_descriptor.pushConstantBytes=AT1_HAL_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
         const Owned<At1HalPipelineLayout,at1HalPipelineLayoutRelease> pipeline_layout(
             at1HalDeviceCreatePipelineLayout(gpu.device.get(),&layout_descriptor));
@@ -140,7 +140,7 @@ struct Probe {
                     At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst);
                 auto destination=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;destination.texture=texture.get();
                 const At1HalTexelCopyBufferLayout image_layout{0,pitch*4,rows};
-                at1HalQueueWriteTexture(gpu.device.get(),&destination,words.data(),words.size()*sizeof(U32),
+                at1HalUploadTexture(gpu.device.get(),&destination,words.data(),words.size()*sizeof(U32),
                     &image_layout,&extent);
                 source[padded][strip].reset(at1HalTextureCreateView(texture.get(),nullptr));
                 require(bool(source[padded][strip]), "native decoded strip view");
@@ -177,9 +177,9 @@ struct Probe {
             const Vertex d{strip_width,top+strip_height,0.f,128,128,128,128,10248.f,v_end,1.f,0,0};
             vertices.insert(vertices.end(), {a,b,c,c,b,d});
             constexpr std::array<unsigned,7> bindings{0,2,4,5,6,7,8};
-            std::array<At1HalBindGroupEntry,bindings.size()> entries;
+            std::array<At1HalDescriptorSetEntry,bindings.size()> entries;
             for (unsigned i = 0; i < entries.size(); ++i) {
-                entries[i] = AT1_HAL_BIND_GROUP_ENTRY_INIT;
+                entries[i] = AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;
                 entries[i].binding = bindings[i];
             }
             entries[0].buffer = setup_buffer.get();
@@ -189,11 +189,11 @@ struct Probe {
             entries[4].textureView = dummy_color.get();
             entries[5].textureView = dummy_color.get();
             entries[6].textureView = dummy_depth.get();
-            auto desc = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+            auto desc = AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
             desc.layout = layout.get();
             desc.entryCount = entries.size();
             desc.entries = entries.data();
-            groups[strip].reset(at1HalDeviceCreateBindGroup(gpu.device.get(), &desc));
+            groups[strip].reset(at1HalDeviceCreateDescriptorSet(gpu.device.get(), &desc));
             require(bool(groups[strip]), "scene bind group");
         }
         const auto vertex = gpu.buffer(vertices.size() * sizeof(Vertex), At1HalBufferUsage_Vertex, vertices.data());
@@ -223,7 +223,7 @@ struct Probe {
             if (clipped) at1HalRenderPassSetScissorRect(pass.get(), 17*2, 5*2, (612-17)*2, (443-5)*2);
             at1HalRenderPassSetVertexBuffer(pass.get(), 0, vertex.get(), 0, AT1_HAL_WHOLE_SIZE);
             for (unsigned strip = 0; strip < strips; ++strip) {
-                at1HalRenderPassSetBindGroup(pass.get(), 0, groups[strip].get(), 0, nullptr);
+                at1HalRenderPassSetDescriptorSet(pass.get(), 0, groups[strip].get(), 0, nullptr);
                 at1HalRenderPassDraw(pass.get(), 6, 1, strip * 6, 0);
             }
             at1HalRenderPassEnd(pass.get());

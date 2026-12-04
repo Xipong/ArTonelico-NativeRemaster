@@ -73,9 +73,9 @@ public:
     void reset();
     bool ready() const noexcept { return materials_ != nullptr; }
     bool supports_interpolation() const noexcept { return interpolated_[0][0] != nullptr; }
-    At1HalBindGroup create_material(At1HalDevice, At1HalTextureView, bool linear) const;
+    At1HalDescriptorSet create_material(At1HalDevice, At1HalTextureView, bool linear) const;
     At1HalRenderPipeline select(Paint, const MaterialPolicy &, bool interpolated,bool sprite=false,bool paired_depth=false) const noexcept;
-    At1HalBindGroup create_sprite(At1HalDevice,At1HalBuffer,std::uint64_t bytes) const;
+    At1HalDescriptorSet create_sprite(At1HalDevice,At1HalBuffer,std::uint64_t bytes) const;
     double clear_depth() const noexcept { return depth_ == NearDepth::large ? 0.0 : 1.0; }
     static constexpr std::uint32_t packed_policy(const MaterialPolicy &policy) noexcept {
         return (std::uint32_t(policy.rgb_weight) << 11u) |
@@ -86,7 +86,7 @@ public:
 
 private:
     using Pipelines = std::array<std::array<At1HalRenderPipeline,2>,static_cast<unsigned>(Paint::count)>;
-    At1HalBindGroupLayout materials_{},sprites_{};
+    At1HalDescriptorSetLayout materials_{},sprites_{};
     NearDepth depth_ = NearDepth::small;
     std::array<At1HalSampler,2> samplers_{};
     Pipelines pipelines_{}, interpolated_{},sprite_pipelines_{};

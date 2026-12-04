@@ -5,12 +5,12 @@ use super::*;
 #[derive(Default)]
 pub(super) struct ComputeBindings {
     pipeline: Option<Arc<ComputePipeline>>,
-    groups: Vec<Option<BoundGroup>>,
+    sets: Vec<Option<BoundDescriptorSet>>,
 }
 impl ComputeBindings {
     pub(super) fn reset(&mut self) {
         self.pipeline = None;
-        for group in &mut self.groups { *group = None; }
+        for group in &mut self.sets { *group = None; }
     }
     unsafe fn record(&mut self, device: &Device, encoder: &mut EncoderState,
                     dispatch: &At1HalComputeDispatch) {
@@ -24,15 +24,15 @@ impl ComputeBindings {
             }
             self.pipeline = Some(pipeline);
         }
-        self.groups.resize_with(MAX_BIND_GROUPS as usize, || None);
+        self.sets.resize_with(MAX_DESCRIPTOR_SETS as usize, || None);
         let pipeline = self.pipeline.as_ref().unwrap();
-        let mut dirty = if changed { pipeline.used_groups } else { 0 };
+        let mut dirty = if changed { pipeline.used_sets } else { 0 };
         for (index, _) in &pipeline.used_bindings {
             let set = &dispatch.sets[*index];
-            match update_group(&mut self.groups, *index as u32, set.set,
+            match update_set(&mut self.sets, *index as u32, set.set,
                 slice(set.offsets, set.offsetCount)) {
                 Some(change) => {
-                    if change != GroupChange::Unchanged { dirty |= 1 << index; }
+                    if change != DescriptorChange::Unchanged { dirty |= 1 << index; }
                 }
                 None => {
                     encoder.failed = true;
@@ -40,7 +40,7 @@ impl ComputeBindings {
                 }
             }
             if dirty & (1 << index) != 0
-                && !validate_group(device, &pipeline.layout, &self.groups, *index) {
+                && !validate_set(device, &pipeline.layout, &self.sets, *index) {
                 encoder.failed = true; return;
             }
         }
@@ -51,11 +51,11 @@ impl ComputeBindings {
         }
         for (index, _) in &pipeline.used_bindings {
             if dirty & (1 << index) != 0 {
-                let bound = self.groups[*index].as_mut().unwrap();
+                let bound = self.sets[*index].as_mut().unwrap();
                 device.raw.cmd_bind_descriptor_sets(command, vk::PipelineBindPoint::COMPUTE,
-                    pipeline.layout.raw, *index as u32, &[bound.group.raw], &bound.offsets);
+                    pipeline.layout.raw, *index as u32, &[bound.set.raw], &bound.offsets);
                 if !bound.retained {
-                    encoder.keep(Keep::Group(bound.group.clone())); bound.retained = true;
+                    encoder.keep(Keep::Group(bound.set.clone())); bound.retained = true;
                 }
             }
         }
@@ -92,7 +92,7 @@ pub unsafe extern "C" fn at1HalEncoderDispatch(h: At1HalEncoder,
                 state.failed = true;
                 fail(&encoder.device, "Missing native compute descriptor set"); break;
             }
-            resources.add_group(ref_handle::<BindGroup, _>(set), positions);
+            resources.add_set(ref_handle::<DescriptorSet, _>(set), positions);
         }
         if state.failed { break; }
     }

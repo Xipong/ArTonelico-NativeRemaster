@@ -112,19 +112,19 @@ int main(int argc, char **argv) {
             require(source, "blit source texture");
             auto destination = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; destination.texture = source;
             const At1HalTexelCopyBufferLayout rows{0, 4 * td.size.width, td.size.height};
-            at1HalQueueWriteTexture(queue, &destination, pixels, bytes, &rows, &td.size);
+            at1HalUploadTexture(queue, &destination, pixels, bytes, &rows, &td.size);
             auto view = at1HalTextureCreateView(source, nullptr);
             require(view, "blit source view");
             auto bd = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
             bd.size = sizeof words; bd.usage = At1HalBufferUsage_Uniform | At1HalBufferUsage_CopyDst;
             auto uniform = at1HalDeviceCreateBuffer(device, &bd);
             require(uniform, "blit uniform");
-            at1HalQueueWriteBuffer(queue, uniform, 0, words, sizeof words);
-            At1HalBindGroupEntry be[] = {AT1_HAL_BIND_GROUP_ENTRY_INIT, AT1_HAL_BIND_GROUP_ENTRY_INIT};
+            at1HalUploadBuffer(queue, uniform, 0, words, sizeof words);
+            At1HalDescriptorSetEntry be[] = {AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT, AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
             be[0].binding = 1; be[0].buffer = uniform; be[0].size = sizeof words;
             be[1].binding = 2; be[1].textureView = view;
-            auto gd = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT; gd.layout = layout; gd.entryCount = std::size(be); gd.entries = be;
-            auto group = at1HalDeviceCreateBindGroup(device, &gd);
+            auto gd = AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT; gd.layout = layout; gd.entryCount = std::size(be); gd.entries = be;
+            auto group = at1HalDeviceCreateDescriptorSet(device, &gd);
             at1HalBufferRelease(uniform); at1HalTextureViewRelease(view); at1HalTextureRelease(source);
             require(group, "blit bind group");
             return group;
@@ -148,9 +148,9 @@ int main(int argc, char **argv) {
             auto encoder = at1HalBeginEncoding(device);
             auto render = at1HalEncoderBeginRenderPass(encoder, &rd);
             at1HalRenderPassSetPipeline(render, pipeline);
-            auto draw = [&](float x, float y, float w, float h, At1HalBindGroup group) {
+            auto draw = [&](float x, float y, float w, float h, At1HalDescriptorSet group) {
                 at1HalRenderPassSetViewport(render, x, y, w, h, 0, 1);
-                at1HalRenderPassSetBindGroup(render, 0, group, 0, nullptr);
+                at1HalRenderPassSetDescriptorSet(render, 0, group, 0, nullptr);
                 at1HalRenderPassDraw(render, 3, 1, 0, 0);
             };
             draw(rect.x, rect.y, rect.width, rect.height, scene_group);
@@ -167,7 +167,7 @@ int main(int argc, char **argv) {
         }
         at1HalDevicePoll(device, true, nullptr);
         require(!errors, "Vulkan validation errors");
-        at1HalBindGroupRelease(scene_group); at1HalBindGroupRelease(marker_group);
+        at1HalDescriptorSetRelease(scene_group); at1HalDescriptorSetRelease(marker_group);
         at1HalRenderPipelineRelease(pipeline);
         at1HalSurfaceUnconfigure(surface); at1HalSurfaceRelease(surface);
         DestroyWindow(hwnd);

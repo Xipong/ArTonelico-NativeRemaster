@@ -36,11 +36,11 @@ void benchmark_qhd_motion(At1HalDevice device, At1HalDevice queue, bool gpu_time
     using Clock=std::chrono::steady_clock;
     std::vector<double> host,completed,gpu_time;
     constexpr unsigned reps=48, warmup=8, slots=3, samples=(reps-warmup)*slots;
-    At1HalQuerySet queries{};
+    At1HalTimestampPool queries{};
     if (gpu_timestamps) {
-        auto q=AT1_HAL_QUERY_SET_DESCRIPTOR_INIT;
+        auto q=AT1_HAL_TIMESTAMP_POOL_DESCRIPTOR_INIT;
         q.count=samples*2;
-        queries=at1HalDeviceCreateQuerySet(device,&q); assert(queries);
+        queries=at1HalDeviceCreateTimestampPool(device,&q); assert(queries);
     }
     auto check=[&](unsigned slot) {
         constexpr auto bytes=std::uint64_t(W)*H*4;
@@ -93,17 +93,17 @@ void benchmark_qhd_motion(At1HalDevice device, At1HalDevice queue, bool gpu_time
         constexpr auto bytes=samples*2*sizeof(std::uint64_t);
         auto rb=buffer(device,bytes,At1HalBufferUsage_CopyDst,At1HalMemory_Readback);
         auto enc=at1HalBeginEncoding(device); assert(enc);
-        at1HalEncoderResolveQuerySet(enc,queries,0,samples*2,rb,0);
+        at1HalEncoderResolveTimestampPool(enc,queries,0,samples*2,rb,0);
         auto cmd=at1HalEncoderFinish(enc); assert(cmd); const auto producing=at1HalSubmit(queue,1,&cmd);
         assert(producing && at1HalDevicePoll(device,true,&producing));
         assert(at1HalBufferInvalidate(rb,0,bytes));
         const auto *ts=static_cast<const std::uint64_t*>(at1HalBufferHostPointer(rb)); assert(ts);
-        const auto ns=at1HalQueueGetTimestampPeriod(queue); assert(ns>0);
+        const auto ns=at1HalDeviceTimestampPeriod(queue); assert(ns>0);
         for (unsigned i=0;i<samples*2;i+=2) {
             assert(ts[i+1]>ts[i]); gpu_time.push_back(double(ts[i+1]-ts[i])*ns/1e6);
         }
         at1HalBufferRelease(rb);
-        at1HalCommandBufferRelease(cmd); at1HalEncoderRelease(enc); at1HalQuerySetRelease(queries);
+        at1HalCommandBufferRelease(cmd); at1HalEncoderRelease(enc); at1HalTimestampPoolRelease(queries);
     }
     for(auto [name,times]:{std::pair{"encode-submit",&host},std::pair{"through-fence",&completed},std::pair{"GPU",&gpu_time}}) {
         if (times->empty()) continue;

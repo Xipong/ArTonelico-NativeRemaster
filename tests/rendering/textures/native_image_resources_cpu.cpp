@@ -306,7 +306,7 @@ void at1HalTextureViewRelease(At1HalTextureView view) {
     at1HalTextureRelease(view->texture);
     delete view;
 }
-At1HalBool at1HalQueueWriteRgba8MipChain(At1HalDevice,At1HalTexture texture,
+At1HalBool at1HalUploadRgba8MipChain(At1HalDevice,At1HalTexture texture,
         std::uint32_t count,const At1HalRgba8MipData *mips) {
     check(count==texture->mips.size(),"native upload did not cover the mip chain");
     for(unsigned i=0;i<count;++i) {

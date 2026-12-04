@@ -16,15 +16,15 @@ void read(std::istream &input, T *data, std::size_t count) {
     require(bool(input.read(reinterpret_cast<char *>(data), count * sizeof(T))), "read texture fixture input");
 }
 
-Owned<At1HalBindGroup, at1HalBindGroupRelease> group(const Gpu &gpu,
-                                                        At1HalBindGroupLayout layout,
-                                                        const At1HalBindGroupEntry *entries,
+Owned<At1HalDescriptorSet, at1HalDescriptorSetRelease> group(const Gpu &gpu,
+                                                        At1HalDescriptorSetLayout layout,
+                                                        const At1HalDescriptorSetEntry *entries,
                                                         std::size_t count) {
-    auto desc = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+    auto desc = AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     desc.layout = layout;
     desc.entryCount = count;
     desc.entries = entries;
-    Owned<At1HalBindGroup, at1HalBindGroupRelease> result(at1HalDeviceCreateBindGroup(gpu.device.get(), &desc));
+    Owned<At1HalDescriptorSet, at1HalDescriptorSetRelease> result(at1HalDeviceCreateDescriptorSet(gpu.device.get(), &desc));
     require(bool(result), "bind texture fixture inputs");
     return result;
 }
@@ -73,8 +73,8 @@ int main(int argc, char **argv) try {
         hd->width=width;hd->height=height;hd->format=format;hd->blocks=std::move(image);
         const auto texture=decoded.acquire_replacement(hd,source_texture_has_alpha_test(setup.data()));
         require(texture && texture->view,"create sampled replacement texture view");
-        At1HalBindGroupEntry entries[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT,
-            AT1_HAL_BIND_GROUP_ENTRY_INIT};
+        At1HalDescriptorSetEntry entries[]{AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,
+            AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
         entries[0].binding=0;entries[0].buffer=setups.get();
         entries[1].binding=4;entries[1].textureView=texture->view;
         entries[2].binding=5;entries[2].sampler=decoded.sampler(setup.data());
@@ -83,7 +83,7 @@ int main(int argc, char **argv) try {
         const auto bytes = result.size() * sizeof(result[0]);
         const auto storage = gpu.buffer(bytes, At1HalBufferUsage_Storage | At1HalBufferUsage_CopySrc);
         const auto readback = gpu.buffer(bytes, At1HalBufferUsage_CopyDst, nullptr, At1HalMemory_Readback);
-        auto result_entry = AT1_HAL_BIND_GROUP_ENTRY_INIT;
+        auto result_entry = AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;
         result_entry.binding = 3;
         result_entry.buffer = storage.get();
         const auto results = group(gpu, output_layout, &result_entry, 1);
