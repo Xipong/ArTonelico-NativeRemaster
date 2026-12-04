@@ -79,6 +79,11 @@ impl EncoderState {
         let native = self.native.as_mut().unwrap();
         let key = Arc::as_ptr(buffer) as usize;
         if let Some(old) = native.buffers.get_mut(&key) {
+            if writes(old.last.access) && !writes(next.access) {
+                let boundary = buffer.boundary();
+                next.stage |= boundary.stage;
+                next.access |= boundary.access;
+            }
             if buffer_hazard(old.last, next) {
                 buffer_barrier(&self.raw, native.command, buffer, old.last, next);
             } else {
@@ -113,6 +118,11 @@ impl EncoderState {
                         first_stage: next.stage, last: entry }
                 });
                 let mut next = next;
+                if writes(old.last.access) && !writes(next.access) {
+                    let boundary = texture.boundary();
+                    next.stage |= boundary.stage;
+                    next.access |= boundary.access;
+                }
                 if image_hazard(old.last, next) {
                     texture_barrier(&self.raw, native.command, texture,
                         image_range(texture, mip, layer), old.last, next);
