@@ -24,6 +24,7 @@ struct Entry {
 // Mount only an installed .at1layout component roster. ISO/PAK parsing belongs
 // to the offline importer, not to the running game or a developer fallback.
 bool open(const std::string &path);
+bool open_installation(const std::string &directory);
 void close();
 bool is_open();
 void require_installed_game();
