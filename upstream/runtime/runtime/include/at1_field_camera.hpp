@@ -197,7 +197,9 @@ inline void publish(const Cpu &cpu,unsigned context,unsigned source,unsigned wor
     if(publication_serial==UINT64_MAX)return;
     value.sample=++publication_serial;
     value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
-    if(slot->camera.identity!=value.identity)slot->visual.reset();
+    // Rebinding the source within one render context is a discrete camera
+    // event. Keep its preceding coefficients until the new source activates.
+    if(slot->context!=context)slot->visual.reset();
     slot->context=context;slot->source=source;slot->camera=value;slot->lease.reset();
     slot->visual.publish(value);
 }
@@ -259,7 +261,7 @@ inline void publish_look_at(const Cpu &cpu) noexcept {
     if(publication_serial==UINT64_MAX)return;
     value.sample=++publication_serial;
     value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
-    if(slot->camera.identity!=value.identity)slot->visual.reset();
+    if(slot->context!=context)slot->visual.reset();
     slot->context=context;slot->source=source;slot->camera=value;slot->lease.reset();
     slot->visual.publish(value);
 }
@@ -288,7 +290,7 @@ inline Publication *hold_matrix_publication(unsigned context,const scene_source:
     if(!slot)for(auto &entry:cameras)if(!entry.context){slot=&entry;break;}
     if(!slot)slot=&cameras[next++%cameras.size()];
     value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
-    if(slot->camera.identity!=value.identity)slot->visual.reset();
+    if(slot->context!=context)slot->visual.reset();
     slot->context=context;slot->source=0;slot->camera=value;slot->lease.reset();
     slot->visual.publish(value,true);return slot;
 }
