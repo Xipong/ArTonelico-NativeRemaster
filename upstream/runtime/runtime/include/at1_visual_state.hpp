@@ -2,6 +2,7 @@
 
 #include "at1_scene_camera.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <memory>
 #include <optional>
@@ -22,13 +23,23 @@ inline constexpr std::int64_t tick_ns=scene_source::nominal_tick_ns;
 // The producer replaces an immutable coefficient lease. The render owner
 // acquires it once for a sample; it never observes mutable guest storage.
 template<class Value> class CoefficientChannel {
-    std::atomic<std::shared_ptr<const Value>> current_;
+    using Lease=std::shared_ptr<const Value>;
+#if defined(__cpp_lib_atomic_shared_ptr) && __cpp_lib_atomic_shared_ptr >= 201711L
+    std::atomic<Lease> current_;
+#else
+    // The pinned Windows libc++ provides the shared_ptr atomic operations,
+    // but not the C++20 atomic<shared_ptr> specialization.
+    Lease current_;
+#endif
 public:
-    void publish(std::shared_ptr<const Value> value) noexcept {
-        current_.store(std::move(value),std::memory_order_release);
+    CoefficientChannel()=default;
+    CoefficientChannel(const CoefficientChannel &)=delete;
+    CoefficientChannel &operator=(const CoefficientChannel &)=delete;
+    void publish(Lease value) noexcept {
+        std::atomic_store_explicit(&current_,std::move(value),std::memory_order_release);
     }
-    std::shared_ptr<const Value> lease() const noexcept {
-        return current_.load(std::memory_order_acquire);
+    Lease lease() const noexcept {
+        return std::atomic_load_explicit(&current_,std::memory_order_acquire);
     }
 };
 
