@@ -22,8 +22,8 @@ def test_effect_renderer_warmup(tmp_path):
         '-I', ENGINE / 'include', '-I', sdk / 'include', ROOT / 'tests/rendering/effects' / 'effect_renderer_vulkan.cpp',
         *(ENGINE / name for name in ('vulkan_effect.cpp', 'scene_renderer.cpp', 'vulkan_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'hse_geometry.cpp')),
         *(f'-Wl,--wrap=at1Hal{name}' for name in (
-            'DeviceCreateRenderPipeline', 'DeviceCreateTexture', 'TextureCreateView', 'QueueWriteTexture',
-            'EncoderBeginRenderPass', 'DeviceCreateBuffer', 'QueueWriteBuffer', 'RenderPassSetVertexBuffer',
+            'DeviceCreateRenderPipeline', 'DeviceCreateTexture', 'TextureCreateView', 'UploadTexture',
+            'EncoderBeginRenderPass', 'DeviceCreateBuffer', 'UploadBuffer', 'RenderPassSetVertexBuffer',
             'DeviceCreateDescriptorSet', 'DeviceGetLimits', 'BufferGetSize',
         )),
         f'-Wl,-rpath,{library.parent}', library, '-pthread', '-o', binary,
