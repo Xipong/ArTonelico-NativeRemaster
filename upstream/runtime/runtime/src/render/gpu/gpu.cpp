@@ -2386,6 +2386,7 @@ bool draw_battle_numbers(const State &state, const at1::battle_numbers::Draw &dr
     native_ui_bridge::Target target;
     try {
         if (!compose_battle_numbers(draw,*atlas->image,*atlas->palette,canvas)) return refuse("number-canvas");
+        canvas.visual_owner={at1::native_ui::VisualProducer::battle_numbers,draw.source_owner,draw.party_ordinal};
         if (!native_ui_bridge::admit(effective,canvas,target,reason)) return false;
     } catch (const std::bad_alloc &) { return refuse("number-allocation"); }
     // Every fallible source check is complete. The ordinary native canvas

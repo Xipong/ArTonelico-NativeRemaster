@@ -1467,6 +1467,7 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
         return false;
     }
     auto canvas = row->prepared;
+    canvas.visual_owner={ui::VisualProducer::texture_label,widget,0};
     canvas.x = int(fx / 16 - 1728);
     canvas.y = int(fy / 16 - 1824);
     geometry(at1::caption_geometry::Result::prepared);

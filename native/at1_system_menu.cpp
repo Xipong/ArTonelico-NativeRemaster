@@ -1191,6 +1191,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     const int canvas_y = is_root ? 0 : child_canvas_y;
     ui::Canvas canvas{origin_x,origin_y+canvas_y,wide_child ? wide_child_canvas_width : child_canvas_width,
                       is_root ? entry_plate.y+entry_plate.height : canvas_height,{},2};
+    canvas.visual_owner={ui::VisualProducer::system_menu,owner,is_root ? 0u : 1u};
     std::vector<ui::Quad> quads;
     const auto language = [] {
         std::lock_guard lock(pc_settings_text_mutex);
