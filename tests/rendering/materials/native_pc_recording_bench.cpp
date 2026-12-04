@@ -74,11 +74,16 @@ int recording_benchmark(int argc,char **argv) {
         const bool ok=frame.record_sample(next,{quarter,4},encoder,*output);
         const auto end=std::chrono::steady_clock::now();
         need(ok,"benchmark sample recording");
-        const auto us=std::chrono::duration<double,std::micro>(end-begin).count();
-        // Finish, submit and all GPU retirement are deliberately outside the
-        // timer, with one completed sample before admitting the next one.
-        submit(encoder);fence();
-        if(timed)std::printf("BENCH_RECORD index=%u quarter=%u us=%.3f\n",index,quarter,us);
+        // Measure the full CPU publication path as well as command recording:
+        // native resource publication can live in Finish. GPU retirement stays
+        // outside both timers, with one completed sample before the next one.
+        submit(encoder);
+        const auto submitted=std::chrono::steady_clock::now();
+        const auto record_us=std::chrono::duration<double,std::micro>(end-begin).count();
+        const auto finish_submit_us=std::chrono::duration<double,std::micro>(submitted-end).count();
+        fence();
+        if(timed)std::printf("BENCH_RECORD index=%u quarter=%u record_us=%.3f finish_submit_us=%.3f\n",
+            index,quarter,record_us,finish_submit_us);
     };
     for(unsigned i=0;i<warmup;++i)record(i,false);
     world_indirect_calls=world_indirect_capacity=0;
