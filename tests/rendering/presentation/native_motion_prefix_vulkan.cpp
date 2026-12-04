@@ -162,7 +162,7 @@ void native_depth_owner_fixture() {
         descriptor.depthStencilAttachment=&attachment;
         const auto pass=at1VkEncoderBeginRenderPass(encoder,&descriptor);
         need(pass,"clear canonical D32 without integer attachment");
-        at1VkRenderPassEnd(pass);at1VkRenderPassRelease(pass);
+        at1VkRenderPassEnd(pass);
     };
     const auto read=[&](At1VkEncoder encoder,SceneDepth &owner,At1VkTextureView floating) {
         owner.ensure_integer(encoder,width,height,floating);
@@ -336,7 +336,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         auto pass=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
         pass.colorAttachmentCount=2;pass.colorAttachments=colors;pass.depthStencilAttachment=&depth;
         const auto clear=at1VkEncoderBeginRenderPass(encoder,&pass);
-        at1VkRenderPassEnd(clear);at1VkRenderPassRelease(clear);
+        at1VkRenderPassEnd(clear);
         if(depth_format==0x32u || depth_format==0x3au)target->depth_owner->native_clear();
         SceneRenderPass world;
         SceneBindings bindings;
@@ -589,7 +589,7 @@ void partial_replay_snapshot_pixels() {
             pass_desc.colorAttachmentCount=2;pass_desc.colorAttachments=planes;
             const auto pass=at1VkEncoderBeginRenderPass(encoder,&pass_desc);
             need(pass,"write the reference color and exact Z planes");
-            at1VkRenderPassEnd(pass);at1VkRenderPassRelease(pass);
+            at1VkRenderPassEnd(pass);
         }
         const auto copy=[&](At1VkTexture src,At1VkTexture dst) {
             auto a=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,b=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
@@ -810,7 +810,7 @@ void split_z16s_seed_fixture() {
         depth.depthClearValue=float_z;
         auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;desc.depthStencilAttachment=&depth;
         const auto pass=at1VkEncoderBeginRenderPass(enc,&desc);
-        at1VkRenderPassEnd(pass);at1VkRenderPassRelease(pass);
+        at1VkRenderPassEnd(pass);
 
         LOp draw{};draw.picture_layout=layout;draw.motion_epoch=LV.motion_epoch;
         ++z.motion_revision;
@@ -893,7 +893,7 @@ void seed_pool_fixture() {
         z.depthClearValue=float(token&15)/16.f;
         desc.colorAttachments=cs; desc.colorAttachmentCount=2; desc.depthStencilAttachment=&z;
         const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
-        at1VkRenderPassEnd(pass); at1VkRenderPassRelease(pass);
+        at1VkRenderPassEnd(pass);
         live::LOp op{};
         op.g=&g; op.after=1; op.picture=token; op.picture_layout=layout;
         op.motion_epoch=live::LV.motion_epoch;

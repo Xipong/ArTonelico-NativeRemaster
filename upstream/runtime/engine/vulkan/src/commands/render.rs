@@ -22,7 +22,7 @@ struct VertexRange {
     offset: u64,
     size: u64,
 }
-struct RenderState {
+pub(super) struct RenderState {
     colors: [Option<ColorAttachment>; 8],
     color_count: usize,
     pad_colorless: bool,
@@ -49,13 +49,7 @@ struct RenderState {
     applied_sets: u64,
     vertices_dirty: u32,
     native_open: bool,
-    ended: bool,
 }
-pub(crate) struct RenderPass {
-    encoder: Arc<Encoder>,
-    state: UnsafeCell<RenderState>,
-}
-unsafe impl Sync for RenderPass {}
 fn load_op(value: u32) -> vk::AttachmentLoadOp {
     match value {
         At1VkLoadOp_Clear => vk::AttachmentLoadOp::CLEAR,
@@ -87,7 +81,7 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
     if handle.is_null() {
         return ptr::null_mut();
     }
-    let encoder = clone_handle::<Encoder, _>(handle);
+    let encoder = ref_handle::<Encoder, _>(handle);
     let Some(desc) = desc.as_ref() else {
         return ptr::null_mut();
     };
@@ -204,53 +198,49 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
             }
         }
     }
-    locked.active = true;
     locked.render_scope += 1;
     let scope = locked.render_scope;
     let dependencies = std::mem::take(&mut locked.native.as_mut().unwrap().resources);
     let pad_colorless = encoder.device.adapter.driver_id == vk::DriverId::MESA_LLVMPIPE;
-    arc_handle(Arc::new(RenderPass {
-        encoder,
-        state: UnsafeCell::new(RenderState {
-            colors,
-            color_count: desc.colorAttachmentCount,
-            pad_colorless,
-            depth,
+    *encoder.pass.get() = Some(RenderState {
+        colors,
+        color_count: desc.colorAttachmentCount,
+        pad_colorless,
+        depth,
+        extent,
+        samples,
+        timestamps: Timestamps::read(desc.timestampWrites),
+        pipeline: None,
+        sets: std::array::from_fn(|_| None),
+        vertices: std::array::from_fn(|_| None),
+        indirect: [None, None],
+        viewport: vk::Viewport {
+            x: 0.,
+            y: 0.,
+            width: extent.width as f32,
+            height: extent.height as f32,
+            min_depth: 0.,
+            max_depth: 1.,
+        },
+        scissor: vk::Rect2D {
+            offset: vk::Offset2D { x: 0, y: 0 },
             extent,
-            samples,
-            timestamps: Timestamps::read(desc.timestampWrites),
-            pipeline: None,
-            sets: std::array::from_fn(|_| None),
-            vertices: std::array::from_fn(|_| None),
-            indirect: [None, None],
-            viewport: vk::Viewport {
-                x: 0.,
-                y: 0.,
-                width: extent.width as f32,
-                height: extent.height as f32,
-                min_depth: 0.,
-                max_depth: 1.,
-            },
-            scissor: vk::Rect2D {
-                offset: vk::Offset2D { x: 0, y: 0 },
-                extent,
-            },
-            blend: [0.; 4],
-            stencil: 0,
-            dependencies,
-            scope,
-            resource_groups: 0,
-            resource_vertices: 0,
-            indirect_dirty: true,
-            pipeline_dirty: true,
-            material_dirty: true,
-            sets_dirty: 0,
-            applied_sets: 0,
-            vertices_dirty: u32::MAX,
-            native_open: false,
-            ended: false,
-        }),
-    }))
+        },
+        blend: [0.; 4],
+        stencil: 0,
+        dependencies,
+        scope,
+        resource_groups: 0,
+        resource_vertices: 0,
+        indirect_dirty: true,
+        pipeline_dirty: true,
+        material_dirty: true,
+        sets_dirty: 0,
+        applied_sets: 0,
+        vertices_dirty: u32::MAX,
+        native_open: false,
+    });
+    handle.cast()
 }
 unsafe fn with_render(
     handle: At1VkRenderPass,
@@ -259,11 +249,12 @@ unsafe fn with_render(
     if handle.is_null() {
         return;
     }
-    let pass = ref_handle::<RenderPass, _>(handle);
-    let encoder = pass.encoder.state_mut();
-    let state = &mut *pass.state.get();
-    if !state.ended && !encoder.failed {
-        operation(&pass.encoder.device, encoder, state);
+    let encoder = ref_handle::<Encoder, _>(handle);
+    let state = encoder.state_mut();
+    if let Some(pass) = (&mut *encoder.pass.get()).as_mut() {
+        if !state.failed {
+            operation(&encoder.device, state, pass);
+        }
     }
 }
 unsafe fn set_pipeline(
@@ -1104,44 +1095,17 @@ pub unsafe extern "C" fn at1VkRenderPassEnd(h: At1VkRenderPass) {
     if h.is_null() {
         return;
     }
-    let pass = ref_handle::<RenderPass, _>(h);
-    let encoder = pass.encoder.state_mut();
-    let state = &mut *pass.state.get();
-    if state.ended {
+    let owner = ref_handle::<Encoder, _>(h);
+    let Some(mut pass) = (*owner.pass.get()).take() else {
         return;
-    }
-    if state.native_open || (!encoder.failed && state.begin_native(encoder)) {
+    };
+    let encoder = owner.state_mut();
+    if pass.native_open || (!encoder.failed && pass.begin_native(encoder)) {
         encoder.raw.cmd_end_rendering(encoder.command());
-        state.native_open = false;
-        if let Some(t) = &state.timestamps {
-            t.write_end(&encoder);
+        if let Some(timestamps) = &pass.timestamps {
+            timestamps.write_end(encoder);
         }
     }
-    state.dependencies.clear();
-    encoder.native.as_mut().unwrap().resources = std::mem::take(&mut state.dependencies);
-    state.ended = true;
-    encoder.active = false;
-}
-impl Drop for RenderPass {
-    fn drop(&mut self) {
-        let encoder = unsafe { self.encoder.state_mut() };
-        let state = self.state.get_mut();
-        if !state.ended {
-            if state.native_open {
-                unsafe {
-                    encoder.raw.cmd_end_rendering(encoder.command());
-                }
-            }
-            state.dependencies.clear();
-            if let Some(native) = &mut encoder.native {
-                native.resources = std::mem::take(&mut state.dependencies);
-            }
-            encoder.failed = true;
-            encoder.active = false;
-        }
-    }
-}
-#[no_mangle]
-pub unsafe extern "C" fn at1VkRenderPassRelease(h: At1VkRenderPass) {
-    release::<RenderPass, _>(h);
+    pass.dependencies.clear();
+    encoder.native.as_mut().unwrap().resources = pass.dependencies;
 }

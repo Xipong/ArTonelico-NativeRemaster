@@ -156,7 +156,6 @@ int main(int argc, char **argv) {
             draw(rect.x, rect.y, rect.width, rect.height, scene_group);
             draw(4, 6, 11, 9, marker_group); // post-scene overlay marker in a bar, not in source pixels
             at1VkRenderPassEnd(render);
-            at1VkRenderPassRelease(render);
             if (capture.armed()) capture.encode(device, encoder, image.texture, frame, blit, limits.maxBufferSize);
             auto cmd = at1VkEncoderFinish(encoder);
             const auto submission=at1VkSubmit(device, 1, &cmd);

@@ -36,7 +36,7 @@ void render_quads(At1VkDevice dev,At1VkDevice queue,std::span<const author::Grou
         auto pass=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
         pass.colorAttachmentCount=1; pass.colorAttachments=&ca; pass.depthStencilAttachment=&da;
         const auto clear=at1VkEncoderBeginRenderPass(enc,&pass); assert(clear);
-        at1VkRenderPassEnd(clear); at1VkRenderPassRelease(clear);
+        at1VkRenderPassEnd(clear);
         draw(enc);
         auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture=color;
         auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT; dst.buffer=rb; dst.layout.bytesPerRow=pitch;

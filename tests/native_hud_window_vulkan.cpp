@@ -134,10 +134,10 @@ std::uint64_t render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
     rd.colorAttachmentCount=1;
     rd.colorAttachments=&attachment;
     {
-        auto pass=own<at1VkRenderPassRelease>(at1VkEncoderBeginRenderPass(encoder.get(),&rd));
+        const auto pass=at1VkEncoderBeginRenderPass(encoder.get(),&rd);
         fixture::check(bool(pass),"offscreen pass");
-        const auto receipts=encode_window_ui(pass.get(),window,{x,y,w,h},nullptr);
-        at1VkRenderPassEnd(pass.get());
+        const auto receipts=encode_window_ui(pass,window,{x,y,w,h},nullptr);
+        at1VkRenderPassEnd(pass);
         const auto &hud=receipts[unsigned(at1::window_ui::Layer::hud)];
         fixture::check(!at1::window_ui::presented(11,41,7,at1::window_ui::Layer::hud),"encode forged a surface receipt");
         if(hud.frame)fixture::check(hud.frame==frame && hud.revision==41 && hud.owner_epoch==(frame==12?8u:7u) &&

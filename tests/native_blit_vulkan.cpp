@@ -136,15 +136,14 @@ struct BlitProbe {
         desc.colorAttachments = &color;
         desc.colorAttachmentCount = 1;
         {
-            Owned<At1VkRenderPass, at1VkRenderPassRelease> pass(
-                at1VkEncoderBeginRenderPass(encoder.get(), &desc));
+            const auto pass = at1VkEncoderBeginRenderPass(encoder.get(), &desc);
             require(bool(pass), "begin blit pass");
-            at1VkRenderPassSetPipeline(pass.get(), pipeline.get());
-            at1VkRenderPassSetDescriptorSet(pass.get(), 0, group.get(), 0, nullptr);
+            at1VkRenderPassSetPipeline(pass, pipeline.get());
+            at1VkRenderPassSetDescriptorSet(pass, 0, group.get(), 0, nullptr);
             if (scissor)
-                at1VkRenderPassSetScissorRect(pass.get(), scissor[0], scissor[1], scissor[2], scissor[3]);
-            at1VkRenderPassDraw(pass.get(), 3, 1, 0, 0);
-            at1VkRenderPassEnd(pass.get());
+                at1VkRenderPassSetScissorRect(pass, scissor[0], scissor[1], scissor[2], scissor[3]);
+            at1VkRenderPassDraw(pass, 3, 1, 0, 0);
+            at1VkRenderPassEnd(pass);
         }
 
         const std::uint32_t row = w * 4;

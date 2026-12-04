@@ -1148,7 +1148,7 @@ mod tests {
             first_instance: u32,
         );
         fn at1VkRenderPassEnd(pass: At1VkRenderPass);
-        fn at1VkRenderPassRelease(pass: At1VkRenderPass);
+
         fn at1VkEncoderCopyBufferToBuffer(
             encoder: At1VkEncoder,
             source: At1VkBuffer,
@@ -1489,7 +1489,6 @@ mod tests {
             at1VkRenderPassSetPipeline(pass, pipeline);
             at1VkRenderPassDraw(pass, 3, 1, 0, 0);
             at1VkRenderPassEnd(pass);
-            at1VkRenderPassRelease(pass);
             at1VkEncoderCopyTextureToBuffer(
                 encoder,
                 &At1VkTexelCopyTextureInfo {

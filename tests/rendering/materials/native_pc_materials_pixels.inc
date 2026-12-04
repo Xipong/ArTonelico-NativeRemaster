@@ -58,7 +58,7 @@ void clear(At1VkEncoder encoder,live::Gen &target,unsigned color=background) {
     desc.colorAttachments=colors.data();desc.colorAttachmentCount=count;desc.depthStencilAttachment=&depth;
     auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
     need(pass,"clear PC material target");
-    at1VkRenderPassEnd(pass);at1VkRenderPassRelease(pass);
+    at1VkRenderPassEnd(pass);
     target.depth_owner->native_clear();
 }
 Pixels read(At1VkEncoder encoder,At1VkTexture color,At1VkTexture depth,

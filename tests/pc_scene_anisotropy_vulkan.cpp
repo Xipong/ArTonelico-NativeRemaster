@@ -216,7 +216,7 @@ int main(int argc, char **argv) try {
         check(data,"readback pointer");
         for(unsigned y=0;y<side;++y)output.write(data+y*row,side*4);
         at1VkCommandBufferRelease(command);
-        at1VkRenderPassRelease(pass); at1VkEncoderRelease(encoder);
+        at1VkEncoderRelease(encoder);
         at1VkDescriptorSetRelease(case_group);
         at1VkSamplerRelease(bindings[4].sampler);
         at1VkTextureViewRelease(bindings[3].textureView);

@@ -7158,7 +7158,6 @@ void record_field_gather(At1VkEncoder enc,At1VkRenderPassDescriptor rd,At1VkDesc
         commands.draw(item.vertices,item.first,i);
     }
     at1VkRenderPassEnd(pass);
-    at1VkRenderPassRelease(pass);
 }
 
 void record_field_resolve(At1VkEncoder enc,At1VkRenderPassDescriptor rd,At1VkDescriptorSet metadata,
@@ -7186,7 +7185,6 @@ void record_field_resolve(At1VkEncoder enc,At1VkRenderPassDescriptor rd,At1VkDes
         commands.draw(3,0);
     }
     at1VkRenderPassEnd(pass);
-    at1VkRenderPassRelease(pass);
 }
 
 } // namespace
@@ -8323,8 +8321,7 @@ class SceneRenderPass {
     void end_pass(unsigned reasons=world_split_order) {
         if (!pass_) return;
         if (draw_audit_) draw_audit_->frontier(reasons);
-        at1VkRenderPassEnd(pass_);
-        at1VkRenderPassRelease(std::exchange(pass_,nullptr));
+        at1VkRenderPassEnd(std::exchange(pass_,nullptr));
         commands_.reset();
         pass_encoder_=nullptr;
         ordered_targets_=nullptr;
@@ -9685,7 +9682,7 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
     if(known.float_known) desc.depthStencilAttachment=&depth;
     const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
     if(!pass) return false;
-    at1VkRenderPassEnd(pass);at1VkRenderPassRelease(pass);
+    at1VkRenderPassEnd(pass);
     return true;
 }
 
@@ -9774,7 +9771,7 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
         return at1VkEncoderBeginRenderPass(encoder,&desc);
     };
     const auto end_pass=[](At1VkRenderPass &rp) {
-        if (rp) { at1VkRenderPassEnd(rp); at1VkRenderPassRelease(rp); rp=nullptr; }
+        if (rp) { at1VkRenderPassEnd(rp); rp=nullptr; }
     };
 
     const auto copy_box=[&](At1VkTexture src,At1VkTexture dst,Box box,At1VkTextureAspect aspect) {
@@ -11298,7 +11295,6 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,At1VkDescriptorSet scene_d
                 draw(pipeline,look,false,false,r.first_vertex,vertices);
             }
             at1VkRenderPassEnd(rp);
-            at1VkRenderPassRelease(rp);
             }
             {
                 unsigned slot=0;

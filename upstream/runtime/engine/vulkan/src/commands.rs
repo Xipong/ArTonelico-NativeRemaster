@@ -191,7 +191,6 @@ struct EncoderState {
     native: Option<PooledEncoder>,
     recycle: EncoderPool,
     raw: ash::Device,
-    active: bool,
     failed: bool,
     render_scope: u64,
 }
@@ -199,6 +198,7 @@ struct EncoderState {
 /// Like VkCommandPool, its mutation is externally synchronized.
 pub(crate) struct Encoder {
     state: UnsafeCell<EncoderState>,
+    pass: UnsafeCell<Option<render::RenderState>>,
     device: Arc<Device>,
 }
 impl Drop for EncoderState {

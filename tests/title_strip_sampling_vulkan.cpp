@@ -216,17 +216,16 @@ struct Probe {
         desc.colorAttachmentCount = attachments.size();
         desc.colorAttachments = attachments.data();
         {
-            const Owned<At1VkRenderPass, at1VkRenderPassRelease> pass(
-                at1VkEncoderBeginRenderPass(encoder.get(), &desc));
+            const auto pass = at1VkEncoderBeginRenderPass(encoder.get(), &desc);
             require(bool(pass), "begin scene render pass");
-            at1VkRenderPassSetPipeline(pass.get(), pipeline.get());
-            if (clipped) at1VkRenderPassSetScissorRect(pass.get(), 17*2, 5*2, (612-17)*2, (443-5)*2);
-            at1VkRenderPassSetVertexBuffer(pass.get(), 0, vertex.get(), 0, AT1_VK_WHOLE_SIZE);
+            at1VkRenderPassSetPipeline(pass, pipeline.get());
+            if (clipped) at1VkRenderPassSetScissorRect(pass, 17*2, 5*2, (612-17)*2, (443-5)*2);
+            at1VkRenderPassSetVertexBuffer(pass, 0, vertex.get(), 0, AT1_VK_WHOLE_SIZE);
             for (unsigned strip = 0; strip < strips; ++strip) {
-                at1VkRenderPassSetDescriptorSet(pass.get(), 0, groups[strip].get(), 0, nullptr);
-                at1VkRenderPassDraw(pass.get(), 6, 1, strip * 6, 0);
+                at1VkRenderPassSetDescriptorSet(pass, 0, groups[strip].get(), 0, nullptr);
+                at1VkRenderPassDraw(pass, 6, 1, strip * 6, 0);
             }
-            at1VkRenderPassEnd(pass.get());
+            at1VkRenderPassEnd(pass);
         }
         std::vector<U32> output(std::size_t(width) * height);
         gpu.read_texture(encoder.get(), color.get(), width, height, reinterpret_cast<std::uint8_t *>(output.data()));

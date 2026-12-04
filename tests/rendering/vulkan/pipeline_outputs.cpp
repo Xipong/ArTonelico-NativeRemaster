@@ -180,7 +180,7 @@ void color_output(bool dual,unsigned vertex_slot=0){
     // Slot 1 leaves slot 0 entirely unbound: an unused layout must not collapse
     // the authored slot numbers or require a dummy GPU buffer.
     at1VkRenderPassSetVertexBuffer(pass,vertex_slot,vertex,0,AT1_VK_WHOLE_SIZE);at1VkRenderPassDraw(pass,3,1,3,5);
-    at1VkRenderPassEnd(pass);at1VkRenderPassRelease(pass);
+    at1VkRenderPassEnd(pass);
     // Commands retain every referenced object after public handles disappear.
     at1VkRenderPipelineRelease(render);at1VkDescriptorSetRelease(group);at1VkBufferRelease(vertex);at1VkTextureViewRelease(view);
     auto pixels=readback(encoder,target);
@@ -201,7 +201,7 @@ void blend_default(){
         at1VkRenderPassSetPipeline(pass,render);at1VkRenderPassSetDescriptorSet(pass,0,group,0,nullptr);
         if(index==0){const At1VkColor constant{1,1,1,1};at1VkRenderPassSetBlendConstant(pass,&constant);}
         at1VkRenderPassSetVertexBuffer(pass,0,vertex,0,AT1_VK_WHOLE_SIZE);at1VkRenderPassDraw(pass,3,1,3,5);
-        at1VkRenderPassEnd(pass);at1VkRenderPassRelease(pass);
+        at1VkRenderPassEnd(pass);
     }
     at1VkRenderPipelineRelease(render);at1VkDescriptorSetRelease(group);at1VkBufferRelease(vertex);at1VkTextureViewRelease(view);
     const Pixel blue{0,0,255,255};for(auto pixel:readback(encoder,target))assert(pixel==blue);
@@ -225,7 +225,7 @@ override alpha:f32=0.0;
     auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;desc.colorAttachmentCount=1;desc.colorAttachments=&color;
     auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);assert(pass);
     at1VkRenderPassSetPipeline(pass,render);at1VkRenderPassSetVertexBuffer(pass,0,vertex,0,AT1_VK_WHOLE_SIZE);at1VkRenderPassDraw(pass,3,1,3,5);
-    at1VkRenderPassEnd(pass);at1VkRenderPassRelease(pass);
+    at1VkRenderPassEnd(pass);
     at1VkRenderPipelineRelease(render);at1VkBufferRelease(vertex);at1VkTextureViewRelease(view);
     const Pixel red{255,0,0,255};for(auto pixel:readback(encoder,target))assert(pixel==red);
     std::puts("PASS independent vertex/fragment override values by name and numeric ID");
@@ -290,7 +290,7 @@ struct Out { @builtin(position) position:vec4f, @location(0) @interpolate(flat) 
         pass_desc.colorAttachmentCount = 1;pass_desc.colorAttachments = &color;
         const auto pass = at1VkEncoderBeginRenderPass(encoder, &pass_desc);assert(pass);
         at1VkRenderPassSetPipeline(pass, pipelines[i]);at1VkRenderPassDraw(pass, 3, 1, 0, 0);
-        at1VkRenderPassEnd(pass);at1VkRenderPassRelease(pass);
+        at1VkRenderPassEnd(pass);
         at1VkRenderPipelineRelease(pipelines[i]);at1VkTextureViewRelease(view);
         for (const auto pixel : readback(encoder, target)) assert(pixel == variants[i].expected);
     }
@@ -310,13 +310,13 @@ void stencil_output(bool default_reference=false){
     at1VkRenderPassSetPipeline(pass,write);at1VkRenderPassSetDescriptorSet(pass,0,group,0,nullptr);at1VkRenderPassSetStencilReference(pass,3);
     at1VkRenderPassSetScissorRect(pass,0,0,width/2,height);at1VkRenderPassSetVertexBuffer(pass,0,vertex,0,AT1_VK_WHOLE_SIZE);at1VkRenderPassDraw(pass,3,1,3,5);
     if(default_reference){
-        at1VkRenderPassEnd(pass);at1VkRenderPassRelease(pass);
+        at1VkRenderPassEnd(pass);
         color.loadOp=At1VkLoadOp_Load;ds.depthLoadOp=At1VkLoadOp_Load;ds.stencilLoadOp=At1VkLoadOp_Load;
         pass=at1VkEncoderBeginRenderPass(encoder,&desc);assert(pass);
         at1VkRenderPassSetVertexBuffer(pass,0,vertex,0,AT1_VK_WHOLE_SIZE);
     }
     at1VkRenderPassSetPipeline(pass,test);at1VkRenderPassSetDescriptorSet(pass,0,checked,0,nullptr);at1VkRenderPassSetScissorRect(pass,0,0,width,height);at1VkRenderPassDraw(pass,3,1,3,5);
-    at1VkRenderPassEnd(pass);at1VkRenderPassRelease(pass);
+    at1VkRenderPassEnd(pass);
     at1VkRenderPipelineRelease(write);at1VkRenderPipelineRelease(test);at1VkDescriptorSetRelease(group);at1VkDescriptorSetRelease(checked);at1VkBufferRelease(vertex);at1VkTextureViewRelease(view);at1VkTextureViewRelease(depth_view);at1VkTextureRelease(depth);
     auto pixels=readback(encoder,target);
     for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)assert(pixels[y*width+x]==((x<width/2)!=default_reference?Pixel{0,255,0,255}:Pixel{0,0,255,255}));
@@ -379,19 +379,19 @@ struct Result { @location(0) color:vec4f, @location(1) integer:u32, @builtin(fra
     auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);assert(pass);
     at1VkRenderPassSetScissorRect(pass,0,0,width/2,height);
     at1VkRenderPassSetPipeline(pass,color_pipeline);at1VkRenderPassDraw(pass,3,1,0,0);
-    at1VkRenderPassEnd(pass);at1VkRenderPassRelease(pass);
+    at1VkRenderPassEnd(pass);
     depth_attachment.depthLoadOp=At1VkLoadOp_Load;
     if(authored){
         desc.colorAttachmentCount=0;desc.colorAttachments=nullptr;
         pass=at1VkEncoderBeginRenderPass(encoder,&desc);assert(pass);
         at1VkRenderPassSetPipeline(pass,depth_pipeline);at1VkRenderPassDraw(pass,3,1,0,0);
-        at1VkRenderPassEnd(pass);at1VkRenderPassRelease(pass);
+        at1VkRenderPassEnd(pass);
     }
     desc.colorAttachmentCount=2;desc.colorAttachments=colors;
     pass=at1VkEncoderBeginRenderPass(encoder,&desc);assert(pass);
     at1VkRenderPassSetScissorRect(pass,width/2,0,width/2,height);
     at1VkRenderPassSetPipeline(pass,color_pipeline);at1VkRenderPassDraw(pass,3,1,0,0);
-    at1VkRenderPassEnd(pass);at1VkRenderPassRelease(pass);
+    at1VkRenderPassEnd(pass);
     at1VkTextureViewRelease(color_view);at1VkTextureViewRelease(integer_view);at1VkTextureViewRelease(depth_view);
     at1VkRenderPipelineRelease(color_pipeline);at1VkRenderPipelineRelease(depth_pipeline);
     const auto word=[](const Pixel &pixel){unsigned value;std::memcpy(&value,pixel.data(),4);return value;};
@@ -425,7 +425,6 @@ void color_pass(At1VkEncoder encoder, At1VkTextureView target, At1VkLoadOp load,
     auto pass = at1VkEncoderBeginRenderPass(encoder, &desc);
     assert(pass);
     at1VkRenderPassEnd(pass);
-    at1VkRenderPassRelease(pass);
 }
 
 void integer_clear_output(At1VkTextureFormat format, unsigned channels) {
@@ -482,7 +481,6 @@ void partial_depth_clear(bool separate_encoders) {
     auto pass = at1VkEncoderBeginRenderPass(encoder, &desc);
     assert(pass);
     at1VkRenderPassEnd(pass);
-    at1VkRenderPassRelease(pass);
     if (separate_encoders) {
         submit(encoder);
         encoder = at1VkBeginEncoding(device);
@@ -509,7 +507,6 @@ void partial_depth_clear(bool separate_encoders) {
     pass = at1VkEncoderBeginRenderPass(encoder, &desc);
     assert(pass);
     at1VkRenderPassEnd(pass);
-    at1VkRenderPassRelease(pass);
     at1VkTextureViewRelease(small_view);
     at1VkTextureRelease(small);
     at1VkTextureViewRelease(depth_view);
@@ -559,7 +556,6 @@ void partial_resolve_output() {
     auto pass = at1VkEncoderBeginRenderPass(encoder, &desc);
     assert(pass);
     at1VkRenderPassEnd(pass);
-    at1VkRenderPassRelease(pass);
     at1VkTextureViewRelease(small_view);
     at1VkTextureRelease(small);
     at1VkTextureViewRelease(view);
@@ -733,7 +729,6 @@ void dynamic_binding_lifetime() {
         at1VkRenderPassDrawWithState(pass, &draw, 3, 1, 0, 0);
     }
     at1VkRenderPassEnd(pass);
-    at1VkRenderPassRelease(pass);
     for (auto render : pipelines) at1VkRenderPipelineRelease(render);
     for (auto group : groups) at1VkDescriptorSetRelease(group);
     at1VkTextureViewRelease(view);
@@ -854,7 +849,6 @@ fn read_color(p: vec2i) -> vec4f { return textureLoad(color_input, p, 0); }
     draw.scissor[0] = width / 2;
     at1VkRenderPassDrawWithState(pass, &draw, 3, 1, 0, 0);
     at1VkRenderPassEnd(pass);
-    at1VkRenderPassRelease(pass);
     at1VkRenderPipelineRelease(render);
     at1VkDescriptorSetRelease(group);
     at1VkDescriptorSetRelease(second_group);

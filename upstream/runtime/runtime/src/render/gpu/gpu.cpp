@@ -1502,7 +1502,6 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,At1V
         at1VkRenderPassDraw(rp, 3, 1, 0, 0);
     }
     at1VkRenderPassEnd(rp);
-    at1VkRenderPassRelease(rp);
     content_key=content_key && window_content && (!overlay_drawn || g_overlay.content_key) ? content.key() : 0;
     if (&picture==&g_picture && g_present_capture.armed())
         g_present_capture.encode(g_device,enc,present_texture,picture.capture_frame,words,g_video_limits.maxBufferSize);

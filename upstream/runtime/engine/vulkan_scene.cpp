@@ -75,7 +75,6 @@ bool Painter::encode_validated_passes(At1VkEncoder encoder, Streams streams,
         DrawState state;
         record_draws(render,streams,size,entry.draws,state);
         at1VkRenderPassEnd(render);
-        at1VkRenderPassRelease(render);
     }
     return true;
 }
@@ -119,7 +118,6 @@ bool Painter::encode_recordings(At1VkEncoder encoder,std::span<const RecordingVi
     const auto close=[&] {
         if (!render || scene_pass) return;
         at1VkRenderPassEnd(render);
-        at1VkRenderPassRelease(render);
         render=nullptr;
     };
     for (const auto &r:ordered) for (const auto &entry:r.passes) {

@@ -1244,6 +1244,7 @@ void at1VkEncoderInsertDebugMarker(At1VkEncoder encoder, At1VkStringView label);
  * outputs before opening it. Storage writes within a scope must be independent
  * or explicitly ordered by the shader's native interlock; dependencies between
  * separate draws belong at an explicit scope boundary. */
+/* The pass borrows its encoder until End. Releasing the encoder cancels unfinished recording. */
 At1VkRenderPass at1VkEncoderBeginRenderPass(At1VkEncoder commandEncoder, At1VkRenderPassDescriptor const * descriptor);
 void at1VkEncoderClearBuffer(At1VkEncoder commandEncoder, At1VkBuffer buffer, uint64_t offset, uint64_t size);
 /* A native Upload page has one recording/submission owner. Reservation returns
@@ -1316,7 +1317,7 @@ void at1VkRenderPassSetScissorRect(At1VkRenderPass renderPassEncoder, uint32_t x
 void at1VkRenderPassSetStencilReference(At1VkRenderPass renderPassEncoder, uint32_t reference);
 void at1VkRenderPassSetVertexBuffer(At1VkRenderPass renderPassEncoder, uint32_t slot, At1VkBuffer buffer, uint64_t offset, uint64_t size);
 void at1VkRenderPassSetViewport(At1VkRenderPass renderPassEncoder, float x, float y, float width, float height, float minDepth, float maxDepth);
-void at1VkRenderPassRelease(At1VkRenderPass renderPassEncoder);
+
 void at1VkRenderPipelineAddRef(At1VkRenderPipeline renderPipeline);
 void at1VkRenderPipelineRelease(At1VkRenderPipeline renderPipeline);
 void at1VkSamplerRelease(At1VkSampler sampler);

@@ -288,7 +288,7 @@ int authored_capacity(unsigned limit) {
     auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
     desc.colorAttachmentCount=1; desc.colorAttachments=&color;
     const auto observer=at1VkEncoderBeginRenderPass(encoder,&desc);
-    at1VkRenderPassEnd(observer); at1VkRenderPassRelease(observer);
+    at1VkRenderPassEnd(observer);
 
     hw::scene_encode(encoder,2,nullptr);
     need(calls==unsigned(expanded),"lost callback at the requested boundary");

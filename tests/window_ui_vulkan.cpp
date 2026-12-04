@@ -110,15 +110,14 @@ struct WindowProbe {
         pass_desc.colorAttachmentCount = 1;
         pass_desc.colorAttachments = &color;
         {
-            const Owned<At1VkRenderPass, at1VkRenderPassRelease> pass(
-                at1VkEncoderBeginRenderPass(encoder.get(), &pass_desc));
+            const auto pass = at1VkEncoderBeginRenderPass(encoder.get(), &pass_desc);
             require(bool(pass), "window UI render pass");
-            at1VkRenderPassSetPipeline(pass.get(), render);
-            at1VkRenderPassSetDescriptorSet(pass.get(), 0, group.get(), 0, nullptr);
+            at1VkRenderPassSetPipeline(pass, render);
+            at1VkRenderPassSetDescriptorSet(pass, 0, group.get(), 0, nullptr);
             if (scissor)
-                at1VkRenderPassSetScissorRect(pass.get(), scissor[0], scissor[1], scissor[2], scissor[3]);
-            at1VkRenderPassDraw(pass.get(), 6, draw_bytes / draw_size, 0, first_instance);
-            at1VkRenderPassEnd(pass.get());
+                at1VkRenderPassSetScissorRect(pass, scissor[0], scissor[1], scissor[2], scissor[3]);
+            at1VkRenderPassDraw(pass, 6, draw_bytes / draw_size, 0, first_instance);
+            at1VkRenderPassEnd(pass);
         }
         gpu.read_texture(encoder.get(), target.get(), width, height, out);
     }

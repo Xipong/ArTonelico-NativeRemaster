@@ -279,7 +279,7 @@ void run_z(const char *output,bool z16) {
                 at1VkRenderPassSetScissorRect(pass,0,0,w,24); // preserve saturated raw Z below the cut
                 at1VkRenderPassSetPipeline(pass,author.pipeline);
                 at1VkRenderPassDraw(pass,3,1,0,0);
-                at1VkRenderPassEnd(pass); at1VkRenderPassRelease(pass);
+                at1VkRenderPassEnd(pass);
             },hw::SceneDepthAccess::may_write),"ordered off-grid authored depth");
         }
         record(sequence[i],i,z16);

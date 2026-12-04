@@ -168,7 +168,7 @@ void native_surface_capture_pixels() {
         depth_attachment.depthStoreOp=At1VkStoreOp_Store;depth_attachment.depthClearValue=.375f;
         auto depth_descriptor=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;depth_descriptor.depthStencilAttachment=&depth_attachment;
         const auto depth_pass=at1VkEncoderBeginRenderPass(depth_encoder,&depth_descriptor);
-        at1VkRenderPassEnd(depth_pass);at1VkRenderPassRelease(depth_pass);
+        at1VkRenderPassEnd(depth_pass);
         const auto depth_command=at1VkEncoderFinish(depth_encoder);
         need(depth_command && at1VkSubmit(g_device,1,&depth_command),"seed independent native float depth");
         at1VkCommandBufferRelease(depth_command);at1VkEncoderRelease(depth_encoder);

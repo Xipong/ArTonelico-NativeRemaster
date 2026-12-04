@@ -169,7 +169,6 @@ void repeated_visual_output(At1VkDevice device) {
             auto pass=at1VkEncoderBeginRenderPass(encoder,&pass_info);
             if (!pass) return false;
             at1VkRenderPassEnd(pass);
-            at1VkRenderPassRelease(pass);
             return true;
         }
     };

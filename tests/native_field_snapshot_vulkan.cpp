@@ -41,7 +41,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
         depth.depthClearValue=authored_z;
         auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT; desc.depthStencilAttachment=&depth;
         auto pass=at1VkEncoderBeginRenderPass(enc,&desc);
-        at1VkRenderPassEnd(pass); at1VkRenderPassRelease(pass);
+        at1VkRenderPassEnd(pass);
     },hw::SceneDepthAccess::may_write),"off-grid authored depth invalidation");
 
     auto draw_state=state0;

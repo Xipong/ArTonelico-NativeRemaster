@@ -293,10 +293,10 @@ static void attachments(Context &c) {
     auto da=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;da.view=dv;da.depthLoadOp=At1VkLoadOp_Clear;da.depthStoreOp=At1VkStoreOp_Store;da.depthClearValue=0.75f;
     auto pd=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;pd.colorAttachmentCount=1;pd.colorAttachments=&ca;pd.depthStencilAttachment=&da;
     da.depthClearValue=0.25f;
-    auto pass=at1VkEncoderBeginRenderPass(e,&pd);at1VkRenderPassEnd(pass);at1VkRenderPassRelease(pass);
+    auto pass=at1VkEncoderBeginRenderPass(e,&pd);at1VkRenderPassEnd(pass);
     copy_read(c,e,depth,b,0);
     da.depthClearValue=0.75f;
-    pass=at1VkEncoderBeginRenderPass(e,&pd);at1VkRenderPassEnd(pass);at1VkRenderPassRelease(pass);
+    pass=at1VkEncoderBeginRenderPass(e,&pd);at1VkRenderPassEnd(pass);
     copy_read(c,e,color,b,1024);copy_read(c,e,depth,b,2048);
     auto command=c.finish(e);at1VkTextureViewRelease(cv);at1VkTextureViewRelease(dv);at1VkTextureRelease(color);at1VkTextureRelease(depth);const auto producing=c.submit(command);
     const auto data=c.read(b,3072,producing);
@@ -631,7 +631,6 @@ static void surface_acquisition(Context &c, const X11Window &x11) {
     const auto pass=at1VkEncoderBeginRenderPass(e,&pass_desc);
     require(pass, "record swapchain clear");
     at1VkRenderPassEnd(pass);
-    at1VkRenderPassRelease(pass);
     // A second independently recorded list must load the first list's color,
     // rather than discarding it by entering from UNDEFINED again.
     const auto first=c.finish(e);
@@ -640,7 +639,6 @@ static void surface_acquisition(Context &c, const X11Window &x11) {
     const auto load=at1VkEncoderBeginRenderPass(second_encoder,&pass_desc);
     require(load,"record independent swapchain load");
     at1VkRenderPassEnd(load);
-    at1VkRenderPassRelease(load);
     At1VkBuffer output=nullptr;
     if (copy_src) {
         output=c.buffer(std::uint64_t(at1VkTextureGetWidth(shown))*at1VkTextureGetHeight(shown)*4,

@@ -1576,7 +1576,7 @@ mod tests {
             desc: *const At1VkRenderPassDescriptor,
         ) -> At1VkRenderPass;
         fn at1VkRenderPassEnd(pass: At1VkRenderPass);
-        fn at1VkRenderPassRelease(pass: At1VkRenderPass);
+
         fn at1VkEncoderFinish(
             encoder: At1VkEncoder) -> At1VkCommandBuffer;
         fn at1VkEncoderRelease(encoder: At1VkEncoder);
@@ -1759,7 +1759,6 @@ mod tests {
         );
         assert!(!pass.is_null());
         at1VkRenderPassEnd(pass);
-        at1VkRenderPassRelease(pass);
         let command = at1VkEncoderFinish(encoder);
         assert!(!command.is_null());
         let submitted = at1VkSubmit(queue, 1, &command);

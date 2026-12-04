@@ -122,7 +122,7 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
         at1VkRenderPassSetDescriptorSet(pass,0,group,0,nullptr);
         draw_trace::direct_draw();
         at1VkRenderPassDraw(pass,3,1,0,0);
-        at1VkRenderPassEnd(pass);at1VkRenderPassRelease(pass);at1VkDescriptorSetRelease(group);
+        at1VkRenderPassEnd(pass);at1VkDescriptorSetRelease(group);
     }
     At1VkRenderPipeline create_pipeline(At1VkRenderPipelineDescriptor &descriptor,
             std::span<const At1VkDescriptorSetLayoutEntry> entries,At1VkDescriptorSetLayout &bindings) {
@@ -295,7 +295,7 @@ public:
         at1VkRenderPassSetDescriptorSet(pass,0,group,0,nullptr);
         draw_trace::direct_draw();
         at1VkRenderPassDraw(pass,3,1,0,0);
-        at1VkRenderPassEnd(pass);at1VkRenderPassRelease(pass);at1VkDescriptorSetRelease(group);
+        at1VkRenderPassEnd(pass);at1VkDescriptorSetRelease(group);
     }
     // A logical image overwrites only RGB in its native projection. The
     // render attachment mask preserves alpha, and no depth plane is bound.
@@ -436,7 +436,7 @@ public:
         at1VkRenderPassDraw(pass,3,1,0,0);
             top+=used_rows;
         }
-        at1VkRenderPassEnd(pass);at1VkRenderPassRelease(pass);
+        at1VkRenderPassEnd(pass);
     }
 };
 }

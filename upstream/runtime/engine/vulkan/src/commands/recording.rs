@@ -52,7 +52,7 @@ impl Encoder {
     }
     pub(super) unsafe fn outside_pass(&self) -> Option<&mut EncoderState> {
         let state = self.state_mut();
-        if state.native.is_some() && !state.active && !state.failed {
+        if state.native.is_some() && (*self.pass.get()).is_none() && !state.failed {
             return Some(state);
         }
         state.failed = true;
@@ -141,7 +141,7 @@ impl EncoderState {
         }
     }
     pub(super) unsafe fn finish(mut self) -> Result<Recorded, vk::Result> {
-        if self.failed || self.active {
+        if self.failed {
             return Err(vk::Result::ERROR_VALIDATION_FAILED_EXT);
         }
         let mut native = self.native.take().unwrap();
@@ -236,7 +236,6 @@ pub(super) unsafe fn new_state(device: &Device) -> Result<EncoderState, vk::Resu
         native: Some(native),
         recycle: device.encoder_pool.clone(),
         raw: device.raw.clone(),
-        active: false,
         failed: false,
         render_scope: 0,
     };
@@ -258,10 +257,11 @@ pub unsafe extern "C" fn at1VkBeginEncoding(
     }
     let device = clone_handle::<Device, _>(device);
     match new_state(&device) {
-        Ok(state) => arc_handle(Arc::new(Encoder {
+        Ok(state) => Box::into_raw(Box::new(Encoder {
             state: UnsafeCell::new(state),
+            pass: UnsafeCell::new(None),
             device,
-        })),
+        })).cast(),
         Err(error) => {
             driver_error(&device, error);
             ptr::null_mut()
@@ -297,7 +297,6 @@ pub unsafe extern "C" fn at1VkEncoderFinish(
         native: locked.native.take(),
         recycle: locked.recycle.clone(),
         raw: locked.raw.clone(),
-        active: false,
         failed: false,
         render_scope: 0,
     };
@@ -314,7 +313,9 @@ pub unsafe extern "C" fn at1VkEncoderFinish(
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkEncoderRelease(handle: At1VkEncoder) {
-    release::<Encoder, _>(handle);
+    if !handle.is_null() {
+        drop(Box::from_raw(handle.cast::<Encoder>()));
+    }
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkCommandBufferRelease(handle: At1VkCommandBuffer) {
