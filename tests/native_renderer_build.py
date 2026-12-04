@@ -23,7 +23,7 @@ def build_native_renderer(source_root, work, fixture, sdk, link_flags=()):
                *(engine / (name + '.cpp') for name in ('vulkan_scene', 'material_pipeline',
                  'texture_resource_manager', 'vulkan_effect', 'scene_renderer', 'hse_geometry', 'visual_scene'))]
     compiler = shlex.split(os.environ.get('CXX', 'clang++'))
-    flags = ['-std=c++20', '-DPS2_GPU', '-DAT1_NATIVE_VULKAN_WITH_RENDERER', '-O0',
+    flags = ['-std=c++20', '-DAT1_NATIVE_VULKAN_WITH_RENDERER', '-O0',
              '-ffp-contract=off', '-ffunction-sections', '-fdata-sections', '-pthread']
     for directory in (runtime / 'src', runtime / 'include', engine / 'include', source_root / 'native', sdk / 'include'):
         flags.extend(['-I', directory])

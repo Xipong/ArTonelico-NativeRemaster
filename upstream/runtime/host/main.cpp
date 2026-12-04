@@ -29,9 +29,7 @@ namespace ps2::renderer::at1_fmv {void prepare_subtitle_source() noexcept;}
 
 #include "big_stack_thread.hpp"
 #include "window.hpp"
-#ifdef PS2_GPU
 #include "../runtime/src/render/gpu/gpu.hpp"
-#endif
 #ifdef PS2_PROFILE
 #include "profile.hpp"
 #endif
@@ -549,9 +547,7 @@ static int run_threads_headless(const std::function<int()> &emulate) {
     if (!pictures.empty())
         while (ps2::render_pending(false, save, nullptr, 8.0) != ps2::Rendered::idle) {}
     ps2::report_render_statistics();
-#ifdef PS2_GPU
     ps2::renderer::gpu::shutdown();
-#endif
     ps2::tail_trace::finish_events(stderr);
     std::fflush(nullptr);
     std::_Exit(result);
@@ -1053,9 +1049,7 @@ static int run_game(int argc, char **argv) {
         return run_threads_headless(emulate);
     }
     const auto result=emulate();
-#ifdef PS2_GPU
     ps2::renderer::gpu::shutdown();
-#endif
     // Threaded/window owners already use _Exit. Do not enter static
     // destruction with a writer that may still be blocked in a system call.
     if (ps2::quick_file_shutdown_failed()) {

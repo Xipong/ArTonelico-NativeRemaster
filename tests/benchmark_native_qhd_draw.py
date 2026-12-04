@@ -83,7 +83,7 @@ def build(ref, data, args, work, bench, boundary):
     sdk = args.sdk
     compiler = shlex.split(args.cxx)
     lib = sdk / ('lib/libat1_vulkan.dll.a' if windows else 'lib/libat1_vulkan.so')
-    flags = ['-std=c++20', '-DPS2_GPU', '-DAT1_NATIVE_VULKAN_WITH_RENDERER', '-O2', '-DNDEBUG', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections',
+    flags = ['-std=c++20', '-DAT1_NATIVE_VULKAN_WITH_RENDERER', '-O2', '-DNDEBUG', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections',
              *['-I' + path(p) for p in (runtime / 'src', runtime / 'include', engine / 'include',
                                        bound / 'native', sdk / 'include')]]
     env = clean_env()

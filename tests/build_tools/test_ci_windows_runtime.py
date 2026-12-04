@@ -159,7 +159,7 @@ class CIWorkspaceIntegration(unittest.TestCase):
                         write(build/'build.ninja','retained graph')
                         write(build/'compile_commands.json',json.dumps([{
                             'file':str(runtime/'host/main.cpp'),
-                            'command':'clang++ -DPS2_GPU -DPS2_WINDOW -DAT1_EMBEDDED_PLAYER'}]))
+                            'command':'clang++ -DAT1_EMBEDDED_PLAYER'}]))
                     else:
                         build=Path(args[args.index('--build')+1]);target=args[args.index('--target')+1]
                         # The compiler double consumes the source selected by

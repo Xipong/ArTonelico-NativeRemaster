@@ -24,7 +24,7 @@ def build_cpu_hud(source_root, binary, headers=None):
     macros = subprocess.check_output([*compiler, '-dM', '-E', '-x', 'c++', '-'], input=b'')
     # GCC's ASan globals table otherwise retains unused Vulkan entry points.
     sanitizer_flags = ['--param=asan-globals=0'] if b'__GNUC__' in macros and b'__clang__' not in macros else []
-    command = [*compiler, '-std=c++20', '-DPS2_GPU', *sanitizer_flags,
+    command = [*compiler, '-std=c++20', *sanitizer_flags,
                '-O0', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections',
                '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
                '-pthread', '-Wl,--gc-sections,-z,start-stop-gc',

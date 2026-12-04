@@ -133,8 +133,10 @@ def compile_contract(native, runtime, generated):
     # Their actual basenames and bytes, not a guessed prefix list, define this
     # exception. A matching basename in a foreign directory is still rejected.
     embedded = {p.name.casefold(): bound(p) for p in native.glob('*.cpp')}
-    entry = win(runtime.parents[1] / 'native/port_launcher.cpp').replace('\\', '/').casefold()
-    units, runtime_sources, entry_compiled, window_compiled = set(), [], False, False
+    game_sources = runtime.parents[1] / 'native'
+    project_units = {win(p).replace('\\', '/').casefold() for p in game_sources.glob('*.cpp')}
+    entry = win(game_sources / 'port_launcher.cpp').replace('\\', '/').casefold()
+    units, entry_compiled, window_compiled = set(), False, False
     for record in records:
         name = record['file'].replace('\\', '/')
         low = name.casefold()
@@ -145,12 +147,9 @@ def compile_contract(native, runtime, generated):
                 raise ValueError('embedded player compile definition missing')
             entry_compiled = True
         elif low.startswith(runwin):
-            runtime_sources.append(name[len(runwin):])
-            if low.endswith('/host/main.cpp'):
-                if not all(flag in record.get('command', '') for flag in ('AT1_EMBEDDED_PLAYER', 'PS2_GPU', 'PS2_WINDOW')):
-                    raise ValueError('native window/GPU player compile definitions missing')
+            if low == runwin + 'host/window.cpp' and 'AT1_EMBEDDED_PLAYER' in record.get('command', ''):
                 window_compiled = True
-        elif not any(low == prefix + base for prefix in native_prefixes for base in embedded):
+        elif low not in project_units and not any(low == prefix + base for prefix in native_prefixes for base in embedded):
             raise ValueError('foreign compile source: ' + name)
     if not entry_compiled or not window_compiled:
         raise ValueError('single embedded native player was not compiled')

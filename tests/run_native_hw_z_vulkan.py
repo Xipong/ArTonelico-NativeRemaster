@@ -21,7 +21,7 @@ def main():
                *(engine / f'{name}.cpp' for name in ('vulkan_scene', 'material_pipeline', 'texture_resource_manager',
                                                     'vulkan_effect', 'scene_renderer', 'hse_geometry'))]
     cxx = os.environ.get('CXX', 'clang++')
-    flags = ['-std=c++20', '-O0', '-UNDEBUG', '-ffp-contract=off', '-DPS2_GPU', '-ffunction-sections',
+    flags = ['-std=c++20', '-O0', '-UNDEBUG', '-ffp-contract=off', '-ffunction-sections',
              '-fdata-sections', '-pthread', *['-I' + str(p) for p in
              (obj, G, R / 'src', R / 'include', ROOT / 'native', ROOT / 'tests', engine / 'include', sdk / 'include')]]
 

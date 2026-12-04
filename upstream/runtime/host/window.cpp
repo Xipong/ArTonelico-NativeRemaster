@@ -91,13 +91,11 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include "ps2/video.hpp"
 #include "ps2/native_video.hpp"
 #include "stretch.hpp"
-#if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER) && defined(PS2_GPU)
+#if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER)
 #include "content_pack_selection.hpp"
 #endif
-#ifdef PS2_GPU
 #include "../runtime/src/render/gpu/gpu.hpp"  // retained presentation/deadline owner
 #include "../runtime/src/render/gpu/overlay.hpp"  // the quick menu's panel in the Vulkan present pass
-#endif
 
 namespace {
 
@@ -1110,14 +1108,14 @@ constexpr unsigned system_control_pages = system_control_actions.size() / system
 static_assert(system_control_pages * system_control_rows == system_control_actions.size());
 
 bool content_packs_available() {
-#if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER) && defined(PS2_GPU)
+#if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER)
     static const bool manifest_owns_packs = ps2::os::env("PS2_PLAYER_MANIFEST_OWNS_PACKS") == "1";
     return !manifest_owns_packs && !g_settings.path.empty();
 #else
     return false;
 #endif
 }
-#if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER) && defined(PS2_GPU)
+#if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER)
 template<class T> struct PickCom {
     T* ptr=nullptr;
     ~PickCom() { if(ptr)ptr->Release(); }
@@ -1174,7 +1172,7 @@ std::optional<std::filesystem::path> choose_pack(bool texture) {
 }
 #endif
 bool edit_content_pack(ps2::at1_system_menu::Command command) {
-#if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER) && defined(PS2_GPU)
+#if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER)
     using Command=ps2::at1_system_menu::Command;
     const bool texture=command==Command::choose_textures||command==Command::clear_textures;
     const bool clear=command==Command::clear_textures||command==Command::clear_music;
@@ -1431,9 +1429,7 @@ void menu_paint(bool show_again = true) {
     if (show_again && !g_scheduled_gpu) g_menu_redraw = true; // scheduled overlay dirtiness retires with native completion
     g_overlay_on = g_menu.is_open() || !g_note_text.empty();
     if (!g_overlay_on) {
-#ifdef PS2_GPU
         if (g_gpu_present) ps2::renderer::gpu::set_overlay(nullptr, 0, 0, 0, 0);
-#endif
         return;
     }
     int w = 0, h = 0;
@@ -1455,7 +1451,6 @@ void menu_paint(bool show_again = true) {
         quickmenu::Menu::draw_note(w, h, g_note_text, g_menu_picture);
     }
     const quickmenu::Picture &p = g_menu_picture;
-#ifdef PS2_GPU
     if (g_gpu_present) {
         if (!p.width || !p.height || p.rgba.empty()) {
             ps2::renderer::gpu::set_overlay(nullptr,0,0,0,0);
@@ -1465,25 +1460,21 @@ void menu_paint(bool show_again = true) {
                                   static_cast<std::uint32_t>(p.y));
         return;
     }
-#endif
 }
 
 // the last picture once more, with the panel as it is now: the game sends no new ones while it waits
 void menu_show_again() {
-#ifdef PS2_GPU
     if (g_gpu_present) {
         if (g_scheduled_gpu) return;
         g_menu_redraw = !ps2::renderer::gpu::present_overlay_change();
         return;
     }
-#endif
     g_menu_redraw = false;
 }
 
-void service_gpu_presentation([[maybe_unused]] bool idle = true,
-                              [[maybe_unused]] ps2::tail_trace::WindowPresentTrace *trace = nullptr,
-                              [[maybe_unused]] bool pre = false) {
-#ifdef PS2_GPU
+void service_gpu_presentation(bool idle = true,
+                              ps2::tail_trace::WindowPresentTrace *trace = nullptr,
+                              bool pre = false) {
     if (!g_scheduled_gpu) return;
     using ps2::tail_trace::WindowDecision;
     const auto begin = trace ? ps2::tail_trace::Clock::now() : ps2::tail_trace::Clock::time_point{};
@@ -1515,23 +1506,16 @@ void service_gpu_presentation([[maybe_unused]] bool idle = true,
         break;
     case PictureAdmission::rejected: observe(WindowDecision::rejected); break;
     }
-#endif
 }
 
 bool capture_holds_source() {
-#ifdef PS2_GPU
     return g_scheduled_gpu && ps2::renderer::gpu::capture_source_pending();
-#else
-    return false;
-#endif
 }
 
 int presentation_wait_timeout() {
     if (!g_window || (SDL_GetWindowFlags(g_window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN))) return 4;
-#ifdef PS2_GPU
     if (g_scheduled_gpu && ps2::renderer::gpu::scheduled_picture_available())
         return host_presentation::boundary.wait_timeout_ms(4);
-#endif
     return 4;
 }
 
@@ -3279,10 +3263,8 @@ int run_window(const std::function<int()> &emulate) {
 #endif
     std::fprintf(stderr, "[window] presenting through the native Vulkan renderer\n");
     const bool threads = !std::getenv("PS2_ONE_THREAD") && !std::getenv("PS2_TIME") && ps2::g_options.frames_dir.empty();
-#ifdef PS2_GPU
     g_scheduled_gpu = threads;
     ps2::renderer::gpu::set_scheduled_presentation(g_scheduled_gpu,ps2::wake_render_thread);
-#endif
     std::fprintf(stderr, "[present] scheduling=%s; EE and display clocks are independent\n",
                  g_scheduled_gpu ? "continuous visual scene" : "deterministic source capture");
     if (!threads) {
@@ -3291,13 +3273,11 @@ int run_window(const std::function<int()> &emulate) {
         int result = emulate();
         if (!write_closing_native_snapshot() && result == 0) result = 1;
         finish_audio();
-#if defined(_WIN32) && defined(PS2_GPU)
+#if defined(_WIN32)
         if (result == 0) ps2::renderer::gpu::save_vulkan_pipeline_cache();
 #endif
         report_presentation_statistics();
-#ifdef PS2_GPU
         ps2::renderer::gpu::shutdown();
-#endif
         if(ps2::tail_trace::defer_slow_steps()) ps2::tail_trace::slow_journal().finish(stderr);
         ps2::hitch_history::write(stderr);
         host_presentation::finish_source_ack_route();
@@ -3387,7 +3367,6 @@ int run_window(const std::function<int()> &emulate) {
         // A short queue budget near the deadline prevents a continuous producer
         // from starving the native presenter. No EE/audio pacing moves here.
         double budget = 8.0;
-#ifdef PS2_GPU
         if (g_scheduled_gpu) {
             const bool visible = g_window && !(SDL_GetWindowFlags(g_window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN));
             ps2::renderer::gpu::set_scheduled_surface_visible(visible);
@@ -3395,7 +3374,6 @@ int run_window(const std::function<int()> &emulate) {
             service_gpu_presentation(false,trace_slow || trace_prior ? present_trace.get() : nullptr,true);
             budget=host_presentation::boundary.work_budget_ms(8.0);
         }
-#endif
         const bool capture_held = capture_holds_source();
         const auto render_begin = trace_window ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
         const auto rendered = [&] {
@@ -3470,10 +3448,8 @@ int run_window(const std::function<int()> &emulate) {
     }
     // Read the native display while the scene still owns its selected surface.
     if (!write_closing_native_snapshot() && result == 0) result = 1;
-#ifdef PS2_GPU
     if (g_scheduled_gpu) ps2::renderer::gpu::set_scheduled_presentation(false); // drain before stats/SDL teardown
     ps2::renderer::gpu::finish_visual_output();
-#endif
     ps2::report_render_statistics();
 
     // The EE can complete another card operation after the close request.
@@ -3505,13 +3481,11 @@ int run_window(const std::function<int()> &emulate) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Ar Tonelico",message.data(),g_window);
     }
     finish_audio();
-#if defined(_WIN32) && defined(PS2_GPU)
+#if defined(_WIN32)
     if (result == 0) ps2::renderer::gpu::save_vulkan_pipeline_cache();
 #endif
     report_presentation_statistics();
-#ifdef PS2_GPU
     ps2::renderer::gpu::shutdown();
-#endif
     g_cursor.release();
     if (g_card.state.load() == 0) SDL_Quit();  // a key card still open is on a thread inside SDL: the program ends without taking SDL down under it
     ps2::tail_trace::finish_events(stderr);

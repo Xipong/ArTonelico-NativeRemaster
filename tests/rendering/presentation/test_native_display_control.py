@@ -14,7 +14,7 @@ def renderer(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp('native-display')
     runtime=ROOT/'upstream/runtime/runtime'
     binary=tmp_path/'native-display-control'
-    subprocess.run([*shlex.split(os.environ.get('CXX','clang++')),'-std=c++20','-O0','-g1','-DPS2_GPU',
+    subprocess.run([*shlex.split(os.environ.get('CXX','clang++')),'-std=c++20','-O0','-g1',
         '-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
         '-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-pthread',
         '-I'+str(runtime/'include'),'-I'+str(runtime/'src'),'-I'+str(ROOT/'native'),

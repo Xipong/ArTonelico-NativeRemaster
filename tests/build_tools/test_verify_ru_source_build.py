@@ -82,7 +82,7 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         (native / 'hw_wgsl.cpp').write_bytes(b'// actual CMake-generated shader unit')
         commands = [{'file': 'C:/generated/table.cpp'},
                     {'file': 'C:/runtime/runtime/src/memory.cpp'},
-                    {'file': 'C:/runtime/host/main.cpp', 'command': '-DAT1_EMBEDDED_PLAYER -DPS2_GPU -DPS2_WINDOW'},
+                    {'file': 'C:/runtime/host/window.cpp', 'command': '-DAT1_EMBEDDED_PLAYER'},
                     {'file': 'C:/port_launcher.cpp', 'command': '-DAT1_EMBEDDED_PLAYER'},
                     {'file': 'Z:/mapped build/hw_wgsl.cpp'}]
         (native / 'compile_commands.json').write_text(json.dumps(commands))

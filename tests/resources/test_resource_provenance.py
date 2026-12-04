@@ -74,7 +74,7 @@ class ResourceProvenance(unittest.TestCase):
             'static const SourceCase source_cases[] = {{"direct-color.at1res",{' + cpp + '},{}}};\n')
         runtime = ROOT / 'upstream/runtime/runtime'
         gpu = runtime / 'src/render/gpu'
-        flags = ['-std=c++20', '-O1', '-DPS2_GPU', '-ffp-contract=off', '-pthread',
+        flags = ['-std=c++20', '-O1', '-ffp-contract=off', '-pthread',
                  '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-Wall', '-Wextra',
                  '-Werror', '-Wno-unused-function', '-Wno-missing-field-initializers']
         includes = [out, gpu, runtime / 'src', runtime / 'include', runtime.parent / 'engine/include',
@@ -117,7 +117,7 @@ class ResourceProvenance(unittest.TestCase):
             'static const SourceCase source_cases[] = {\n' + ',\n'.join(cases) + '\n};\n')
         runtime = ROOT / 'upstream/runtime/runtime'
         gpu = runtime / 'src/render/gpu'
-        flags = ['-std=c++20', '-O1', '-g', '-DPS2_GPU', '-ffp-contract=off', '-pthread',
+        flags = ['-std=c++20', '-O1', '-g', '-ffp-contract=off', '-pthread',
                  '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-Wall', '-Wextra',
                  '-Werror', '-Wno-unused-function', '-Wno-missing-field-initializers']
         if os.environ.get('AT1_RESOURCE_SANITIZE') == '1':

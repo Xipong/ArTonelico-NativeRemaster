@@ -36,7 +36,7 @@ def main():
     gpu = runtime / 'src/render/gpu'
     engine = root / 'upstream/runtime/engine'
     fixture = root / 'tests/rendering/presentation/native_motion_prefix_vulkan.cpp'
-    flags = ['-std=c++20', '-O2', '-UNDEBUG', '-ffp-contract=off', '-DPS2_GPU',
+    flags = ['-std=c++20', '-O2', '-UNDEBUG', '-ffp-contract=off',
              '-ffunction-sections', '-fdata-sections', '-pthread',
              '-DAT1_BENCH_FIXTURE="' + str(fixture) + '"',
              *['-I' + str(p) for p in (objects, gpu, runtime / 'src', runtime / 'include',

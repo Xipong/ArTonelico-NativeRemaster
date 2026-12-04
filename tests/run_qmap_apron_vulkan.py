@@ -39,7 +39,7 @@ def main():
                *(engine / name for name in ('vulkan_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp',
                    'vulkan_effect.cpp', 'scene_renderer.cpp', 'hse_geometry.cpp'))]
     cxx = os.environ.get('CXX', 'clang++')
-    flags = ['-std=c++20', '-O1', '-ffp-contract=off', '-DPS2_GPU', '-DAT1_NATIVE_VULKAN_WITH_RENDERER', '-ffunction-sections', '-fdata-sections', '-pthread',
+    flags = ['-std=c++20', '-O1', '-ffp-contract=off', '-DAT1_NATIVE_VULKAN_WITH_RENDERER', '-ffunction-sections', '-fdata-sections', '-pthread',
              *['-I' + str(p) for p in (obj, G, R/'src', R/'include', ROOT/'native', engine/'include', sdk/'include')]]
 
     def compile_one(src):

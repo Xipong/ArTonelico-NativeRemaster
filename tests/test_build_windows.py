@@ -9,7 +9,7 @@ import sys
 import os
 import pytest
 
-FIXTURE_FLAGS = ['-DPS2_GPU', '-I$GENERATED', '-I$RUNTIME_INCLUDE', '-ffp-contract=off',
+FIXTURE_FLAGS = ['-I$GENERATED', '-I$RUNTIME_INCLUDE', '-ffp-contract=off',
                  '-O3', '-DNDEBUG', '-std=gnu++20', '-Wno-unused-label', '-Wno-unused-variable']
 
 ROOT = Path(__file__).resolve().parents[1]

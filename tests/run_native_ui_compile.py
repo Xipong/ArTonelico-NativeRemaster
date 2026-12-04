@@ -25,7 +25,7 @@ def main():
                'upstream/runtime/runtime/src/render/gpu/gpu.cpp', 'upstream/runtime/runtime/src/graphics_sync.cpp',
                'upstream/runtime/runtime/src/system.cpp')
     for source in sources:
-        command = [str(compiler), '-std=c++20', '-DPS2_GPU', '-fsyntax-only',
+        command = [str(compiler), '-std=c++20', '-fsyntax-only',
                    '-I' + win(ROOT / 'native'), '-I' + win(RUNTIME / 'runtime/include'),
                    '-I' + win(sdk / 'include'), win(ROOT / source)]
         result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=180)

@@ -162,7 +162,7 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     timings['vulkan']=round(time.perf_counter()-started,3)
     configure=[cmake,'-S',runtime,'-B',build,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release',
                '-DCMAKE_OBJECT_PATH_MAX=160',
-               '-DCMAKE_CXX_FLAGS=-ffp-contract=off','-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
+               '-DCMAKE_CXX_FLAGS=-ffp-contract=off',
                f'-DCMAKE_CXX_COMPILER={cc}',f'-DCMAKE_MAKE_PROGRAM={ninja}',
                f'-DSDL2_DIR={sdl}/lib/cmake/SDL2',f'-DAT1_VULKAN_LIBRARY={vulkan_library}',
                f'-DAT1_NATIVE_SOURCE_DIR={native}']
@@ -210,10 +210,6 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
             if not (cc.parent/name).is_file():raise ValueError('ThinLTO requires the matching LLVM archive tool: '+name)
         configure.extend([f'-DCMAKE_AR={cc.parent}/llvm-ar.exe',f'-DCMAKE_RANLIB={cc.parent}/llvm-ranlib.exe'])
     run(*configure,f'-DPS2_GENERATED={workspace.generated}')
-    commands=json.loads((build/'compile_commands.json').read_text())
-    main_commands=[c['command'] for c in commands if c['file'].replace('\\','/').endswith('/host/main.cpp')]
-    if not main_commands or not all('PS2_GPU' in c and 'PS2_WINDOW' in c and 'AT1_EMBEDDED_PLAYER' in c for c in main_commands):
-        raise ValueError('refusing runtime without native GPU/window/embedded entry definitions')
     run(cmake,'--build',build,'--target','ps2run','ps2windowscrashreporttest','--parallel',jobs)
     timings['compile']=round(time.perf_counter()-started,3)
     if capture(runtime_source)!=runtime_binding or capture(src/'native')!=native_binding:

@@ -17,7 +17,7 @@ def main():
     sources = [ROOT / 'tests/scene_texture_seal_vulkan.cpp', *painter_sources(obj), G / 'authored_painter.cpp',
                *(engine / name for name in ('vulkan_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'vulkan_effect.cpp', 'scene_renderer.cpp', 'hse_geometry.cpp'))]
     cxx = os.environ.get('CXX', 'clang++')
-    flags = ['-std=c++20', '-O1', '-UNDEBUG', '-ffp-contract=off', '-DPS2_GPU', '-ffunction-sections', '-fdata-sections', '-pthread',
+    flags = ['-std=c++20', '-O1', '-UNDEBUG', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections', '-pthread',
              *['-I'+str(p) for p in (obj, G, R/'src', R/'include', ROOT/'native', engine/'include', sdk/'include')]]
 
     def compile_one(source):

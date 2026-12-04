@@ -22,7 +22,7 @@ def main():
     boundaries=obj/'boundaries.cpp'
     boundaries.write_text('#define AT1_NATIVE_VULKAN_WITH_RENDERER\n'+boundaries.read_text())
     cxx=shlex.split(os.getenv('CXX','clang++'))
-    flags=['-std=c++20','-O1','-ffp-contract=off','-DPS2_GPU','-ffunction-sections','-fdata-sections','-pthread',
+    flags=['-std=c++20','-O1','-ffp-contract=off','-ffunction-sections','-fdata-sections','-pthread',
         *('-I'+str(q) for q in (obj,G,R/'src',R/'include',R.parent/'engine/include',ROOT/'native',HEADERS))]
     def compile(src):
         dest=obj/(src.stem+'.o')

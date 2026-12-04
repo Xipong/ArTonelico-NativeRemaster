@@ -38,7 +38,7 @@ def main():
         cxx=str(builder.require_compiler()); env=builder.windows_env(out)
         include=['-I'+builder.winpath(r/'host'),'-I'+builder.winpath(r/'runtime/include'),'-I'+builder.winpath(P/'native'),'-I'+builder.winpath(builder.SDK_ROOT/'ps2-native-deps/windows-x64/sdl2/include/SDL2')]
         for name in ('host/window.cpp','host/quickmenu.cpp'):
-            run([cxx,'-std=c++20','-O1','-g0','-DPS2_GPU','-DSDL_MAIN_HANDLED','-Wall','-Wextra','-Werror',*include,'-c',builder.winpath(r/name),'-o',builder.winpath(obj/(Path(name).stem+'.obj'))],env)
+            run([cxx,'-std=c++20','-O1','-g0','-DSDL_MAIN_HANDLED','-Wall','-Wextra','-Werror',*include,'-c',builder.winpath(r/name),'-o',builder.winpath(obj/(Path(name).stem+'.obj'))],env)
         # Same CPU menu assertions with real private RU glyph rasterizer, no HWND.
         native=out/'settings-cpu.exe'
         run([cxx,'-std=c++20','-O1','-static','-DSETTINGS_NATIVE_FONT','-Wall','-Wextra','-Werror',*include,builder.winpath(P/'tests/in_game_settings_cpu.cpp'),builder.winpath(r/'host/quickmenu.cpp'),builder.winpath(P/'native/at1_font_raster.cpp'),'-lgdi32','-o',builder.winpath(native)],env)
