@@ -2858,6 +2858,25 @@ void copy_seed_plane(At1VkEncoder enc,At1VkTexture src,At1VkTexture dst,At1VkExt
     at1VkEncoderCopyTextureToTexture(enc,&from,&to,&extent);
 }
 
+// The scene owner has proved this rectangular read at the current draw.
+// Both independent planes can acquire transfer access at the same boundary.
+void copy_snapshot_box(At1VkEncoder encoder,scene_snapshot_batch::Rect box,
+                       At1VkTexture first,At1VkTexture first_snapshot,
+                       At1VkTexture second=nullptr,At1VkTexture second_snapshot=nullptr) {
+    At1VkTexelCopyTextureInfo from[2]{AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT};
+    At1VkTexelCopyTextureInfo to[2]{AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT};
+    from[0].texture=first;to[0].texture=first_snapshot;
+    from[0].origin=to[0].origin={box.x,box.y,0};
+    const At1VkExtent3D extent{box.w,box.h,1};
+    if (second) {
+        from[1].texture=second;to[1].texture=second_snapshot;
+        from[1].origin=to[1].origin=from[0].origin;
+        at1VkEncoderCopyTexturePair(encoder,from,to,&extent);
+    } else {
+        at1VkEncoderCopyTextureToTexture(encoder,from,to,&extent);
+    }
+}
+
 bool motion_snapshot_seed(At1VkEncoder enc,Gen &g) {
     materialize_visual_surface(enc,g);
     auto &replay=*g.motion->native;
@@ -8360,28 +8379,25 @@ class SceneRenderPass {
         contains_world_=contains_effects_=false;
     }
     void copies(At1VkEncoder encoder,const WorldAttachments &target,const WorldPaint &run) {
-        for (bool raw_depth:{false,true}) {
-            if (!(raw_depth ? run.copy_depth : run.copy_color)) continue;
-            auto &snapshot=raw_depth ? exact_snapshot_ : color_snapshot_;
-            const auto source=raw_depth ? target.exact : target.color;
-            const auto destination=raw_depth ? target.depth_snapshot : target.shadow;
-            if (snapshot.covers(encoder,source,destination,run.bounds)) {
-                if (raw_depth) ++depth_snapshot_reuses;
-                continue;
-            }
-            // Every destination-dependent primitive observes all prior
-            // writes. The snapshot is never hoisted across another draw.
-            end_pass(world_split_order | (raw_depth ? world_split_depth : 0u));
-            auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-            from.texture=source;to.texture=destination;
-            const auto box=run.bounds;
-            from.origin=to.origin={box.x,box.y,0};
-            const At1VkExtent3D extent{box.w,box.h,1};
-            at1VkEncoderCopyTextureToTexture(encoder,&from,&to,&extent);
-            ++(raw_depth ? depth_copies : color_copies);
-            copied_bytes+=box.area()*4;
-            snapshot.record(encoder,source,destination,box);
+        const auto box=run.bounds;
+        const bool color=run.copy_color && !color_snapshot_.covers(encoder,target.color,target.shadow,box);
+        const bool depth=run.copy_depth && !exact_snapshot_.covers(encoder,target.exact,target.depth_snapshot,box);
+        depth_snapshot_reuses+=run.copy_depth && !depth;
+        if (!color && !depth) return;
+        end_pass(world_split_order | (depth ? world_split_depth : 0u));
+        if (color) {
+            copy_snapshot_box(encoder,box,target.color,target.shadow,
+                              depth ? target.exact : nullptr,target.depth_snapshot);
+            color_snapshot_.record(encoder,target.color,target.shadow,box);
+            ++color_copies;
+        } else {
+            copy_snapshot_box(encoder,box,target.exact,target.depth_snapshot);
         }
+        if (depth) {
+            exact_snapshot_.record(encoder,target.exact,target.depth_snapshot,box);
+            ++depth_copies;
+        }
+        copied_bytes+=box.area()*4*(unsigned(color)+unsigned(depth));
     }
     bool begin(At1VkEncoder encoder,const WorldAttachments &target) {
         const std::array views{target.color,target.exact,target.depth};
@@ -10060,6 +10076,14 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
             planes[count++]=unsigned(color)|unsigned(depth && !covered_depth(box))<<1;
             ++d;++j;copied_until=j;
         }
+        if (count==1 && planes[0]==(snapshot::color|snapshot::depth)) {
+            finish_pass();
+            replay_depth.ensure_integer(encoder,width,height,actual.depth);
+            copy_snapshot_box(encoder,boxes[0],output.color(),shadow->texture,
+                              target.depth_owner->integer,target.depth_owner->snapshot);
+            cached_depth[next_depth++ % cached_depth.size()]=boxes[0];
+            return true;
+        }
         std::array<Box,128> regions;
         for (unsigned plane=0;plane<2;++plane) {
             unsigned used=0;
@@ -10674,22 +10698,24 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             const auto rect=[](const LOp &copy) {
                 return batch::Rect{copy.rect[0],copy.rect[1],copy.rect[2],copy.rect[3]};
             };
-            const auto emit_copy=[&](batch::Rect r, unsigned plane) {
+            const auto emit_copy=[&](batch::Rect r, unsigned plane,bool with_depth=false) {
                 const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::snapshot);
-                if (plane==2) op.g->depth_owner->ensure_integer(enc,unsigned(op.g->w),unsigned(op.g->h));
-                auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT, to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-                from.texture=plane==2 ? op.g->depth_owner->integer : op.g->color;
+                const auto &depth=op.g->depth_owner;
+                if (with_depth || plane==2) depth->ensure_integer(enc,unsigned(op.g->w),unsigned(op.g->h));
+                const auto from=plane==2 ? depth->integer : op.g->color;
+                At1VkTexture to;
                 if (plane==1) {
                     const auto *shadow=scene_shadow(*op.g);
                     if (!shadow) throw std::runtime_error("Native destination snapshot unavailable");
-                    to.texture=shadow->texture;
+                    to=shadow->texture;
                 } else {
-                    to.texture=plane==2 ? op.g->depth_owner->snapshot : op.g->source_snapshot;
+                    to=plane==2 ? depth->snapshot : op.g->source_snapshot;
                 }
-                to.origin=from.origin={r.x,r.y,0};
-                const At1VkExtent3D size{r.w,r.h,1};
-                at1VkEncoderCopyTextureToTexture(enc, &from, &to, &size);
-                if (trace_copies) { ++copy_count[plane]; copy_bytes[plane]+=r.area()*4; }
+                copy_snapshot_box(enc,r,from,to,with_depth ? depth->integer : nullptr,with_depth ? depth->snapshot : nullptr);
+                if (trace_copies) {
+                    ++copy_count[plane]; copy_bytes[plane]+=r.area()*4;
+                    if (with_depth) { ++copy_count[2]; copy_bytes[2]+=r.area()*4; }
+                }
             };
             // Only adjacent (Copy, Draw) pairs at the same native command
             // frontier. Destination taps use frag coord. A later snapshot
@@ -10934,8 +10960,8 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             } else {
                 const bool color=op.kind==LOp::SourceCopy || op.copy_color;
                 const bool exact=needed(begin,2);
-                if (color) emit_copy(rect(op),op.kind==LOp::SourceCopy ? 0u : 1u);
-                if (exact) emit_copy(rect(op),2u);
+                if (color) emit_copy(rect(op),op.kind==LOp::SourceCopy ? 0u : 1u,exact);
+                else if (exact) emit_copy(rect(op),2u);
             }
             if (trace_copies) for (unsigned i=0;i<count;++i) {
                 const auto &copy=LV.ops[begin+2*i];

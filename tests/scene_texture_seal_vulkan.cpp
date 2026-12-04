@@ -17,8 +17,7 @@ extern "C" void __wrap_at1VkEncoderCopyTextureToBuffer(At1VkEncoder e,const At1V
     if (count_seal_work) { ++seal_buffer_copies; seal_buffer_bytes+=std::uint64_t(n->width)*n->height*4; }
     __real_at1VkEncoderCopyTextureToBuffer(e,a,b,n);
 }
-extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
-extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+static void count_seal_copy(const At1VkTexelCopyTextureInfo *a,const At1VkExtent3D *n) {
     if (count_seal_work) {
         ++seal_texture_copies;
         const auto bytes=std::uint64_t(n->width)*n->height*4;
@@ -30,7 +29,17 @@ extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder e,const At1
             seal_copy_plane_bytes[plane]+=bytes;
         }
     }
+}
+extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
+extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+    count_seal_copy(a,n);
     __real_at1VkEncoderCopyTextureToTexture(e,a,b,n);
+}
+extern "C" void __real_at1VkEncoderCopyTexturePair(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
+extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+    count_seal_copy(&a[0],n);
+    count_seal_copy(&a[1],n);
+    __real_at1VkEncoderCopyTexturePair(e,a,b,n);
 }
 extern "C" At1VkTexture __real_at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *);
 extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice d,const At1VkTextureDescriptor *desc) {

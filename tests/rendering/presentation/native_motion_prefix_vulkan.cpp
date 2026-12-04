@@ -59,17 +59,28 @@ extern "C" At1VkBool __wrap_at1VkDeviceHasFeature(At1VkDevice device,At1VkFeatur
     return __real_at1VkDeviceHasFeature(device,feature);
 }
 
-extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1VkTexelCopyTextureInfo *,
-    const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
-extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,
-    const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+static void count_world_copy(const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
     if (measure_world && at1VkTextureGetUsage(b->texture)==(At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst)) {
         const auto format=at1VkTextureGetFormat(b->texture);
         const auto bytes=std::uint64_t(n->width)*n->height*4;
         if (format==At1VkTextureFormat_RGBA8Unorm) { ++world_color_copies; world_color_copy_bytes+=bytes; }
         if (format==At1VkTextureFormat_R32Uint) { ++world_depth_copies; world_depth_copy_bytes+=bytes; }
     }
+}
+extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1VkTexelCopyTextureInfo *,
+    const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
+extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,
+    const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+    count_world_copy(b,n);
     __real_at1VkEncoderCopyTextureToTexture(e,a,b,n);
+}
+extern "C" void __real_at1VkEncoderCopyTexturePair(At1VkEncoder,const At1VkTexelCopyTextureInfo *,
+    const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
+extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,
+    const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+    count_world_copy(&b[0],n);
+    count_world_copy(&b[1],n);
+    __real_at1VkEncoderCopyTexturePair(e,a,b,n);
 }
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encoder,
         const At1VkRenderPassDescriptor *desc) {
@@ -752,14 +763,8 @@ void partial_replay_snapshot_pixels() {
             need(pass,"write the reference color and exact Z planes");
             at1VkRenderPassEnd(pass);
         }
-        const auto copy=[&](At1VkTexture src,At1VkTexture dst) {
-            auto a=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,b=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-            a.texture=src;b.texture=dst;a.origin=b.origin={x,y,0};
-            const At1VkExtent3D pixel{1,1,1};
-            at1VkEncoderCopyTextureToTexture(encoder,&a,&b,&pixel);
-        };
-        copy(source->color,shadow.texture);
-        copy(source->depth_owner->integer,scratch->depth_owner->snapshot);
+        copy_snapshot_box(encoder,{x,y,1,1},source->color,shadow.texture,
+                          source->depth_owner->integer,scratch->depth_owner->snapshot);
         At1VkComputeDispatch dispatch{};
         dispatch.pipeline=pipeline;
         dispatch.sets[0]={group,0,nullptr};
