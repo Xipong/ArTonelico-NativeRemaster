@@ -120,7 +120,16 @@ void ordinary(const char *image, const std::vector<std::uint8_t> &data) {
     // Existing state bytes/layout and file position survive publication changes.
     check(io::seek(fd, 123, 0) == 123, "state position");
     ps2::state::Writer saved; io::state(saved);
-    check(saved.out.size() == 37, "unchanged single disc fd state representation");
+    ps2::state::Reader fields(saved.out.data(), saved.out.size());
+    fields.tag("files");
+    check(fields.count(0) == 1, "single serialized file descriptor");
+    int handle{};
+    std::string name;
+    std::uint32_t length{};
+    std::uint64_t position{};
+    fields.pod(handle); fields.str(name); fields.pod(length); fields.pod(position);
+    check(handle == fd && name == member && length == data.size() && position == 123,
+          "checkpoint retains the installed filename, extent and seek position");
     transfer(fd, 0x40001, 53, data);
     ps2::state::Reader restore(saved.out.data(), saved.out.size()); io::state(restore);
     ps2::state::Writer restored; io::state(restored);

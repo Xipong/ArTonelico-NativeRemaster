@@ -45,7 +45,7 @@ def test_registered_audio_file_read_publication_and_state(executable, payload):
     mode = 'native'
     image, component, expected = payload
     result = shared.run(executable, 'audio-file-' + mode, component, expected)
-    assert result['transfers'] == 34 and result['state_bytes'] == 37
+    assert result['transfers'] == 34
 
 
 def test_registered_audio_file_failed_staging_is_not_published(executable, payload):

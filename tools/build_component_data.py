@@ -368,7 +368,7 @@ def _verify_roster(root, tree, unused_sources=()):
         raise ValueError('\n'.join(problems))
 
 
-def _validate(root, generated):
+def _validate(root, generated=None):
     stamps = {}
 
     @contextmanager
@@ -601,7 +601,7 @@ def build_component_data(source: Path, destination: Path) -> dict:
                 fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
                 try:
                     _write_components(fd, plan, read)
-                    result = _validate(fd, None)
+                    result = _validate(fd)
                     sync_directory(fd, recursive=True)
                     unchanged()
                     if _stamp(os.fstat(fd)) != _stamp(os.stat(stage, dir_fd=parent, follow_symlinks=False)):
