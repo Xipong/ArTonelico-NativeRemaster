@@ -11,7 +11,7 @@ def build_state_fixture(exe, fixture_sources, *, with_spu2=False, sanitize=False
     runtime = Path(os.environ.get('AT1_RUNTIME', project / 'upstream/runtime'))
     compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
     assert compiler
-    sources = [*fixture_sources, project / 'tests/ee_hotload_stubs.cpp']
+    sources = [*fixture_sources, project / 'tests/ee_hotload_stubs.cpp', project / 'native/at1_native_controller.cpp']
     sources += [runtime / ('runtime/src/' + n + '.cpp') for n in ('hw', 'kernel', 'system', 'dispatch', 'os', 'graphics_sync')]
     sources += [runtime / 'runtime/src/render/queue.cpp']
     seam = project / 'tests/ee_pending_gcc.hpp'

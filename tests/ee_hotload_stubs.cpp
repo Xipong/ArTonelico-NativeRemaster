@@ -45,8 +45,6 @@ void set_reg(std::uint32_t, std::uint32_t) { std::abort(); }
 #include "render/renderer.hpp"
 #include "ipu/ipu.hpp"
 #include "iop/sio2.hpp"
-#include "at1_native_controller.hpp"
-namespace ps2::at1_native_controller { void publish(unsigned,const Sample &) {} }
 namespace fixture {
 bool fail_snapshot{};
 bool text_cold_boot{}, labels_cold_boot{};
