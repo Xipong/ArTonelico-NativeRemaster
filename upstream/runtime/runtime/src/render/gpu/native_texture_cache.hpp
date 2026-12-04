@@ -104,7 +104,6 @@ inline std::shared_ptr<DecodedTexture> make_sampled_texture(At1VkDevice device,
     auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     desc.size={width,height,1};
     desc.mipLevelCount=levels;
-    desc.sampleCount=1;
     desc.format=format;
     desc.usage=At1VkTextureUsage_CopyDst|At1VkTextureUsage_TextureBinding;
     auto value=std::make_shared<DecodedTexture>();

@@ -939,8 +939,6 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
     d.primitive.cullMode = At1VkCullMode_None;
     d.primitive.frontFace = At1VkFrontFace_CCW;
     d.depthStencil = &ds;
-    d.multisample.count = 1;
-    d.multisample.mask = 0xFFFFFFFFu;
     d.fragment = &fs;
     if (field != FieldPipeline::none) {
         const bool gather=field==FieldPipeline::gather;
@@ -2981,7 +2979,7 @@ void make_depth(Gen &g,bool working_float=true,std::uint64_t trace_source=0) {
     auto owner = std::make_shared<SceneDepth>();
     At1VkTextureDescriptor td = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     td.size = {static_cast<unsigned>(g.w),static_cast<unsigned>(g.h),1};
-    td.mipLevelCount = td.sampleCount = 1;
+    td.mipLevelCount = 1;
     td.format = At1VkTextureFormat_Depth32Float;
     // Retained native seeds can restore this canonical D32 plane directly.
     td.usage = At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_TextureBinding |
@@ -3048,7 +3046,6 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
     At1VkTextureDescriptor td = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     td.size = {static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), 1};
     td.mipLevelCount = 1;
-    td.sampleCount = 1;
     td.format = At1VkTextureFormat_RGBA8Unorm;
     td.usage = At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_StorageBinding | At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopySrc;
     if (logical_w) td.usage |= At1VkTextureUsage_CopyDst;
@@ -3116,7 +3113,6 @@ bool create_shadow(SceneShadow &shadow,int width,int height) {
     At1VkTextureDescriptor td = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     td.size = {static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height), 1};
     td.mipLevelCount = 1;
-    td.sampleCount = 1;
     td.format = At1VkTextureFormat_RGBA8Unorm;
     td.usage = At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopyDst;
     shadow.texture = memlog::new_texture(g_gpu.ctx->device, &td);
@@ -3210,7 +3206,7 @@ void make_source_snapshot(Gen &g,bool canonical_budget=true) {
     }
     auto td=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     td.size={static_cast<std::uint32_t>(g.w),static_cast<std::uint32_t>(g.h),1};
-    td.mipLevelCount=td.sampleCount=1;td.format=At1VkTextureFormat_RGBA8Unorm;
+    td.mipLevelCount=1;td.format=At1VkTextureFormat_RGBA8Unorm;
     td.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
     g.source_snapshot=memlog::new_texture(g_gpu.ctx->device,&td);
     if(g.source_snapshot) g.source_snapshot_view=at1VkTextureAcquireView(g.source_snapshot);
@@ -3797,7 +3793,7 @@ static bool init_scene(Context &ctx) {
     LV.dummy_buf = make_buffer(ctx, 256, At1VkBufferUsage_Storage);
     At1VkTextureDescriptor td = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     td.size = {1, 1, 1};
-    td.mipLevelCount = td.sampleCount = 1;
+    td.mipLevelCount = 1;
     td.format = At1VkTextureFormat_RGBA8Unorm;
     td.usage = At1VkTextureUsage_TextureBinding | At1VkTextureUsage_StorageBinding;
     LV.dummy_tex = memlog::new_texture(ctx.device, &td);
@@ -3899,8 +3895,6 @@ fn fs_map_ordered(raw: VOut) -> @builtin(frag_depth) f32 {
         desc.primitive.cullMode=At1VkCullMode_None;
         desc.primitive.frontFace=At1VkFrontFace_CCW;
         desc.depthStencil=&z;
-        desc.multisample.count=1;
-        desc.multisample.mask=0xffffffffu;
         desc.fragment=&fragment;
         RasterParameters parameters{};parameters[3]=5;parameters[15]=unsigned(WorldPath::model);
         g_gpu.map_ordered_pipeline=raster_material(desc,parameters,PipelineUse::Program);
@@ -4197,7 +4191,7 @@ LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32
     if (required_width > SC.canvas_w || required_height > SC.canvas_h) {
         auto td = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
         td.size = {std::max(required_width, SC.canvas_w), std::max(required_height, SC.canvas_h), 1};
-        td.mipLevelCount = td.sampleCount = 1;
+        td.mipLevelCount = 1;
         td.format = At1VkTextureFormat_RGBA8Unorm;
         // pc_scene_canvas, capture and replay write every invocation within
         // the op's bounds, including transparent/CT24 cases. Each dispatch
@@ -4284,7 +4278,7 @@ std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::ui
     auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     desc.label=sv("held canvas ink");
     desc.size={w,h,1};
-    desc.mipLevelCount=desc.sampleCount=1;
+    desc.mipLevelCount=1;
     desc.format=At1VkTextureFormat_RGBA8Unorm;
     desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_StorageBinding;
     auto &ctx=LV.ctx;

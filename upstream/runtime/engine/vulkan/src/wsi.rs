@@ -1422,7 +1422,6 @@ pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
                     depth: 1,
                 },
                 mip_count: 1,
-                sample_count: 1,
                 format: generation.format,
                 format_c: generation.format_c,
                 usage: generation.usage,
@@ -1739,7 +1738,6 @@ mod tests {
         assert!(!encoder.is_null());
         let attachment = At1VkRenderPassColorAttachment {
             view,
-            resolveTarget: ptr::null_mut(),
             loadOp: At1VkLoadOp_Clear,
             storeOp: At1VkStoreOp_Store,
             clearValue: At1VkColor {

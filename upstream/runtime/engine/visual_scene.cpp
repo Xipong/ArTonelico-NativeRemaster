@@ -8,7 +8,7 @@ bool texture_matches(At1VkTexture texture,VisualLayout layout,At1VkTextureFormat
     return texture && at1VkTextureGetFormat(texture)==format &&
         at1VkTextureGetWidth(texture)==layout.width && at1VkTextureGetHeight(texture)==layout.height &&
         at1VkTextureGetDepthOrArrayLayers(texture)==1 && at1VkTextureGetMipLevelCount(texture)==1 &&
-        at1VkTextureGetSampleCount(texture)==1 && (at1VkTextureGetUsage(texture)&At1VkTextureUsage_RenderAttachment);
+        (at1VkTextureGetUsage(texture)&At1VkTextureUsage_RenderAttachment);
 }
 
 bool valid_target(VisualLayout layout,std::uint64_t generation,At1VkTexture color,

@@ -128,7 +128,6 @@ pub(crate) struct RenderProgram {
     pub used_vertex_slots: u32,
     pub color_formats: Vec<vk::Format>,
     pub depth_format: Option<vk::Format>,
-    pub sample_count: u32,
 }
 
 #[derive(Clone)]
@@ -311,9 +310,6 @@ fn same_device(device: &Arc<Device>, other: &Arc<Device>) -> Result<(), String> 
 fn naga_capabilities(device: &Device) -> naga::valid::Capabilities {
     use naga::valid::Capabilities as C;
     let mut caps = C::SHADER_FLOAT16_IN_FLOAT32 | C::IMMEDIATES;
-    if device.vk_features.sample_rate_shading != 0 {
-        caps |= C::MULTISAMPLED_SHADING;
-    }
     if device.has_feature(At1VkFeatureName_DualSourceBlending) {
         caps |= C::DUAL_SOURCE_BLENDING;
     }
@@ -777,8 +773,6 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
                             )
                         } else {
                             if view.usage & At1VkTextureUsage_TextureBinding == 0
-                                || (view.sample_count > 1)
-                                    != (binding.multisampled != 0)
                             {
                                 return Err(
                                     "sampled image usage or sample count differs from layout"
@@ -984,12 +978,12 @@ fn reflect(
                                 _ => return Err("unsupported image scalar type".into()),
                             };
                             entry.viewDimension = dimension;
-                            entry.multisampled = u32::from(multi);
+                            if multi { return Err("multisampled image input is unsupported".into()); }
                         }
                         naga::ImageClass::Depth { multi } => {
                             entry.kind = At1VkBinding_DepthImage;
                             entry.viewDimension = dimension;
-                            entry.multisampled = u32::from(multi);
+                            if multi { return Err("multisampled image input is unsupported".into()); }
                         }
                         naga::ImageClass::Storage { format, access } => {
                             if access.contains(naga::StorageAccess::ATOMIC) {
@@ -1034,7 +1028,7 @@ fn binding_compatible(
             layout.storageFormat == shader.storageFormat && layout.viewDimension == shader.viewDimension,
         At1VkBinding_FloatImage | At1VkBinding_UnfilterableFloatImage | At1VkBinding_DepthImage |
                 At1VkBinding_UintImage | At1VkBinding_SintImage =>
-            layout.viewDimension == shader.viewDimension && layout.multisampled == shader.multisampled,
+            layout.viewDimension == shader.viewDimension,
         _ => true,
     }
 }
@@ -1515,15 +1509,8 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                     vk::FrontFace::COUNTER_CLOCKWISE
                 })
                 .line_width(1.0);
-            let sample_count = desc.multisample.count.max(1);
-            if !sample_count.is_power_of_two() || sample_count > 64 {
-                return Err("invalid sample count".into());
-            }
-            let sample_mask = [desc.multisample.mask, u32::MAX];
             let multisample = vk::PipelineMultisampleStateCreateInfo::default()
-                .rasterization_samples(vk::SampleCountFlags::from_raw(sample_count))
-                .sample_mask(&sample_mask)
-                .alpha_to_coverage_enable(desc.multisample.alphaToCoverageEnabled != 0);
+                .rasterization_samples(vk::SampleCountFlags::TYPE_1);
             let (mut color_formats, mut blend_attachments) = (Vec::new(), Vec::new());
             if let Some((f, _, _)) = fragment {
                 if f.targetCount > device.limits.maxColorAttachments as usize {
@@ -1700,7 +1687,6 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                     used_vertex_slots,
                     color_formats,
                     depth_format,
-                    sample_count,
                     used_sets: used_bindings
                         .iter()
                         .fold(0, |mask, (index, _)| mask | 1 << index),

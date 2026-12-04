@@ -581,18 +581,6 @@ typedef struct At1VkExtent3D {
     1 AT1_VK_COMMA \
 })
 
-typedef struct At1VkMultisampleState {
-    uint32_t count;
-    uint32_t mask;
-    At1VkBool alphaToCoverageEnabled;
-} At1VkMultisampleState;
-
-#define AT1_VK_MULTISAMPLE_STATE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkMultisampleState, { \
-    1 AT1_VK_COMMA \
-    0xFFFFFFFF AT1_VK_COMMA \
-    AT1_VK_FALSE AT1_VK_COMMA \
-})
-
 typedef struct At1VkOrigin3D {
     uint32_t x;
     uint32_t y;
@@ -815,7 +803,6 @@ typedef struct At1VkDescriptorSetLayoutEntry {
     uint64_t minBindingSize;
     At1VkTextureViewDimension viewDimension;
     At1VkTextureFormat storageFormat;
-    At1VkBool multisampled;
 } At1VkDescriptorSetLayoutEntry;
 
 #define AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkDescriptorSetLayoutEntry, { \
@@ -824,7 +811,7 @@ typedef struct At1VkDescriptorSetLayoutEntry {
     At1VkBinding_Unspecified AT1_VK_COMMA \
     0 AT1_VK_COMMA 0 AT1_VK_COMMA \
     At1VkTextureViewDimension_Undefined AT1_VK_COMMA \
-    At1VkTextureFormat_Undefined AT1_VK_COMMA 0 AT1_VK_COMMA \
+    At1VkTextureFormat_Undefined AT1_VK_COMMA \
 })
 
 typedef struct At1VkBlendState {
@@ -907,14 +894,12 @@ typedef struct At1VkLimits {
 
 typedef struct At1VkRenderPassColorAttachment {
     At1VkTextureView view;
-    At1VkTextureView resolveTarget;
     At1VkLoadOp loadOp;
     At1VkStoreOp storeOp;
     At1VkColor clearValue;
 } At1VkRenderPassColorAttachment;
 
 #define AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkRenderPassColorAttachment, { \
-    NULL AT1_VK_COMMA \
     NULL AT1_VK_COMMA \
     At1VkLoadOp_Undefined AT1_VK_COMMA \
     At1VkStoreOp_Undefined AT1_VK_COMMA \
@@ -975,7 +960,6 @@ typedef struct At1VkTextureDescriptor {
     At1VkExtent3D size;
     At1VkTextureFormat format;
     uint32_t mipLevelCount;
-    uint32_t sampleCount;
 } At1VkTextureDescriptor;
 
 #define AT1_VK_TEXTURE_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkTextureDescriptor, { \
@@ -983,7 +967,6 @@ typedef struct At1VkTextureDescriptor {
     At1VkTextureUsage_None AT1_VK_COMMA \
     AT1_VK_EXTENT_3D_INIT AT1_VK_COMMA \
     At1VkTextureFormat_Undefined AT1_VK_COMMA \
-    1 AT1_VK_COMMA \
     1 AT1_VK_COMMA \
 })
 
@@ -1125,7 +1108,6 @@ typedef struct At1VkRenderPipelineDescriptor {
     At1VkVertexState vertex;
     At1VkPrimitiveState primitive;
     At1VkDepthStencilState const * depthStencil;
-    At1VkMultisampleState multisample;
     At1VkFragmentState const * fragment;
     At1VkBool nativeRaster;
 } At1VkRenderPipelineDescriptor;
@@ -1136,7 +1118,6 @@ typedef struct At1VkRenderPipelineDescriptor {
     AT1_VK_VERTEX_STATE_INIT AT1_VK_COMMA \
     AT1_VK_PRIMITIVE_STATE_INIT AT1_VK_COMMA \
     NULL AT1_VK_COMMA \
-    AT1_VK_MULTISAMPLE_STATE_INIT AT1_VK_COMMA \
     NULL AT1_VK_COMMA \
     AT1_VK_FALSE AT1_VK_COMMA \
 })
@@ -1337,7 +1318,6 @@ uint32_t at1VkTextureGetDepthOrArrayLayers(At1VkTexture texture);
 At1VkTextureFormat at1VkTextureGetFormat(At1VkTexture texture);
 uint32_t at1VkTextureGetHeight(At1VkTexture texture);
 uint32_t at1VkTextureGetMipLevelCount(At1VkTexture texture);
-uint32_t at1VkTextureGetSampleCount(At1VkTexture texture);
 At1VkTextureUsage at1VkTextureGetUsage(At1VkTexture texture);
 uint32_t at1VkTextureGetWidth(At1VkTexture texture);
 void at1VkTextureAddRef(At1VkTexture texture);

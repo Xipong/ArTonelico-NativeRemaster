@@ -141,7 +141,6 @@ pub(crate) struct Texture {
     // This ABI only creates 2D and 2D-array images; depth is the array count.
     pub size: vk::Extent3D,
     pub mip_count: u32,
-    pub sample_count: u32,
     pub format: vk::Format,
     pub format_c: u32,
     pub usage: u32,
@@ -600,18 +599,6 @@ pub unsafe extern "C" fn at1VkBufferInvalidate(
     }
 }
 
-fn sample_flags(count: u32) -> Option<vk::SampleCountFlags> {
-    Some(match count {
-        1 => vk::SampleCountFlags::TYPE_1,
-        2 => vk::SampleCountFlags::TYPE_2,
-        4 => vk::SampleCountFlags::TYPE_4,
-        8 => vk::SampleCountFlags::TYPE_8,
-        16 => vk::SampleCountFlags::TYPE_16,
-        32 => vk::SampleCountFlags::TYPE_32,
-        64 => vk::SampleCountFlags::TYPE_64,
-        _ => return None,
-    })
-}
 unsafe fn create_texture(
     device: Arc<Device>,
     d: &At1VkTextureDescriptor,
@@ -639,16 +626,13 @@ unsafe fn create_texture(
     {
         return Err("texture dimensions/mip levels exceed limits".into());
     }
-    let samples = sample_flags(d.sampleCount).ok_or("invalid texture sample count")?;
     let usage = d.usage;
     let aspects = convert::aspects(format);
     let depth = aspects.intersects(vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL);
     let mut vk_usage = vk::ImageUsageFlags::from_raw(usage);
-    if depth {
+    if depth && vk_usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT) {
         vk_usage &= !vk::ImageUsageFlags::COLOR_ATTACHMENT;
         vk_usage |= vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
-    } else if d.sampleCount > 1 {
-        vk_usage |= vk::ImageUsageFlags::COLOR_ATTACHMENT;
     }
     if vk_usage.is_empty() {
         return Err("texture has no Vulkan usage".into());
@@ -666,7 +650,7 @@ unsafe fn create_texture(
             vk::ImageCreateFlags::empty(),
         )
         .map_err(|e| format!("unsupported image format/usage combination: {e}"))?;
-    if !supported.sample_counts.contains(samples)
+    if !supported.sample_counts.contains(vk::SampleCountFlags::TYPE_1)
         || d.mipLevelCount > supported.max_mip_levels
         || size.depth > supported.max_array_layers
         || size.width > supported.max_extent.width
@@ -684,7 +668,7 @@ unsafe fn create_texture(
         })
         .mip_levels(d.mipLevelCount)
         .array_layers(size.depth)
-        .samples(samples)
+        .samples(vk::SampleCountFlags::TYPE_1)
         .tiling(vk::ImageTiling::OPTIMAL)
         .usage(vk_usage)
         .sharing_mode(vk::SharingMode::EXCLUSIVE)
@@ -738,7 +722,6 @@ unsafe fn create_texture(
         device: device.clone(),
         size,
         mip_count: d.mipLevelCount,
-        sample_count: d.sampleCount,
         format,
         format_c: d.format,
         usage,
@@ -984,10 +967,6 @@ pub unsafe extern "C" fn at1VkTextureGetDepthOrArrayLayers(h: At1VkTexture) -> u
 #[no_mangle]
 pub unsafe extern "C" fn at1VkTextureGetMipLevelCount(h: At1VkTexture) -> u32 {
     ref_handle::<Texture, _>(h).mip_count
-}
-#[no_mangle]
-pub unsafe extern "C" fn at1VkTextureGetSampleCount(h: At1VkTexture) -> u32 {
-    ref_handle::<Texture, _>(h).sample_count
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkTextureGetUsage(h: At1VkTexture) -> At1VkTextureUsage {

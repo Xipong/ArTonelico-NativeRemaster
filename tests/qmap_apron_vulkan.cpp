@@ -1909,7 +1909,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
              pixel(left_rgb,27,14)==(bg&0xffffffu),
              "right source did not publish a distinct reveal");
         auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
-        desc.size={w,h,1};desc.mipLevelCount=desc.sampleCount=1;
+        desc.size={w,h,1};desc.mipLevelCount=1;
         desc.format=s::Painter::color_format;
         desc.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_TextureBinding|
             At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst|At1VkTextureUsage_StorageBinding;

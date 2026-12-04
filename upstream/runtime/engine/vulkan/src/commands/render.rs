@@ -2,7 +2,6 @@ use super::*;
 
 struct ColorAttachment {
     view: Arc<Texture>,
-    resolve: Option<Arc<Texture>>,
     load: u32,
     store: u32,
     clear: At1VkColor,
@@ -28,7 +27,6 @@ pub(super) struct RenderState {
     pad_colorless: bool,
     depth: Option<DepthAttachment>,
     extent: vk::Extent2D,
-    samples: u32,
     timestamps: Option<Timestamps>,
     pipeline: Option<Arc<RenderPipeline>>,
     sets: [Option<BoundDescriptorSet>; MAX_DESCRIPTOR_SETS as usize],
@@ -92,8 +90,6 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
     let colors = std::array::from_fn(|i| attachments.get(i).and_then(|a| {
             (!a.view.is_null()).then(|| ColorAttachment {
                 view: clone_handle::<Texture, _>(a.view),
-                resolve: (!a.resolveTarget.is_null())
-                    .then(|| clone_handle::<Texture, _>(a.resolveTarget)),
                 load: a.loadOp,
                 store: a.storeOp,
                 clear: a.clearValue,
@@ -122,73 +118,24 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
             stencil_readonly: a.stencilReadOnly != 0,
         })
     });
-    let views = colors
-        .iter()
-        .flatten()
-        .flat_map(|a| std::iter::once(&a.view).chain(a.resolve.iter()))
-        .chain(depth.iter().map(|a| &a.view));
-    for (i, view) in views.clone().enumerate() {
-        if !same_device(&encoder.device, &view.device)
-            || view.mip_count != 1
-            || view.layers() != 1
-            || views.clone().skip(i + 1).any(|b| Arc::ptr_eq(view, b))
-        {
-            render_error(
-                &encoder.device,
-                locked,
-                "Render attachments alias or have incompatible device/subresources",
-            );
-            return ptr::null_mut();
-        }
-    }
-    let targets = colors
-        .iter()
-        .flatten()
-        .map(|a| &a.view)
-        .chain(depth.iter().map(|a| &a.view));
-    let Some(first) = targets.clone().next() else {
-        render_error(
-            &encoder.device,
-            locked,
-            "Render pass requires an attachment",
-        );
+    let views = colors.iter().flatten().map(|color| &color.view)
+        .chain(depth.iter().map(|attachment| &attachment.view));
+    let Some(first) = views.clone().next() else {
+        render_error(&encoder.device, locked, "Render pass requires an attachment");
         return ptr::null_mut();
     };
-    let mut extent = vk::Extent2D {
-        width: u32::MAX,
-        height: u32::MAX,
-    };
-    let samples = first.sample_count;
-    for view in targets {
-        if view.sample_count != samples {
-            render_error(
-                &encoder.device,
-                locked,
-                "Render attachment sample counts differ",
-            );
+    let mut extent = vk::Extent2D { width: first.size.width, height: first.size.height };
+    for (index, view) in views.clone().enumerate() {
+        if !same_device(&encoder.device, &view.device)
+            || view.usage & At1VkTextureUsage_RenderAttachment == 0
+            || view.mip_count != 1 || view.layers() != 1
+            || views.clone().skip(index + 1).any(|other| Arc::ptr_eq(view, other))
+        {
+            render_error(&encoder.device, locked, "Invalid or aliased render attachment");
             return ptr::null_mut();
         }
-        extent.width = extent
-            .width
-            .min(view.size.width);
-        extent.height = extent
-            .height
-            .min(view.size.height);
-    }
-    for color in colors.iter().flatten() {
-        if let Some(resolve) = &color.resolve {
-            if samples == 1
-                || resolve.sample_count != 1
-                || resolve.format != color.view.format
-            {
-                render_error(
-                    &encoder.device,
-                    locked,
-                    "Invalid multisample resolve target",
-                );
-                return ptr::null_mut();
-            }
-        }
+        extent.width = extent.width.min(view.size.width);
+        extent.height = extent.height.min(view.size.height);
     }
     locked.render_scope += 1;
     let scope = locked.render_scope;
@@ -200,7 +147,6 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
         pad_colorless,
         depth,
         extent,
-        samples,
         timestamps: Timestamps::read(desc.timestampWrites),
         pipeline: None,
         sets: std::array::from_fn(|_| None),
@@ -271,8 +217,7 @@ unsafe fn set_pipeline(
         render_error(device, encoder, "Pipeline belongs to another device");
         return;
     }
-    if pipeline.sample_count != state.samples
-        || pipeline.color_formats.len() != state.color_count
+    if pipeline.color_formats.len() != state.color_count
         || pipeline
             .color_formats
             .iter()
@@ -288,7 +233,7 @@ unsafe fn set_pipeline(
         render_error(
             device,
             encoder,
-            "Pipeline attachment formats or sample count do not match render pass",
+            "Pipeline attachment formats do not match render pass",
         );
         return;
     }
@@ -526,12 +471,6 @@ impl RenderState {
                 &color.view,
                 color.view.range(),
                 color_access);
-            if let Some(resolve) = &color.resolve {
-                encoder.use_texture(
-                    resolve,
-                    resolve.range(),
-                    color_access);
-            }
         }
         if let Some(depth) = &self.depth {
             let readonly = depth.depth_readonly
@@ -603,32 +542,12 @@ impl RenderState {
                             },
                         }
                     };
-                    let mut info = vk::RenderingAttachmentInfo::default()
+                    vk::RenderingAttachmentInfo::default()
                         .image_view(color.view.image_view())
                         .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
                         .load_op(load_op(color.load))
                         .store_op(store_op(color.store))
-                        .clear_value(clear);
-                    if let Some(resolve) = &color.resolve {
-                        info = info
-                            .resolve_image_view(resolve.image_view())
-                            .resolve_image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                            .resolve_mode(
-                                if matches!(
-                                    color.view.format,
-                                    vk::Format::R8_UINT
-                                        | vk::Format::R16_UINT
-                                        | vk::Format::R32_UINT
-                                        | vk::Format::R32G32_UINT
-                                        | vk::Format::R32G32B32A32_UINT
-                                ) {
-                                    vk::ResolveModeFlags::SAMPLE_ZERO
-                                } else {
-                                    vk::ResolveModeFlags::AVERAGE
-                                },
-                            );
-                    }
-                    info
+                        .clear_value(clear)
                 }
             };
         }
@@ -740,7 +659,6 @@ impl RenderState {
             let view = &**view;
             self.colors.iter().flatten().any(|color| {
                 std::ptr::eq(view, &*color.view)
-                    || color.resolve.as_ref().is_some_and(|r| std::ptr::eq(view, &**r))
             }) || self.depth.as_ref().is_some_and(|d| std::ptr::eq(view, &*d.view))
         }) {
             render_error(device, encoder, "Render shader aliases an attachment");

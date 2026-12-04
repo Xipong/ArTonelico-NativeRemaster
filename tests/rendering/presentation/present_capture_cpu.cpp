@@ -24,7 +24,6 @@ std::uint32_t at1VkTextureGetWidth(At1VkTexture) { return fake::texture.width; }
 std::uint32_t at1VkTextureGetHeight(At1VkTexture) { return fake::texture.height; }
 At1VkTextureFormat at1VkTextureGetFormat(At1VkTexture) { return fake::texture.format; }
 At1VkTextureUsage at1VkTextureGetUsage(At1VkTexture) { return fake::texture.usage; }
-std::uint32_t at1VkTextureGetSampleCount(At1VkTexture) { return 1; }
 void at1VkDeviceAddRef(At1VkDevice) { ++fake::devices; }
 void at1VkDeviceRelease(At1VkDevice) { --fake::devices; }
 At1VkBuffer at1VkDeviceCreateBuffer(At1VkDevice, const At1VkBufferDescriptor *descriptor) {

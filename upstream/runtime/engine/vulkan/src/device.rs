@@ -1369,11 +1369,6 @@ mod tests {
                 ..Default::default()
             },
             fragment: &fragment,
-            multisample: At1VkMultisampleState {
-                count: 1,
-                mask: u32::MAX,
-                ..Default::default()
-            },
             ..Default::default()
         };
         let graphics = at1VkDeviceCreateRenderPipeline(device, &graphics_desc);
@@ -1450,7 +1445,6 @@ mod tests {
                 size,
                 format: At1VkTextureFormat_RGBA8Unorm,
                 mipLevelCount: 1,
-                sampleCount: 1,
                 usage: At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_CopySrc,
                 ..Default::default()
             },

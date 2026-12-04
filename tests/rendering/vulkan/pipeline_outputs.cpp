@@ -527,48 +527,6 @@ void partial_depth_clear(bool separate_encoders) {
                 separate_encoders);
 }
 
-void partial_resolve_output() {
-    auto target = texture(At1VkTextureFormat_RGBA8Unorm,
-                          At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_CopySrc);
-    auto view = at1VkTextureAcquireView(target);
-    assert(view);
-    auto encoder = at1VkBeginEncoding(device);
-    color_pass(encoder, view, At1VkLoadOp_Clear, At1VkStoreOp_Store, {1, 0, 0, 1});
-
-    auto small_desc = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
-    small_desc.size = {width / 2, height / 2, 1};
-    small_desc.sampleCount = 4;
-    small_desc.format = At1VkTextureFormat_RGBA8Unorm;
-    small_desc.usage = At1VkTextureUsage_RenderAttachment;
-    auto small = at1VkDeviceCreateTexture(device, &small_desc);
-    assert(small);
-    auto small_view = at1VkTextureAcquireView(small);
-    assert(small_view);
-    auto color = AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-    color.view = small_view;
-    color.resolveTarget = view;
-    color.loadOp = At1VkLoadOp_Clear;
-    color.storeOp = At1VkStoreOp_Discard;
-    color.clearValue = {0, 1, 0, 1};
-    auto desc = AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-    desc.colorAttachmentCount = 1;
-    desc.colorAttachments = &color;
-    auto pass = at1VkEncoderBeginRenderPass(encoder, &desc);
-    assert(pass);
-    at1VkRenderPassEnd(pass);
-    at1VkTextureViewRelease(small_view);
-    at1VkTextureRelease(small);
-    at1VkTextureViewRelease(view);
-    const auto pixels = readback(encoder, target);
-    for (unsigned y = 0; y < height; ++y) {
-        for (unsigned x = 0; x < width; ++x) {
-            const Pixel expected = x < width / 2 && y < height / 2 ? Pixel{0, 255, 0, 255} : Pixel{255,0,0,255};
-            assert(pixels[y * width + x] == expected);
-        }
-    }
-    std::puts("PASS partial MSAA resolve preserves stored texels outside render area");
-}
-
 void discard_output(bool separate_encoders) {
     auto target = texture(At1VkTextureFormat_RGBA8Unorm,
                           At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_CopySrc);
@@ -909,7 +867,7 @@ int main(int argc, char **argv){
     color_output(false);color_output(false,1);if(dual)color_output(true);else std::puts("SKIP dual-source blend: adapter lacks feature");
     stencil_output();blend_default();stencil_output(true);override_output();stage_reuse_output();
     integer_mask_after_depth(false);integer_mask_after_depth(true);
-    partial_depth_clear(false);partial_depth_clear(true);partial_resolve_output();
+    partial_depth_clear(false);partial_depth_clear(true);
     integer_clear_output(At1VkTextureFormat_RG32Uint,2);integer_clear_output(At1VkTextureFormat_RGBA32Uint,4);
     discard_output(false);discard_output(true);aliased_attachments();dynamic_binding_lifetime();unused_attachment_binding();whole_mip_chain();
     at1VkDevicePoll(device,true,nullptr);assert(!errors);

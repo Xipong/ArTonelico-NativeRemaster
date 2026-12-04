@@ -132,7 +132,6 @@ unsafe fn image_region(
     }
     let texture = clone_handle::<Texture, _>(info.texture);
     if info.mipLevel >= texture.mip_count
-        || texture.sample_count != 1
         || extent.width == 0
         || extent.height == 0
         || extent.depthOrArrayLayers == 0
@@ -745,7 +744,6 @@ pub unsafe extern "C" fn at1VkUploadRgba8MipChain(
     let texture = clone_handle::<Texture, _>(t);
     if !same_device(&device, &texture.device)
         || texture.layers() != 1
-        || texture.sample_count != 1
         || texture.format != vk::Format::R8G8B8A8_UNORM
         || texture.usage & At1VkTextureUsage_CopyDst == 0
         || count != texture.mip_count
