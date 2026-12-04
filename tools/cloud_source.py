@@ -83,6 +83,17 @@ def check_members(path: Path) -> None:
                 raise ValueError(f'review binary content or private paths/credentials in archive member: {name}')
 
 
+def checkout_source(repository: Path, revision: str, checkout: Path) -> None:
+    git('init', '--quiet', checkout, cwd=repository)
+    # A shallow contributor checkout can hold the reviewed SHA only under a
+    # remote-tracking ref. Fetch its tree directly without cloning other refs.
+    git('fetch', '--quiet', '--no-tags', '--depth=1', '--', repository, revision, cwd=checkout)
+    git('config', '--local', 'core.autocrlf', 'false', cwd=checkout)
+    subprocess.run(['git', '-C', checkout, 'sparse-checkout', 'set', '--no-cone', '--stdin'],
+                   input=SOURCE_CHECKOUT, check=True)
+    git('checkout', '--quiet', '--detach', revision, cwd=checkout)
+
+
 def make_source(revision: str, destination: Path) -> dict:
     if not re.fullmatch(r'[0-9a-f]{40}', revision) or git('rev-parse', '--verify', revision + '^{commit}').decode().strip() != revision:
         raise ValueError('an exact reviewed 40-character commit SHA is required')
@@ -93,11 +104,7 @@ def make_source(revision: str, destination: Path) -> dict:
         raise ValueError('destination must be a new .zip file outside the checkout')
     with tempfile.TemporaryDirectory(prefix='at1-source-checkout-') as temporary:
         checkout = Path(temporary) / 'source checkout'
-        git('clone', '--quiet', '--shared', '--no-checkout', '--', ROOT, checkout)
-        git('config', '--local', 'core.autocrlf', 'false', cwd=checkout)
-        subprocess.run(['git', '-C', checkout, 'sparse-checkout', 'set', '--no-cone', '--stdin'],
-                       input=SOURCE_CHECKOUT, check=True)
-        git('checkout', '--quiet', '--detach', revision, cwd=checkout)
+        checkout_source(ROOT, revision, checkout)
         # Keep the candidate off the final path until BOTH validations pass.
         # The temporary ZIP and final path share a volume; publish without replacement.
         with tempfile.TemporaryDirectory(prefix='.at1-cloud-source-', dir=parent) as export_dir:
