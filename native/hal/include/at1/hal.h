@@ -1336,6 +1336,7 @@ typedef struct At1HalComputeBinding {
 typedef struct At1HalComputeDispatch {
     At1HalComputePipeline pipeline;
     At1HalComputeBinding sets[8];
+    uint32_t workgroups[3];
 } At1HalComputeDispatch;
 
 typedef struct At1HalRenderDrawStream {
@@ -1373,7 +1374,11 @@ At1HalBool at1HalBufferInvalidate(At1HalBuffer buffer, uint64_t offset, uint64_t
 void at1HalBufferAddRef(At1HalBuffer buffer);
 void at1HalBufferRelease(At1HalBuffer buffer);
 void at1HalCommandBufferRelease(At1HalCommandBuffer commandBuffer);
-void at1HalEncoderDispatch(At1HalEncoder encoder, At1HalComputeDispatch const * dispatch, uint32_t x, uint32_t y, uint32_t z);
+/* The owner declares that entries in this batch are independent: no entry may
+ * read another entry's output, and writes must address disjoint regions.
+ * Dependencies are published once before the batch. Use separate calls for
+ * ordered dispatches; the encoder inserts the required Vulkan dependency. */
+void at1HalEncoderDispatch(At1HalEncoder encoder, At1HalComputeDispatch const * dispatches, size_t count);
 void at1HalEncoderInsertDebugMarker(At1HalEncoder encoder, At1HalStringView label);
 At1HalRenderPass at1HalEncoderBeginRenderPass(At1HalEncoder commandEncoder, At1HalRenderPassDescriptor const * descriptor);
 void at1HalEncoderClearBuffer(At1HalEncoder commandEncoder, At1HalBuffer buffer, uint64_t offset, uint64_t size);

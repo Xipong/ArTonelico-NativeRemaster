@@ -1150,7 +1150,7 @@ mod tests {
             desc: *const At1HalCommandEncoderDescriptor,
         ) -> At1HalEncoder;
         fn at1HalEncoderDispatch(encoder: At1HalEncoder, dispatch: *const At1HalComputeDispatch,
-                                 x: u32, y: u32, z: u32);
+                                 count: usize);
         fn at1HalEncoderBeginRenderPass(
             encoder: At1HalEncoder,
             desc: *const At1HalRenderPassDescriptor,
@@ -1292,9 +1292,9 @@ mod tests {
         );
         assert!(!group.is_null());
         let encoder = at1HalBeginEncoding(device, ptr::null());
-        let mut dispatch = At1HalComputeDispatch { pipeline, ..Default::default() };
+        let mut dispatch = At1HalComputeDispatch { pipeline, workgroups: [1, 1, 1], ..Default::default() };
         dispatch.sets[0].set = group;
-        at1HalEncoderDispatch(encoder, &dispatch, 1, 1, 1);
+        at1HalEncoderDispatch(encoder, &dispatch, 1);
         at1HalEncoderCopyBufferToBuffer(encoder, output, 0, readback, 0, bytes as u64);
         submit_test_encoder(device, encoder);
         let result = test_readback(device, readback, bytes);

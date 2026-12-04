@@ -15,12 +15,7 @@ impl ComputeBindings {
         self.resources.clear();
     }
     unsafe fn record(&mut self, device: &Device, encoder: &mut EncoderState,
-                    dispatch: &At1HalComputeDispatch, counts: [u32; 3]) {
-        if dispatch.pipeline.is_null()
-            || counts.iter().any(|&v| v > device.limits.maxComputeWorkgroupsPerDimension) {
-            encoder.failed = true;
-            fail(device, "Invalid native compute dispatch"); return;
-        }
+                    dispatch: &At1HalComputeDispatch) {
         let changed = self.pipeline.as_ref()
             .is_none_or(|old| Arc::as_ptr(old) != dispatch.pipeline.cast());
         if changed {
@@ -34,13 +29,11 @@ impl ComputeBindings {
         self.groups.resize_with(MAX_BIND_GROUPS as usize, || None);
         let pipeline = self.pipeline.as_ref().unwrap();
         let mut dirty = if changed { pipeline.used_groups } else { 0 };
-        let mut dependencies_changed = changed;
         for (index, _) in &pipeline.used_bindings {
             let set = &dispatch.sets[*index];
             match update_group(&mut self.groups, *index as u32, set.set,
                 slice(set.offsets, set.offsetCount)) {
                 Some(change) => {
-                    dependencies_changed |= change == GroupChange::Resources;
                     if change != GroupChange::Unchanged { dirty |= 1 << index; }
                 }
                 None => {
@@ -53,14 +46,6 @@ impl ComputeBindings {
                 encoder.failed = true; return;
             }
         }
-        if dependencies_changed {
-            self.resources.clear();
-            for (index, positions) in &pipeline.used_bindings {
-                self.resources.add_group(&self.groups[*index].as_ref().unwrap().group, positions);
-            }
-        }
-        self.resources.record(encoder);
-        if encoder.failed { return; }
         let command = encoder.command();
         if changed {
             device.raw.cmd_bind_pipeline(command, vk::PipelineBindPoint::COMPUTE, pipeline.raw);
@@ -76,20 +61,50 @@ impl ComputeBindings {
                 }
             }
         }
-        device.raw.cmd_dispatch(command, counts[0], counts[1], counts[2]);
+        device.raw.cmd_dispatch(command, dispatch.workgroups[0], dispatch.workgroups[1], dispatch.workgroups[2]);
     }
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1HalEncoderDispatch(h: At1HalEncoder,
-    dispatch: *const At1HalComputeDispatch, x: u32, y: u32, z: u32) {
+    dispatches: *const At1HalComputeDispatch, count: usize) {
+    if count == 0 { return; }
     let encoder = ref_handle::<Encoder, _>(h);
     let Some(state) = encoder.outside_pass() else { return; };
-    let Some(dispatch) = dispatch.as_ref() else {
+    if dispatches.is_null() {
         state.failed = true;
-        fail(&encoder.device, "Missing native compute dispatch"); return;
-    };
+        fail(&encoder.device, "Missing native compute dispatch batch"); return;
+    }
+    let dispatches = slice(dispatches, count);
     let mut bindings = std::mem::take(&mut state.native.as_mut().unwrap().compute);
-    bindings.record(&encoder.device, state, dispatch, [x, y, z]);
+    // Set dependencies are immutable. Aggregate the owner's independent batch
+    // before recording any dispatch, so disjoint output blocks never acquire
+    // a false write-after-write dependency through their shared allocation.
+    bindings.resources.clear();
+    for dispatch in dispatches {
+        if dispatch.pipeline.is_null() || dispatch.workgroups.iter()
+            .any(|&v| v > encoder.device.limits.maxComputeWorkgroupsPerDimension) {
+            state.failed = true;
+            fail(&encoder.device, "Invalid native compute dispatch"); break;
+        }
+        let pipeline = ref_handle::<ComputePipeline, _>(dispatch.pipeline);
+        for (index, positions) in &pipeline.used_bindings {
+            let set = dispatch.sets[*index].set;
+            if set.is_null() {
+                state.failed = true;
+                fail(&encoder.device, "Missing native compute descriptor set"); break;
+            }
+            bindings.resources.add_group(ref_handle::<BindGroup, _>(set), positions);
+        }
+        if state.failed { break; }
+    }
+    if !state.failed {
+        bindings.resources.record(state);
+        for dispatch in dispatches {
+            bindings.record(&encoder.device, state, dispatch);
+            if state.failed { break; }
+        }
+    }
+    bindings.resources.clear();
     state.native.as_mut().unwrap().compute = bindings;
 }
 #[no_mangle]
