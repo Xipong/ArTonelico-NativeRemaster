@@ -13,134 +13,137 @@ bool adx_source_matches(const std::uint32_t (&code)[N]) noexcept {
 }
 }
 
-// Retail ADX decoder's two-sample recurrence. Keep the original tail store,
-// backedge/preemption, block framing, queue ownership and ADXT state machine.
-// A false return is transactional: original generated instructions run unchanged.
-bool decode_adx_pair(Cpu &c) {
-    static constexpr std::uint32_t code[]{0x91a30000u, 0x25ad0001u, 0x020e1018u, 0x00a0702du, 0x72252018u, 0x00031e00u, 0x00032f03u, 0x00031e03u, 0x00af2818u, 0x020ec018u, 0x00822021u, 0x3062000fu, 0x00042303u, 0x00021080u, 0x00852021u, 0x004b6021u, 0x00891021u, 0x28838000u, 0x0102102bu, 0x0324282au, 0x10400004u, 0x38630000u, 0x0325200bu, 0x24028000u, 0x0043200bu, 0x0080282du, 0x8d830000u, 0x02251018u, 0xa4c50000u, 0x006f2018u, 0x00a0702du, 0x24c60002u, 0x00581021u, 0x00021303u, 0x00442021u, 0x00891821u, 0x28828000u, 0x0103182bu, 0x0324282au, 0x10600004u, 0x384c0000u, 0x0325200bu, 0x24028000u, 0x004c200bu};
-    static constexpr std::int32_t nibble_table[]{0,1,2,3,4,5,6,7,-8,-7,-6,-5,-4,-3,-2,-1};
-    const auto input=c.r[13].d[0], output=c.r[6].d[0];
-    if (input>=kRamSize || output<0x3e6d30 ||
-        output>kRamSize-4 || (output&1) ||
-        (output<0xa73708 && output+4>0xa736c8) ||
-        c.r[11].d[0]!=0xa736c8 || c.r[8].d[0]!=65535 ||
-        c.r[9].d[0]!=32768 || c.r[25].d[0]!=32767 ||
-        c.r[15].d[0]<1 || c.r[15].d[0]>32768 ||
-        c.budget < -2147483604 ||
-        !adx_source_matches<source_memory_revision::Proof::adx_pair,0x3bfeb8>(code)) return false;
-    for (const unsigned r : {5u,14u,16u,17u})
-        if (c.r[r].sd[0]<-32768 || c.r[r].sd[0]>32767) return false;
-    // Explicit signed 32-bit wrapping matches EE ADDU even at predictor overflow.
-    const auto signed32=[](std::uint32_t v) { return std::bit_cast<std::int32_t>(v); };
-    const auto sum=[&](std::int32_t a,std::int32_t b) {
-        return signed32(std::uint32_t(a)+std::uint32_t(b));
-    };
-    const auto shift12=[](std::int32_t v) {
-        return std::int32_t(v>=0 ? v/4096 : -((-std::int64_t(v)+4095)/4096));
-    };
-    const auto set=[&](unsigned r,std::int32_t v){c.r[r].sd[0]=v;};
-    const std::int32_t h1=c.r[5].sd[0], h2=c.r[14].sd[0];
-    const std::int32_t c1=c.r[17].sd[0], c2=c.r[16].sd[0], scale=c.r[15].d[0];
-    const unsigned packed=PS2_RAM[input];
-    const std::int32_t hi=nibble_table[packed>>4], lo=nibble_table[packed&15];
-    const auto first_raw=sum(shift12(sum(c1*h1,c2*h2)),hi*scale);
-    const auto first=std::clamp(first_raw,-32768,32767);
-    const auto second_raw=sum(shift12(sum(c1*first,c2*h1)),lo*scale);
-    const auto second=std::clamp(second_raw,-32768,32767);
-    const bool first_clip=first_raw<-32768 || first_raw>32767;
-    const bool second_clip=second_raw<-32768 || second_raw>32767;
-    const auto sample=std::int16_t(first);
-    copy_to_ram(output,&sample,sizeof sample);
-    // Architectural scratch registers and both multiply pipelines survive the
-    // shortcut exactly, not merely the ABI return value or generated PCM.
-    const auto hilo=[&](unsigned pipe,std::int64_t product) {
-        const auto bits=std::uint64_t(product);
-        c.lo.sd[pipe]=signed32(std::uint32_t(bits));
-        c.hi.sd[pipe]=signed32(std::uint32_t(bits>>32));
-    };
-    hilo(1,std::int64_t(c1)*h1);
-    hilo(0,std::int64_t(lo)*scale);
-    set(2,second_clip ? -32768 : std::int32_t(second_raw<-32768));
-    c.r[3].d[0]=second_clip;
-    set(4,second);
-    c.r[5].d[0]=second_raw>32767;
-    set(6,std::uint32_t(output)+2);
-    c.r[12].d[0]=second_raw<-32768;
-    set(13,std::uint32_t(input)+1);
-    set(14,first);
-    set(24,c2*h1);
-    c.budget-=38+3*int(first_clip)+3*int(second_clip);
-    return true;
+namespace {
+std::int32_t signed_word(std::uint32_t bits) {
+    return std::bit_cast<std::int32_t>(bits);
 }
 
-// Stereo pair from the retail decoder selected by 0x3c06d8. The original tail
-// writes the second samples and owns the loop/preemption and block transitions.
-bool decode_adx_stereo_pair(Cpu &c) {
-    static constexpr std::uint32_t code[]{0x91e30000u,0x24a1018u,0x726d2018u,0x91e60012u,0x31e00u,0x1a0502du,0x32f03u,0x63600u,0xb72818u,0x36603u,0x822021u,0x3182000fu,0x61f03u,0x63603u,0x42303u,0x746018u,0x3c0300a7u,0x852821u,0x21080u,0x246336c8u,0x435821u,0xb61021u,0x28a38000u,0x2a2102bu,0x24a8818u,0x25ef0001u,0x305202au,0x38630000u,0x10400004u,0x30c9000fu,0x304280bu,0x24028000u,0x43280bu,0x2502018u,0x1c0802du,0x726e1018u,0xa0682du,0x26d1818u,0x2503818u,0x1a0502du,0x441021u,0x21303u,0x711821u,0x4c2821u,0x33303u,0xb61821u,0x28a28000u,0x2a3182bu,0x305202au,0x10600004u,0x384c0000u,0x304280bu,0x24028000u,0x4c280bu,0x8d6c0000u,0xa0702du,0x26e1018u,0x3c0500a7u,0x1972018u,0x24a536c8u,0x91880u,0xa72d0000u,0x651821u,0x1c0802du,0x471021u,0xa50e0000u,0xc42821u,0x8c660000u,0x26303u,0xb61021u,0x28a38000u,0x2a2102bu,0x27390002u,0x25080002u,0xd43018u,0x305202au,0x10400004u,0x38630000u,0x304280bu,0x24028000u,0x43280bu,0xa0682du,0x1862821u,0xb61021u,0x28a38000u,0x2a2102bu,0x305202au,0x10400004u,0x38630000u,0x304280bu,0x24028000u,0x43280bu};
-    static constexpr std::int32_t table[]{0,1,2,3,4,5,6,7,-8,-7,-6,-5,-4,-3,-2,-1};
-    const auto input=c.r[15].d[0], left=c.r[25].d[0], right=c.r[8].d[0];
-    const auto destination=[](std::uint64_t p) {
-        return p>=0x3e6d30 && p<=kRamSize-4 && !(p&1) &&
-            !(p<0xa73708 && p+4>0xa736c8);
+std::int32_t sample_sum(std::int32_t prediction, std::uint32_t delta, std::uint32_t scale) {
+    return signed_word(std::uint32_t(prediction) + delta * scale);
+}
+
+std::int32_t prediction(std::uint32_t first_product, std::uint32_t second_product) {
+    return signed_word(first_product + second_product) >> 12;
+}
+
+void multiply_result(Cpu &c, unsigned pipe, std::int32_t a, std::int32_t b) {
+    const auto bits = std::uint64_t(std::int64_t(a) * b);
+    c.lo.sd[pipe] = signed_word(std::uint32_t(bits));
+    c.hi.sd[pipe] = signed_word(std::uint32_t(bits >> 32));
+}
+
+void charge(Cpu &c, unsigned cycles) {
+    c.budget = signed_word(std::uint32_t(c.budget) - cycles);
+}
+
+struct Sample {
+    std::int64_t value;
+    bool clipped, below, above;
+};
+
+Sample limit_sample(std::int32_t raw, std::uint32_t bias, std::uint64_t extent, std::int64_t ceiling) {
+    const bool clipped = std::uint64_t(std::int64_t(signed_word(std::uint32_t(raw) + bias))) > extent;
+    const bool below = raw < -32768, above = raw > ceiling;
+    return {clipped && below ? -32768 : clipped && above ? ceiling : raw, clipped, below, above};
+}
+}
+
+// This address is also an EE dispatcher entry. The first predictor sum and
+// the table address are live registers when execution enters here directly.
+void finish_adx_pair(Cpu &c) {
+    const bool first_clip = c.r[2].d[0] > c.r[8].d[0];
+    auto first = c.r[4].sd[0];
+    if (first_clip) {
+        if (first > c.r[25].sd[0]) first = c.r[25].sd[0];
+        if (c.r[3].d[0]) first = -32768;
+    }
+    const auto low = signed_word(ld32(c.r[12].w[0]));
+    st16(c.r[6].w[0], std::uint16_t(first));
+    const auto raw = sample_sum(prediction(c.r[17].w[0] * std::uint32_t(first), c.r[24].w[0]),
+                                std::uint32_t(low), c.r[15].w[0]);
+    const auto second = limit_sample(raw, c.r[9].w[0], c.r[8].d[0], c.r[25].sd[0]);
+    multiply_result(c, 0, low, c.r[15].sw[0]);
+    c.r[2].sd[0] = second.clipped ? -32768 : int(second.below);
+    c.r[3].d[0] = second.clipped;
+    c.r[4].sd[0] = second.value;
+    c.r[5].d[0] = second.above;
+    c.r[6].sd[0] = signed_word(c.r[6].w[0] + 2);
+    c.r[12].d[0] = second.below;
+    c.r[14].sd[0] = first;
+    charge(c, 20 + 3 * (int(first_clip) + int(second.clipped)));
+}
+
+void decode_adx_pair(Cpu &c) {
+    const auto packed = ld8(c.r[13].w[0]);
+    const auto newer = c.r[5].sw[0];
+    const auto first_prediction = prediction(c.r[17].w[0] * std::uint32_t(newer),
+                                             c.r[16].w[0] * c.r[14].w[0]);
+    const auto high = int(packed >> 4) - (packed & 0x80 ? 16 : 0);
+    const auto raw = sample_sum(first_prediction, std::uint32_t(high), c.r[15].w[0]);
+    multiply_result(c, 1, c.r[17].sw[0], newer);
+    c.r[2].sd[0] = signed_word(std::uint32_t(raw) + c.r[9].w[0]);
+    c.r[3].d[0] = raw < -32768;
+    c.r[4].sd[0] = raw;
+    c.r[12].sd[0] = signed_word(c.r[11].w[0] + 4 * (packed & 15));
+    c.r[13].sd[0] = signed_word(c.r[13].w[0] + 1);
+    c.r[24].sd[0] = signed_word(c.r[16].w[0] * std::uint32_t(newer));
+    charge(c, 18);
+    finish_adx_pair(c);
+}
+
+void decode_adx_stereo_payload(Cpu &c) {
+    const auto left = std::uint8_t(c.r[3].w[0]), right = ld8(c.r[15].w[0] + 18);
+    const auto first = [&](unsigned packed, unsigned channel_scale, unsigned newest, unsigned older) {
+        const auto high = int(packed >> 4) - (packed & 0x80 ? 16 : 0);
+        const auto pred = prediction(c.r[19].w[0] * c.r[newest].w[0], c.r[18].w[0] * c.r[older].w[0]);
+        return limit_sample(sample_sum(pred, std::uint32_t(high), c.r[channel_scale].w[0]),
+                            c.r[22].w[0], c.r[21].d[0], c.r[24].sd[0]);
     };
-    if (input>kRamSize-19 || !destination(left) || !destination(right) ||
-        c.r[21].d[0]!=65535 || c.r[22].d[0]!=32768 || c.r[24].d[0]!=32767 ||
-        c.budget < -2147483556 ||
-        !adx_source_matches<source_memory_revision::Proof::adx_stereo_pair,0x3c04e8>(code)) return false;
-    for (unsigned r : {10u,13u,14u,16u,18u,19u})
-        if (c.r[r].sd[0]<-32768 || c.r[r].sd[0]>32767) return false;
-    for (unsigned r : {20u,23u})
-        if (c.r[r].d[0]<1 || c.r[r].d[0]>32768) return false;
-    const auto signed32=[](std::uint32_t v) { return std::bit_cast<std::int32_t>(v); };
-    const auto sum=[&](std::int32_t a,std::int32_t b) {
-        return signed32(std::uint32_t(a)+std::uint32_t(b));
-    };
-    const auto shift12=[](std::int32_t v) {
-        return std::int32_t(v>=0 ? v/4096 : -((-std::int64_t(v)+4095)/4096));
-    };
-    const auto clamp=[](std::int32_t v){return std::clamp(v,-32768,32767);};
-    const auto clips=[](std::int32_t v){return v<-32768 || v>32767;};
-    const std::int32_t c1=c.r[19].sd[0], c2=c.r[18].sd[0];
-    const std::int32_t lh1=c.r[13].sd[0], lh2=c.r[10].sd[0];
-    const std::int32_t rh1=c.r[14].sd[0], rh2=c.r[16].sd[0];
-    const std::int32_t ls=c.r[23].d[0], rs=c.r[20].d[0];
-    const unsigned lb=PS2_RAM[input], rb=PS2_RAM[input+18];
-    const auto l1raw=sum(shift12(sum(c1*lh1,c2*lh2)),table[lb>>4]*ls);
-    const auto r1raw=sum(shift12(sum(c1*rh1,c2*rh2)),table[rb>>4]*rs);
-    const auto l1=clamp(l1raw), r1=clamp(r1raw);
-    const auto l2raw=sum(shift12(sum(c1*l1,c2*lh1)),table[lb&15]*ls);
-    const auto r2prediction=shift12(sum(c1*r1,c2*rh1));
-    const auto r2raw=sum(r2prediction,table[rb&15]*rs);
-    const auto lsample=std::int16_t(l1), rsample=std::int16_t(r1);
-    copy_to_ram(left,&lsample,2);
-    copy_to_ram(right,&rsample,2);
-    const auto set=[&](unsigned r,std::int32_t v){c.r[r].sd[0]=v;};
-    const auto hilo=[&](unsigned pipe,std::int64_t product) {
-        const auto bits=std::uint64_t(product);
-        c.lo.sd[pipe]=signed32(std::uint32_t(bits));
-        c.hi.sd[pipe]=signed32(std::uint32_t(bits>>32));
-    };
-    hilo(0,std::int64_t(table[rb&15])*rs);
-    hilo(1,std::int64_t(c1)*rh1);
-    set(2,clips(r2raw) ? -32768 : 0);
-    c.r[3].d[0]=r2raw<-32768;
-    c.r[4].d[0]=r2raw>32767;
-    set(5,clamp(r2raw));
-    set(6,table[rb&15]*rs);
-    set(7,c2*rh1);
-    set(8,std::uint32_t(right)+2);
-    c.r[9].d[0]=rb&15;
-    set(10,l1);
-    set(11,0xa736c8+4*(lb&15));
-    set(12,r2prediction);
-    set(13,clamp(l2raw));
-    set(14,r1);
-    set(15,std::uint32_t(input)+1);
-    set(16,r1);
-    set(17,c2*lh1);
-    set(25,std::uint32_t(left)+2);
-    c.budget-=80+3*(int(clips(l1raw))+int(clips(r1raw))+int(clips(l2raw))+int(clips(r2raw)));
-    return true;
+    const auto first_left = first(left, 23, 13, 10);
+    const auto first_right = first(right, 20, 14, 16);
+    const auto old_left = c.r[18].w[0] * c.r[13].w[0];
+    const auto old_right = c.r[18].w[0] * c.r[14].w[0];
+    multiply_result(c, 1, c.r[19].sw[0], c.r[14].sw[0]);
+
+    // Either PCM destination may alias the next table lookup. Preserve the
+    // source's load/store order, including overlapping left and right outputs.
+    constexpr std::uint32_t table = 0xa736c8;
+    const auto left_lookup = table + 4 * (left & 15);
+    const auto left_low = ld32(left_lookup);
+    st16(c.r[25].w[0], std::uint16_t(first_left.value));
+    st16(c.r[8].w[0], std::uint16_t(first_right.value));
+    const auto right_low = signed_word(ld32(table + 4 * (right & 15)));
+    const auto pred_left = prediction(c.r[19].w[0] * std::uint32_t(first_left.value), old_left);
+    const auto pred_right = prediction(c.r[19].w[0] * std::uint32_t(first_right.value), old_right);
+    const auto second_left = limit_sample(sample_sum(pred_left, left_low, c.r[23].w[0]),
+                                           c.r[22].w[0], c.r[21].d[0], c.r[24].sd[0]);
+    const auto second_right = limit_sample(sample_sum(pred_right, std::uint32_t(right_low), c.r[20].w[0]),
+                                            c.r[22].w[0], c.r[21].d[0], c.r[24].sd[0]);
+    multiply_result(c, 0, right_low, c.r[20].sw[0]);
+    c.r[2].sd[0] = second_right.clipped ? -32768 : 0;
+    c.r[3].d[0] = second_right.below;
+    c.r[4].d[0] = second_right.above;
+    c.r[5].sd[0] = second_right.value;
+    c.r[6].sd[0] = c.lo.sd[0];
+    c.r[7].sd[0] = signed_word(old_right);
+    c.r[8].sd[0] = signed_word(c.r[8].w[0] + 2);
+    c.r[9].d[0] = right & 15;
+    c.r[10].sd[0] = first_left.value;
+    c.r[11].sd[0] = left_lookup;
+    c.r[12].sd[0] = pred_right;
+    c.r[13].sd[0] = second_left.value;
+    c.r[14].sd[0] = c.r[16].sd[0] = first_right.value;
+    c.r[15].sd[0] = signed_word(c.r[15].w[0] + 1);
+    c.r[17].sd[0] = signed_word(old_left);
+    c.r[25].sd[0] = signed_word(c.r[25].w[0] + 2);
+    charge(c, 79 + 3 * (int(first_left.clipped) + int(first_right.clipped) +
+                        int(second_left.clipped) + int(second_right.clipped)));
+}
+
+void decode_adx_stereo_pair(Cpu &c) {
+    c.r[3].d[0] = ld8(c.r[15].w[0]);
+    charge(c, 1);
+    decode_adx_stereo_payload(c);
 }
 
 namespace {

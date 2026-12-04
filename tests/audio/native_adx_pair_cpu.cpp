@@ -17,7 +17,7 @@ std::uint8_t slow_ld8(unsigned){throw std::runtime_error("unexpected device byte
 std::uint32_t slow_ld32(unsigned){throw std::runtime_error("unexpected device word");}
 void slow_st16(unsigned,std::uint16_t){throw std::runtime_error("unexpected device store");}
 void set32(Reg128&r,std::uint32_t v){r.sd[0]=static_cast<std::int32_t>(v);}
-bool pair(Cpu&c){const bool ok=at1_native_music::decode_adx_pair(c);native_pairs+=ok;return ok;}
+void pair(Cpu&c){at1_native_music::decode_adx_pair(c);++native_pairs;}
 }
 #include "native_adx_pair_aot.inc"
 int main(int argc,char**argv) try {
@@ -34,7 +34,7 @@ int main(int argc,char**argv) try {
   auto native=original;std::memcpy(before.data(),g_ram,kRamSize);auto count=polls;
   if(loop)original_loop::run(original);else original_pair::run(original);
   auto expected_polls=polls-count;std::memcpy(expected.data(),g_ram,kRamSize);std::memcpy(g_ram,before.data(),kRamSize);count=polls;
-  if(loop)native_loop::run(native);else check(pair(native));
+  if(loop)native_loop::run(native);else pair(native);
   check(polls-count==expected_polls);
   if(std::memcmp(&original,&native,sizeof(Cpu))){for(unsigned r=0;r<32;++r)if(std::memcmp(&original.r[r],&native.r[r],16))std::cerr<<"r"<<r<<" "<<original.r[r].sd[0]<<" "<<native.r[r].sd[0]<<'\n';std::cerr<<"budget "<<original.budget<<" "<<native.budget<<'\n';}
   check(!std::memcmp(&original,&native,sizeof(Cpu)));check(!std::memcmp(expected.data(),g_ram,kRamSize));
@@ -43,15 +43,14 @@ int main(int argc,char**argv) try {
  // register halves, both multiplier pipelines and all untouched guest RAM.
  for(unsigned byte=0;byte<256;++byte)for(unsigned mode=0;mode<5;++mode){auto c=state();g_ram[input]=byte;if(mode==0)c.r[15].d[0]=1;if(mode==1){c.r[15].d[0]=32768;for(unsigned r:{5,14,16,17})c.r[r].sd[0]=-32768;}if(mode==2){c.r[16].sd[0]=-3667;c.r[17].sd[0]=7334;}run(c,false);}
  for(int budget:{-100,-1,0,1,38,43,44,49,1000})for(unsigned pairs:{1u,2u,16u}){auto c=state();c.budget=budget;c.r[7].sd[0]=int(pairs*2)-2;for(unsigned i=0;i<16;++i)g_ram[input+i]=random();run(c,true);}
- // Transactional fallbacks, including self-modifying code/table,
- // noncanonical/misaligned/code destinations and coefficient/scale contracts.
- auto refuse=[&](Cpu c){auto saved=c;std::memcpy(before.data(),g_ram,kRamSize);check(!pair(c));check(!std::memcmp(&saved,&c,sizeof c));check(!std::memcmp(before.data(),g_ram,kRamSize));};
- auto c=state();
- for(unsigned r:{5u,14u,16u,17u}){auto d=c;d.r[r].sd[0]=32768;refuse(d);}
- for(auto dest:{std::uint64_t(output+1),std::uint64_t(0x3bfeb8),std::uint64_t(0xa736c8),std::uint64_t(kRamSize-2),std::uint64_t(0x70000000),std::uint64_t(output+(1ull<<32))}){auto d=c;d.r[6].d[0]=dest;refuse(d);}
- for(unsigned r:{8u,9u,11u,25u}){auto d=c;++d.r[r].d[0];refuse(d);}
- for(auto scale:{0u,32769u}){auto d=c;d.r[15].d[0]=scale;refuse(d);}
- {auto d=c;d.budget=INT32_MIN;refuse(d);d=c;d.r[13].d[0]=kRamSize;refuse(d);}
- g_ram[0x3bfeb8]^=1;refuse(c);g_ram[0x3bfeb8]^=1;g_ram[0xa736c8]^=1;refuse(c);g_ram[0xa736c8]^=1;
+ for (unsigned i=0;i<16;++i) {
+  auto c=state();
+  std::uint32_t delta=random();
+  std::memcpy(g_ram+0xa736c8+4*i,&delta,4);
+  g_ram[input]=i;
+  c.r[16].w[0]=random();
+  c.r[6].d[0]=output+(1ull<<32);
+  run(c,false);
+ }
  std::cout<<"{\"cases\":"<<cases<<",\"checks\":"<<checks<<",\"native_pairs\":"<<native_pairs<<",\"preemptions\":"<<polls<<"}\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}

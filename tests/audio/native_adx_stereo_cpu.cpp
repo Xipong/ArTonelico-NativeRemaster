@@ -17,7 +17,7 @@ std::uint8_t slow_ld8(unsigned){throw std::runtime_error("unexpected device byte
 std::uint32_t slow_ld32(unsigned){throw std::runtime_error("unexpected device word");}
 void slow_st16(unsigned,std::uint16_t){throw std::runtime_error("unexpected device store");}
 void set32(Reg128&r,std::uint32_t v){r.sd[0]=static_cast<std::int32_t>(v);}
-bool pair(Cpu&c){const bool ok=at1_native_music::decode_adx_stereo_pair(c);native_pairs+=ok;return ok;}
+void pair(Cpu&c){at1_native_music::decode_adx_stereo_pair(c);++native_pairs;}
 }
 #include "native_adx_stereo_aot.inc"
 int main(int argc,char**argv) try {
@@ -34,7 +34,7 @@ int main(int argc,char**argv) try {
   auto native=original;std::memcpy(before.data(),g_ram,kRamSize);auto count=polls;
   if(loop)original_loop::run(original);else original_pair::run(original);
   auto expected_polls=polls-count;std::memcpy(expected.data(),g_ram,kRamSize);std::memcpy(g_ram,before.data(),kRamSize);count=polls;
-  if(loop)native_loop::run(native);else check(pair(native));
+  if(loop)native_loop::run(native);else pair(native);
   check(polls-count==expected_polls);
   if(std::memcmp(&original,&native,sizeof(Cpu))){for(unsigned r=0;r<32;++r)if(std::memcmp(&original.r[r],&native.r[r],16))std::cerr<<"r"<<r<<" "<<original.r[r].sd[0]<<" "<<native.r[r].sd[0]<<'\n';std::cerr<<"budget "<<original.budget<<" "<<native.budget<<'\n';}
   check(!std::memcmp(&original,&native,sizeof(Cpu)));check(!std::memcmp(expected.data(),g_ram,kRamSize));
@@ -54,13 +54,14 @@ int main(int argc,char**argv) try {
  }
  for(unsigned i=0;i<512;++i){auto c=state();g_ram[input]=random();g_ram[input+18]=random();run(c,false);}
  for(int budget:{-100,-1,0,1,80,83,86,92,10000})for(unsigned pairs:{1u,2u,16u}){auto c=state();c.budget=budget;c.r[30].sd[0]=int(pairs*2)-2;for(unsigned i=0;i<34;++i)g_ram[input+i]=random();run(c,true);}
- auto refuse=[&](Cpu c){auto saved=c;std::memcpy(before.data(),g_ram,kRamSize);check(!pair(c));check(!std::memcmp(&saved,&c,sizeof c));check(!std::memcmp(before.data(),g_ram,kRamSize));};
- auto c=state();
- for(unsigned r:{10u,13u,14u,16u,18u,19u}){auto d=c;d.r[r].sd[0]=32768;refuse(d);}
- for(unsigned r:{8u,25u})for(auto dest:{std::uint64_t(left+1),std::uint64_t(0x3c04e8),std::uint64_t(0xa736c8),std::uint64_t(kRamSize-2),std::uint64_t(0x70000000),std::uint64_t(left+(1ull<<32))}){auto d=c;d.r[r].d[0]=dest;refuse(d);}
- for(unsigned r:{21u,22u,24u}){auto d=c;++d.r[r].d[0];refuse(d);}
- for(unsigned r:{20u,23u})for(auto scale:{0u,32769u}){auto d=c;d.r[r].d[0]=scale;refuse(d);}
- {auto d=c;d.budget=INT32_MIN;refuse(d);d=c;d.r[15].d[0]=kRamSize-18;refuse(d);}
- g_ram[0x3c04e8]^=1;refuse(c);g_ram[0x3c04e8]^=1;g_ram[0xa736c8]^=1;refuse(c);g_ram[0xa736c8]^=1;
+ // Compare editable table entries and PCM that overlaps the lookup table.
+ for (unsigned i=0;i<16;++i) {
+  auto c=state();
+  std::uint32_t delta=random();
+  std::memcpy(g_ram+0xa736c8+4*i,&delta,4);
+  g_ram[input]=g_ram[input+18]=i;
+  c.r[25].w[0]=0xa736c8+4*i;
+  run(c,false);
+ }
  std::cout<<"{\"cases\":"<<cases<<",\"checks\":"<<checks<<",\"native_pairs\":"<<native_pairs<<",\"preemptions\":"<<polls<<"}\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}

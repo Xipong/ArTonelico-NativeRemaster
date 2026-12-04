@@ -403,8 +403,9 @@ def instrument(folder, output, elf, binding):
     body = text.split(start, 1)[1].split(end, 1)[0]
     if sha(body.encode()) != ADX_PAIR_AOT_SHA256:
         raise ValueError('ADX pair generated source drift')
-    text = text.replace(start, start +
-        '    if (ps2::at1_native_music::decode_adx_pair(c)) goto L_003BFF68;\n', 1)
+    text = text.replace(start + body, start +
+        '    ps2::at1_native_music::decode_adx_pair(c);\n    goto L_003BFF68;\n'
+        'L_003BFF00:\n    ps2::at1_native_music::finish_adx_pair(c);\n', 1)
     if '#include "at1_native_music.hpp"' not in text:
         text = '#include "at1_native_music.hpp"\n' + text
     files[name] = text.encode()
@@ -433,8 +434,9 @@ def instrument(folder, output, elf, binding):
     body = text.split(start, 1)[1].split(end, 1)[0]
     if sha(body.encode()) != STEREO_PAIR_AOT_SHA256:
         raise ValueError('stereo ADX pair generated source drift')
-    text = text.replace(start, start +
-        '    if (ps2::at1_native_music::decode_adx_stereo_pair(c)) goto L_003C0658;\n', 1)
+    text = text.replace(start + body, start +
+        '    ps2::at1_native_music::decode_adx_stereo_pair(c);\n    goto L_003C0658;\n'
+        'L_003C04EC:\n    ps2::at1_native_music::decode_adx_stereo_payload(c);\n', 1)
     if '#include "at1_native_music.hpp"' not in text:
         text = '#include "at1_native_music.hpp"\n' + text
     files[name] = text.encode()

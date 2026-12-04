@@ -45,7 +45,7 @@ def test_native_adx_stereo_production_binding_and_cpu(tmp_path):
     assert run.returncode == 0,run.stdout+run.stderr
     import json
     result = json.loads(run.stdout)
-    assert result['cases']==2587 and result['native_pairs']>2587 and result['preemptions']>0
+    assert result['cases']==2603 and result['native_pairs']>2587 and result['preemptions']>0
     # Do not accept a generated source mutation, even with its own fresh inventory.
     broken=tmp_path/'broken';broken.mkdir()
     for name in binding['files']:
