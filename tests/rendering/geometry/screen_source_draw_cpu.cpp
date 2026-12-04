@@ -1,6 +1,8 @@
 #include "at1_screen_source.hpp"
+#include "at1_battle_numbers.hpp"
 #include "ps2/cpu.hpp"
 #include "render/gpu/gpu.hpp"
+#include "render/queue.hpp"
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -18,14 +20,19 @@ struct Rendered {
 };
 std::vector<Rendered> rendered;
 extern scene_source::PaletteSource selected;
+extern std::vector<std::string> ui_draws;
+extern unsigned cancelled_dialogues;
+std::vector<std::uint32_t> canvas_pixels;
 bool allow_canvas=true;
 bool fail_draw=false;
 void draw(const State &material,const Vertex *vertices,int count,std::uint32_t) {
     if(fail_draw)throw std::runtime_error("test refusal");
     rendered.push_back({material,{vertices,vertices+count},false,source_texture((material.prim>>9)&1).image});
 }
-bool draw_native_ui(const State &material,const at1::native_ui::Canvas &,const char **reason) {
+bool draw_native_ui(const State &material,const at1::native_ui::Canvas &canvas,const char **reason) {
     if(!allow_canvas){if(reason)*reason="missing native target";return false;}
+    ui_draws.emplace_back("canvas");
+    canvas_pixels=canvas.rgba;
     rendered.push_back({material,{},true,{}});return true;
 }
 }
@@ -135,4 +142,52 @@ void check_screen_source() {
     gpu::g_current_mode=gpu::Mode::off;
     assert(!submit(corner) && !screen_source::submit_material.load()(cpu,update));
     assert(gpu::rendered.size()==4);
+}
+
+void check_queued_battle_draws() {
+    using namespace ps2::renderer;
+    namespace window=at1::window_ui;
+    const auto drain=[] {
+        assert(render_pending({},1000)==ps2::Rendered::idle);
+        queue::role()=queue::Role::Emulation;
+    };
+    queue::render().start(4096);
+    queue::render().hold();
+    at1::battle_numbers::Draw numbers{};
+    numbers.run_count=1;
+    numbers.runs[0].count=1;
+    numbers.runs[0].numeric=true;
+    numbers.runs[0].tex0=1u<<20;
+    assert(at1::battle_numbers::submitter.load()(numbers));
+    numbers.runs[0].tex0=2u<<20;
+    assert(at1::native_ui::submitter.load()({3,4,1,1,{0x80444444}}));
+    window::publish_display({1280,720,1280,720,8});
+    window::Canvas canvas;
+    canvas.space=window::space();
+    canvas.frame=42;canvas.owner_epoch=7;
+    canvas.fills.push_back({{0,0,8,8}});
+    assert(window::submit(canvas));
+    assert(!primitives_drawn() && gpu::ui_draws.empty());
+    queue::render().flush();
+    drain();
+    assert(primitives_drawn()==1 && gpu::rendered.size()==1 && gpu::rendered[0].canvas);
+    assert(gpu::rendered[0].material.ctx[0].tex0==(1u<<20));
+    assert(gpu::canvas_pixels==std::vector<std::uint32_t>{0x80444444});
+
+    const std::vector<std::string> expected{"numbers","canvas","window"};
+    assert(gpu::ui_draws==expected);
+
+    // A resize after publication discards just the obsolete window canvas.
+    assert(window::submit(canvas));
+    window::publish_display({1280,720,1280,720,9});
+    queue::render().flush();
+    drain();
+    assert(gpu::ui_draws==expected && gpu::cancelled_dialogues==0);
+
+    assert(at1::battle_numbers::submitter.load()(numbers));
+    ps2::scene_source::world_epoch.fetch_add(1);
+    queue::render().flush();
+    drain();
+    assert(primitives_drawn()==1 && source_texture(0).tex0==(1u<<20));
+    assert(gpu::ui_draws==expected && gpu::cancelled_dialogues==1);
 }

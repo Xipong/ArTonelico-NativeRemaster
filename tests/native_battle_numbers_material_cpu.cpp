@@ -9,7 +9,6 @@
 namespace ps2::renderer::gpu {
 extern unsigned source_palettes;
 extern scene_source::PaletteSource selected;
-bool draw_battle_numbers(const State &, const at1::battle_numbers::Draw &, const char **) {return true;}
 }
 
 void check_battle_number_materials() {

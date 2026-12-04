@@ -27,7 +27,8 @@ def renderer(tmp_path_factory):
     return binary
 
 
-@pytest.mark.parametrize("scenario", ["screen", "numbers"], ids=["screen_draw_order", "battle_number_materials"])
+@pytest.mark.parametrize("scenario", ["screen", "numbers", "queue"],
+                         ids=["screen_draw_order", "battle_number_materials", "queued_ui"])
 def test_source_draws(renderer, scenario):
     subprocess.run([renderer, scenario], check=True, timeout=30,
                    env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0:halt_on_error=1"))

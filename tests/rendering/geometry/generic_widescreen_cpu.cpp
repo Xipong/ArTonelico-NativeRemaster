@@ -1,21 +1,89 @@
 #include "at1_widescreen.hpp"
-#include "ps2/memory.hpp"
+#include "units.hpp"
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <iostream>
 #include <vector>
 #include <stdexcept>
+#include <source_location>
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
+std::uint8_t slow_ld8(std::uint32_t) {throw std::runtime_error("out of range read8");}
+std::uint64_t slow_ld64(std::uint32_t) {throw std::runtime_error("out of range read64");}
+void slow_st16(std::uint32_t,std::uint16_t) {throw std::runtime_error("out of range write16");}
 std::uint16_t slow_ld16(std::uint32_t) {throw std::runtime_error("out of range read16");}
 std::uint32_t slow_ld32(std::uint32_t) {throw std::runtime_error("out of range read");}
 void slow_st32(std::uint32_t,std::uint32_t) {throw std::runtime_error("out of range write");}
 void slow_st64(std::uint32_t,std::uint64_t) {throw std::runtime_error("out of range write64");}
 }
-#ifdef AT1_SOURCE_PROLOGUE
-#include "numeric_source_frames.hpp"
-#endif
-void check(bool v) {if(!v)throw std::runtime_error("menu geometry mismatch");}
+void check(bool ok, std::source_location at = std::source_location::current()) {
+    if (!ok) throw std::runtime_error("menu geometry mismatch at line " + std::to_string(at.line()));
+}
+
+namespace {
+using namespace ps2;
+constexpr unsigned stack = 0x1800000;
+void run_block(Cpu &c) {
+    // The translator returns to its dispatcher at guest call boundaries at this depth.
+    if (c.pc >= 0x114000 && c.pc < 0x118000)
+        gen::unit_0005(c, gen::entries_0005[(c.pc-0x114000)/4], kMaxDepth);
+    else if (c.pc >= 0x118000 && c.pc < 0x11c000)
+        gen::unit_0006(c, gen::entries_0006[(c.pc-0x118000)/4], kMaxDepth);
+    else
+        throw std::runtime_error("unexpected guest routine " + std::to_string(c.pc));
+}
+
+Cpu number_draw(unsigned record) {
+    Cpu c{};
+    c.budget = 100000;
+    c.r[21].w[0] = record;
+    c.r[29].w[0] = stack;
+    c.pc = 0x117648; // type 20 initializes the text parameters
+    run_block(c);
+    constexpr unsigned params = stack + 1424, digits = 0x1600000;
+    st32(params, digits);
+    std::memcpy(g_ram + digits, "77", 3);
+    st16(params + 22, 200);  // right-hand edge
+    c.r[5].w[0] = params;
+    c.pc = 0x118240; // call into the draw selected by those same parameters
+    for (unsigned calls = 0; calls < 40; ++calls) {
+        if (c.pc == 0x119a94) {
+            // The retail font gives each '7' an advance of 11 pixels.
+            check(c.r[6].w[0] == 178);
+            run_block(c); // enter the actual glyph frame for the widescreen consumer
+            return c;
+        }
+        switch (c.pc) {
+        case 0x10ecdc: // GS setup
+        case 0x113700: case 0x113758: case 0x113764: // text colour and scale state
+            c.pc = c.r[31].w[0];
+            break;
+        case 0x3d7064: // libc strlen
+            c.r[2].w[0] = std::strlen(reinterpret_cast<const char *>(g_ram + c.r[4].w[0]));
+            c.pc = c.r[31].w[0];
+            break;
+        default:
+            run_block(c);
+        }
+    }
+    throw std::runtime_error("numeric list never reached its glyph");
+}
+
+Cpu icon_draw(unsigned record) {
+    Cpu c{};
+    c.budget = 100000;
+    c.r[21].w[0] = record;
+    c.r[29].w[0] = stack;
+    c.pc = 0x118b58;  // list descriptor -> sprite wrapper -> packet author
+    run_block(c);
+    run_block(c);
+    run_block(c);
+    check(c.pc == 0x10d954 || c.pc == 0x10cbd4 || c.pc == 0x113df8);
+    return c; // the first graphics-state call occurs inside the packet author
+}
+}
+
 int main(int argc,char**argv) {
  using namespace ps2; using namespace ps2::at1_widescreen;
  if(argc!=2)return 2;
@@ -60,33 +128,22 @@ int main(int argc,char**argv) {
  for(unsigned mode : {3u,4u}) for(unsigned row=0;row<10;++row) {
   unsigned base=mode==3?0x4207b0:0x41f070, stride=mode==3?4:5;
   unsigned icon=base+(8+row*stride)*48;
-  st32(sp+48,0x114a70);st32(sp+80,0x118b90);st32(sp+40,icon);
-  const auto sprite=ld32(icon)+20*static_cast<std::int16_t>(ld16(icon+8));
+  const auto icon_cpu = icon_draw(icon);
+  const auto sprite = icon_cpu.r[17].w[0];
   for(unsigned x=0;x<65536;x+=19) {
-   auto xyz=yz|x;check(p.panel_xyz(c,sprite,xyz)==p.text_xyz(xyz));
+   auto xyz=yz|x;check(p.panel_xyz(icon_cpu,sprite,xyz)==p.text_xyz(xyz));
   }
-  for(unsigned off : {40u,48u,80u}) {
-   auto old=ld32(sp+off);st32(sp+off,0);check(p.panel_xyz(c,sprite,yz|28000)==(yz|28000));st32(sp+off,old);
-  }
-  check(p.panel_xyz(c,sprite+1,yz|28000)==(yz|28000));
+  check(p.panel_xyz(c,sprite,yz|28000)==(yz|28000));
+  check(p.panel_xyz(icon_cpu,sprite+1,yz|28000)==(yz|28000));
   for(unsigned slot : {7u,9u}) {
    if(mode==3 && slot==9)continue;
-   unsigned number=base+(slot+row*stride)*48;
-#ifdef AT1_SOURCE_PROLOGUE
-   Cpu actual{};actual.r[29].w[0]=sp+4352;actual.r[21].w[0]=number;
-   actual.r[5].w[0]=0x180000; // source wrapper replaces r21 with the string
-   source_numeric_frames(actual);
-   check(p.list_number_xyz(actual,yz|28000)==p.text_xyz(yz|28000));
-   check(ld32(actual.r[29].w[0]+4184)!=number); // wrong leaf saved r21 is rejected
-#endif
-   st32(sp+4280,number);st32(sp+4216,0x119a88);st32(sp+4224,0x11a8f4);
-   st32(sp+4296,0x11ba08);st32(sp+4336,0x118248);
+   const auto number_cpu = number_draw(base+(slot+row*stride)*48);
    for(unsigned x=0;x<65536;x+=23) {
-    auto xyz=yz|x;check(p.list_number_xyz(c,xyz)==p.text_xyz(xyz));
+    auto xyz=yz|x;check(p.list_number_xyz(number_cpu,xyz)==p.text_xyz(xyz));
    }
-   for(unsigned off : {4280u,4216u,4224u,4296u,4336u}) {
-    auto old=ld32(sp+off);st32(sp+off,0);check(p.list_number_xyz(c,yz|28000)==(yz|28000));st32(sp+off,old);
-   }
+   // The icon slot also passes through the font, but its digits stay native.
+   const auto other = number_draw(icon);
+   check(p.list_number_xyz(other,yz|28000)==(yz|28000));
   }
  }
  for(unsigned bad : {0u,sp+1,0xfffffff0u,kRamSize-16}) {
