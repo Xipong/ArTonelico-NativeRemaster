@@ -17,8 +17,8 @@ static void require(bool value, const char *message) {
 }
 static At1HalStringView text(const char *s) { return {s, std::strlen(s)}; }
 struct Context {
-    At1HalContext instance{};
-    At1HalAdapter adapter{};
+    At1HalInstance instance{};
+
     At1HalDevice device{};
     At1HalQueue queue{};
     bool timestamps{}, encoder_timestamps{};
@@ -27,30 +27,15 @@ struct Context {
     explicit Context(const char *backend) {
         const bool software = std::strcmp(backend, "vulkan-cpu") == 0 || std::strcmp(backend, "--software") == 0;
 
-        auto id = AT1_HAL_CONTEXT_DESCRIPTOR_INIT;
-        id.backends = At1HalInstanceBackend_Vulkan;
-        instance = at1HalCreateContext(&id);
+        auto id = AT1_HAL_INSTANCE_DESCRIPTOR_INIT;
+
+        instance = at1HalCreateInstance(&id);
         require(instance, "HAL instance");
-        auto options = AT1_HAL_ADAPTER_OPTIONS_INIT;
-        options.backendType = At1HalBackendType_Vulkan; options.forceFallbackAdapter = software;
-        adapter = at1HalSelectAdapter(instance, &options);
-        require(adapter, "HAL adapter");
-        auto info = AT1_HAL_ADAPTER_INFO_INIT;
-        require(at1HalAdapterGetInfo(adapter, &info)==At1HalStatus_Success && info.backendType==options.backendType,
-                "requested HAL backend is active");
-        std::printf("HAL backend %s: %.*s (vendor %04x, device %04x)\n", backend,
-                    int(info.device.length), info.device.data, info.vendorID, info.deviceID);
-        at1HalAdapterInfoFreeMembers(info);
-        timestamps = at1HalAdapterHasFeature(adapter, At1HalFeatureName_TimestampQuery);
-        const At1HalFeatureName features[] = {
-            At1HalFeatureName_TimestampQuery, At1HalFeatureName_TimestampQueryInsideEncoders,
-        };
-        encoder_timestamps = timestamps && at1HalAdapterHasFeature(adapter, features[1]);
+
         auto dd = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
-        dd.requiredFeatures = features;
-        dd.requiredFeatureCount = encoder_timestamps ? 2 : timestamps ? 1 : 0;
+        dd.preference = software ? At1HalDevicePreference_Software : At1HalDevicePreference_HighPerformance;
         dd.uncapturedErrorCallbackInfo.userdata1 = this;
-        dd.uncapturedErrorCallbackInfo.callback = [](At1HalDevice const *, At1HalErrorType type, At1HalStringView message, void *userdata) {
+        dd.uncapturedErrorCallbackInfo.callback = [](At1HalDevice , At1HalErrorType type, At1HalStringView message, void *userdata) {
             auto &context = *static_cast<Context *>(userdata);
             if (context.expect_validation && type == At1HalErrorType_Validation) {
                 ++context.validations;
@@ -58,13 +43,25 @@ struct Context {
             }
             std::fprintf(stderr, "HAL error: %.*s\n", int(message.length), message.data); std::abort();
         };
-        device = at1HalOpenDevice(adapter, &dd);
-        require(device, "HAL device"); queue = at1HalDeviceGetQueue(device);
+        device = at1HalCreateDevice(instance, &dd);
+        require(device, "HAL device");
+        auto info = AT1_HAL_DEVICE_INFO_INIT;
+        require(at1HalDeviceGetInfo(device, &info)==At1HalStatus_Success,
+                "requested HAL backend is active");
+        std::printf("HAL backend %s: %.*s (vendor %04x, device %04x)\n", backend,
+                    int(info.device.length), info.device.data, info.vendorID, info.deviceID);
+
+        timestamps = at1HalDeviceHasFeature(device, At1HalFeatureName_TimestampQuery);
+        const At1HalFeatureName features[] = {
+            At1HalFeatureName_TimestampQuery, At1HalFeatureName_TimestampQueryInsideEncoders,
+        };
+        encoder_timestamps = timestamps && at1HalDeviceHasFeature(device, features[1]);
+        queue = at1HalDeviceGetQueue(device);
     }
     ~Context() {
         at1HalDevicePoll(device, true, nullptr);
         at1HalQueueRelease(queue); at1HalDeviceRelease(device);
-        at1HalAdapterRelease(adapter); at1HalContextRelease(instance);
+         at1HalInstanceRelease(instance);
     }
     At1HalBuffer buffer(std::uint64_t size, At1HalBufferUsage usage, bool mapped = false) {
         auto d = AT1_HAL_BUFFER_DESCRIPTOR_INIT; d.size = size; d.usage = usage; d.mappedAtCreation = mapped;
@@ -385,10 +382,10 @@ static void attachments(Context &c) {
 static void released_device_recordings(Context &c) {
     for (bool finish : {false, true}) {
         auto dd = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
-        dd.uncapturedErrorCallbackInfo.callback = [](At1HalDevice const *, At1HalErrorType, At1HalStringView, void *) {
+        dd.uncapturedErrorCallbackInfo.callback = [](At1HalDevice , At1HalErrorType, At1HalStringView, void *) {
             require(false, "recording cleanup after public device release must remain valid");
         };
-        const auto device = at1HalOpenDevice(c.adapter, &dd);
+        const auto device = at1HalCreateDevice(c.instance, &dd);
         require(device, "early release device");
         const auto queue = at1HalDeviceGetQueue(device);
         auto bd = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
@@ -416,39 +413,29 @@ static void released_device_recordings(Context &c) {
 }
 
 static void error_callback_reentry(Context &c) {
-    struct Receipt { unsigned errors{}, losses{}; } receipt;
+    unsigned errors{};
     auto descriptor = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
-    descriptor.uncapturedErrorCallbackInfo.userdata1 = &receipt;
-    descriptor.uncapturedErrorCallbackInfo.callback = [](const At1HalDevice *device, At1HalErrorType type,
+    descriptor.uncapturedErrorCallbackInfo.userdata1 = &errors;
+    descriptor.uncapturedErrorCallbackInfo.callback = [](At1HalDevice device, At1HalErrorType type,
                                                         At1HalStringView, void *owner) {
-        require(type == At1HalErrorType_Validation, "lost-device upload reports validation failure");
-        (void)at1HalDeviceGetCompletedSubmissionIndex(*device);
-        ++static_cast<Receipt *>(owner)->errors;
+        require(type == At1HalErrorType_Validation, "invalid upload reports validation failure");
+        (void)at1HalDeviceGetCompletedSubmissionIndex(device);
+        ++*static_cast<unsigned *>(owner);
     };
-    descriptor.deviceLostCallbackInfo.userdata1 = &receipt;
-    descriptor.deviceLostCallbackInfo.callback = [](const At1HalDevice *device, At1HalDeviceLostReason,
-                                                   At1HalStringView, void *owner) {
-        (void)at1HalDeviceGetCompletedSubmissionIndex(*device);
-        ++static_cast<Receipt *>(owner)->losses;
-    };
-    const auto device = at1HalOpenDevice(c.adapter, &descriptor);
+    const auto device = at1HalCreateDevice(c.instance, &descriptor);
     require(device, "callback reentry device");
     const auto queue = at1HalDeviceGetQueue(device);
-    auto texture_desc = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
-    texture_desc.size = {1, 1, 1};
-    texture_desc.format = At1HalTextureFormat_RGBA8Unorm;
-    texture_desc.usage = At1HalTextureUsage_CopyDst;
-    const auto texture = at1HalDeviceCreateTexture(device, &texture_desc);
-    require(texture, "callback reentry texture");
-    at1HalDeviceDestroy(device);
+    auto desc = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
+    desc.size = 4;
+    desc.usage = At1HalBufferUsage_CopyDst;
+    const auto buffer = at1HalDeviceCreateBuffer(device, &desc);
     const std::uint32_t pixel = 0xffabcdef;
-    const At1HalRgba8MipData mip{&pixel, 1};
-    require(!at1HalQueueWriteRgba8MipChain(queue, texture, 1, &mip), "lost device rejects mip upload");
-    require(receipt.errors == 1 && receipt.losses == 1, "error and lost callbacks reenter completion exactly once");
-    at1HalTextureRelease(texture);
+    at1HalQueueWriteBuffer(queue, buffer, 4, &pixel, 4);
+    require(errors == 1, "error callback reentered timeline query exactly once");
+    at1HalBufferRelease(buffer);
     at1HalQueueRelease(queue);
     at1HalDeviceRelease(device);
-    std::puts("PASS error and device-loss callbacks can observe submission completion");
+    std::puts("PASS native validation callback reenters completion without internal locks");
 }
 
 static void concurrent_submissions(Context &c) {
@@ -787,7 +774,6 @@ int main(int argc,char**argv){
     // Keep the last completed boundary visible when a driver or native library
     // aborts while the harness redirects stdout to its diagnostic log.
     std::setvbuf(stdout, nullptr, _IOLBF, BUFSIZ);
-    require(at1HalAbiVersion()==3,"direct HAL ABI");
     {
 #ifdef AT1_TEST_XLIB
         // In-flight commands retain native swapchains after SurfaceRelease.

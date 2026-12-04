@@ -6,7 +6,6 @@
 #include <unordered_map>
 #include <chrono>
 
-
 // Observe native mesh/material residency and parameter traffic through the real HAL.
 namespace {
 bool refuse_held_canvas{};
@@ -217,7 +216,6 @@ struct ApronDepthProbe {
         return result;
     }
 };
-
 
 void wide_clear_scanout() {
     constexpr unsigned w=1281,h=721,pitch=(w*4+255)&~255u;
@@ -1506,7 +1504,6 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     }
     const auto [left,left_pose,left_z]=frame(first,source(0),true);
 
-
     const auto mesh_uploaded=world_mesh_allocations,material_uploaded=world_material_allocations;
     const auto uploaded_camera=world_camera_writes,uploaded_object=world_parameter_writes;
     hw::SceneTexture held_source;
@@ -1525,7 +1522,6 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     const auto [right,right_pose,right_z]=frame(right_token,source(1),true,1);
     if (verify_held_source) need(right_pose && right_pose->held_world_source==first+1,
         "next world pose lost its intervening immutable color proof");
-
 
     need(left_pose && right_pose && left_pose->scene && right_pose->scene &&
         left_pose->scene->moves_to(*right_pose->scene),"no persistent Qmap scene states");
@@ -1663,7 +1659,6 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     const auto stable_uv_writes=world_uv_writes,stable_uv_dispatches=world_uv_dispatches;
     const auto stable_model_writes=world_model_writes;
     const auto [held,held_pose,held_z]=frame(first+100,source(1),true,1);
-
 
     geometry=std::make_shared<WorldGeometry>(*geometry);
     ++geometry->revision;geometry->vertices[0].rgba^=1u;
@@ -2082,7 +2077,6 @@ void world_pass_join_regression(unsigned draws=34,unsigned w=3200,unsigned h=180
 
 int field_regression(std::string_view test) {
     need(init(Mode::primary)&&g_scale==1,"offscreen GPU");
-    need(at1HalAbiVersion()==3,"direct HAL implementation");
     need(g_pc_scene,"production headless scene pipelines");
     if (test=="depth-layers") { triangle_depth_layers(); projected_field_strips(); static_material_at_native_edge(); return 0; }
     if (test=="alpha-edge") { triangle_alpha_edge(); return 0; }

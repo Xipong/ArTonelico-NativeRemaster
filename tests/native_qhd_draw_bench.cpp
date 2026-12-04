@@ -194,21 +194,18 @@ U count(const char *arg) {
 }
 
 void prove_adapter(std::string_view backend) {
-    auto info = AT1_HAL_ADAPTER_INFO_INIT;
-    need(at1HalAdapterGetInfo(g_adapter, &info) == At1HalStatus_Success, "adapter query failed");
+    auto info = AT1_HAL_DEVICE_INFO_INIT;
+    need(at1HalDeviceGetInfo(g_device, &info) == At1HalStatus_Success, "adapter query failed");
     const auto sv = [](At1HalStringView s) { return s.data ? std::string_view(s.data, s.length) : std::string_view(""); };
-    std::printf("ADAPTER vendor=%04x device=%04x type=%d backend=%d hal_abi=%u name=%.*s driver=%.*s\n",
-                info.vendorID, info.deviceID, info.adapterType, info.backendType, at1HalAbiVersion(),
+    std::printf("ADAPTER vendor=%04x device=%04x type=%d vulkan_api=%u name=%.*s driver=%.*s\n",
+                info.vendorID, info.deviceID, info.deviceType, info.apiVersion,
                 int(sv(info.device).size()), sv(info.device).data(), int(sv(info.description).size()), sv(info.description).data());
     std::fflush(stdout);
-    need(at1HalAbiVersion() == 3, "expected project direct HAL implementation");
-    need(info.backendType == At1HalBackendType_Vulkan,
-         "wrong adapter backend");
 #ifdef _WIN32
-    need(info.vendorID == 0x1002 && info.deviceID == 0x73bf && info.adapterType == At1HalAdapterType_DiscreteGPU &&
+    need(info.vendorID == 0x1002 && info.deviceID == 0x73bf && info.deviceType == At1HalDeviceType_DiscreteGPU &&
          sv(info.device).find("RX 6800 XT") != std::string_view::npos, "expected physical RX 6800 XT");
 #endif
-    at1HalAdapterInfoFreeMembers(info);
+
     need(!g_surface && g_scale == 1, "surface or noncanonical GS scale");
 }
 } // namespace

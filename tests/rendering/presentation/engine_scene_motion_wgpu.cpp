@@ -73,7 +73,6 @@ struct Texture {
     ~Texture() { at1HalTextureViewRelease(view); at1HalTextureRelease(image); }
 };
 
-
 void quad(std::vector<gpu::Vertex> &v, int left, int top, int right, int bottom, float depth, float alpha=1) {
     auto add=[&](int x,int y) {
         v.push_back({2.f*x/width-1,1-2.f*y/height,depth,
@@ -1539,36 +1538,28 @@ void retail_effect(At1HalDevice device,At1HalQueue queue,char **paths) {
 
 int main(int argc,char **argv) {
     assert(argc==1 || argc==2 || argc==7);
-    auto instance=at1HalCreateContext(nullptr); assert(instance);
-    At1HalAdapter adapter{};
-    auto options=AT1_HAL_ADAPTER_OPTIONS_INIT;
-#ifdef _WIN32
-    options.backendType=At1HalBackendType_Vulkan;
-#else
-    options.backendType=At1HalBackendType_Vulkan;
-#endif
-    adapter = at1HalSelectAdapter(instance,&options);
-    assert(adapter);
-    auto info=AT1_HAL_ADAPTER_INFO_INIT;
-    assert(at1HalAdapterGetInfo(adapter,&info)==At1HalStatus_Success && info.backendType==options.backendType);
-    std::cout<<"adapter "<<std::string_view(info.device.data,info.device.length)<<" backend="<<info.backendType<<'\n';
-    at1HalAdapterInfoFreeMembers(info);
+    auto instance=at1HalCreateInstance(nullptr); assert(instance);
+
     At1HalDevice device{};
     auto desc=AT1_HAL_DEVICE_DESCRIPTOR_INIT;
     const bool gpu_timestamps=argc==2 && std::string_view(argv[1])=="--bench-qhd-gpu";
     const At1HalFeatureName features[]={At1HalFeatureName_TimestampQuery,
         At1HalFeatureName_TimestampQueryInsideEncoders};
-    if (gpu_timestamps) {
-        for (const auto f:features) assert(at1HalAdapterHasFeature(adapter,f));
-        desc.requiredFeatures=features; desc.requiredFeatureCount=std::size(features);
-    }
     std::atomic_uint errors{};
     desc.uncapturedErrorCallbackInfo.userdata1=&errors;
-    desc.uncapturedErrorCallbackInfo.callback=[](const At1HalDevice*,At1HalErrorType,At1HalStringView v,void *p) {
+    desc.uncapturedErrorCallbackInfo.callback=[](At1HalDevice ,At1HalErrorType,At1HalStringView v,void *p) {
         ++*static_cast<std::atomic_uint*>(p); std::cerr.write(v.data,v.length)<<'\n';
     };
-    device = at1HalOpenDevice(adapter,&desc);
+    device = at1HalCreateDevice(instance,&desc);
     assert(device);
+    if (gpu_timestamps) {
+        for (const auto f:features) assert(at1HalDeviceHasFeature(device,f));
+    }
+
+    auto info=AT1_HAL_DEVICE_INFO_INIT;
+    assert(at1HalDeviceGetInfo(device,&info)==At1HalStatus_Success);
+    std::cout<<"adapter "<<std::string_view(info.device.data,info.device.length)<<" Vulkan"<<'\n';
+
     auto q=at1HalDeviceGetQueue(device); assert(q);
     if (gpu_timestamps || (argc==2 && std::string_view(argv[1])=="--bench-qhd")) benchmark_qhd_motion(device,q,gpu_timestamps);
     else {
@@ -1580,7 +1571,7 @@ int main(int argc,char **argv) {
     }
     at1HalDevicePoll(device,true,nullptr);
     assert(!errors.load());
-    at1HalQueueRelease(q); at1HalDeviceRelease(device); at1HalAdapterRelease(adapter); at1HalContextRelease(instance);
+    at1HalQueueRelease(q); at1HalDeviceRelease(device);  at1HalInstanceRelease(instance);
     if (argc!=2)
         std::cout<<"Native Vulkan: immutable source tickets, 240/120 Hz geometry and occlusion, Off/cut/target/reset controls; ordered texture reuse and both wave orientations\n";
 }

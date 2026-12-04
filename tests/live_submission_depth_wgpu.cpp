@@ -56,7 +56,6 @@ void require_live_device() { require(!errors.load(), "Vulkan error/device loss")
 
 #include "live_submission_policy.hpp"
 
-
 void check_prefix_retirement() {
     LiveSubmissions state;
     state.bind_queue();
@@ -80,20 +79,17 @@ int main() {
     check_prefix_retirement();
     const auto *flag = std::getenv("AT1_VULKAN_SOURCE_ENCODE_BEFORE_FENCE_QA");
     const bool late_admission = !flag || !*flag || std::strcmp(flag, "1") == 0;
-    auto descriptor = AT1_HAL_CONTEXT_DESCRIPTOR_INIT;
-    descriptor.backends = At1HalInstanceBackend_Vulkan;
+    auto descriptor = AT1_HAL_INSTANCE_DESCRIPTOR_INIT;
+
     descriptor.flags = At1HalInstanceFlag_Validation;
-    const auto instance = at1HalCreateContext(&descriptor);
+    const auto instance = at1HalCreateInstance(&descriptor);
     require(instance, "Vulkan instance");
-    auto opts = AT1_HAL_ADAPTER_OPTIONS_INIT;
-    opts.backendType = At1HalBackendType_Vulkan;
-    const auto adapter = at1HalSelectAdapter(instance, &opts);
-    require(adapter, "Vulkan adapter");
+
     auto dd = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
-    dd.uncapturedErrorCallbackInfo.callback = [](At1HalDevice const *, At1HalErrorType, At1HalStringView, void *) {
+    dd.uncapturedErrorCallbackInfo.callback = [](At1HalDevice , At1HalErrorType, At1HalStringView, void *) {
         ++errors;
     };
-    g_device = at1HalOpenDevice(adapter, &dd);
+    g_device = at1HalCreateDevice(instance, &dd);
     require(g_device, "Vulkan device");
     g_queue = at1HalDeviceGetQueue(g_device);
     g_live_submissions.bind_queue();
@@ -180,8 +176,8 @@ int main() {
     at1HalBufferRelease(src);
     at1HalQueueRelease(g_queue);
     at1HalDeviceRelease(g_device);
-    at1HalAdapterRelease(adapter);
-    at1HalContextRelease(instance);
+
+    at1HalInstanceRelease(instance);
     require_live_device();
     std::printf("PASS depth=%u digest=%llx peak=%u waits=%llu partial=%llu optional=%u overlap=%u\n",
                 LiveSubmissions::limit(), static_cast<unsigned long long>(digest), peak,

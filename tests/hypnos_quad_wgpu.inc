@@ -152,23 +152,20 @@ void render_quads(At1HalDevice dev,At1HalQueue queue,std::span<const author::Gro
 }
 
 void draw_offscreen(std::span<const author::Group> groups,std::span<const std::uint8_t> reference) {
-    const auto inst=at1HalCreateContext(nullptr); assert(inst);
-    auto opts=AT1_HAL_ADAPTER_OPTIONS_INIT; opts.backendType=At1HalBackendType_Vulkan;
-    At1HalAdapter adapter{};
-    adapter = at1HalSelectAdapter(inst,&opts);
-    assert(adapter);
+    const auto inst=at1HalCreateInstance(nullptr); assert(inst);
+
     At1HalDevice dev{};
     std::atomic_uint errors{};
     auto desc=AT1_HAL_DEVICE_DESCRIPTOR_INIT;
     desc.uncapturedErrorCallbackInfo.userdata1=&errors;
-    desc.uncapturedErrorCallbackInfo.callback=[](const At1HalDevice*,At1HalErrorType,At1HalStringView msg,void *p) {
+    desc.uncapturedErrorCallbackInfo.callback=[](At1HalDevice ,At1HalErrorType,At1HalStringView msg,void *p) {
         ++*static_cast<std::atomic_uint*>(p); std::cerr.write(msg.data,msg.length)<<'\n';
     };
-    dev = at1HalOpenDevice(adapter,&desc);
+    dev = at1HalCreateDevice(inst,&desc);
     assert(dev);
     const auto queue=at1HalDeviceGetQueue(dev); assert(queue);
     render_quads(dev,queue,groups,reference);
     at1HalDevicePoll(dev,true,nullptr); assert(!errors);
-    at1HalQueueRelease(queue); at1HalDeviceRelease(dev); at1HalAdapterRelease(adapter); at1HalContextRelease(inst);
+    at1HalQueueRelease(queue); at1HalDeviceRelease(dev);  at1HalInstanceRelease(inst);
 }
 }

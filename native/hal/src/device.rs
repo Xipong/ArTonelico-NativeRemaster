@@ -158,7 +158,7 @@ pub(crate) struct Device {
     pub allocator: Mutex<ManuallyDrop<Allocator>>,
     pub image_allocator: Mutex<ManuallyDrop<Allocator>>,
     pub limits: At1HalLimits,
-    pub features: Vec<u32>,
+    description: String,
     pub vk_features: vk::PhysicalDeviceFeatures,
     pub ordered_fragment_interlock: bool,
     pub swapchain_enabled: bool,
@@ -180,14 +180,14 @@ impl Device {
         &self.raw
     }
     pub fn has_feature(&self, name: u32) -> bool {
-        self.features.contains(&name)
+        self.adapter.has_feature(name)
     }
     pub fn report_error(&self, kind: u32, message: &str) {
         if let Some(callback) = self.error_callback.callback {
             let handle = self as *const Self as At1HalDevice;
             unsafe {
                 callback(
-                    &handle,
+                    handle,
                     kind,
                     message_view(message),
                     self.error_callback.userdata1,
@@ -210,14 +210,7 @@ impl Device {
     pub(crate) fn notify_lost(&self, message: &str) {
         if let Some(callback) = self.lost_callback.callback {
             let handle = self as *const Self as At1HalDevice;
-            unsafe {
-                callback(
-                    &handle,
-                    At1HalDeviceLostReason_Unknown,
-                    message_view(message),
-                    self.lost_callback.userdata1,
-                )
-            }
+            unsafe { callback(handle, message_view(message), self.lost_callback.userdata1) }
         }
     }
     pub fn command_label(&self, command: vk::CommandBuffer, label: &str) {
@@ -276,12 +269,9 @@ unsafe extern "system" fn debug_callback(
 }
 
 unsafe fn create_instance(
-    desc: &At1HalContextDescriptor,
+    desc: &At1HalInstanceDescriptor,
     api_limit: u32,
 ) -> Result<Arc<Instance>, String> {
-    if desc.backends != 0 && desc.backends & At1HalInstanceBackend_Vulkan == 0 {
-        return Err("this renderer requires the native Vulkan backend".into());
-    }
     let entry = ash::Entry::load().map_err(|e| format!("Vulkan loader: {e}"))?;
     let loader_version = entry
         .try_enumerate_instance_version()
@@ -396,10 +386,10 @@ unsafe fn create_instance(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalCreateContext(
-    desc: *const At1HalContextDescriptor,
-) -> At1HalContext {
-    let default = At1HalContextDescriptor::default();
+pub unsafe extern "C" fn at1HalCreateInstance(
+    desc: *const At1HalInstanceDescriptor,
+) -> At1HalInstance {
+    let default = At1HalInstanceDescriptor::default();
     match create_instance(desc.as_ref().unwrap_or(&default), vk::API_VERSION_1_4) {
         Ok(instance) => arc_handle(instance),
         Err(e) => {
@@ -620,41 +610,26 @@ unsafe fn inspect_adapter(
     }))
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn at1HalSelectAdapter(
-    instance: At1HalContext,
-    options: *const At1HalAdapterOptions,
-) -> At1HalAdapter {
-    if instance.is_null() {
-        return ptr::null_mut();
-    }
-    let instance = clone_handle::<Instance, _>(instance);
-    let default = At1HalAdapterOptions::default();
-    let options = options.as_ref().unwrap_or(&default);
-    if options.backendType != At1HalBackendType_Undefined
-        && options.backendType != At1HalBackendType_Vulkan
-    {
-        eprintln!("[at1-vulkan] only the native Vulkan backend is supported");
-        return ptr::null_mut();
-    }
-    let surface = (!options.compatibleSurface.is_null())
-        .then(|| ref_handle::<Surface, _>(options.compatibleSurface));
-    if surface.is_some_and(|s| !Arc::ptr_eq(&s.instance, &instance)) {
-        eprintln!("[at1-vulkan] surface belongs to another Vulkan instance");
-        return ptr::null_mut();
+unsafe fn select_adapter(
+    instance: &Arc<Instance>,
+    desc: &At1HalDeviceDescriptor,
+) -> Result<Arc<Adapter>, String> {
+    let surface = (!desc.surface.is_null()).then(|| ref_handle::<Surface, _>(desc.surface));
+    if surface.is_some_and(|s| !Arc::ptr_eq(&s.instance, instance)) {
+        return Err("surface belongs to another Vulkan instance".into());
     }
     let physical = match instance.raw.enumerate_physical_devices() {
         Ok(v) => v,
         Err(e) => {
             eprintln!("[at1-vulkan] enumerate physical devices: {e}");
-            return ptr::null_mut();
+            return Err(format!("enumerate physical devices: {e}"));
         }
     };
     let mut candidates = Vec::new();
     for physical in physical {
         match inspect_adapter(&instance, physical, surface) {
             Ok(adapter)
-                if options.forceFallbackAdapter == 0
+                if desc.preference != At1HalDevicePreference_Software
                     || adapter.properties.device_type == vk::PhysicalDeviceType::CPU =>
             {
                 candidates.push(adapter)
@@ -665,7 +640,7 @@ pub unsafe extern "C" fn at1HalSelectAdapter(
     }
     candidates.sort_by_key(|a| {
         match (
-            options.powerPreference == At1HalPowerPreference_LowPower,
+            desc.preference == At1HalDevicePreference_LowPower,
             a.properties.device_type,
         ) {
             (false, vk::PhysicalDeviceType::DISCRETE_GPU)
@@ -676,7 +651,11 @@ pub unsafe extern "C" fn at1HalSelectAdapter(
             _ => 3,
         }
     });
-    candidates.into_iter().next().map_or(ptr::null_mut(), |mut a| {
+    let mut a = candidates
+        .into_iter()
+        .next()
+        .ok_or("no compatible Vulkan physical device")?;
+    {
         // No other owner has been handed this candidate yet.
         let capabilities = Arc::get_mut(&mut a).unwrap();
         let interlock = select_pixel_interlock(
@@ -706,29 +685,14 @@ pub unsafe extern "C" fn at1HalSelectAdapter(
                 vk::api_version_patch(a.properties.api_version)
             );
         }
-        arc_handle(a)
-    })
+    }
+    Ok(a)
 }
 
 unsafe fn open_device(
     adapter: Arc<Adapter>,
     desc: &At1HalDeviceDescriptor,
 ) -> Result<Arc<Device>, String> {
-    if desc.requiredFeatureCount != 0 && desc.requiredFeatures.is_null() {
-        return Err("null requiredFeatures".into());
-    }
-    for &feature in slice(desc.requiredFeatures, desc.requiredFeatureCount) {
-        if !adapter.has_feature(feature) {
-            return Err(format!("unsupported required device feature {feature}"));
-        }
-    }
-    if desc
-        .requiredLimits
-        .as_ref()
-        .is_some_and(|request| !validate_limits(request, &adapter.limits))
-    {
-        return Err("requested limits exceed this Vulkan adapter".into());
-    }
     let timing = queue_timing::requested();
     if timing && !adapter.has_feature(At1HalFeatureName_TimestampQuery) {
         return Err("AT1_HAL_QUEUE_TIMING requires a timestamp-capable queue".into());
@@ -881,7 +845,26 @@ unsafe fn open_device(
         allocator: Mutex::new(ManuallyDrop::new(allocator)),
         image_allocator: Mutex::new(ManuallyDrop::new(image_allocator)),
         limits: adapter.limits,
-        features: adapter.features.clone(),
+        description: format!(
+            "{} {} (Vulkan {}.{}; maintenance5={}; swapchainMaintenance1={}; pixelInterlock={})",
+            adapter.driver_name,
+            adapter.driver_info,
+            vk::api_version_major(
+                adapter
+                    .properties
+                    .api_version
+                    .min(adapter.instance.api_version)
+            ),
+            vk::api_version_minor(
+                adapter
+                    .properties
+                    .api_version
+                    .min(adapter.instance.api_version)
+            ),
+            adapter.maintenance5,
+            adapter.swapchain_maintenance1,
+            adapter.ordered_fragment_interlock,
+        ),
         vk_features,
         ordered_fragment_interlock: adapter.ordered_fragment_interlock,
         swapchain_enabled: adapter.swapchain_enabled,
@@ -899,21 +882,21 @@ unsafe fn open_device(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalOpenDevice(
-    adapter: At1HalAdapter,
+pub unsafe extern "C" fn at1HalCreateDevice(
+    instance: At1HalInstance,
     desc: *const At1HalDeviceDescriptor,
 ) -> At1HalDevice {
-    if adapter.is_null() {
+    if instance.is_null() {
         return ptr::null_mut();
     }
+    let instance = clone_handle::<Instance, _>(instance);
     let default = At1HalDeviceDescriptor::default();
-    match open_device(
-        clone_handle::<Adapter, _>(adapter),
-        desc.as_ref().unwrap_or(&default),
-    ) {
+    let desc = desc.as_ref().unwrap_or(&default);
+    let result = select_adapter(&instance, desc).and_then(|adapter| open_device(adapter, desc));
+    match result {
         Ok(device) => arc_handle(device),
         Err(e) => {
-            eprintln!("[at1-vulkan] opening device: {e}");
+            eprintln!("[at1-vulkan] creating device: {e}");
             ptr::null_mut()
         }
     }
@@ -926,85 +909,33 @@ pub unsafe extern "C" fn at1HalDeviceHasOrderedFragmentInterlock(
     (!device.is_null() && ref_handle::<Device, _>(device).ordered_fragment_interlock) as At1HalBool
 }
 
-fn output_string(value: String) -> At1HalStringView {
-    let bytes = value.into_bytes().into_boxed_slice();
-    At1HalStringView {
-        length: bytes.len(),
-        data: Box::into_raw(bytes) as *const u8 as _,
-    }
-}
-unsafe fn free_string(value: At1HalStringView) {
-    if !value.data.is_null() {
-        drop(Box::from_raw(ptr::slice_from_raw_parts_mut(
-            value.data.cast_mut().cast::<u8>(),
-            value.length,
-        )));
-    }
-}
 #[no_mangle]
-pub unsafe extern "C" fn at1HalAdapterGetInfo(
-    adapter: At1HalAdapter,
-    out: *mut At1HalAdapterInfo,
+pub unsafe extern "C" fn at1HalDeviceGetInfo(
+    device: At1HalDevice,
+    out: *mut At1HalDeviceInfo,
 ) -> At1HalStatus {
-    if adapter.is_null() || out.is_null() {
+    if device.is_null() || out.is_null() {
         return At1HalStatus_Error;
     }
-    let a = ref_handle::<Adapter, _>(adapter);
-    *out = At1HalAdapterInfo {
-        vendor: output_string(format!("{:04x}", a.properties.vendor_id)),
-        architecture: output_string(String::new()),
-        device: output_string(
-            CStr::from_ptr(a.properties.device_name.as_ptr())
-                .to_string_lossy()
-                .into_owned(),
-        ),
-        description: output_string(format!(
-            "{} {} (native Vulkan {}.{}; device API {}.{}.{}; maintenance5={}; swapchainMaintenance1={}; pixelInterlock={})",
-            a.driver_name,
-            a.driver_info,
-            vk::api_version_major(a.properties.api_version.min(a.instance.api_version)),
-            vk::api_version_minor(a.properties.api_version.min(a.instance.api_version)),
-            vk::api_version_major(a.properties.api_version),
-            vk::api_version_minor(a.properties.api_version),
-            vk::api_version_patch(a.properties.api_version),
-            a.maintenance5,
-            a.swapchain_maintenance1,
-            a.ordered_fragment_interlock
-        )),
-        backendType: At1HalBackendType_Vulkan,
-        adapterType: match a.properties.device_type {
-            vk::PhysicalDeviceType::DISCRETE_GPU => At1HalAdapterType_DiscreteGPU,
-            vk::PhysicalDeviceType::INTEGRATED_GPU => At1HalAdapterType_IntegratedGPU,
-            vk::PhysicalDeviceType::CPU => At1HalAdapterType_CPU,
-            _ => At1HalAdapterType_Unknown,
+    let device = ref_handle::<Device, _>(device);
+    let a = &device.adapter;
+    let name = CStr::from_ptr(a.properties.device_name.as_ptr()).to_bytes();
+    *out = At1HalDeviceInfo {
+        device: At1HalStringView {
+            data: name.as_ptr().cast(),
+            length: name.len(),
+        },
+        description: message_view(&device.description),
+        deviceType: match a.properties.device_type {
+            vk::PhysicalDeviceType::DISCRETE_GPU => At1HalDeviceType_DiscreteGPU,
+            vk::PhysicalDeviceType::INTEGRATED_GPU => At1HalDeviceType_IntegratedGPU,
+            vk::PhysicalDeviceType::CPU => At1HalDeviceType_CPU,
+            _ => At1HalDeviceType_Unknown,
         },
         vendorID: a.properties.vendor_id,
         deviceID: a.properties.device_id,
-        subgroupMinSize: a.subgroup_min,
-        subgroupMaxSize: a.subgroup_max,
+        apiVersion: a.properties.api_version.min(a.instance.api_version),
     };
-    At1HalStatus_Success
-}
-#[no_mangle]
-pub unsafe extern "C" fn at1HalAdapterInfoFreeMembers(info: At1HalAdapterInfo) {
-    free_string(info.vendor);
-    free_string(info.architecture);
-    free_string(info.device);
-    free_string(info.description);
-}
-#[no_mangle]
-pub unsafe extern "C" fn at1HalAdapterHasFeature(h: At1HalAdapter, f: u32) -> At1HalBool {
-    (!h.is_null() && ref_handle::<Adapter, _>(h).has_feature(f)) as At1HalBool
-}
-#[no_mangle]
-pub unsafe extern "C" fn at1HalAdapterGetLimits(
-    h: At1HalAdapter,
-    out: *mut At1HalLimits,
-) -> At1HalStatus {
-    if h.is_null() || out.is_null() {
-        return At1HalStatus_Error;
-    }
-    *out = ref_handle::<Adapter, _>(h).limits;
     At1HalStatus_Success
 }
 #[no_mangle]
@@ -1059,22 +990,8 @@ pub unsafe extern "C" fn at1HalQueueRelease(h: At1HalQueue) {
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalAdapterRelease(h: At1HalAdapter) {
-    release::<Adapter, _>(h)
-}
-#[no_mangle]
-pub unsafe extern "C" fn at1HalContextRelease(h: At1HalContext) {
+pub unsafe extern "C" fn at1HalInstanceRelease(h: At1HalInstance) {
     release::<Instance, _>(h)
-}
-#[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceDestroy(h: At1HalDevice) {
-    if !h.is_null() {
-        let d = clone_handle::<Device, _>(h);
-        commands::drain(&d);
-        if commands::wait_idle(&d) {
-            d.device_lost("device explicitly destroyed");
-        }
-    }
 }
 
 #[no_mangle]
@@ -1103,23 +1020,13 @@ pub unsafe extern "C" fn at1HalGetResourceCounts(
 
 fn physical_limits(l: &vk::PhysicalDeviceLimits, max_buffer_size: u64) -> At1HalLimits {
     At1HalLimits {
-        maxTextureDimension1D: l.max_image_dimension1_d,
+        nonCoherentAtomSize: l.non_coherent_atom_size,
         maxTextureDimension2D: l.max_image_dimension2_d,
-        maxTextureDimension3D: l.max_image_dimension3_d,
         maxTextureArrayLayers: l.max_image_array_layers,
         maxBindGroups: l.max_bound_descriptor_sets.min(MAX_BIND_GROUPS),
-        maxBindGroupsPlusVertexBuffers: l
-            .max_bound_descriptor_sets
-            .min(MAX_BIND_GROUPS)
-            .saturating_add(l.max_vertex_input_bindings.min(MAX_VERTEX_BUFFERS)),
         maxBindingsPerBindGroup: l.max_per_stage_resources,
-        maxDynamicUniformBuffersPerPipelineLayout: l.max_descriptor_set_uniform_buffers_dynamic,
         maxDynamicStorageBuffersPerPipelineLayout: l.max_descriptor_set_storage_buffers_dynamic,
-        maxSampledTexturesPerShaderStage: l.max_per_stage_descriptor_sampled_images,
-        maxSamplersPerShaderStage: l.max_per_stage_descriptor_samplers,
         maxStorageBuffersPerShaderStage: l.max_per_stage_descriptor_storage_buffers,
-        maxStorageTexturesPerShaderStage: l.max_per_stage_descriptor_storage_images,
-        maxUniformBuffersPerShaderStage: l.max_per_stage_descriptor_uniform_buffers,
         maxUniformBufferBindingSize: u64::from(l.max_uniform_buffer_range),
         maxStorageBufferBindingSize: u64::from(l.max_storage_buffer_range),
         minUniformBufferOffsetAlignment: l.min_uniform_buffer_offset_alignment as u32,
@@ -1128,76 +1035,15 @@ fn physical_limits(l: &vk::PhysicalDeviceLimits, max_buffer_size: u64) -> At1Hal
         maxBufferSize: max_buffer_size,
         maxVertexAttributes: l.max_vertex_input_attributes,
         maxVertexBufferArrayStride: l.max_vertex_input_binding_stride,
-        maxInterStageShaderVariables: (l
-            .max_vertex_output_components
-            .min(l.max_fragment_input_components)
-            / 4),
         maxColorAttachments: l.max_color_attachments,
-        // Vulkan limits attachments by count and individual format support;
-        // it does not impose WebGPU's aggregate bytes-per-sample restriction.
-        maxColorAttachmentBytesPerSample: u32::MAX,
-        maxComputeWorkgroupStorageSize: l.max_compute_shared_memory_size,
         maxComputeInvocationsPerWorkgroup: l.max_compute_work_group_invocations,
         maxComputeWorkgroupSizeX: l.max_compute_work_group_size[0],
         maxComputeWorkgroupSizeY: l.max_compute_work_group_size[1],
         maxComputeWorkgroupSizeZ: l.max_compute_work_group_size[2],
         maxComputeWorkgroupsPerDimension: *l.max_compute_work_group_count.iter().min().unwrap(),
-        maxImmediateSize: l.max_push_constants_size,
     }
 }
 
-fn validate_limits(request: &At1HalLimits, available: &At1HalLimits) -> bool {
-    macro_rules! maxima { ($($field:ident),* $(,)?) => { $(
-        if request.$field != !0 && request.$field > available.$field { return false; }
-    )* }; }
-    maxima!(
-        maxTextureDimension1D,
-        maxTextureDimension2D,
-        maxTextureDimension3D,
-        maxTextureArrayLayers,
-        maxBindGroups,
-        maxBindGroupsPlusVertexBuffers,
-        maxBindingsPerBindGroup,
-        maxDynamicUniformBuffersPerPipelineLayout,
-        maxDynamicStorageBuffersPerPipelineLayout,
-        maxSampledTexturesPerShaderStage,
-        maxSamplersPerShaderStage,
-        maxStorageBuffersPerShaderStage,
-        maxStorageTexturesPerShaderStage,
-        maxUniformBuffersPerShaderStage,
-        maxUniformBufferBindingSize,
-        maxStorageBufferBindingSize,
-        maxVertexBuffers,
-        maxBufferSize,
-        maxVertexAttributes,
-        maxVertexBufferArrayStride,
-        maxInterStageShaderVariables,
-        maxColorAttachments,
-        maxColorAttachmentBytesPerSample,
-        maxComputeWorkgroupStorageSize,
-        maxComputeInvocationsPerWorkgroup,
-        maxComputeWorkgroupSizeX,
-        maxComputeWorkgroupSizeY,
-        maxComputeWorkgroupSizeZ,
-        maxComputeWorkgroupsPerDimension,
-        maxImmediateSize
-    );
-    for (requested, supported) in [
-        (
-            request.minUniformBufferOffsetAlignment,
-            available.minUniformBufferOffsetAlignment,
-        ),
-        (
-            request.minStorageBufferOffsetAlignment,
-            available.minStorageBufferOffsetAlignment,
-        ),
-    ] {
-        if requested != u32::MAX && requested < supported {
-            return false;
-        }
-    }
-    true
-}
 static LOG: Mutex<(At1HalLogCallback, usize)> = Mutex::new((None, 0));
 struct HalLogger;
 static HAL_LOGGER: HalLogger = HalLogger;
@@ -1384,7 +1230,7 @@ mod tests {
     }
 
     unsafe extern "C" fn count_expected_capability_error(
-        _: *const At1HalDevice,
+        _: At1HalDevice,
         kind: At1HalErrorType,
         message: At1HalStringView,
         userdata: *mut std::ffi::c_void,

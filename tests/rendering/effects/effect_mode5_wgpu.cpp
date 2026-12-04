@@ -63,8 +63,8 @@ struct Readback {
 };
 
 class Witness {
-    At1HalContext instance{};
-    At1HalAdapter adapter{};
+    At1HalInstance instance{};
+
     At1HalDevice device{};
     At1HalQueue queue{};
     std::atomic_uint errors{};
@@ -162,23 +162,18 @@ class Witness {
 
 public:
     Witness() {
-        instance = at1HalCreateContext(nullptr); assert(instance);
-        auto options = AT1_HAL_ADAPTER_OPTIONS_INIT;
-        options.backendType = At1HalBackendType_Vulkan;
-        adapter = at1HalSelectAdapter(instance,&options);
-        assert(adapter);
-        auto info = AT1_HAL_ADAPTER_INFO_INIT;
-        assert(at1HalAdapterGetInfo(adapter,&info)==At1HalStatus_Success && info.backendType==At1HalBackendType_Vulkan);
-        std::cout << "Effect Vulkan: " << std::string_view(info.description.data,info.description.length) << '\n';
-        at1HalAdapterInfoFreeMembers(info);
+        instance = at1HalCreateInstance(nullptr); assert(instance);
+
         auto desc = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
         desc.uncapturedErrorCallbackInfo.userdata1 = &errors;
-        desc.uncapturedErrorCallbackInfo.callback = [](const At1HalDevice *,At1HalErrorType,At1HalStringView message,void *p) {
+        desc.uncapturedErrorCallbackInfo.callback = [](At1HalDevice ,At1HalErrorType,At1HalStringView message,void *p) {
             ++*static_cast<std::atomic_uint *>(p);
             std::cerr.write(message.data,message.length) << '\n';
         };
-        device = at1HalOpenDevice(adapter,&desc);
-        assert(device);
+        device = at1HalCreateDevice(instance,&desc);
+        assert(device);        auto info = AT1_HAL_DEVICE_INFO_INIT;
+        assert(at1HalDeviceGetInfo(device,&info)==At1HalStatus_Success);
+        std::cout << "Effect Vulkan: " << std::string_view(info.description.data,info.description.length) << '\n';
         queue = at1HalDeviceGetQueue(device); assert(queue);
         assert(renderer.init(device,queue,gpu::NearDepth::large));
         assert(clear.init(device,gpu::NearDepth::large));
@@ -195,7 +190,7 @@ public:
         }
         renderer.reset(); clear.reset();
         at1HalQueueRelease(queue); at1HalDeviceRelease(device);
-        at1HalAdapterRelease(adapter); at1HalContextRelease(instance);
+         at1HalInstanceRelease(instance);
     }
     bool compare_projected_world(const model::Group &original,const model::Group &native,bool depth_tie) {
         const auto clip=original.surfaces.front().clip;

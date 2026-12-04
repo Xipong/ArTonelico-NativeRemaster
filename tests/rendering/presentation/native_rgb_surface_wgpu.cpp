@@ -13,27 +13,26 @@ namespace hw=ps2::renderer::gpu::hw;
 namespace {
 constexpr unsigned width=8,height=4,pitch=256,plane=pitch*height;
 struct Context {
-    At1HalContext instance=at1HalCreateContext(nullptr);
-    At1HalAdapter adapter{};
+    At1HalInstance instance=at1HalCreateInstance(nullptr);
+
     At1HalDevice device{};
     At1HalQueue queue{};
     std::atomic_uint errors{};
     Context() {
         assert(instance);
-        auto options=AT1_HAL_ADAPTER_OPTIONS_INIT;options.backendType=At1HalBackendType_Vulkan;
-        adapter=at1HalSelectAdapter(instance,&options);assert(adapter);
+
         auto descriptor=AT1_HAL_DEVICE_DESCRIPTOR_INIT;
         descriptor.uncapturedErrorCallbackInfo.userdata1=&errors;
-        descriptor.uncapturedErrorCallbackInfo.callback=[](const At1HalDevice*,At1HalErrorType,At1HalStringView text,void *owner) {
+        descriptor.uncapturedErrorCallbackInfo.callback=[](At1HalDevice ,At1HalErrorType,At1HalStringView text,void *owner) {
             ++*static_cast<std::atomic_uint *>(owner);std::cerr.write(text.data,text.length)<<'\n';
         };
-        device=at1HalOpenDevice(adapter,&descriptor);assert(device);
+        device=at1HalCreateDevice(instance,&descriptor);assert(device);
         queue=at1HalDeviceGetQueue(device);assert(queue);
     }
     ~Context() {
         at1HalDevicePoll(device,true,nullptr);assert(!errors);
         at1HalQueueRelease(queue);at1HalDeviceRelease(device);
-        at1HalAdapterRelease(adapter);at1HalContextRelease(instance);
+        at1HalInstanceRelease(instance);
     }
 };
 struct Target {

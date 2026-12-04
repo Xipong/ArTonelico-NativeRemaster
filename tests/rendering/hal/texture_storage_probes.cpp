@@ -30,11 +30,10 @@ Owned<At1HalBindGroup, at1HalBindGroupRelease> group(const Gpu &gpu,
 
 int main(int argc, char **argv) try {
     require(argc == 6, "usage: texture-storage-probes BACKEND SHADER ENTRY INPUT OUTPUT");
-    const At1HalFeatureName bc=At1HalFeatureName_TextureCompressionBC;
     auto device_desc=AT1_HAL_DEVICE_DESCRIPTOR_INIT;
-    device_desc.requiredFeatureCount=1;
-    device_desc.requiredFeatures=&bc;
+
     const Gpu gpu(argv[1],&device_desc);
+    require(at1HalDeviceHasFeature(gpu.device.get(),At1HalFeatureName_TextureCompressionBC), "BC texture support");
     TextureDecoder decoded;
     require(decoded.init(gpu.device.get(),gpu.queue.get()),"initialize native sampled texture cache");
     std::ifstream shader(argv[2], std::ios::binary);

@@ -23,30 +23,27 @@ extern "C" At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice d,const A
 namespace {
 constexpr unsigned width=8,height=8;
 struct Context {
-    At1HalContext instance=at1HalCreateContext(nullptr);
-    At1HalAdapter adapter{};
+    At1HalInstance instance=at1HalCreateInstance(nullptr);
+
     At1HalDevice device{};
     At1HalQueue queue{};
     std::atomic_uint errors{};
     Context() {
         assert(instance);
-        auto options=AT1_HAL_ADAPTER_OPTIONS_INIT;
-        options.backendType=At1HalBackendType_Vulkan;
-        adapter = at1HalSelectAdapter(instance,&options);
-        assert(adapter);
+
         auto desc=AT1_HAL_DEVICE_DESCRIPTOR_INIT;
         desc.uncapturedErrorCallbackInfo.userdata1=&errors;
-        desc.uncapturedErrorCallbackInfo.callback=[](const At1HalDevice*,At1HalErrorType,At1HalStringView msg,void *p) {
+        desc.uncapturedErrorCallbackInfo.callback=[](At1HalDevice ,At1HalErrorType,At1HalStringView msg,void *p) {
             ++*static_cast<std::atomic_uint *>(p); std::cerr.write(msg.data,msg.length)<<'\n';
         };
-        device = at1HalOpenDevice(adapter,&desc);
+        device = at1HalCreateDevice(instance,&desc);
         assert(device);
         queue=at1HalDeviceGetQueue(device); assert(queue);
     }
     ~Context() {
         at1HalDevicePoll(device,true,nullptr); assert(!errors);
         at1HalQueueRelease(queue); at1HalDeviceRelease(device);
-        at1HalAdapterRelease(adapter); at1HalContextRelease(instance);
+         at1HalInstanceRelease(instance);
     }
 };
 struct Target {

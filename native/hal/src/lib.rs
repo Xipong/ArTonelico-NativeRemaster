@@ -93,9 +93,3 @@ pub(crate) fn trace_vulkan(args: std::fmt::Arguments<'_>) {
         eprintln!("[at1-vulkan-trace] {args}");
     }
 }
-
-/// Identifies the declaration layout used by standalone GPU fixtures.
-#[no_mangle]
-pub extern "C" fn at1HalAbiVersion() -> u32 {
-    3
-}

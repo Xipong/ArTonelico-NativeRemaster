@@ -39,25 +39,26 @@ int main(int argc, char **argv) {
         RECT client{};
         require(GetClientRect(hwnd, &client) && U(client.right) == width && U(client.bottom) == height, "client size");
 
-        auto id = AT1_HAL_CONTEXT_DESCRIPTOR_INIT;
-        id.backends = At1HalInstanceBackend_Vulkan;
+        auto id = AT1_HAL_INSTANCE_DESCRIPTOR_INIT;
+
         id.flags = At1HalInstanceFlag_Validation;
-        auto instance = at1HalCreateContext(&id);
+        auto instance = at1HalCreateInstance(&id);
         const At1HalSurfaceDescriptor sd{At1HalNativeSurfaceKind_Win32, hinstance, hwnd, 0};
         auto surface = at1HalCreateSurface(instance, &sd);
         require(surface, "at1HalCreateSurface");
-        auto opts = AT1_HAL_ADAPTER_OPTIONS_INIT;
-        opts.compatibleSurface = surface;
-        opts.backendType = At1HalBackendType_Vulkan;
-        opts.powerPreference = At1HalPowerPreference_HighPerformance;
-        const auto adapter = at1HalSelectAdapter(instance, &opts);
-        require(adapter, "surface-compatible adapter unavailable");
-        auto info = AT1_HAL_ADAPTER_INFO_INIT;
-        require(at1HalAdapterGetInfo(adapter, &info) == At1HalStatus_Success && info.backendType == opts.backendType, "adapter type");
+
+        auto dd = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
+        dd.surface = surface;
+        dd.uncapturedErrorCallbackInfo.callback = [](At1HalDevice , At1HalErrorType, At1HalStringView m, void *) { ++errors; message(m); };
+        auto device = at1HalCreateDevice(instance, &dd);
+        require(device, "device");
+        auto queue = at1HalDeviceGetQueue(device);
+        auto info = AT1_HAL_DEVICE_INFO_INIT;
+        require(at1HalDeviceGetInfo(device, &info) == At1HalStatus_Success, "adapter type");
         std::cout << "adapter=" << std::string_view(info.device.data, info.device.length) << " backend=" << argv[1] << std::endl;
-        at1HalAdapterInfoFreeMembers(info);
+
         auto caps = AT1_HAL_SURFACE_CAPABILITIES_INIT;
-        require(at1HalSurfaceGetCapabilities(surface, adapter, &caps) == At1HalStatus_Success && caps.formatCount, "surface capabilities");
+        require(at1HalSurfaceGetCapabilities(surface, device, &caps) == At1HalStatus_Success && caps.formatCount, "surface capabilities");
         auto format = At1HalTextureFormat_Undefined;
         for (std::size_t i = 0; i < caps.formatCount; ++i) {
             if (caps.formats[i] == At1HalTextureFormat_BGRA8Unorm || caps.formats[i] == At1HalTextureFormat_RGBA8Unorm) {
@@ -72,11 +73,6 @@ int main(int argc, char **argv) {
         require(capture.extra_usage() == At1HalTextureUsage_CopySrc, "surface capture unsupported");
         at1HalSurfaceCapabilitiesFreeMembers(caps);
 
-        auto dd = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
-        dd.uncapturedErrorCallbackInfo.callback = [](At1HalDevice const *, At1HalErrorType, At1HalStringView m, void *) { ++errors; message(m); };
-        auto device = at1HalOpenDevice(adapter, &dd);
-        require(device, "device");
-        auto queue = at1HalDeviceGetQueue(device);
         auto limits = AT1_HAL_LIMITS_INIT;
         require(at1HalDeviceGetLimits(device, &limits) == At1HalStatus_Success, "device limits");
         auto config = AT1_HAL_SURFACE_CONFIGURATION_INIT;

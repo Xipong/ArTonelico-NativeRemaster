@@ -11,38 +11,30 @@ At1HalStringView text(const char *s) { return {s, std::strlen(s)}; }
 
 int main(int argc, char **argv) {
     if (argc != 2 && argc != 3) return 2;
-    if (at1HalAbiVersion() != 3) return 2;
     const bool software = std::strcmp(argv[1], "vulkan-cpu") == 0;
     const bool grouped = argc == 3 && (std::strcmp(argv[2], "grouped") == 0 || std::strcmp(argv[2], "debug") == 0);
     const bool debug = grouped && std::strcmp(argv[2], "debug") == 0;
     if (argc == 3 && !grouped) return 2;
 
-    auto instance_desc = AT1_HAL_CONTEXT_DESCRIPTOR_INIT;
-    instance_desc.backends = At1HalInstanceBackend_Vulkan;
+    auto instance_desc = AT1_HAL_INSTANCE_DESCRIPTOR_INIT;
 
-
-    auto instance = at1HalCreateContext(&instance_desc);
-    auto options = AT1_HAL_ADAPTER_OPTIONS_INIT;
-    options.forceFallbackAdapter = software;
-    options.backendType = At1HalBackendType_Vulkan;
-    At1HalAdapter adapter{};
-    adapter = at1HalSelectAdapter(instance, &options);
-    if (!adapter) return 3;
-    auto info = AT1_HAL_ADAPTER_INFO_INIT;
-    if (at1HalAdapterGetInfo(adapter, &info) != At1HalStatus_Success ||
-        info.backendType != options.backendType || (!software && info.adapterType == At1HalAdapterType_CPU)) return 4;
-    std::fprintf(stderr, "%.*s\n", int(info.device.length), info.device.data);
-    at1HalAdapterInfoFreeMembers(info);
+    auto instance = at1HalCreateInstance(&instance_desc);
 
     At1HalDevice device{};
     auto device_desc = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
+    device_desc.preference = software ? At1HalDevicePreference_Software : At1HalDevicePreference_HighPerformance;
     device_desc.uncapturedErrorCallbackInfo.callback =
-        [](At1HalDevice const *, At1HalErrorType, At1HalStringView message, void *) {
+        [](At1HalDevice , At1HalErrorType, At1HalStringView message, void *) {
             std::fprintf(stderr, "%.*s\n", int(message.length), message.data);
             std::abort();
         };
-    device = at1HalOpenDevice(adapter, &device_desc);
+    device = at1HalCreateDevice(instance, &device_desc);
     if (!device) return 5;
+    auto info = AT1_HAL_DEVICE_INFO_INIT;
+    if (at1HalDeviceGetInfo(device, &info) != At1HalStatus_Success ||
+        (!software && info.deviceType == At1HalDeviceType_CPU)) return 4;
+    std::fprintf(stderr, "%.*s\n", int(info.device.length), info.device.data);
+
     auto queue = at1HalDeviceGetQueue(device);
     auto shader_desc = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
     shader_desc.code = text(grouped ? R"(
@@ -212,6 +204,6 @@ int main(int argc, char **argv) {
     at1HalShaderModuleRelease(shader);
     at1HalQueueRelease(queue);
     at1HalDeviceRelease(device);
-    at1HalAdapterRelease(adapter);
-    at1HalContextRelease(instance);
+
+    at1HalInstanceRelease(instance);
 }

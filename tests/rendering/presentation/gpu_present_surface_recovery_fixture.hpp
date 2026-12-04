@@ -14,8 +14,7 @@ void verify_surface_recovery(const ps2::renderer::gpu::DisplaySource &src,
     hp::set_interpolation_hz(0);
     hp::source_edge.configure_motion(0,0);
     hp::boundary.configure(0);
-    g_instance=reinterpret_cast<At1HalContext>(31);
-    g_adapter=reinterpret_cast<At1HalAdapter>(32);
+    g_instance=reinterpret_cast<At1HalInstance>(31);
     g_device=reinterpret_cast<At1HalDevice>(33);
     g_surface_format=At1HalTextureFormat_BGRA8Unorm;
     fake::offered_surface_format=g_surface_format;

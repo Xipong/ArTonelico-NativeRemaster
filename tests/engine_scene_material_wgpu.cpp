@@ -221,31 +221,26 @@ void exercise_image_identity(At1HalDevice device,At1HalQueue queue) {
 } // namespace
 
 int main() {
-    const auto instance=at1HalCreateContext(nullptr); assert(instance);
-    At1HalAdapter adapter{};
-    auto options=AT1_HAL_ADAPTER_OPTIONS_INIT;
-    options.backendType=At1HalBackendType_Vulkan;
-    adapter = at1HalSelectAdapter(instance,&options);
-    assert(adapter);
-    auto info=AT1_HAL_ADAPTER_INFO_INIT;
-    assert(at1HalAdapterGetInfo(adapter,&info)==At1HalStatus_Success && info.backendType==At1HalBackendType_Vulkan);
-    std::cout<<"Vulkan: "<<std::string_view(info.device.data,info.device.length)<<std::endl;
-    at1HalAdapterInfoFreeMembers(info);
+    const auto instance=at1HalCreateInstance(nullptr); assert(instance);
+
     At1HalDevice device{};
     auto desc=AT1_HAL_DEVICE_DESCRIPTOR_INIT;
     std::atomic_uint errors{};
     desc.uncapturedErrorCallbackInfo.userdata1=&errors;
-    desc.uncapturedErrorCallbackInfo.callback=[](const At1HalDevice*,At1HalErrorType,At1HalStringView v,void *p) {
+    desc.uncapturedErrorCallbackInfo.callback=[](At1HalDevice ,At1HalErrorType,At1HalStringView v,void *p) {
         ++*static_cast<std::atomic_uint*>(p); std::cerr.write(v.data,v.length)<<'\n';
     };
-    device = at1HalOpenDevice(adapter,&desc);
+    device = at1HalCreateDevice(instance,&desc);
     assert(device);
+    auto info=AT1_HAL_DEVICE_INFO_INIT;
+    assert(at1HalDeviceGetInfo(device,&info)==At1HalStatus_Success);
+    std::cout<<"Vulkan: "<<std::string_view(info.device.data,info.device.length)<<std::endl;
     auto queue=at1HalDeviceGetQueue(device); assert(queue);
     for (const auto near:{NearDepth::small,NearDepth::large})
         for (const bool perspective:{false,true}) exercise(device,queue,near,perspective);
     exercise_image_identity(device,queue);
     at1HalDevicePoll(device,true,nullptr);
     assert(!errors.load());
-    at1HalQueueRelease(queue); at1HalDeviceRelease(device); at1HalAdapterRelease(adapter); at1HalContextRelease(instance);
+    at1HalQueueRelease(queue); at1HalDeviceRelease(device);  at1HalInstanceRelease(instance);
     std::cout<<"Native Painter: perspective-correct UV, all alpha comparisons, independent color/depth effects, both depth conventions, and legacy paint defaults\n";
 }

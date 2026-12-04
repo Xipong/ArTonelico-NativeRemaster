@@ -10,22 +10,20 @@
 namespace fake {
 std::atomic<int> checks{0};
 void check(bool ok, const char *why) { ++checks; if (!ok) throw std::runtime_error(why); }
-At1HalContext instance = reinterpret_cast<At1HalContext>(1);
-At1HalAdapter adapter = reinterpret_cast<At1HalAdapter>(2);
+At1HalInstance instance = reinterpret_cast<At1HalInstance>(1);
 At1HalDevice device = reinterpret_cast<At1HalDevice>(3);
 At1HalSurface surface = reinterpret_cast<At1HalSurface>(4);
 At1HalTexture blit_dummy = reinterpret_cast<At1HalTexture>(30);
 At1HalTextureView blit_dummy_view = reinterpret_cast<At1HalTextureView>(31);
 ps2::renderer::gpu::SurfaceTarget target{ps2::renderer::gpu::SurfaceTarget::X11, reinterpret_cast<void *>(5), 6, nullptr, 1920, 1080};
-std::uint32_t incompatible_mask = 0, empty_caps_mask = 0;
+bool incompatible_surface = false, empty_caps = false;
 int surfaces_created = 0, surfaces_released = 0, caps_queried = 0, caps_freed = 0, devices_requested = 0;
 bool expect_surface = false, live_surface = false, caps_validated = false;
-std::vector<std::uint32_t> device_attempts;
+unsigned device_attempts = 0;
 std::vector<std::string> cleanup;
-At1HalBackendType backend = At1HalBackendType_Vulkan;
-std::uint32_t mask = 0, fail_mask = 0;
-int fail_stage = 0, instances_released = 0, adapters_released = 0, devices_released = 0, infos_freed = 0;
-int instances_created = 0, adapters_created = 0, devices_created = 0;
+bool refuse_device = false;
+int fail_stage = 0, instances_released = 0, devices_released = 0;
+int instances_created = 0, devices_created = 0;
 bool software_vulkan = false, software_all = false, timestamp = true, dual = true;
 std::string init_failure;
 std::map<At1HalShaderModule,unsigned> module_refs;
@@ -50,7 +48,7 @@ void release_pipeline(void *handle) {
     it->released=true;
 }
 void no_device_leaks() {
-    check(instances_created==instances_released && adapters_created==adapters_released &&
+    check(instances_created==instances_released &&
           devices_created==devices_released && surfaces_created==surfaces_released &&
           caps_queried==caps_freed,"failed backend retained acquired resources");
 }
@@ -63,7 +61,7 @@ std::vector<std::uint64_t> buffer_sizes;
 std::vector<bool> buffer_live;
 std::uint32_t scene_grid = 0;
 std::array<std::uint32_t, 2> scene_target{};
-std::vector<std::uint32_t> attempts;
+unsigned instance_attempts = 0;
 void limits(At1HalLimits *v) {
     *v = AT1_HAL_LIMITS_INIT;
     v->maxStorageBufferBindingSize = 512ull << 20;
@@ -81,15 +79,15 @@ void reset() {
     // The persistent capture owner must retire through the still-live fake
     // driver before this fixture replaces its resource tables.
     g_capture_readback.reset();
-    g_instance = nullptr; g_adapter = nullptr; g_device = nullptr; g_surface = nullptr;
+    g_instance = nullptr; g_device = nullptr; g_surface = nullptr;
     g_surface_target = {};
     g_blit = nullptr; g_mode = Mode::off;
     g_overlay = {};
-    incompatible_mask = empty_caps_mask = 0;
+    incompatible_surface = empty_caps = false;
     surfaces_created = surfaces_released = caps_queried = caps_freed = devices_requested = 0;
     expect_surface = live_surface = caps_validated = false;
-    device_attempts.clear(); cleanup.clear();
-    attempts.clear(); fail_mask = 0; fail_stage = 0;
+    device_attempts=0; cleanup.clear();
+    instance_attempts=0; refuse_device=false; fail_stage = 0;
     software_vulkan = software_all = false; timestamp = dual = true;
     init_failure.clear(); buffers_created = 0;
     shader_in_flight=0;hold_shaders=false;allow_shader_finish=true;
@@ -99,8 +97,8 @@ void reset() {
     setenv("PS2_AT1_TEXTURE_LOCALE_ROOT", "test-locale", 1);
     authored_starts = authored_resets = 0;authored_available=false;
     buffer_sizes.clear();buffer_live.clear();scene_grid = 0; scene_target = {};
-    instances_created=adapters_created=devices_created=0;
-    instances_released = adapters_released = devices_released = infos_freed = 0;
+    instances_created=devices_created=0;
+    instances_released = devices_released = 0;
     unsetenv("PS2_GPU_BACKEND"); unsetenv("AT1_TEST_SOFTWARE_ADAPTER"); unsetenv("PS2_GPU_LOW_POWER");
     unsetenv("PS2_PRESENT_MODE"); unsetenv("PS2_FRAME_LATENCY");
     unsetenv("PS2_RENDER_PERCENT"); unsetenv("PS2_SCALE");
@@ -200,18 +198,15 @@ void Consumer::prepare_localization() {
 extern "C" {
 void at1HalSetLogCallback(At1HalLogCallback,void *) {}
 void at1HalSetLogLevel(At1HalLogLevel) {}
-At1HalContext at1HalCreateContext(const At1HalContextDescriptor *d) {
+At1HalInstance at1HalCreateInstance(const At1HalInstanceDescriptor *) {
     using namespace fake;
-    check(d, "missing instance descriptor");
-    mask = d->backends; attempts.push_back(mask);
+    ++instance_attempts;
     check(!live_surface, "next instance created before failed surface release");
     caps_validated = false;
-    check(mask == At1HalInstanceBackend_Vulkan, "startup requested another graphics API");
-    backend = At1HalBackendType_Vulkan;
     if(fail_stage==1)return nullptr;
     ++instances_created;return instance;
 }
-At1HalSurface at1HalCreateSurface(At1HalContext i, const At1HalSurfaceDescriptor *d) {
+At1HalSurface at1HalCreateSurface(At1HalInstance i, const At1HalSurfaceDescriptor *d) {
     using namespace fake;
     check(i == instance && d, "surface not created from current instance");
     check(!live_surface, "duplicate native surface creation");
@@ -221,13 +216,13 @@ At1HalSurface at1HalCreateSurface(At1HalContext i, const At1HalSurfaceDescriptor
     ++surfaces_created; live_surface = true;
     return surface;
 }
-At1HalStatus at1HalSurfaceGetCapabilities(At1HalSurface s, At1HalAdapter a, At1HalSurfaceCapabilities *c) {
+At1HalStatus at1HalSurfaceGetCapabilities(At1HalSurface s, At1HalDevice d, At1HalSurfaceCapabilities *c) {
     using namespace fake;
-    check(s == surface && a == adapter && live_surface, "capabilities queried on wrong surface/adapter");
+    check(s == surface && d == device && live_surface, "capabilities queried on wrong surface/adapter");
     ++caps_queried;
     static At1HalTextureFormat formats[] = {At1HalTextureFormat_BGRA8UnormSrgb, At1HalTextureFormat_BGRA8Unorm};
     static At1HalPresentMode modes[] = {At1HalPresentMode_Fifo, At1HalPresentMode_Immediate, At1HalPresentMode_Mailbox};
-    c->formatCount = fail_stage == 10 || (empty_caps_mask & mask) ? 0 : std::size(formats);
+    c->formatCount = fail_stage == 10 || empty_caps ? 0 : std::size(formats);
     c->formats = formats;
     c->presentModeCount = fail_stage == 11 ? 0 : std::size(modes);
     c->presentModes = modes;
@@ -240,54 +235,34 @@ void at1HalSurfaceRelease(At1HalSurface s) {
     fake::check(s == fake::surface && fake::live_surface, "surface released twice/wrong handle");
     ++fake::surfaces_released; fake::live_surface = false; fake::cleanup.push_back("surface");
 }
-At1HalAdapter at1HalSelectAdapter(At1HalContext, const At1HalAdapterOptions *o) {
-    using namespace fake;
-    check(o->forceFallbackAdapter == (!expect_surface && std::getenv("AT1_TEST_SOFTWARE_ADAPTER") != nullptr), "fallback selector changed");
-    check(o->powerPreference == (std::getenv("PS2_GPU_LOW_POWER") ? At1HalPowerPreference_LowPower : At1HalPowerPreference_HighPerformance), "power selector changed");
-    check(o->compatibleSurface == (expect_surface ? surface : nullptr), "adapter did not select against actual surface/headless changed");
-    check(!expect_surface || live_surface, "adapter selection preceded surface creation");
-    const bool fail = fail_stage == 2 || (fail_mask & mask) || (o->compatibleSurface && (incompatible_mask & mask));
-    if(!fail)++adapters_created;
-    return fail ? nullptr : adapter;
-}
-At1HalStatus at1HalAdapterGetInfo(At1HalAdapter, At1HalAdapterInfo *i) {
+At1HalStatus at1HalDeviceGetInfo(At1HalDevice, At1HalDeviceInfo *i) {
     using namespace fake;
     if (fail_stage == 3) return At1HalStatus_Error;
-    i->backendType = fail_stage == 7 ? At1HalBackendType_Undefined : backend;
-    i->adapterType = software_all || (software_vulkan && backend == At1HalBackendType_Vulkan) ? At1HalAdapterType_CPU : At1HalAdapterType_DiscreteGPU;
+    i->deviceType = software_all || software_vulkan ? At1HalDeviceType_CPU : At1HalDeviceType_DiscreteGPU;
     i->vendorID = 0x1234;
     i->device = {"fake GPU", 8}; i->description = {"CPU-only fixture", 16};
     return At1HalStatus_Success;
 }
-void at1HalAdapterInfoFreeMembers(At1HalAdapterInfo) { ++fake::infos_freed; }
-At1HalStatus at1HalAdapterGetLimits(At1HalAdapter, At1HalLimits *l) {
-    fake::limits(l); return fake::fail_stage == 4 ? At1HalStatus_Error : At1HalStatus_Success;
-}
-At1HalBool at1HalAdapterHasFeature(At1HalAdapter, At1HalFeatureName f) {
+At1HalBool at1HalDeviceHasFeature(At1HalDevice, At1HalFeatureName f) {
     return (f == At1HalFeatureName_TimestampQuery || f == At1HalFeatureName_TimestampQueryInsideEncoders) ? fake::timestamp : f == At1HalFeatureName_DualSourceBlending ? fake::dual : false;
 }
-At1HalDevice at1HalOpenDevice(At1HalAdapter, const At1HalDeviceDescriptor *d) {
+At1HalDevice at1HalCreateDevice(At1HalInstance i, const At1HalDeviceDescriptor *d) {
     using namespace fake;
-    ++devices_requested; device_attempts.push_back(mask);
-    check(!expect_surface || (live_surface && caps_validated), "device created before surface compatibility was established");
-    At1HalLimits supported;limits(&supported);
-    if(d->requiredLimits) {
-        const auto &requested=*d->requiredLimits;
-        check(requested.maxStorageBufferBindingSize==AT1_HAL_LIMIT_U64_UNDEFINED || requested.maxStorageBufferBindingSize<=supported.maxStorageBufferBindingSize,
-              "requested unavailable storage capacity");
-        check(requested.maxBufferSize==AT1_HAL_LIMIT_U64_UNDEFINED || requested.maxBufferSize<=supported.maxBufferSize,
-              "requested unavailable buffer capacity");
-        check(requested.maxTextureDimension2D==AT1_HAL_LIMIT_U32_UNDEFINED || requested.maxTextureDimension2D<=supported.maxTextureDimension2D,
-              "requested unavailable texture extent");
-    }
-    for(std::size_t n=0;n<d->requiredFeatureCount;++n)
-        check(at1HalAdapterHasFeature(adapter,d->requiredFeatures[n]),"requested an unsupported device feature");
+    check(i==instance && d,"device creation without a live Vulkan instance or descriptor");
+    ++devices_requested; ++device_attempts;
+    const bool software = !expect_surface && std::getenv("AT1_TEST_SOFTWARE_ADAPTER") != nullptr;
+    const auto preference = software ? At1HalDevicePreference_Software :
+        std::getenv("PS2_GPU_LOW_POWER") ? At1HalDevicePreference_LowPower : At1HalDevicePreference_HighPerformance;
+    check(d->preference==preference,"native device preference changed");
+    check(d->surface==(expect_surface ? surface : nullptr),"device did not select against actual surface");
+    check(!expect_surface || live_surface,"device selection preceded surface creation");
+    if (fail_stage==2 || refuse_device || (d->surface && incompatible_surface)) return nullptr;
     lost_callback=d->deviceLostCallbackInfo;
     check(lost_callback.callback!=nullptr,"device has no loss callback");
     const auto &uncaptured = d->uncapturedErrorCallbackInfo;
     check(uncaptured.callback!=nullptr,"device has no uncaptured error handler");
     if (init_failure == "uncaptured-error")
-        uncaptured.callback(&device, At1HalErrorType_Validation, {"injected validation error", AT1_HAL_STRLEN},
+        uncaptured.callback(device, At1HalErrorType_Validation, {"injected validation error", AT1_HAL_STRLEN},
                             uncaptured.userdata1);
     if(fail_stage!=5)++devices_created;
     return fail_stage == 5 ? nullptr : device;
@@ -302,11 +277,10 @@ At1HalStatus at1HalDeviceGetLimits(At1HalDevice, At1HalLimits *l) {
     }
     return fake::fail_stage == 6 ? At1HalStatus_Error : At1HalStatus_Success;
 }
-void at1HalContextRelease(At1HalContext) {
+void at1HalInstanceRelease(At1HalInstance) {
     fake::check(!fake::live_surface, "instance released before its surface");
     ++fake::instances_released; fake::cleanup.push_back("instance");
 }
-void at1HalAdapterRelease(At1HalAdapter) { ++fake::adapters_released; fake::cleanup.push_back("adapter"); }
 void at1HalDeviceRelease(At1HalDevice) { ++fake::devices_released; fake::cleanup.push_back("device"); }
 // Attach runs the real surface reuse, configuration and blit descriptor path;
 // these fake C calls perform no shader compilation and create no GPU resources.
@@ -328,9 +302,6 @@ At1HalShaderModule at1HalCompileShader(At1HalDevice, const At1HalShaderModuleDes
     auto result=reinterpret_cast<At1HalShaderModule>(10);
     fake::check(d->code.data && d->code.length,"shader input missing");
     std::lock_guard lock(fake::shader_mutex);++fake::module_refs[result];return result;
-}
-At1HalShaderModule at1HalCompileTrustedShader(At1HalDevice device, const At1HalShaderModuleDescriptor *d, At1HalShaderRuntimeChecks) {
-    return at1HalCompileShader(device, d);
 }
 At1HalBindGroupLayout at1HalDeviceCreateBindGroupLayout(At1HalDevice, const At1HalBindGroupLayoutDescriptor *) { return reinterpret_cast<At1HalBindGroupLayout>(11); }
 At1HalPipelineLayout at1HalDeviceCreatePipelineLayout(At1HalDevice, const At1HalPipelineLayoutDescriptor *) { return reinterpret_cast<At1HalPipelineLayout>(12); }
@@ -420,7 +391,6 @@ void at1HalBufferMapAsync(At1HalBuffer, At1HalMapMode, std::size_t, std::size_t,
 void at1HalBufferUnmap(At1HalBuffer) { std::abort(); }
 const void *at1HalBufferGetConstMappedRange(At1HalBuffer, std::size_t, std::size_t) { std::abort(); }
 At1HalBool at1HalDevicePoll(At1HalDevice, At1HalBool, const At1HalSubmissionIndex *) { return true; }
-std::uint32_t at1HalAbiVersion() { return 3; }
 float at1HalQueueGetTimestampPeriod(At1HalQueue) { return 1.0f; }
 }
 
@@ -435,13 +405,10 @@ int main(int argc, char **argv) {
             const std::string which = argv[1];
             if (which=="device-loss" || which=="device-loss-configure") {
                 check(select_vulkan(),"device loss fixture failed to open backend");
-                const auto notify=[&](At1HalDeviceLostReason reason) {
-                    fake::lost_callback.callback(&fake::device,reason,{"injected device loss",AT1_HAL_STRLEN},fake::lost_callback.userdata1);
-                };
-                notify(At1HalDeviceLostReason_CallbackCancelled);
-                notify(At1HalDeviceLostReason_FailedCreation);
-                check(!g_device_lost.load(),"creation cancellation retired a live device");
-                std::thread driver([&] {notify(At1HalDeviceLostReason_Unknown);});driver.join();
+                std::thread driver([&] {
+                    fake::lost_callback.callback(fake::device,{"injected device loss",AT1_HAL_STRLEN},fake::lost_callback.userdata1);
+                });
+                driver.join();
                 check(g_device_lost.load(),"driver callback lost terminal flag");
                 if (which=="device-loss-configure") configure_surface();
                 else require_live_device();
@@ -489,7 +456,7 @@ int main(int argc, char **argv) {
             if (which.starts_with("init-")) {
                 fake::expect_surface = true;
                 fake::init_failure = which.substr(5);
-                if (fake::init_failure == "unavailable") fake::fail_mask = ~0u;
+                if (fake::init_failure == "unavailable") fake::refuse_device = true;
                 if (fake::init_failure == "render") setenv("PS2_RENDER_PERCENT", "51", 1);
                 if (fake::init_failure == "drawable") fake::target.width = 20000;
                 if (fake::init_failure.ends_with("-scene-boundary")) {
@@ -562,16 +529,16 @@ int main(int argc, char **argv) {
                 returned = !select_vulkan();
             } else if (which == "unavailable") {
                 setenv("PS2_GPU_BACKEND", "vulkan", 1);
-                fake::fail_mask = At1HalInstanceBackend_Vulkan;
+                fake::refuse_device = true;
                 returned = !select_vulkan();
             } else if (which == "surface-unavailable" || which == "surface-empty-caps") {
                 setenv("PS2_GPU_BACKEND", "vulkan", 1);
                 fake::expect_surface = true;
-                fake::incompatible_mask = which == "surface-unavailable" ? At1HalInstanceBackend_Vulkan : 0;
-                fake::empty_caps_mask = which == "surface-empty-caps" ? At1HalInstanceBackend_Vulkan : 0;
+                fake::incompatible_surface = which == "surface-unavailable";
+                fake::empty_caps = which == "surface-empty-caps";
                 returned = !select_vulkan(&fake::target);
-                check(fake::attempts == std::vector<std::uint32_t>{At1HalInstanceBackend_Vulkan}, "forced incompatible API tried another backend");
-                check(fake::devices_requested == 0 && !fake::live_surface && !g_surface && !g_adapter && !g_device && !g_instance,
+                check(fake::instance_attempts == 1, "forced incompatible API tried another backend");
+                check(fake::devices_requested == 1 && !fake::live_surface && !g_surface && !g_device && !g_instance,
                       "forced incompatible API created device or left resources");
                 std::fprintf(stderr, "forced surface refusal cleanup: PASS\n");
             } else if (which == "surface-late-failure") {
@@ -588,8 +555,8 @@ int main(int argc, char **argv) {
                 fake::software_all = true;
                 fake::expect_surface = true;
                 returned = !select_vulkan(&fake::target);
-                check(fake::attempts == std::vector<std::uint32_t>{At1HalInstanceBackend_Vulkan} &&
-                      fake::device_attempts.empty() && !fake::live_surface, "forced Vulkan accepted CPU or tried another API");
+                check(fake::instance_attempts == 1 &&
+                      fake::device_attempts == 1 && !fake::live_surface, "forced Vulkan accepted CPU or tried another API");
             } else if (which == "uncaptured-error") {
                 fake::init_failure = which;
                 (void)select_vulkan();
@@ -603,55 +570,54 @@ int main(int argc, char **argv) {
         for(const char *choice:{"vulkan","VULKAN","VuLkAn"}) {
             fake::reset();setenv("PS2_GPU_BACKEND",choice,1);
             check(select_vulkan(),"explicit Vulkan selection failed");
-            check(fake::backend==At1HalBackendType_Vulkan,"selected API differs from native Vulkan");
         }
         for(const char *choice:{"auto","dx12","D3D12","vulakn","vulkan "," metal","metal","0","vulkan,dx12"}) {
             fake::reset();setenv("PS2_GPU_BACKEND",choice,1);
-            check(!select_vulkan() && fake::attempts.empty(),"unsupported API reached the graphics driver");
+            check(!select_vulkan() && fake::instance_attempts == 0,"unsupported API reached the graphics driver");
         }
         fake::reset();
         check(select_vulkan(), "default Vulkan selection failed");
-        check(fake::attempts == std::vector<std::uint32_t>{At1HalInstanceBackend_Vulkan}, "default selected an incompatible API");
+        check(fake::instance_attempts == 1, "default selected an incompatible API");
         check(std::strcmp(g_shader_backend, "vulkan") == 0 && g_vendor_id == 0x1234, "selected backend identity");
         check(g_video_limits.maxStorageBufferBindingSize == 512ull << 20, "granted limits lost");
-        fake::reset(); fake::fail_mask = At1HalInstanceBackend_Vulkan;
-        check(!select_vulkan() && fake::attempts.size() == 1, "unavailable Vulkan failure was not bounded");
-        check(!g_instance && !g_adapter && !g_device, "failed Vulkan startup left live GPU state");
+        fake::reset(); fake::refuse_device = true;
+        check(!select_vulkan() && fake::instance_attempts == 1, "unavailable Vulkan failure was not bounded");
+        check(!g_instance && !g_device, "failed Vulkan startup left live GPU state");
         fake::no_device_leaks();
         fake::reset(); fake::software_vulkan = true; fake::expect_surface = true;
         setenv("AT1_TEST_SOFTWARE_ADAPTER", "1", 1);
-        check(!select_vulkan(&fake::target) && fake::attempts.size() == 1 &&
-              fake::device_attempts.empty() && !fake::live_surface,
+        check(!select_vulkan(&fake::target) && fake::instance_attempts == 1 &&
+              fake::device_attempts == 1 && !fake::live_surface,
               "desktop startup accepted software Vulkan despite the hardware requirement");
         fake::no_device_leaks();
         fake::reset(); fake::software_all = true;
         setenv("PS2_GPU_BACKEND", "VULKAN", 1); setenv("PS2_GPU_LOW_POWER", "1", 1);
         check(!select_vulkan() && !g_device, "headless CPU adapter was selected implicitly");
         setenv("AT1_TEST_SOFTWARE_ADAPTER", "1", 1);
-        check(select_vulkan() && fake::attempts.size() == 2 && !g_surface, "headless Vulkan CPU opt-in");
+        check(select_vulkan() && fake::instance_attempts == 2 && !g_surface, "headless Vulkan CPU opt-in");
         g_mode = Mode::primary;
         check(!attach_surface(fake::target) && !fake::surfaces_created && !g_blit,
               "headless device was allowed to acquire a desktop surface");
-        for (int stage : {1, 2, 3, 4, 5, 6, 7}) {
+        for (int stage : {1, 2, 3, 5, 6}) {
             fake::reset(); fake::fail_stage = stage;
             check(!open_vulkan(), "injected failure ignored");
             check(!g_instance && !g_device, "failed startup left live GPU state");
             fake::no_device_leaks();
         }
-        // A surface refusal releases all ownership before any device or shader work.
+        // Every surface refusal releases the instance, native device and surface.
         for (bool adapter_refuses : {true, false}) {
             fake::reset(); fake::expect_surface = true;
-            if (adapter_refuses) fake::incompatible_mask = At1HalInstanceBackend_Vulkan;
-            else fake::empty_caps_mask = At1HalInstanceBackend_Vulkan;
+            if (adapter_refuses) fake::incompatible_surface = true;
+            else fake::empty_caps = true;
             check(!select_vulkan(&fake::target), "incompatible Vulkan surface was accepted");
-            check(fake::attempts == std::vector<std::uint32_t>{At1HalInstanceBackend_Vulkan}, "surface refusal attempted another API");
-            check(fake::device_attempts.empty(), "incompatible surface created a device");
-            check(!fake::live_surface && !g_surface && !g_adapter && !g_instance, "surface refusal retained GPU state");
+            check(fake::instance_attempts == 1, "surface refusal attempted another API");
+            check(fake::device_attempts == 1, "surface failure did not make exactly one native device attempt");
+            check(!fake::live_surface && !g_surface && !g_instance, "surface refusal retained GPU state");
             fake::no_device_leaks();
         }
         fake::reset(); fake::expect_surface = true;
-        check(select_vulkan(&fake::target) && fake::attempts.size() == 1, "compatible Vulkan was not selected");
-        check(fake::device_attempts == std::vector<std::uint32_t>{At1HalInstanceBackend_Vulkan}, "compatible Vulkan not retained");
+        check(select_vulkan(&fake::target) && fake::instance_attempts == 1, "compatible Vulkan was not selected");
+        check(fake::device_attempts == 1, "compatible Vulkan not retained");
         check(fake::caps_freed == fake::caps_queried, "startup capabilities allocation leaked");
         g_mode = Mode::primary;
         check(attach_surface(fake::target), "prepared surface attach failed");
@@ -660,14 +626,14 @@ int main(int argc, char **argv) {
         check(fake::surfaces_created-fake::surfaces_released==int(fake::live_surface), "surface attachment leaked a prior resource");
         auto other = fake::target; ++other.window;
         check(!prepare_surface(other) && g_surface == fake::surface, "different target silently reused startup surface");
-        fake::reset(); fake::incompatible_mask = At1HalInstanceBackend_Vulkan;
-        check(select_vulkan() && fake::attempts.size() == 1 && !g_surface && fake::surfaces_created == 0 && fake::caps_queried == 0,
+        fake::reset(); fake::incompatible_surface = true;
+        check(select_vulkan() && fake::instance_attempts == 1 && !g_surface && fake::surfaces_created == 0 && fake::caps_queried == 0,
               "headless compute adapter incorrectly required a surface");
-        // Every failed stage releases its owned instance/surface/adapter/device.
-        for (int stage = 1; stage <= 12; ++stage) {
+        // Every failed stage releases its owned instance/surface/device.
+        for (int stage : {1, 2, 3, 5, 6, 8, 9, 10, 11, 12}) {
             fake::reset(); fake::fail_stage = stage; fake::expect_surface = true;
             check(!open_vulkan(&fake::target), "surface startup failure ignored");
-            check(!g_instance && !g_adapter && !g_device && !g_surface && !fake::live_surface, "surface startup failure left live state");
+            check(!g_instance && !g_device && !g_surface && !fake::live_surface, "surface startup failure left live state");
             fake::no_device_leaks();
         }
         for (bool timestamp : {false, true}) for (bool dual : {false, true}) {

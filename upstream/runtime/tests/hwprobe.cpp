@@ -26,8 +26,7 @@ double ms_since(Clock::time_point t) { return std::chrono::duration<double, std:
 
 At1HalStringView sv(const char *s) { return At1HalStringView{s, AT1_HAL_STRLEN}; }
 
-At1HalContext g_instance;
-At1HalAdapter g_adapter;
+At1HalInstance g_instance;
 At1HalDevice g_device;
 At1HalQueue g_queue;
 int g_errors = 0;
@@ -38,7 +37,7 @@ void pump() { at1HalDevicePoll(g_device, true, nullptr); }
 void wait_until(const bool &flag) {
     while (!flag) pump();
 }
-void on_error(At1HalDevice const *, At1HalErrorType, At1HalStringView message, void *) {
+void on_error(At1HalDevice , At1HalErrorType, At1HalStringView message, void *) {
     if (g_errors++ == 0) g_last_error.assign(message.data, message.length == AT1_HAL_STRLEN ? std::strlen(message.data) : message.length);  // keep the first (the shader's own)
 }
 void wait_gpu() {
@@ -140,39 +139,23 @@ At1HalTextureView view_of(At1HalTexture t) { return at1HalTextureCreateView(t, n
 
 // ---------- opening ----------
 bool open_device() {
-    auto id = AT1_HAL_CONTEXT_DESCRIPTOR_INIT;
-    id.backends = At1HalInstanceBackend_Vulkan;
-    g_instance = at1HalCreateContext(&id);
-    At1HalAdapterOptions options = AT1_HAL_ADAPTER_OPTIONS_INIT;
-    options.powerPreference = At1HalPowerPreference_HighPerformance;
-    g_adapter = at1HalSelectAdapter(g_instance, &options);
-    if (!g_adapter) return false;
-    At1HalAdapterInfo info = AT1_HAL_ADAPTER_INFO_INIT;
-    at1HalAdapterGetInfo(g_adapter, &info);
-    std::printf("[probe] machine: %.*s (%.*s) on Vulkan (adapter type %d)\n", static_cast<int>(info.device.length), info.device.data,
-                static_cast<int>(info.description.length), info.description.data, static_cast<int>(info.adapterType));
-    at1HalAdapterInfoFreeMembers(info);
-    g_has_dual = at1HalAdapterHasFeature(g_adapter, At1HalFeatureName_DualSourceBlending);
-    g_has_prim = at1HalAdapterHasFeature(g_adapter, At1HalFeatureName_PrimitiveIndex);
-    g_has_d32s8 = at1HalAdapterHasFeature(g_adapter, At1HalFeatureName_Depth32FloatStencil8);
-    g_has_ts = at1HalAdapterHasFeature(g_adapter, At1HalFeatureName_TimestampQuery);
-    At1HalLimits supported = AT1_HAL_LIMITS_INIT;
-    at1HalAdapterGetLimits(g_adapter, &supported);
-    std::printf("[probe] adapter offers: DualSourceBlending %s, PrimitiveIndex %s, Depth32FloatStencil8 %s, TimestampQuery %s; maxStorageBuffersPerShaderStage %u\n", g_has_dual ? "yes" : "NO",
-                g_has_prim ? "yes" : "NO", g_has_d32s8 ? "yes" : "NO", g_has_ts ? "yes" : "NO", supported.maxStorageBuffersPerShaderStage);
-    std::vector<At1HalFeatureName> wanted;
-    if (g_has_dual) wanted.push_back(At1HalFeatureName_DualSourceBlending);
-    if (g_has_prim) wanted.push_back(At1HalFeatureName_PrimitiveIndex);
-    if (g_has_d32s8) wanted.push_back(At1HalFeatureName_Depth32FloatStencil8);
-    At1HalLimits limits = AT1_HAL_LIMITS_INIT;
-    limits.maxStorageBuffersPerShaderStage = supported.maxStorageBuffersPerShaderStage;
-    At1HalDeviceDescriptor dd = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
-    dd.requiredLimits = &limits;
-    dd.requiredFeatureCount = wanted.size();
-    dd.requiredFeatures = wanted.data();
-    dd.uncapturedErrorCallbackInfo.callback = on_error;
-    g_device = at1HalOpenDevice(g_adapter, &dd);
+    g_instance = at1HalCreateInstance(nullptr);
+    auto desc = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
+    desc.uncapturedErrorCallbackInfo.callback = on_error;
+    g_device = at1HalCreateDevice(g_instance, &desc);
     if (!g_device) return false;
+    auto info = AT1_HAL_DEVICE_INFO_INIT;
+    at1HalDeviceGetInfo(g_device, &info);
+    std::printf("[probe] machine: %.*s (%.*s) on Vulkan (device type %d)\n", int(info.device.length), info.device.data,
+                int(info.description.length), info.description.data, int(info.deviceType));
+    g_has_dual = at1HalDeviceHasFeature(g_device, At1HalFeatureName_DualSourceBlending);
+    g_has_prim = at1HalDeviceHasFeature(g_device, At1HalFeatureName_PrimitiveIndex);
+    g_has_d32s8 = at1HalDeviceHasFeature(g_device, At1HalFeatureName_Depth32FloatStencil8);
+    g_has_ts = at1HalDeviceHasFeature(g_device, At1HalFeatureName_TimestampQuery);
+    auto limits = AT1_HAL_LIMITS_INIT;
+    at1HalDeviceGetLimits(g_device, &limits);
+    std::printf("[probe] device offers: DualSourceBlending %s, PrimitiveIndex %s, Depth32FloatStencil8 %s, TimestampQuery %s; maxStorageBuffersPerShaderStage %u\n", g_has_dual ? "yes" : "NO",
+                g_has_prim ? "yes" : "NO", g_has_d32s8 ? "yes" : "NO", g_has_ts ? "yes" : "NO", limits.maxStorageBuffersPerShaderStage);
     g_queue = at1HalDeviceGetQueue(g_device);
     return true;
 }

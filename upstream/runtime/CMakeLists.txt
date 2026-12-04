@@ -326,9 +326,6 @@ target_link_libraries(ps2savetest PRIVATE ps2runtime)
 if(WIN32)
     target_link_libraries(ps2savetest PRIVATE synchronization)
 endif()
-# which graphics chips get the draw program without additional Naga run-time checks by default (no game, no graphics): ninja ps2trustedtest
-add_executable(ps2trustedtest EXCLUDE_FROM_ALL tests/trusted_shader.cpp)
-target_include_directories(ps2trustedtest PRIVATE runtime/src)
 
 include(cmake/hal.cmake)
 

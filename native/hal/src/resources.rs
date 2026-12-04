@@ -25,6 +25,7 @@ pub(crate) struct Buffer {
     pub size: u64,
     pub allocation_size: u64,
     pub usage: u64,
+    pub memory: u32,
     pub allocation: Option<Allocation>,
     // Queue state serializes global last-use transitions. Encoders keep private
     // first/last states until submission, so recording never invents queue order.
@@ -279,9 +280,9 @@ fn buffer_memory_policy(
     properties: &vk::PhysicalDeviceMemoryProperties,
     compatible: u32,
     usage: u64,
-    mapped: bool,
+    memory: u32,
 ) -> (u32, MemoryLocation) {
-    if !mapped && usage & (At1HalBufferUsage_MapRead | At1HalBufferUsage_MapWrite) == 0 {
+    if memory == At1HalMemory_Device {
         return (compatible, MemoryLocation::GpuOnly);
     }
     let mut visible = 0;
@@ -308,7 +309,7 @@ fn buffer_memory_policy(
             host_only |= bit;
         }
     }
-    let readback = usage & At1HalBufferUsage_MapRead != 0;
+    let readback = memory == At1HalMemory_Readback;
     let copy_only =
         !readback && usage & !(At1HalBufferUsage_MapWrite | At1HalBufferUsage_CopySrc) == 0;
     let selected = if copy_only && host_only != 0 {
@@ -344,12 +345,20 @@ pub(crate) fn create_buffer(
     usage: u64,
     mapped: bool,
 ) -> Result<Arc<Buffer>, String> {
-    create_buffer_named(device, size, usage, mapped, "AT1 buffer")
+    let memory = if usage & At1HalBufferUsage_MapRead != 0 {
+        At1HalMemory_Readback
+    } else if mapped || usage & At1HalBufferUsage_MapWrite != 0 {
+        At1HalMemory_Upload
+    } else {
+        At1HalMemory_Device
+    };
+    create_buffer_named(device, size, usage, memory, mapped, "AT1 buffer")
 }
 fn create_buffer_named(
     device: Arc<Device>,
     size: u64,
     usage: u64,
+    memory: u32,
     mapped: bool,
     label: &str,
 ) -> Result<Arc<Buffer>, String> {
@@ -363,7 +372,16 @@ fn create_buffer_named(
     if actual_size > device.limits.maxBufferSize {
         return Err("aligned buffer exceeds device limit".into());
     }
-    let host = mapped || usage & (At1HalBufferUsage_MapRead | At1HalBufferUsage_MapWrite) != 0;
+    if !matches!(
+        memory,
+        At1HalMemory_Device | At1HalMemory_Upload | At1HalMemory_Readback
+    ) {
+        return Err("invalid Vulkan buffer memory class".into());
+    }
+    let host = memory != At1HalMemory_Device;
+    if mapped && !host {
+        return Err("mapped creation requires explicit host-visible memory".into());
+    }
     // TRANSFER_DST supports the renderer's explicit initial clear and uploads.
     let buffer_usage = convert::buffer_usage(usage) | vk::BufferUsageFlags::TRANSFER_DST;
     unsafe {
@@ -388,7 +406,7 @@ fn create_buffer_named(
             &device.adapter.memory_properties,
             requirements.memory_type_bits,
             usage,
-            mapped,
+            memory,
         );
         if memory_types == 0 {
             device.raw.destroy_buffer(raw, None);
@@ -445,8 +463,17 @@ fn create_buffer_named(
             size,
             allocation_size: actual_size,
             usage,
+            memory,
             allocation: Some(allocation),
-            state: UnsafeCell::new(BufferState::default()),
+            state: UnsafeCell::new(if memory == At1HalMemory_Upload {
+                BufferState {
+                    stage: vk::PipelineStageFlags2::HOST,
+                    access: vk::AccessFlags2::HOST_WRITE,
+                    initialized: true,
+                }
+            } else {
+                BufferState::default()
+            }),
             map_generation: AtomicU64::new(1),
             cpu_owned: AtomicBool::new(mapped),
             mapping: Mutex::new(if mapped {
@@ -490,6 +517,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateBuffer(
         device.clone(),
         d.size,
         d.usage,
+        d.memory,
         d.mappedAtCreation != 0,
         &label,
     ) {
@@ -497,6 +525,71 @@ pub unsafe extern "C" fn at1HalDeviceCreateBuffer(
         Err(e) => {
             device.report_error(At1HalErrorType_Validation, &e);
             ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1HalBufferHostPointer(handle: At1HalBuffer) -> *mut std::ffi::c_void {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let buffer = ref_handle::<Buffer, _>(handle);
+    if buffer.memory == At1HalMemory_Device {
+        return ptr::null_mut();
+    }
+    buffer
+        .mapped_ptr()
+        .map_or(ptr::null_mut(), |p| p.as_ptr().cast())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1HalBufferFlush(
+    handle: At1HalBuffer,
+    offset: u64,
+    size: u64,
+) -> At1HalBool {
+    if handle.is_null() {
+        return 0;
+    }
+    let buffer = ref_handle::<Buffer, _>(handle);
+    if buffer.memory != At1HalMemory_Upload || offset > buffer.size || size > buffer.size - offset {
+        return 0;
+    }
+    match buffer.flush(offset, size) {
+        Ok(()) => 1,
+        Err(error) => {
+            buffer.device.report_error(
+                At1HalErrorType_Internal,
+                &format!("flush upload memory: {error}"),
+            );
+            0
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1HalBufferInvalidate(
+    handle: At1HalBuffer,
+    offset: u64,
+    size: u64,
+) -> At1HalBool {
+    if handle.is_null() {
+        return 0;
+    }
+    let buffer = ref_handle::<Buffer, _>(handle);
+    if buffer.memory != At1HalMemory_Readback || offset > buffer.size || size > buffer.size - offset
+    {
+        return 0;
+    }
+    match buffer.invalidate(offset, size) {
+        Ok(()) => 1,
+        Err(error) => {
+            buffer.device.report_error(
+                At1HalErrorType_Internal,
+                &format!("invalidate readback memory: {error}"),
+            );
+            0
         }
     }
 }
@@ -800,16 +893,19 @@ unsafe fn create_view(
     // its ordinary 2D view for the whole generation instead of allocating and
     // destroying a driver object on every presentation. Other view shapes or
     // usage restrictions keep their independent native ownership.
-    let shared = texture.surface_frame().filter(|_| {
-        view_type == vk::ImageViewType::TYPE_2D
-            && format == texture.format
-            && aspects == vk::ImageAspectFlags::COLOR
-            && d.baseMipLevel == 0
-            && mips == 1
-            && d.baseArrayLayer == 0
-            && layers == 1
-            && (d.usage == 0 || d.usage == texture.usage)
-    }).and_then(|frame| frame.default_view());
+    let shared = texture
+        .surface_frame()
+        .filter(|_| {
+            view_type == vk::ImageViewType::TYPE_2D
+                && format == texture.format
+                && aspects == vk::ImageAspectFlags::COLOR
+                && d.baseMipLevel == 0
+                && mips == 1
+                && d.baseArrayLayer == 0
+                && layers == 1
+                && (d.usage == 0 || d.usage == texture.usage)
+        })
+        .and_then(|frame| frame.default_view());
     let mut info = vk::ImageViewCreateInfo::default()
         .image(texture.raw)
         .view_type(view_type)

@@ -27,27 +27,24 @@ int main(int argc, char **argv) try {
     check(argc==5, "usage: fixture SHADER INPUT READBACK vulkan|vulkan-cpu");
 
     const bool software = std::string(argv[4]) == "vulkan-cpu";
-    auto id = AT1_HAL_CONTEXT_DESCRIPTOR_INIT;
-    id.backends = At1HalInstanceBackend_Vulkan;
+    auto id = AT1_HAL_INSTANCE_DESCRIPTOR_INIT;
+
     id.flags = At1HalInstanceFlag_Validation;
-    auto instance = at1HalCreateContext(&id); check(instance, "instance");
-    At1HalAdapterOptions options = AT1_HAL_ADAPTER_OPTIONS_INIT;
-    options.backendType = At1HalBackendType_Vulkan;
-    options.forceFallbackAdapter = software;
-    auto adapter = at1HalSelectAdapter(instance, &options);
-    check(adapter, "adapter");
-    At1HalAdapterInfo info = AT1_HAL_ADAPTER_INFO_INIT; at1HalAdapterGetInfo(adapter, &info);
-    check(!software || info.adapterType == At1HalAdapterType_CPU, "expected Vulkan CPU adapter");
-    std::cout << "adapter="; std::cout.write(info.device.data, info.device.length);
-    std::cout << " backend=" << argv[4] << '\n';
-    at1HalAdapterInfoFreeMembers(info);
+    auto instance = at1HalCreateInstance(&id); check(instance, "instance");
+
     std::atomic<unsigned> errors{};
     At1HalDeviceDescriptor dd = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
+    dd.preference = software ? At1HalDevicePreference_Software : At1HalDevicePreference_HighPerformance;
     dd.uncapturedErrorCallbackInfo.userdata1 = &errors;
-    dd.uncapturedErrorCallbackInfo.callback = [](At1HalDevice const *, At1HalErrorType, At1HalStringView m, void *p) {
+    dd.uncapturedErrorCallbackInfo.callback = [](At1HalDevice , At1HalErrorType, At1HalStringView m, void *p) {
         ++*static_cast<std::atomic<unsigned> *>(p); message(m);
     };
-    auto d = at1HalOpenDevice(adapter, &dd); check(d, "device");
+    auto d = at1HalCreateDevice(instance, &dd); check(d, "device");
+    At1HalDeviceInfo info = AT1_HAL_DEVICE_INFO_INIT; at1HalDeviceGetInfo(d, &info);
+    check(!software || info.deviceType == At1HalDeviceType_CPU, "expected Vulkan CPU adapter");
+    std::cout << "adapter="; std::cout.write(info.device.data, info.device.length);
+    std::cout << " backend=" << argv[4] << '\n';
+
     auto q = at1HalDeviceGetQueue(d);
     std::ifstream shader_file(argv[1], std::ios::binary);
     std::string shader{std::istreambuf_iterator<char>(shader_file), {}};

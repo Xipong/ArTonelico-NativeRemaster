@@ -283,23 +283,20 @@ void benchmark(At1HalDevice device,At1HalQueue queue,unsigned draws) {
 }
 
 int main(int argc,char **argv) {
-    const auto instance=at1HalCreateContext(nullptr); assert(instance);
-    At1HalAdapter adapter{};
-    auto options=AT1_HAL_ADAPTER_OPTIONS_INIT; options.backendType=At1HalBackendType_Vulkan;
-    adapter = at1HalSelectAdapter(instance,&options);
-    assert(adapter);
+    const auto instance=at1HalCreateInstance(nullptr); assert(instance);
+
     At1HalDevice device{};
     std::atomic_uint errors{};
     auto desc=AT1_HAL_DEVICE_DESCRIPTOR_INIT;
     desc.uncapturedErrorCallbackInfo.userdata1=&errors;
-    desc.uncapturedErrorCallbackInfo.callback=[](const At1HalDevice *,At1HalErrorType,At1HalStringView message,void *p) {
+    desc.uncapturedErrorCallbackInfo.callback=[](At1HalDevice ,At1HalErrorType,At1HalStringView message,void *p) {
         ++*static_cast<std::atomic_uint *>(p); std::cerr.write(message.data,message.length)<<'\n';
     };
-    device = at1HalOpenDevice(adapter,&desc);
+    device = at1HalCreateDevice(instance,&desc);
     assert(device);
     const auto queue=at1HalDeviceGetQueue(device); assert(queue);
     if (argc>1) benchmark(device,queue,argc>2?std::stoul(argv[2]):16);
     else exercise(device,queue);
     at1HalDevicePoll(device,true,nullptr); assert(!errors.load());
-    at1HalQueueRelease(queue); at1HalDeviceRelease(device); at1HalAdapterRelease(adapter); at1HalContextRelease(instance);
+    at1HalQueueRelease(queue); at1HalDeviceRelease(device);  at1HalInstanceRelease(instance);
 }

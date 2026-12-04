@@ -210,14 +210,14 @@ void at1HalSurfaceGetCurrentTexture(At1HalSurface, At1HalBool, At1HalSurfaceText
     fake::outstanding_image = out->texture && (out->status == At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal ||
                                                out->status == At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal);
     if (fake::lose_on_acquire)
-        ps2::renderer::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
+        ps2::renderer::gpu::on_device_lost(nullptr, {}, nullptr);
     if (auto callback=std::exchange(fake::after_acquire,{})) callback();
 }
 At1HalTextureView at1HalTextureCreateView(At1HalTexture texture, const At1HalTextureViewDescriptor *) {
     fake::check(!fake::lose_on_acquire, "texture-view creation after terminal acquire callback");
     fake::check(texture != nullptr, "creating a view without an acquired texture");
     if (fake::lose_on_view) {
-        ps2::renderer::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
+        ps2::renderer::gpu::on_device_lost(nullptr, {}, nullptr);
         return nullptr;
     }
     return fake::missing_view ? nullptr : fake::target;
@@ -239,15 +239,15 @@ At1HalStatus at1HalSurfacePresent(At1HalSurface) {
     if (fake::trace_present_completion) fake::present_completion_steps.push_back("present");
     fake::inside_present = false;
     if (fake::lose_on_present)
-        ps2::renderer::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
+        ps2::renderer::gpu::on_device_lost(nullptr, {}, nullptr);
     return fake::present_status;
 }
-At1HalSurface at1HalCreateSurface(At1HalContext,const At1HalSurfaceDescriptor *) {
+At1HalSurface at1HalCreateSurface(At1HalInstance,const At1HalSurfaceDescriptor *) {
     ++fake::surface_creates;
     return reinterpret_cast<At1HalSurface>(500+fake::surface_creates);
 }
 void at1HalSurfaceRelease(At1HalSurface) { ++fake::surface_releases; }
-At1HalStatus at1HalSurfaceGetCapabilities(At1HalSurface,At1HalAdapter,At1HalSurfaceCapabilities *caps) {
+At1HalStatus at1HalSurfaceGetCapabilities(At1HalSurface,At1HalDevice,At1HalSurfaceCapabilities *caps) {
     static At1HalPresentMode modes[]{At1HalPresentMode_Fifo,At1HalPresentMode_Mailbox};
     *caps=AT1_HAL_SURFACE_CAPABILITIES_INIT;
     caps->formats=&fake::offered_surface_format;caps->formatCount=1;
@@ -327,7 +327,7 @@ At1HalSubmissionIndex at1HalSubmit(At1HalQueue, std::size_t count, const At1HalC
     ++fake::submissions;
     fake::submitted_commands.insert(fake::submitted_commands.end(), commands, commands + count);
     if (fake::lose_on_submit)
-        ps2::renderer::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
+        ps2::renderer::gpu::on_device_lost(nullptr, {}, nullptr);
     return At1HalSubmissionIndex(fake::submissions);
 }
 void at1HalCommandBufferRelease(At1HalCommandBuffer) {}
@@ -341,7 +341,7 @@ At1HalBool at1HalDevicePoll(At1HalDevice, At1HalBool sync, const At1HalSubmissio
     if (sync && index) fake::waited.push_back(*index);
     if (sync && index && fake::lose_on_oldest_fence) {
         fake::check(!fake::acquisitions,"surface acquired before oldest-fence wait");
-        ps2::renderer::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
+        ps2::renderer::gpu::on_device_lost(nullptr, {}, nullptr);
         return false;
     }
     if (fake::trace_present_completion) {
@@ -377,7 +377,6 @@ void at1HalPipelineLayoutRelease(At1HalPipelineLayout handle) { fake::release_ov
 At1HalBindGroup at1HalDeviceCreateBindGroup(At1HalDevice,const At1HalBindGroupDescriptor *) {
     return fake::fail_overlay_group ? nullptr : fake::overlay_resource<At1HalBindGroup>();
 }
-void at1HalDeviceDestroy(At1HalDevice) { std::abort(); }
 
 }
 
@@ -387,8 +386,6 @@ static ps2::scene_source::Frame published_frame(std::uint64_t token, std::int64_
 
 #include "gpu_present_slow_fixture.hpp"
 #include "gpu_present_surface_recovery_fixture.hpp"
-
-
 
 int main(int argc, char **argv) {
     using namespace ps2::renderer::gpu;
@@ -632,18 +629,6 @@ int main(int argc, char **argv) {
                 verify_held_chain(src,unsigned(std::atoi(argv[2])),std::atoi(argv[3])!=0);return 0;
             }
 
-
-
-
-
-
-
-
-
-
-
-
-
             if (std::string_view(argv[1]) == "runtime-motion") {
                 check(argc==3,"runtime motion scenario missing");
                 verify_runtime_motion(src,argv[2]); return 0;
@@ -651,7 +636,6 @@ int main(int argc, char **argv) {
             if (std::string_view(argv[1]) == "slow-motion") {
                 verify_slow_schedule(src,argc>2 ? argv[2] : ""); return 0;
             }
-
 
             if (std::string_view(argv[1])=="uncaptured-source") { verify_uncaptured_source(src); return 0; }
             const bool clocked_source=std::string_view(argv[1])=="clocked-source";

@@ -314,8 +314,8 @@ void world_attachment_materials() {
 }
 int run(const char *folder) {
     g_options.widescreen=true;need(init(Mode::primary),"headless Vulkan init");
-    auto info=AT1_HAL_ADAPTER_INFO_INIT;need(at1HalAdapterGetInfo(g_adapter,&info)==At1HalStatus_Success,"adapter identity");
-    std::cout<<"adapter="<<std::string(info.device.data,info.device.length)<<" backend="<<int(info.backendType)<<'\n';at1HalAdapterInfoFreeMembers(info);
+    auto info=AT1_HAL_DEVICE_INFO_INIT;need(at1HalDeviceGetInfo(g_device,&info)==At1HalStatus_Success,"adapter identity");
+    std::cout<<"adapter="<<std::string(info.device.data,info.device.length)<<" Vulkan"<<'\n';
     need(g_pc_scene,"production native HW init");
     const ::at1::camera::AspectRatio aspects[]={{4,3},{16,10},{16,9},{21,9},{4,3}};
     unsigned index=0;

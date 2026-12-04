@@ -26,35 +26,24 @@ inline void require(bool condition, const char *message) {
 inline At1HalStringView text(std::string_view value) { return {value.data(), value.size()}; }
 
 struct Gpu {
-    Owned<At1HalContext, at1HalContextRelease> context;
-    Owned<At1HalAdapter, at1HalAdapterRelease> adapter;
+    Owned<At1HalInstance, at1HalInstanceRelease> context;
     Owned<At1HalDevice, at1HalDeviceRelease> device;
     Owned<At1HalQueue, at1HalQueueRelease> queue;
     std::string name;
 
     explicit Gpu(std::string_view backend, const At1HalDeviceDescriptor *desc = nullptr) {
-        auto context_desc = AT1_HAL_CONTEXT_DESCRIPTOR_INIT;
-        auto options = AT1_HAL_ADAPTER_OPTIONS_INIT;
-        options.powerPreference = At1HalPowerPreference_LowPower;
-        if (backend == "vulkan" || backend == "vulkan-cpu") {
-            context_desc.backends = At1HalInstanceBackend_Vulkan;
-            options.backendType = At1HalBackendType_Vulkan;
-            options.forceFallbackAdapter = backend == "vulkan-cpu";
-        } else {
-            throw std::runtime_error("unsupported HAL fixture backend");
-        }
-        context.reset(at1HalCreateContext(&context_desc));
-        require(bool(context), "initialize HAL context");
-        adapter.reset(at1HalSelectAdapter(context.get(), &options));
-        require(bool(adapter), "select requested HAL adapter");
-        auto info = AT1_HAL_ADAPTER_INFO_INIT;
-        require(at1HalAdapterGetInfo(adapter.get(), &info) == At1HalStatus_Success, "HAL adapter identity");
+        if (backend != "vulkan" && backend != "vulkan-cpu")
+            throw std::runtime_error("unsupported Vulkan device selection");
+        context.reset(at1HalCreateInstance(nullptr));
+        require(bool(context), "initialize Vulkan instance");
+        auto descriptor = desc ? *desc : AT1_HAL_DEVICE_DESCRIPTOR_INIT;
+        descriptor.preference = backend == "vulkan-cpu" ? At1HalDevicePreference_Software : At1HalDevicePreference_LowPower;
+        device.reset(at1HalCreateDevice(context.get(), &descriptor));
+        require(bool(device), "create Vulkan device");
+        auto info = AT1_HAL_DEVICE_INFO_INIT;
+        require(at1HalDeviceGetInfo(device.get(), &info) == At1HalStatus_Success, "Vulkan device identity");
+        require(backend != "vulkan-cpu" || info.deviceType == At1HalDeviceType_CPU, "requested software Vulkan device");
         name.assign(info.device.data, info.device.length);
-        const bool exact = info.backendType == options.backendType;
-        at1HalAdapterInfoFreeMembers(info);
-        require(exact, "HAL selected the wrong backend");
-        device.reset(at1HalOpenDevice(adapter.get(), desc));
-        require(bool(device), "open HAL device");
         queue.reset(at1HalDeviceGetQueue(device.get()));
         require(bool(queue), "HAL queue");
     }

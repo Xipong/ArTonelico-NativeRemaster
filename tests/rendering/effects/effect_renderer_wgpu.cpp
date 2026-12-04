@@ -459,9 +459,6 @@ void exercise_typed_material(At1HalDevice device,At1HalQueue queue) {
         assert(clear.encode(encoder,{sampled.color,sampled.depth,At1HalLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
         assert(renderer.record_sample(encoder,*left,sprite_transition,step/4.,sampled));
 
-
-
-
         observe_vertices=false;
         std::array<Pixel,side*side> expected;
         const int first=-4+int(step)*2;
@@ -523,7 +520,6 @@ void exercise_typed_material(At1HalDevice device,At1HalQueue queue) {
         assert(clear.encode(sample_encoder,{sampled.color,sampled.depth,At1HalLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
         assert(renderer.record_sample(sample_encoder,*wave_left,wave_transition,step/4.,sampled));
         observe_vertices=false;
-
 
         std::uint32_t fcr{};
         const auto word=[](float value){return std::bit_cast<std::uint32_t>(value);};
@@ -863,7 +859,6 @@ void exercise_shared_texture_budget(At1HalDevice device,At1HalQueue queue) {
     std::array<std::shared_ptr<gpu::ImageMaterial>,9> warm;
     assert(resources.acquire(full,{},warm));
 
-
     auto ninth=image(9);
     std::array<std::shared_ptr<gpu::ImageMaterial>,1> selected;
     // A genuinely ninth distinct texture cannot fit an admission batch.
@@ -889,7 +884,6 @@ void exercise_sampler_images(At1HalDevice device,At1HalQueue queue) {
     assert(resources.acquire(images,{},sampled));
     std::cout<<"sampler variants: textures="<<textures-before_textures<<" views="<<texture_views-before_views
              <<" uploads="<<uploads-before_uploads<<" bindings="<<bind_groups-before_bindings<<std::endl;
-
 
     // Generation and straight/premultiplied semantics still invalidate the
     // texels. Sharing a sampler binding must never reuse either stale version.
@@ -993,7 +987,6 @@ void exercise_recording_batch(At1HalDevice device,At1HalQueue queue) {
         if(!repeated)replicas[4]=first.get();
         observe_vertices=true;bindings.clear();
         assert(renderer.record_batch(batch_encoder,replicas));
-
 
         assert(renderer.record(batch_encoder,*second));
 
@@ -1141,7 +1134,6 @@ void exercise_vertex_stream(At1HalDevice device,At1HalQueue queue) {
     const auto old=begin(), concurrent=begin();
     assert(renderer.record(old,*early) && renderer.record(concurrent,*early));
 
-
     auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT, to=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
     from.texture=color.texture; to.texture=snapshot.texture;
     const At1HalExtent3D area{side,side,1};
@@ -1169,7 +1161,6 @@ void exercise_vertex_stream(At1HalDevice device,At1HalQueue queue) {
     const auto batch=begin();
     const std::array ordered{retained.get(),last.get()};
     assert(renderer.record_batch(batch,ordered));
-
 
     // A new generation cannot record old handles, but may coexist with
     // previously encoded work, including after its CPU owners are released.
@@ -1203,26 +1194,21 @@ void exercise_vertex_stream(At1HalDevice device,At1HalQueue queue) {
 } // namespace
 
 int main() {
-    const auto instance=at1HalCreateContext(nullptr); assert(instance);
-    At1HalAdapter adapter{};
-    auto options=AT1_HAL_ADAPTER_OPTIONS_INIT;
-    options.backendType=At1HalBackendType_Vulkan;
-    adapter = at1HalSelectAdapter(instance,&options);
-    assert(adapter);
-    auto info=AT1_HAL_ADAPTER_INFO_INIT;
-    assert(at1HalAdapterGetInfo(adapter,&info)==At1HalStatus_Success && info.backendType==At1HalBackendType_Vulkan);
-    std::cout<<"Vulkan adapter: "<<std::string_view(info.description.data,info.description.length)<<'\n';
-    at1HalAdapterInfoFreeMembers(info);
+    const auto instance=at1HalCreateInstance(nullptr); assert(instance);
+
     At1HalDevice device{};
     std::atomic_uint errors{};
     auto desc=AT1_HAL_DEVICE_DESCRIPTOR_INIT;
     desc.uncapturedErrorCallbackInfo.userdata1=&errors;
-    desc.uncapturedErrorCallbackInfo.callback=[](const At1HalDevice*,At1HalErrorType,At1HalStringView msg,void *p) {
+    desc.uncapturedErrorCallbackInfo.callback=[](At1HalDevice ,At1HalErrorType,At1HalStringView msg,void *p) {
         ++*static_cast<std::atomic_uint *>(p);
         std::cerr.write(msg.data,msg.length)<<'\n';
     };
-    device = at1HalOpenDevice(adapter,&desc);
+    device = at1HalCreateDevice(instance,&desc);
     assert(device);
+    auto info=AT1_HAL_DEVICE_INFO_INIT;
+    assert(at1HalDeviceGetInfo(device,&info)==At1HalStatus_Success);
+    std::cout<<"Vulkan adapter: "<<std::string_view(info.description.data,info.description.length)<<'\n';
     const auto queue=at1HalDeviceGetQueue(device); assert(queue);
     exercise(device,queue);
     exercise_typed_material(device,queue);
@@ -1240,5 +1226,5 @@ int main() {
     exercise_vertex_stream(device,queue);
     at1HalDevicePoll(device,true,nullptr);
     assert(!errors.load());
-    at1HalQueueRelease(queue); at1HalDeviceRelease(device); at1HalAdapterRelease(adapter); at1HalContextRelease(instance);
+    at1HalQueueRelease(queue); at1HalDeviceRelease(device);  at1HalInstanceRelease(instance);
 }

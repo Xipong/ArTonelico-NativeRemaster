@@ -10,7 +10,6 @@
 #include <span>
 #include <vector>
 
-extern "C" std::uint32_t at1HalAbiVersion();
 namespace {
 constexpr unsigned width=8,height=4,pitch=256;
 using Pixel=std::array<std::uint8_t,4>;
@@ -888,24 +887,17 @@ fn read_color(p: vec2i) -> vec4f { return textureLoad(color_input, p, 0); }
 int main(int argc, char **argv){
     const bool cache_probe = argc == 2 && std::strcmp(argv[1], "vulkan-cache") == 0;
     assert(argc == 1 || cache_probe);
-    assert(at1HalAbiVersion()==3);
-    auto instance=at1HalCreateContext(nullptr);assert(instance);
-    At1HalAdapter adapter{};auto options=AT1_HAL_ADAPTER_OPTIONS_INIT;
-    options.backendType=At1HalBackendType_Vulkan;
-    options.forceFallbackAdapter = cache_probe;
-    adapter = at1HalSelectAdapter(instance,&options);assert(adapter);
-    auto info = AT1_HAL_ADAPTER_INFO_INIT;
-    assert(at1HalAdapterGetInfo(adapter, &info) == At1HalStatus_Success);
-    assert(info.backendType == options.backendType);
-    if (cache_probe) assert(info.adapterType == At1HalAdapterType_CPU);
-    std::printf("Adapter: %.*s (%.*s) on %s\n", int(info.device.length), info.device.data,
-                int(info.description.length), info.description.data, "Vulkan");
-    at1HalAdapterInfoFreeMembers(info);
-    const bool dual=at1HalAdapterHasFeature(adapter,At1HalFeatureName_DualSourceBlending);
-    auto desc=AT1_HAL_DEVICE_DESCRIPTOR_INIT;At1HalFeatureName feature=At1HalFeatureName_DualSourceBlending;
-    if(dual){desc.requiredFeatureCount=1;desc.requiredFeatures=&feature;}
-    desc.uncapturedErrorCallbackInfo.callback=[](const At1HalDevice*,At1HalErrorType,At1HalStringView message,void*){++errors;std::fprintf(stderr,"HAL error: %.*s\n",int(message.length),message.data);};
-    device = at1HalOpenDevice(adapter,&desc);assert(device);queue=at1HalDeviceGetQueue(device);assert(queue);
+    auto instance=at1HalCreateInstance(nullptr);assert(instance);
+    auto desc=AT1_HAL_DEVICE_DESCRIPTOR_INIT;
+    desc.preference = cache_probe ? At1HalDevicePreference_Software : At1HalDevicePreference_HighPerformance;
+    desc.uncapturedErrorCallbackInfo.callback=[](At1HalDevice ,At1HalErrorType,At1HalStringView message,void*){++errors;std::fprintf(stderr,"HAL error: %.*s\n",int(message.length),message.data);};
+    device = at1HalCreateDevice(instance,&desc);assert(device);queue=at1HalDeviceGetQueue(device);assert(queue);
+    auto info = AT1_HAL_DEVICE_INFO_INIT;
+    assert(at1HalDeviceGetInfo(device, &info) == At1HalStatus_Success);
+    if (cache_probe) assert(info.deviceType == At1HalDeviceType_CPU);
+    std::printf("Device: %.*s (%.*s) on Vulkan\n", int(info.device.length), info.device.data,
+                int(info.description.length), info.description.data);
+    const bool dual=at1HalDeviceHasFeature(device,At1HalFeatureName_DualSourceBlending);
     namespace cache = ps2::renderer::gpu::vulkan_pipeline_cache;
     const bool save_cache = cache_probe && cache::enable(device);
     if (cache_probe) {
@@ -930,5 +922,5 @@ int main(int argc, char **argv){
     discard_output(false);discard_output(true);aliased_attachments();dynamic_binding_lifetime();unused_attachment_binding();whole_mip_chain();
     at1HalDevicePoll(device,true,nullptr);assert(!errors);
     if (save_cache) cache::save(device);
-    at1HalQueueRelease(queue);at1HalDeviceRelease(device);at1HalAdapterRelease(adapter);at1HalContextRelease(instance);
+    at1HalQueueRelease(queue);at1HalDeviceRelease(device);at1HalInstanceRelease(instance);
 }

@@ -999,7 +999,7 @@ fn srgb_formats(formats: &[vk::SurfaceFormatKHR]) -> Vec<u32> {
 
 #[no_mangle]
 pub unsafe extern "C" fn at1HalCreateSurface(
-    context: At1HalContext,
+    context: At1HalInstance,
     descriptor: *const At1HalSurfaceDescriptor,
 ) -> At1HalSurface {
     if context.is_null() {
@@ -1095,18 +1095,18 @@ pub unsafe extern "C" fn at1HalCreateSurface(
 #[no_mangle]
 pub unsafe extern "C" fn at1HalSurfaceGetCapabilities(
     surface: At1HalSurface,
-    adapter: At1HalAdapter,
+    device: At1HalDevice,
     output: *mut At1HalSurfaceCapabilities,
 ) -> At1HalStatus {
     let Some(out) = output.as_mut() else {
         return At1HalStatus_Error;
     };
     *out = At1HalSurfaceCapabilities::default();
-    if surface.is_null() || adapter.is_null() {
+    if surface.is_null() || device.is_null() {
         return At1HalStatus_Error;
     }
     let surface = ref_handle::<Surface, _>(surface);
-    let adapter = ref_handle::<Adapter, _>(adapter);
+    let adapter = &ref_handle::<Device, _>(device).adapter;
     if !Arc::ptr_eq(&surface.instance, &adapter.instance) {
         return At1HalStatus_Error;
     }
@@ -1838,15 +1838,13 @@ mod tests {
             let (instance, surface, validation) =
                 test_surface(errors.clone(), api_version, maintenance);
             let context = arc_handle(instance.clone());
-            let adapter = at1HalSelectAdapter(
+            let device = at1HalCreateDevice(
                 context,
-                &At1HalAdapterOptions {
-                    compatibleSurface: surface,
+                &At1HalDeviceDescriptor {
+                    surface,
                     ..Default::default()
                 },
             );
-            assert!(!adapter.is_null());
-            let device = at1HalOpenDevice(adapter, ptr::null());
             assert!(!device.is_null());
             assert_eq!(
                 ref_handle::<Device, _>(device).swapchain_maintenance1,
@@ -1856,7 +1854,7 @@ mod tests {
             let queue = at1HalDeviceGetQueue(device);
             let mut capabilities = At1HalSurfaceCapabilities::default();
             assert_eq!(
-                at1HalSurfaceGetCapabilities(surface, adapter, &mut capabilities),
+                at1HalSurfaceGetCapabilities(surface, device, &mut capabilities),
                 At1HalStatus_Success
             );
             let formats = slice(capabilities.formats, capabilities.formatCount);
@@ -2027,8 +2025,7 @@ mod tests {
             assert_ne!(at1HalDevicePoll(device, 1, ptr::null()), 0);
             at1HalQueueRelease(queue);
             at1HalDeviceRelease(device);
-            at1HalAdapterRelease(adapter);
-            at1HalContextRelease(context);
+            at1HalInstanceRelease(context);
             drop(validation);
             drop(instance);
             assert_eq!(

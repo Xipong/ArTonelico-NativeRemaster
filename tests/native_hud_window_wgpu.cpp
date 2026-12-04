@@ -34,8 +34,8 @@ At1HalBindGroupLayout g_window_layout=nullptr;
 namespace {
 std::string failure;
 std::string adapter_name;
-At1HalContext instance{};
-At1HalAdapter adapter{};
+At1HalInstance instance{};
+
 template<auto Release,class Handle>
 auto own(Handle handle) {
     return std::unique_ptr<std::remove_pointer_t<Handle>,decltype(Release)>(handle,Release);
@@ -72,20 +72,17 @@ const char *hud_window_adapter(){return adapter_name.c_str();}
 int hud_window_begin(unsigned width,unsigned height,const char *shader_path,const char *directory) {
     try {
         fixture::begin("connected direct HAL window admission");fixture::reset();
-        instance=at1HalCreateContext(nullptr);
+        instance=at1HalCreateInstance(nullptr);
         fixture::check(instance,"HAL instance unavailable");
-        auto options=AT1_HAL_ADAPTER_OPTIONS_INIT;
-        options.backendType=At1HalBackendType_Vulkan;
-        options.powerPreference=At1HalPowerPreference_LowPower;
-        adapter=at1HalSelectAdapter(instance,&options);
-        fixture::check(adapter,"Vulkan HAL adapter unavailable");
-        auto info=AT1_HAL_ADAPTER_INFO_INIT;
-        fixture::check(at1HalAdapterGetInfo(adapter,&info)==At1HalStatus_Success &&
-                       info.backendType==At1HalBackendType_Vulkan,"unexpected HAL adapter");
-        adapter_name.assign(info.device.data,info.device.length);
-        at1HalAdapterInfoFreeMembers(info);
-        connected_window::g_device=at1HalOpenDevice(adapter,nullptr);
+
+        auto desc = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
+        desc.preference = At1HalDevicePreference_LowPower;
+        connected_window::g_device=at1HalCreateDevice(instance,&desc);
         fixture::check(connected_window::g_device,"cannot open HAL device");
+        auto info=AT1_HAL_DEVICE_INFO_INIT;
+        fixture::check(at1HalDeviceGetInfo(connected_window::g_device,&info)==At1HalStatus_Success,"unexpected HAL adapter");
+        adapter_name.assign(info.device.data,info.device.length);
+
         connected_window::g_queue=at1HalDeviceGetQueue(connected_window::g_device);
         fixture::check(connected_window::g_queue,"HAL queue unavailable");
         connected_window::g_surface_width=width;connected_window::g_surface_height=height;
@@ -232,9 +229,9 @@ void hud_window_end() {
     connected_window::g_window_pipeline=nullptr;connected_window::g_window_layout=nullptr;
     if(connected_window::g_queue)at1HalQueueRelease(connected_window::g_queue);
     if(connected_window::g_device)at1HalDeviceRelease(connected_window::g_device);
-    if(adapter)at1HalAdapterRelease(adapter);
-    if(instance)at1HalContextRelease(instance);
+    if(adapter)
+    if(instance)at1HalInstanceRelease(instance);
     connected_window::g_device=nullptr;connected_window::g_queue=nullptr;
-    adapter=nullptr;instance=nullptr;
+    instance=nullptr;
 }
 }

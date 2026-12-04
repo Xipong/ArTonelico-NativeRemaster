@@ -76,8 +76,6 @@
 #include <pthread.h>
 #endif
 
-#include "trusted.hpp"
-
 extern const char kNativeCanvasShader[];
 extern const char kBlitShader[];
 extern const char kWindowUiShader[];
@@ -298,7 +296,6 @@ constexpr std::uint32_t kPrimWords = 28;
 constexpr std::uint32_t kSetupWords = hw::kSceneRasterWords;
 constexpr std::uint32_t kMipWords = hw::kSceneMipWords;
 
-
 Mode g_mode = Mode::off;
 // Only the synchronous startup owner may unwind to the player launcher. A
 // driver callback or background worker must keep its existing fatal policy.
@@ -313,11 +310,10 @@ std::uint64_t g_mip_setups = 0, g_mip_shapes = 0, g_filter_setups = 0, g_filter_
 // A spontaneous callback can run on a driver/library thread. Publish only a
 // terminal flag and bounded diagnostics: no exception, Vulkan call or teardown.
 std::atomic<bool> g_device_lost{false};
-void on_device_lost(At1HalDevice const *, At1HalDeviceLostReason reason, At1HalStringView message, void *) {
-    if (reason == At1HalDeviceLostReason_CallbackCancelled || reason == At1HalDeviceLostReason_FailedCreation) return;
+void on_device_lost(At1HalDevice , At1HalStringView message, void *) {
     g_device_lost.store(true, std::memory_order_release);
     const auto length = message.data ? (message.length == AT1_HAL_STRLEN ? std::strlen(message.data) : message.length) : 0;
-    std::fprintf(stderr, "[gpu] device lost reason=%d: %.*s\n", int(reason), int(std::min<std::size_t>(length, 2048)), message.data ? message.data : "");
+    std::fprintf(stderr, "[gpu] device lost: %.*s\n", int(std::min<std::size_t>(length, 2048)), message.data ? message.data : "");
 }
 [[noreturn]] void exit_failed_presentation() {
     fail_lost_presentation(); // no retained source or queued native attempt survives
@@ -369,8 +365,7 @@ bool require_presented(At1HalStatus status, const char *route, std::uint64_t fra
     exit_failed_presentation();
 }
 
-At1HalContext g_instance = nullptr;
-At1HalAdapter g_adapter = nullptr;
+At1HalInstance g_instance = nullptr;
 At1HalSurface g_surface = nullptr;
 #ifdef _WIN32
 bool g_save_vulkan_pipeline_cache = false;
@@ -942,8 +937,6 @@ int mode() {
 bool enabled() { return mode() != 0; }
 }  // namespace post
 
-
-
 struct SpriteImageMaterial {
     scene_source::ImageSource image;
     scene_source::PaletteSource palette;
@@ -1222,7 +1215,7 @@ void flush_all() {
     emit_all();
 }
 
-void on_error(At1HalDevice const *, At1HalErrorType type, At1HalStringView message, void *) {
+void on_error(At1HalDevice , At1HalErrorType type, At1HalStringView message, void *) {
     const auto bytes = message.data ? (message.length == AT1_HAL_STRLEN ? std::strlen(message.data) : message.length) : 0;
     ::ps2::terminal_log::report("[gpu] fatal error %d: %.*s\n", static_cast<int>(type), static_cast<int>(std::min<std::size_t>(bytes, 2048)), message.data ? message.data : "");
     // The native callback can run during a queue call while the game/submit
@@ -1455,7 +1448,6 @@ void run(Job &j) {
         if(!j.arena.empty())at1HalQueueWriteBuffer(g_queue,j.data,0,j.arena.data(),j.arena.size()*4);
         at1HalQueueWriteBuffer(g_queue, j.params, 0, j.records.data(), j.records.size() * kParamStride);
     }
-
 
     const auto frontier_begin = j.frontier_frame ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     At1HalCommandBuffer cmd;
@@ -2597,8 +2589,8 @@ static bool rebuild_overlay_pipeline();
 static At1HalPresentMode choose_surface_mode(const At1HalSurfaceCapabilities &, int request, bool allow_auto);
 static bool window_scene_extents_fit(std::uint32_t width, std::uint32_t height, int percent);
 
-static bool surface_capabilities(At1HalAdapter adapter, At1HalSurfaceCapabilities &caps) {
-    const auto status = at1HalSurfaceGetCapabilities(g_surface, adapter, &caps);
+static bool surface_capabilities(At1HalDevice device, At1HalSurfaceCapabilities &caps) {
+    const auto status = at1HalSurfaceGetCapabilities(g_surface, device, &caps);
     if (status == At1HalStatus_Success && caps.formatCount && caps.presentModeCount &&
         (caps.usages & At1HalTextureUsage_RenderAttachment)) return true;
     std::fprintf(stderr, "[gpu] surface incompatible: capabilities status=%d formats=%zu presentModes=%zu usages=%llu\n",
@@ -2609,10 +2601,7 @@ static bool surface_capabilities(At1HalAdapter adapter, At1HalSurfaceCapabilitie
 // Startup either creates the complete native Vulkan device or releases all
 // resources. Headless probes may explicitly request a CPU Vulkan adapter.
 static bool open_vulkan(const SurfaceTarget *target = nullptr) {
-    constexpr const char *name = "Vulkan";
     const bool software_probe = !target && std::getenv("AT1_TEST_SOFTWARE_ADAPTER") != nullptr;
-    auto id = AT1_HAL_CONTEXT_DESCRIPTOR_INIT;
-    id.backends = At1HalInstanceBackend_Vulkan;
     if (os::env("PS2_GPU_VULKAN_LOG")=="1") {
         at1HalSetLogCallback(+[](At1HalLogLevel level,At1HalStringView message,void *) {
             if (!message.data) return;
@@ -2622,97 +2611,49 @@ static bool open_vulkan(const SurfaceTarget *target = nullptr) {
         },nullptr);
         at1HalSetLogLevel(At1HalLogLevel_Warn);
     }
-    g_instance = at1HalCreateContext(&id);
-    if (!g_instance) {
-        std::fprintf(stderr, "[gpu] %s: no instance\n", name);
-        return false;
-    }
-    At1HalAdapter adapter = nullptr;
+    g_instance = at1HalCreateInstance(nullptr);
+    if (!g_instance) return false;
     const auto give_up = [&] {
         if (g_device) at1HalDeviceRelease(g_device);
-        if (adapter) at1HalAdapterRelease(adapter);
         if (g_surface) at1HalSurfaceRelease(g_surface);
-        at1HalContextRelease(g_instance);
+        at1HalInstanceRelease(g_instance);
         g_device = nullptr;
-        g_adapter = nullptr;
         g_surface = nullptr;
         g_surface_target = {};
         g_instance = nullptr;
         return false;
     };
-    // A compute-capable adapter may not support this native window. Select
-    // against the instance-owned surface before creating any device or shaders.
     if (target && !prepare_surface(*target)) return give_up();
-    At1HalAdapterOptions options = AT1_HAL_ADAPTER_OPTIONS_INIT;
-    options.powerPreference = std::getenv("PS2_GPU_LOW_POWER") ? At1HalPowerPreference_LowPower : At1HalPowerPreference_HighPerformance;
-    options.forceFallbackAdapter = software_probe;
-    options.compatibleSurface = g_surface;
-    adapter = at1HalSelectAdapter(g_instance, &options);
-    if (!adapter) {
-        std::fprintf(stderr, "[gpu] no adapter for %s\n", name);
+    auto descriptor = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
+    descriptor.surface = g_surface;
+    descriptor.preference = software_probe ? At1HalDevicePreference_Software :
+        std::getenv("PS2_GPU_LOW_POWER") ? At1HalDevicePreference_LowPower : At1HalDevicePreference_HighPerformance;
+    descriptor.uncapturedErrorCallbackInfo.callback = on_error;
+    descriptor.deviceLostCallbackInfo.callback = on_device_lost;
+    g_device = at1HalCreateDevice(g_instance, &descriptor);
+    if (!g_device) return give_up();
+    auto info = AT1_HAL_DEVICE_INFO_INIT;
+    if (at1HalDeviceGetInfo(g_device, &info) != At1HalStatus_Success) return give_up();
+    g_vendor_id = info.vendorID;
+    g_discrete_adapter = info.deviceType == At1HalDeviceType_DiscreteGPU;
+    const bool software = info.deviceType == At1HalDeviceType_CPU;
+    if (software && !software_probe) {
+        std::fprintf(stderr, "[gpu] Vulkan CPU device refused (%.*s): native graphics requires a hardware GPU\n",
+                     int(info.device.length), info.device.data);
         return give_up();
     }
-    g_vendor_id = 0;
-    At1HalAdapterInfo info = AT1_HAL_ADAPTER_INFO_INIT;
-    if (at1HalAdapterGetInfo(adapter, &info) != At1HalStatus_Success) {
-        std::fprintf(stderr, "[gpu] cannot verify selected adapter/backend for %s\n", name);
-        return give_up();
-    }
-    {
-        if (info.backendType != At1HalBackendType_Vulkan) {
-            std::fprintf(stderr, "[gpu] native Vulkan context returned an incompatible API (%d)\n", static_cast<int>(info.backendType));
-            at1HalAdapterInfoFreeMembers(info);
-            return give_up();
-        }
-        g_vendor_id = info.vendorID;
-        g_discrete_adapter = info.adapterType == At1HalAdapterType_DiscreteGPU;
-        const bool software = info.adapterType == At1HalAdapterType_CPU;
-        if (software && !software_probe)
-            std::fprintf(stderr, "[gpu] %s CPU adapter refused (%.*s): native graphics requires a hardware adapter\n",
-                name, static_cast<int>(info.device.length), info.device.data);
-        else
-            std::fprintf(stderr, "[gpu] %.*s (%.*s) on %s%s\n", static_cast<int>(info.device.length), info.device.data, static_cast<int>(info.description.length), info.description.data, name, software ? " (software adapter)" : "");
-        at1HalAdapterInfoFreeMembers(info);
-        if (software && !software_probe) return give_up();
-    }
+    std::fprintf(stderr, "[gpu] %.*s (%.*s)%s\n", int(info.device.length), info.device.data,
+                 int(info.description.length), info.description.data, software ? " (software device)" : "");
     if (g_surface) {
-        At1HalSurfaceCapabilities caps = AT1_HAL_SURFACE_CAPABILITIES_INIT;
-        const bool compatible = surface_capabilities(adapter, caps);
+        auto caps = AT1_HAL_SURFACE_CAPABILITIES_INIT;
+        const bool compatible = surface_capabilities(g_device, caps);
         at1HalSurfaceCapabilitiesFreeMembers(caps);
         if (!compatible) return give_up();
     }
-    At1HalLimits supported = AT1_HAL_LIMITS_INIT;
-    if (at1HalAdapterGetLimits(adapter, &supported) != At1HalStatus_Success) {
-        std::fprintf(stderr, "[gpu] cannot query adapter limits\n");
-        return give_up();
-    }
-    At1HalLimits limits = AT1_HAL_LIMITS_INIT;
-    limits.maxStorageBufferBindingSize = supported.maxStorageBufferBindingSize;
-    limits.maxBufferSize = supported.maxBufferSize;
-    limits.maxTextureDimension2D = supported.maxTextureDimension2D;
-    At1HalDeviceDescriptor dd = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
-    dd.requiredLimits = &limits;
-    At1HalFeatureName features[2];
-    if (at1HalAdapterHasFeature(adapter, At1HalFeatureName_DualSourceBlending)) features[dd.requiredFeatureCount++] = At1HalFeatureName_DualSourceBlending;  // exact native scene alpha when the adapter provides it
-    if (at1HalAdapterHasFeature(adapter,At1HalFeatureName_TextureCompressionBC))
-        features[dd.requiredFeatureCount++]=At1HalFeatureName_TextureCompressionBC;
-    dd.requiredFeatures = features;
-    dd.uncapturedErrorCallbackInfo.callback = on_error;
-    dd.deviceLostCallbackInfo = AT1_HAL_DEVICE_LOST_CALLBACK_INFO_INIT;
-    dd.deviceLostCallbackInfo.callback = on_device_lost;
-    g_device = at1HalOpenDevice(adapter, &dd);
-    if (!g_device) {
-        std::fprintf(stderr, "[gpu] no device on %s\n", name);
-        return give_up();
-    }
-    if (at1HalDeviceGetLimits(g_device, &g_video_limits) != At1HalStatus_Success) {
-        std::fprintf(stderr, "[gpu] cannot query granted device limits\n");
-        return give_up();
-    }
+    if (at1HalDeviceGetLimits(g_device, &g_video_limits) != At1HalStatus_Success) return give_up();
 #ifdef _WIN32
     g_save_vulkan_pipeline_cache = target && vulkan_pipeline_cache::enable(g_device);
 #endif
-    g_adapter = adapter;
     return true;
 }
 
@@ -2836,22 +2777,11 @@ bool init(Mode m, const SurfaceTarget *target) {
     At1HalShaderModuleDescriptor md = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
     md.code = view(kNativeCanvasShader);
     const auto compile_start = std::chrono::steady_clock::now();
-    // Naga adds bounds and bounded-loop checks to ordinary shaders. The
-    // built-in canvas has explicit bounds and finite loops; its measured
-    // trusted mode can omit those additional checks (trusted.hpp).
-#ifdef _WIN32
-    const bool is_windows = true;
-#else
-    const bool is_windows = false;
-#endif
-    const char *trusted_why = "";
-    const bool trusted = trusted_shader(g_vendor_id, is_windows, os::env("PS2_GPU_TRUSTED"), &trusted_why);
-    if (trusted) std::fprintf(stderr, "[gpu] draw program without additional Naga run-time checks (%s)\n", trusted_why);
     // All compiler lanes join before this module can be released.
     const auto module = std::unique_ptr<std::remove_pointer_t<At1HalShaderModule>, decltype([](At1HalShaderModule value) {
         at1HalShaderModuleRelease(value);
     })>(
-        trusted ? at1HalCompileTrustedShader(g_device, &md, At1HalShaderRuntimeChecks_None) : at1HalCompileShader(g_device, &md));
+        at1HalCompileShader(g_device, &md));
     if (!module) {
         std::fprintf(stderr, "[gpu] shader module creation failed on %s; refusing partial renderer\n", g_shader_backend);
         throw std::runtime_error("GPU shader module creation failed");
@@ -2869,7 +2799,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         hw::Context hc{g_device, g_queue, g_layout, g_scale, kNativeCanvasShader, true, post::drain, g_discrete_adapter};
         // The canvas uses the checked native canvas shader. A trusted
         // transfer module must never silently relax canvas runtime checks.
-        hc.startup_canvas_module=trusted ? nullptr : module.get();
+        hc.startup_canvas_module=module.get();
         g_pc_scene = hw::scene_init(hc);
         if (!g_pc_scene) throw std::runtime_error("native PC scene initialization failed");
         const auto authored_ready=hw::authored_scene_init(g_device,g_queue);
@@ -3317,10 +3247,6 @@ static bool draw_native_unclipped(const State &st, std::uint64_t attr, const Set
     reset_batch(); // discard the temporary shape; canonical queue is unchanged
     return true;
 }
-
-
-
-
 
 static std::optional<hw::ScenePartySprite> scene_party_sprite(const Vertex *v,unsigned primitive) {
     namespace packets = at1::hud_source;
@@ -4065,7 +3991,7 @@ void configure_surface() {
             exit_failed_presentation();
         }
         At1HalSurfaceCapabilities caps=AT1_HAL_SURFACE_CAPABILITIES_INIT;
-        if (!surface_capabilities(g_adapter,caps)) {
+        if (!surface_capabilities(g_device,caps)) {
             at1HalSurfaceCapabilitiesFreeMembers(caps);
             ::ps2::terminal_log::report("%s","[gpu] recreated surface is incompatible with the active Vulkan adapter\n");
             exit_failed_presentation();
@@ -4209,7 +4135,7 @@ bool attach_surface(const SurfaceTarget &target) {
     post::drain();
     if (!prepare_surface(target)) return false;
     At1HalSurfaceCapabilities caps = AT1_HAL_SURFACE_CAPABILITIES_INIT;
-    if (!surface_capabilities(g_adapter, caps)) {
+    if (!surface_capabilities(g_device, caps)) {
         at1HalSurfaceCapabilitiesFreeMembers(caps);
         at1HalSurfaceRelease(g_surface);
         g_surface = nullptr;
@@ -4346,7 +4272,7 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
     if (!window_scene_extents_fit(width, height, checked)) return "Render scale exceeds GPU limits";
     if (surface_recovery_pending()) configure_surface();
     At1HalSurfaceCapabilities caps=AT1_HAL_SURFACE_CAPABILITIES_INIT;
-    const auto mode=surface_capabilities(g_adapter,caps) ? choose_surface_mode(caps,present_mode,present_mode==g_boot_present_request)
+    const auto mode=surface_capabilities(g_device,caps) ? choose_surface_mode(caps,present_mode,present_mode==g_boot_present_request)
                                                         : At1HalPresentMode_Undefined;
     at1HalSurfaceCapabilitiesFreeMembers(caps);
     if (mode==At1HalPresentMode_Undefined) return "Presentation mode not supported by this surface";
@@ -4508,7 +4434,6 @@ static void audit_scene(std::uint64_t frame, bool sealed, bool non_movie_source,
                  fitted.width, fitted.height, fitted.x, fitted.y,
                  unsigned(non_movie_source), detail[0], detail[1], detail[2], detail[3], detail[4], detail[5], reason);
 }
-
 
 void advance_blank_source(::at1::camera::AspectRatio next_aspect) {
     if (!g_pc_scene || g_hardware_scene_aspect == next_aspect) return;
@@ -5686,7 +5611,6 @@ ScheduledMotionPair scheduled_motion_pair() {
             motion::held_world.deadlines()};
 }
 
-
 PresentationClock::time_point scheduled_source_deadline() {
     refresh_motion_receipt();
     const auto &picture=scheduled_picture();
@@ -5844,15 +5768,11 @@ static void shutdown_native(bool process_exit) noexcept {
     release(g_surface,at1HalSurfaceRelease);
     release(g_queue,at1HalQueueRelease);
     release(g_device,at1HalDeviceRelease);
-    release(g_adapter,at1HalAdapterRelease);
-    release(g_instance,at1HalContextRelease);
+    release(g_instance,at1HalInstanceRelease);
     g_pc_scene=false;
     g_mode=g_current_mode=Mode::off;
 }
 
 void shutdown() noexcept { shutdown_native(false); }
 
-
 }
-
-

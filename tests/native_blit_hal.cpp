@@ -27,33 +27,26 @@ At1HalStringView text(std::string_view value) {
 }
 
 struct BlitProbe {
-    Owned<At1HalContext, at1HalContextRelease> context;
-    Owned<At1HalAdapter, at1HalAdapterRelease> adapter;
+    Owned<At1HalInstance, at1HalInstanceRelease> context;
     Owned<At1HalDevice, at1HalDeviceRelease> device;
     Owned<At1HalQueue, at1HalQueueRelease> queue;
     std::array<Owned<At1HalRenderPipeline, at1HalRenderPipelineRelease>, 2> pipelines;
     std::string name;
 
     explicit BlitProbe(const char *shader, const char *prior) {
-        auto context_desc = AT1_HAL_CONTEXT_DESCRIPTOR_INIT;
-        context_desc.backends = At1HalInstanceBackend_Vulkan;
-        context.reset(at1HalCreateContext(&context_desc));
+        context.reset(at1HalCreateInstance(nullptr));
         require(bool(context), "cannot initialize Vulkan");
-        auto options = AT1_HAL_ADAPTER_OPTIONS_INIT;
-        options.backendType = At1HalBackendType_Vulkan;
-        options.powerPreference = At1HalPowerPreference_LowPower;
-        adapter.reset(at1HalSelectAdapter(context.get(), &options));
-        require(bool(adapter), "no Vulkan adapter");
-        auto info = AT1_HAL_ADAPTER_INFO_INIT;
-        require(at1HalAdapterGetInfo(adapter.get(), &info) == At1HalStatus_Success, "adapter identity");
-        name.assign(info.device.data, info.device.length);
-        at1HalAdapterInfoFreeMembers(info);
         auto desc = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
+        desc.preference = At1HalDevicePreference_LowPower;
+        device.reset(at1HalCreateDevice(context.get(), &desc));
+        require(bool(device), "create Vulkan device");
         auto limits = AT1_HAL_LIMITS_INIT;
-        limits.maxStorageBufferBindingSize = limits.maxBufferSize = 128ull << 20;
-        desc.requiredLimits = &limits;
-        device.reset(at1HalOpenDevice(adapter.get(), &desc));
-        require(bool(device), "device does not support the source buffer size");
+        require(at1HalDeviceGetLimits(device.get(), &limits) == At1HalStatus_Success &&
+                limits.maxStorageBufferBindingSize >= (128ull << 20) && limits.maxBufferSize >= (128ull << 20),
+                "device does not support the source buffer size");
+        auto info = AT1_HAL_DEVICE_INFO_INIT;
+        require(at1HalDeviceGetInfo(device.get(), &info) == At1HalStatus_Success, "device identity");
+        name.assign(info.device.data, info.device.length);
         queue.reset(at1HalDeviceGetQueue(device.get()));
         require(bool(queue), "no queue");
 
