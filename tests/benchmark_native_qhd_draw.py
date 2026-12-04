@@ -77,7 +77,7 @@ def build(ref, data, args, work, bench, boundary):
     sources = [source, bounds, shader,
                *(bound / GPU / f'{name}.cpp' for name in ('hwdraw', 'at1_hd_textures', 'authored_painter')),
                *(engine / f'{name}.cpp' for name in ('wgpu_scene', 'material_pipeline', 'texture_resource_manager',
-                                                     'wgpu_effect', 'scene_renderer', 'hse_geometry', 'scene_motion', 'wgpu_scene_playback', 'motion_presenter'))]
+                                                     'wgpu_effect', 'scene_renderer', 'hse_geometry', 'visual_scene'))]
     windows = args.platform == 'windows'
     path = win if windows else str
     sdk = args.sdk

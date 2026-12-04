@@ -1,0 +1,355 @@
+#include "at1/visual_scene.hpp"
+#include "at1/wgpu_hse.hpp"
+#include "at1/wgpu_wave.hpp"
+#include <at1/hal.h>
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <iterator>
+#include <memory>
+#include <string_view>
+#include <vector>
+
+namespace gpu = at1::wgpu_scene;
+using Color = std::array<std::uint8_t,4>;
+
+namespace {
+constexpr std::uint32_t width=127, height=73, pitch=512;
+constexpr Color blue{0,0,255,255}, green{0,255,0,255}, red{255,0,0,255};
+
+struct Texture {
+    At1HalTexture image;
+    At1HalTextureView view;
+    Texture(At1HalDevice device, At1HalTextureFormat format, At1HalTextureUsage usage,
+            std::uint32_t w=width, std::uint32_t h=height) {
+        auto d=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+        d.size={w,h,1}; d.format=format; d.usage=usage;
+        image=at1HalDeviceCreateTexture(device,&d); assert(image);
+        view=at1HalTextureCreateView(image,nullptr); assert(view);
+    }
+    Texture(const Texture&)=delete;
+    ~Texture() { at1HalTextureViewRelease(view); at1HalTextureRelease(image); }
+};
+
+
+void quad(std::vector<gpu::Vertex> &v, int left, int top, int right, int bottom, float depth, float alpha=1) {
+    auto add=[&](int x,int y) {
+        v.push_back({2.f*x/width-1,1-2.f*y/height,depth,
+            x==left?0.f:1.f,y==top?0.f:1.f,1,1,1,alpha});
+    };
+    add(left,top); add(right,top); add(left,bottom);
+    add(right,top); add(right,bottom); add(left,bottom);
+}
+
+At1HalBuffer buffer(At1HalDevice d, std::size_t bytes, At1HalBufferUsage usage) {
+    auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT; bd.size=bytes; bd.usage=usage;
+    auto b=at1HalDeviceCreateBuffer(d,&bd); assert(b); return b;
+}
+
+std::vector<Color> readback(At1HalDevice device, At1HalQueue queue, At1HalTexture target,
+                            const std::function<void(At1HalEncoder)> &record) {
+    auto rb=buffer(device,pitch*height,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst);
+    auto enc=at1HalBeginEncoding(device,nullptr); assert(enc);
+    record(enc);
+    auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture=target;
+    auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; dst.buffer=rb;
+    dst.layout.bytesPerRow=pitch; dst.layout.rowsPerImage=height;
+    const At1HalExtent3D extent{width,height,1};
+    at1HalEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
+    auto commands=at1HalEncoderFinish(enc,nullptr); assert(commands);
+    at1HalSubmit(queue,1,&commands);
+    std::atomic_int mapped{0};
+    auto cb=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
+    cb.userdata1=&mapped;
+    cb.callback=[](At1HalMapAsyncStatus s,At1HalStringView,void *p) {
+        *static_cast<std::atomic_int*>(p)=s==At1HalMapAsyncStatus_Success?1:-1;
+    };
+    at1HalBufferMapAsync(rb,At1HalMapMode_Read,0,pitch*height,cb);
+    while (!mapped.load()) at1HalDevicePoll(device,true,nullptr);
+    assert(mapped.load()==1);
+    const auto *bytes=static_cast<const Color*>(at1HalBufferGetConstMappedRange(rb,0,pitch*height)); assert(bytes);
+    std::vector<Color> image;
+    for (unsigned y=0;y<height;++y)
+        image.insert(image.end(),bytes+y*(pitch/4),bytes+y*(pitch/4)+width);
+    at1HalBufferUnmap(rb);
+    at1HalBufferRelease(rb);
+    at1HalCommandBufferRelease(commands); at1HalEncoderRelease(enc);
+    return image;
+}
+
+std::vector<Color> render_scene(At1HalDevice device, At1HalQueue queue, const gpu::Painter &p,
+                                const Texture &target, std::span<const gpu::Vertex> vertices,
+                                std::span<const gpu::ScenePass> passes, const gpu::EffectPlan *effect=nullptr,
+                                const std::function<void(At1HalEncoder)> &further = {}) {
+    const auto vb=buffer(device,vertices.size_bytes(),At1HalBufferUsage_Vertex|At1HalBufferUsage_CopyDst);
+    at1HalQueueWriteBuffer(queue,vb,0,vertices.data(),vertices.size_bytes());
+    const auto image=readback(device,queue,target.image,[&](At1HalEncoder enc) {
+        // A late invalid draw has not cleared the surface or begun a partial pass.
+        const auto draws=passes.back().draws;
+        if (!draws.empty()) {
+            std::vector<gpu::Draw> broken(draws.begin(),draws.end());
+            broken.push_back({draws.front().material,static_cast<std::uint32_t>(vertices.size()),3,gpu::Paint::solid});
+            auto malformed=std::vector<gpu::ScenePass>(passes.begin(),passes.end());
+            malformed.back().draws=broken;
+            assert(!p.encode_ordered(enc,vb,vertices.size(),malformed));
+        }
+        assert(p.encode_ordered(enc,vb,vertices.size(),passes));
+        if (effect) assert(effect->record(p,enc,vb));
+        if (further) further(enc);
+    });
+    at1HalBufferRelease(vb);
+    return image;
+}
+
+std::vector<Color> render(At1HalDevice device, At1HalQueue queue, const gpu::Painter &p,
+                          const gpu::Pass &pass, const Texture &target,
+                          std::span<const gpu::Vertex> vertices, std::span<const gpu::Draw> draws) {
+    const gpu::ScenePass step{pass,draws};
+    return render_scene(device,queue,p,target,vertices,std::span(&step,1));
+}
+
+void target_leases(At1HalDevice device,At1HalQueue queue) {
+    gpu::Painter painter;assert(painter.init(device));
+    gpu::ImageMaterial material;
+    assert(material.upload(painter.materials(),device,queue,1,1,std::as_bytes(std::span(red)),false));
+    constexpr gpu::VisualLayout layout{1,width,height};
+    gpu::VisualTarget::Lease owned,alias,independent;
+    {
+        const Texture color(device,gpu::Painter::color_format,
+            At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc|At1HalTextureUsage_TextureBinding);
+        const Texture depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
+        const Texture other_color(device,gpu::Painter::color_format,
+            At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc|At1HalTextureUsage_TextureBinding);
+        const Texture other_depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
+        owned=gpu::VisualTarget::retain(layout,1,color.image,depth.image,0xffffff);
+        alias=gpu::VisualTarget::retain(layout,2,color.image,other_depth.image,0xffffff);
+        independent=gpu::VisualTarget::retain(layout,3,other_color.image,other_depth.image,0xffffff);
+        assert(owned && alias && independent);
+        assert(!owned->disjoint(*alias) && owned->disjoint(*independent));
+        assert(!gpu::VisualTarget::retain({1,width+1,height},4,color.image,depth.image,0xffffff));
+        assert(!gpu::VisualTarget::retain(layout,4,color.image,depth.image,0xffffff,0));
+    }
+    // All producer handles are gone. The leased target remains writable and
+    // independent of the next output target until its final reader releases it.
+    std::vector<gpu::Vertex> vertices;
+    quad(vertices,16,18,36,48,.4f);
+    const auto vb=buffer(device,vertices.size()*sizeof(gpu::Vertex),
+        At1HalBufferUsage_Vertex|At1HalBufferUsage_CopyDst);
+    at1HalQueueWriteBuffer(queue,vb,0,vertices.data(),vertices.size()*sizeof(gpu::Vertex));
+    const std::array<gpu::Draw,1> draws{{{material.group(),0,6,gpu::Paint::solid}}};
+    const auto record=[&](const gpu::VisualTarget &target) {
+        const auto views=target.views();
+        const gpu::ScenePass pass{{views.color,views.depth,At1HalLoadOp_Clear,{0,0,1,1}},draws};
+        return readback(device,queue,target.color(),[&](At1HalEncoder encoder) {
+            assert(painter.encode_ordered(encoder,vb,vertices.size(),std::span(&pass,1)));
+        });
+    };
+    const auto first=record(*owned);
+    const auto next=record(*independent);
+    assert(first==next);
+    for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)
+        assert(first[y*width+x]==(x>=16 && x<36 && y>=18 && y<48 ? red : blue));
+    owned.reset();
+    const auto retained=readback(device,queue,alias->color(),[](At1HalEncoder){});
+    assert(retained==first);
+    at1HalBufferRelease(vb);
+    std::cout<<"PASS visual targets: exact pixels, retained resource lifetime, independent outputs and alias rejection.\n";
+}
+
+// Data from the installed archive, not a captured framebuffer. The camera
+// and opacity choices below are fixture inputs, not recovered game state.
+void retail_effect(At1HalDevice device,At1HalQueue queue,char **paths) {
+    namespace source=at1::hse_source;
+    namespace wave=at1::effect_wave;
+    namespace hse=at1::hse_geometry;
+    const auto read=[](const char *path) {
+        std::ifstream in(path,std::ios::binary);
+        assert(in);
+        return std::vector<std::uint8_t>{std::istreambuf_iterator<char>(in),{}};
+    };
+    const auto slot_data=read(paths[2]);
+    assert(slot_data.size()==64);
+    std::array<std::int16_t,32> slots;
+    for (unsigned i=0;i<slots.size();++i)
+        slots[i]=static_cast<std::int16_t>(slot_data[2*i]|(unsigned(slot_data[2*i+1])<<8));
+    gpu::Painter p; assert(p.init(device,gpu::NearDepth::large));
+    gpu::ImageMaterial occluder;
+    assert(occluder.upload(p.materials(),device,queue,1,1,std::as_bytes(std::span(green)),false));
+    std::array<gpu::ImageMaterial,3> material;
+    for (unsigned i=0;i<material.size();++i) {
+        const auto indexed=source::tim8(read(paths[3+i])); assert(indexed);
+        std::vector<source::Pixel> rgba(indexed->indices.size());
+        assert(source::expand(*indexed,{0,255,255},rgba));
+        assert(material[i].upload(p.materials(),device,queue,256,256,std::as_bytes(std::span(rgba)),false));
+    }
+    const Texture field(device,gpu::Painter::color_format,
+                        At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopySrc);
+    const Texture screen(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
+    const Texture field_depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
+    const auto retained=p.create_material(device,field.view,false); assert(retained);
+    gpu::EffectRenderer effects; assert(effects.init(device,queue,gpu::NearDepth::large));
+    const hse::Trig trig{nullptr,[](void *,float angle) noexcept -> std::optional<hse::SinCos> {
+        return hse::SinCos{std::sin(angle),std::cos(angle)};
+    }};
+    std::vector<Color> last;
+    for (unsigned i=0;i<2;++i) {
+        const auto pose=source::pose(read(paths[i]),i?31:22,slots); assert(pose);
+        std::vector<hse::Quad> quads(pose->parts.size());
+        assert(hse::build(*pose,{},quads,trig));
+        const gpu::PlaneTransform author{0,0,1.f/340,0,0,-1.f/200,0.4f};
+        std::vector<gpu::Vertex> vertices(6*quads.size());
+        std::vector<gpu::Draw> parts;
+        for (unsigned j=0;j<quads.size();++j) {
+            const unsigned first=j*6;
+            const auto &q=quads[j];
+            const unsigned image=q.image==3805?0:q.image==3806?1:q.image==3808?2:3;
+            assert(image<material.size());
+            assert(gpu::project_hse_quad(q,author,{1,1,1,1},std::span<gpu::Vertex,6>(vertices.data()+first,6)));
+            parts.push_back({material[image].group(),first,6,gpu::Paint::source_over});
+        }
+        const gpu::Pass source_pass{field.view,field_depth.view,At1HalLoadOp_Clear,{0,0,0,0}};
+        const auto basis=render(device,queue,p,source_pass,field,vertices,parts);
+        const auto coverage=std::count_if(basis.begin(),basis.end(),[](Color c){return c[3]!=0;});
+        assert(coverage>100 && coverage<width*height/2);
+
+        const wave::Surface surface{width,height,128,0,0,width,height};
+        const wave::Wave warp{i?wave::Axis::horizontal_bands:wave::Axis::vertical_bands,1.25,16,12};
+        std::array<wave::Strip,128> strips;
+        assert(wave::compose(surface,warp,strips));
+        const auto first=static_cast<unsigned>(vertices.size());
+        vertices.resize(first+6*strips.size());
+        const gpu::PlaneTransform display{-1,1,2.f/width,0,0,-2.f/height,0.3f};
+        assert(gpu::project_wave(strips,display,{1,1,1,1},std::span(vertices).subspan(first)));
+        const std::array<gpu::Draw,1> composite{{{retained,first,6*strips.size(),gpu::Paint::source_over}}};
+        const std::array<gpu::ScenePass,2> passes{{{source_pass,parts},
+            {{screen.view,depth.view,At1HalLoadOp_Clear,{0,0,0,0}},composite}}};
+        const auto out=render_scene(device,queue,p,screen,vertices,passes);
+        const auto warped=std::count_if(out.begin(),out.end(),[](Color c){return c[3]!=0;});
+        assert(warped>100 && warped<width*height/2 && out!=basis && out!=last);
+
+        namespace author_data=at1::effect_author;
+        author_data::Group group;
+        group.surfaces={{{0,0,width,height}},{{-340*16,-200*16,680,400}}};
+        group.passes.emplace_back(author_data::Clear{1,{}});
+        group.passes.emplace_back(author_data::HseDraw{1,std::make_shared<const source::Pose>(*pose),{},400,author_data::Material{},0,{}});
+        const std::array<gpu::EffectTarget,2> targets{{
+            {screen.view,depth.view,nullptr,width,height,999},
+            {field.view,field_depth.view,retained,width,height,999}}};
+        const std::array<gpu::EffectImage,3> images{{{3805,material[0].group()},
+            {3806,material[1].group()},{3808,material[2].group()}}};
+        for (unsigned j=0;j<images.size();++j) {
+            auto indexed=source::tim8(read(paths[3+j])); assert(indexed);
+            group.images.push_back({images[j].ordinal,std::make_shared<source::IndexedImage>(std::move(*indexed))});
+        }
+        author_data::SurfaceDraw wave;
+        wave.source=1;
+        wave.scissor=author_data::Scissor{1,1,width-2,height-2};
+        for (const auto &s:strips) {
+            const auto point=[](float x,float y,float u,float v) -> author_data::SpriteVertex {
+                return {int(std::round(x*16)),int(std::round(y*16)),300,
+                    int(std::round(u*16*680)),int(std::round(v*16*400))};
+            };
+            wave.sprites.push_back({{point(s.x0,s.y0,s.u0,s.v0),point(s.x1,s.y1,s.u1,s.v1)},false});
+        }
+        group.passes.emplace_back(wave);
+        auto prepared=gpu::SceneRenderer::compile(group,targets,images,trig);
+        assert(prepared);
+        gpu::SceneRenderer resident(device,queue);
+        assert(resident.prepare_instances(*prepared,p.materials()));
+        const gpu::ScenePass clear{{screen.view,depth.view,At1HalLoadOp_Clear,{0,0,0,0}}, {}};
+        const auto from_group=render_scene(device,queue,p,screen,prepared->vertices,std::span(&clear,1),&*prepared);
+        const auto compiled_coverage=std::count_if(from_group.begin(),from_group.end(),[](Color c){return c[3]!=0;});
+        assert(std::abs(compiled_coverage-warped)<20);
+        for (unsigned x=0;x<width;++x) assert(from_group[x][3]==0 && from_group[(height-1)*width+x][3]==0);
+        auto wide_targets=targets;
+        wide_targets[0].x_scale=.75f;
+        auto wide=gpu::SceneRenderer::compile(group,wide_targets,images,trig);
+        assert(wide&&resident.prepare_instances(*wide,p.materials()));
+        const auto wide_pixels=render_scene(device,queue,p,screen,wide->vertices,std::span(&clear,1),&*wide);
+        const auto wide_coverage=std::count_if(wide_pixels.begin(),wide_pixels.end(),[](Color c){return c[3]!=0;});
+        assert(wide_coverage>0&&wide_coverage<compiled_coverage);
+        for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width/8;++x)
+            assert(wide_pixels[y*width+x][3]==0&&wide_pixels[y*width+width-1-x][3]==0);
+        const auto draw_effect=[&](source::Opacity opacity) {
+            return render_scene(device,queue,p,screen,prepared->vertices,std::span(&clear,1),nullptr,
+                [&](At1HalEncoder e) { assert(effects.record(e,group,targets[0],opacity,trig)); });
+        };
+        const auto owned=draw_effect({0,255,255});
+        assert(std::count_if(owned.begin(),owned.end(),[](Color c){return c[3]!=0;})>100);
+        // Keep the prepared packet across a cache replacement and a different
+        // temporary extent. Neither may retarget it or invalidate its atlas.
+        auto retained_work=effects.prepare(group,targets[0],{0,255,255},trig);
+        assert(retained_work);
+        auto other=group;
+        other.surfaces[1].clip.width/=2;
+        other.surfaces[1].clip.height/=2;
+        for (auto &sprite:std::get<author_data::SurfaceDraw>(other.passes.back()).sprites)
+            for (auto &v:sprite.vertices) v.u16/=2,v.v16/=2;
+        assert(effects.prepare(other,targets[0],{0,0,0},trig));
+        const auto delayed=render_scene(device,queue,p,screen,prepared->vertices,std::span(&clear,1),nullptr,
+            [&](At1HalEncoder e) { assert(effects.record(e,*retained_work)); });
+        assert(delayed==owned);
+        effects.reset();
+        assert(effects.init(device,queue,gpu::NearDepth::large));
+        const auto refused=render_scene(device,queue,p,screen,prepared->vertices,std::span(&clear,1),nullptr,
+            [&](At1HalEncoder e) { assert(!effects.record(e,*retained_work)); });
+        assert(std::ranges::all_of(refused,[](Color c){return c[3]==0;}));
+        const auto hidden=draw_effect({0,0,0});
+        assert(std::ranges::all_of(hidden,[](Color c){return c[3]==0;}));
+        assert(draw_effect({0,255,255})==owned);
+        std::swap(group.passes.front(),group.passes.back());
+        assert(!gpu::SceneRenderer::compile(group,targets,images,trig)); // read before producer
+
+        // Borrow an existing scene's color/depth without clearing either of
+        // them. Deliberately draw the occluding geometry before the effect.
+        const auto hit=std::find_if(out.begin(),out.end(),[](Color c){return c[3]!=0 && c!=green;});
+        assert(hit!=out.end());
+        const unsigned index=hit-out.begin(), x=index%width, y=index/width;
+        const unsigned cover_first=vertices.size();
+        quad(vertices,x,y,x+1,y+1,0.9f);
+        const std::array<gpu::Draw,1> cover{{{occluder.group(),cover_first,6,gpu::Paint::solid}}};
+        const std::array<gpu::ScenePass,3> layered{{{source_pass,parts},
+            {{screen.view,depth.view,At1HalLoadOp_Clear,{0,0,0,0}},cover},
+            {{screen.view,depth.view,At1HalLoadOp_Load},composite}}};
+        const auto image=render_scene(device,queue,p,screen,vertices,layered);
+        assert(image[index]==green);
+        for (unsigned j=0;j<image.size();++j) if (j!=index) assert(image[j]==out[j]);
+
+        std::cout<<"retail HSE: parts="<<quads.size()<<" source_coverage="<<coverage
+                 <<" wave_coverage="<<warped<<'\n';
+        last=out;
+    }
+    at1HalBindGroupRelease(retained);
+}
+} // namespace
+
+int main(int argc,char **argv) {
+    assert(argc==1 || argc==7);
+    const auto context=at1HalCreateContext(nullptr);assert(context);
+    auto options=AT1_HAL_ADAPTER_OPTIONS_INIT;options.backendType=At1HalBackendType_Vulkan;
+    const auto adapter=at1HalSelectAdapter(context,&options);assert(adapter);
+    auto info=AT1_HAL_ADAPTER_INFO_INIT;
+    assert(at1HalAdapterGetInfo(adapter,&info)==At1HalStatus_Success);
+    std::cout<<"adapter "<<std::string_view(info.device.data,info.device.length)<<'\n';
+    at1HalAdapterInfoFreeMembers(info);
+    std::atomic_uint errors{};
+    auto descriptor=AT1_HAL_DEVICE_DESCRIPTOR_INIT;
+    descriptor.uncapturedErrorCallbackInfo.userdata1=&errors;
+    descriptor.uncapturedErrorCallbackInfo.callback=[](const At1HalDevice*,At1HalErrorType,At1HalStringView text,void *p) {
+        ++*static_cast<std::atomic_uint*>(p);std::cerr.write(text.data,text.length)<<'\n';
+    };
+    const auto device=at1HalOpenDevice(adapter,&descriptor);assert(device);
+    const auto queue=at1HalDeviceGetQueue(device);assert(queue);
+    target_leases(device,queue);
+    if(argc==7)retail_effect(device,queue,argv+1);
+    at1HalDevicePoll(device,true,nullptr);assert(!errors.load());
+    at1HalQueueRelease(queue);at1HalDeviceRelease(device);
+    at1HalAdapterRelease(adapter);at1HalContextRelease(context);
+}

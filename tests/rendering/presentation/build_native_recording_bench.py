@@ -48,8 +48,8 @@ def main():
     binary = output / 'recording-bench'
     subprocess.run([args.compiler, *flags, '-c', SOURCE, '-o', obj], check=True, timeout=300)
     names = ('at1_hd_textures', 'authored_painter', 'boundaries', 'hse_geometry', 'material_pipeline',
-             'motion_presenter', 'scene_motion', 'scene_renderer', 'shaders', 'texture_resource_manager',
-             'wgpu_effect', 'wgpu_scene', 'wgpu_scene_playback')
+             'visual_scene', 'scene_renderer', 'shaders', 'texture_resource_manager',
+             'wgpu_effect', 'wgpu_scene')
     support = [(objects / (name + '.o')).resolve(strict=True) for name in names]
     subprocess.run([args.compiler, obj, *support, '-Wl,--gc-sections',
                     *['-Wl,--wrap=' + name for name in WRAPS], '-pthread', library,
