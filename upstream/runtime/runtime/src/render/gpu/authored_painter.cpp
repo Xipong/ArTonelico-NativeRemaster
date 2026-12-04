@@ -13,7 +13,7 @@ bool authored_scene_init(At1HalDevice device,At1HalQueue queue) {
 }
 ::at1::wgpu_scene::EffectRenderer &visual_effect_renderer() noexcept { return authored_renderer; }
 void authored_scene_device_reset() {
-    scene_visual_capture(false);
+    scene_visual_reset();
     authored_renderer.reset();
 }
 

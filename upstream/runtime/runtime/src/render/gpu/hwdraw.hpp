@@ -303,10 +303,8 @@ struct VisualPublication {
     ::at1::wgpu_scene::VisualTarget::Lease target;
     ::at1::wgpu_scene::VisualScene::Lease scene;
 };
-// Render owner only. Capture never changes canonical draw admission, and
-// defaults to off. A seal is consumable once, after its command is recorded.
-void scene_visual_capture(bool enabled) noexcept;
-bool scene_visual_capturing() noexcept;
+// Visual evaluation is always active. Reset only at an owner/device boundary.
+void scene_visual_reset() noexcept;
 void scene_visual_audit(std::uint64_t picture) noexcept;
 [[nodiscard]] std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout) noexcept;
 // This is the encoder callback width, not the per-submit admission limit.
@@ -324,6 +322,9 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
                   const ::at1::effect_author::Group *recipe=nullptr,
                   std::shared_ptr<const ::at1::wgpu_scene::EffectRenderer::Recording> resident={});
 bool scene_pending();
+// True only if this prepared source update encoded resource work. CPU-only
+// scene publication requires no GPU submission. Query before scene_submitted.
+bool scene_encoded_work() noexcept;
 std::size_t pending_world_draws();
 bool scene_before(std::uint32_t command);
 // Borrow mutable native party parameters only during synchronous preparation.
