@@ -157,11 +157,9 @@ def compile_presentation_fixture(source: str, out: Path, name: str, support=None
 def run_presentation_case(binary: Path, mode: int, *args, depth=None):
     env = os.environ.copy()
     for key in ('PS2_PRESENT_FAKE', 'PS2_PRESENT_LOG', 'PS2_HITCH_LOG',
-                'AT1_GPU_SUBMISSION_DEPTH_QA', 'AT1_VULKAN_SOURCE_LEAD_QA'):
+                'AT1_GPU_SUBMISSION_DEPTH_QA'):
         env.pop(key, None)
     env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
-    if args == ('clocked-early-originals',):
-        env['AT1_VULKAN_SOURCE_LEAD_QA'] = '1'
     if depth is not None:
         env['AT1_GPU_SUBMISSION_DEPTH_QA'] = str(depth)
     try:
@@ -238,11 +236,6 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         proc = self.run_case(self.binary, 0, 'clocked-originals-win32-vulkan')
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('clocked Win32 Vulkan FIFO: acquire delay preserves all three source turns PASS', proc.stdout)
-
-    def test_early_clocked_originals_preserve_the_ee_gate_and_exact_ack(self):
-        proc = self.run_case(self.binary, 0, 'clocked-early-originals')
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn('bounded early original: one admission, exact ACK and unchanged EE edge PASS', proc.stdout)
 
     def test_device_loss_during_worker_acquire_fails_its_exact_source(self):
         proc = self.run_case(self.binary, 0, 'vulkan-fifo-acquire-device-lost')

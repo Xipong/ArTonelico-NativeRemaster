@@ -449,17 +449,15 @@ bool clocked_original(const RetainedPicture &picture) {
     return timing.epoch && g_scheduled_window_visible && host_presentation::source_edge.original_clocked() &&
         timing.epoch==host_presentation::source_edge.timing_epoch();
 }
-PresentationClock::duration original_surface_lead(const RetainedPicture &picture);
 PresentationClock::time_point original_surface_deadline(const RetainedPicture &picture) {
     const auto &timing=picture.original_timing;
-    return host_presentation::boundary.original_deadline(timing.deadline,timing.nominal_period,timing.epoch,
-                                                         original_surface_lead(picture));
+    return host_presentation::boundary.original_deadline(timing.deadline,timing.nominal_period,timing.epoch);
 }
 bool begin_source_surface(const RetainedPicture &picture,bool original) {
     if (!original) return host_presentation::begin();
     const auto &timing=picture.original_timing;
     return host_presentation::boundary.begin_original(timing.deadline,timing.nominal_period,timing.epoch,
-                                                      PresentationClock::now(),original_surface_lead(picture));
+                                                      PresentationClock::now());
 }
 // The overlay (overlay.hpp): the quick menu's panel, drawn over the game's picture in the present pass with alpha blending. Its pixels
 // sit in a storage buffer like everything else here (no texture: the same code on every native backend).
@@ -3927,26 +3925,7 @@ bool can_start_retained_acquire(const RetainedAcquire::Key &key) {
         !g_present_capture.armed() && !g_overlay.on && !ps2::hitch::on() && plain_acquire;
 }
 
-// One admission clock for both the acquire worker and the present owner.
-// Unlike the archived prefetch trial, there is no second acquire lead.
-// Keep the policy opt-in because composed and independent flip had opposite
-// latency results. A quarter of the source period is a bound, not a display
-// refresh estimate. Only a sealed source with a clock-only EE wait may use it.
-PresentationClock::duration original_surface_lead(const RetainedPicture &picture) {
-    static const bool enabled=[] {
-        const auto *v=std::getenv("AT1_VULKAN_SOURCE_LEAD_QA");
-        return v && std::strcmp(v,"1")==0;
-    }();
-    const auto &timing=picture.original_timing;
-    if (!enabled || !timing.clock_only_wait || timing.playout_ticks || !clocked_original(picture) ||
-        host_presentation::interpolation_hz() || !g_surface || !g_surface_width || !g_surface_height ||
-        g_delayed_count || g_present_inflight.load(std::memory_order_acquire) ||
-        g_device_lost.load(std::memory_order_acquire) || !picture.source_viewport_matches ||
-        !picture.texture_scene || retained_acquire.needs_configuration()) return {};
-    const auto key=retained_acquire_key(picture,true);
-    if (key.token!=picture.pointer_source || !can_start_retained_acquire(key)) return {};
-    return timing.nominal_period/4;
-}
+
 }
 
 void configure_surface() {
@@ -4481,7 +4460,7 @@ bool present(const DisplaySource &src, scene_source::Frame publication, int aspe
     g_picture.source_viewport_matches = requested_wide == widescreen &&
         (!widescreen || !next_scene_aspect || g_picture.aspect == ::at1::camera::requested_aspect());
     post::drain(); // a flush above may itself have passed new commands to the worker
-    std::memcpy(post::g_blit, blit, sizeof blit);  // written by the next submit (its job with the submit thread), before the frame's other writes
+    std::memcpy(post::g_blit, blit, sizeof blit);  // uploaded by the render owner before recording its reader
     post::g_blit_pending = true;
     g_picture.available = true;
     g_picture.frame = frame;
@@ -5495,10 +5474,7 @@ PresentationClock::time_point scheduled_source_deadline() {
         // The global cadence now belongs to the next admission. Keep the
         // current drawable eligible at the deadline it already claimed.
         if (retained_acquire.active() && retained_acquire.key()==retained_acquire_key(picture,true)) {
-            const auto admitted=retained_acquire.source_cap();
-            if (admitted<picture.original_timing.deadline && original_surface_lead(picture)==PresentationClock::duration{})
-                return picture.original_timing.deadline;
-            return admitted;
+            return retained_acquire.source_cap();
         }
         return original_surface_deadline(picture);
     }
