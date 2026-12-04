@@ -935,6 +935,12 @@ struct ApronWorldOwner {
     }
 };
 
+// A sealed bank carries a visual owner, not necessarily rasterized pixels.
+void resolve_apron_pixels() {
+    need(bool(hw::scene_read_surface(fixture_color)),"request the sealed apron color/depth");
+    submit();
+}
+
 void complete_motion_regression() {
     namespace a=::at1::effect_author;
     namespace s=::at1::vulkan_scene;
@@ -992,6 +998,7 @@ void complete_motion_regression() {
         need(!hw::take_visual_scene(token,layout,apron_time(token)),"scene publication reused after consumption");
         if(visual)need(visual->target && visual->scene && visual->target->color()==canonical.color,
                        "scene publication does not own the sealed color");
+        if(visual)resolve_apron_pixels();
         hw::scene_extent(w,h,w,h);
         return visual;
     };
@@ -1549,6 +1556,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         ApronDepthProbe probe;
         submit();
         auto pose=hw::take_visual_scene(token,layout,apron_time(token));
+        resolve_apron_pixels();
         const auto depth=probe.read(depth_view,w,h);
         hw::scene_extent(w,h,w,h,true,x_scale);
         return std::tuple{std::move(target),std::move(pose),depth};
@@ -1886,6 +1894,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
         auto motion=hw::take_visual_scene(token,layout,apron_time(token));
         need(bool(motion)==bool(name) && (!motion || motion->scene),
              "actor motion endpoint retention");
+        resolve_apron_pixels();
         auto pixels=read_color(seal.color);
         hw::scene_extent(w,h,w,h);
         return std::pair{std::move(motion),std::move(pixels)};
