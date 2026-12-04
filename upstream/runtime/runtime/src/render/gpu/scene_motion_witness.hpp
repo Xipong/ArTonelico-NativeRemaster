@@ -6,7 +6,7 @@
 namespace ps2::renderer::gpu {
 // Optional one-shot readback of the exact three native targets. The caller
 // puts the copies in the selected interior blit, then acknowledges only a
-// successful SurfacePresent. Mapping and file I/O wait until route shutdown.
+// successful SurfacePresent. Readback and file I/O wait until route shutdown.
 class SceneMotionWitness {
 public:
     explicit SceneMotionWitness(std::string_view range) noexcept {
@@ -54,12 +54,14 @@ public:
         before_=before; after_=after; ordinal_=ordinal; numerator_=numerator; denominator_=denominator; hud_=hud; held_hud_=held_hud;
         return true;
     } catch (...) { discard(); return false; }
-    void presented(At1HalStatus status) noexcept { shown_=device_ && status==At1HalStatus_Success; }
+    void presented(At1HalStatus status,At1HalSubmissionIndex submission) noexcept {
+        submission_=submission;shown_=device_ && submission && status==At1HalStatus_Success;
+    }
     void finish(At1HalDevice current) noexcept try {
         if (!shown_ || !device_ || current!=device_) { discard(); return; }
         const auto directory=ps2::os::path(directory_);
         if (!ps2::os::path_without_links(directory)) { discard(); return; }
-        for (auto &image:capture_) if (!image.complete(device_,true)) { discard(); return; }
+        for (auto &image:capture_) if (!image.complete(device_,submission_,true)) { discard(); return; }
         // Published last: absence of a complete receipt means no valid triple.
         if (auto *file=ps2::os::open(ps2::os::utf8(directory / "motion-witness.json"),"wbx")) {
             std::fprintf(file,"{\"format\":\"at1-motion-witness-v1\",\"left\":%llu,\"right\":%llu,"
@@ -77,7 +79,7 @@ public:
     SceneMotionWitness &operator=(const SceneMotionWitness &)=delete;
 private:
     void discard() noexcept {
-        for (auto &image:capture_) image.complete(device_,false);
+        for (auto &image:capture_) image.complete(device_,0,false);
         if (device_) at1HalDeviceRelease(device_);
         device_=nullptr; shown_=false;
     }
@@ -85,6 +87,7 @@ private:
     std::string directory_;
     std::array<present_capture::Capture,3> capture_;
     At1HalDevice device_{};
+    At1HalSubmissionIndex submission_{};
     std::uint64_t first_{},last_{},before_{},after_{};
     std::int64_t numerator_{},denominator_{};
     unsigned ordinal_{},width_{},height_{};

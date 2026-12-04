@@ -155,9 +155,9 @@ int main(int argc, char **argv) {
             at1HalRenderPassRelease(render);
             if (capture.armed()) capture.encode(device, encoder, image.texture, frame, blit, limits.maxBufferSize);
             auto cmd = at1HalEncoderFinish(encoder, nullptr);
-            at1HalSubmit(queue, 1, &cmd);
+            const auto submission=at1HalSubmit(device, 1, &cmd);
             require(at1HalSurfacePresent(surface) == At1HalStatus_Success, "present");
-            if (capture.pending()) capture.complete(device, frame != 43); // explicit rejected-publication control
+            if (capture.pending()) capture.complete(device, submission, frame != 43); // explicit rejected-publication control
             at1HalCommandBufferRelease(cmd); at1HalEncoderRelease(encoder);
             at1HalTextureViewRelease(view); at1HalTextureRelease(image.texture);
         }

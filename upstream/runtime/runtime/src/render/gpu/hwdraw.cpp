@@ -93,7 +93,6 @@ struct Tally {
 struct State {
     std::mutex m;  // pipelines are made on a worker thread
     Tally tex, buf, grp, rpipe, enc, rp, cp;
-    std::atomic<std::uint64_t> submits{0}, done{0};  // queue submits, and how many of them the card has finished (an OnSubmittedWorkDone callback per submit)
     std::uint64_t upload_bytes = 0;                  // bytes the card path wrote with at1HalQueueWriteBuffer (vertices, setups, parameters) since the last line
     std::uint64_t max_inflight = 0;                  // the most submits waiting for the card at the end of any submit since the last line
     std::uint64_t sub_passes = 0, max_passes = 0;    // the card path's render and compute passes in this submit, and the most in any one submit since the last line
@@ -5548,7 +5547,7 @@ bool scene_world_uv_resolve(std::span<const std::shared_ptr<scene_source::WorldU
     if(LV.ctx.drain_pending_submit)LV.ctx.drain_pending_submit();
     auto descriptor=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
     descriptor.label=sv("native UV save state");descriptor.size=output.size_bytes();
-    descriptor.usage=At1HalBufferUsage_CopyDst|At1HalBufferUsage_MapRead;
+    descriptor.usage=At1HalBufferUsage_CopyDst;descriptor.memory=At1HalMemory_Readback;
     const SceneBuffer readback(memlog::new_buffer(LV.ctx.device,&descriptor),memlog::del_buffer);
     if(!readback)return false;
     auto encoder_descriptor=AT1_HAL_COMMAND_ENCODER_DESCRIPTOR_INIT;
@@ -5565,21 +5564,13 @@ bool scene_world_uv_resolve(std::span<const std::shared_ptr<scene_source::WorldU
     const auto command=at1HalEncoderFinish(encoder,&command_descriptor);
     at1HalEncoderRelease(encoder);
     if(!command)return false;
-    at1HalSubmit(LV.ctx.queue,1,&command);at1HalCommandBufferRelease(command);
-    struct Mapped {std::atomic<bool> done{};bool success{};} mapped;
-    auto callback=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-    callback.userdata1=&mapped;
-    callback.callback=[](At1HalMapAsyncStatus status,At1HalStringView,void *user) {
-        auto &state=*static_cast<Mapped *>(user);state.success=status==At1HalMapAsyncStatus_Success;
-        state.done.store(true,std::memory_order_release);
-    };
-    at1HalBufferMapAsync(readback.get(),At1HalMapMode_Read,0,output.size_bytes(),callback);
-    while(!mapped.done.load(std::memory_order_acquire))at1HalDevicePoll(LV.ctx.device,true,nullptr);
-    if(!mapped.success)return false;
-    const auto *data=at1HalBufferGetConstMappedRange(readback.get(),0,output.size_bytes());
-    if(data)std::memcpy(output.data(),data,output.size_bytes());
-    at1HalBufferUnmap(readback.get());
-    return data!=nullptr;
+    const auto submission=at1HalSubmit(LV.ctx.device,1,&command);
+    at1HalCommandBufferRelease(command);
+    if(!submission || !at1HalDevicePoll(LV.ctx.device,true,&submission) ||
+       !at1HalBufferInvalidate(readback.get(),0,output.size_bytes()))return false;
+    const auto *data=at1HalBufferHostPointer(readback.get());
+    std::memcpy(output.data(),data,output.size_bytes());
+    return true;
 } catch(const std::exception &error) {
     std::fprintf(stderr,"[native UV] save failed: %s\n",error.what());return false;
 }
@@ -10015,14 +10006,13 @@ std::vector<HeldFieldWave> plan_held_fields(std::span<const OrderedSceneFrame::A
 OrderedSceneFrame::Buffer upload_scene_range(At1HalDevice device,At1HalEncoder encoder,
         std::span<const std::byte> data,At1HalBufferUsage usage) {
     auto d=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
-    d.usage=At1HalBufferUsage_MapWrite|At1HalBufferUsage_CopySrc;
-    d.size=data.size_bytes(); d.mappedAtCreation=true;
+    d.usage=At1HalBufferUsage_CopySrc;d.memory=At1HalMemory_Upload;
+    d.size=data.size_bytes();
     const auto staging=OrderedSceneFrame::Buffer(at1HalDeviceCreateBuffer(device,&d),at1HalBufferRelease);
     if (!staging) return {};
-    const auto dst=at1HalBufferGetMappedRange(staging.get(),0,d.size);
-    if (!dst) return {};
-    std::memcpy(dst,data.data(),d.size); at1HalBufferUnmap(staging.get());
-    d.usage=usage|At1HalBufferUsage_CopyDst; d.mappedAtCreation=false;
+    const auto dst=at1HalBufferHostPointer(staging.get());
+    std::memcpy(dst,data.data(),d.size); at1HalBufferFlush(staging.get(),0,d.size);
+    d.usage=usage|At1HalBufferUsage_CopyDst; d.memory=At1HalMemory_Device;
     const auto buffer=OrderedSceneFrame::Buffer(at1HalDeviceCreateBuffer(device,&d),at1HalBufferRelease);
     if (buffer) at1HalEncoderCopyBufferToBuffer(encoder,staging.get(),0,buffer.get(),0,d.size);
     return buffer;
@@ -12204,14 +12194,12 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     LV.ctx={};
 }
 
-void memlog_report(void *device, void *queue, std::uint64_t frame) {
+void memlog_report(At1HalDevice device, At1HalSubmissionIndex submitted, std::uint64_t frame) {
     using namespace live;
-    if (queue) {  // one callback per submit: submits minus callbacks is how far the card is behind
-        At1HalQueueWorkDoneCallbackInfo cb = AT1_HAL_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
-        cb.callback = [](At1HalQueueWorkDoneStatus, At1HalStringView, void *) { memlog::S.done.fetch_add(1); };
-        at1HalQueueOnSubmittedWorkDone(static_cast<At1HalDevice>(queue), cb);
-        const std::uint64_t sub = memlog::S.submits.fetch_add(1) + 1, done = memlog::S.done.load();
-        if (sub > done) memlog::S.max_inflight = std::max(memlog::S.max_inflight, sub - done);
+    const auto completed=at1HalDeviceGetCompletedSubmissionIndex(device);
+    const auto inflight=submitted-std::min(submitted,completed);
+    if (submitted) {
+        memlog::S.max_inflight=std::max(memlog::S.max_inflight,inflight);
         memlog::S.max_passes = std::max(memlog::S.max_passes, memlog::S.sub_passes);
         memlog::S.max_upload = std::max(memlog::S.max_upload, memlog::S.sub_upload);
         memlog::S.sub_passes = memlog::S.sub_upload = 0;
@@ -12239,7 +12227,7 @@ void memlog_report(void *device, void *queue, std::uint64_t frame) {
                  " rss_anon=%.1f rss_file=%.1f rss_shmem=%.1f commit=%.1f upload_mb=%.1f threads=%ld submits=%llu inflight=%llu max_inflight=%llu w_buf=%llu w_tex=%llu w_view=%llu w_bg=%llu w_rpipe=%llu w_cpipe=%llu w_enc=%llu w_shader=%llu w_layout=%llu w_playout=%llu w_query=%llu",
                  ull(frame), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), memlog::resident_mb(), ull(tex.made - tex.freed), mb(tex_live), ull(buf.made - buf.freed), mb(buf_live),
                  ull(grp.made - grp.freed), ull(rpipe.made - rpipe.freed), ull(tex.made - p_tex.made), ull(buf.made - p_buf.made), ull(grp.made - p_grp.made), ull(rpipe.made - p_rpipe.made),
-                 ull(enc.made - p_enc.made), ull(rp.made - p_rp.made), ull(cp.made - p_cp.made), sp.anon, sp.file, sp.shmem, sp.commit, mb(memlog::S.upload_bytes), sp.threads, ull(memlog::S.submits.load()), ull(memlog::S.submits.load() - memlog::S.done.load()), ull(memlog::S.max_inflight), ull(counts.buffers), ull(counts.textures),
+                 ull(enc.made - p_enc.made), ull(rp.made - p_rp.made), ull(cp.made - p_cp.made), sp.anon, sp.file, sp.shmem, sp.commit, mb(memlog::S.upload_bytes), sp.threads, ull(submitted), ull(inflight), ull(memlog::S.max_inflight), ull(counts.buffers), ull(counts.textures),
                  ull(counts.textureViews), ull(counts.bindGroups), ull(counts.renderPipelines), ull(counts.computePipelines),
                  ull(counts.encoders), ull(counts.shaderModules), ull(counts.bindGroupLayouts), ull(counts.pipelineLayouts), ull(counts.querySets));
     std::fprintf(stderr, " scene_retired=%zu scene_pipes=%zu scene_shadow_mb=%.1f max_passes=%llu max_upload_mb=%.1f\n",

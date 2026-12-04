@@ -1382,7 +1382,7 @@ struct LiveSubmissions {
         }
         if (step.tail.begin != tail_trace::Clock::time_point{})
             tail_trace::event("submission-index",frame,fence,epoch,step.tail.begin,tail_trace::Clock::now());
-        if (tail_trace::range().first) [[unlikely]] draw_trace::pending().submit(batch);
+        if (tail_trace::range().first) [[unlikely]] draw_trace::pending().submit(g_device,fence,batch);
         last=fence;
         g_window_payload_pool.submitted(fence);
         if (motion_seal) { seal_frame=motion_seal; seal_index=fence; seal_produced=host_presentation::Clock::now(); }
@@ -1440,7 +1440,7 @@ void run(Job &j) {
     }
     require_live_device();
     const auto frontier_queue = j.frontier_frame ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
-    g_live_submissions.submit(cmd, j.trace_route, j.trace_frame, j.trace_commands, j.motion_seal);
+    const auto submission=g_live_submissions.submit(cmd, j.trace_route, j.trace_frame, j.trace_commands, j.motion_seal);
     const auto frontier_end = j.frontier_frame ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     j.motion_seal=0;
 
@@ -1461,7 +1461,7 @@ void run(Job &j) {
         }
         const bool shown=require_presented(status, j.trace_route, j.present_frame);
         acknowledge_present(j.present_frame,shown,j.window_receipts,j.source_viewport_matches,j.side_balloon,j.pointer_geometry);
-        if (g_present_capture.pending()) g_present_capture.complete(g_device, shown);
+        if (g_present_capture.pending()) g_present_capture.complete(g_device, submission, shown);
         at1HalTextureViewRelease(j.view);
         at1HalTextureRelease(j.texture);
 
@@ -2157,7 +2157,7 @@ void submit_retained_picture(At1HalTextureView view,std::uint64_t frame,const Re
         at1HalCommandBufferRelease(cmd);
         at1HalEncoderRelease(enc);
     }
-    hw::memlog_tick(g_device, g_device, frame_count());
+    hw::memlog_tick(g_device, g_live_submissions.last, frame_count());
     // The inline caller polls after completing the acquired surface image.
 }
 
@@ -2367,7 +2367,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
 
     if (wt::g_on) --wt::g_calls[wt::kSubmit];
     if (card_work) hw::scene_submitted();
-    hw::memlog_tick(g_device, g_device, frame_count());  // PS2_GPU_MEMLOG=<n>
+    hw::memlog_tick(g_device, g_live_submissions.last, frame_count());  // PS2_GPU_MEMLOG=<n>
     if (!present_view) {
         wt::Scope s(wt::kPoll);
         g_live_submissions.poll();
@@ -3756,12 +3756,10 @@ void wait_idle() {
     flush_all();
     submit();
     post::drain();
-    bool done = false;
-    At1HalQueueWorkDoneCallbackInfo cb = AT1_HAL_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
-    cb.callback = [](At1HalQueueWorkDoneStatus, At1HalStringView, void *flag) { *static_cast<bool *>(flag) = true; };
-    cb.userdata1 = &done;
-    at1HalQueueOnSubmittedWorkDone(g_device, cb);
-    wait_until(done);
+    const auto submission=g_live_submissions.last;
+    if (submission) at1HalDevicePoll(g_device,true,&submission);
+    require_live_device();
+    g_live_submissions.collect();
 }
 
 #include "native_surface_capture.inc"
@@ -4703,7 +4701,7 @@ bool present(const DisplaySource &src, scene_source::Frame publication, int aspe
         }
         const bool shown=require_presented(status, "source-surface", frame);
         acknowledge_present(token,shown,g_encoded_window_receipts,g_picture.source_viewport_matches,g_picture.side_balloon,g_picture.pointer_geometry);
-        if (g_present_capture.pending()) g_present_capture.complete(g_device, shown);
+        if (g_present_capture.pending()) g_present_capture.complete(g_device, g_live_submissions.last, shown);
         ps2::hitch::enter_present_stage(nullptr);
         if (log.on) log.lap(log.present);
         if (const double ms = std::chrono::duration<double, std::milli>(PresentLog::Clock::now() - submit_from).count(); ms > kSlowMs) {
@@ -5318,7 +5316,7 @@ PictureAdmission present_retained(bool handoff_idle, const AcquiredDrawable *acq
     }
     const bool shown=require_presented(status, "retained", picture.frame);
     acknowledge_present(frame,shown,g_encoded_window_receipts,picture.source_viewport_matches,picture.side_balloon,picture.pointer_geometry);
-    if (g_present_capture.pending()) g_present_capture.complete(g_device, shown);
+    if (g_present_capture.pending()) g_present_capture.complete(g_device, g_live_submissions.last, shown);
     at1HalTextureViewRelease(target);
     at1HalTextureRelease(st.texture);
     poll_finished_present<true>();
@@ -5489,7 +5487,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
     if (!require_presented(result,"motion-blit",pair.after)) {
         host_presentation::completed(false,0);
         at1::window_ui::commit_presented(receipts,false);
-        if (sampled) motion_witness().presented(result);
+        if (sampled) motion_witness().presented(result,index);
         at1HalTextureViewRelease(view);
         at1HalTextureRelease(drawable.texture);
         poll_finished_present<true>();
@@ -5511,7 +5509,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
             native_pointer_source_frame(left.pointer_source),fresh || use_last,visible_ui,world_right);
     }
     host_presentation::completed(true,0); // host present count only, never a world source receipt
-    if (sampled) motion_witness().presented(result);
+    if (sampled) motion_witness().presented(result,index);
     at1HalTextureViewRelease(view);
     at1HalTextureRelease(drawable.texture);
     if (fresh) {
@@ -5708,7 +5706,7 @@ static void shutdown_native(bool process_exit) noexcept {
     g_capture_readback.reset();
     g_layered_ink={};
     reset_batch();
-    if (g_present_capture.pending()) g_present_capture.complete(g_device,false);
+    if (g_present_capture.pending()) g_present_capture.complete(g_device,0,false);
     g_present_capture.discard_all("renderer stopped");
     hw::authored_scene_device_reset();
     hw::scene_shutdown(!process_exit);

@@ -1132,7 +1132,7 @@ void authored_motion_slots(At1HalDevice device,At1HalDevice queue) {
             if (sampled) {
                 // Offscreen: mock only the presentation receipt, not the
                 // real rendered targets or GPU copies.
-                witness.presented(At1HalStatus_Success);
+                witness.presented(At1HalStatus_Success,last_reader.index);
                 witness.finish(device);
             }
 #endif

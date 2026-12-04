@@ -339,8 +339,8 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto,
 void scene_submitted();
 
 extern bool g_memlog;
-void memlog_report(void *device, void *queue, std::uint64_t frame);
-inline void memlog_tick(void *device, void *queue, std::uint64_t frame) {
-    if (g_memlog) memlog_report(device, queue, frame);
+void memlog_report(At1HalDevice device, At1HalSubmissionIndex submitted, std::uint64_t frame);
+inline void memlog_tick(At1HalDevice device, At1HalSubmissionIndex submitted, std::uint64_t frame) {
+    if (g_memlog) memlog_report(device, submitted, frame);
 }
 }

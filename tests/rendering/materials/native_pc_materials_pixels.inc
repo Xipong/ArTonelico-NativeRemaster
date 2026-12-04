@@ -25,25 +25,19 @@ struct Recipe {
     scene_source::WorldDraw source;
 };
 
+At1HalSubmissionIndex last_submission{};
 void submit(At1HalEncoder encoder) {
     flush_world_parameters();
     const auto command=draw_trace::finish(encoder);
     need(command,"finish PC material frame");
-    need(at1HalSubmit(g_device,1,&command)!=0,"submit PC material frame");
-    if(tail_trace::range().first)draw_trace::pending().submit(std::span(&command,1));
+    last_submission=at1HalSubmit(g_device,1,&command);
+    need(last_submission!=0,"submit PC material frame");
+    if(tail_trace::range().first)draw_trace::pending().submit(g_device,last_submission,std::span(&command,1));
     at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
     hw::scene_submitted();
 }
 void fence() {
-    std::atomic_int done{};
-    auto callback=AT1_HAL_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
-    callback.userdata1=&done;
-    callback.callback=[](At1HalQueueWorkDoneStatus status,At1HalStringView,void *data) {
-        *static_cast<std::atomic_int *>(data)=status==At1HalQueueWorkDoneStatus_Success?1:-1;
-    };
-    at1HalQueueOnSubmittedWorkDone(g_device,callback);
-    while(!done)at1HalDevicePoll(g_device,true,nullptr);
-    need(done==1,"PC material queue completed");
+    need(last_submission && at1HalDevicePoll(g_device,true,&last_submission),"PC material submission completed");
 }
 void clear(At1HalEncoder encoder,live::Gen &target,unsigned color=background) {
     std::array<At1HalRenderPassColorAttachment,2> colors{

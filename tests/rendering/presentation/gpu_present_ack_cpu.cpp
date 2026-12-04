@@ -164,7 +164,7 @@ std::uint64_t scene_encounter_field(std::uint64_t bank) {
     return bank==fake::encounter_target ? fake::encounter_field : 0;
 }
 void scene_submitted() { std::abort(); }
-void memlog_report(void *, void *, std::uint64_t) { std::abort(); }
+void memlog_report(At1HalDevice, At1HalSubmissionIndex, std::uint64_t) { std::abort(); }
 }
 namespace ps2::renderer { std::uint64_t input_source_frame() noexcept {return 1;} }
 namespace ps2 {
@@ -332,8 +332,8 @@ At1HalSubmissionIndex at1HalSubmit(At1HalDevice, std::size_t count, const At1Hal
 }
 void at1HalCommandBufferRelease(At1HalCommandBuffer) {}
 void at1HalEncoderRelease(At1HalEncoder) {}
-void at1HalQueueOnSubmittedWorkDone(At1HalDevice, At1HalQueueWorkDoneCallbackInfo callback) {
-    fake::completion.push_back({At1HalSubmissionIndex(fake::submissions),callback});
+void at1HalOnSubmissionComplete(At1HalDevice, At1HalSubmissionIndex submission, At1HalQueueWorkDoneCallbackInfo callback) {
+    fake::completion.push_back({submission,callback});
 }
 void at1HalFinishQueueTiming(At1HalDevice) {}
 At1HalSubmissionIndex at1HalDeviceGetCompletedSubmissionIndex(At1HalDevice) { return fake::completed_index; }
@@ -356,9 +356,9 @@ At1HalBool at1HalDevicePoll(At1HalDevice, At1HalBool sync, const At1HalSubmissio
     else if (fake::poll_completed_index) fake::complete_work(std::exchange(fake::poll_completed_index,0));
     return fake::queue_empty;
 }
-void at1HalBufferMapAsync(At1HalBuffer, At1HalMapMode, std::size_t, std::size_t, At1HalBufferMapCallbackInfo) { std::abort(); }
-const void *at1HalBufferGetConstMappedRange(At1HalBuffer, std::size_t, std::size_t) { std::abort(); }
-void at1HalBufferUnmap(At1HalBuffer) { std::abort(); }
+void *at1HalBufferHostPointer(At1HalBuffer) { std::abort(); }
+At1HalBool at1HalBufferInvalidate(At1HalBuffer, std::uint64_t, std::uint64_t) { std::abort(); }
+
 // The static isolated-replay owner's destructor is linked even when the fixture
 // never allocates replay resources.
 void at1HalBufferRelease(At1HalBuffer handle) { fake::release_overlay(handle); }
