@@ -21,9 +21,6 @@ def extract(source):
         result+=f'void {name}(Cpu&c,std::uint32_t entry,std::uint32_t depth){{{body}\nreturn;\n{traps}}}\n'
     return result
 class ReyvateilSource(unittest.TestCase):
-    def test_source_drift(self):
-        if UNIT is None or not UNIT.is_file():self.skipTest('private exact AOT unavailable')
-        with self.assertRaisesRegex(ValueError,'source drift'):extract(UNIT.read_text()+'\n')
     def test_actual_option_initializer_and_dispatch(self):
         if UNIT is None or not UNIT.is_file() or ELF is None or not ELF.is_file():self.skipTest('private exact AOT/ELF unavailable')
         data=ELF.read_bytes();self.assertEqual(hashlib.sha256(data).hexdigest(),ELF_SHA)

@@ -2,6 +2,7 @@
 from pathlib import Path
 import hashlib
 import os
+import shlex
 import struct
 import subprocess
 import sys
@@ -35,7 +36,7 @@ def test_battle_command_baseline():
             (work/'battle_command_binding.hpp').write_text(instrument.prefix(original, profile, digest))
             flags.extend(('-DAT1_BATTLE_BASELINE_RETAIL', '-I'+str(work)))
             inputs = (str(elf), str(catalog))
-        subprocess.run(['g++', *flags, str(ROOT/'tests/battle_command_baseline_cpu.cpp'),
+        subprocess.run([*shlex.split(os.environ.get('CXX', 'c++')), *flags, str(ROOT/'tests/battle_command_baseline_cpu.cpp'),
                         '-Wl,--gc-sections', '-o', str(exe)], check=True)
         env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1',
                    PS2_AT1_NATIVE_BATTLE_COMMANDS='1', PS2_AT1_NATIVE_BATTLE_NAMES='0')

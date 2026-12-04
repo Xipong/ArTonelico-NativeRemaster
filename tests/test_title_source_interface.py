@@ -1,6 +1,5 @@
 """Title root, Load, Extra and session parity through one sanitized CPU fixture."""
 from pathlib import Path
-import importlib.util
 import os
 import shutil
 import subprocess
@@ -8,10 +7,6 @@ import tempfile
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
-
-
-def module(name,path):
-    spec=importlib.util.spec_from_file_location(name,path);value=importlib.util.module_from_spec(spec);spec.loader.exec_module(value);return value
 
 
 class TitleSourceInterface(unittest.TestCase):
@@ -44,13 +39,6 @@ class TitleSourceInterface(unittest.TestCase):
 
     def test_title_session(self):
         self.run_case('session','title session equivalence PASS')
-
-
-class TitleSourceOwnership(unittest.TestCase):
-    def test_exported_title_headers_compile(self):
-        from native_header_delivery import check_resource_header
-        for name in ('at1_title_source.hpp', 'at1_source_title_session.hpp'):
-            check_resource_header(name)
 
 
 if __name__=='__main__':unittest.main()

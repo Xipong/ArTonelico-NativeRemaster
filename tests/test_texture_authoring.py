@@ -84,7 +84,7 @@ class TextureAuthoring(unittest.TestCase):
         self.assertFalse(any(p.is_symlink() for p in q.rglob('*')))
 
     def test_unmapped_source_does_not_get_guessed_key(self):
-        with tempfile.TemporaryDirectory(dir=os.environ['AGENT_OBJ_DIR']) as td:
+        with tempfile.TemporaryDirectory(dir=os.environ.get('AGENT_OBJ_DIR')) as td:
             q=Path(td);data=tm2();(q/'source.tm2').write_bytes(data)
             (q/'catalog.json').write_text(json.dumps(dict(elf_sha256=ELF_SHA256,entries=[dict(id='fixture',status='decoded',source_tm2='source.tm2',decoded_sha256=sha(data))])))
             (q/'recipe.json').write_text(json.dumps(dict(assets=[dict(id='fixture',style='menu',text_regions=[])])))

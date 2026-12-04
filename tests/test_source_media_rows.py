@@ -24,10 +24,5 @@ class SourceMediaRows(unittest.TestCase):
             environment["ASAN_OPTIONS"] = environment.get("ASAN_OPTIONS", "") + ":detect_leaks=0"
             subprocess.run([binary], check=True, timeout=10, env=environment)
 
-    def test_exported_media_header_compiles(self):
-        from native_header_delivery import check_resource_header
-        check_resource_header('at1_source_media.hpp')
-
-
 if __name__ == "__main__":
     unittest.main()

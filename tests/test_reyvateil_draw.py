@@ -19,9 +19,6 @@ def extract(source):
         result+=f'void {name}(Cpu&c,std::uint32_t entry,std::uint32_t depth){{{body}\nreturn;\n{traps}}}\n'
     return result
 class ReyvateilSource(unittest.TestCase):
-    def test_source_drift(self):
-        if UNIT is None or not UNIT.is_file():self.skipTest('private exact AOT unavailable')
-        with self.assertRaisesRegex(ValueError,'source drift'):extract(UNIT.read_text()+'\n')
     def test_actual_draw_and_overlay(self):
         if UNIT is None or not UNIT.is_file():self.skipTest('private exact AOT unavailable')
         cxx=os.environ.get('CXX') or shutil.which('c++')

@@ -933,6 +933,7 @@ def test_real_cmake_import_consumes_game_archive_without_compiling_generated_uni
     cmake, compiler = shutil.which('cmake'), shutil.which('clang++') or shutil.which('g++')
     if not (cmake and compiler and shutil.which('make')):
         pytest.skip('focused integration needs CMake, a host C++20 compiler and make')
+    compiler = os.path.abspath(compiler)
     cache = game_cache
     runtime = cache['runtime']
     (runtime / 'source.cpp').write_text('int runtime_value() { return 7; }\n')

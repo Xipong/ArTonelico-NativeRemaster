@@ -141,5 +141,3 @@ int main(int argc, char **argv) {
                     "-I" + str(ROOT / "upstream/runtime/host"), str(source),
                     str(ROOT / "upstream/runtime/host/quickmenu.cpp"), "-o", str(binary)], check=True)
     subprocess.run([str(binary), str(tmp_path), str(ROOT / "localization/pc-settings.lang")], check=True)
-
-

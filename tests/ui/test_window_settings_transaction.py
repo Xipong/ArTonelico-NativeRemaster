@@ -159,5 +159,3 @@ int main(int argc,char **argv){
                     '-fsanitize=undefined', '-fno-sanitize-recover=all',
                     '-I'+str(ROOT / 'upstream/runtime/host'), '-I'+str(ROOT/'native'), str(cpp), '-o', str(exe)], check=True)
     subprocess.run([str(exe),str(tmp_path / "player.ini")], check=True)
-
-

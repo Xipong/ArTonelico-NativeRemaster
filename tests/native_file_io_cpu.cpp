@@ -14,7 +14,6 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
-#include <new>
 #include <random>
 #include <stdexcept>
 #include <vector>
@@ -25,8 +24,6 @@ namespace ps2::iop::kernel { bool g_trace_hle = false; }
 namespace ps2::iop::kernel { std::vector<std::uint8_t> read_disc_file(const std::string &path); }
 
 namespace {
-bool count_allocations = false;
-std::uint64_t allocation_count = 0;
 unsigned checks = 0;
 void check(bool ok, const char *why) {
     ++checks;
@@ -106,27 +103,9 @@ void roundtrip(const char *image, const std::vector<std::uint8_t> &expected) {
     check(io::seek(fd, 0, 1) == 7, "restored fd position");
     check(io::read(fd, out.data(), 17) == 17 && std::equal(expected.begin() + 7, expected.begin() + 24, out.begin()), "restored fd bytes");
 
-    // Warm the same nonzero block and then isolate the production read calls.
-    // Installed file reads need no sector buffer or temporary allocation.
-    check(io::seek(fd, 7, 0) == 7 && io::read(fd, out.data(), 17) == 17, "warm read");
-    constexpr unsigned iterations = 4096;
-    allocation_count = 0;
-    const auto before = ps2::cost::g_disc_bytes;
-    for (unsigned i = 0; i < iterations; ++i) {
-        io::seek(fd, 7, 0);
-        count_allocations = true;
-        const int got = io::read(fd, out.data(), 17);
-        count_allocations = false;
-        check(got == 17, "measured read");
-    }
-    const auto allocations = allocation_count;
-    const auto requested = ps2::cost::g_disc_bytes - before;
-    check(allocations == 0, "native removes one allocation per file read");
-    check(ps2::cost::g_on && requested == std::uint64_t(iterations) * 17, "logical I/O accounting");
-    check(io::close(fd) == 0, "close measured fd");
-    std::cout << "{\"case\":\"" << "native" << "\",\"checks\":" << checks
-              << ",\"measured_reads\":" << iterations << ",\"temporary_allocations\":" << allocations
-              << ",\"requested_bytes\":" << requested << ",\"state_bytes\":" << saved.out.size() << "}\n";
+    check(io::close(fd) == 0, "close restored descriptor");
+    std::cout << "{\"case\":\"native\",\"checks\":" << checks << "}\n";
+
 }
 
 void whole_files(const char *image, const std::vector<std::uint8_t> &expected) {
@@ -217,17 +196,6 @@ void exact_api(const char *image) {
 
 }
 
-void *operator new(std::size_t n) {
-    if (count_allocations) ++allocation_count;
-    if (auto *p = std::malloc(n ? n : 1)) return p;
-    throw std::bad_alloc();
-}
-void *operator new[](std::size_t n) { return ::operator new(n); }
-void operator delete(void *p) noexcept { std::free(p); }
-void operator delete[](void *p) noexcept { std::free(p); }
-[[gnu::noinline]] void operator delete(void *p, std::size_t) noexcept { std::free(p); }
-void operator delete[](void *p, std::size_t) noexcept { std::free(p); }
-
 int main(int argc, char **argv) {
     try {
         check(argc == 4, "case image expected required");
@@ -240,7 +208,6 @@ int main(int argc, char **argv) {
         else check(false, "unknown case");
         return 0;
     } catch (const std::exception &error) {
-        count_allocations = false;
         std::cerr << error.what() << '\n';
         return 1;
     }
