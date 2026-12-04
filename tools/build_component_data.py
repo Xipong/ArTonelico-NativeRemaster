@@ -447,12 +447,10 @@ def _validate(root):
             row = layout[i]
             size = min(count, row.offset+row.size-offset)
             if row in banks:
-                prefix, bank = banks[row]
-                result.extend(bank.read(offset - row.offset, size, lambda name, n: open_child(prefix, name, n)))
-            else:
-                with file(row.path, row.size) as (stream, _):
-                    stream.seek(offset-row.offset)
-                    result.extend(read_exact(stream, size))
+                raise ValueError('ISO directory metadata overlaps a game resource')
+            with file(row.path, row.size) as (stream, _):
+                stream.seek(offset-row.offset)
+                result.extend(read_exact(stream, size))
             offset += size
             count -= size
             i += 1

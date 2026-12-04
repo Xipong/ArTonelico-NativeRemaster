@@ -83,12 +83,6 @@ class ProjectionTest(unittest.TestCase):
         bank = rpk.InstalledRpk(compat)
         self.assertEqual(bank.members, self.rows)
         self.assertEqual(bank.verify(member), receipt)
-        for at, end in ((0, 7000), (2037, 2077), (2048, 2219), (2219, 4100), (2200, 5350), (5329, 7000), (7000, 7000)):
-            self.assertEqual(bank.read(at, end - at, member), self.archive[at:end])
-        for at, size in ((-1, 1), (0, -1), (7000, 1), (7001, 0), (0, 2**64)):
-            with self.subTest(at=at, size=size), self.assertRaises(ValueError):
-                bank.read(at, size, member)
-
         writes['Event/open.evd'] = bytes(171)  # same name and length, different payload
         with self.assertRaisesRegex(ValueError, 'reconstruct'):
             bank.verify(member)

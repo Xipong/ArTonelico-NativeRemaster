@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-from bisect import bisect_right
 from contextlib import contextmanager, nullcontext
 import hashlib
 import json
@@ -198,44 +197,16 @@ class InstalledRpk:
         self.compat = compat
         self.members = tuple(_decode_rows(compat[:TABLE_BYTES]))
         self.files = {name: size for _, size, name in self.members} | {COMPAT_FILE: COMPAT_BYTES}
-        self._ends = []
-        self._gap_ends = []
-        end, gap_end = 0, TABLE_BYTES
-        for at, size, _ in [*self.members, (ARCHIVE_BYTES, 0, None)]:
-            gap_end += at - end
-            end = at + size
-            self._gap_ends.append(gap_end)
-            self._ends.append(end)
-
-    def read(self, offset, count, open_member):
-        if not 0 <= offset <= ARCHIVE_BYTES or not 0 <= count <= ARCHIVE_BYTES - offset:
-            raise ValueError('installed RPK range out of bounds')
-        i = bisect_right(self._ends, offset)
-        result = bytearray()
-        while count:
-            at, size, name = self.members[i] if i < COUNT else (ARCHIVE_BYTES, 0, None)
-            if offset < at:
-                n = min(count, at - offset)
-                gap_at = self._gap_ends[i] - (at - offset)
-                result.extend(self.compat[gap_at:gap_at+n])
-            else:
-                n = min(count, self._ends[i] - offset)
-                with open_member(name, size) as member:
-                    member.seek(offset - at)
-                    result.extend(_exact(member.read(n), n))
-                if offset + n == self._ends[i]:
-                    i += 1
-            offset += n
-            count -= n
-        return bytes(result)
 
     def verify(self, open_member, logical_hash=None):
         digest = hashlib.sha256()
         files = []
         gap_at = TABLE_BYTES
-        for i, (at, size, name) in enumerate(self.members):
-            self._hash_gap(digest, logical_hash, gap_at, self._gap_ends[i])
-            gap_at = self._gap_ends[i]
+        end = 0
+        for at, size, name in self.members:
+            next_gap = gap_at + at - end
+            self._hash_gap(digest, logical_hash, gap_at, next_gap)
+            gap_at, end = next_gap, at + size
             with open_member(name, size) as member:
                 sha = _copy(lambda _, n: member.read(n), 0, size, digest, logical_hash)
                 if member.read(1):

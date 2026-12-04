@@ -220,27 +220,6 @@ class InstalledStream:
         self.members = from_complement(compat)
         self.files = {name: size for _, size, name in self.members} | {COMPAT_FILE: COMPAT_BYTES}
 
-    def read(self, offset, count, open_track):
-        if not 0 <= offset <= ARCHIVE_BYTES or not 0 <= count <= ARCHIVE_BYTES - offset:
-            raise ValueError('installed stream range out of bounds')
-        end = offset + count
-        result = bytearray()
-        prior = gap_at = 0
-        for start, size, name in [*self.members, (ARCHIVE_BYTES, 0, None)]:
-            if prior >= end:
-                break
-            begin, stop = max(offset, prior), min(end, start)
-            if begin < stop:
-                result.extend(self.compat[gap_at + begin - prior:gap_at + stop - prior])
-            gap_at += start - prior
-            begin, stop = max(offset, start), min(end, start + size)
-            if begin < stop:
-                with open_track(name, size) as track:
-                    track.seek(begin - start)
-                    result.extend(exact(track, stop - begin))
-            prior = start + size
-        return bytes(result)
-
     def verify(self, open_track, logical_hash=None):
         digest = hashlib.sha256()
         files = []
