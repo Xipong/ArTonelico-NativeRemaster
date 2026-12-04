@@ -1265,13 +1265,14 @@ void hip_snapshot_bounds() {
          baseline.color[rejected]!=without_model.color[rejected] && baseline.color[occluded]==without_model.color[occluded],
          "fixture exercises overbright RGB, conditional depth and a nearer occluder");
     constexpr auto bytes=2ull*width*height*4;
-    need(full==std::array<std::uint64_t,2>{bytes,bytes},"fixture baseline copies two full-frame RGB and raw Z frontiers");
+    need(full==std::array<std::uint64_t,2>{bytes,0},
+         "fixture baseline copies two RGB frontiers and compares certified depth in its attachment");
     auto hip=model;
     hip.source.instance=101;hip.source.resource=(1ull<<63)|101;
     const auto [candidate,bounded]=render_model(hip);
     need(depth_equal(candidate,baseline),"HiP snapshot ROI retains exact RGBA8 and D32 at overlap and alpha edges");
-    need(bounded[0]>0 && bounded[0]<full[0]/4 && bounded[1]==bounded[0],
-        "shared-edge triangle pair uses one bounded copy per plane");
+    need(bounded[0]>0 && bounded[0]<full[0]/4 && !bounded[1],
+        "shared-edge triangle pair uses one bounded RGB copy and no redundant raw depth copy");
 
     // Identical screen coverage is not a shared-edge separation proof:
     // the second translucent primitive must see the first primitive's RGB/Z.
@@ -1284,8 +1285,8 @@ void hip_snapshot_bounds() {
     const auto [overlap_baseline,overlap_full]=render_model(overlap_model);
     const auto [overlap_candidate,overlap_copy]=render_model(overlap_hip);
     need(depth_equal(overlap_candidate,overlap_baseline) && overlap_full==full &&
-         overlap_copy[0]==2*bounded[0] && overlap_copy[1]==overlap_copy[0],
-        "overlapping triangles retain separate ordered RGB and raw Z frontiers");
+         overlap_copy[0]==2*bounded[0] && !overlap_copy[1],
+        "overlapping triangles retain separate ordered RGB frontiers and the live depth attachment");
 
     // The packed strip expands to the same two triangles; its shared source
     // indices also exercise the rolling projection cache.
@@ -1327,7 +1328,8 @@ void hip_snapshot_bounds() {
     const auto [pole_candidate,pole_copy]=render_model(hip);
     need(depth_equal(pole_candidate,pole_baseline) && pole_copy==pole_full && pole_full==full,
         "an unproved clip W retains the full snapshots and exact planes");
-    std::cout<<"PASS HiP primitive snapshots exact RGBA8 and D32; bytes per plane "<<full[0]<<" -> "<<bounded[0]<<'\n';
+    std::cout<<"PASS HiP primitive snapshots exact RGBA8 and D32; RGB copy bytes "<<full[0]<<" -> "<<bounded[0]
+        <<", certified depth copy bytes=0\n";
 }
 
 void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physical_h) {
