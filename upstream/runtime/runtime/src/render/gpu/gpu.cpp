@@ -4155,13 +4155,13 @@ PictureAdmission present_visual(bool exact_time) {
     const auto pending=g_pending_present_source.exchange(0);
     const auto frame=std::uint64_t(native_pointer_source_frame(pending));
     desktop_input::VisualCamera camera;
-    if (recording) if (const auto sampled=recording.scene->camera_at(sample.time_ns))
+    if (recording.scene) if (const auto sampled=recording.scene->camera_at(sample.time_ns))
         camera={sampled->identity,sampled->generation,sampled->source_sample,sampled->world_to_screen,sampled->x_scale};
     start_present(pending,g_picture.pointer_source,camera);
     const auto cmd=draw_trace::finish(image_encoder.get());
     require_live_device();
     const auto index=g_live_submissions.submit(cmd,"visual",g_picture.frame);
-    if (recording) visual::output->consumed(recording.target,{g_live_submissions.epoch,index});
+    if (recording.target) visual::output->consumed(recording.target,{g_live_submissions.epoch,index});
     at1HalCommandBufferRelease(cmd);
     image_encoder.reset();
     const auto submitted_at=PresentationClock::now();
@@ -4188,7 +4188,7 @@ PictureAdmission present_visual(bool exact_time) {
     if (shown) {
         ++visual::shown;
         session_timing::session.visual_presented(visual::rendered,sample.epoch,
-            recording ? recording.scene->content_key() : 0,submitted_at,PresentationClock::now());
+            recording.scene ? recording.scene->content_key() : 0,submitted_at,PresentationClock::now());
     }
     if (g_present_capture.pending()) g_present_capture.complete(g_device,shown);
     at1HalTextureViewRelease(view);
