@@ -3,7 +3,7 @@
 #include "at1/visual_scene.hpp"
 #include "ps2/at1_draw_trace.hpp"
 #include <array>
-#include <functional>
+#include <stdexcept>
 #include <limits>
 
 namespace ps2::renderer::gpu {
@@ -32,8 +32,7 @@ public:
     }
     void reset() noexcept { scene_.reset();target_.reset(); }
     bool available() const noexcept { return bool(scene_); }
-    void ensure_banks(Fence completed, auto &&make_group,
-                    bool (*guard)(const std::function<bool()> &)=nullptr) {
+    void ensure_banks(Fence completed, auto &&make_group) {
         if (!target_) return;
         const auto layout=target_->layout();
         const auto views=target_->views();
@@ -60,14 +59,14 @@ public:
                 return bool(color) && bool(depth);
             };
             // Check native allocation handles before querying properties.
-            if (!(guard ? guard(create) : create())) break;
+            if (!create()) throw std::runtime_error("Cannot allocate visual render target");
             const auto bind=[&] {
                 if (!next_generation_) return false;
                 bank.target=Target::retain(layout,next_generation_--,color.get(),depth.get(),views.depth_max,views.x_scale);
                 if (bank.target) bank.group=make_group(bank.target->views().color);
                 return bank.group!=nullptr;
             };
-            if (!(guard ? guard(bind) : bind())) { bank.clear(); break; }
+            if (!bind()) { bank.clear(); throw std::runtime_error("Cannot bind visual render target"); }
             --needed;
         }
     }
@@ -77,7 +76,8 @@ public:
         for (auto &bank:banks_) {
             if (!bank.compatible(*target_) || !bank.reusable(completed)) continue;
             Recording recording{bank.target,scene_,Encoder{at1HalBeginEncoding(device_,nullptr)},game_time_ns};
-            if (!recording.encoder || !recording.scene->record_at(game_time_ns,recording.encoder.get(),*recording.target)) return {};
+            if (!recording.encoder || !recording.scene->record_at(game_time_ns,recording.encoder.get(),*recording.target))
+                throw std::runtime_error("Cannot record current visual scene");
             return recording;
         }
         return {};
@@ -85,6 +85,7 @@ public:
     std::optional<::at1::wgpu_scene::VisualCamera> camera_at(std::int64_t time_ns) const noexcept {
         return scene_ ? scene_->camera_at(time_ns) : std::nullopt;
     }
+    std::uint64_t content_key() const noexcept { return scene_ ? scene_->content_key() : 0; }
     At1HalBindGroup group(const Lease &target) const noexcept {
         for (const auto &bank:banks_) if (target && bank.target==target) return bank.group;
         return nullptr;

@@ -43,6 +43,7 @@ private:
 struct VisualCamera {
     std::uint64_t identity{}, generation{}, source_sample{};
     std::array<float,16> world_to_screen{};
+    float x_scale{1};
 };
 
 // The display asks one current scene for a pose in simulation time. Each
@@ -53,6 +54,9 @@ public:
     using Lease = std::shared_ptr<const VisualScene>;
     virtual bool record_at(std::int64_t game_time_ns, At1HalEncoder, const VisualTarget &) const = 0;
     virtual std::optional<VisualCamera> camera_at(std::int64_t) const noexcept { return {}; }
+    // Zero means that a producer has not certified its content. A nonzero
+    // key changes with evaluated values/resources, never just output time.
+    virtual std::uint64_t content_key() const noexcept { return 0; }
     virtual ~VisualScene() = default;
 };
 

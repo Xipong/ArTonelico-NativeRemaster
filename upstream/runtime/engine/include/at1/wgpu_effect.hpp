@@ -21,6 +21,7 @@ public:
         bool shares_scene_pass() const noexcept { return supports_paired_depth_ && main_scene_load_only_; }
         std::uint64_t source_owner() const noexcept { return source_owner_; }
         std::uint64_t source_lifetime() const noexcept { return source_lifetime_; }
+        std::uint64_t content_key() const noexcept { return sampled_content_key_; }
         Recording(const Recording &) = delete;
         Recording &operator=(const Recording &) = delete;
     private:
@@ -38,6 +39,8 @@ public:
         std::vector<EffectPlan::Sprite> sprites_;
         std::vector<EffectVisualState> visual_states_;
         mutable std::int64_t sampled_time_ns_{-1};
+        std::uint64_t resource_content_key_{};
+        mutable std::uint64_t sampled_content_key_{};
         mutable std::vector<std::shared_ptr<const SpriteParameters>> sampled_sprites_;
         std::vector<EffectPlan::Batch> batches_;
         std::vector<ScenePass> passes_;

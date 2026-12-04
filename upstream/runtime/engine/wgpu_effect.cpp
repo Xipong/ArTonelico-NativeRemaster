@@ -1,5 +1,6 @@
 #include "at1/wgpu_effect.hpp"
 #include "at1/effect_visual_state.hpp"
+#include "at1/visual_content.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -169,6 +170,13 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
     out->source_owner_=plan->sprites.empty() || !source.generation ? 0 : source.owner;
     out->source_lifetime_=source.generation;
     out->vertex_count_=static_cast<std::uint32_t>(plan->vertices.size());
+    VisualContent content;
+    content.bytes(std::as_bytes(std::span(plan->vertices)));
+    for (const auto &image:source.images) {content.add(image.ordinal);content.add(image.generation);}
+    for (const auto &batch:plan->batches)for (const auto &draw:batch.draws) {
+        content.add(draw.paint);content.add(draw.policy);content.add(draw.first);content.add(draw.count);
+    }
+    out->resource_content_key_=content.key();
     if(!s.geometry.prepare_instances(*plan,s.painter.materials()))return {};
     out->sprites_=std::move(plan->sprites);
     if (s.visual_epoch!=source.visual_epoch) { s.visual_states.clear();s.visual_epoch=source.visual_epoch; }
@@ -252,8 +260,10 @@ bool EffectRenderer::record_at(At1HalEncoder encoder,const Recording &left,std::
         left.sampled_time_ns_=-1;
         prepared.clear();
         auto upload=owner->geometry.sprite_batch(owner->painter.materials());
+        VisualContent content;content.add(left.resource_content_key_);
         for (std::size_t i=0;i<left.sprites_.size();++i) {
             const auto state=left.visual_states_[i].evaluate(game_time_ns);
+            content.add(state);
             if (state==left.sprites_[i].state) continue;
             auto sampled=left.sprites_[i];
             sampled.state=state;sampled.authored_clip=false;sampled.state.clip={};
@@ -261,6 +271,7 @@ bool EffectRenderer::record_at(At1HalEncoder encoder,const Recording &left,std::
             prepared[i]=upload.prepare(sampled,true);
             if(!prepared[i])return false;
         }
+        left.sampled_content_key_=content.key();
         left.sampled_time_ns_=game_time_ns;
     }
     const std::span<const std::shared_ptr<const SpriteParameters>> sprites=prepared;

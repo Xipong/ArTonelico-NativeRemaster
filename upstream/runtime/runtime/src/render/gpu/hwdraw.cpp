@@ -28,6 +28,7 @@
 #include "at1_scene_epoch.hpp"
 #include "at1_scene_camera.hpp"
 #include "at1_visual_state.hpp"
+#include "at1/visual_content.hpp"
 #include "at1_scene_visibility.hpp"
 #include "../../../../host/presentation.hpp"
 #include "../../../../host/input_response_qpc.hpp"
@@ -1816,6 +1817,7 @@ struct HeldCanvasInk {
     At1HalBuffer header{};
     At1HalBindGroup capture{};
     std::uint32_t width{},height{};
+    std::uint64_t content_key{};
     std::uint64_t bytes() const noexcept { return std::uint64_t(width)*height*4; }
     ~HeldCanvasInk() {
         if (capture) memlog::del_group(capture);
@@ -1847,7 +1849,7 @@ struct OwnedScene final : ::at1::wgpu_scene::VisualScene {
         };
         Buffer vertices,setups,view,metadata;
         std::vector<ActionPlan> plan;
-        std::uint64_t total_work{};
+        std::uint64_t total_work{},content_key{};
         std::size_t world_actions{};
         std::vector<scene_snapshot_batch::Rect> bounds;
         std::vector<HeldFieldWave> fields;
@@ -1872,6 +1874,7 @@ struct OwnedScene final : ::at1::wgpu_scene::VisualScene {
     std::array<std::uint8_t,4> clear{};
     struct Seed {
         At1HalTexture color{},depth{},exact{};
+        std::uint64_t content_key{};
         bool exact_float_view{},z16_range{},z24_range{};
         bool integer_pending{};
         bool integer_derivable{};
@@ -1941,6 +1944,13 @@ struct OwnedScene final : ::at1::wgpu_scene::VisualScene {
     std::uint64_t canvas_bytes{};
     bool has_source_copy{};
     bool has_parts() const noexcept {return !actions.empty();}
+    mutable std::uint64_t last_content_key{};
+    mutable std::int64_t last_time_ns{-1};
+    mutable std::optional<::at1::wgpu_scene::VisualCamera> last_camera;
+    std::uint64_t content_key() const noexcept override { return last_content_key; }
+    std::optional<::at1::wgpu_scene::VisualCamera> camera_at(std::int64_t time_ns) const noexcept override {
+        return time_ns==last_time_ns ? last_camera : std::nullopt;
+    }
     bool record_at(std::int64_t game_time_ns,At1HalEncoder,
         const ::at1::wgpu_scene::VisualTarget &) const override;
 
@@ -2080,6 +2090,7 @@ struct LOp {
     bool motion_reset_color = false, motion_reset_z = false; // complete original solid coverage
     bool full_exact_depth_write = false; // paired native raster replaces the entire plane unconditionally
     bool motion_full_solid = false; // bounded audit of ABE/coverage, not overwrite authority
+    std::uint64_t canvas_content_key{};
     bool ui_canvas = false; // authored color-only ink, independent of packed source memory
     std::uint32_t rect[4] = {};
     bool clear = false;
@@ -2864,6 +2875,8 @@ bool motion_snapshot_seed(At1HalEncoder enc,Gen &g) {
     seed->z24_range=z.z24_range || bool(known);
     seed->integer_pending=z.integer_pending();
     seed->integer_derivable=derive;
+    const auto owner=g.pending_visual ? g.pending_visual : g.published_scene;
+    seed->content_key=owner ? owner->content_key() : 0;
     replay.seed=std::move(seed);
     return true;
 }
@@ -4515,6 +4528,7 @@ At1HalBindGroup retain_motion_canvas(const LOp &op,bool spare) noexcept try {
         return fail("canvas-motion-budget");
     auto ink=canvas_ink(op.rect[2],op.rect[3],op.motion_epoch);
     if (!ink) return fail("canvas-motion-storage");
+    ink->content_key=op.canvas_content_key;
     const auto group=ink->capture;
     tape->actions.emplace_back(OwnedScene::Canvas{std::move(ink),{op.rect[0],op.rect[1],op.rect[2],op.rect[3]}});
     tape->canvas_bytes+=bytes;
@@ -4635,6 +4649,23 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
     auto *op=scene_canvas_op(*gen,x0,y0,width,height,reserve,reserve_height,ink_atlas);
     if (!op) return {};
     op->param=param_offset;
+    ::at1::VisualContent content;
+    content.add(canvas.width);content.add(canvas.height);content.add(canvas.raster_scale);
+    content.add(canvas.glyph_mode);content.add(canvas.glyph_opacity);
+    content.bytes(std::as_bytes(std::span(canvas.rgba)));
+    content.bytes(std::as_bytes(std::span(canvas.glyphs)));
+    content.bytes(std::as_bytes(std::span(canvas.chrome)));
+    content.add(canvas.ink_opacity);content.add(canvas.ink_rgb);
+    if(canvas.ink)for(const auto &glyph:canvas.ink->glyphs) {
+        content.add(reinterpret_cast<std::uintptr_t>(glyph.tile.get()));
+        content.add(glyph.x);content.add(glyph.y);content.add(glyph.cell_x);content.add(glyph.cell_y);
+        content.add(glyph.x0);content.add(glyph.y0);content.add(glyph.x1);content.add(glyph.y1);content.add(glyph.rgba);
+    }
+    for(const auto &layer:canvas.ink_layers) {
+        content.add(reinterpret_cast<std::uintptr_t>(layer.ink.get()));
+        content.add(layer.x);content.add(layer.y);content.add(layer.rgba);
+    }
+    op->canvas_content_key=content.key();
     invalidate_aliases();
     if (party && canvas.source_paint && !canvas.glyph_mode &&
         target.left==0 && target.right>=logical_w-1 && y>=target.top && y+canvas.height<=target.bottom+1 &&
@@ -9769,6 +9800,20 @@ bool OwnedScene::prepare_source(At1HalEncoder encoder) const noexcept try {
             }
         }
     } else if(!has_parts())return false;
+    ::at1::VisualContent content;
+    content.add(width);content.add(height);content.add(logical_w);content.add(logical_h);content.add(projection);content.add(clear);
+    content.bytes(std::as_bytes(std::span(held_vertices)));
+    content.bytes(std::as_bytes(std::span(held_setups)));
+    for(const auto &action:actions) {
+        content.add(action.index());
+        if(const auto *draw=std::get_if<Draw>(&action)) {
+            content.add(reinterpret_cast<std::uintptr_t>(draw->texture ? draw->texture->texture : nullptr));
+            content.add(draw->self_source);content.add(draw->destination);
+        } else if(const auto *canvas=std::get_if<Canvas>(&action)) {
+            content.add(canvas->ink->content_key);content.add(canvas->bounds);
+        }
+    }
+    candidate->content_key=content.key();
     geometry=std::move(candidate);
     return true;
 } catch(const std::bad_alloc &) {return false;}
@@ -9844,6 +9889,11 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1HalEncoder encoder,
     using Box=scene_snapshot_batch::Rect;
     const auto begin=tail_trace::Clock::now();
     const auto actions=std::span(this->actions);
+    ::at1::VisualContent content;content.add(geometry->content_key);
+    bool content_known=!seed || seed->content_key;
+    if(seed)content.add(seed->content_key);
+    std::optional<::at1::wgpu_scene::VisualCamera> camera;
+    bool camera_consistent=true;
     const auto &plan=geometry->plan;
     ReplayWorldUploads uploads(device,encoder,*geometry,PipelineUse::Draw);
     const auto sampled=std::span(geometry->bounds);
@@ -10062,6 +10112,7 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1HalEncoder encoder,
             if (share && !shared) return false;
             const auto exact=share ? exact_view : depth.exact_attachment();
             if (!renderer.record_at(encoder,selected,game_time_ns,actual,exact,shared)) return false;
+            content.add(selected.content_key());
             depth.after(encoder);
             authored_depth_deferred+=depth.write==SceneAuthoredDepth::Write::deferred;
             continue;
@@ -10072,6 +10123,23 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1HalEncoder encoder,
             auto pose=node.source;
             pose.object=visual_state::evaluate(node.source.object,game_time_ns);
             const auto program=world_model_uniform(pose.object);
+            const auto &object=pose.object;
+            content.add(object.resource);content.add(object.lifetime);content.add(object.instance);
+            content.add(object.geometry->revision);content.add(object.geometry->variant);
+            content.add(object.source.local);content.add(object.source.anchor);content.add(object.source.billboard);
+            content.add(object.source.camera.view);content.add(object.source.camera.projection);
+            content.add(object.model);content.add(object.tint);content.add(object.fog);content.add(object.particle);
+            content.add(object.floor_plane_count);content.add(object.floor_planes);content.add(object.uv_transform);
+            content.add(program);
+            const auto &c=object.source.camera;
+            if(scene_source::valid(c)) {
+                const auto matrix=scene_camera::multiply(c.projection,c.view);
+                const ::at1::wgpu_scene::VisualCamera receipt{c.identity,c.generation,c.sample,
+                    std::bit_cast<std::array<float,16>>(matrix),projection};
+                if(!camera)camera=receipt;
+                else camera_consistent &= camera->identity==receipt.identity && camera->generation==receipt.generation &&
+                    camera->world_to_screen==receipt.world_to_screen;
+            } else camera_consistent=false;
             const auto *setup=node.material->setup.data();
             const bool attachment_compare=replay_depth.world_attachment_compare(setup[23]);
             if (!record_world_instance(encoder,world_pass,*geometry->bindings,node,pose,target,
@@ -10186,6 +10254,8 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1HalEncoder encoder,
     finish_pass();
     if (!world_pass.finish() || !uploads.finish()) return false;
     if (draw_frame) draw_frame->sealed=true;
+    last_time_ns=game_time_ns;last_camera=camera_consistent ? camera : std::nullopt;
+    last_content_key=content_known ? content.key() : 0;
     if (trace) {
         const auto ms=std::chrono::duration<double,std::milli>(tail_trace::Clock::now()-begin).count();
         std::fprintf(stderr,"[visual-render] source=%llu game_ns=%llu actions=%zu bindings=%u field_groups=%u field_shapes=%u gathers=%u disjoint_groups=%u joined=%u world_passes=%u world_runs=%u record_ms=%.3f world_native_direct_draws=%u world_effect_draws=%u world_color_copies=%u world_depth_copies=%u world_copy_bytes=%llu seed_z16=%u\n",
