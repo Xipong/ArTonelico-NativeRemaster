@@ -748,7 +748,7 @@ void use_gs_source_over(Look &l) {
     l.blend = l.alpha_out = false;
 }
 
-enum class PipelineUse { Draw, Collect, Program, Cached };
+enum class PipelineUse { Draw, Collect, Program };
 
 auto &pipeline_cache(WorldPath path) {
     return path==WorldPath::none ? g_gpu.pipelines : g_gpu.world_pipelines[static_cast<unsigned>(path)];
@@ -990,11 +990,11 @@ At1HalRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_o
 }
 
 At1HalRenderPipeline pipeline_for(const Look &l, bool depth_only, bool alpha_only,
-                                PipelineUse use=PipelineUse::Draw,WorldPath path=WorldPath::none) {
+                                WorldPath path=WorldPath::none) {
     const auto key = pipe_key(l, depth_only, alpha_only);
     auto &pipelines = pipeline_cache(path);
     if (const auto it = pipelines.find(key); it != pipelines.end()) return it->second;
-    const auto pipeline = build_pipeline(l, depth_only, alpha_only, use, FieldPipeline::none, path);
+    const auto pipeline = build_pipeline(l, depth_only, alpha_only, PipelineUse::Draw, FieldPipeline::none, path);
     if (pipeline) pipelines.emplace(key, pipeline);
     return pipeline;
 }
@@ -1018,8 +1018,8 @@ std::uint64_t pc_pipeline_key(const pc_material::Material &material,
         const pc_material::CoveragePass &pass,WorldPath path,bool replacement,bool raster_depth=false) {
     // The alpha-only pass has no attachment blend and returns raw opacity.
     // Its RGB factors and premultiplication are not pipeline inputs. Retaining
-    // them here recompiles an identical PSO whenever an actor changes blend
-    // mode (or the next effect first uses that mode).
+    // them here would allocate identical materials whenever an actor changes
+    // blend mode without changing the opacity contract.
     const auto source=pass.alpha_only ? pc_material::Factor::one : material.source;
     const auto destination=pass.alpha_only ? pc_material::Factor::zero : material.destination;
     const auto operation=pass.alpha_only ? pc_material::Operation::add : material.operation;
@@ -1035,8 +1035,7 @@ std::uint64_t pc_pipeline_key(const pc_material::Material &material,
         (std::uint64_t(raster_depth)<<29);
 }
 
-At1HalShaderModule pc_dual_module() {
-    if(g_gpu.pc_dual_module)return g_gpu.pc_dual_module;
+void prepare_pc_dual_program() {
     std::string source="enable dual_source_blending;\n";
     source+=kHwShader;
     source+=R"WGSL(
@@ -1062,7 +1061,8 @@ struct PcDualColor {
     auto desc=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
     desc.label=sv("native material color and coverage");
     desc.code={source.data(),source.size()};
-    return g_gpu.pc_dual_module=at1HalCompileShader(g_gpu.ctx->device,&desc);
+    g_gpu.pc_dual_module=at1HalCompileShader(g_gpu.ctx->device,&desc);
+    if(!g_gpu.pc_dual_module)throw std::runtime_error("Cannot compile native dual-source program");
 }
 
 At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
@@ -1071,8 +1071,8 @@ At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     const auto key=pc_pipeline_key(material,pass,path,replacement,raster_depth)|(std::uint64_t(indirect)<<27);
     if(const auto found=g_gpu.pc_pipelines.find(key);found!=g_gpu.pc_pipelines.end())return found->second;
 
-    const auto module=pass.dual_source ? pc_dual_module() : g_gpu.render_module;
-    if(!module)return nullptr;
+    const auto module=pass.dual_source ? g_gpu.pc_dual_module : g_gpu.render_module;
+    if(!module)throw std::logic_error("native material shader interface was not initialized");
     auto blend=AT1_HAL_BLEND_STATE_INIT;
     using Op=pc_material::Operation;
     blend.color.operation=material.operation==Op::subtract ? At1HalBlendOperation_Subtract :
@@ -1951,8 +1951,7 @@ struct OrderedSceneFrame final : ::at1::wgpu_scene::MotionScene {
         unsigned used{};
     };
     bool record_sample(const MotionScene &,::at1::scene_motion::Sample,At1HalEncoder,
-        const ::at1::wgpu_scene::HeldSceneTarget &,ChunkProof *chunks=nullptr,
-        PipelineUse world_pipeline_use=PipelineUse::Draw) const;
+        const ::at1::wgpu_scene::HeldSceneTarget &,ChunkProof *chunks=nullptr) const;
 };
 
 struct SceneShadow {
@@ -3917,7 +3916,7 @@ static void prepare_scene_pipelines() {
 }
 static void prepare_native_scene_pipelines() {
     if(!g_native_color_state)return;
-    if(g_gpu.pc_dual_source && !pc_dual_module())throw std::runtime_error("Cannot compile native dual-source program");
+    if(g_gpu.pc_dual_source)prepare_pc_dual_program();
     for(const bool dual:{false,true})for(const bool indirect:{false,true})for(const bool raster_depth:{false,true}) {
         if((dual && !g_gpu.pc_dual_source) || (indirect && (!g_gpu.world_indirect || raster_depth)))continue;
         pc_material::Material material;
@@ -7889,23 +7888,22 @@ struct RasterPipelines {
     }
 };
 
-RasterPipelines prepare_raster_pipelines(const Look &look,WorldPath path=WorldPath::none,PipelineUse use=PipelineUse::Draw) {
+RasterPipelines prepare_raster_pipelines(const Look &look,WorldPath path=WorldPath::none) {
     return {
-        pipeline_for(look,false,false,use,path),
-        look.two_pass ? pipeline_for(look,true,false,use,path) : nullptr,
-        look.alpha_two ? pipeline_for(look,false,true,use,path) : nullptr,
-        look.pabe_pass==1 ? pipeline_for(pabe_unblended(look),false,false,use,path) : nullptr,
+        pipeline_for(look,false,false,path),
+        look.two_pass ? pipeline_for(look,true,false,path) : nullptr,
+        look.alpha_two ? pipeline_for(look,false,true,path) : nullptr,
+        look.pabe_pass==1 ? pipeline_for(pabe_unblended(look),false,false,path) : nullptr,
     };
 }
 
 template<class Draw>
 void record_split_shapes(const Run &run,const Look &look,std::uint32_t at,Draw &&draw,
-                         WorldPath path=WorldPath::none,PipelineUse use=PipelineUse::Draw,
-                         const RasterPipelines *prepared=nullptr) {
+                         WorldPath path=WorldPath::none,const RasterPipelines *prepared=nullptr) {
     if (!run.shapes) return;
     const bool fixed=run.counts.empty();
     const auto stride=fixed ? run.vertices/run.shapes : 0;
-    const auto [color,depth,alpha,unblended]=prepared ? *prepared : prepare_raster_pipelines(look,path,use);
+    const auto [color,depth,alpha,unblended]=prepared ? *prepared : prepare_raster_pipelines(look,path);
     const auto plain=look.pabe_pass==1 ? pabe_unblended(look) : Look{};
     for (unsigned i=0;i<run.shapes;++i) {
         const auto count=fixed ? stride : run.counts[i];
@@ -8535,13 +8533,11 @@ struct ReplayWorldUploads {
     ReplayParameterSlab poses;
     SceneBindings materials;
     const OrderedSceneFrame::Geometry &geometry;
-    PipelineUse pipeline_use;
     unsigned prepared_worlds{};
 
-    ReplayWorldUploads(At1HalDevice device,At1HalEncoder encoder,const OrderedSceneFrame::Geometry &plan,
-                       PipelineUse use)
+    ReplayWorldUploads(At1HalDevice device,At1HalEncoder encoder,const OrderedSceneFrame::Geometry &plan)
         : poses(device,encoder,At1HalBufferUsage_Uniform|At1HalBufferUsage_Storage,2ull<<20,"replay world uniform"),
-          geometry(plan),pipeline_use(use) {}
+          geometry(plan) {}
 
     bool start_poses() {
         return poses.start(geometry.world_actions,{sizeof(WorldUniform),sizeof(WorldModelUniform)},LV.world_sample_pose_pages);
@@ -9035,15 +9031,6 @@ void reset_world_preparation(WorldInstance &node) {
     if(node.prepared_native)node.prepared_native->reset();
 }
 
-bool world_pipelines_ready(const Look &look,WorldPath path) {
-    const auto cached=[&](const Look &state,bool depth=false,bool alpha=false) {
-        return pipeline_for(state,depth,alpha,PipelineUse::Cached,path)!=nullptr;
-    };
-    return cached(look) && (!look.two_pass || cached(look,true)) &&
-        (!look.alpha_two || cached(look,false,true)) &&
-        (look.pabe_pass!=1 || cached(pabe_unblended(look)));
-}
-
 pc_material::Proof world_pc_proof(const WorldInstance &node,
         const SceneWorldDraw &sample,const WorldDrawParameters &state,const WorldModelUniform &program) {
     // A held pose owns immutable opacity inputs, including the decoded view.
@@ -9243,13 +9230,13 @@ bool qmap_rectangle_in_front(const scene_source::WorldDraw &object) {
 }
 
 bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
-        WorldPath path,PipelineUse use,std::array<At1HalRenderPipeline,4> &out,bool raster_depth=false) {
+        WorldPath path,std::array<At1HalRenderPipeline,4> &out,bool raster_depth=false) {
     const auto &material=plan.material;
     auto &resident=raster_depth ? out : plan.pipelines[static_cast<unsigned>(path)];
     if (!resident[0] && material.pass_count) {
         std::array<At1HalRenderPipeline,4> pipelines{};
         for(unsigned i=0;i<material.pass_count;++i) {
-            pipelines[i]=pc_pipeline_for(material,material.passes[i],path,bool(node.material->replacement),use,
+            pipelines[i]=pc_pipeline_for(material,material.passes[i],path,bool(node.material->replacement),PipelineUse::Draw,
                 g_gpu.world_indirect && material.pass_count==1,raster_depth);
             if(!pipelines[i])return false;
         }
@@ -9385,7 +9372,6 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     const bool particle=(unsigned(state.xy_kind[2])&4u)!=0;
     const auto path=particle ? (program.info[1] ? WorldPath::particle_model : WorldPath::particle) :
                    (program.info[1] ? WorldPath::model : WorldPath::field);
-    const auto use=replay ? replay->pipeline_use : PipelineUse::Draw;
     auto look=node.material->look;
     auto &depth=*target.depth_owner;
     const auto &pc_plan=world_pc_material(node,sample,state,program);
@@ -9404,14 +9390,10 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         if(!world_pass.close(world_split_depth))return false;
         depth.ensure_integer(encoder,target.w,target.h,depth_view);
     }
-    if (!native && look.native_compose && look.ztest && exact_attachment_compare && !force_snapshot_z()) {
-        auto attachment=look;
-        attachment.hardware_z=true;
-        // A certified attachment comparison and the immutable integer
-        // snapshot make the same depth decision. Keep the resident split
-        // passes when a speculative sample would need a cold specialization.
-        if (use!=PipelineUse::Cached || world_pipelines_ready(attachment,path)) look=attachment;
-    }
+    // The depth owner certifies when D32 gives the same comparison as exact
+    // integer Z. Source and sampled frames use that same material contract.
+    if (!native && look.native_compose && look.ztest && exact_attachment_compare && !force_snapshot_z())
+        look.hardware_z=true;
     const bool destination=!native && ((look.native_compose && !node.material->setup[51]) || look.gs_source_over);
     const bool exact=!native && scene_copy_exact_depth(look) && !look.hardware_z;
     const auto *setup=node.material->setup.data();
@@ -9555,7 +9537,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         const bool raster_depth=qmap_raster_depth_qa() && !replay && !LV.motion_capture &&
             path==WorldPath::field && !clipped && state.parameters[2]==0.f && pc.pass_count==2 &&
             qmap_rectangle_in_front(sample.object);
-        if(!world_pc_pipelines(node,pc_plan,path,use,paint.pipelines,raster_depth))return false;
+        if(!world_pc_pipelines(node,pc_plan,path,paint.pipelines,raster_depth))return false;
         using Factor=pc_material::Factor;
         paint.blend=pc.source==Factor::constant || pc.source==Factor::inverse_constant ||
             pc.destination==Factor::constant || pc.destination==Factor::inverse_constant;
@@ -9657,14 +9639,14 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         auto mode=look;
         mode.fused_afail=true;
         mode.two_pass=false;
-        if (const auto pipeline=pipeline_for(mode,false,false,PipelineUse::Draw,path)) {
+        if (const auto pipeline=pipeline_for(mode,false,false,path)) {
             prepare(pipeline,mode,false,false,0,step);
             fused=true;
         }
     }
     if (!fused) {
-        if (split_draws(look)) record_split_shapes(run,look,0,prepare,path,use);
-        else prepare(pipeline_for(look,false,false,use,path),look,false,false,0,step);
+        if (split_draws(look)) record_split_shapes(run,look,0,prepare,path);
+        else prepare(pipeline_for(look,false,false,path),look,false,false,0,step);
     }
     if (!valid) return false;
     bool hit=false;
@@ -10099,15 +10081,12 @@ unsigned OrderedSceneFrame::record_ordered(const MotionScene &other,::at1::scene
         std::span<const At1HalEncoder> encoders,const ::at1::wgpu_scene::HeldSceneTarget &output) const {
     if (sample.offset_ns<=0 || sample.offset_ns>=sample.span_ns || encoders.empty()) return 0;
     ChunkProof chunks{encoders.subspan(1)};
-    // The window's optional sample may only use resident World PSOs. A
-    // synchronous driver compile here would spend the source's turn too.
-    return record_sample(other,sample,encoders.front(),output,encoders.size()>1 ? &chunks : nullptr,PipelineUse::Cached) ?
+    return record_sample(other,sample,encoders.front(),output,encoders.size()>1 ? &chunks : nullptr) ?
         chunks.used+1 : 0;
 }
 
 bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_motion::Sample sample,
-        At1HalEncoder encoder,const ::at1::wgpu_scene::HeldSceneTarget &output,ChunkProof *chunks,
-        PipelineUse world_pipeline_use) const try {
+        At1HalEncoder encoder,const ::at1::wgpu_scene::HeldSceneTarget &output,ChunkProof *chunks) const try {
     const auto *right=dynamic_cast<const OrderedSceneFrame *>(&other);
     if (!right || !encoder || !(sample.span_ns>0 && sample.offset_ns>=0 && sample.offset_ns<=sample.span_ns) || device!=LV.ctx.device ||
         output.layout().width!=width || output.layout().height!=height || output.views().x_scale!=projection) return false;
@@ -10132,7 +10111,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
     }
     const auto &plan=geometry->plan;
     const auto total_work=geometry->total_work;
-    ReplayWorldUploads uploads(device,encoder,*geometry,world_pipeline_use);
+    ReplayWorldUploads uploads(device,encoder,*geometry);
     const auto sampled=std::span(geometry->bounds);
     const auto &waves=geometry->fields;
     const auto &initial=seed;
@@ -10400,7 +10379,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
                 const auto &plan=world_pc_material(node,node.source,node.state,node.program_state);
                 if (!world_uses_pc_material(plan.material,replay_depth,setup[23])) return false;
                 std::array<At1HalRenderPipeline,4> pipelines{};
-                return world_pc_pipelines(node,plan,WorldPath::field,world_pipeline_use,pipelines);
+                return world_pc_pipelines(node,plan,WorldPath::field,pipelines);
             }();
             if (match.camera_pair<phase_cameras.size() && translation_ready) {
                 auto &phase=phase_cameras[match.camera_pair];
@@ -11666,7 +11645,7 @@ void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalBindGroup scene_dat
                 }
                 const auto *prepared=live_exact_depth ? &live_depth_pipelines[i] : nullptr;
                 if (split_draws(look)) {
-                    record_split_shapes(r,look,r.first_vertex,draw,WorldPath::none,PipelineUse::Draw,prepared);
+                    record_split_shapes(r,look,r.first_vertex,draw,WorldPath::none,prepared);
                     continue;
                 }
                 // A unique, flat setup index belongs to each triangle, not

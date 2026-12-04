@@ -82,7 +82,7 @@ int exercise(bool fixed_color) {
         look.live_exact_depth=exact;look.zwrite=write;
         look.sloped_depth=slope;look.hardware_z=hardware;look.mask=mask;
         look.fix=true;look.pabe_pass=2;look.scene_rgba8=true;
-        need(pipeline_for(look,depth,alpha,PipelineUse::Draw,path),"authored raster state requires a prepared program");
+        need(pipeline_for(look,depth,alpha,path),"authored raster state requires a prepared program");
         ++materials;
     }
     if(g_native_color_state) {

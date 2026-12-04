@@ -22,19 +22,19 @@
 
 namespace pc_material=ps2::renderer::gpu::hw::pc_material;
 enum class WorldPath {field,model,particle,particle_model,none};
-enum class PipelineUse {Draw,Collect,Program,Cached};
+enum class PipelineUse {Draw,Collect,Program};
 constexpr At1HalStringView sv(const char *text) {return {text,AT1_HAL_STRLEN};}
 bool g_native_color_state=true;
 bool g_memlog{};
 struct Context {At1HalDevice device{};};
 struct Gpu {
     Context *ctx{};
-    At1HalShaderModule render_module{};
+    At1HalShaderModule render_module{},pc_dual_module{};
     At1HalPipelineLayout world_pl{},world_indirect_pl{};
     std::unordered_map<std::uint64_t,At1HalRenderPipeline> pc_pipelines;
     bool pc_dual_source=true,world_indirect=true;
 } g_gpu;
-At1HalShaderModule pc_dual_module() {return reinterpret_cast<At1HalShaderModule>(2);}
+void prepare_pc_dual_program() {g_gpu.pc_dual_module=reinterpret_cast<At1HalShaderModule>(2);}
 namespace witness {
 void need(bool value,const char *why) {if(!value)throw std::runtime_error(why);}
 struct Pipeline {
