@@ -214,6 +214,7 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
     locked.active = true;
     locked.render_scope += 1;
     let scope = locked.render_scope;
+    let dependencies = std::mem::take(&mut locked.native.as_mut().unwrap().resources);
     let pad_colorless = encoder.device.adapter.driver_id == vk::DriverId::MESA_LLVMPIPE;
     arc_handle(Arc::new(RenderPass {
         encoder,
@@ -242,7 +243,7 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
             },
             blend: [0.; 4],
             stencil: 0,
-            dependencies: PassResources::default(),
+            dependencies,
             scope,
             resource_groups: 0,
             resource_vertices: 0,
@@ -1119,6 +1120,8 @@ pub unsafe extern "C" fn at1HalRenderPassEnd(h: At1HalRenderPass) {
             t.write_end(&encoder);
         }
     }
+    state.dependencies.clear();
+    encoder.native.as_mut().unwrap().resources = std::mem::take(&mut state.dependencies);
     state.ended = true;
     encoder.active = false;
 }
@@ -1131,6 +1134,10 @@ impl Drop for RenderPass {
                 unsafe {
                     encoder.raw.cmd_end_rendering(encoder.command());
                 }
+            }
+            state.dependencies.clear();
+            if let Some(native) = &mut encoder.native {
+                native.resources = std::mem::take(&mut state.dependencies);
             }
             encoder.failed = true;
             encoder.active = false;

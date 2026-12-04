@@ -6,13 +6,11 @@ use super::*;
 pub(super) struct ComputeBindings {
     pipeline: Option<Arc<ComputePipeline>>,
     groups: Vec<Option<BoundGroup>>,
-    resources: PassResources,
 }
 impl ComputeBindings {
     pub(super) fn reset(&mut self) {
         self.pipeline = None;
         for group in &mut self.groups { *group = None; }
-        self.resources.clear();
     }
     unsafe fn record(&mut self, device: &Device, encoder: &mut EncoderState,
                     dispatch: &At1HalComputeDispatch) {
@@ -76,10 +74,11 @@ pub unsafe extern "C" fn at1HalEncoderDispatch(h: At1HalEncoder,
     }
     let dispatches = slice(dispatches, count);
     let mut bindings = std::mem::take(&mut state.native.as_mut().unwrap().compute);
+    let mut resources = std::mem::take(&mut state.native.as_mut().unwrap().resources);
     // Set dependencies are immutable. Aggregate the owner's independent batch
     // before recording any dispatch, so disjoint output blocks never acquire
     // a false write-after-write dependency through their shared allocation.
-    bindings.resources.clear();
+    resources.clear();
     for dispatch in dispatches {
         if dispatch.pipeline.is_null() || dispatch.workgroups.iter()
             .any(|&v| v > encoder.device.limits.maxComputeWorkgroupsPerDimension) {
@@ -93,19 +92,20 @@ pub unsafe extern "C" fn at1HalEncoderDispatch(h: At1HalEncoder,
                 state.failed = true;
                 fail(&encoder.device, "Missing native compute descriptor set"); break;
             }
-            bindings.resources.add_group(ref_handle::<BindGroup, _>(set), positions);
+            resources.add_group(ref_handle::<BindGroup, _>(set), positions);
         }
         if state.failed { break; }
     }
     if !state.failed {
-        bindings.resources.record(state);
+        resources.record(state);
         for dispatch in dispatches {
             bindings.record(&encoder.device, state, dispatch);
             if state.failed { break; }
         }
     }
-    bindings.resources.clear();
+    resources.clear();
     state.native.as_mut().unwrap().compute = bindings;
+    state.native.as_mut().unwrap().resources = resources;
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1HalEncoderInsertDebugMarker(h: At1HalEncoder, label: At1HalStringView) {

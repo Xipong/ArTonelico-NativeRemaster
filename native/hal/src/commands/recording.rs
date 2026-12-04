@@ -136,15 +136,15 @@ impl EncoderState {
         if self.failed || self.active {
             return Err(vk::Result::ERROR_VALIDATION_FAILED_EXT);
         }
-        let native = self.native.take().unwrap();
+        let mut native = self.native.take().unwrap();
         // Publish writes once, to the resource owner's declared consumers.
         // Vulkan entry/exit states make lists independently recordable without
         // a reconciliation command buffer or speculative global state.
-        let mut buffers = Vec::new();
+        native.buffer_barriers.clear();
         for use_ in native.buffers.values() {
             if writes(use_.last.access) {
                 let boundary = use_.buffer.boundary();
-                buffers.push(vk::BufferMemoryBarrier2::default()
+                native.buffer_barriers.push(vk::BufferMemoryBarrier2::default()
                     .src_stage_mask(use_.last.stage).src_access_mask(use_.last.access)
                     .dst_stage_mask(boundary.stage).dst_access_mask(boundary.access)
                     .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
@@ -152,11 +152,11 @@ impl EncoderState {
                     .buffer(use_.buffer.raw).offset(0).size(vk::WHOLE_SIZE));
             }
         }
-        let mut images = Vec::new();
+        native.image_barriers.clear();
         for use_ in native.textures.values() {
             let boundary = use_.texture.boundary();
             if image_hazard(use_.last, boundary) {
-                images.push(vk::ImageMemoryBarrier2::default()
+                native.image_barriers.push(vk::ImageMemoryBarrier2::default()
                     .src_stage_mask(use_.last.stage).src_access_mask(use_.last.access)
                     .dst_stage_mask(boundary.stage).dst_access_mask(boundary.access)
                     .old_layout(use_.last.layout).new_layout(boundary.layout)
@@ -166,10 +166,10 @@ impl EncoderState {
                     .subresource_range(image_range(&use_.texture, use_.mip, use_.layer)));
             }
         }
-        if !buffers.is_empty() || !images.is_empty() {
+        if !native.buffer_barriers.is_empty() || !native.image_barriers.is_empty() {
             self.raw.cmd_pipeline_barrier2(native.command,
-                &vk::DependencyInfo::default().buffer_memory_barriers(&buffers)
-                    .image_memory_barriers(&images));
+                &vk::DependencyInfo::default().buffer_memory_barriers(&native.buffer_barriers)
+                    .image_memory_barriers(&native.image_barriers));
         }
         if let Err(error) = self.raw.end_command_buffer(native.command) {
             self.native = Some(native);
@@ -217,6 +217,9 @@ pub(super) unsafe fn new_state(device: &Device) -> Result<EncoderState, vk::Resu
                 keep: Vec::new(),
                 uploads: Vec::new(),
                 compute: compute::ComputeBindings::default(),
+                resources: PassResources::default(),
+                buffer_barriers: Vec::new(),
+                image_barriers: Vec::new(),
             }
         }
     };
