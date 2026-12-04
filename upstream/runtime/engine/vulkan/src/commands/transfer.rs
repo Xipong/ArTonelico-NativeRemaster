@@ -68,9 +68,11 @@ pub unsafe extern "C" fn at1VkEncoderClearBuffer(
             vk::PipelineStageFlags2::CLEAR,
             vk::AccessFlags2::TRANSFER_WRITE,
         ));
+    state.emit_access_barriers();
     state
         .raw
         .cmd_fill_buffer(state.command(), buffer.raw, offset, size, 0);
+    state.end_access();
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkEncoderCopyBufferToBuffer(
@@ -107,6 +109,7 @@ pub unsafe extern "C" fn at1VkEncoderCopyBufferToBuffer(
     state.use_buffer(
         &destination,
         copy_destination());
+    state.emit_access_barriers();
     state.raw.cmd_copy_buffer(
         state.command(),
         source.raw,
@@ -117,6 +120,7 @@ pub unsafe extern "C" fn at1VkEncoderCopyBufferToBuffer(
             size: bytes,
         }],
     );
+    state.end_access();
 }
 struct ImageRegion {
     texture: Arc<Texture>,
@@ -296,6 +300,7 @@ pub unsafe extern "C" fn at1VkEncoderCopyTextureToBuffer(
         state.use_buffer(
             &buffer,
             copy_destination());
+        state.emit_access_barriers();
         state.raw.cmd_copy_image_to_buffer(
             state.command(),
             region.texture.raw,
@@ -303,6 +308,7 @@ pub unsafe extern "C" fn at1VkEncoderCopyTextureToBuffer(
             buffer.raw,
             &[region.region],
         );
+        state.end_access();
         Ok(())
     })();
     if let Err(message) = result {
@@ -328,8 +334,8 @@ pub unsafe extern "C" fn at1VkEncoderCopyTextureToTexture(
     let result = (|| {
         let source = image_region(src, size)?;
         let dest = image_region(dst, size)?;
-        // Different mip levels or array layers of one image have independent
-        // tracked layouts. Copies within one subresource would instead need
+        // Different mip levels or array layers can enter transfer layouts
+        // in the same native dependency. Copies within one subresource would instead need
         // GENERAL for both sides and explicit rectangle-overlap validation.
         let same_subresource = Arc::ptr_eq(&source.texture, &dest.texture)
             && source.range.base_mip_level == dest.range.base_mip_level
@@ -362,6 +368,7 @@ pub unsafe extern "C" fn at1VkEncoderCopyTextureToTexture(
             .dst_subresource(dest.region.image_subresource)
             .dst_offset(dest.region.image_offset)
             .extent(source.region.image_extent);
+        state.emit_access_barriers();
         state.raw.cmd_copy_image(
             state.command(),
             source.texture.raw,
@@ -370,6 +377,7 @@ pub unsafe extern "C" fn at1VkEncoderCopyTextureToTexture(
             vk::ImageLayout::TRANSFER_DST_OPTIMAL,
             &[copy],
         );
+        state.end_access();
         Ok(())
     })();
     if let Err(message) = result {
@@ -515,12 +523,13 @@ pub(super) unsafe fn record_buffer_upload(
         .map_err(|e| format!("Flush upload: {e}"))?;
     // Host writes/flush finish before vkQueueSubmit2, which makes them available
     // to the copy. Upload pages retire before reuse; no HOST->COPY barrier is
-    // needed for each write. Destination GPU hazards remain explicitly tracked.
+    // needed for each write. The destination is released to its readers after this copy.
     let state = queue.pending.as_mut().unwrap();
     state.keep(Keep::Upload(staging.clone()));
     state.use_buffer(
         buffer,
         copy_destination());
+    state.emit_access_barriers();
     device.raw.cmd_copy_buffer(
         state.command(),
         staging.raw,
@@ -531,6 +540,7 @@ pub(super) unsafe fn record_buffer_upload(
             size: data.len() as u64,
         }],
     );
+    state.end_access();
     Ok(())
 }
 #[no_mangle]
@@ -590,6 +600,7 @@ unsafe fn record_image_upload(
         &region.texture,
         region.range,
         image_destination());
+    state.emit_access_barriers();
     device.raw.cmd_copy_buffer_to_image(
         state.command(),
         staging.raw,
@@ -597,6 +608,7 @@ unsafe fn record_image_upload(
         vk::ImageLayout::TRANSFER_DST_OPTIMAL,
         &[region.region],
     );
+    state.end_access();
     Ok(())
 }
 #[no_mangle]

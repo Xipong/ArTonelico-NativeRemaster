@@ -28,13 +28,13 @@ pub(super) unsafe fn submit(
     let preflight = (|| -> Result<(), &'static str> {
         let mut resources = |native: &PooledEncoder| -> Result<(), &'static str> {
             for &key in &native.acquired_images {
-                let use_ = &native.textures[&(key, 0, 0)];
-                let frame = use_.texture.surface_frame().unwrap();
+                let image = &native.textures[&key];
+                let frame = image.surface_frame().unwrap();
                 if frame.retired.load(Ordering::Acquire) || frame.submitted() != 0 {
                     return Err("Swapchain acquisition already retired or submitted");
                 }
-                if !surfaces.iter().any(|image| Arc::ptr_eq(image, &use_.texture)) {
-                    surfaces.push(use_.texture.clone());
+                if !surfaces.iter().any(|retained| Arc::ptr_eq(retained, image)) {
+                    surfaces.push(image.clone());
                 }
             }
             Ok(())

@@ -1,9 +1,6 @@
-//! Native Vulkan command lists with stable resource boundary contracts.
-//!
-//! Resources declare their read scopes and image layout at allocation. Each
-//! list enters and leaves that state; only dependencies inside the list are
-//! tracked. Submission never rebuilds resource histories, and cancelling an
-//! unsubmitted list cannot mutate another list's resource state.
+//! Vulkan operations acquire their declared operands and release them to their
+//! allocation's stable read layout/scope. Independently recorded command lists
+//! only retain resource lifetimes, so cancelling one cannot affect another.
 use crate::ffi::*;
 use crate::*;
 use std::{
@@ -103,16 +100,6 @@ fn same_device(device: &Device, other: &Device) -> bool {
     std::ptr::eq(device, other)
 }
 
-struct BufferUse {
-    buffer: Arc<Buffer>,
-    last: BufferState,
-    pending: bool,
-}
-struct TextureUse {
-    texture: Arc<Texture>,
-    last: TextureState,
-    pending: bool,
-}
 enum Keep {
     Image(Arc<Texture>),
     Group(Arc<DescriptorSet>),
@@ -126,14 +113,12 @@ pub(crate) type EncoderPool = Arc<Mutex<Vec<PooledEncoder>>>;
 pub(crate) struct PooledEncoder {
     pool: vk::CommandPool,
     command: vk::CommandBuffer,
-    buffers: FastMap<usize, BufferUse>,
-    textures: FastMap<(usize, u32, u32), TextureUse>,
+    buffers: FastMap<usize, Arc<Buffer>>,
+    textures: FastMap<usize, Arc<Texture>>,
     acquired_images: Vec<usize>,
     keep: Vec<Keep>,
     uploads: Vec<UploadLease>,
     compute: compute::ComputeBindings,
-    updated_buffers: Vec<usize>,
-    updated_images: Vec<(usize, u32, u32)>,
     buffer_barriers: Vec<vk::BufferMemoryBarrier2<'static>>,
     image_barriers: Vec<vk::ImageMemoryBarrier2<'static>>,
 }
@@ -174,8 +159,6 @@ impl Drop for Recorded {
             native.keep.clear();
             native.uploads.clear();
             native.compute.reset();
-            native.updated_buffers.clear();
-            native.updated_images.clear();
             native.buffer_barriers.clear();
             native.image_barriers.clear();
             self.recycle.lock().push(native);

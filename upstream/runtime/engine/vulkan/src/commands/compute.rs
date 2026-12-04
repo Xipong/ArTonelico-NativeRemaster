@@ -106,6 +106,7 @@ pub unsafe extern "C" fn at1VkEncoderDispatch(h: At1VkEncoder,
         }
     }
     if !state.failed {
+        state.emit_access_barriers();
         for dispatch in dispatches {
             if dispatch.pipeline.is_null() || dispatch.workgroups.iter()
                 .zip(encoder.device.adapter.properties.limits.max_compute_work_group_count)
@@ -116,6 +117,7 @@ pub unsafe extern "C" fn at1VkEncoderDispatch(h: At1VkEncoder,
             bindings.record(&encoder.device, state, dispatch);
             if state.failed { break; }
         }
+        state.end_access();
     }
     state.native.as_mut().unwrap().compute = bindings;
 }

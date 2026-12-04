@@ -420,17 +420,8 @@ pub unsafe extern "C" fn at1VkRenderPassSetStencilReference(h: At1VkRenderPass, 
 }
 
 impl RenderTargets<'_> {
-    pub(super) fn writes_buffer(&self, key: usize) -> bool {
-        self.field_samples.is_some_and(|b| b as *const Buffer as usize == key)
-    }
-    pub(super) fn writes_image(&self, key: usize) -> bool {
-        self.colors.iter().flatten().any(|c| c.view as *const Texture as usize == key)
-            || self.depth.as_ref().is_some_and(|d| d.view as *const Texture as usize == key)
-            || self.ordered_images.iter().flatten().any(|i| *i as *const Texture as usize == key)
-    }
     unsafe fn begin(&self, encoder: &mut EncoderState, color_count: usize,
                     scissor: vk::Rect2D, pad_colorless: bool) {
-        encoder.publish(Some(self));
         let fragment = vk::PipelineStageFlags2::FRAGMENT_SHADER;
         if let Some(buffer) = &self.field_samples {
             encoder.use_buffer(buffer, buffer_access(fragment, vk::AccessFlags2::SHADER_STORAGE_WRITE));
@@ -580,6 +571,7 @@ impl RenderTargets<'_> {
             }
         }
         let command = encoder.command();
+        encoder.emit_access_barriers();
         encoder.raw.cmd_begin_rendering(command, &info);
         let viewport = vk::Viewport {
             x: 0., y: 0., width: scissor.extent.width as f32, height: scissor.extent.height as f32,
@@ -874,5 +866,6 @@ pub unsafe extern "C" fn at1VkRenderPassEnd(h: At1VkRenderPass) {
     if scope.take().is_some() {
         let encoder = owner.state_mut();
         encoder.raw.cmd_end_rendering(encoder.command());
+        encoder.end_access();
     }
 }

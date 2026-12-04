@@ -1169,8 +1169,8 @@ void at1VkCommandBufferRelease(At1VkCommandBuffer commandBuffer);
 void at1VkEncoderDispatch(At1VkEncoder encoder, At1VkComputeDispatch const * dispatches, size_t count,
                          At1VkComputeUse const * resources, size_t resourceCount);
 void at1VkEncoderInsertDebugMarker(At1VkEncoder encoder, At1VkStringView label);
-/* Each scope publishes earlier writes and opens one Vulkan dynamic rendering
- * instance. Storage writes within a scope must be independent
+/* Each scope acquires its attachments, records one Vulkan dynamic rendering
+ * instance and releases its outputs to their readers. Storage writes within a scope must be independent
  * or explicitly ordered by the shader's native interlock; dependencies between
  * separate draws belong at an explicit scope boundary. */
 /* The pass borrows its encoder until End. Releasing the encoder cancels unfinished recording. */

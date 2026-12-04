@@ -1,27 +1,5 @@
 use super::*;
 
-pub(super) unsafe fn buffer_barrier(
-    raw: &ash::Device,
-    command: vk::CommandBuffer,
-    buffer: &Buffer,
-    from: BufferState,
-    to: BufferState,
-) {
-    let barriers = [vk::BufferMemoryBarrier2::default()
-        .src_stage_mask(from.stage)
-        .src_access_mask(from.access)
-        .dst_stage_mask(to.stage)
-        .dst_access_mask(to.access)
-        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-        .buffer(buffer.raw)
-        .offset(0)
-        .size(vk::WHOLE_SIZE)];
-    raw.cmd_pipeline_barrier2(
-        command,
-        &vk::DependencyInfo::default().buffer_memory_barriers(&barriers),
-    );
-}
 pub(super) unsafe fn texture_barrier(
     raw: &ash::Device,
     command: vk::CommandBuffer,
@@ -70,132 +48,73 @@ impl EncoderState {
     pub(super) fn keep(&mut self, resource: Keep) {
         self.native.as_mut().unwrap().keep.push(resource);
     }
-    pub(super) unsafe fn use_buffer(
-        &mut self,
-        buffer: &Buffer,
-        mut next: BufferState,
-    ) {
-        let native = self.native.as_mut().unwrap();
-        let key = buffer as *const Buffer as usize;
-        let boundary = buffer.boundary();
-        let old = native.buffers.entry(key).or_insert_with(|| BufferUse {
-            buffer: retain(buffer), last: boundary, pending: false,
-        });
-        // Any graphics draw can consume a published allocation through an
-        // immutable descriptor or vertex stream. Its next writer orders all
-        // declared readers, including ones in a previously recorded list.
-        if !writes(next.access) {
-            next.stage |= boundary.stage;
-            next.access |= boundary.access;
-        }
-        if buffer_hazard(old.last, next) {
-            buffer_barrier(&self.raw, native.command, buffer, old.last, next);
-        } else {
-            next.stage |= old.last.stage;
-            next.access |= old.last.access;
-        }
-        old.last = next;
-        if writes(next.access) && !old.pending {
-            old.pending = true;
-            native.updated_buffers.push(key);
-        }
-    }
     pub(super) unsafe fn retain_input(&mut self, buffer: &Buffer) {
         self.native.as_mut().unwrap().buffers.entry(buffer as *const Buffer as usize)
-            .or_insert_with(|| BufferUse {
-                buffer: retain(buffer), last: buffer.boundary(), pending: false,
-            });
+            .or_insert_with(|| retain(buffer));
     }
-    pub(super) unsafe fn use_texture(
-        &mut self,
-        texture: &Texture,
-        range: vk::ImageSubresourceRange,
-        next: TextureState,
-    ) {
-        let native = self.native.as_mut().unwrap();
-        for mip in range.base_mip_level..range.base_mip_level + range.level_count {
-            for layer in range.base_array_layer..range.base_array_layer + range.layer_count {
-                let key = (texture as *const Texture as usize, mip, layer);
-                let old = match native.textures.entry(key) {
-                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(slot) => {
-                        let entry = texture.boundary();
-                        if texture.is_surface() {
-                            native.acquired_images.push(key.0);
-                        }
-                        slot.insert(TextureUse { texture: retain(texture), last: entry, pending: false })
-                    }
-                };
-                let mut next = next;
-                let boundary = texture.boundary();
-                if !writes(next.access) && (writes(old.last.access) || next.layout == boundary.layout) {
-                    next.stage |= boundary.stage;
-                    next.access |= boundary.access;
-                }
-                if image_hazard(old.last, next) {
-                    texture_barrier(&self.raw, native.command, texture,
-                        image_range(texture, mip, layer), old.last, next);
-                } else {
-                    next.stage |= old.last.stage;
-                    next.access |= old.last.access;
-                }
-                old.last = next;
-                if image_hazard(next, boundary) && !old.pending {
-                    old.pending = true;
-                    native.updated_images.push(key);
-                }
-            }
+    pub(super) unsafe fn use_buffer(&mut self, buffer: &Buffer, access: BufferState) {
+        self.retain_input(buffer);
+        let boundary = buffer.boundary();
+        if buffer_hazard(boundary, access) {
+            self.native.as_mut().unwrap().buffer_barriers.push(vk::BufferMemoryBarrier2::default()
+                .src_stage_mask(boundary.stage).src_access_mask(boundary.access)
+                .dst_stage_mask(access.stage).dst_access_mask(access.access)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .buffer(buffer.raw).offset(0).size(vk::WHOLE_SIZE));
         }
     }
-    /// Return producer outputs to their declared readers in a single barrier.
-    /// A following pass moves its own attachments directly to the next use.
-    pub(super) unsafe fn publish(&mut self, pass: Option<&render::RenderTargets<'_>>) {
+    pub(super) unsafe fn use_texture(&mut self, texture: &Texture,
+                                     range: vk::ImageSubresourceRange, access: TextureState) {
+        let native = self.native.as_mut().unwrap();
+        let key = texture as *const Texture as usize;
+        if let std::collections::hash_map::Entry::Vacant(slot) = native.textures.entry(key) {
+            if texture.is_surface() {
+                native.acquired_images.push(key);
+            }
+            slot.insert(retain(texture));
+        }
+        let boundary = texture.boundary();
+        if image_hazard(boundary, access) {
+            // Combined depth/stencil formats use one layout for both aspects.
+            let range = range.aspect_mask(convert::aspects(texture.format));
+            native.image_barriers.push(vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(boundary.stage).src_access_mask(boundary.access)
+                .dst_stage_mask(access.stage).dst_access_mask(access.access)
+                .old_layout(boundary.layout).new_layout(access.layout)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(texture.raw).subresource_range(range));
+        }
+    }
+    pub(super) unsafe fn emit_access_barriers(&self) {
+        let native = self.native.as_ref().unwrap();
+        if !native.image_barriers.is_empty() || !native.buffer_barriers.is_empty() {
+            self.raw.cmd_pipeline_barrier2(native.command, &vk::DependencyInfo::default()
+                .buffer_memory_barriers(&native.buffer_barriers)
+                .image_memory_barriers(&native.image_barriers));
+        }
+    }
+    pub(super) unsafe fn end_access(&mut self) {
+        // Release exactly the ranges acquired by this operation. Multiplexed
+        // mips/layers remain one native range, with no per-subresource history.
+        let native = self.native.as_mut().unwrap();
+        for barrier in &mut native.buffer_barriers {
+            std::mem::swap(&mut barrier.src_stage_mask, &mut barrier.dst_stage_mask);
+            std::mem::swap(&mut barrier.src_access_mask, &mut barrier.dst_access_mask);
+        }
+        for barrier in &mut native.image_barriers {
+            std::mem::swap(&mut barrier.src_stage_mask, &mut barrier.dst_stage_mask);
+            std::mem::swap(&mut barrier.src_access_mask, &mut barrier.dst_access_mask);
+            std::mem::swap(&mut barrier.old_layout, &mut barrier.new_layout);
+        }
+        self.emit_access_barriers();
         let native = self.native.as_mut().unwrap();
         native.buffer_barriers.clear();
-        native.updated_buffers.retain(|key| {
-            if pass.is_some_and(|p| p.writes_buffer(*key)) { return true; }
-            let use_ = native.buffers.get_mut(key).unwrap();
-            if writes(use_.last.access) {
-                let boundary = use_.buffer.boundary();
-                native.buffer_barriers.push(vk::BufferMemoryBarrier2::default()
-                    .src_stage_mask(use_.last.stage).src_access_mask(use_.last.access)
-                    .dst_stage_mask(boundary.stage).dst_access_mask(boundary.access)
-                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .buffer(use_.buffer.raw).offset(0).size(vk::WHOLE_SIZE));
-            }
-            use_.last = use_.buffer.boundary();
-            use_.pending = false;
-            false
-        });
         native.image_barriers.clear();
-        native.updated_images.retain(|key| {
-            if pass.is_some_and(|p| p.writes_image(key.0)) { return true; }
-            let use_ = native.textures.get_mut(key).unwrap();
-            let boundary = use_.texture.boundary();
-            if image_hazard(use_.last, boundary) {
-                native.image_barriers.push(vk::ImageMemoryBarrier2::default()
-                    .src_stage_mask(use_.last.stage).src_access_mask(use_.last.access)
-                    .dst_stage_mask(boundary.stage).dst_access_mask(boundary.access)
-                    .old_layout(use_.last.layout).new_layout(boundary.layout)
-                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .image(use_.texture.raw)
-                    .subresource_range(image_range(&use_.texture, key.1, key.2)));
-            }
-            use_.last = boundary;
-            use_.pending = false;
-            false
-        });
-        if !native.buffer_barriers.is_empty() || !native.image_barriers.is_empty() {
-            self.raw.cmd_pipeline_barrier2(native.command,
-                &vk::DependencyInfo::default().buffer_memory_barriers(&native.buffer_barriers)
-                    .image_memory_barriers(&native.image_barriers));
-        }
     }
     pub(super) unsafe fn finish(mut self) -> Result<Recorded, vk::Result> {
         if self.failed { return Err(vk::Result::ERROR_VALIDATION_FAILED_EXT); }
-        self.publish(None);
         let native = self.native.take().unwrap();
         if let Err(error) = self.raw.end_command_buffer(native.command) {
             self.native = Some(native);
@@ -244,8 +163,6 @@ pub(super) unsafe fn new_state(device: &Device) -> Result<EncoderState, vk::Resu
                 keep: Vec::new(),
                 uploads: Vec::new(),
                 compute: compute::ComputeBindings::default(),
-                updated_buffers: Vec::new(),
-                updated_images: Vec::new(),
                 buffer_barriers: Vec::new(),
                 image_barriers: Vec::new(),
             }
