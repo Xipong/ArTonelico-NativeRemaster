@@ -149,7 +149,7 @@ impl EncoderState {
     }
     /// Return producer outputs to their declared readers in a single barrier.
     /// A following pass moves its own attachments directly to the next use.
-    pub(super) unsafe fn publish(&mut self, pass: Option<&render::RenderState>) {
+    pub(super) unsafe fn publish(&mut self, pass: Option<&render::RenderTargets<'_>>) {
         let native = self.native.as_mut().unwrap();
         native.buffer_barriers.clear();
         native.updated_buffers.retain(|key| {

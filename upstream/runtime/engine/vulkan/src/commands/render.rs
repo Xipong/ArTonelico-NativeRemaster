@@ -1,13 +1,13 @@
 use super::*;
 
-struct ColorAttachment {
-    view: Arc<Texture>,
+struct ColorAttachment<'a> {
+    view: &'a Texture,
     load: u32,
     store: u32,
     clear: At1VkColor,
 }
-struct DepthAttachment {
-    view: Arc<Texture>,
+struct DepthAttachment<'a> {
+    view: &'a Texture,
     depth_load: u32,
     depth_store: u32,
     stencil_load: u32,
@@ -21,28 +21,30 @@ struct VertexRange {
     offset: u64,
     size: u64,
 }
+// Main color and the optional integer plane are the game's two color outputs.
+const COLOR_PLANES: usize = 2;
+pub(super) struct RenderTargets<'a> {
+    colors: [Option<ColorAttachment<'a>>; COLOR_PLANES],
+    depth: Option<DepthAttachment<'a>>,
+    field_samples: Option<&'a Buffer>,
+    ordered_images: [Option<&'a Texture>; 2],
+}
 pub(super) struct RenderState {
-    colors: [Option<ColorAttachment>; 8],
+    color_formats: [vk::Format; COLOR_PLANES],
     color_count: usize,
-    pad_colorless: bool,
-    depth: Option<DepthAttachment>,
+    depth_format: Option<vk::Format>,
     extent: vk::Extent2D,
     pipeline: Option<Arc<RenderPipeline>>,
     sets: [Option<BoundDescriptorSet>; MAX_DESCRIPTOR_SETS as usize],
     vertices: [Option<VertexRange>; MAX_VERTEX_BUFFERS as usize],
-    field_samples: Option<Arc<Buffer>>,
-    ordered_images: [Option<Arc<Texture>>; 2],
-    viewport: vk::Viewport,
     scissor: vk::Rect2D,
     blend: [f32; 4],
-    stencil: u32,
     pipeline_dirty: bool,
     material_dirty: bool,
     sets_dirty: u64,
     applied_sets: u64,
     vertices_dirty: u32,
     vertex_slots: u32,
-    native_open: bool,
 }
 fn load_op(value: u32) -> vk::AttachmentLoadOp {
     match value {
@@ -74,7 +76,7 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
     let Some(locked) = encoder.outside_pass() else {
         return ptr::null_mut();
     };
-    if desc.colorAttachmentCount > 8 {
+    if desc.colorAttachmentCount > COLOR_PLANES {
         render_error(
             &encoder.device,
             locked,
@@ -85,7 +87,7 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
     let attachments = slice(desc.colorAttachments, desc.colorAttachmentCount);
     let colors = std::array::from_fn(|i| attachments.get(i).and_then(|a| {
             (!a.view.is_null()).then(|| ColorAttachment {
-                view: clone_handle::<Texture, _>(a.view),
+                view: ref_handle::<Texture, _>(a.view),
                 load: a.loadOp,
                 store: a.storeOp,
                 clear: a.clearValue,
@@ -93,7 +95,7 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
         }));
     let depth = desc.depthStencilAttachment.as_ref().and_then(|a| {
         (!a.view.is_null()).then(|| DepthAttachment {
-            view: clone_handle::<Texture, _>(a.view),
+            view: ref_handle::<Texture, _>(a.view),
             depth_load: if a.depthReadOnly != 0 {
                 At1VkLoadOp_Load
             } else {
@@ -114,8 +116,8 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
             stencil_readonly: a.stencilReadOnly != 0,
         })
     });
-    let views = colors.iter().flatten().map(|color| &color.view)
-        .chain(depth.iter().map(|attachment| &attachment.view));
+    let views = colors.iter().flatten().map(|color| color.view)
+        .chain(depth.iter().map(|attachment| attachment.view));
     let Some(first) = views.clone().next() else {
         render_error(&encoder.device, locked, "Render pass requires an attachment");
         return ptr::null_mut();
@@ -125,7 +127,7 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
         if !same_device(&encoder.device, &view.device)
             || view.usage & At1VkTextureUsage_RenderAttachment == 0
             || view.mip_count != 1 || view.layers() != 1
-            || views.clone().skip(index + 1).any(|other| Arc::ptr_eq(view, other))
+            || views.clone().skip(index + 1).any(|other| ptr::eq(view, other))
         {
             render_error(&encoder.device, locked, "Invalid or aliased render attachment");
             return ptr::null_mut();
@@ -133,51 +135,39 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
         extent.width = extent.width.min(view.size.width);
         extent.height = extent.height.min(view.size.height);
     }
-    let field_samples = (!desc.fieldSamples.is_null()).then(|| clone_handle::<Buffer, _>(desc.fieldSamples));
+    let field_samples = (!desc.fieldSamples.is_null()).then(|| ref_handle::<Buffer, _>(desc.fieldSamples));
     let ordered_images = [desc.orderedColor, desc.orderedDepth]
-        .map(|h| (!h.is_null()).then(|| clone_handle::<Texture, _>(h)));
+        .map(|h| (!h.is_null()).then(|| ref_handle::<Texture, _>(h)));
     if field_samples.as_ref().is_some_and(|b| !same_device(&encoder.device, &b.device)
         || b.usage & At1VkBufferUsage_Storage == 0)
         || ordered_images.iter().flatten().any(|i| !same_device(&encoder.device, &i.device)
-            || i.usage & At1VkTextureUsage_StorageBinding == 0 || views.clone().any(|v| Arc::ptr_eq(i, v)))
-        || ordered_images[0].as_ref().zip(ordered_images[1].as_ref()).is_some_and(|(a,b)| Arc::ptr_eq(a,b))
+            || i.usage & At1VkTextureUsage_StorageBinding == 0 || views.clone().any(|v| ptr::eq(*i, v)))
+        || ordered_images[0].zip(ordered_images[1]).is_some_and(|(a,b)| ptr::eq(a,b))
     {
         render_error(&encoder.device, locked, "Invalid field or ordered map output");
         return ptr::null_mut();
     }
-    let pad_colorless = encoder.device.adapter.driver_id == vk::DriverId::MESA_LLVMPIPE;
+    let targets = RenderTargets { colors, depth, field_samples, ordered_images };
+    let scissor = vk::Rect2D { offset: vk::Offset2D::default(), extent };
+    targets.begin(locked, desc.colorAttachmentCount, scissor,
+        encoder.device.adapter.driver_id == vk::DriverId::MESA_LLVMPIPE);
     *encoder.pass.get() = Some(RenderState {
-        colors,
+        color_formats: std::array::from_fn(|i| targets.colors[i].as_ref()
+            .map_or(vk::Format::UNDEFINED, |color| color.view.format)),
         color_count: desc.colorAttachmentCount,
-        pad_colorless,
-        depth,
+        depth_format: targets.depth.as_ref().map(|depth| depth.view.format),
         extent,
         pipeline: None,
         sets: std::array::from_fn(|_| None),
         vertices: std::array::from_fn(|_| None),
-        field_samples,
-        ordered_images,
-        viewport: vk::Viewport {
-            x: 0.,
-            y: 0.,
-            width: extent.width as f32,
-            height: extent.height as f32,
-            min_depth: 0.,
-            max_depth: 1.,
-        },
-        scissor: vk::Rect2D {
-            offset: vk::Offset2D { x: 0, y: 0 },
-            extent,
-        },
+        scissor,
         blend: [0.; 4],
-        stencil: 0,
         pipeline_dirty: true,
         material_dirty: true,
         sets_dirty: 0,
         applied_sets: 0,
         vertices_dirty: u32::MAX,
         vertex_slots: 0,
-        native_open: false,
     });
     handle.cast()
 }
@@ -218,18 +208,8 @@ unsafe fn set_pipeline(
         render_error(device, encoder, "Pipeline belongs to another device");
         return;
     }
-    if pipeline.color_formats.len() != state.color_count
-        || pipeline
-            .color_formats
-            .iter()
-            .zip(&state.colors)
-            .any(|(format, color)| {
-                *format
-                    != color
-                        .as_ref()
-                        .map_or(vk::Format::UNDEFINED, |c| c.view.format)
-            })
-        || pipeline.depth_format != state.depth.as_ref().map(|d| d.view.format)
+    if pipeline.color_formats != state.color_formats[..state.color_count]
+        || pipeline.depth_format != state.depth_format
     {
         render_error(
             device,
@@ -322,9 +302,7 @@ unsafe fn set_scissor(encoder: &EncoderState, state: &mut RenderState, rect: vk:
         return;
     }
     state.scissor = rect;
-    if state.native_open {
-        encoder.raw.cmd_set_scissor(encoder.command(), 0, &[rect]);
-    }
+    encoder.raw.cmd_set_scissor(encoder.command(), 0, &[rect]);
 }
 unsafe fn set_blend(encoder: &EncoderState, state: &mut RenderState, color: &At1VkColor) {
     let value = [
@@ -337,11 +315,7 @@ unsafe fn set_blend(encoder: &EncoderState, state: &mut RenderState, color: &At1
         return;
     }
     state.blend = value;
-    if state.native_open {
-        encoder
-            .raw
-            .cmd_set_blend_constants(encoder.command(), &value);
-    }
+    encoder.raw.cmd_set_blend_constants(encoder.command(), &value);
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkRenderPassSetPipeline(h: At1VkRenderPass, p: At1VkRenderPipeline) {
@@ -377,7 +351,7 @@ pub unsafe extern "C" fn at1VkRenderPassSetViewport(
     min: f32,
     max: f32,
 ) {
-    with_render(h, |d, e, s| {
+    with_render(h, |d, e, _| {
         if ![x, y, width, height, min, max]
             .iter()
             .all(|v| v.is_finite())
@@ -390,7 +364,7 @@ pub unsafe extern "C" fn at1VkRenderPassSetViewport(
             render_error(d, e, "Invalid viewport");
             return;
         }
-        s.viewport = vk::Viewport {
+        let viewport = vk::Viewport {
             x,
             y,
             width,
@@ -398,9 +372,7 @@ pub unsafe extern "C" fn at1VkRenderPassSetViewport(
             min_depth: min,
             max_depth: max,
         };
-        if s.native_open {
-            e.raw.cmd_set_viewport(e.command(), 0, &[s.viewport]);
-        }
+        e.raw.cmd_set_viewport(e.command(), 0, &[viewport]);
     });
 }
 #[no_mangle]
@@ -444,28 +416,22 @@ pub unsafe extern "C" fn at1VkRenderPassSetBlendConstant(
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkRenderPassSetStencilReference(h: At1VkRenderPass, value: u32) {
-    with_render(h, |_, e, s| {
-        s.stencil = value;
-        if s.native_open {
-            e.raw.cmd_set_stencil_reference(
-                e.command(),
-                vk::StencilFaceFlags::FRONT_AND_BACK,
-                value,
-            );
-        }
+    with_render(h, |_, e, _| {
+        e.raw.cmd_set_stencil_reference(e.command(), vk::StencilFaceFlags::FRONT_AND_BACK, value);
     });
 }
 
-impl RenderState {
+impl RenderTargets<'_> {
     pub(super) fn writes_buffer(&self, key: usize) -> bool {
-        self.field_samples.as_ref().is_some_and(|b| Arc::as_ptr(b) as usize == key)
+        self.field_samples.is_some_and(|b| b as *const Buffer as usize == key)
     }
     pub(super) fn writes_image(&self, key: usize) -> bool {
-        self.colors.iter().flatten().any(|c| Arc::as_ptr(&c.view) as usize == key)
-            || self.depth.as_ref().is_some_and(|d| Arc::as_ptr(&d.view) as usize == key)
-            || self.ordered_images.iter().flatten().any(|i| Arc::as_ptr(i) as usize == key)
+        self.colors.iter().flatten().any(|c| c.view as *const Texture as usize == key)
+            || self.depth.as_ref().is_some_and(|d| d.view as *const Texture as usize == key)
+            || self.ordered_images.iter().flatten().any(|i| *i as *const Texture as usize == key)
     }
-    unsafe fn begin_native(&mut self, encoder: &mut EncoderState) -> bool {
+    unsafe fn begin(&self, encoder: &mut EncoderState, color_count: usize,
+                    scissor: vk::Rect2D, pad_colorless: bool) {
         encoder.publish(Some(self));
         let fragment = vk::PipelineStageFlags2::FRAGMENT_SHADER;
         if let Some(buffer) = &self.field_samples {
@@ -515,8 +481,8 @@ impl RenderState {
                 depth.view.range(),
                 usage);
         }
-        let mut colors = [vk::RenderingAttachmentInfo::default(); 8];
-        for (native, color) in colors.iter_mut().zip(&self.colors[..self.color_count]) {
+        let mut colors = [vk::RenderingAttachmentInfo::default(); COLOR_PLANES];
+        for (native, color) in colors.iter_mut().zip(&self.colors[..color_count]) {
             *native = match color {
                 None => vk::RenderingAttachmentInfo::default(),
                 Some(color) => {
@@ -561,15 +527,12 @@ impl RenderState {
         }
         // Match the unused native slot in pipeline.rs without adding a logical
         // attachment or a resource dependency to the depth-only pass.
-        let native_colors = if self.color_count == 0 && self.pad_colorless { 1 }
-            else { self.color_count };
+        let native_colors = if color_count == 0 && pad_colorless { 1 }
+            else { color_count };
         let depth_info;
         let stencil_info;
         let mut info = vk::RenderingInfo::default()
-            .render_area(vk::Rect2D {
-                offset: vk::Offset2D { x: 0, y: 0 },
-                extent: self.extent,
-            })
+            .render_area(scissor)
             .layer_count(1)
             .color_attachments(&colors[..native_colors]);
         if let Some(depth) = &self.depth {
@@ -620,17 +583,17 @@ impl RenderState {
         }
         let command = encoder.command();
         encoder.raw.cmd_begin_rendering(command, &info);
-        encoder.raw.cmd_set_viewport(command, 0, &[self.viewport]);
-        encoder.raw.cmd_set_scissor(command, 0, &[self.scissor]);
-        encoder.raw.cmd_set_blend_constants(command, &self.blend);
-        encoder.raw.cmd_set_stencil_reference(
-            command,
-            vk::StencilFaceFlags::FRONT_AND_BACK,
-            self.stencil,
-        );
-        self.native_open = true;
-        true
+        let viewport = vk::Viewport {
+            x: 0., y: 0., width: scissor.extent.width as f32, height: scissor.extent.height as f32,
+            min_depth: 0., max_depth: 1.,
+        };
+        encoder.raw.cmd_set_viewport(command, 0, &[viewport]);
+        encoder.raw.cmd_set_scissor(command, 0, &[scissor]);
+        encoder.raw.cmd_set_blend_constants(command, &[0.; 4]);
+        encoder.raw.cmd_set_stencil_reference(command, vk::StencilFaceFlags::FRONT_AND_BACK, 0);
     }
+}
+impl RenderState {
     unsafe fn ready(&mut self, device: &Device, encoder: &mut EncoderState) -> bool {
         let Some(pipeline) = &self.pipeline else {
             render_error(device, encoder, "Missing render pipeline");
@@ -648,9 +611,6 @@ impl RenderState {
                 encoder.failed = true;
                 return false;
             }
-        }
-        if !self.native_open && !self.begin_native(encoder) {
-            return false;
         }
         let command = encoder.command();
         let pipeline = self.pipeline.as_ref().unwrap();
@@ -913,12 +873,8 @@ pub unsafe extern "C" fn at1VkRenderPassEnd(h: At1VkRenderPass) {
     }
     let owner = ref_handle::<Encoder, _>(h);
     let scope = &mut *owner.pass.get();
-    let Some(pass) = scope.as_mut() else {
-        return;
-    };
-    let encoder = owner.state_mut();
-    if pass.native_open || (!encoder.failed && pass.begin_native(encoder)) {
+    if scope.take().is_some() {
+        let encoder = owner.state_mut();
         encoder.raw.cmd_end_rendering(encoder.command());
     }
-    *scope = None;
 }
