@@ -20,13 +20,12 @@ bool viewport(Viewport v) { return ::at1::ui_coordinates::source::valid(v); }
 bool same_view(Viewport a, Viewport b) {
     return a.left==b.left && a.top==b.top && a.width==b.width && a.height==b.height && a.revision==b.revision;
 }
-bool list_equal(const Snapshot &a, const Snapshot &b) {
+bool list_equal(const SelectorState &a, const SelectorState &b) {
     return a.binding==b.binding && a.count==b.count &&
         a.turn_id==b.turn_id && a.ids==b.ids && a.sources==b.sources && a.flags==b.flags &&
         a.targets==b.targets && a.horizontal_ids==b.horizontal_ids && a.target_kind==b.target_kind;
 }
-bool state(Ram r, Binding b, Snapshot &s) {
-    s={};
+bool state(Ram r, Binding b, SelectorState &s) {
     if (!b.active || !b.generation || (b.stage!=Stage::command && b.stage!=Stage::target) || !range(r,b.owner,0x1b2ba0) ||
         u32(r,0x863dd0)!=b.owner || !range(r,b.actor,35904) || b.actor<b.owner+0xdfee0 ||
         (b.actor-b.owner-0xdfee0)%35904 || (b.actor-b.owner-0xdfee0)/35904>=23 ||
@@ -77,7 +76,7 @@ bool state(Ram r, Binding b, Snapshot &s) {
         u32(r,w+1516)!=128) return false;
     const int n=s32(r,w+1440), selected=s16(r,w+1068);
     if (n<1 || n>10 || u16(r,w+1066)!=unsigned(n) || selected<0 || selected>=n) return false;
-    s.binding=b; s.count=n; s.selected=selected; s.turn_id=s32(r,b.actor+36);
+    s.count=n; s.selected=selected;
     s.origin_x=s32(r,w+1104); s.origin_y=s32(r,w+1108); s.phase=u32(r,w+1464);
     if (!std::isfinite(std::bit_cast<float>(s.phase))) return false;
     int present=0;
@@ -97,7 +96,7 @@ bool state(Ram r, Binding b, Snapshot &s) {
     }
     return true;
 }
-bool fresh(const Snapshot &s, Environment e) {
+bool fresh(const SelectorState &s, Environment e) {
     return e.focused && e.exclusive && e.viewport_revision==s.viewport.revision &&
         viewport(s.viewport) && s.frame && e.now>=s.frame && e.now-s.frame<=2+s.playout_ticks;
 }
@@ -146,7 +145,7 @@ int hit(const Snapshot &s, Event e) {
 }
 Hooks hooks;
 }
-bool same_identity_surface(const Snapshot &a, const Snapshot &b) {
+bool same_identity_surface(const SelectorState &a, const SelectorState &b) {
     return list_equal(a,b) && same_view(a.viewport,b.viewport);
 }
 Bridge::Bridge(std::string_view hash) : supported_(hash==retail_sha256) {}
@@ -256,7 +255,7 @@ bool Bridge::body_draw(Ram r, BodyDraw draw) {
     return true;
 }
 bool Bridge::finish_draw(Ram r, Binding b, Snapshot &out) {
-    out={}; Snapshot current{};
+    SelectorState current{};
     const bool ok=drawing_ && state(r,b,current) && list_equal(staged_,current) &&
         staged_.selected==current.selected && staged_.phase==current.phase &&
         (b.stage==Stage::target ? staged_.body_count>0 : (staged_.label_valid ||
@@ -267,12 +266,14 @@ bool Bridge::finish_draw(Ram r, Binding b, Snapshot &out) {
         // completed origin for legacy ring-wheel settling, not for LMB hits.
         staged_.origin_x=current.origin_x; staged_.origin_y=current.origin_y;
         out=staged_;
+    } else {
+        out={};
     }
     return ok;
 }
 Action Bridge::activate(Event e, const Snapshot &s, Binding live, Ram r, Update u, Environment env) {
     cancel();
-    Snapshot current{};
+    SelectorState current{};
     if (e.kind!=EventKind::primary_down || !supported_ || pad_activity(u32(r,0xadea30),u32(r,0xadea28)) ||
         !fresh(s,env) || e.frame!=s.frame || e.viewport_revision!=s.viewport.revision ||
         !state(r,live,current) || !list_equal(s,current) || !range(r,u.stack,48)) return {};
@@ -286,8 +287,8 @@ Action Bridge::activate(Event e, const Snapshot &s, Binding live, Ram r, Update 
     return {ActionKind::confirm,ordinal,command_id,target ? 0x1e268cu : 0x2baa74u,u.ring,
             target ? s.targets[ordinal].id : -1};
 }
-bool Bridge::cancel_input(const Snapshot &s, Binding live, Ram r, Update u, Environment env) {
-    cancel(); Snapshot current{};
+bool Bridge::cancel_input(const SelectorState &s, Binding live, Ram r, Update u, Environment env) {
+    cancel(); SelectorState current{};
     if(!supported_ || live.stage!=Stage::target || pad_activity(u32(r,0xadea30),u32(r,0xadea28)) ||
        !fresh(s,env) || !state(r,live,current) || !list_equal(s,current) ||
        s.selected!=current.selected || s.horizontal_selected!=current.horizontal_selected ||
@@ -296,13 +297,13 @@ bool Bridge::cancel_input(const Snapshot &s, Binding live, Ram r, Update u, Envi
        u32(r,u.stack+88)!=0x1d12d8) return false;
     pending_=s; pending_valid_=true; pending_target_=-2; update_stack_=u.stack; return true;
 }
-bool Bridge::wheel_input(const Snapshot&s,Binding live,Ram r,Update u,Environment env,int direction){
+bool Bridge::wheel_input(const SelectorState&s,Binding live,Ram r,Update u,Environment env,int direction){
     if(!cancel_input(s,live,r,u,env))return false;
     if((direction!=-1&&direction!=1)||s.count<2){cancel();return false;}
     pending_target_=direction<0?-3:-4;return true;
 }
 namespace {
-bool ring_navigation_state(Ram r,const Snapshot&s,const Snapshot&current) {
+bool ring_navigation_state(Ram r,const SelectorState&s,const SelectorState&current) {
     const auto w=s.binding.owner+ring_offset;
     // Original ring constructor uses horizontal edge and held-repeat modes. Refuse alternate
     // selector modes and an in-progress repeat counter rather than guessing.
@@ -315,7 +316,7 @@ bool ring_navigation_state(Ram r,const Snapshot&s,const Snapshot&current) {
 }
 }
 bool Bridge::ring_wheel_input(Event e,const Snapshot&s,Binding live,Ram r,Update u,Environment env,int direction) {
-    cancel();Snapshot current{};
+    cancel();SelectorState current{};
     if((direction!=-1&&direction!=1)||!supported_||!fresh(s,env)||
        e.frame!=s.frame||e.viewport_revision!=s.viewport.revision||hit(s,e)<0||
        !state(r,live,current)||!ring_navigation_state(r,s,current)||
@@ -329,7 +330,7 @@ std::uint32_t Bridge::ring_navigation_read(Ram r,Binding live,Read d,Environment
     const bool held=d.pc==0x2b9dc0||d.pc==0x2b9ddc;
     if ((held ? pad_activity(0,original) : original != 0) ||
         pad_activity(u32(r,0xadea30),u32(r,0xadea28))) { cancel(); return original; }
-    Snapshot current{};const auto stack=update_stack_,w=live.owner+ring_offset;
+    SelectorState current{};const auto stack=update_stack_,w=live.owner+ring_offset;
     const bool selector=d.pc==0x11edf4||d.pc==0x11ee34;
     if(!supported_||!fresh(pending_,env)||!state(r,live,current)||
        !ring_navigation_state(r,pending_,current)||!range(r,stack,32)||
@@ -350,10 +351,9 @@ std::uint32_t Bridge::pressed_read(Ram r, Binding live, Read d, Environment env,
     const bool cancelling=pending_target_==-2,navigation=wheel_pending();
     const std::uint32_t navigation_pc=pending_target_==-3?0x1e2754u:0x1e27d4u;
     if((cancelling && d.pc!=0x1e2730)||(navigation&&d.pc!=navigation_pc))return original;
-    const auto s=pending_; const auto stack=update_stack_; const int ordinal=pending_target_;
-    cancel(); Snapshot current{};
-    if (!supported_ || original || pad_activity(u32(r,0xadea30),u32(r,0xadea28)) ||
-        !fresh(s,env) || !state(r,live,current) || !list_equal(s,current) ||
+    const auto &s=pending_; const auto stack=update_stack_; const int ordinal=pending_target_;
+    SelectorState current{};
+    const bool rejected=!supported_ || !fresh(s,env) || !state(r,live,current) || !list_equal(s,current) ||
         (live.stage==Stage::target ?
             (d.pc!=(navigation?navigation_pc:(cancelling?0x1e2730u:0x1e2710u)) || d.selector!=live.owner+target_offset ||
              std::uint64_t(d.stack)+16!=stack || d.return_pc!=0x1d14f8 ||
@@ -364,7 +364,9 @@ std::uint32_t Bridge::pressed_read(Ram r, Binding live, Read d, Environment env,
             (d.pc!=0x11e870 || d.selector!=live.owner+ring_offset+40 ||
         std::uint64_t(d.stack)+16!=stack || d.return_pc!=0x2b9dfc ||
         ordinal<0 || ordinal>=s.count || current.selected!=ordinal || current.flags[ordinal]!=3 ||
-        u32(r,stack+16)!=0x1d0704))) return original;
+        u32(r,stack+16)!=0x1d0704));
+    cancel();
+    if (rejected) return original;
     return navigation?(ordinal==-3?0x10u:0x40u):(cancelling?0x4000u:0x2000u);
 }
 std::uint32_t scoped_ring_read(Cpu&c,std::uint32_t original,std::uint32_t pc){return hooks.ring_navigation?hooks.ring_navigation(c,original,pc):original;}
