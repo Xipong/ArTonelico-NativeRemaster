@@ -11,15 +11,15 @@
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 
-unsigned polls=0,mono_blocks=0,stereo_blocks=0;
+unsigned polls=0,mono_pairs=0,stereo_pairs=0;
 bool preempt(Cpu&){++polls;return true;}
 std::uint8_t slow_ld8(unsigned){throw std::runtime_error("unexpected device byte");}
 std::uint16_t slow_ld16(unsigned){throw std::runtime_error("unexpected device halfword");}
 std::uint32_t slow_ld32(unsigned){throw std::runtime_error("unexpected device word");}
 void slow_st16(unsigned,std::uint16_t){throw std::runtime_error("unexpected device store");}
 void set32(Reg128&r,std::uint32_t v){r.sd[0]=static_cast<std::int32_t>(v);}
-bool mono_block(Cpu&c){const bool ok=at1_native_music::decode_adx_mono_block(c);mono_blocks+=ok;return ok;}
-bool stereo_block(Cpu&c){const bool ok=at1_native_music::decode_adx_stereo_block(c);stereo_blocks+=ok;return ok;}
+void mono_pair(Cpu&c){at1_native_music::decode_adx_pair(c);++mono_pairs;}
+void stereo_pair(Cpu&c){at1_native_music::decode_adx_stereo_pair(c);++stereo_pairs;}
 std::uint64_t slow_ld64(unsigned){throw std::runtime_error("unexpected device doubleword");}
 void slow_st32(unsigned,std::uint32_t){throw std::runtime_error("unexpected device word store");}
 void slow_st64(unsigned,std::uint64_t){throw std::runtime_error("unexpected device doubleword store");}
@@ -72,6 +72,6 @@ int main(int argc,char**argv) try {
   }else check(expected_polls>0&&b.pc!=done);
   ++cases;
  }
- check(stereo_blocks>0&&mono_blocks==0&&decoded>=121);
- std::cout<<"{\"tracks\":121,\"cases\":"<<cases<<",\"completed_jobs\":"<<decoded<<",\"native_blocks\":"<<stereo_blocks<<"}\n";
+ check(stereo_pairs>0&&mono_pairs==0&&decoded>=121);
+ std::cout<<"{\"tracks\":121,\"cases\":"<<cases<<",\"completed_jobs\":"<<decoded<<",\"native_pairs\":"<<stereo_pairs<<"}\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}

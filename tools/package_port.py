@@ -130,10 +130,10 @@ def resource_hook_pcs() -> frozenset[str]:
 
 @cache
 def audio_hook_pcs() -> frozenset[str]:
-    """Resolve the admitted audio owners and four direct ADX decoder hooks."""
+    """Resolve the admitted audio owners and resumable ADX decoders."""
     producer = build_helper().authored_instrumenter('audio')
     pcs = {*producer.HOOKS, *producer.MONO_HOOKS,
-           0x003BFEB8, 0x003BFE58, 0x003C04E8, 0x003C0418}
+           *(spec[0] for spec in producer.ADX_PAIRS.values())}
     pcs.update(begin for spans in producer.SEQUENCE_SPANS.values()
                for begin, _, owner, _, _ in spans if owner)
     return frozenset(f'{pc:08X}' for pc in pcs)
@@ -2134,7 +2134,7 @@ def verify_archive(path: Path) -> dict:
                         fail('native slice archive producer binding mismatch: '+mode)
                     if member not in names: continue
                     transform = json.loads(archive.read(member))
-                    if (transform.get('format')!=('at1-resource-aot-output-v1' if mode=='resource' else 'at1-audio-native-block-v8')
+                    if (transform.get('format')!=('at1-resource-aot-output-v1' if mode=='resource' else 'at1-audio-native-v9')
                             or transform.get('instrumenter_sha256')!=hook['script']['sha256']
                             or transform.get('adapter_sources')!=adapters
                             or transform.get('input',{}).get('elf_sha256')!=provenance.get('accepted_elf_sha256')

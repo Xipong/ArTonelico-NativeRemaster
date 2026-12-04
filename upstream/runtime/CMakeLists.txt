@@ -77,6 +77,7 @@ add_library(ps2runtime STATIC
     "${AT1_NATIVE_SOURCE_DIR}/at1_native_strings.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_native_memory.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_native_music.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_adx_decoder.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_native_controller.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_card_service.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_movie_file.cpp"

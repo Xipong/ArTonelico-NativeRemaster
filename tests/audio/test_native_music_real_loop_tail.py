@@ -7,6 +7,7 @@ sys.path.insert(0,str(ROOT/'tools'))
 from test_adx_original_coefficients import original_coefficients
 from at1_iso_root import ELF_SHA256
 from retail_tracks import retail_tracks
+from adx_block_oracle import write_stereo_block_oracle
 
 class RealTailPipeline(unittest.TestCase):
  def test_real_unaligned_tail_pcm_and_seam(self):
@@ -15,7 +16,7 @@ class RealTailPipeline(unittest.TestCase):
    self.skipTest('private generated/ELF and installed game data required')
   elf=Path(os.environ['AT1_ELF']);boot=elf.read_bytes();self.assertEqual(hashlib.sha256(boot).hexdigest(),ELF_SHA256)
   source=(Path(os.environ['AT1_GENERATED'])/'unit_00B0.cpp').read_text();start=source.index('L_003C0418:\n');end=source.index('    set32(c.r[6], ld32((c.r[29].w[0] + 20u)));',start);body=source[start:end]
-  self.assertEqual(hashlib.sha256(body.encode()).hexdigest(),'aa974f52f226d916d449080ff4caa483b248ba1feffd96b941fdefceaabe711f')
+  self.assertEqual(hashlib.sha256(body.encode()).hexdigest(),'550ed47893fc51e1299f182a7e1ecbdd6eee7fe6272e96d64d61236aab25a673')
   self.assertEqual(hashlib.sha256(boot[0x3c0418-0xff000:0x3c0674-0xff000]).hexdigest(),'eae380a0a21f55f5e3e6269566d7ea928d612cc6e1dd31355ae60f7c5069c947')
   coefficients=original_coefficients(os.environ["AT1_GENERATED"],elf);self.assertEqual(coefficients,(7400,-3342))
   data=retail_tracks(os.environ['AT1_INSTALLED_TEST_DATA'])[32].read_bytes();h=data[:60];self.assertEqual(h[4:8],bytes([3,18,4,2]));self.assertEqual(h[18:20],b'\x04\x00')
@@ -30,8 +31,8 @@ class RealTailPipeline(unittest.TestCase):
   history=struct.unpack('>hhhh',h[24:32])
   record=' '.join(map(str,[frames,start,end,*history,*coefficients]))+' '+data[header_bytes:header_bytes+n*36].hex()
   with tempfile.TemporaryDirectory() as tmp:
-   tmp=Path(tmp);(tmp/'native_adx_real_aot.inc').write_text('namespace original_block {using namespace ps2;void run(Cpu&c){'+body+'L_003C06AC: return;}}\n')
-   exe=tmp/'real';subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O2','-Wall','-Wextra','-Werror','-Wno-unused-label','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/audio/native_adx_real_tail_cpu.cpp'),str(ROOT/'native/at1_native_music.cpp'),'-I'+str(ROOT/'upstream/runtime/runtime/src/iop'),str(ROOT/'upstream/runtime/runtime/src/iop/native_lossless_music.cpp'),'-o',str(exe)],check=True,timeout=90)
+   tmp=Path(tmp);write_stereo_block_oracle(tmp,body)
+   exe=tmp/'real';subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O2','-Wall','-Wextra','-Werror','-Wno-unused-label','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/audio/native_adx_real_tail_cpu.cpp'),str(ROOT/'native/at1_adx_decoder.cpp'),'-I'+str(ROOT/'upstream/runtime/runtime/src/iop'),str(ROOT/'upstream/runtime/runtime/src/iop/native_lossless_music.cpp'),'-o',str(exe)],check=True,timeout=90)
    result=subprocess.run([str(exe),str(elf),str(tmp/'private-reference.wav')],input=record+'\n',text=True,capture_output=True,check=True,timeout=180)
    report=json.loads(result.stdout);self.assertEqual(report['blocks'],92801);self.assertTrue(report['full_cpu_and_ram_equal']);self.assertTrue(report['saved_history_seam_equal']);self.assertEqual(report['catalog_seam_wraps'],3);print(json.dumps(report))
 

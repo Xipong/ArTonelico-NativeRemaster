@@ -18,7 +18,7 @@ enum class Proof : unsigned {
     geometry_record, animated_strip,
     actor, portrait, encounter_tint, encounter_layout, encounter_packet,
     shop_list, shop_preview, shop_footer, battle_stats_font, battle_burst_font,
-    adx_mono_block, adx_stereo_block, display_source, hip_textures, native_capture, ui_texture,
+    display_source, hip_textures, native_capture, ui_texture,
     ui_mirrored_texture, ui_stretched_texture, ui_tiled_texture, ui_burst_texture, texture_upload, display_texture,
     ui_quad_texture, glyph_upload, glyph_text, glyph_record, backdrop_source, ui_record_texture,
     font_numbers, font_rectangle, ui_bar, screen_material, ui_border, ui_strip, ui_stq, graphics_boot, field_material, speaker_name, projected_source,
@@ -195,8 +195,6 @@ inline constexpr BoundRange code_ranges[] = {
     {{0x33d2a8, 0x33d9d0}, Proof::display_source},
     {{0x33d6e0, 0x33d9d0}, Proof::effect_surface},
     {{0x33ec78, 0x33f350}, Proof::display_source},
-    {{0x3bfe58, 0x3bff7c}, Proof::adx_mono_block},
-    {{0x3c0418, 0x3c0674}, Proof::adx_stereo_block},
     {{0x3d25e8, 0x3d2680}, Proof::font_numbers},
     {{0x3d4950, 0x3d49a8}, Proof::font_numbers},
 };
@@ -262,8 +260,6 @@ inline constexpr BoundRange data_ranges[] = {
     {{0xa63030, 0xa63050}, Proof::hip_textures},
     {{0xa634b0, 0xa634d4}, Proof::hip_textures},
     {{0xa636b0, 0xa638ac}, Proof::hip_textures},
-    {{0xa736c8, 0xa73708}, Proof::adx_mono_block},
-    {{0xa736c8, 0xa73708}, Proof::adx_stereo_block},
     {{0xa76eb0, 0xa76ec0}, Proof::glyph_record},
 };
 inline constexpr bool covers_data(Proof proof, unsigned address, unsigned bytes) noexcept {

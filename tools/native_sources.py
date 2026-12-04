@@ -132,7 +132,7 @@ SCENE_CAMERA_HEADERS = ('runtime/include/at1_qmap_atlas.hpp',
 AUDIO_PROJECT_ADAPTERS = (
     'at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp',
     'at1_audio_codec.hpp', 'at1_audio_trace.hpp', 'at1_audio_guest_read.inc',
-    'at1_audio_trace.inc', 'at1_audio_adx.inc', 'at1_mono_audio.hpp',
+    'at1_audio_trace.inc', 'at1_adx_decoder.cpp', 'at1_mono_audio.hpp',
 )
 
 SLICE_NATIVE_SOURCES = {

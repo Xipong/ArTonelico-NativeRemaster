@@ -33,14 +33,14 @@ class RealScheduler(unittest.TestCase):
     inc+='void unit_00AB(Cpu&,unsigned,unsigned);void unit_00AF(Cpu&,unsigned,unsigned);void unit_00B0(Cpu&,unsigned,unsigned);\n'
     for unit,start,end,_ in reversed(ranges):
      entry={'unit_00AB':'if(entry==12)goto L_003AC170;if(entry==13)goto L_003AC180;if(entry==18)goto L_003AC278;throw std::runtime_error("bad scheduler entry");','unit_00AF':'if(entry!=322)throw std::runtime_error("downmix not qualified");','unit_00B0':'if(entry!=33)throw std::runtime_error("bad stereo entry");goto L_003C06D8;'}[unit]
-     body=section(path,unit,start,end).replace('[[clang::musttail]]','').replace('ps2::at1_native_music::decode_adx_mono_block(c)','ps2::mono_block(c)').replace('ps2::at1_native_music::decode_adx_stereo_block(c)','ps2::stereo_block(c)')
+     body=section(path,unit,start,end).replace('[[clang::musttail]]','').replace('ps2::at1_native_music::decode_adx_pair(c)','ps2::mono_pair(c)').replace('ps2::at1_native_music::decode_adx_stereo_pair(c)','ps2::stereo_pair(c)')
      inc+='void '+unit+'(Cpu&c,unsigned entry,unsigned depth){'+entry+body+'}\n'
     inc+='}\n'
    (folder/'native_adx_scheduler_aot.inc').write_text(inc)
-   exe=folder/'scheduler';cmd=[os.environ.get('CXX','g++'),'-std=c++20','-O2','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(folder),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/audio/native_adx_real_scheduler_cpu.cpp'),str(ROOT/'native/at1_native_music.cpp'),'-o',str(exe)]
+   exe=folder/'scheduler';cmd=[os.environ.get('CXX','g++'),'-std=c++20','-O2','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(folder),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/audio/native_adx_real_scheduler_cpu.cpp'),str(ROOT/'native/at1_adx_decoder.cpp'),'-o',str(exe)]
    subprocess.run(cmd,check=True,timeout=90)
    r=subprocess.run([str(exe),str(elf)],input='\n'.join(records)+'\n',text=True,capture_output=True,check=True,timeout=90);report=json.loads(r.stdout)
-   self.assertEqual(report['tracks'],121);self.assertEqual(report['cases'],24);self.assertGreaterEqual(report['completed_jobs'],121);self.assertGreater(report['native_blocks'],0);print(r.stdout)
+   self.assertEqual(report['tracks'],121);self.assertEqual(report['cases'],24);self.assertGreaterEqual(report['completed_jobs'],121);self.assertGreater(report['native_pairs'],0);print(r.stdout)
 
 
 if __name__=='__main__':unittest.main()
