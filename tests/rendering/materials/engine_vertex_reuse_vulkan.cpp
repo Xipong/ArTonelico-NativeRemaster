@@ -46,7 +46,7 @@ struct Texture {
         desc.size={width,height,1}; desc.format=format;
         desc.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc;
         image=at1VkDeviceCreateTexture(d,&desc); assert(image);
-        view=at1VkTextureCreateView(image); assert(view);
+        view=at1VkTextureAcquireView(image); assert(view);
     }
     ~Texture() { at1VkTextureViewRelease(view); at1VkTextureRelease(image); }
 };

@@ -42,7 +42,7 @@ struct Target {
         descriptor.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_TextureBinding;
         for(unsigned i=0;i<3;++i) {
             descriptor.format=formats[i];textures[i]=at1VkDeviceCreateTexture(device,&descriptor);assert(textures[i]);
-            views[i]=at1VkTextureCreateView(textures[i]);assert(views[i]);
+            views[i]=at1VkTextureAcquireView(textures[i]);assert(views[i]);
         }
     }
     ~Target() {

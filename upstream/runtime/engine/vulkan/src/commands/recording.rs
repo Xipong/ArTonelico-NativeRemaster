@@ -112,7 +112,7 @@ impl EncoderState {
                 let old = match native.textures.entry(key) {
                     std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                     std::collections::hash_map::Entry::Vacant(slot) => {
-                        let entry = texture.entry();
+                        let entry = texture.boundary();
                         let first_stage = if texture.is_surface() {
                             native.acquired_images.push(key.0);
                             // The acquisition wait must cover the common

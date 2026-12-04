@@ -44,7 +44,7 @@ At1VkTexture at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *
     ++allocated_textures;
     return new At1VkTextureImpl{*desc,1,{}};
 }
-At1VkTextureView at1VkTextureCreateView(At1VkTexture texture) {
+At1VkTextureView at1VkTextureAcquireView(At1VkTexture texture) {
     ++texture->references;
     return new At1VkTextureViewImpl{texture};
 }

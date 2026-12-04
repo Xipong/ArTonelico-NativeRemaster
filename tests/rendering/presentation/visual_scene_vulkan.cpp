@@ -31,7 +31,7 @@ struct Texture {
         auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
         d.size={w,h,1}; d.format=format; d.usage=usage;
         image=at1VkDeviceCreateTexture(device,&d); assert(image);
-        view=at1VkTextureCreateView(image); assert(view);
+        view=at1VkTextureAcquireView(image); assert(view);
     }
     Texture(const Texture&)=delete;
     ~Texture() { at1VkTextureViewRelease(view); at1VkTextureRelease(image); }

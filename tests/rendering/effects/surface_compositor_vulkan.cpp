@@ -58,7 +58,7 @@ struct Target {
         d.format=gpu::Painter::depth_format;
         d.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc;
         depth=at1VkDeviceCreateTexture(device,&d); assert(depth);
-        cv=at1VkTextureCreateView(color); dv=at1VkTextureCreateView(depth); assert(cv && dv);
+        cv=at1VkTextureAcquireView(color); dv=at1VkTextureAcquireView(depth); assert(cv && dv);
     }
     ~Target() {
         at1VkTextureViewRelease(cv); at1VkTextureViewRelease(dv);

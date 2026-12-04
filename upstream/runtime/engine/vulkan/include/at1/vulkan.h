@@ -1332,7 +1332,7 @@ At1VkStatus at1VkSurfacePresent(At1VkSurface surface);
 void at1VkSurfaceUnconfigure(At1VkSurface surface);
 void at1VkSurfaceRelease(At1VkSurface surface);
 void at1VkSurfaceCapabilitiesFreeMembers(At1VkSurfaceCapabilities surfaceCapabilities);
-At1VkTextureView at1VkTextureCreateView(At1VkTexture texture);
+At1VkTextureView at1VkTextureAcquireView(At1VkTexture texture);
 uint32_t at1VkTextureGetDepthOrArrayLayers(At1VkTexture texture);
 At1VkTextureFormat at1VkTextureGetFormat(At1VkTexture texture);
 uint32_t at1VkTextureGetHeight(At1VkTexture texture);

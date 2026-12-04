@@ -1,14 +1,14 @@
 use super::*;
 
 struct ColorAttachment {
-    view: Arc<TextureView>,
-    resolve: Option<Arc<TextureView>>,
+    view: Arc<Texture>,
+    resolve: Option<Arc<Texture>>,
     load: u32,
     store: u32,
     clear: At1VkColor,
 }
 struct DepthAttachment {
-    view: Arc<TextureView>,
+    view: Arc<Texture>,
     depth_load: u32,
     depth_store: u32,
     stencil_load: u32,
@@ -61,14 +61,6 @@ fn store_op(value: u32) -> vk::AttachmentStoreOp {
     if value == At1VkStoreOp_Discard { vk::AttachmentStoreOp::DONT_CARE }
     else { vk::AttachmentStoreOp::STORE }
 }
-fn overlap(a: &TextureView, b: &TextureView) -> bool {
-    Arc::ptr_eq(&a.texture, &b.texture)
-        && a.range.base_mip_level < b.range.base_mip_level + b.range.level_count
-        && b.range.base_mip_level < a.range.base_mip_level + a.range.level_count
-        && a.range.base_array_layer < b.range.base_array_layer + b.range.layer_count
-        && b.range.base_array_layer < a.range.base_array_layer + a.range.layer_count
-        && a.range.aspect_mask.intersects(b.range.aspect_mask)
-}
 fn render_error(device: &Device, encoder: &mut EncoderState, message: &str) {
     encoder.failed = true;
     fail(device, message);
@@ -99,9 +91,9 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
     let attachments = slice(desc.colorAttachments, desc.colorAttachmentCount);
     let colors = std::array::from_fn(|i| attachments.get(i).and_then(|a| {
             (!a.view.is_null()).then(|| ColorAttachment {
-                view: clone_handle::<TextureView, _>(a.view),
+                view: clone_handle::<Texture, _>(a.view),
                 resolve: (!a.resolveTarget.is_null())
-                    .then(|| clone_handle::<TextureView, _>(a.resolveTarget)),
+                    .then(|| clone_handle::<Texture, _>(a.resolveTarget)),
                 load: a.loadOp,
                 store: a.storeOp,
                 clear: a.clearValue,
@@ -109,7 +101,7 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
         }));
     let depth = desc.depthStencilAttachment.as_ref().and_then(|a| {
         (!a.view.is_null()).then(|| DepthAttachment {
-            view: clone_handle::<TextureView, _>(a.view),
+            view: clone_handle::<Texture, _>(a.view),
             depth_load: if a.depthReadOnly != 0 {
                 At1VkLoadOp_Load
             } else {
@@ -136,10 +128,10 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
         .flat_map(|a| std::iter::once(&a.view).chain(a.resolve.iter()))
         .chain(depth.iter().map(|a| &a.view));
     for (i, view) in views.clone().enumerate() {
-        if !same_device(&encoder.device, &view.texture.device)
-            || view.range.level_count != 1
-            || view.range.layer_count != 1
-            || views.clone().skip(i + 1).any(|b| overlap(view, b))
+        if !same_device(&encoder.device, &view.device)
+            || view.mip_count != 1
+            || view.layers() != 1
+            || views.clone().skip(i + 1).any(|b| Arc::ptr_eq(view, b))
         {
             render_error(
                 &encoder.device,
@@ -166,9 +158,9 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
         width: u32::MAX,
         height: u32::MAX,
     };
-    let samples = first.texture.sample_count;
+    let samples = first.sample_count;
     for view in targets {
-        if view.texture.sample_count != samples {
+        if view.sample_count != samples {
             render_error(
                 &encoder.device,
                 locked,
@@ -178,15 +170,15 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
         }
         extent.width = extent
             .width
-            .min((view.texture.size.width >> view.range.base_mip_level).max(1));
+            .min(view.size.width);
         extent.height = extent
             .height
-            .min((view.texture.size.height >> view.range.base_mip_level).max(1));
+            .min(view.size.height);
     }
     for color in colors.iter().flatten() {
         if let Some(resolve) = &color.resolve {
             if samples == 1
-                || resolve.texture.sample_count != 1
+                || resolve.sample_count != 1
                 || resolve.format != color.view.format
             {
                 render_error(
@@ -531,23 +523,21 @@ impl RenderState {
         );
         for color in self.colors.iter().flatten() {
             encoder.use_texture(
-                &color.view.texture,
-                color.view.range,
+                &color.view,
+                color.view.range(),
                 color_access);
-            encoder.keep(Keep::View(color.view.clone()));
             if let Some(resolve) = &color.resolve {
                 encoder.use_texture(
-                    &resolve.texture,
-                    resolve.range,
+                    resolve,
+                    resolve.range(),
                     color_access);
-                encoder.keep(Keep::View(resolve.clone()));
             }
         }
         if let Some(depth) = &self.depth {
             let readonly = depth.depth_readonly
                 && (!depth
                     .view
-                    .range
+                    .range()
                     .aspect_mask
                     .contains(vk::ImageAspectFlags::STENCIL)
                     || depth.stencil_readonly);
@@ -567,10 +557,9 @@ impl RenderState {
                 },
             );
             encoder.use_texture(
-                &depth.view.texture,
-                depth.view.range,
+                &depth.view,
+                depth.view.range(),
                 usage);
-            encoder.keep(Keep::View(depth.view.clone()));
         }
         if let Some(t) = &self.timestamps {
             t.prepare(encoder);
@@ -615,14 +604,14 @@ impl RenderState {
                         }
                     };
                     let mut info = vk::RenderingAttachmentInfo::default()
-                        .image_view(color.view.raw)
+                        .image_view(color.view.image_view())
                         .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
                         .load_op(load_op(color.load))
                         .store_op(store_op(color.store))
                         .clear_value(clear);
                     if let Some(resolve) = &color.resolve {
                         info = info
-                            .resolve_image_view(resolve.raw)
+                            .resolve_image_view(resolve.image_view())
                             .resolve_image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
                             .resolve_mode(
                                 if matches!(
@@ -660,7 +649,7 @@ impl RenderState {
             let readonly = depth.depth_readonly
                 && (!depth
                     .view
-                    .range
+                    .range()
                     .aspect_mask
                     .contains(vk::ImageAspectFlags::STENCIL)
                     || depth.stencil_readonly);
@@ -671,12 +660,12 @@ impl RenderState {
             };
             if depth
                 .view
-                .range
+                .range()
                 .aspect_mask
                 .contains(vk::ImageAspectFlags::DEPTH)
             {
                 depth_info = vk::RenderingAttachmentInfo::default()
-                    .image_view(depth.view.raw)
+                    .image_view(depth.view.image_view())
                     .image_layout(layout)
                     .load_op(load_op(depth.depth_load))
                     .store_op(store_op(depth.depth_store))
@@ -687,12 +676,12 @@ impl RenderState {
             }
             if depth
                 .view
-                .range
+                .range()
                 .aspect_mask
                 .contains(vk::ImageAspectFlags::STENCIL)
             {
                 stencil_info = vk::RenderingAttachmentInfo::default()
-                    .image_view(depth.view.raw)
+                    .image_view(depth.view.image_view())
                     .image_layout(layout)
                     .load_op(load_op(depth.stencil_load))
                     .store_op(store_op(depth.stencil_store))
@@ -750,9 +739,9 @@ impl RenderState {
         if self.dependencies.textures.iter().any(|(view, _)| {
             let view = &**view;
             self.colors.iter().flatten().any(|color| {
-                overlap(view, &color.view)
-                    || color.resolve.as_ref().is_some_and(|r| overlap(view, r))
-            }) || self.depth.as_ref().is_some_and(|d| overlap(view, &d.view))
+                std::ptr::eq(view, &*color.view)
+                    || color.resolve.as_ref().is_some_and(|r| std::ptr::eq(view, &**r))
+            }) || self.depth.as_ref().is_some_and(|d| std::ptr::eq(view, &*d.view))
         }) {
             render_error(device, encoder, "Render shader aliases an attachment");
             return false;
@@ -778,9 +767,9 @@ impl RenderState {
         }
         for (view, usage) in &self.dependencies.textures {
             let view = &**view;
-            for mip in view.range.base_mip_level..view.range.base_mip_level + view.range.level_count {
-                for layer in view.range.base_array_layer..view.range.base_array_layer + view.range.layer_count {
-                    let key = (Arc::as_ptr(&view.texture) as usize, mip, layer);
+            for mip in 0..view.mip_count {
+                for layer in 0..view.layers() {
+                    let key = (view as *const Texture as usize, mip, layer);
                     let native = encoder.native.as_mut().unwrap();
                     if let Some(old) = native.textures.get_mut(&key) {
                         if old.render_scope == self.scope && old.last.layout == usage.layout {
@@ -789,14 +778,13 @@ impl RenderState {
                             continue;
                         }
                     }
-                    let prior = native.textures.get(&key).map_or(view.texture.entry(), |old| old.last);
+                    let prior = native.textures.get(&key).map_or(view.boundary(), |old| old.last);
                     if self.native_open && image_hazard(prior, *usage) {
                         render_error(device, encoder, "Render image must be prepared by its producer before rendering");
                         return false;
                     }
-                    let mut range = image_range(&view.texture, mip, layer);
-                    range.aspect_mask = view.range.aspect_mask;
-                    encoder.use_texture(&view.texture, range, *usage);
+                    let range = image_range(view, mip, layer);
+                    encoder.use_texture(view, range, *usage);
                     encoder.native.as_mut().unwrap().textures.get_mut(&key).unwrap().render_scope = self.scope;
                 }
             }

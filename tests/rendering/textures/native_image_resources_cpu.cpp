@@ -292,7 +292,7 @@ At1VkTexture at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *
     peak_texture_bytes=std::max(peak_texture_bytes,live_texture_bytes);
     return texture.release();
 }
-At1VkTextureView at1VkTextureCreateView(At1VkTexture texture) {
+At1VkTextureView at1VkTextureAcquireView(At1VkTexture texture) {
     ++texture->refs;
     return new At1VkTextureViewImpl{texture};
 }

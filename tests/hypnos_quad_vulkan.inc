@@ -20,7 +20,7 @@ void render_quads(At1VkDevice dev,At1VkDevice queue,std::span<const author::Grou
     };
     const auto color=texture(gpu::Painter::color_format,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
     const auto depth=texture(gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
-    const auto cview=at1VkTextureCreateView(color),zview=at1VkTextureCreateView(depth);
+    const auto cview=at1VkTextureAcquireView(color),zview=at1VkTextureAcquireView(depth);
     assert(cview && zview);
     const gpu::EffectTarget target{cview,zview,nullptr,W,H,65535};
     const auto read=[&](const std::function<void(At1VkEncoder)> &draw,float z=0.f) {

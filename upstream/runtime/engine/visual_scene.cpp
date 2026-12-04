@@ -26,8 +26,8 @@ VisualTarget::VisualTarget(VisualLayout layout, std::uint64_t generation, At1VkT
     at1VkTextureAddRef(color_);
     if (depth_) {
         at1VkTextureAddRef(depth_);
-        views_.color=at1VkTextureCreateView(color_);
-        views_.depth=at1VkTextureCreateView(depth_);
+        views_.color=at1VkTextureAcquireView(color_);
+        views_.depth=at1VkTextureAcquireView(depth_);
     }
 }
 

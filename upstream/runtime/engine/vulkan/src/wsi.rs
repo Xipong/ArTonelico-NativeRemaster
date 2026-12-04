@@ -1426,7 +1426,7 @@ pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
                 format: generation.format,
                 format_c: generation.format_c,
                 usage: generation.usage,
-                owned_view: Default::default(),
+                view: Default::default(),
                 boundary: resources::surface_boundary(generation.usage),
                 storage: TextureStorage::Surface(SurfaceFrame {
                     surface: Arc::downgrade(&surface),
@@ -1733,7 +1733,7 @@ mod tests {
     }
 
     unsafe fn clear_submit(device: At1VkDevice, queue: At1VkDevice, texture: At1VkTexture) {
-        let view = at1VkTextureCreateView(texture);
+        let view = at1VkTextureAcquireView(texture);
         assert!(!view.is_null());
         let encoder = at1VkBeginEncoding(device);
         assert!(!encoder.is_null());
@@ -1848,11 +1848,11 @@ mod tests {
                 // Dropping one must not invalidate another or a later reuse
                 // of that swapchain image. Keep the first view across presents
                 // so native lifetime is exercised independently of its lease.
-                let transient = at1VkTextureCreateView(texture);
+                let transient = at1VkTextureAcquireView(texture);
                 assert!(!transient.is_null());
                 at1VkTextureViewRelease(transient);
                 if frame == 0 {
-                    retained_default = at1VkTextureCreateView(texture);
+                    retained_default = at1VkTextureAcquireView(texture);
                     assert!(!retained_default.is_null());
                 }
                 clear_submit(device, queue, texture);
@@ -1929,7 +1929,7 @@ mod tests {
             }
 
             let old = acquire(surface);
-            let old_view = at1VkTextureCreateView(old);
+            let old_view = at1VkTextureAcquireView(old);
             config.width = 48;
             config.height = 36;
             at1VkSurfaceConfigure(surface, &config);
@@ -1958,7 +1958,7 @@ mod tests {
             }
 
             let retained = acquire(surface);
-            let retained_view = at1VkTextureCreateView(retained);
+            let retained_view = at1VkTextureAcquireView(retained);
             clear_submit(device, queue, retained);
             // Destroy the public surface before polling this submission. Its
             // final generation lease may be released by queue retirement;

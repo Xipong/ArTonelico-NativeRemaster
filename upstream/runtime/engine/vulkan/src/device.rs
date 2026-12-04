@@ -1456,7 +1456,7 @@ mod tests {
             },
         );
         assert!(!texture.is_null());
-        let view = at1VkTextureCreateView(texture);
+        let view = at1VkTextureAcquireView(texture);
         assert!(!view.is_null());
         let readback = at1VkDeviceCreateBuffer(
             device,

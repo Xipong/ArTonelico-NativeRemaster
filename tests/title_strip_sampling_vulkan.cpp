@@ -122,8 +122,8 @@ struct Probe {
 
         const auto color = gpu.texture({1,1,1}, At1VkTextureFormat_RGBA8Unorm, At1VkTextureUsage_TextureBinding);
         const auto depth = gpu.texture({1,1,1}, At1VkTextureFormat_R32Uint, At1VkTextureUsage_TextureBinding);
-        dummy_color.reset(at1VkTextureCreateView(color.get()));
-        dummy_depth.reset(at1VkTextureCreateView(depth.get()));
+        dummy_color.reset(at1VkTextureAcquireView(color.get()));
+        dummy_depth.reset(at1VkTextureAcquireView(depth.get()));
         require(dummy_color && dummy_depth, "scene unused attachments");
 
         for (unsigned padded = 0; padded < 2; ++padded) {
@@ -142,7 +142,7 @@ struct Probe {
                 const At1VkTexelCopyBufferLayout image_layout{0,pitch*4,rows};
                 at1VkUploadTexture(gpu.device.get(),&destination,words.data(),words.size()*sizeof(U32),
                     &image_layout,&extent);
-                source[padded][strip].reset(at1VkTextureCreateView(texture.get()));
+                source[padded][strip].reset(at1VkTextureAcquireView(texture.get()));
                 require(bool(source[padded][strip]), "native decoded strip view");
             }
         }
@@ -200,8 +200,8 @@ struct Probe {
         const auto color = gpu.texture({width,height,1}, At1VkTextureFormat_RGBA8Unorm,
             At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_CopySrc);
         const auto depth = gpu.texture({width,height,1}, At1VkTextureFormat_R32Uint, At1VkTextureUsage_RenderAttachment);
-        const View color_view(at1VkTextureCreateView(color.get()));
-        const View depth_view(at1VkTextureCreateView(depth.get()));
+        const View color_view(at1VkTextureAcquireView(color.get()));
+        const View depth_view(at1VkTextureAcquireView(depth.get()));
         const Owned<At1VkEncoder, at1VkEncoderRelease> encoder(at1VkBeginEncoding(gpu.device.get()));
         require(color_view && depth_view && encoder, "scene output views and encoder");
         std::array attachments{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT, AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};

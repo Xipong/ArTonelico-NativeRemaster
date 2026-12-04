@@ -2990,7 +2990,7 @@ void make_depth(Gen &g,bool working_float=true,std::uint64_t trace_source=0) {
         const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-float-depth" : nullptr,
                                            "window",trace_source,g.w,g.h,std::chrono::microseconds(250));
         owner->texture = memlog::new_texture(g_gpu.ctx->device,&td);
-        if (owner->texture) owner->view = at1VkTextureCreateView(owner->texture);
+        if (owner->texture) owner->view = at1VkTextureAcquireView(owner->texture);
     }
     g.depth = owner->texture;
     g.depth_view = owner->view;
@@ -3003,13 +3003,13 @@ void make_depth(Gen &g,bool working_float=true,std::uint64_t trace_source=0) {
         const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-integer-depth" : nullptr,
                                            "window",trace_source,g.w,g.h,std::chrono::microseconds(250));
         exact.integer = memlog::new_texture(g_gpu.ctx->device,&td);
-        if (exact.integer) exact.integer_view = at1VkTextureCreateView(exact.integer);
+        if (exact.integer) exact.integer_view = at1VkTextureAcquireView(exact.integer);
     }
     td.usage = At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopyDst;
     const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-depth-snapshot" : nullptr,
                                        "window",trace_source,g.w,g.h,std::chrono::microseconds(250));
     exact.snapshot = memlog::new_texture(g_gpu.ctx->device,&td);
-    if (exact.snapshot) exact.snapshot_view = at1VkTextureCreateView(exact.snapshot);
+    if (exact.snapshot) exact.snapshot_view = at1VkTextureAcquireView(exact.snapshot);
 }
 
 std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::uint32_t logical_h = 0,
@@ -3057,7 +3057,7 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
             const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-color" : nullptr,
                                                "window",trace_source,w,h,std::chrono::microseconds(250));
             g->color = memlog::new_texture(c.device, &td);
-            if (g->color) g->color_view = at1VkTextureCreateView(g->color);
+            if (g->color) g->color_view = at1VkTextureAcquireView(g->color);
         }
         if (!g->color_view) return false;
         if (depth && !g->depth_owner) make_depth(*g,true,trace_source);
@@ -3120,7 +3120,7 @@ bool create_shadow(SceneShadow &shadow,int width,int height) {
     td.format = At1VkTextureFormat_RGBA8Unorm;
     td.usage = At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopyDst;
     shadow.texture = memlog::new_texture(g_gpu.ctx->device, &td);
-    if (shadow.texture) shadow.view = at1VkTextureCreateView(shadow.texture);
+    if (shadow.texture) shadow.view = at1VkTextureAcquireView(shadow.texture);
     return shadow.view != nullptr;
 }
 
@@ -3213,7 +3213,7 @@ void make_source_snapshot(Gen &g,bool canonical_budget=true) {
     td.mipLevelCount=td.sampleCount=1;td.format=At1VkTextureFormat_RGBA8Unorm;
     td.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
     g.source_snapshot=memlog::new_texture(g_gpu.ctx->device,&td);
-    if(g.source_snapshot) g.source_snapshot_view=at1VkTextureCreateView(g.source_snapshot);
+    if(g.source_snapshot) g.source_snapshot_view=at1VkTextureAcquireView(g.source_snapshot);
     if(canonical_budget && g.source_snapshot) {
         const auto bytes=std::uint64_t(g.w)*g.h*4;
         g_scene_shadow_bytes+=bytes;g.source_snapshot_bytes+=bytes;
@@ -3801,11 +3801,11 @@ static bool init_scene(Context &ctx) {
     td.format = At1VkTextureFormat_RGBA8Unorm;
     td.usage = At1VkTextureUsage_TextureBinding | At1VkTextureUsage_StorageBinding;
     LV.dummy_tex = memlog::new_texture(ctx.device, &td);
-    if (LV.dummy_tex) LV.dummy_view = at1VkTextureCreateView(LV.dummy_tex);
+    if (LV.dummy_tex) LV.dummy_view = at1VkTextureAcquireView(LV.dummy_tex);
     td.format = At1VkTextureFormat_R32Uint;
     td.usage = At1VkTextureUsage_TextureBinding;
     LV.dummy_depth = memlog::new_texture(ctx.device, &td);
-    if (LV.dummy_depth) LV.dummy_depth_view = at1VkTextureCreateView(LV.dummy_depth);
+    if (LV.dummy_depth) LV.dummy_depth_view = at1VkTextureAcquireView(LV.dummy_depth);
     if (!(LV.dummy_buf && LV.dummy_view && LV.dummy_depth_view)) return SC.on = false;
 
     return SC.on = true;
@@ -4205,7 +4205,7 @@ LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32
         // reserved for future larger canvases is never read.
         td.usage = At1VkTextureUsage_StorageBinding | At1VkTextureUsage_CopySrc ;
         const auto scratch = memlog::new_texture(ctx.device, &td);
-        const auto view = scratch ? at1VkTextureCreateView(scratch) : nullptr;
+        const auto view = scratch ? at1VkTextureAcquireView(scratch) : nullptr;
         if (!view) {
             if (view) at1VkTextureViewRelease(view);
             if (scratch) memlog::del_texture(scratch);
@@ -4289,7 +4289,7 @@ std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::ui
     desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_StorageBinding;
     auto &ctx=LV.ctx;
     next->texture=memlog::new_texture(ctx.device,&desc);
-    if (next->texture) next->view=at1VkTextureCreateView(next->texture);
+    if (next->texture) next->view=at1VkTextureAcquireView(next->texture);
     next->header=make_buffer(ctx,32,At1VkBufferUsage_Storage|At1VkBufferUsage_Uniform);
     if (next->view && next->header) {
         At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};

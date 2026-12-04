@@ -28,7 +28,7 @@ struct Texture {
         desc.size={side,side,1}; desc.format=format; desc.usage=usage;
         texture=at1VkDeviceCreateTexture(d,&desc); assert(texture);
         if (usage&(At1VkTextureUsage_TextureBinding|At1VkTextureUsage_StorageBinding|At1VkTextureUsage_RenderAttachment)) {
-            view=at1VkTextureCreateView(texture); assert(view);
+            view=at1VkTextureAcquireView(texture); assert(view);
         }
     }
     ~Texture() { at1VkTextureViewRelease(view); at1VkTextureRelease(texture); }

@@ -113,7 +113,7 @@ int main(int argc, char **argv) {
             auto destination = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT; destination.texture = source;
             const At1VkTexelCopyBufferLayout rows{0, 4 * td.size.width, td.size.height};
             at1VkUploadTexture(queue, &destination, pixels, bytes, &rows, &td.size);
-            auto view = at1VkTextureCreateView(source);
+            auto view = at1VkTextureAcquireView(source);
             require(view, "blit source view");
             auto bd = AT1_VK_BUFFER_DESCRIPTOR_INIT;
             bd.size = sizeof words; bd.usage = At1VkBufferUsage_Uniform | At1VkBufferUsage_CopyDst;
@@ -141,7 +141,7 @@ int main(int argc, char **argv) {
             }
             require(image.texture && (image.status == At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal ||
                                       image.status == At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal), "acquire");
-            auto view = at1VkTextureCreateView(image.texture);
+            auto view = at1VkTextureAcquireView(image.texture);
             auto ca = AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT; ca.view = view; ca.loadOp = At1VkLoadOp_Clear; ca.storeOp = At1VkStoreOp_Store;
             ca.clearValue = {0, 0, 0, 1};
             auto rd = AT1_VK_RENDER_PASS_DESCRIPTOR_INIT; rd.colorAttachmentCount = 1; rd.colorAttachments = &ca;

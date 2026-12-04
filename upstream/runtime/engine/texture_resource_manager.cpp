@@ -80,7 +80,7 @@ bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1VkDevice
     desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
     const auto texture=at1VkDeviceCreateTexture(device,&desc);
     if (!texture) return false;
-    const auto view=at1VkTextureCreateView(texture);
+    const auto view=at1VkTextureAcquireView(texture);
     const auto group=materials.create_material(device,view,linear);
     if (!group) {
         if (view) at1VkTextureViewRelease(view);
@@ -135,7 +135,7 @@ std::unique_ptr<TextureSurface> TextureResourceManager::make_surface(TextureExte
     desc.usage = At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_TextureBinding;
     surface->image_ = at1VkDeviceCreateTexture(device_, &desc);
     if (!surface->image_) return {};
-    surface->color = at1VkTextureCreateView(surface->image_);
+    surface->color = at1VkTextureAcquireView(surface->image_);
     if (!surface->color) return {};
     surface->sampled = materials_.create_material(device_, surface->color, false);
     if (!surface->sampled) return {};
@@ -143,7 +143,7 @@ std::unique_ptr<TextureSurface> TextureResourceManager::make_surface(TextureExte
     desc.usage = At1VkTextureUsage_RenderAttachment;
     surface->depth_image_ = at1VkDeviceCreateTexture(device_, &desc);
     if (!surface->depth_image_) return {};
-    surface->depth = at1VkTextureCreateView(surface->depth_image_);
+    surface->depth = at1VkTextureAcquireView(surface->depth_image_);
     if (!surface->depth) return {};
     surface->extent = size;
     return surface;

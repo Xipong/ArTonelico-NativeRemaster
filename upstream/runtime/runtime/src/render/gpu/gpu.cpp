@@ -3888,7 +3888,7 @@ PictureAdmission present_visual(bool exact_time) {
         host_presentation::completed(false);
         return PictureAdmission::rejected;
     }
-    const auto view=at1VkTextureCreateView(drawable.texture);
+    const auto view=at1VkTextureAcquireView(drawable.texture);
     require_live_device();
     if (!view) {
         at1VkTextureRelease(drawable.texture);

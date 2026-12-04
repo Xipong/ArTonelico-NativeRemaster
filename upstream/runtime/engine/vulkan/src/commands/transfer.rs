@@ -389,8 +389,8 @@ pub unsafe extern "C" fn at1VkEncoderPrepareReads(h: At1VkEncoder,
         state.use_buffer(buffer, buffer.boundary());
     }
     for &handle in slice(views, view_count) {
-        let view = ref_handle::<TextureView, _>(handle);
-        state.use_texture(&view.texture, view.range, view.texture.boundary());
+        let view = ref_handle::<Texture, _>(handle);
+        state.use_texture(view, view.range(), view.boundary());
     }
 }
 #[no_mangle]

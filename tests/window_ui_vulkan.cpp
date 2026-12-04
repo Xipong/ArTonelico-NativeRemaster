@@ -99,7 +99,7 @@ struct WindowProbe {
         auto target = gpu.texture({width, height, 1}, format,
             At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_CopySrc);
         const Owned<At1VkTextureView, at1VkTextureViewRelease> view(
-            at1VkTextureCreateView(target.get()));
+            at1VkTextureAcquireView(target.get()));
         const Owned<At1VkEncoder, at1VkEncoderRelease> encoder(at1VkBeginEncoding(gpu.device.get()));
         require(view && encoder, "window UI target view and encoder");
         auto color = AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;

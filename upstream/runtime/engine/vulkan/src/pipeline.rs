@@ -82,13 +82,13 @@ pub(crate) struct DescriptorSet {
 }
 enum BindingResource {
     Buffer(Arc<Buffer>, vk::PipelineStageFlags2, vk::AccessFlags2),
-    Texture(Arc<TextureView>, vk::PipelineStageFlags2, vk::AccessFlags2, vk::ImageLayout),
+    Texture(Arc<Texture>, vk::PipelineStageFlags2, vk::AccessFlags2, vk::ImageLayout),
     Sampler(Arc<Sampler>),
 }
 pub(crate) enum BindingResourceRef<'a> {
     Buffer(&'a Arc<Buffer>, vk::PipelineStageFlags2, vk::AccessFlags2),
     Texture(
-        &'a Arc<TextureView>,
+        &'a Arc<Texture>,
         vk::PipelineStageFlags2,
         vk::AccessFlags2,
         vk::ImageLayout,
@@ -748,11 +748,11 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
                         if input.textureView.is_null() {
                             return Err("image descriptor is null".into());
                         }
-                        let view = clone_handle::<TextureView, _>(input.textureView);
-                        same_device(&device, &view.texture.device)?;
+                        let view = clone_handle::<Texture, _>(input.textureView);
+                        same_device(&device, &view.device)?;
                         let storage = ty == vk::DescriptorType::STORAGE_IMAGE;
                         let (dimension, access, image_layout) = if storage {
-                            if view.texture.usage & At1VkTextureUsage_StorageBinding == 0
+                            if view.usage & At1VkTextureUsage_StorageBinding == 0
                                 || Some(view.format)
                                     != convert::format(binding.storageFormat)
                             {
@@ -776,8 +776,8 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
                                 vk::ImageLayout::GENERAL,
                             )
                         } else {
-                            if view.texture.usage & At1VkTextureUsage_TextureBinding == 0
-                                || (view.texture.sample_count > 1)
+                            if view.usage & At1VkTextureUsage_TextureBinding == 0
+                                || (view.sample_count > 1)
                                     != (binding.multisampled != 0)
                             {
                                 return Err(
@@ -785,7 +785,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
                                         .into(),
                                 );
                             }
-                            let sample = sample_type(&device, view.format, view.range.aspect_mask);
+                            let sample = sample_type(&device, view.format, view.range().aspect_mask);
                             let expected = binding.kind;
                             if sample != expected
                                 && !(sample == At1VkBinding_FloatImage
@@ -796,18 +796,18 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
                             (
                                 binding.viewDimension,
                                 vk::AccessFlags2::SHADER_SAMPLED_READ,
-                                if view.texture.usage & At1VkTextureUsage_StorageBinding != 0 {
+                                if view.usage & At1VkTextureUsage_StorageBinding != 0 {
                                     vk::ImageLayout::GENERAL
                                 } else { vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL },
                             )
                         };
-                        if view.dimension != dimension {
+                        if view.dimension() != dimension {
                             return Err("image view dimension differs from layout".into());
                         }
                         let index = image_infos.len();
                         image_infos.push(
                             vk::DescriptorImageInfo::default()
-                                .image_view(view.raw)
+                                .image_view(view.image_view())
                                 .image_layout(image_layout),
                         );
                         resources.push(BindingResource::Texture(view, stage, access, image_layout));

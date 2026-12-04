@@ -145,13 +145,21 @@ pub(crate) struct Texture {
     pub format: vk::Format,
     pub format_c: u32,
     pub usage: u32,
-    pub owned_view: std::sync::OnceLock<vk::ImageView>,
+    pub(super) view: std::sync::OnceLock<vk::ImageView>,
     pub boundary: TextureState,
 }
 unsafe impl Sync for Texture {}
 impl Texture {
     pub fn boundary(&self) -> TextureState { self.boundary }
-    pub fn entry(&self) -> TextureState { self.boundary }
+    pub fn range(&self) -> vk::ImageSubresourceRange {
+        vk::ImageSubresourceRange::default().aspect_mask(convert::aspects(self.format))
+            .level_count(self.mip_count).layer_count(self.layers())
+    }
+    pub fn dimension(&self) -> u32 {
+        if self.layers() == 1 { At1VkTextureViewDimension_2D } else { At1VkTextureViewDimension_2DArray }
+    }
+    // Attachment and descriptor inputs have already acquired the image's view.
+    pub fn image_view(&self) -> vk::ImageView { *self.view.get().unwrap() }
     pub fn raw(&self) -> vk::Image {
         self.raw
     }
@@ -175,9 +183,13 @@ impl Texture {
 }
 impl Drop for Texture {
     fn drop(&mut self) {
+        let view = self.view.take();
+        if view.is_some() {
+            self.device.counters.texture_views.fetch_sub(1, Ordering::Relaxed);
+        }
         if let TextureStorage::Owned(allocation) = &mut self.storage {
             unsafe {
-                if let Some(view) = self.owned_view.take() {
+                if let Some(view) = view {
                     self.device.raw.destroy_image_view(view, None);
                 }
                 self.device.raw.destroy_image(self.raw, None);
@@ -195,27 +207,6 @@ impl Drop for Texture {
                 .textures
                 .fetch_sub(1, Ordering::Relaxed);
         }
-    }
-}
-pub(crate) struct TextureView {
-    pub raw: vk::ImageView,
-    pub texture: Arc<Texture>,
-    pub range: vk::ImageSubresourceRange,
-    pub format: vk::Format,
-    pub dimension: u32,
-}
-impl TextureView {
-    pub fn raw(&self) -> vk::ImageView {
-        self.raw
-    }
-}
-impl Drop for TextureView {
-    fn drop(&mut self) {
-        self.texture
-            .device
-            .counters
-            .texture_views
-            .fetch_sub(1, Ordering::Relaxed);
     }
 }
 pub(crate) struct Sampler {
@@ -751,7 +742,7 @@ unsafe fn create_texture(
         format,
         format_c: d.format,
         usage,
-        owned_view: Default::default(),
+        view: Default::default(),
         boundary: image_read_scope(usage, aspects),
     });
     commands::initialize_texture(&device, &texture)?;
@@ -775,67 +766,45 @@ pub unsafe extern "C" fn at1VkDeviceCreateTexture(
     }
 }
 
-unsafe fn create_view(texture: Arc<Texture>) -> Result<Arc<TextureView>, String> {
+unsafe fn ensure_view(texture: &Texture) -> Result<(), String> {
     if texture.surface_is_retired() {
         return Err("view of a retired swapchain image".into());
     }
-    let format = texture.format;
-    let layers = texture.layers();
-    let (dimension, view_type) = if layers == 1 {
-        (At1VkTextureViewDimension_2D, vk::ImageViewType::TYPE_2D)
-    } else {
-        (At1VkTextureViewDimension_2DArray, vk::ImageViewType::TYPE_2D_ARRAY)
-    };
-    let range = vk::ImageSubresourceRange::default()
-        .aspect_mask(convert::aspects(format))
-        .level_count(texture.mip_count)
-        .layer_count(layers);
-    let raw = if let Some(frame) = texture.surface_frame() {
+    if texture.view.get().is_some() {
+        return Ok(());
+    }
+    let view = if let Some(frame) = texture.surface_frame() {
         frame.default_view().ok_or("missing swapchain image view")?
-    } else if let Some(&view) = texture.owned_view.get() {
-        view
     } else {
-        let info = vk::ImageViewCreateInfo::default()
-            .image(texture.raw)
-            .view_type(view_type)
-            .format(format)
-            .subresource_range(range);
-        let view = texture.device.raw.create_image_view(&info, None)
-            .map_err(|error| format!("vkCreateImageView: {error}"))?;
-        // Concurrent first leases publish one view for the image's lifetime.
-        if texture.owned_view.set(view).is_err() {
-            texture.device.raw.destroy_image_view(view, None);
+        if texture.usage & (At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_TextureBinding
+            | At1VkTextureUsage_StorageBinding) == 0 {
+            return Err("copy-only image does not support an image view".into());
         }
-        *texture.owned_view.get().unwrap()
+        let view_type = if texture.layers() == 1 { vk::ImageViewType::TYPE_2D }
+                        else { vk::ImageViewType::TYPE_2D_ARRAY };
+        let info = vk::ImageViewCreateInfo::default().image(texture.raw)
+            .view_type(view_type).format(texture.format).subresource_range(texture.range());
+        texture.device.raw.create_image_view(&info, None)
+            .map_err(|error| format!("vkCreateImageView: {error}"))?
     };
-    texture
-        .device
-        .counters
-        .texture_views
-        .fetch_add(1, Ordering::Relaxed);
-    Ok(Arc::new(TextureView {
-        raw,
-        texture,
-        range,
-        format,
-        dimension,
-    }))
+    if texture.view.set(view).is_ok() {
+        texture.device.counters.texture_views.fetch_add(1, Ordering::Relaxed);
+    } else if !texture.is_surface() {
+        texture.device.raw.destroy_image_view(view, None);
+    }
+    Ok(())
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1VkTextureCreateView(
-    texture: At1VkTexture,
-) -> At1VkTextureView {
+pub unsafe extern "C" fn at1VkTextureAcquireView(texture: At1VkTexture) -> At1VkTextureView {
     if texture.is_null() {
         return ptr::null_mut();
     }
-    let texture = clone_handle::<Texture, _>(texture);
-    match create_view(texture.clone()) {
-        Ok(view) => arc_handle(view),
-        Err(e) => {
-            texture.device.report_error(At1VkErrorType_Validation, &e);
-            ptr::null_mut()
-        }
+    let image = ref_handle::<Texture, _>(texture);
+    if let Err(error) = ensure_view(image) {
+        image.device.report_error(At1VkErrorType_Validation, &error);
+        return ptr::null_mut();
     }
+    arc_handle(retain(image))
 }
 
 unsafe fn create_sampler(
@@ -963,7 +932,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateTimestampPool(
 }
 
 reference_api!(Buffer, at1VkBufferRelease, At1VkBuffer, at1VkBufferAddRef);
-reference_api!(TextureView, at1VkTextureViewRelease, At1VkTextureView, at1VkTextureViewAddRef);
+reference_api!(Texture, at1VkTextureViewRelease, At1VkTextureView, at1VkTextureViewAddRef);
 reference_api!(Sampler, at1VkSamplerRelease, At1VkSampler);
 reference_api!(TimestampPool, at1VkTimestampPoolRelease, At1VkTimestampPool);
 #[no_mangle]

@@ -123,7 +123,6 @@ enum Keep {
     Group(Arc<DescriptorSet>),
     Compute(Arc<ComputePipeline>),
     Render(Arc<RenderPipeline>),
-    View(Arc<TextureView>),
     Query(Arc<TimestampPool>),
     Upload(Arc<Buffer>),
 }
@@ -291,7 +290,7 @@ impl QueueState {
 #[derive(Default)]
 struct PassResources {
     buffers: Vec<(*const Buffer, BufferState)>,
-    textures: Vec<(*const TextureView, TextureState)>,
+    textures: Vec<(*const Texture, TextureState)>,
 }
 impl PassResources {
     fn clear(&mut self) {
@@ -342,8 +341,8 @@ impl PassResources {
         for (view, usage) in &self.textures {
             let view = &**view;
             encoder.use_texture(
-                &view.texture,
-                view.range,
+                view,
+                view.range(),
                 *usage);
         }
     }
