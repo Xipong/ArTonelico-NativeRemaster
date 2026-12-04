@@ -90,29 +90,28 @@ public:
     Bank(Open open, Size size, ReadFile read_file) : read_file_(read_file) {
         using detail::fail;
         if (!read_file_) fail("missing file reader");
+        std::array<std::uint8_t, compatibility_bytes> metadata{};
         {
             auto compatibility = open(compatibility_file);
             if (size(compatibility) != compatibility_bytes) fail("wrong compatibility size");
-            read_file_(compatibility, 0, reinterpret_cast<char *>(compatibility_.data()), compatibility_.size());
+            read_file_(compatibility, 0, reinterpret_cast<char *>(metadata.data()), metadata.size());
         }
         constexpr ::at1::model_resource::detail::Hash sha{
             0x57,0x3d,0x11,0x88,0x8a,0x1e,0x63,0x18,0x57,0x37,0x8a,0x32,0x19,0x02,0x52,0xd8,
             0xd1,0xa4,0x80,0x21,0x98,0x6e,0xdc,0x08,0xf1,0x73,0xc9,0xb3,0x93,0x8b,0xd0,0xb0};
-        if (::at1::model_resource::detail::sha256(compatibility_) != sha)
+        if (::at1::model_resource::detail::sha256(metadata) != sha)
             fail("wrong retail compatibility digest");
 
         // The pinned complement begins with the unmodified AFS header. Its
         // original member table gives byte offsets, lengths and ordinal order.
         // No paths come from a guest request or an unverified manifest.
-        const auto roster = detail::parse_header(std::span(compatibility_).template first<header_bytes>());
+        const auto roster = detail::parse_header(std::span(metadata).template first<header_bytes>());
         const auto names_at = compatibility_bytes - (component_bytes - roster.names_offset);
 
         members_.reserve(member_count);
-        std::uint32_t end = 0, gap_bytes = 0;
         for (std::size_t i = 0; i < member_count; ++i) {
-            const auto [offset, bytes] = roster.members[i];
-            gap_bytes += offset - end;
-            const auto *name_data = reinterpret_cast<const char *>(compatibility_.data() + names_at + i * detail::name_row_bytes);
+            const auto bytes = roster.members[i].bytes;
+            const auto *name_data = reinterpret_cast<const char *>(metadata.data() + names_at + i * detail::name_row_bytes);
             const auto *zero = static_cast<const char *>(std::memchr(name_data, 0, detail::name_bytes));
             if (!zero) fail("unterminated AFS filename");
             const std::string_view name(name_data, zero - name_data);
@@ -122,15 +121,14 @@ public:
                 fail("bad AFS filename");
             auto file = open(name);
             if (size(file) != bytes) fail("wrong installed member size");
-            members_.push_back({offset, offset + bytes, gap_bytes, std::move(file)});
-            end = offset + bytes;
+            members_.push_back({bytes, std::move(file)});
         }
     }
 
     std::uint32_t member_size(std::size_t ordinal) const {
         if (ordinal >= members_.size()) return 0;
         const auto &member = members_[ordinal];
-        return member.end - member.offset;
+        return member.bytes;
     }
 
     void read_member(std::size_t ordinal, std::uint64_t offset, void *out, std::size_t bytes) const {
@@ -140,42 +138,12 @@ public:
         if (bytes) read_file_(members_[ordinal].file, offset, static_cast<char *>(out), bytes);
     }
 
-    std::size_t read(std::uint64_t offset, void *out, std::size_t bytes) const {
-        if (offset > component_bytes || bytes > component_bytes - offset || (bytes && !out))
-            detail::fail("read outside STREAM.AFS");
-        const auto result = bytes;
-        auto *dst = static_cast<char *>(out);
-        auto member = std::upper_bound(members_.begin(), members_.end(), offset,
-            [](std::uint64_t at, const Member &m) { return at < m.end; });
-        while (bytes) {
-            const auto start = member == members_.end() ? component_bytes : member->offset;
-            std::size_t n;
-            if (offset < start) {
-                // The complement is packed in increasing AFS byte order; map
-                // backwards from the end of this gap, not from the next ADX.
-                const auto remaining_gap = start - offset;
-                const auto gap_end = member == members_.end() ? compatibility_bytes : member->gap_end;
-                n = std::min<std::size_t>(bytes, remaining_gap);
-                std::memcpy(dst, compatibility_.data() + (gap_end - remaining_gap), n);
-            } else {
-                n = std::min<std::size_t>(bytes, member->end - offset);
-                read_file_(member->file, offset - start, dst, n);
-                if (offset + n == member->end) ++member;
-            }
-            dst += n;
-            offset += n;
-            bytes -= n;
-        }
-        return result;
-    }
-
 private:
     struct Member {
-        std::uint32_t offset, end, gap_end;
+        std::uint32_t bytes;
         Handle file;
     };
     ReadFile read_file_;
-    std::array<std::uint8_t, compatibility_bytes> compatibility_{};
     std::vector<Member> members_;
 };
 

@@ -97,44 +97,36 @@ int main(int argc, char **argv) try {
 
     constexpr auto block_bytes = 1u << 20;
     std::vector<char> actual(block_bytes), expected(block_bytes);
-    const auto compare = [&](std::uint64_t at, std::size_t size) {
-        check(bank.read(at, actual.data(), size) == size, "wrong native read count");
-        read_exact(original, at, expected.data(), size);
-        if (!std::equal(actual.begin(), actual.begin() + size, expected.begin()))
-            throw std::runtime_error("native byte mismatch at RPK offset " + std::to_string(at));
-    };
-    for (std::uint64_t at = 0; at < rpk::component_bytes; at += block_bytes)
-        compare(at, std::min<std::uint64_t>(block_bytes, rpk::component_bytes - at));
-
     std::ifstream file(argv[3]);
     check(file.good(), "missing independent range list");
     std::uint64_t at = 0, size = 0, last_size = 0;
-    std::size_t boundaries = 0, members = 0;
+    std::size_t members = 0;
     std::string name, last_name;
     while (file >> at >> size >> name) {
-        for (const auto edge : {at, at + size}) {
-            const auto lo = edge >= 31 ? edge - 31 : 0;
-            const auto hi = std::min<std::uint64_t>(edge + 47, rpk::component_bytes);
-            compare(lo, hi - lo);
-            ++boundaries;
+        const auto member = bank.find(name);
+        check(member && member->ordinal == members && member->bytes == size, "bad member identity");
+        for (std::uint64_t cursor = 0; cursor < size; cursor += block_bytes) {
+            const auto n = std::min<std::uint64_t>(block_bytes, size - cursor);
+            bank.read_member(member->ordinal, cursor, actual.data(), n);
+            read_exact(original, at + cursor, expected.data(), n);
+            check(std::equal(actual.begin(), actual.begin() + n, expected.begin()), "named member differs");
         }
         last_name = name;
         last_size = size;
         ++members;
     }
     check(file.eof() && members == rpk::member_count, "wrong range list geometry");
-    check(!bank.read(rpk::component_bytes, nullptr, 0), "EOF empty read failed");
-    refuses([&] { bank.read(rpk::component_bytes, actual.data(), 1); }, "accepted past EOF");
-    refuses([&] { bank.read(0, nullptr, 1); }, "accepted null buffer");
-    refuses([&] { bank.read(1, actual.data(), std::numeric_limits<std::size_t>::max()); }, "accepted overflow");
+    const auto last = static_cast<std::uint32_t>(members - 1);
+    bank.read_member(last, last_size, nullptr, 0);
+    refuses([&] { bank.read_member(last, last_size, actual.data(), 1); }, "accepted past EOF");
+    refuses([&] { bank.read_member(last, 0, nullptr, 1); }, "accepted null buffer");
 
     // The mutation tests only touch the freshly split disposable fixture.
     const auto leaf = fs::path(argv[2]) / last_name;
     const auto saved = fs::path(leaf.string() + ".saved");
     fs::rename(leaf, saved);
     fs::create_symlink(saved.filename(), leaf);
-    const auto tail = rpk::component_bytes - 1;
-    refuses([&] { bank.read(tail, actual.data(), 1); }, "followed replaced member link");
+    refuses([&] { bank.read_member(last, last_size - 1, actual.data(), 1); }, "followed replaced member link");
     fs::remove(leaf);
     {
         std::ofstream replacement(leaf, std::ios::binary);
@@ -142,7 +134,7 @@ int main(int argc, char **argv) try {
         replacement.put('x');
         check(replacement.good(), "cannot create same-size replacement fixture");
     }
-    refuses([&] { bank.read(tail, actual.data(), 1); }, "accepted same-size different inode");
+    refuses([&] { bank.read_member(last, last_size - 1, actual.data(), 1); }, "accepted same-size different inode");
     fs::resize_file(leaf, last_size - 1);
     refuses([&] { rpk::Bank<Handle> wrong_size(opener, inspect, read_exact); }, "accepted truncated member at admission");
     fs::remove(leaf);
@@ -150,9 +142,8 @@ int main(int argc, char **argv) try {
     const auto dir = leaf.parent_path(), saved_dir = fs::path(dir.string() + ".saved");
     fs::rename(dir, saved_dir);
     fs::create_directory_symlink(saved_dir.filename(), dir);
-    refuses([&] { bank.read(tail, actual.data(), 1); }, "followed replaced parent link");
-    std::cout << "RPK differential PASS bytes=" << rpk::component_bytes << " members=" << members
-              << " unaligned_edge_reads=" << boundaries << " RLIMIT_NOFILE=" << limit.rlim_cur << '\n';
+    refuses([&] { bank.read_member(last, last_size - 1, actual.data(), 1); }, "followed replaced parent link");
+    std::cout << "Compared every byte of " << members << " installed named resources\n";
     return 0;
 } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';

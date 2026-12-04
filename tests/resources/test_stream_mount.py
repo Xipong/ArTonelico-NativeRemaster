@@ -1,4 +1,4 @@
-"""Split music must serve both file and sector consumers of the production mount."""
+"""Check installed ADX oracles and admission through the production mount."""
 import hashlib
 import os
 from pathlib import Path
@@ -56,7 +56,7 @@ int main(int argc,char **argv) {
  ps2::at1::data::Layout l; std::string why; bool opened=l.open(argv[1],why);
  const std::string_view mode=argv[3];
  if(mode=="refuse") {assert(!opened);return 0;} assert(opened);
- auto ent=l.components().at(1); std::ifstream oracle(argv[2],std::ios::binary);
+ std::ifstream oracle(argv[2],std::ios::binary);
  std::array<unsigned char, 2048> table{};
  oracle.read(reinterpret_cast<char *>(table.data()), table.size()); assert(oracle);
  for(const std::uint32_t member:{MEMBER_ORDINALS}) {
@@ -72,12 +72,6 @@ int main(int argc,char **argv) {
   catch(const std::runtime_error &) {}
  }
  assert(l.stream_member_size(121)==0);
- std::array<char,49152> file{},raw{},ref{};
- for(auto at:{0ULL,2046ULL,114233333ULL,ent.size-49152ULL}) {
-  oracle.seekg(at);oracle.read(ref.data(),ref.size());assert(oracle);
-  l.read_component(1,at,file.data(),file.size());l.read(ent.offset+at,raw.data(),raw.size());assert(raw==ref && file==ref);
- }
- l.read(ent.offset+ent.size-12,raw.data(),28);assert(std::string(raw.data()+12,16)=="after the music!");
 }'''.replace('MEMBER_ORDINALS', ','.join(map(str, members))))
     exe = tmp_path/'check'
     subprocess.run(['g++','-std=c++20','-O2','-I'+str(ROOT/'native'), unit, ROOT/'native/at1_game_data_layout.cpp','-o',exe], check=True)

@@ -342,18 +342,15 @@ struct Layout::State {
         std::uint64_t end;
         std::string name;
         Handle file;
-        std::unique_ptr<installed_stream::Bank<Handle>> bank;
-        std::unique_ptr<installed_rpk::Bank<Handle>> rpk;
         void read(std::uint64_t at, char *out, std::size_t size) const {
-            if (rpk) rpk->read(at, out, size);
-            else if (bank) bank->read(at, out, size);
-            else read_file(file, at, out, size);
+            if (!file) fail("source address does not name an installed file");
+            read_file(file, at, out, size);
         }
     };
     std::vector<Extent> extents;
-    installed_rpk::Bank<Handle> *named_bank = nullptr; // owned by an extent
+    std::unique_ptr<installed_rpk::Bank<Handle>> named_bank;
     mutable archive_residency::Cache archive{installed_rpk::member_count};
-    installed_stream::Bank<Handle> *stream_bank = nullptr; // owned by an extent
+    std::unique_ptr<installed_stream::Bank<Handle>> stream_bank;
 
     Layout::ArchiveLease archive_resource(Layout::ArchiveMember member) const {
         if (!named_bank) fail("RPK bank unavailable");
@@ -447,12 +444,11 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
                 if (is_rpk(i)) {
                     auto pinned = std::make_shared<SafeRoot>(path.parent_path() / fs::path(installed_rpk::physical_path));
                     auto open = [pinned](std::string_view name) { return pinned->file(fs::path(name)); };
-                    return {row.end, std::string(row.name), Handle(invalid_handle), {},
-                            std::make_unique<installed_rpk::Bank<Handle>>(open, rpk_file_info, read_file)};
+                    candidate->named_bank = std::make_unique<installed_rpk::Bank<Handle>>(open, rpk_file_info, read_file);
+                    return {row.end, std::string(row.name), Handle(invalid_handle)};
                 }
                 bool directory = false;
                 auto part = root.file(fs::path(row.name), is_stream(i) ? &directory : nullptr, &admission);
-                std::unique_ptr<installed_stream::Bank<Handle>> bank;
                 if (is_stream(i)) {
                     if (!directory) fail("expected installed ADX directory");
                     auto child = [&](std::string_view name) {
@@ -465,19 +461,14 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
                         return h;
 #endif
                     };
-                    bank = std::make_unique<installed_stream::Bank<Handle>>(child, file_size, read_file);
+                    candidate->stream_bank = std::make_unique<installed_stream::Bank<Handle>>(child, file_size, read_file);
+                    return {row.end, std::string(row.name), Handle(invalid_handle)};
                 } else if (file_size(part) != row.end - start_at(i)) fail("component file size mismatch");
-                return {row.end, std::string(row.name), std::move(part), std::move(bank), {}};
+                return {row.end, std::string(row.name), std::move(part)};
             } catch (const std::exception &error) {
                 fail(std::string(row.name) + ": " + error.what());
             }
         };
-        const auto append = [&](State::Extent extent) {
-            if (extent.rpk) candidate->named_bank = extent.rpk.get();
-            if (extent.bank) candidate->stream_bank = extent.bank.get();
-            candidate->extents.push_back(std::move(extent));
-        };
-
         for (std::size_t i = 0; i < rows.size();) {
 #ifdef _WIN32
             // Only the byte-authenticated index benefits from speculative opens.
@@ -516,13 +507,13 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
                 for (auto &worker : workers) if (worker.valid()) worker.get();
                 for (auto &result : results) {
                     if (result.error) std::rethrow_exception(result.error);
-                    append(std::move(*result.extent));
+                    candidate->extents.push_back(std::move(*result.extent));
                 }
                 i = last;
                 continue;
             }
 #endif
-            append(open_row(i++));
+            candidate->extents.push_back(open_row(i++));
         }
         state_ = std::move(candidate);
         return true;
