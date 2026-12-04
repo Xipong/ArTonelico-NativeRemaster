@@ -10,6 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tests'))
+from install_rpk_assets import ARCHIVE_BYTES
 from retail_test_inputs import private_path
 from artonelico_resources import decompress_lzr, read_elf_index
 from asset_registry import fp_tables
@@ -21,11 +22,11 @@ def test_retail_pipe_material(tmp_path):
     data = private_path('game-data/retail-2f0a3fe2-components', 'AT1_EFFECT_DATA')
     if data is None:
         pytest.skip('requires AT1_EFFECT_DATA or AT1_PRIVATE_ROOT')
-    rpk = data / 'assets/RPK.BIN'
-    if not rpk.is_file() or not (data / 'boot.elf').is_file():
-        pytest.skip('requires installed retail ELF/RPK')
+    pack_path = data / 'assets/rpk/fpack/effect.fp'
+    if not pack_path.is_file() or not (data / 'boot.elf').is_file():
+        pytest.skip('requires the installed retail ELF and effect FP')
     elf = (data / 'boot.elf').read_bytes()
-    pack, = (row for row in fp_tables(elf, read_elf_index(elf, rpk.stat().st_size), load_profile())
+    pack, = (row for row in fp_tables(elf, read_elf_index(elf, ARCHIVE_BYTES), load_profile())
              if row[1].name == 'fpack/effect.fp')
     ordinal, root, _, _, members = pack
     assert ordinal == 2490
@@ -82,14 +83,14 @@ int main(int argc, char **argv) {
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                     '-I', ROOT / 'upstream/runtime/engine/include', fixture, '-o', exe], check=True, timeout=60)
     decoded = []
-    with rpk.open('rb') as stream:
+    with pack_path.open('rb') as stream:
         for member, name, digest in (
             (32, 'pipe_1', '06d901b6c85e8d4c5760940900655be26ef86b7cebfe4c84e65d0330c6614426'),
             (34, 'pipe_3', '46c9d24096c6d7b706d4e959d72b7b59fefb605e304ed6745e068f7462acc0c3'),
         ):
             asset = members[member]
             assert asset.name == f'res/TIM/effect/{name}.tm2.lzr'
-            stream.seek(root.offset + asset.offset)
+            stream.seek(asset.offset)
             payload = decompress_lzr(stream.read(asset.size), maximum_size=17472)
             assert sha256(payload).hexdigest() == digest
             rgba, w, h = decode_linear_indexed(payload)

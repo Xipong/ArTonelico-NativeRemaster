@@ -44,11 +44,10 @@ def test_production_hud_admission_and_materials(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'NATIVE_HUD_GPU PASS' in result.stdout
     print(result.stdout.strip())
-    if retail_rpk := os.environ.get('AT1_BATTLE_RPK'):
-        elf = Path(os.environ.get('AT1_ELF', source_root / 'game-data/boot.elf'))
+    if game_data := os.environ.get('AT1_INSTALLED_TEST_DATA'):
         loose = tmp_path / 'loose-battle'
         exported = subprocess.run([sys.executable, str(source_root/'tools/export_loose_resources.py'),
-            '--elf', str(elf), '--rpk', retail_rpk, '--output', str(loose)],
+            '--game-data', game_data, '--output', str(loose)],
             text=True, capture_output=True, timeout=60)
         assert exported.returncode == 0, exported.stdout + exported.stderr
         retail = subprocess.run([str(binary),'retail-battle-formats',str(loose)], env=env,

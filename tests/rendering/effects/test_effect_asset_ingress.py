@@ -10,6 +10,7 @@ import sys
 
 import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from install_rpk_assets import ARCHIVE_BYTES
 from retail_test_inputs import private_path
 from rendering.effects.test_effect_hse_source import ASSETS, ROOT, ar, fp_tables, load_profile
 from test_native_battle_pointer import wrap
@@ -22,22 +23,22 @@ def test_retail_tim_loader_ingress(tmp_path):
     aot = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_GENERATED')
     if data is None or aot is None:
         pytest.skip('requires AT1_EFFECT_DATA and AT1_GENERATED, or AT1_PRIVATE_ROOT')
-    rpk = data/'assets/RPK.BIN'
-    if not all(path.is_file() for path in (data/'boot.elf',rpk,*(aot/name for name in (*SITES,'unit_0027.cpp')))):
+    pack_path = data / 'assets/rpk/fpack/M21B.fp'
+    if not all(path.is_file() for path in (data/'boot.elf',pack_path,*(aot/name for name in (*SITES,'unit_0027.cpp')))):
         pytest.skip('exact retail RPK/ELF and original generated AOT unavailable')
     elf = (data/'boot.elf').read_bytes()
     image = authenticate_elf(elf)
-    roots = ar.read_elf_index(elf,rpk.stat().st_size)
+    roots = ar.read_elf_index(elf,ARCHIVE_BYTES)
     (_, root, _, _, members), = [row for row in fp_tables(elf,roots,load_profile()) if row[1].name=='fpack/M21B.fp']
     inputs = []
-    with rpk.open('rb') as source:
+    with pack_path.open('rb') as source:
         for id_, name in ((3805,'m21b_09.tim'), (3808,'m21b_12.tim')):
             ordinal, expected = ASSETS[name]
             asset = members[ordinal]
             assert asset.name == f'anm/M21B/{name}.lzr'
             image_id, _, ptr = struct.unpack_from('<III', image.read(0x561698+id_*12,12))
             assert image_id == id_ and image.cstring(ptr,64) == f'anm/M21B/{name}\0'.encode('ascii')
-            source.seek(root.offset+asset.offset)
+            source.seek(asset.offset)
             tim = ar.decompress_lzr(source.read(asset.size), maximum_size=66080)
             assert sha256(tim).hexdigest() == expected
             inputs.append(tmp_path/name)

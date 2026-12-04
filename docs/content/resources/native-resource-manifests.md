@@ -13,7 +13,7 @@ python tools/build_native_resources.py --elf /input/boot.elf --rpk /input/RPK.BI
   --receipt /fresh/native-resource-package.json --manifest-header /fresh/at1_resource_manifest.hpp
 ```
 
-Нужны новые непересекающиеся пути. Производитель проверяет каждый выбранный декодированный payload, записывает именованную исходную координату и хеши. Плотный ordinal в новом пакете не заменяет исходный member ordinal или `at1:` ID. Для отдельного маршрута готовых **неизменённых** title/battle TIM2 запустите `python tools/export_loose_resources.py --elf /input/boot.elf --rpk /input/RPK.BIN --output /fresh/loose` и передайте каталог через `package_port.py --loose-resources`. Экспортёр сверяет именно два FP, не хеш всего RPK; независимый пример — исходный leaf `0x1037bc`, `AT_BATTLE.tm2.lzr` ([проверка](../../../tests/resources/test_native_disc_resources.py)). Это не вход для произвольных loose-правок.
+Нужны новые непересекающиеся пути. Производитель проверяет каждый выбранный декодированный payload, записывает именованную исходную координату и хеши. Плотный ordinal в новом пакете не заменяет исходный member ordinal или `at1:` ID. Для отдельного маршрута готовых **неизменённых** title/battle TIM2 запустите `python tools/export_loose_resources.py --game-data /input/game-data --output /fresh/loose` и передайте каталог через `package_port.py --loose-resources`. Экспортёр сверяет именно два FP, не хеш всего RPK; независимый пример — исходный leaf `0x1037bc`, `AT_BATTLE.tm2.lzr` ([проверка](../../../tests/resources/test_native_disc_resources.py)). Это не вход для произвольных loose-правок.
 
 ## Отредактировать и перепривязать
 

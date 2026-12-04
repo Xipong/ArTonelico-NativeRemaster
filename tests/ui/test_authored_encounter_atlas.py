@@ -6,6 +6,7 @@ import pytest
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
 sys.path.insert(0,str(ROOT/'tests'))
+from install_rpk_assets import ARCHIVE_BYTES
 from retail_test_inputs import private_path
 from instrument_widescreen_units import elf_binding
 from artonelico_resources import read_elf_index, read_fp_index, decompress_lzr
@@ -16,21 +17,21 @@ def test_retail_encounter_atlas_binding():
     elf=private_path('game-data/retail-2f0a3fe2-components/boot.elf', 'AT1_ELF')
     if elf is None:
         pytest.skip('requires AT1_ELF or AT1_PRIVATE_ROOT')
-    rpk=elf.parent/'assets/RPK.BIN'
-    if not elf.is_file() or not rpk.is_file():
-        pytest.skip('requires authenticated retail AT1_ELF and adjacent assets/RPK.BIN')
+    pack_path = elf.parent / 'assets/rpk/fpack/map.fp'
+    if not elf.is_file() or not pack_path.is_file():
+        pytest.skip('requires authenticated retail AT1_ELF and adjacent installed map FP')
     elf_binding(elf)
     retail=elf.read_bytes()
     # Independent source lookup through original indexes, not our C++ loader
     # offset, a texture handle, or matching the dimensions of another atlas.
-    roots = read_elf_index(retail, rpk.stat().st_size)
+    roots = read_elf_index(retail, ARCHIVE_BYTES)
     root, = [r for r in roots if r.name=='fpack/map.fp']
     member = read_fp_index(retail, 0x3febd0-0xff000, 8, root.size)[3]
     assert member.name=='res/TIM/map/AT_ENCOUNT.tm2.lzr'
     assert struct.unpack_from('<III',retail,0x40f284-0xff000)==(24,0x636301,0x94b7c8)
     assert retail[0x94b7c8-0xff000:].startswith(member.name.removesuffix('.lzr').encode()+b'\0')
-    with rpk.open('rb') as source:
-        source.seek(root.offset+member.offset)
+    with pack_path.open('rb') as source:
+        source.seek(member.offset)
         mat = decompress_lzr(source.read(member.size),maximum_size=33856)
     rgba,w,h = decode_linear_indexed(mat)
     assert (w,h)==(256,128)

@@ -27,14 +27,15 @@ ATLAS_HASHES = (
 
 
 def test_native_enemy_name_captions(tmp_path):
-    inputs = [os.environ.get(key) for key in ('AT1_ELF', 'AT1_LABEL_RPK', 'AT1_GENERATED')]
+    inputs = [os.environ.get(key) for key in ('AT1_INSTALLED_TEST_DATA', 'AT1_GENERATED')]
     if not all(inputs):
-        pytest.skip('requires retail ELF, RPK and original AOT')
-    elf, rpk, aot = map(Path, inputs)
+        pytest.skip('requires installed game data and original AOT')
+    data, aot = map(Path, inputs)
+    elf = data/'boot.elf'
     profile, digest = labels.profile()
     prefix = binding.prefix(elf.read_bytes(), profile, digest)
 
-    files, _ = loose.snapshot(elf, rpk)
+    files, _ = loose.snapshot(data)
     atlases = dict(files)
     for sheet, expected in enumerate(ATLAS_HASHES, 1):
         atlas = atlases[f'fpack/battle.fp/res/TIM/battle/ENEMYNAME{sheet}.tm2']

@@ -22,6 +22,7 @@ def case_input(tmp_path, id_=231):
     data = os.getenv('AT1_EFFECT_DATA', '')
     if not data:
         pytest.skip('requires installed retail data')
+    from install_rpk_assets import ARCHIVE_BYTES
     from artonelico_resources import read_elf_index, decompress_lzr
     from asset_registry import fp_tables
     from resource_profile import load_profile, validate_elf
@@ -37,13 +38,13 @@ def case_input(tmp_path, id_=231):
     asset = f'res/TIM/effect/eff_{variant}.tm2'
     texture_id, _, name = struct.unpack_from('<3I', elf, image.offset(0x4373a0+12*(id_-231), 12))
     assert texture_id == id_ and image.cstring(name, 64) == asset.encode()+b'\0'
-    rpk = data / 'assets/RPK.BIN'
-    roots = read_elf_index(elf, rpk.stat().st_size)
+    pack_path = data / 'assets/rpk/fpack/effect.fp'
+    roots = read_elf_index(elf, ARCHIVE_BYTES)
     ordinal, pack, _, _, members = next(x for x in fp_tables(elf, roots, profile) if x[1].name == 'fpack/effect.fp')
     eff = members[member]
     assert ordinal == 2490 and eff.name == asset+'.lzr'
-    with rpk.open('rb') as f:
-        f.seek(pack.offset + eff.offset)
+    with pack_path.open('rb') as f:
+        f.seek(eff.offset)
         tim = decompress_lzr(f.read(eff.size), maximum_size=1 << 20)
     assert len(tim) == 0x4440 and sha256(tim).hexdigest() == digest
     texture = tmp_path / f'eff{variant}.tm2'
