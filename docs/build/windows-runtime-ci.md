@@ -59,7 +59,7 @@ Notices берутся из закреплённых SDK и проверенны
 ## Проверка изменения workflow
 
 Публичный workflow
-[`rendering-components.yml`](../../.github/workflows/rendering-components.yml)
+[`rendering-components.yml`](https://github.com/Xipong/ArTonelico-NativeRemaster/actions/workflows/rendering-components.yml)
 проверяет GPU-контракты отдельно от Windows runtime artifact. Его
 Linux GPU runtime проходит отдельную проверку настоящего loader и Lavapipe
 на Vulkan 1.4, чтобы проверить как современный путь, так и базовый Vulkan 1.3

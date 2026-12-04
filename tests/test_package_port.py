@@ -469,6 +469,8 @@ class ExportTests(unittest.TestCase):
                      'localization/ru-opening/delivery/opening-ru.compiled.json', 'generated/table.cpp']:
             put(self.project, name, b'must-not-ship')
         put(self.project, 'tools/probe_portable.py', '# future independent relocation probe\n')
+        template = 'tests/input/field.cpp.in'
+        put(self.project, template, b'int compare() { return EXPECTED; }\n')
         put(self.project, 'localization/RU_OPENING.md', '# Separate translation kit and user-owned ISO required\n')
         result = self.call(source=True)
         self.assertEqual(result['kind'], 'source')
@@ -476,6 +478,7 @@ class ExportTests(unittest.TestCase):
             names = set(archive.namelist())
             self.assertIn('tools/package_port.py', names)
             self.assertIn('tools/probe_portable.py', names)
+            self.assertEqual(archive.read(template), (self.project / template).read_bytes())
             for name in ('at1_text_bootstrap.cpp', 'at1_text_overlay.cpp'):
                 self.assertIn('native/' + name, names)
             for name in port.RU_NATIVE_FILES:
