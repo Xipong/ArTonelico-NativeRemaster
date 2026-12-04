@@ -157,12 +157,12 @@ void exercise(At1HalDevice device, At1HalDevice queue) {
     auto foreground=std::make_shared<gpu::ImageMaterial>();
     auto &actor=*actor_material;
     const auto bytes=[](const Color &color) { return std::as_bytes(std::span(color)); };
-    assert(!actor.upload(p.materials(),device,queue,2,1,bytes(red),false) && !actor.group());
-    assert(background->upload(p.materials(),device,queue,1,1,bytes(blue),false));
-    assert(actor.upload(p.materials(),device,queue,1,1,bytes(red),false));
+    assert(!actor.upload(p.materials(),device,2,1,bytes(red),false) && !actor.group());
+    assert(background->upload(p.materials(),device,1,1,bytes(blue),false));
+    assert(actor.upload(p.materials(),device,1,1,bytes(red),false));
     const auto original=actor.group();
-    assert(!actor.upload(p.materials(),device,queue,1,1,bytes(blue),false) && actor.group()==original);
-    assert(foreground->upload(p.materials(),device,queue,1,1,bytes(green),false));
+    assert(!actor.upload(p.materials(),device,1,1,bytes(blue),false) && actor.group()==original);
+    assert(foreground->upload(p.materials(),device,1,1,bytes(green),false));
     const Texture target(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|
                          At1HalTextureUsage_CopySrc|At1HalTextureUsage_TextureBinding);
     const Texture target2(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
@@ -358,7 +358,7 @@ void exercise(At1HalDevice device, At1HalDevice queue) {
     auto texture=std::make_shared<const authored_mesh::RgbaImage>(authored_mesh::RgbaImage{1,1,{red}});
     authored_mesh::Group near_mesh{{{{0,0,width,height}}},{{0,texture,1,false}},
                                    {authored_mesh::MeshDraw{0,0,geometry,0,6,{},{}}}};
-    gpu::EffectRenderer renderer; assert(renderer.init(device,queue,gpu::NearDepth::small));
+    gpu::EffectRenderer renderer; assert(renderer.init(device,gpu::NearDepth::small));
     const gpu::EffectTarget attachment{target.view,depth.view,nullptr,width,height,0xffffff};
     auto rejected=near_mesh;
     std::get<authored_mesh::MeshDraw>(rejected.passes[0]).count=9;
@@ -423,7 +423,7 @@ void exercise(At1HalDevice device, At1HalDevice queue) {
     {
         const std::array<Color,2> pattern{{{255,128,16,128},{255,128,16,0}}};
         auto light=std::make_shared<gpu::ImageMaterial>();
-        assert(light->upload(p.materials(),device,queue,2,1,std::as_bytes(std::span(pattern)),false,
+        assert(light->upload(p.materials(),device,2,1,std::as_bytes(std::span(pattern)),false,
                              gpu::ImageMaterial::Encoding::preserve_straight));
         const std::array<gpu::PosePart,2> layers{{
             {{1,1,1,0,6},light,gpu::Paint::modulated_add_rgb,
@@ -477,7 +477,7 @@ void exercise(At1HalDevice device, At1HalDevice queue) {
     // second time. Invisible RGB from the atlas must not bleed into edges.
     const std::array<Color,2> texels{{Color{255,0,0,128},Color{0,255,0,0}}};
     gpu::ImageMaterial translucent;
-    assert(translucent.upload(p.materials(),device,queue,2,1,std::as_bytes(std::span(texels)),false));
+    assert(translucent.upload(p.materials(),device,2,1,std::as_bytes(std::span(texels)),false));
     std::vector<gpu::Vertex> rectangle;
     quad(rectangle,0,0,width,height,0.5f);
     const std::array<gpu::Draw,1> layer{{{translucent.group(),0,6,gpu::Paint::source_over}}};
@@ -622,7 +622,7 @@ void ordered_replay_slots(At1HalDevice device, At1HalDevice queue) {
     gpu::Painter painter; assert(painter.init(device));
     auto white=std::make_shared<gpu::ImageMaterial>();
     constexpr Color white_pixel{255,255,255,255}, black{0,0,0,255}, yellow{255,255,0,255};
-    assert(white->upload(painter.materials(),device,queue,1,1,std::as_bytes(std::span(white_pixel)),false));
+    assert(white->upload(painter.materials(),device,1,1,std::as_bytes(std::span(white_pixel)),false));
     const auto make=[&](unsigned picture,int x,int overlay_x) {
         return std::make_shared<const OrderedQuadReplay>(device,painter,white,picture,x,overlay_x);
     };
@@ -996,7 +996,7 @@ void authored_motion_slots(At1HalDevice device,At1HalDevice queue) {
     constexpr std::array ids{gpu::AuthoredPart{3,1},gpu::AuthoredPart{1,1},gpu::AuthoredPart{2,1}};
     constexpr at1::hse_source::Opacity opacity{0,255,255};
     gpu::EffectRenderer renderer;
-    assert(renderer.init(device,queue,gpu::NearDepth::small,gpu::Interpolation::enabled));
+    assert(renderer.init(device,gpu::NearDepth::small,gpu::Interpolation::enabled));
     const auto rgba=[](Color c) {
         return std::make_shared<const author::RgbaImage>(author::RgbaImage{1,1,{c}});
     };
@@ -1385,13 +1385,13 @@ void retail_effect(At1HalDevice device,At1HalDevice queue,char **paths) {
         slots[i]=static_cast<std::int16_t>(slot_data[2*i]|(unsigned(slot_data[2*i+1])<<8));
     gpu::Painter p; assert(p.init(device,gpu::NearDepth::large));
     gpu::ImageMaterial occluder;
-    assert(occluder.upload(p.materials(),device,queue,1,1,std::as_bytes(std::span(green)),false));
+    assert(occluder.upload(p.materials(),device,1,1,std::as_bytes(std::span(green)),false));
     std::array<gpu::ImageMaterial,3> material;
     for (unsigned i=0;i<material.size();++i) {
         const auto indexed=source::tim8(read(paths[3+i])); assert(indexed);
         std::vector<source::Pixel> rgba(indexed->indices.size());
         assert(source::expand(*indexed,{0,255,255},rgba));
-        assert(material[i].upload(p.materials(),device,queue,256,256,std::as_bytes(std::span(rgba)),false));
+        assert(material[i].upload(p.materials(),device,256,256,std::as_bytes(std::span(rgba)),false));
     }
     const Texture field(device,gpu::Painter::color_format,
                         At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopySrc);
@@ -1399,7 +1399,7 @@ void retail_effect(At1HalDevice device,At1HalDevice queue,char **paths) {
     const Texture depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
     const Texture field_depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
     const auto retained=p.create_material(device,field.view,false); assert(retained);
-    gpu::EffectRenderer effects; assert(effects.init(device,queue,gpu::NearDepth::large));
+    gpu::EffectRenderer effects; assert(effects.init(device,gpu::NearDepth::large));
     const hse::Trig trig{nullptr,[](void *,float angle) noexcept -> std::optional<hse::SinCos> {
         return hse::SinCos{std::sin(angle),std::cos(angle)};
     }};
@@ -1502,7 +1502,7 @@ void retail_effect(At1HalDevice device,At1HalDevice queue,char **paths) {
             [&](At1HalEncoder e) { assert(effects.record(e,*retained_work)); });
         assert(delayed==owned);
         effects.reset();
-        assert(effects.init(device,queue,gpu::NearDepth::large));
+        assert(effects.init(device,gpu::NearDepth::large));
         const auto refused=render_scene(device,queue,p,screen,prepared->vertices,std::span(&clear,1),nullptr,
             [&](At1HalEncoder e) { assert(!effects.record(e,*retained_work)); });
         assert(std::ranges::all_of(refused,[](Color c){return c[3]==0;}));

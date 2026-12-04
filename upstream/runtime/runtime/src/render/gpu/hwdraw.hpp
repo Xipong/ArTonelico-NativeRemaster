@@ -294,7 +294,7 @@ std::uint64_t scene_encounter_field(std::uint64_t color_resource);
 // A live attachment with the exact canonical color owner, not merely an
 // attachment of the expected size. This does not authorize any write.
 SceneAttachment scene_attachment_for_color(std::uint64_t color_resource);
-bool authored_scene_init(At1HalDevice device,At1HalDevice queue);
+bool authored_scene_init(At1HalDevice device);
 void authored_scene_device_reset();
 bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_author::Group &group);
 ::at1::wgpu_scene::EffectRenderer &scene_motion_renderer() noexcept;

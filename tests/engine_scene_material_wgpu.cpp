@@ -65,10 +65,10 @@ void exercise(At1HalDevice device, At1HalDevice queue, NearDepth near, bool pers
     scene::Painter painter; assert(painter.init(device,near));
     scene::ImageMaterial back, front, subject, probe;
     const auto upload=[&](scene::ImageMaterial &material, const Color &color) {
-        assert(material.upload(painter.materials(),device,queue,1,1,std::as_bytes(std::span(color)),false));
+        assert(material.upload(painter.materials(),device,1,1,std::as_bytes(std::span(color)),false));
     };
     upload(back,blue); upload(front,yellow); upload(probe,green);
-    assert(subject.upload(painter.materials(),device,queue,texels.size(),1,std::as_bytes(std::span(texels)),false));
+    assert(subject.upload(painter.materials(),device,texels.size(),1,std::as_bytes(std::span(texels)),false));
     const Target target(device,scene::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
     const Target depth(device,scene::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
     const auto z=[near](float near_small) { return near==NearDepth::small ? near_small : 1.f-near_small; };
@@ -188,7 +188,7 @@ void exercise_image_identity(At1HalDevice device,At1HalDevice queue) {
     namespace source=at1::hse_source;
     scene::Painter painter;
     assert(painter.init(device,NearDepth::small));
-    scene::TextureResourceManager manager(painter.materials(),device,queue);
+    scene::TextureResourceManager manager(painter.materials(),device);
     assert(manager.ready());
     const auto rgba=std::make_shared<author::RgbaImage>(author::RgbaImage{1,1,{{128,96,64,128}}});
     author::Image image{1,author::Image::Rgba{rgba},1,false};

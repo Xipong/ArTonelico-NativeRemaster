@@ -59,7 +59,7 @@ void render_quads(At1HalDevice dev,At1HalDevice queue,std::span<const author::Gr
         at1HalCommandBufferRelease(cmd); at1HalEncoderRelease(enc);
         return pixels;
     };
-    gpu::EffectRenderer renderer; assert(renderer.init(dev,queue,gpu::NearDepth::large));
+    gpu::EffectRenderer renderer; assert(renderer.init(dev,gpu::NearDepth::large));
     const auto prepare=[&](const auto &group) { return renderer.prepare(group,target,{0,0,0}); };
     const auto earlier=prepare(groups[0]); assert(earlier);
     // A new generation can reuse the ordinal and even have non-square dimensions.

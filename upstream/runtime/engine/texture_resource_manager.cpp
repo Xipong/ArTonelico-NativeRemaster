@@ -42,21 +42,21 @@ bool ImageMaterial::reuse_texture(const MaterialPipeline &materials,At1HalDevice
     return true;
 }
 
-bool ImageMaterial::upload(const MaterialPipeline &materials, At1HalDevice device, At1HalDevice queue,
+bool ImageMaterial::upload(const MaterialPipeline &materials, At1HalDevice device,
                            std::uint32_t width, std::uint32_t height,
                            std::span<const std::byte> rgba, bool linear,Encoding encoding) {
-    if (view_ || !device || !queue) return false;
+    if (view_ || !device) return false;
     auto limits=AT1_HAL_LIMITS_INIT;
     if (at1HalDeviceGetLimits(device,&limits)!=At1HalStatus_Success) return false;
     std::vector<std::byte> scratch;
-    return upload_reusing(materials,device,queue,width,height,rgba,linear,encoding,
+    return upload_reusing(materials,device,width,height,rgba,linear,encoding,
                           limits.maxTextureDimension2D,scratch);
 }
 
-bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1HalDevice device,At1HalDevice queue,
+bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1HalDevice device,
         std::uint32_t width,std::uint32_t height,std::span<const std::byte> rgba,
         bool linear,Encoding encoding,std::uint32_t max_extent,std::vector<std::byte> &prepared) {
-    if (view_ || !device || !queue || !width || !height ||
+    if (view_ || !device || !width || !height ||
         (encoding!=Encoding::premultiply && encoding!=Encoding::preserve_straight &&
          encoding!=Encoding::already_premultiplied)) return false;
     if (width>max_extent || height>max_extent || width>UINT32_MAX/4 ||
@@ -93,7 +93,7 @@ bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1HalDevic
     auto layout=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;
     layout.bytesPerRow=width*4;
     layout.rowsPerImage=height;
-    at1HalQueueWriteTexture(queue,&dst,rgba.data(),rgba.size(),&layout,&desc.size);
+    at1HalQueueWriteTexture(device,&dst,rgba.data(),rgba.size(),&layout,&desc.size);
     at1HalTextureRelease(texture); // view_ retains the uploaded texture
     view_=view;
     group_=group;
@@ -102,10 +102,10 @@ bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1HalDevic
 }
 
 TextureResourceManager::TextureResourceManager(const MaterialPipeline &materials,
-        At1HalDevice device, At1HalDevice queue)
-    : materials_(materials), device_(device), queue_(queue) {
+        At1HalDevice device)
+    : materials_(materials), device_(device) {
     auto limits = AT1_HAL_LIMITS_INIT;
-    if (materials.ready() && device && queue && at1HalDeviceGetLimits(device, &limits) == At1HalStatus_Success)
+    if (materials.ready() && device && at1HalDeviceGetLimits(device, &limits) == At1HalStatus_Success)
         max_extent_ = limits.maxTextureDimension2D;
 }
 
@@ -239,7 +239,7 @@ std::shared_ptr<ImageMaterial> TextureResourceManager::material(const Image &ima
         const auto encoding = indexed ? ImageMaterial::Encoding::already_premultiplied :
             image.sampling == Image::Sampling::straight_alpha128 ?
             ImageMaterial::Encoding::preserve_straight : ImageMaterial::Encoding::premultiply;
-        if (!replacement->upload_reusing(materials_, device_, queue_, size.width, size.height,
+        if (!replacement->upload_reusing(materials_, device_, size.width, size.height,
                                  std::as_bytes(rgba), image.linear, encoding,max_extent_,premultiply_scratch_)) return {};
     }
     // Sampler variants share one immutable texture. The last cached

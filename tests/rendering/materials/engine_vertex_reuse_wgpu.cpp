@@ -105,7 +105,7 @@ void exercise(At1HalDevice device,At1HalDevice queue) {
     const gpu::EffectTarget target{color.view,depth.view,nullptr,width,height,999};
     const gpu::EffectTarget second{other.view,other_depth.view,nullptr,width,height,999};
     gpu::Painter clear; assert(clear.init(device,gpu::NearDepth::large));
-    gpu::EffectRenderer renderer; assert(renderer.init(device,queue,gpu::NearDepth::large));
+    gpu::EffectRenderer renderer; assert(renderer.init(device,gpu::NearDepth::large));
     const auto input=group();
     writes=uploaded=buffers=0; measuring=true;
     auto first=renderer.prepare(input,target,{0,255,255}); assert(first);
@@ -222,7 +222,7 @@ void exercise(At1HalDevice device,At1HalDevice queue) {
     measuring=false;
 
     renderer.reset();
-    assert(renderer.init(device,queue,gpu::NearDepth::large));
+    assert(renderer.init(device,gpu::NearDepth::large));
     const auto enc=at1HalBeginEncoding(device,nullptr); assert(enc);
     assert(!renderer.record(enc,*first));
     at1HalEncoderRelease(enc);
@@ -238,7 +238,7 @@ void benchmark(At1HalDevice device,At1HalDevice queue,unsigned draws) {
     const Texture color(device,gpu::Painter::color_format),depth(device,gpu::Painter::depth_format);
     const gpu::EffectTarget target{color.view,depth.view,nullptr,width,height,999};
     for (bool changing:{false,true}) {
-        gpu::EffectRenderer renderer; assert(renderer.init(device,queue,gpu::NearDepth::large));
+        gpu::EffectRenderer renderer; assert(renderer.init(device,gpu::NearDepth::large));
         auto input=group();
         if (draws==1) input.passes.resize(1);
         while (input.passes.size()<draws) input.passes.push_back(input.passes.back());

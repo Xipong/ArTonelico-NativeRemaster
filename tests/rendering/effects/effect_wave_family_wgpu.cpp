@@ -166,7 +166,7 @@ class Witness {
             if (fail_texture || fail_vertex) {
                 // A fresh owner makes the intended allocation unavoidable.
                 gpu::EffectRenderer refusing;
-                assert(refusing.init(device,queue,gpu::NearDepth::large));
+                assert(refusing.init(device,gpu::NearDepth::large));
                 const auto old_textures = texture_refusals, old_vertices = vertex_refusals;
                 refuse_texture = fail_texture; refuse_vertex = fail_vertex;
                 const auto work = refusing.prepare(*group,destination,{0,255,255});
@@ -206,7 +206,7 @@ public:
         assert(at1HalDeviceGetInfo(device,&info)==At1HalStatus_Success);
         std::cout << family_name << " Vulkan: " << std::string_view(info.description.data,info.description.length) << '\n';
         queue = device; assert(queue);
-        assert(renderer.init(device,queue,gpu::NearDepth::large));
+        assert(renderer.init(device,gpu::NearDepth::large));
         assert(clear.init(device,gpu::NearDepth::large));
     }
     ~Witness() {

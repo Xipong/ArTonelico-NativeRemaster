@@ -185,7 +185,7 @@ void expect(const Pixels &p,Pixel left,Pixel right,float left_depth=0,float righ
     }
 }
 void exercise_composition(Context &c) {
-    gpu::EffectRenderer renderer; assert(renderer.init(c.device,c.queue,gpu::NearDepth::large));
+    gpu::EffectRenderer renderer; assert(renderer.init(c.device,gpu::NearDepth::large));
     constexpr Pixel base{130,170,20,77}, white{255,255,255,255}, color{64,192,128,255};
     expect(run(c,renderer,mask(64,white,true),base),blended(base,white,64),base);
     for (const auto alpha:{0u,1u,64u,127u,128u,129u,192u,255u}) {
@@ -228,11 +228,11 @@ void exercise_composition(Context &c) {
     write_depth.depth_write=true;
     occluded.passes.insert(occluded.passes.begin(),author::ImageQuad{0,8,nearer,write_depth,{}});
     expect(run(c,renderer,occluded,base),foreground,blended(base,color,64),200/256.f,0);
-    gpu::EffectRenderer refusing; assert(refusing.init(c.device,c.queue,gpu::NearDepth::large));
+    gpu::EffectRenderer refusing; assert(refusing.init(c.device,gpu::NearDepth::large));
     expect(run(c,refusing,mask(64,color),base,1,true),base,base);
 }
 void exercise_part_alpha(Context &c) {
-    gpu::EffectRenderer renderer; assert(renderer.init(c.device,c.queue,gpu::NearDepth::large));
+    gpu::EffectRenderer renderer; assert(renderer.init(c.device,gpu::NearDepth::large));
     auto image=std::make_shared<at1::hse_source::IndexedImage>();
     image->indices.resize(256*256,1); image->palette[1]=0x801f; // opaque red, including the alpha bit
     for (const auto alpha:{0u,63u,127u,128u}) {
@@ -263,7 +263,7 @@ void exercise_part_alpha(Context &c) {
 void exercise_held_hse_pose(Context &c) {
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
-    assert(renderer.init(c.device,c.queue,gpu::NearDepth::large));
+    assert(renderer.init(c.device,gpu::NearDepth::large));
     assert(clear.init(c.device,gpu::NearDepth::large));
     const Target target(c.device);
     auto atlas=std::make_shared<at1::hse_source::IndexedImage>();
@@ -326,7 +326,7 @@ void exercise_held_hse_pose(Context &c) {
     std::cout<<"Held HSE pose preserves exact RGBA and depth after 65 newer cels\n";
 }
 void exercise_replaced_alpha(Context &c) {
-    gpu::EffectRenderer renderer; assert(renderer.init(c.device,c.queue,gpu::NearDepth::large));
+    gpu::EffectRenderer renderer; assert(renderer.init(c.device,gpu::NearDepth::large));
     auto image=std::make_shared<at1::hse_source::IndexedImage>();
     image->palette[1]=0x8000; // covered black is distinct from the clear word
     image->palette[2]=0x801f;

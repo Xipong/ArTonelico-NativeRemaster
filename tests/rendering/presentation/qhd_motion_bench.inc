@@ -17,7 +17,7 @@ void benchmark_qhd_motion(At1HalDevice device, At1HalDevice queue, bool gpu_time
         auto tex=colors;
         if(j) std::rotate(tex.begin(),tex.begin()+1,tex.end());
         materials[j]=std::make_shared<gpu::ImageMaterial>();
-        assert(materials[j]->upload(painter.materials(),device,queue,2,2,std::as_bytes(std::span(tex)),false));
+        assert(materials[j]->upload(painter.materials(),device,2,2,std::as_bytes(std::span(tex)),false));
     }
     std::array<std::vector<gpu::Vertex>,2> poses;
     std::vector<gpu::PosePart> parts;

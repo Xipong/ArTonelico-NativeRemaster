@@ -33,7 +33,7 @@ public:
     ~ImageMaterial();
     ImageMaterial(const ImageMaterial &) = delete;
     ImageMaterial &operator=(const ImageMaterial &) = delete;
-    bool upload(const MaterialPipeline &materials, At1HalDevice device, At1HalDevice queue,
+    bool upload(const MaterialPipeline &materials, At1HalDevice device,
                 std::uint32_t width, std::uint32_t height,
                 std::span<const std::byte> rgba, bool linear,Encoding encoding=Encoding::premultiply);
     At1HalBindGroup group() const noexcept { return group_; }
@@ -45,7 +45,7 @@ public:
 private:
     friend class TextureResourceManager;
     bool reuse_texture(const MaterialPipeline &, At1HalDevice, const ImageMaterial &, bool linear);
-    bool upload_reusing(const MaterialPipeline &, At1HalDevice, At1HalDevice,
+    bool upload_reusing(const MaterialPipeline &, At1HalDevice,
                         std::uint32_t, std::uint32_t, std::span<const std::byte>,
                         bool, Encoding, std::uint32_t max_extent, std::vector<std::byte> &scratch);
     At1HalTextureView view_{};
@@ -71,7 +71,7 @@ private:
 // Owns immutable image upload, decoding, cache identity and eviction for a
 // device/material generation. Render plans retain returned images (or WGPU
 // bindings), so eviction never rewrites a texture referenced by queued work.
-// The device, queue and material pipeline must outlive this owner.
+// The device and material pipeline must outlive this owner.
 class TextureResourceManager {
 public:
     static constexpr std::size_t max_images = 64;
@@ -79,7 +79,7 @@ public:
     static constexpr std::size_t max_surfaces = 8;
     static constexpr std::uint64_t surface_budget = 96ull << 20;
 
-    TextureResourceManager(const MaterialPipeline &, At1HalDevice, At1HalDevice);
+    TextureResourceManager(const MaterialPipeline &, At1HalDevice);
     TextureResourceManager(const TextureResourceManager &) = delete;
     TextureResourceManager &operator=(const TextureResourceManager &) = delete;
     bool ready() const noexcept { return max_extent_ != 0; }
@@ -141,7 +141,6 @@ private:
     std::unique_ptr<TextureSurface> make_surface(TextureExtent) const;
     const MaterialPipeline &materials_;
     At1HalDevice device_{};
-    At1HalDevice queue_{};
     std::uint32_t max_extent_{};
     std::list<CachedImage> cache_; // newest first
     std::unordered_map<ImageKey,decltype(cache_)::iterator,ImageHash> image_index_;

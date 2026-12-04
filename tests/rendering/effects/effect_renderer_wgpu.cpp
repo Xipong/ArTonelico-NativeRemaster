@@ -195,7 +195,7 @@ void read_pixels(At1HalDevice device,At1HalDevice queue,const Texture &color,At1
 
 void exercise_image_ordinals(At1HalDevice device,At1HalDevice queue) {
     gpu::Painter painter;assert(painter.init(device,gpu::NearDepth::large));
-    gpu::TextureResourceManager resources(painter.materials(),device,queue);
+    gpu::TextureResourceManager resources(painter.materials(),device);
     gpu::SceneRenderer renderer(device);
     const Texture color(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
     const Texture depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
@@ -241,7 +241,7 @@ void exercise_image_ordinals(At1HalDevice device,At1HalDevice queue) {
 
 void exercise_world_aperture(At1HalDevice device,At1HalDevice queue) {
     gpu::EffectRenderer renderer;
-    assert(renderer.init(device,queue,gpu::NearDepth::large));
+    assert(renderer.init(device,gpu::NearDepth::large));
     gpu::Painter clear;
     assert(clear.init(device,gpu::NearDepth::large));
     const Texture color(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
@@ -270,7 +270,7 @@ void exercise_world_aperture(At1HalDevice device,At1HalDevice queue) {
 
 void exercise(At1HalDevice device,At1HalDevice queue) {
     gpu::EffectRenderer renderer;
-    assert(renderer.init(device,queue,gpu::NearDepth::large));
+    assert(renderer.init(device,gpu::NearDepth::large));
     std::cout<<"prewarm: "<<pipelines<<" live pipeline creations, host ms="<<pipeline_ms<<std::endl;
 
     const Texture color(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
@@ -279,8 +279,8 @@ void exercise(At1HalDevice device,At1HalDevice queue) {
     const auto source=group();
     const auto work=renderer.prepare(source,target,{});
     assert(work);
-    assert(!renderer.init(nullptr,queue,gpu::NearDepth::large));
-    assert(renderer.init(device,queue,gpu::NearDepth::large));
+    assert(!renderer.init(nullptr,gpu::NearDepth::large));
+    assert(renderer.init(device,gpu::NearDepth::large));
     std::cout<<"same owner reinit: pipeline creations total="<<pipelines<<std::endl;
 
     const auto next=renderer.prepare(source,target,{});
@@ -302,12 +302,12 @@ void exercise(At1HalDevice device,At1HalDevice queue) {
     at1HalEncoderRelease(encoder);
 
     const auto fresh=at1HalBeginEncoding(device,nullptr); assert(fresh);
-    assert(renderer.init(device,queue,gpu::NearDepth::small));
+    assert(renderer.init(device,gpu::NearDepth::small));
     assert(!renderer.record(fresh,*work));
     const auto changed=renderer.prepare(source,target,{});
     assert(changed);
     renderer.reset();
-    assert(renderer.init(device,queue,gpu::NearDepth::small));
+    assert(renderer.init(device,gpu::NearDepth::small));
     assert(!renderer.record(fresh,*changed));
     at1HalEncoderRelease(fresh);
 }
@@ -315,7 +315,7 @@ void exercise(At1HalDevice device,At1HalDevice queue) {
 void exercise_internal_coverage_snapshot(At1HalDevice device,At1HalDevice queue) {
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
-    assert(renderer.init(device,queue,gpu::NearDepth::large));
+    assert(renderer.init(device,gpu::NearDepth::large));
     assert(clear.init(device,gpu::NearDepth::large));
     const Texture color(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
     const Texture depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
@@ -367,7 +367,7 @@ void exercise_typed_material(At1HalDevice device,At1HalDevice queue) {
     using enum Material::AlphaCompare;
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
-    assert(renderer.init(device,queue,gpu::NearDepth::large));
+    assert(renderer.init(device,gpu::NearDepth::large));
     assert(clear.init(device,gpu::NearDepth::large));
     const Texture color(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
     const Texture depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
@@ -544,7 +544,7 @@ void exercise_typed_material(At1HalDevice device,At1HalDevice queue) {
 void exercise_sprite_publication(At1HalDevice device,At1HalDevice queue) {
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
-    assert(renderer.init(device,queue,gpu::NearDepth::large));
+    assert(renderer.init(device,gpu::NearDepth::large));
     assert(clear.init(device,gpu::NearDepth::large));
     constexpr Pixel black{0,0,0,255},indexed_red{248,0,0,255},indexed_green{0,248,0,255};
     const auto usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc;
@@ -643,7 +643,7 @@ void exercise_sprite_publication(At1HalDevice device,At1HalDevice queue) {
 void exercise_sprite_identity(At1HalDevice device,At1HalDevice queue) {
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
-    assert(renderer.init(device,queue,gpu::NearDepth::large));
+    assert(renderer.init(device,gpu::NearDepth::large));
     assert(clear.init(device,gpu::NearDepth::large));
     const Texture color(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
     const Texture depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
@@ -726,7 +726,7 @@ void exercise_resident_working_set(At1HalDevice device,At1HalDevice queue) {
         at1HalEncoderRelease(encoder);
     };
     for (const auto [count,extent]:std::array<std::array<unsigned,2>,2>{{{64,1},{8,1024}}}) {
-        gpu::TextureResourceManager resources(painter.materials(),device,queue);
+        gpu::TextureResourceManager resources(painter.materials(),device);
         const auto pixel=[](unsigned i) {return Pixel{static_cast<std::uint8_t>(1+3*i),static_cast<std::uint8_t>(128+i),5,255};};
         const auto image=[&](unsigned i) {
             auto p=std::make_shared<author::RgbaImage>();p->width=p->height=extent;
@@ -762,7 +762,7 @@ void exercise_indexed_upload(At1HalDevice device,At1HalDevice queue) {
     namespace src=at1::hse_source;
     gpu::Painter painter;
     assert(painter.init(device,gpu::NearDepth::large));
-    gpu::TextureResourceManager resources(painter.materials(),device,queue);
+    gpu::TextureResourceManager resources(painter.materials(),device);
     auto atlas=std::make_shared<src::IndexedImage>();
     for (unsigned i=0;i<atlas->palette.size();++i)
         atlas->palette[i]=(i&31)|(((i*7)&31)<<5)|(((i*13)&31)<<10)|((i&32)?0x8000:0);
@@ -786,7 +786,7 @@ void exercise_indexed_upload(At1HalDevice device,At1HalDevice queue) {
             // the oracle, including rounding and transparent colored texels.
             assert(src::expand(*atlas,opacity,straight));
             gpu::ImageMaterial reference;
-            assert(reference.upload(painter.materials(),device,queue,atlas->width,atlas->height,
+            assert(reference.upload(painter.materials(),device,atlas->width,atlas->height,
                                     std::as_bytes(std::span(straight)),linear));
             assert(uploaded_texels==fused);
             observe_texels=false;
@@ -803,7 +803,7 @@ void exercise_indexed_upload(At1HalDevice device,At1HalDevice queue) {
     assert(previous->supports(gpu::Paint::solid));
     assert(resources.acquire(images,{0,128,254},output));
     gpu::ImageMaterial invalid;
-    assert(!invalid.upload(painter.materials(),device,queue,atlas->width,atlas->height,
+    assert(!invalid.upload(painter.materials(),device,atlas->width,atlas->height,
                            std::as_bytes(std::span(straight)),false,static_cast<gpu::ImageMaterial::Encoding>(255)));
     assert(!invalid.group());
 
@@ -822,7 +822,7 @@ void exercise_indexed_upload(At1HalDevice device,At1HalDevice queue) {
     for (auto &v:draw.vertices) { v.u16*=atlas->width; v.v16*=atlas->height; }
     source.passes={draw};
     gpu::EffectRenderer renderer;
-    assert(renderer.init(device,queue,gpu::NearDepth::large));
+    assert(renderer.init(device,gpu::NearDepth::large));
     const Texture color(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
     const Texture depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
     const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
@@ -843,7 +843,7 @@ void exercise_indexed_upload(At1HalDevice device,At1HalDevice queue) {
 
 void exercise_shared_texture_budget(At1HalDevice device,At1HalDevice queue) {
     gpu::Painter painter;assert(painter.init(device,gpu::NearDepth::large));
-    gpu::TextureResourceManager resources(painter.materials(),device,queue);
+    gpu::TextureResourceManager resources(painter.materials(),device);
     // Eight RGBA textures fill 32 MiB exactly. A second sampler does not
     // consume another 4 MiB, but has its own binding and LRU entry.
     const auto image=[](unsigned ordinal) {
@@ -875,7 +875,7 @@ void exercise_shared_texture_budget(At1HalDevice device,At1HalDevice queue) {
 
 void exercise_sampler_images(At1HalDevice device,At1HalDevice queue) {
     gpu::Painter painter;assert(painter.init(device,gpu::NearDepth::large));
-    gpu::TextureResourceManager resources(painter.materials(),device,queue);
+    gpu::TextureResourceManager resources(painter.materials(),device);
     auto pixels=std::make_shared<author::RgbaImage>(author::RgbaImage{2,1,{{255,0,0,255},{0,0,255,255}}});
     std::array<author::Image,2> images{{{7,author::Image::Rgba{pixels},1,false},
                                       {8,author::Image::Rgba{pixels},1,true}}};
@@ -915,7 +915,7 @@ void exercise_sampler_images(At1HalDevice device,At1HalDevice queue) {
     at1HalBufferUnmap(vertices);
     for (unsigned linear=0;linear<2;++linear) {
         gpu::ImageMaterial reference;
-        assert(reference.upload(painter.materials(),device,queue,2,1,std::as_bytes(std::span(pixels->pixels)),linear));
+        assert(reference.upload(painter.materials(),device,2,1,std::as_bytes(std::span(pixels->pixels)),linear));
         const auto expected=linear ? Pixel{191,0,64,255} : Pixel{255,0,0,255};
         for (const auto material:{sampled[linear]->group(),reference.group()}) {
             const gpu::Draw draw{material,0,6,gpu::Paint::solid,{}};
@@ -937,7 +937,7 @@ void exercise_sampler_images(At1HalDevice device,At1HalDevice queue) {
 void exercise_recording_batch(At1HalDevice device,At1HalDevice queue) {
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
-    assert(renderer.init(device,queue,gpu::NearDepth::large));
+    assert(renderer.init(device,gpu::NearDepth::large));
     assert(clear.init(device,gpu::NearDepth::large));
     const Texture color(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
     const Texture depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
@@ -1040,7 +1040,7 @@ void exercise_recording_batch(At1HalDevice device,At1HalDevice queue) {
 
 void exercise_straight_sampling(At1HalDevice device,At1HalDevice queue) {
     gpu::EffectRenderer renderer;
-    assert(renderer.init(device,queue,gpu::NearDepth::large));
+    assert(renderer.init(device,gpu::NearDepth::large));
     const Texture color(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
     const Texture depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
     const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
@@ -1101,7 +1101,7 @@ void exercise_straight_sampling(At1HalDevice device,At1HalDevice queue) {
 void exercise_vertex_stream(At1HalDevice device,At1HalDevice queue) {
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
-    assert(renderer.init(device,queue,gpu::NearDepth::large));
+    assert(renderer.init(device,gpu::NearDepth::large));
     assert(clear.init(device,gpu::NearDepth::large));
     const Texture color(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
     const Texture snapshot(device,gpu::Painter::color_format,At1HalTextureUsage_CopyDst|At1HalTextureUsage_CopySrc);
@@ -1165,7 +1165,7 @@ void exercise_vertex_stream(At1HalDevice device,At1HalDevice queue) {
     // A new generation cannot record old handles, but may coexist with
     // previously encoded work, including after its CPU owners are released.
     renderer.reset();
-    assert(renderer.init(device,queue,gpu::NearDepth::large));
+    assert(renderer.init(device,gpu::NearDepth::large));
     const auto fresh=begin();
     assert(!renderer.record(fresh,*retained) && !renderer.record_batch(fresh,ordered));
     retained.reset();

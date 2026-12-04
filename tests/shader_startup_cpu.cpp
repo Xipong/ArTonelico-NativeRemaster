@@ -145,8 +145,8 @@ bool scene_init(Context &ctx) {
     at1HalComputePipelineRelease(pipeline);
     fake::scene_grid=ctx.scale;return true;
 }
-bool authored_scene_init(At1HalDevice device,At1HalDevice queue) {
-    fake::check(device==fake::device && queue,"material startup has no usable device or queue");
+bool authored_scene_init(At1HalDevice device) {
+    fake::check(device==fake::device,"material startup has no usable device");
     fake::check(!ps2::renderer::authored_scene::wide_geometry_owner.load(),
                 "renderer admission published before required material setup completed");
     ++fake::authored_starts;

@@ -40,10 +40,9 @@ bool matching_sprites(std::span<const EffectPlan::Sprite> left,std::span<const s
 } // namespace
 
 struct EffectRenderer::Storage {
-    Storage(At1HalDevice device, At1HalDevice) : geometry(device) {}
+    Storage(At1HalDevice device) : geometry(device) {}
     Painter painter;
     At1HalDevice device{};
-    At1HalDevice queue{};
     NearDepth depth{};
     Interpolation interpolation{};
     std::unique_ptr<TextureResourceManager> textures;
@@ -81,17 +80,16 @@ EffectRenderer::Recording::~Recording() {
     if (vertices_) at1HalBufferRelease(vertices_);
 }
 
-bool EffectRenderer::init(At1HalDevice device,At1HalDevice queue,NearDepth depth,Interpolation interpolation) {
-    if (!device || !queue) return false;
-    if (storage_ && storage_->device==device && storage_->queue==queue && storage_->depth==depth &&
+bool EffectRenderer::init(At1HalDevice device,NearDepth depth,Interpolation interpolation) {
+    if (!device) return false;
+    if (storage_ && storage_->device==device && storage_->depth==depth &&
         storage_->interpolation==interpolation) return true;
-    auto next=std::make_shared<Storage>(device,queue);
+    auto next=std::make_shared<Storage>(device);
     if (at1HalDeviceGetLimits(device,&next->limits)!=At1HalStatus_Success) return false;
     if (!next->painter.init(device,depth,interpolation)) return false;
-    next->textures=std::make_unique<TextureResourceManager>(next->painter.materials(),device,queue);
+    next->textures=std::make_unique<TextureResourceManager>(next->painter.materials(),device);
     if (!next->textures->ready()) return false;
     next->device=device;
-    next->queue=queue;
     next->depth=depth;
     next->interpolation=interpolation;
     storage_=std::move(next);

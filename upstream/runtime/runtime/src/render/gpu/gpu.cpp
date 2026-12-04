@@ -2768,7 +2768,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         hc.startup_canvas_module=module.get();
         g_pc_scene = hw::scene_init(hc);
         if (!g_pc_scene) throw std::runtime_error("native PC scene initialization failed");
-        const auto authored_ready=hw::authored_scene_init(g_device,g_device);
+        const auto authored_ready=hw::authored_scene_init(g_device);
         if (!authored_ready)
             throw std::runtime_error("native scene material pipeline initialization failed");
         const auto aspect = ::at1::camera::drawable_aspect(target ? int(target->width) : 0, target ? int(target->height) : 0, g_options.widescreen);
