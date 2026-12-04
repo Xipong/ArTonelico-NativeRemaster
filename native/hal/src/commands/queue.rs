@@ -123,41 +123,39 @@ pub(super) unsafe fn submit(
         None
     };
     let mut start = None;
-    if let Some((pool, query)) = timing_pair {
+    // A freshly created swapchain image has no PRESENT layout yet.
+    // Establish it once, before all independently recorded lists. Reacquired
+    // images already have that layout and need no extra command buffer.
+    let initialize_surface = surfaces.iter().any(|(texture, _)|
+        texture.surface_frame().unwrap().needs_initial_layout());
+    if timing_pair.is_some() || initialize_surface {
         match new_state(device) {
             Ok(state) => {
-                device
-                    .raw
-                    .cmd_reset_query_pool(state.command(), pool, query, 2);
-                device.raw.cmd_write_timestamp2(
-                    state.command(),
-                    vk::PipelineStageFlags2::TOP_OF_PIPE,
-                    pool,
-                    query,
-                );
+                if let Some((pool, query)) = timing_pair {
+                    device.raw.cmd_reset_query_pool(state.command(), pool, query, 2);
+                    device.raw.cmd_write_timestamp2(state.command(),
+                        vk::PipelineStageFlags2::TOP_OF_PIPE, pool, query);
+                    device.raw.cmd_write_timestamp2(tail.as_ref().unwrap().command(),
+                        vk::PipelineStageFlags2::BOTTOM_OF_PIPE, pool, query + 1);
+                }
+                for (texture, _) in &surfaces {
+                    if !texture.surface_frame().unwrap().needs_initial_layout() { continue; }
+                    let boundary = texture.boundary();
+                    let from = TextureState { stage: boundary.stage, ..TextureState::NEW };
+                    texture_barrier(&device.raw, state.command(), texture,
+                        image_range(texture, 0, 0), from, boundary);
+                }
                 match state.finish() {
                     Ok(record) => start = Some(record),
                     Err(error) => {
-                        return fail_submission(
-                            device,
-                            queue,
-                            &format!("Cannot finish submitted batch: {error}"),
-                        );
+                        return fail_submission(device, queue,
+                            &format!("Cannot finish submission prologue: {error}"));
                     }
                 }
-                device.raw.cmd_write_timestamp2(
-                    tail.as_ref().unwrap().command(),
-                    vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
-                    pool,
-                    query + 1,
-                );
             }
             Err(error) => {
-                return fail_submission(
-                    device,
-                    queue,
-                    &format!("Cannot finish submitted batch: {error}"),
-                );
+                return fail_submission(device, queue,
+                    &format!("Cannot encode submission prologue: {error}"));
             }
         }
     }

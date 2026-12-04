@@ -259,10 +259,13 @@ int main(int argc, char **argv) {
     st8(payload_at,static_cast<std::uint8_t>(original[0]^0xffu));
     test.submit(Operation::write,name_at,payload_at,0,1);
     assert(test.poll(1)==status(0x05));
+    assert(ps2::memory_card_write_failed());
+    assert(!ps2::flush_memory_card(false));
     assert(disk_image(argv[1])==before);
     assert(std::filesystem::remove(temp));
     test.submit(Operation::write,name_at,payload_at,0,1);
     assert(test.poll(1)==1);
+    assert(!ps2::memory_card_write_failed() && ps2::flush_memory_card(false));
     assert(device::card_image(before,true) && disk_image(argv[1])==before);
     test.submit(Operation::write, name_at, payload_at, 0, 8192 * 1024);
     assert(test.poll(1) == status(0x1c));

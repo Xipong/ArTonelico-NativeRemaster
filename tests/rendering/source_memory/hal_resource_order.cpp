@@ -592,6 +592,17 @@ static void surface_acquisition(Context &c, const X11Window &x11) {
     config.device=c.device; config.width=64; config.height=64;
     config.format=caps.formats[0]; config.alphaMode=caps.alphaModes[0];
     config.presentMode=At1HalPresentMode_Fifo;
+    // Prefer a byte-addressable UNORM surface for an exact readback oracle.
+    for(const auto candidate:{At1HalTextureFormat_RGBA8Unorm,At1HalTextureFormat_BGRA8Unorm}) {
+        if(std::find(caps.formats,caps.formats+caps.formatCount,candidate)!=caps.formats+caps.formatCount) {
+            config.format=candidate;break;
+        }
+    }
+    const bool byte_format=config.format==At1HalTextureFormat_RGBA8Unorm ||
+        config.format==At1HalTextureFormat_BGRA8Unorm;
+    const bool copy_src=byte_format && (caps.usages&At1HalTextureUsage_CopySrc)!=0;
+    config.usage=At1HalTextureUsage_RenderAttachment |
+        (copy_src ? At1HalTextureUsage_CopySrc : 0);
     at1HalSurfaceCapabilitiesFreeMembers(caps);
     at1HalSurfaceConfigure(surface,&config);
     const auto next = [&] {
@@ -621,8 +632,40 @@ static void surface_acquisition(Context &c, const X11Window &x11) {
     require(pass, "record swapchain clear");
     at1HalRenderPassEnd(pass);
     at1HalRenderPassRelease(pass);
-    c.submit(c.finish(e));
+    // A second independently recorded list must load the first list's color,
+    // rather than discarding it by entering from UNDEFINED again.
+    const auto first=c.finish(e);
+    const auto second_encoder=c.encoder();
+    color.loadOp=At1HalLoadOp_Load;
+    const auto load=at1HalEncoderBeginRenderPass(second_encoder,&pass_desc);
+    require(load,"record independent swapchain load");
+    at1HalRenderPassEnd(load);
+    at1HalRenderPassRelease(load);
+    At1HalBuffer output=nullptr;
+    if (copy_src) {
+        output=c.buffer(std::uint64_t(at1HalTextureGetWidth(shown))*at1HalTextureGetHeight(shown)*4,
+                        At1HalBufferUsage_CopyDst,At1HalMemory_Readback);
+        const auto src=image(shown);
+        auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
+        const At1HalExtent3D extent{at1HalTextureGetWidth(shown),at1HalTextureGetHeight(shown),1};
+        dst.buffer=output;dst.layout.bytesPerRow=extent.width*4;dst.layout.rowsPerImage=extent.height;
+        at1HalEncoderCopyTextureToBuffer(second_encoder,&src,&dst,&extent);
+    }
+    const auto second=c.finish(second_encoder);
+    const At1HalCommandBuffer batch[]{first,second};
+    const auto fence=at1HalSubmit(c.device,2,batch);
+    require(fence,"submit both lists on one acquisition");
+    at1HalCommandBufferRelease(first);at1HalCommandBufferRelease(second);
     require(at1HalSurfacePresent(surface)==At1HalStatus_Success,"present after discard and reacquire");
+    if (output) {
+        const auto bytes=c.read(output,std::size_t(at1HalTextureGetWidth(shown))*at1HalTextureGetHeight(shown)*4,fence);
+        const bool bgra=config.format==At1HalTextureFormat_BGRA8Unorm;
+        const std::uint8_t expected[]{std::uint8_t(bgra?255:64),128,std::uint8_t(bgra?64:255),255};
+        for (std::size_t i=0;i<bytes.size();i+=4)
+            require(std::memcmp(bytes.data()+i,expected,4)==0,
+                    "independent load retains exact clear color from preceding command list");
+        at1HalBufferRelease(output);
+    }
     at1HalTextureViewRelease(view);
     const auto current=acquire();
     at1HalTextureRelease(shown);

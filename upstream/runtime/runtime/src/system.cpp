@@ -43,6 +43,7 @@
 #include "ps2/os.hpp"
 #include "ps2/state.hpp"
 #include "ps2/state_request.hpp"
+#include "ps2/quick_file_worker.hpp"
 #include "ps2/system.hpp"
 #include "ps2/video.hpp"
 #include "at1_text_overlay.hpp"
@@ -1139,7 +1140,7 @@ int run() {
             static_cast<unsigned long long>(captions.submitted), static_cast<unsigned long long>(captions.refused),
             static_cast<unsigned long long>(captions.layout_refused));
     }
-    quick::finish();  // a quick save or a report that is still being written to the disk
+    quick::finish();  // bounded shutdown of the quick-file writer
     kernel::dump();
     iop::dump();
     sif::dump();
@@ -1172,7 +1173,7 @@ int run() {
                      100.0 * static_cast<double>(skipped) / static_cast<double>(std::max<std::uint64_t>(now() - started_at, 1)));
     std::fprintf(stderr, "[ee] stopped after %llu frames, %llu cycles: %s\n",
                  static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(now()), g_halt_reason.c_str());
-    return 0;
+    return quick_file_shutdown_failed() ? 2 : 0;
 }
 
 bool display_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return renderer::display(rgba, width, height); }
@@ -1220,7 +1221,9 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
         std::uint32_t width = 0, height = 0;
         const bool copied = copy && renderer::display(picture, frame, width, height);
         if (copied) copy(frame.data(), width, height);
-        else if (!surface && copy) {
+        // Headless rendering/readback is not a displayed image. Its marker
+        // still retires the source submission even when no copy was requested.
+        if (!surface) {
             if (const auto source = renderer::present_pointer_source()) native_pointer_presented(source, false);
         }
     }, budget_ms);

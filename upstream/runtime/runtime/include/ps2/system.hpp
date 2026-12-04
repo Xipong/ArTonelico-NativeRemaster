@@ -179,7 +179,9 @@ void set_audio_sink(std::function<void(const std::int16_t *samples, std::size_t 
 void set_audio_discontinuity_sink(std::function<void()> sink);
 // Writes the memory card file if the game changed the card since the last write; call it wherever the game can end. hurry: do not wait
 // long for the card (Ctrl+C, a crash).
-void flush_memory_card(bool hurry = false);
+// False means the current card could not be durably published.
+bool flush_memory_card(bool hurry = false);
+bool memory_card_write_failed() noexcept;
 // A copy of the memory card as the game sees it now (the file may be up to 50 frames behind). false when no card is in use. With
 // wait false the card is given up after a moment if a card command holds it.
 bool memory_card_image(std::vector<std::uint8_t> &out, bool wait);
@@ -202,6 +204,9 @@ struct QuickNotice {
     bool show_on_picture() const { return kind > 0 && key != QuickKey::report; }
 };
 bool quick_notice(QuickNotice &notice);
+// A blocking filesystem call cannot be cancelled portably. When true,
+// the process owner must use process exit rather than join/destroy the writer.
+bool quick_file_shutdown_failed() noexcept;
 // The window thread calls this in its loop: a request the emulation does not answer (the game hangs inside the runner) is given up
 // after a few seconds, and an F9 is then answered from the window thread, without a save state.
 void quick_watchdog();

@@ -79,6 +79,7 @@ struct Card {
     std::mutex lock;
     std::uint64_t revision{};
     std::atomic<bool> dirty{false};
+    std::atomic<bool> write_failed{false};
     std::atomic<std::uint32_t> quiet{0};  // frames since the last change; the file is written after 50
     std::uint64_t reads = 0, writes = 0, erases = 0, reported = 0;  // pages read, pages written, blocks erased (one line at the end of the run)
     std::uint64_t file_reads = 0, file_changes = 0, file_reported = 0;
@@ -898,6 +899,7 @@ bool publish_card(Card &c,std::vector<std::uint8_t> image,std::uint64_t revision
     }
     {
         std::lock_guard hold(c.lock);
+        c.write_failed.store(!saved,std::memory_order_release);
         if(saved && c.revision==revision)c.dirty=false;
         if(!saved)c.quiet=0;
     }
@@ -941,7 +943,10 @@ CardPersistence persist_card(CardWriteReceipt &receipt,bool wait,bool hurry=fals
             if(!acquire_card_lock(serial,wait,hurry))return CardPersistence::pending;
             std::unique_lock hold(c.lock,std::defer_lock);
             if(!acquire_card_lock(hold,wait,hurry))return CardPersistence::pending;
-            if(!c.present || c.file.empty())return CardPersistence::failed;
+            if(!c.present || c.file.empty()) {
+                c.write_failed.store(true,std::memory_order_release);
+                return CardPersistence::failed;
+            }
             if(c.writer.valid() && !write_ready(c.writer,false,false)) {
                 if(c.writer_revision==c.revision)receipt=c.writer;
                 else earlier=c.writer;
@@ -961,6 +966,7 @@ CardPersistence persist_card(CardWriteReceipt &receipt,bool wait,bool hurry=fals
                     c.quiet=0;
                 } catch(...) {
                     c.quiet=0;
+                    c.write_failed.store(true,std::memory_order_release);
                     std::fprintf(stderr,"[mc] unable to queue card write\n");
                     return CardPersistence::failed;
                 }
@@ -998,20 +1004,24 @@ void flush_cards() {
 
 // Normal shutdown joins the current publication and persists later changes.
 // A console close retains the original bounded lock-wait behavior.
-void flush_cards_now(bool hurry) {
+bool flush_cards_now(bool hurry) {
     Card &c = g_card;
+    bool saved=true;
     // Even if the worker has just cleared dirty, join its completion before
     // delivering the final notice or releasing the mounted card.
     if(c.present) do {
         CardWriteReceipt receipt;
         const auto status=persist_card(receipt,true,hurry);
         if(status!=CardPersistence::saved) {
+            saved=false;
             if(status==CardPersistence::pending)
                 std::fprintf(stderr,"[mc] card writer is busy; keeping the last whole card\n");
             break;
         }
     } while(c.dirty);
+    if(hurry)return saved && !c.dirty.load(std::memory_order_acquire);
     deliver_card_notices();
+    std::lock_guard hold(c.lock);
     const std::uint64_t used = c.reads + c.writes + c.erases;
     if (!hurry && used != c.reported) {  // what the game did with the card, so a log tells at a glance whether it ever saved
         c.reported = used;
@@ -1024,7 +1034,10 @@ void flush_cards_now(bool hurry) {
         std::fprintf(stderr, "[mc] native card use so far: %llu file reads, %llu file changes\n",
                      static_cast<unsigned long long>(c.file_reads), static_cast<unsigned long long>(c.file_changes));
     }
+    return saved && !c.dirty.load(std::memory_order_acquire);
 }
+
+bool card_write_failed() noexcept { return g_card.write_failed.load(std::memory_order_acquire); }
 
 // After a crash. The card file is written 50 frames (under a second) after the game's last card write, so a card that changed
 // since then may be half of a save, or damaged along with the rest of the program's memory: it never goes over the card file,
@@ -1282,7 +1295,8 @@ namespace ps2 {
 
 // Writes the memory card file if the game changed the card since it was last written. The host calls this wherever the game can end
 // (after the emulation returns, when the window is closed, on Ctrl+C or a crash with hurry set) so that a save is never lost.
-void flush_memory_card(bool hurry) { iop::sio2::flush_cards_now(hurry); }
+bool flush_memory_card(bool hurry) { return iop::sio2::flush_cards_now(hurry); }
+bool memory_card_write_failed() noexcept { return iop::sio2::card_write_failed(); }
 
 bool memory_card_image(std::vector<std::uint8_t> &out, bool wait) { return iop::sio2::card_image(out, wait); }
 

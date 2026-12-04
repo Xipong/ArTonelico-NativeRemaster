@@ -38,3 +38,41 @@ def test_ee_hotload(tmp_path):
                             capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'hot-load cache: 0 failed' in result.stdout
+
+
+def test_quick_file_writer_bounded_shutdown(tmp_path):
+    project = Path(__file__).resolve().parents[2]
+    compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
+    assert compiler
+    cpp = tmp_path / 'file-worker.cpp'
+    cpp.write_text(r'''
+#include "ps2/quick_file_worker.hpp"
+#include <cassert>
+#include <future>
+#include <vector>
+
+int main() {
+    ps2::quick::Worker worker;
+    std::promise<void> entered, release;
+    auto ready=entered.get_future();
+    auto gate=release.get_future();
+    std::vector<int> order;
+    assert(worker.post([&]{ entered.set_value(); gate.wait(); order.push_back(1); }));
+    ready.wait();
+    assert(worker.post([&]{ order.push_back(2); }));
+    assert(worker.post([&]{ order.push_back(3); }));
+    assert(!worker.available());
+    assert(!worker.post([&]{ order.push_back(99); }));
+    // A real blocked write cannot force the shutdown caller into join().
+    assert(!worker.stop_for(10));
+    assert(!worker.post([&]{ order.push_back(100); }));
+    release.set_value();
+    assert(worker.stop_for(1000));
+    assert((order==std::vector<int>{1,2,3}));
+}
+''')
+    exe = tmp_path / 'file-worker'
+    subprocess.run([*compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread',
+                    '-I' + str(project / 'upstream/runtime/runtime/include'),
+                    str(cpp), '-o', str(exe)], check=True, timeout=30)
+    subprocess.run([str(exe)], check=True, timeout=5)

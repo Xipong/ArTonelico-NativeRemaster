@@ -150,15 +150,8 @@ pub(crate) struct Texture {
 }
 unsafe impl Sync for Texture {}
 impl Texture {
-    pub fn boundary(&self) -> TextureState {
-        if self.is_surface() { TextureState {
-            stage: vk::PipelineStageFlags2::NONE, access: vk::AccessFlags2::NONE,
-            layout: vk::ImageLayout::PRESENT_SRC_KHR,
-        } } else { self.boundary }
-    }
-    pub fn entry(&self) -> TextureState {
-        if self.is_surface() { TextureState::NEW } else { self.boundary }
-    }
+    pub fn boundary(&self) -> TextureState { self.boundary }
+    pub fn entry(&self) -> TextureState { self.boundary }
     pub fn raw(&self) -> vk::Image {
         self.raw
     }
@@ -299,6 +292,27 @@ fn buffer_read_scope(usage: u64, memory: u32) -> BufferState {
         state.access = vk::AccessFlags2::TRANSFER_READ;
     }
     state
+}
+// All command lists use one stable swapchain-image boundary, just as
+// ordinary textures do. Restrict its execution scope to the configured usage;
+// a second list may load pixels written by the first list in the same submit.
+pub(crate) fn surface_boundary(usage: u64) -> TextureState {
+    let mut stage=vk::PipelineStageFlags2::empty();
+    if usage & At1HalTextureUsage_RenderAttachment != 0 {
+        stage |= vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT;
+    }
+    if usage & (At1HalTextureUsage_CopySrc | At1HalTextureUsage_CopyDst) != 0 {
+        stage |= vk::PipelineStageFlags2::ALL_TRANSFER;
+    }
+    if usage & (At1HalTextureUsage_StorageBinding | At1HalTextureUsage_TextureBinding) != 0 {
+        stage |= vk::PipelineStageFlags2::VERTEX_SHADER | vk::PipelineStageFlags2::FRAGMENT_SHADER |
+            vk::PipelineStageFlags2::COMPUTE_SHADER;
+    }
+    TextureState {
+        stage,
+        access: vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
+        layout: vk::ImageLayout::PRESENT_SRC_KHR,
+    }
 }
 fn image_read_scope(usage: u64, aspects: vk::ImageAspectFlags) -> TextureState {
     let shaders = vk::PipelineStageFlags2::VERTEX_SHADER

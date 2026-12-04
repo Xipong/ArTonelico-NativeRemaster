@@ -112,13 +112,15 @@ impl EncoderState {
                 let old = match native.textures.entry(key) {
                     std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                     std::collections::hash_map::Entry::Vacant(slot) => {
-                        let mut entry = texture.entry();
-                        if texture.is_surface() {
-                            entry.stage = next.stage;
+                        let entry = texture.entry();
+                        let first_stage = if texture.is_surface() {
                             native.acquired_images.push(key.0);
-                        }
+                            // The acquisition wait must cover the common
+                            // entry transition as well as the first access.
+                            entry.stage
+                        } else { next.stage };
                         slot.insert(TextureUse { texture: retain(texture), mip, layer,
-                            first_stage: next.stage, last: entry, render_scope: 0 })
+                            first_stage, last: entry, render_scope: 0 })
                     }
                 };
                 let mut next = next;
