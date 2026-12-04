@@ -982,6 +982,9 @@ void boot(std::uint32_t entry, const std::vector<std::string> &args) {
     }
     store_ram<std::uint32_t>(argv + 4 * guest_args.size(), 0);
     kernel::start_main_thread(entry, 0, static_cast<std::uint32_t>(guest_args.size()), argv);
+    // Cold boot must publish the same nonzero timeline to the visual clock,
+    // widescreen frame owner and pointer receipts before the first VBlank.
+    at1_desktop_pointer::session().reset_timeline(renderer::reset_source_timeline(g_frames + 1));
     schedule(hw::kEventVblank, frame_cycles(), vblank);
 }
 
