@@ -55,11 +55,7 @@ int main(int argc, char **argv) try {
     const Owned<At1HalComputePipeline, at1HalComputePipelineRelease> pipeline(
         at1HalDeviceCreateComputePipeline(gpu.device.get(), &pipeline_desc));
     require(bool(pipeline), "create texture fixture compute pipeline");
-    const Owned<At1HalBindGroupLayout, at1HalBindGroupLayoutRelease> input_layout(
-        at1HalComputePipelineGetBindGroupLayout(pipeline.get(), 0));
-    const Owned<At1HalBindGroupLayout, at1HalBindGroupLayoutRelease> output_layout(
-        at1HalComputePipelineGetBindGroupLayout(pipeline.get(), 1));
-    require(bool(input_layout) && bool(output_layout), "get texture fixture layouts");
+    const auto input_layout=native_layout.groups[0],output_layout=native_layout.groups[1];
     std::ifstream input(argv[4], std::ios::binary);
     std::ofstream output(argv[5], std::ios::binary);
     require(bool(input) && bool(output), "open texture fixture buffers");
@@ -82,7 +78,7 @@ int main(int argc, char **argv) try {
         entries[0].binding=0;entries[0].buffer=setups.get();
         entries[1].binding=4;entries[1].textureView=texture->view;
         entries[2].binding=5;entries[2].sampler=decoded.sampler(setup.data());
-        const auto inputs = group(gpu, input_layout.get(), entries,std::size(entries));
+        const auto inputs = group(gpu, input_layout, entries,std::size(entries));
         std::vector<std::uint32_t> result(pixels);
         const auto bytes = result.size() * sizeof(result[0]);
         const auto storage = gpu.buffer(bytes, At1HalBufferUsage_Storage | At1HalBufferUsage_CopySrc);
@@ -90,7 +86,7 @@ int main(int argc, char **argv) try {
         auto result_entry = AT1_HAL_BIND_GROUP_ENTRY_INIT;
         result_entry.binding = 3;
         result_entry.buffer = storage.get();
-        const auto results = group(gpu, output_layout.get(), &result_entry, 1);
+        const auto results = group(gpu, output_layout, &result_entry, 1);
         const Owned<At1HalEncoder, at1HalEncoderRelease> encoder(at1HalBeginEncoding(gpu.device.get()));
         require(bool(encoder), "begin texture fixture encoder");
         At1HalComputeDispatch dispatch{};

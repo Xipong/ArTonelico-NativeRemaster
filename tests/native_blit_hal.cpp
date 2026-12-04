@@ -31,6 +31,7 @@ struct BlitProbe {
     Owned<At1HalInstance, at1HalInstanceRelease> context;
     Owned<At1HalDevice, at1HalDeviceRelease> device;
     std::array<Owned<At1HalRenderPipeline, at1HalRenderPipelineRelease>, 2> pipelines;
+    std::array<std::unique_ptr<hal_test::NativePipelineLayout>,2> layouts;
     std::string name;
 
     explicit BlitProbe(const char *shader, const char *prior) {
@@ -67,10 +68,10 @@ struct BlitProbe {
             pipeline.vertex.entryPoint = text("vs");
             pipeline.fragment = &fragment;
             pipeline.primitive.topology = At1HalPrimitiveTopology_TriangleList;
-            const hal_test::NativePipelineLayout native_layout(device.get(),{{
+            layouts[i].reset(new hal_test::NativePipelineLayout(device.get(),{{
                 hal_test::buffer_binding(1,At1HalBufferBindingType_Uniform),
-                hal_test::image_binding(2,At1HalTextureSampleType_UnfilterableFloat)}});
-            pipeline.layout=native_layout.value;
+                hal_test::image_binding(2,At1HalTextureSampleType_UnfilterableFloat)}}));
+            pipeline.layout=layouts[i]->value;
             auto &slot = pipelines[i];
             slot.reset(at1HalDeviceCreateRenderPipeline(device.get(), &pipeline));
             require(bool(slot), "blit pipeline creation failed");
@@ -112,9 +113,6 @@ struct BlitProbe {
         const At1HalExtent3D size{w, h, 1};
         auto params_gpu = buffer(sizeof params, At1HalBufferUsage_Uniform, params);
         const auto pipeline = pipelines[prior].get();
-        Owned<At1HalBindGroupLayout, at1HalBindGroupLayoutRelease> layout(
-            at1HalRenderPipelineGetBindGroupLayout(pipeline, 0));
-        require(bool(layout), "blit bind group layout");
         const At1HalExtent3D source_size{sw,sh,1};
         auto uploaded=texture(source_size,At1HalTextureUsage_CopyDst|At1HalTextureUsage_TextureBinding);
         auto destination=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
@@ -127,7 +125,7 @@ struct BlitProbe {
         entries[0].binding=1;entries[0].buffer=params_gpu.get();
         entries[1].binding=2;entries[1].textureView=source_view.get();
         auto group_desc = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
-        group_desc.layout = layout.get();
+        group_desc.layout = layouts[prior]->groups[0];
         group_desc.entryCount = entries.size();
         group_desc.entries = entries.data();
         Owned<At1HalBindGroup, at1HalBindGroupRelease> group(

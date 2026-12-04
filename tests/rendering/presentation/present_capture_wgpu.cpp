@@ -96,8 +96,7 @@ int main(int argc, char **argv) {
         pd.layout=native_layout.value;
         auto pipeline = at1HalDeviceCreateRenderPipeline(device, &pd);
         require(pipeline, "blit pipeline");
-        auto layout = at1HalRenderPipelineGetBindGroupLayout(pipeline, 0);
-        require(layout, "blit bind group layout");
+        const auto layout = native_layout.groups[0];
         at1HalShaderModuleRelease(module);
         const auto rect = ps2::native_video::fit(width, height, false);
         const U blit[8]{sw, sh, 0, 0, 0, U(rect.width), U(rect.height), 0};
@@ -169,7 +168,7 @@ int main(int argc, char **argv) {
         at1HalDevicePoll(device, true, nullptr);
         require(!errors, "Vulkan validation errors");
         at1HalBindGroupRelease(scene_group); at1HalBindGroupRelease(marker_group);
-        at1HalBindGroupLayoutRelease(layout); at1HalRenderPipelineRelease(pipeline);
+        at1HalRenderPipelineRelease(pipeline);
         at1HalSurfaceUnconfigure(surface); at1HalSurfaceRelease(surface);
         DestroyWindow(hwnd);
         std::cout << "PASS " << argv[1] << " drawable=" << width << 'x' << height << " api_errors=" << errors << '\n';

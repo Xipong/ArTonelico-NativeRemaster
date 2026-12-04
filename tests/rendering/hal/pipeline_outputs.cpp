@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <span>
+#include <memory>
 #include <vector>
 
 namespace {
@@ -18,6 +19,7 @@ At1HalStringView text(const char *value){return {value,std::strlen(value)};}
 At1HalDevice device{};
 At1HalSubmissionIndex last_submission{};
 unsigned errors{};
+std::unique_ptr<hal_test::NativePipelineLayout> tint_layout;
 
 At1HalBuffer buffer(std::uint64_t size,At1HalBufferUsage usage,const void *data=nullptr,At1HalMemory memory=At1HalMemory_Device){
     auto d=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
@@ -77,20 +79,16 @@ At1HalRenderPipeline pipeline(At1HalShaderModule module,bool dual,int stencil_mo
     const At1HalConstantEntry fragment_constants[]{{text("9"),1.0},{text("alpha"),1.0}};
     if(specialize){desc.vertex.constantCount=1;desc.vertex.constants=&vertex_constant;fragment.constantCount=2;fragment.constants=fragment_constants;}
     if(stencil_mode)desc.depthStencil=&depth;
-    const hal_test::NativePipelineLayout layout(device,specialize ?
-        std::initializer_list<std::initializer_list<At1HalBindGroupLayoutEntry>>{} :
-        std::initializer_list<std::initializer_list<At1HalBindGroupLayoutEntry>>{{
-            hal_test::buffer_binding(3,At1HalBufferBindingType_Uniform,At1HalShaderStage_Fragment)}});
-    desc.layout=layout.value;
+    desc.layout=tint_layout->value;
     auto result=at1HalDeviceCreateRenderPipeline(device,&desc);assert(result);return result;
 }
-At1HalBindGroup binding(At1HalRenderPipeline pipeline,const std::array<float,4>&color){
+At1HalBindGroup binding(const std::array<float,4>&color){
     auto data=buffer(sizeof(color),At1HalBufferUsage_Uniform,color.data());
-    auto layout=at1HalRenderPipelineGetBindGroupLayout(pipeline,0);assert(layout);
+    const auto layout=tint_layout->groups[0];
     auto entry=AT1_HAL_BIND_GROUP_ENTRY_INIT;entry.binding=3;entry.buffer=data;entry.size=sizeof(color);
     auto d=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;d.layout=layout;d.entryCount=1;d.entries=&entry;
     auto result=at1HalDeviceCreateBindGroup(device,&d);assert(result);
-    at1HalBufferRelease(data);at1HalBindGroupLayoutRelease(layout);return result;
+    at1HalBufferRelease(data);return result;
 }
 const std::uint8_t *read_host(At1HalBuffer buffer,std::uint64_t bytes) {
     assert(last_submission);
@@ -171,7 +169,7 @@ At1HalBuffer vertices(){
 }
 void color_output(bool dual,unsigned vertex_slot=0){
     auto module=shader(dual);auto render=pipeline(module,dual,0,false,false,vertex_slot);at1HalShaderModuleRelease(module);
-    auto group=binding(render,{1,0,0,1});auto vertex=vertices();
+    auto group=binding({1,0,0,1});auto vertex=vertices();
     auto target=texture(At1HalTextureFormat_RGBA8Unorm,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
     auto view=at1HalTextureCreateView(target,nullptr);assert(view);
     auto encoder=at1HalBeginEncoding(device);
@@ -192,7 +190,7 @@ void color_output(bool dual,unsigned vertex_slot=0){
 }
 void blend_default(){
     auto module=shader(false);auto render=pipeline(module,false,0,true);at1HalShaderModuleRelease(module);
-    auto group=binding(render,{1,0,0,1});auto vertex=vertices();
+    auto group=binding({1,0,0,1});auto vertex=vertices();
     auto target=texture(At1HalTextureFormat_RGBA8Unorm,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
     auto view=at1HalTextureCreateView(target,nullptr);assert(view);
     auto encoder=at1HalBeginEncoding(device);
@@ -300,7 +298,7 @@ struct Out { @builtin(position) position:vec4f, @location(0) @interpolate(flat) 
 }
 void stencil_output(bool default_reference=false){
     auto module=shader(false);auto write=pipeline(module,false,1), test=pipeline(module,false,2);at1HalShaderModuleRelease(module);
-    auto group=binding(write,{0,1,0,1}), checked=binding(test,{0,1,0,1});auto vertex=vertices();
+    auto group=binding({0,1,0,1}), checked=binding({0,1,0,1});auto vertex=vertices();
     auto target=texture(At1HalTextureFormat_RGBA8Unorm,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
     auto depth=texture(At1HalTextureFormat_Depth24PlusStencil8,At1HalTextureUsage_RenderAttachment);
     auto view=at1HalTextureCreateView(target,nullptr), depth_view=at1HalTextureCreateView(depth,nullptr);assert(view&&depth_view);
@@ -883,6 +881,8 @@ int main(int argc, char **argv){
     desc.preference = cache_probe ? At1HalDevicePreference_Software : At1HalDevicePreference_HighPerformance;
     desc.uncapturedErrorCallbackInfo.callback=[](At1HalDevice ,At1HalErrorType,At1HalStringView message,void*){++errors;std::fprintf(stderr,"HAL error: %.*s\n",int(message.length),message.data);};
     device = at1HalCreateDevice(instance,&desc);assert(device);
+    tint_layout.reset(new hal_test::NativePipelineLayout(device,{{
+        hal_test::buffer_binding(3,At1HalBufferBindingType_Uniform,At1HalShaderStage_Fragment)}}));
     auto info = AT1_HAL_DEVICE_INFO_INIT;
     assert(at1HalDeviceGetInfo(device, &info) == At1HalStatus_Success);
     if (cache_probe) assert(info.deviceType == At1HalDeviceType_CPU);
@@ -914,5 +914,6 @@ int main(int argc, char **argv){
     discard_output(false);discard_output(true);aliased_attachments();dynamic_binding_lifetime();unused_attachment_binding();whole_mip_chain();
     at1HalDevicePoll(device,true,nullptr);assert(!errors);
     if (save_cache) cache::save(device);
+    tint_layout.reset();
     at1HalDeviceRelease(device);at1HalInstanceRelease(instance);
 }

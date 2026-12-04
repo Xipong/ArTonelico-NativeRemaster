@@ -172,8 +172,10 @@ std::array<unsigned,256> apron_palette(unsigned high,unsigned low) {
 // Test-only read of every native depth sample through the real Vulkan queue.
 struct ApronDepthProbe {
     At1HalComputePipeline pipeline{};
-    At1HalBindGroupLayout layout{};
-    ApronDepthProbe() {
+    hal_test::NativePipelineLayout layout;
+    ApronDepthProbe() : layout(g_device,{{
+        hal_test::image_binding(0,At1HalTextureSampleType_Depth),
+        hal_test::buffer_binding(1,At1HalBufferBindingType_Storage)}}) {
         constexpr char code[]=R"(
 @group(0) @binding(0) var depth: texture_depth_2d;
 @group(0) @binding(1) var<storage,read_write> words: array<u32>;
@@ -188,23 +190,19 @@ struct ApronDepthProbe {
         const auto module=at1HalCompileShader(g_device,&shader);
         auto desc=AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         desc.compute.module=module;desc.compute.entryPoint={"main",4};
-        const hal_test::NativePipelineLayout native_layout(g_device,{{
-            hal_test::image_binding(0,At1HalTextureSampleType_Depth),
-            hal_test::buffer_binding(1,At1HalBufferBindingType_Storage)}});
-        desc.layout=native_layout.value;
+        desc.layout=layout.value;
         pipeline=at1HalDeviceCreateComputePipeline(g_device,&desc);
         at1HalShaderModuleRelease(module);
         need(pipeline,"depth probe pipeline");
-        layout=at1HalComputePipelineGetBindGroupLayout(pipeline,0);
     }
-    ~ApronDepthProbe() { at1HalBindGroupLayoutRelease(layout);at1HalComputePipelineRelease(pipeline); }
+    ~ApronDepthProbe() { at1HalComputePipelineRelease(pipeline); }
     std::vector<unsigned> read(At1HalTextureView depth,unsigned w,unsigned h) const {
         const auto bytes=std::uint64_t(w)*h*4;
         const auto output=make_buffer(bytes,At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc);
         At1HalBindGroupEntry entries[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
         entries[0].binding=0;entries[0].textureView=depth;
         entries[1].binding=1;entries[1].buffer=output;entries[1].size=bytes;
-        auto desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;desc.layout=layout;desc.entries=entries;desc.entryCount=2;
+        auto desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;desc.layout=layout.groups[0];desc.entries=entries;desc.entryCount=2;
         const auto group=at1HalDeviceCreateBindGroup(g_device,&desc);
         const auto encoder=at1HalBeginEncoding(g_device);
         At1HalComputeDispatch dispatch{};

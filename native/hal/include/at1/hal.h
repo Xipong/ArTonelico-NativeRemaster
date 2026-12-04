@@ -1373,7 +1373,6 @@ At1HalCommandBuffer at1HalEncoderFinish(At1HalEncoder commandEncoder);
 void at1HalEncoderResolveQuerySet(At1HalEncoder commandEncoder, At1HalQuerySet querySet, uint32_t firstQuery, uint32_t queryCount, At1HalBuffer destination, uint64_t destinationOffset);
 void at1HalEncoderWriteTimestamp(At1HalEncoder commandEncoder, At1HalQuerySet querySet, uint32_t queryIndex);
 void at1HalEncoderRelease(At1HalEncoder commandEncoder);
-At1HalBindGroupLayout at1HalComputePipelineGetBindGroupLayout(At1HalComputePipeline computePipeline, uint32_t groupIndex);
 void at1HalComputePipelineAddRef(At1HalComputePipeline computePipeline);
 void at1HalComputePipelineRelease(At1HalComputePipeline computePipeline);
 At1HalBindGroup at1HalDeviceCreateBindGroup(At1HalDevice device, At1HalBindGroupDescriptor const * descriptor);
@@ -1426,7 +1425,6 @@ void at1HalRenderPassSetStencilReference(At1HalRenderPass renderPassEncoder, uin
 void at1HalRenderPassSetVertexBuffer(At1HalRenderPass renderPassEncoder, uint32_t slot, At1HalBuffer buffer, uint64_t offset, uint64_t size);
 void at1HalRenderPassSetViewport(At1HalRenderPass renderPassEncoder, float x, float y, float width, float height, float minDepth, float maxDepth);
 void at1HalRenderPassRelease(At1HalRenderPass renderPassEncoder);
-At1HalBindGroupLayout at1HalRenderPipelineGetBindGroupLayout(At1HalRenderPipeline renderPipeline, uint32_t groupIndex);
 void at1HalRenderPipelineAddRef(At1HalRenderPipeline renderPipeline);
 void at1HalRenderPipelineRelease(At1HalRenderPipeline renderPipeline);
 void at1HalSamplerRelease(At1HalSampler sampler);

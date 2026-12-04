@@ -1247,6 +1247,7 @@ mod tests {
     unsafe fn compute_readback(
         device: At1HalDevice,
         pipeline: At1HalComputePipeline,
+        layout: At1HalBindGroupLayout,
         bytes: usize,
     ) -> Vec<u8> {
         let output = at1HalDeviceCreateBuffer(
@@ -1267,7 +1268,6 @@ mod tests {
             },
         );
         assert!(!output.is_null() && !readback.is_null());
-        let layout = at1HalComputePipelineGetBindGroupLayout(pipeline, 0);
         let entry = At1HalBindGroupEntry {
             buffer: output,
             size: bytes as u64,
@@ -1291,13 +1291,12 @@ mod tests {
         submit_test_encoder(device, encoder);
         let result = test_readback(device, readback, bytes);
         at1HalBindGroupRelease(group);
-        at1HalBindGroupLayoutRelease(layout);
         at1HalBufferRelease(output);
         at1HalBufferRelease(readback);
         result
     }
 
-    unsafe fn storage_pipeline_layout(device: At1HalDevice) -> At1HalPipelineLayout {
+    unsafe fn storage_pipeline_layout(device: At1HalDevice) -> (At1HalPipelineLayout, At1HalBindGroupLayout) {
         let entry = At1HalBindGroupLayoutEntry {
             binding: 0, visibility: At1HalShaderStage_Compute,
             buffer: At1HalBufferBindingLayout {
@@ -1311,9 +1310,8 @@ mod tests {
         let layout = at1HalDeviceCreatePipelineLayout(device, &At1HalPipelineLayoutDescriptor {
             bindGroupLayoutCount: 1, bindGroupLayouts: &group, ..Default::default()
         });
-        at1HalBindGroupLayoutRelease(group);
         assert!(!layout.is_null());
-        layout
+        (layout, group)
     }
 
     unsafe fn baseline_shader_outputs(device: At1HalDevice) {
@@ -1336,7 +1334,7 @@ mod tests {
             },
         );
         assert!(!shader.is_null());
-        let compute_layout = storage_pipeline_layout(device);
+        let (compute_layout, compute_group_layout) = storage_pipeline_layout(device);
         let graphics_layout = at1HalDeviceCreatePipelineLayout(device, &At1HalPipelineLayoutDescriptor::default());
         assert!(!graphics_layout.is_null());
         let mut compute = Vec::new();
@@ -1422,11 +1420,12 @@ mod tests {
         at1HalShaderModuleRelease(shader);
         for (pipeline, expected) in compute {
             assert_eq!(
-                u32::from_ne_bytes(compute_readback(device, pipeline, 4).try_into().unwrap()),
+                u32::from_ne_bytes(compute_readback(device, pipeline, compute_group_layout, 4).try_into().unwrap()),
                 expected
             );
             at1HalComputePipelineRelease(pipeline);
         }
+        at1HalBindGroupLayoutRelease(compute_group_layout);
         let size = At1HalExtent3D {
             width: 2,
             height: 2,
@@ -1534,7 +1533,7 @@ mod tests {
             },
         );
         assert!(!shader.is_null());
-        let layout = storage_pipeline_layout(device);
+        let (layout, group_layout) = storage_pipeline_layout(device);
         let pipeline = at1HalDeviceCreateComputePipeline(
             device,
             &At1HalComputePipelineDescriptor {
@@ -1550,7 +1549,8 @@ mod tests {
         assert!(!pipeline.is_null());
         at1HalPipelineLayoutRelease(layout);
         at1HalShaderModuleRelease(shader);
-        let bytes = compute_readback(device, pipeline, 48);
+        let bytes = compute_readback(device, pipeline, group_layout, 48);
+        at1HalBindGroupLayoutRelease(group_layout);
         let words: Vec<_> = bytes
             .chunks_exact(4)
             .map(|word| u32::from_ne_bytes(word.try_into().unwrap()))

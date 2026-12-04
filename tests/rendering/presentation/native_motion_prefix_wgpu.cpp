@@ -613,7 +613,7 @@ void partial_replay_snapshot_pixels() {
     desc.layout=owner.value;
     const auto pipeline=at1HalDeviceCreateComputePipeline(g_device,&desc);
     need(module && pipeline,"compile the replay pixel reader");
-    const auto layout=at1HalComputePipelineGetBindGroupLayout(pipeline,0);
+    const auto layout=owner.groups[0];
     using Pixel=std::array<unsigned,2>;
     using Readback=std::array<Pixel,4>;
     const auto result=gpu::make_buffer(sizeof(Readback),At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc);
@@ -675,7 +675,7 @@ void partial_replay_snapshot_pixels() {
          "first partial replay copy did not preserve payload and zero untouched RGBA/Z");
     need(run(23,37,false)==Readback{copied,copied,untouched,untouched},
          "next partial replay copy lost prior coverage or changed untouched RGBA/Z");
-    at1HalBindGroupRelease(group);at1HalBufferRelease(result);at1HalBindGroupLayoutRelease(layout);
+    at1HalBindGroupRelease(group);at1HalBufferRelease(result);
     at1HalComputePipelineRelease(pipeline);at1HalShaderModuleRelease(module);
     std::puts("PASS 3200x1800 private replay snapshots: first partial RGBA/R32Uint copy, zero outside, and preservation across submissions.");
 }
@@ -731,7 +731,7 @@ fn pack(x: vec4f) -> u32 {
         hal_test::buffer_binding(3,At1HalBufferBindingType_Storage)}});
     pipeline_desc.layout=owner.value;
     const auto pipeline=at1HalDeviceCreateComputePipeline(g_device,&pipeline_desc);
-    const auto layout=at1HalComputePipelineGetBindGroupLayout(pipeline,0);
+    const auto layout=owner.groups[0];
     const auto record=[&](At1HalEncoder encoder,Gen &target,At1HalTextureView frozen) {
         auto &copy=push_op(LOp::Copy,&target);
         copy.rect[2]=2;copy.rect[3]=1;
@@ -798,7 +798,6 @@ fn pack(x: vec4f) -> u32 {
     measure_scene_shadow=false;
     need(scene_shadow_allocations==1,"only the first destination shadow needs allocation; the next frozen source reuses its storage");
 
-    at1HalBindGroupLayoutRelease(layout);
     at1HalComputePipelineRelease(pipeline);at1HalShaderModuleRelease(module);
     const std::array buffers{a,b,c};
     const std::array expected{std::array{rgb0,rgb1,raw_z},std::array{rgb1,two_snapshots ? rgb1 : rgb2,raw_z+1},
