@@ -4,6 +4,7 @@
 #include "native_hud_gpu_cpu.cpp"
 #undef main
 #include <at1/hal.h>
+#include <at1/visual_content.hpp>
 #include <fstream>
 #include <iomanip>
 #include <iterator>
@@ -27,6 +28,7 @@ struct {bool on{};} g_overlay;
 #include "hud_window_types.inc"
 at1::window_ui::Pictures<WindowLayer> g_window_pictures;
 WindowLayer::Pool g_window_payload_pool;
+std::uint64_t g_window_content_revision{};
 At1HalRenderPipeline g_window_pipeline=nullptr;
 At1HalBindGroupLayout g_window_layout=nullptr;
 #include "hud_window_functions.inc"
@@ -181,7 +183,7 @@ std::uint64_t hud_window_render(std::uint64_t frame,int x,int y,int w,int h,
         {
             auto pass=own<at1HalRenderPassRelease>(at1HalEncoderBeginRenderPass(encoder.get(),&rd));
             fixture::check(bool(pass),"offscreen pass");
-            const auto receipts=encode_window_ui(pass.get(),window,{x,y,w,h},true);
+            const auto receipts=encode_window_ui(pass.get(),window,{x,y,w,h},nullptr);
             at1HalRenderPassEnd(pass.get());
             const auto &hud=receipts[unsigned(at1::window_ui::Layer::hud)];
             fixture::check(!at1::window_ui::presented(11,41,7,at1::window_ui::Layer::hud),"encode forged a surface receipt");
