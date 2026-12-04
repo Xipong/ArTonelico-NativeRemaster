@@ -208,9 +208,16 @@ def main():
         return ''.join(output)
 
     workers = min(2, max(1, int(os.environ.get('AT1_TEST_CASE_JOBS', '1'))))
+    failures = []
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        for log in pool.map(run_fixture, args.fixtures or [None]):
-            print(log, end='', flush=True)
+        cases = [(fixture, pool.submit(run_fixture, fixture)) for fixture in args.fixtures or [None]]
+        for fixture, future in cases:
+            try:
+                print(future.result(), end='', flush=True)
+            except (RuntimeError, subprocess.SubprocessError) as error:
+                failures.append(f'{fixture or "all"}: {error}')
+    if failures:
+        raise RuntimeError(f'{len(failures)} Vulkan fixtures failed:\n' + '\n'.join(failures))
 
 
 if __name__ == '__main__':
