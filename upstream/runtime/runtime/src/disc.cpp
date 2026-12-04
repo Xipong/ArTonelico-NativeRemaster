@@ -88,13 +88,9 @@ std::string guest_name(std::string_view path) {
 void index_components(const at1::data::Layout &layout) {
     const bool retail = layout.matches_retail_index();
     std::set<std::string, std::less<>> directories;
-    std::size_t ordinal = 0, gaps = 0;
+    std::size_t ordinal = 0;
     for (const auto &part : layout.components()) {
         ++ordinal;
-        if (part.path == "_disc/gap-" + std::to_string(gaps) + ".bin") {
-            ++gaps;
-            continue;
-        }
         auto name = upper(guest_name(part.path));
         if (part.offset % kSector || part.size > std::numeric_limits<std::uint32_t>::max())
             throw std::runtime_error("invalid installed file geometry: " + part.path);
@@ -153,8 +149,7 @@ bool open(const std::string &path) {
         index_components(*source);
         g_native_layout = std::move(source);
         at1_encounter_hud::bind_installed(at1_encounter_hud::Atlas::load(*g_native_layout));
-        std::fprintf(stderr, "[disc] %s: %zu installed files, %llu compatibility sectors\n", path.c_str(),
-                     g_files.size(), static_cast<unsigned long long>(g_native_layout->logical_bytes() / kSector));
+        std::fprintf(stderr, "[disc] %s: %zu installed files\n", path.c_str(), g_files.size());
         return true;
     } catch (const std::exception &error) {
         std::fprintf(stderr, "[disc] native mount failed: %s\n", error.what());
@@ -175,8 +170,7 @@ NativeRead prepare_native_read(std::uint64_t offset, std::size_t size) {
     if (!size || !g_native_layout || offset > g_native_layout->logical_bytes() || size > g_native_layout->logical_bytes() - offset) return {};
     return {g_mount, [layout=g_native_layout, offset, size](void *out) {
         const hitch_history::Scope read("disc-staged", "native-io", 0, offset, size, std::chrono::milliseconds(1));
-        if (layout->read(offset, out, size) != size)
-            throw std::runtime_error("[disc] short staged byte read");
+        layout->read_file_sectors(offset, out, size);
     }};
 }
 bool native_read_current(std::uint64_t mount) {
@@ -254,16 +248,14 @@ void read_native_bytes(std::uint64_t offset, std::size_t size, const ByteSink &s
     const cost::Timer time_it(cost::kDisc);
     if (cost::g_on) cost::g_disc_bytes += size;
     const auto started = hitch::on() ? hitch::Clock::now() : hitch::Clock::time_point{};
-    // Stage the entire request before publishing any bytes to the guest,
-    // including requests that cross component boundaries.
+    // Stage the request before publishing any bytes to the guest.
     if (offset > g_native_layout->logical_bytes() || size > g_native_layout->logical_bytes() - offset || (size && !sink))
         throw std::runtime_error("[disc] span read outside logical disc or missing sink");
     if (size) {
         StagedRead bytes(size);
         {
             const at1_io_tail::ReadScope trace("disc-layout", offset, size);
-            if (g_native_layout->read(offset, bytes.get(), size) != size)
-                throw std::runtime_error("[disc] short staged byte read");
+            g_native_layout->read_file_sectors(offset, bytes.get(), size);
         }
         sink(0, bytes.get(), size);
     }

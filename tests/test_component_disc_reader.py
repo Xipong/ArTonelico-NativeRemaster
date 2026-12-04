@@ -75,7 +75,7 @@ def package(tmp_path):
     rows[-1][1] = len(data)
     rows[-1][2] = hashlib.sha256(data).hexdigest()
     offset = 22 * SECTOR + len(data)
-    tail = bytes(80 * SECTOR - offset)
+    tail = bytes([37]) * (80 * SECTOR - offset)
     (root / '_disc/gap-3.bin').write_bytes(tail)
     rows.append([offset, len(tail), hashlib.sha256(tail).hexdigest(), '_disc/gap-3.bin'])
     layout.write_bytes(layout_bytes(80 * SECTOR, rows))
@@ -290,23 +290,6 @@ def test_refuses_filesystem_redirects(executable, package, location):
         part.unlink()
         os.mkfifo(part)
     witness(executable, 'reject', layout, raw)
-
-
-@pytest.mark.skipif(os.name == 'nt', reason='requires sparse fixture on the WSL or Linux filesystem')
-def test_sparse_component_across_4_gib(executable, tmp_path):
-    layout, rows = named_package(tmp_path)
-    part = tmp_path / '_disc/gap-3.bin'
-    start = 23 * SECTOR
-    size = start + (1 << 32) + 2 * SECTOR
-    with part.open('wb') as f:
-        f.seek((1 << 32) - 3 - start)
-        f.write(b'large-LB')
-        f.seek((1 << 32) + 11)
-        f.write(b'nt64-bit')
-        f.truncate(size - start)
-    rows.append([start, size - start, ZERO_SHA, '_disc/gap-3.bin'])
-    layout.write_bytes(layout_bytes(size, rows))
-    witness(executable, 'large', layout, part)
 
 
 def test_exported_layout_compiles():

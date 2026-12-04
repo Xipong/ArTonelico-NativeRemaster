@@ -45,8 +45,8 @@ public:
     // Archive 0 track ordinals address the individual installed ADX files.
     std::uint32_t stream_member_size(std::uint32_t ordinal) const;
     void read_stream_member(std::uint32_t ordinal, std::uint64_t offset, void *out, std::size_t size) const;
-    // Exact logical read or exception. Failure may have filled part of out.
-    std::size_t read(std::uint64_t offset, void *out, std::size_t size);
+    // The IOP can request the last full sector of a source file.
+    void read_file_sectors(std::uint64_t offset, void *out, std::size_t size) const;
 
 private:
     struct State;

@@ -338,16 +338,18 @@ struct Layout::State {
     std::uint64_t logical = 0;
     bool retail_index = false;
 #if defined(_WIN32) || defined(__linux__)
-    struct Extent {
-        std::uint64_t end;
+    struct File {
+        std::uint64_t start, size;
         std::string name;
         Handle file;
+        std::vector<char> last_sector;
         void read(std::uint64_t at, char *out, std::size_t size) const {
             if (!file) fail("source address does not name an installed file");
             read_file(file, at, out, size);
         }
     };
-    std::vector<Extent> extents;
+    std::vector<File> files;
+
     std::unique_ptr<installed_rpk::Bank<Handle>> named_bank;
     mutable archive_residency::Cache archive{installed_rpk::member_count};
     std::unique_ptr<installed_stream::Bank<Handle>> stream_bank;
@@ -423,9 +425,7 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
             }
         }
 
-        candidate->extents.reserve(rows.size());
-        // One mount attempt only. Never capture this in the installed RPK's
-        // persistent opener.
+        candidate->files.reserve(rows.size());
         SafeRoot::Admission admission;
         const auto start_at = [&](std::size_t i) { return i ? rows[i - 1].end : 0; };
         const auto is_rpk = [&](std::size_t i) {
@@ -438,14 +438,22 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
             const auto start = start_at(i);
             return installed_stream::matches_component(row.name, start, row.end - start, row.sha);
         };
-        const auto open_row = [&](std::size_t i) -> State::Extent {
+        const auto open_row = [&](std::size_t i) -> State::File {
             const auto &row = rows[i];
             try {
+                State::File file{start_at(i), row.end - start_at(i), std::string(row.name), Handle(invalid_handle), {}};
+                const auto tail = (-row.end) % sector_bytes;
+                if (tail && i + 1 < rows.size() && rows[i+1].name.starts_with("_disc/")) {
+                    if (tail > rows[i+1].end - row.end) fail("invalid last sector");
+                    const auto padding = root.file(fs::path(rows[i+1].name), nullptr, &admission);
+                    file.last_sector.resize(tail);
+                    read_file(padding, 0, file.last_sector.data(), tail);
+                }
                 if (is_rpk(i)) {
                     auto pinned = std::make_shared<SafeRoot>(path.parent_path() / fs::path(installed_rpk::physical_path));
                     auto open = [pinned](std::string_view name) { return pinned->file(fs::path(name)); };
                     candidate->named_bank = std::make_unique<installed_rpk::Bank<Handle>>(root.file("boot.elf"), open, rpk_file_info, read_file);
-                    return {row.end, std::string(row.name), Handle(invalid_handle)};
+                    return file;
                 }
                 bool directory = false;
                 auto part = root.file(fs::path(row.name), is_stream(i) ? &directory : nullptr, &admission);
@@ -462,22 +470,24 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
 #endif
                     };
                     candidate->stream_bank = std::make_unique<installed_stream::Bank<Handle>>(child, file_size, read_file);
-                    return {row.end, std::string(row.name), Handle(invalid_handle)};
+                    return file;
                 } else if (file_size(part) != row.end - start_at(i)) fail("component file size mismatch");
-                return {row.end, std::string(row.name), std::move(part)};
+                file.file = std::move(part);
+                return file;
             } catch (const std::exception &error) {
                 fail(std::string(row.name) + ": " + error.what());
             }
         };
         for (std::size_t i = 0; i < rows.size();) {
+            if (rows[i].name.starts_with("_disc/")) { ++i; continue; }
 #ifdef _WIN32
             // Only the byte-authenticated index benefits from speculative opens.
             // Special stream/RPK rows are barriers, even with unsplit backing.
             if (candidate->retail_index && root.is_unc() && !is_rpk(i) && !is_stream(i)) {
                 auto last = i + 1;
-                while (last < rows.size() && !is_rpk(last) && !is_stream(last)) ++last;
+                while (last < rows.size() && !rows[last].name.starts_with("_disc/") && !is_rpk(last) && !is_stream(last)) ++last;
                 const auto count = last - i;
-                struct Result { std::optional<State::Extent> extent; std::exception_ptr error; };
+                struct Result { std::optional<State::File> extent; std::exception_ptr error; };
                 std::vector<Result> results(count);
                 std::atomic<std::size_t> next{0};
                 const auto validate = [&] {
@@ -507,13 +517,13 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
                 for (auto &worker : workers) if (worker.valid()) worker.get();
                 for (auto &result : results) {
                     if (result.error) std::rethrow_exception(result.error);
-                    candidate->extents.push_back(std::move(*result.extent));
+                    candidate->files.push_back(std::move(*result.extent));
                 }
                 i = last;
                 continue;
             }
 #endif
-            candidate->extents.push_back(open_row(i++));
+            candidate->files.push_back(open_row(i++));
         }
         state_ = std::move(candidate);
         return true;
@@ -543,12 +553,9 @@ std::vector<Layout::Component> Layout::components() const {
     std::vector<Component> result;
 #if defined(_WIN32) || defined(__linux__)
     if (state_) {
-        result.reserve(state_->extents.size());
-        std::uint64_t start = 0;
-        for (const auto &extent : state_->extents) {
-            result.push_back({extent.name, start, extent.end - start});
-            start = extent.end;
-        }
+        result.reserve(state_->files.size());
+        for (const auto &file : state_->files)
+            result.push_back({file.name, file.start, file.size});
     }
 #endif
     return result;
@@ -627,11 +634,10 @@ void Layout::read_stream_member(std::uint32_t ordinal, std::uint64_t offset, voi
 void Layout::read_component(std::size_t ordinal, std::uint64_t offset, void *out, std::size_t size) {
     const std::shared_lock lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)
-    if (!state_ || ordinal >= state_->extents.size()) fail("invalid component ordinal or closed reader");
-    const auto &extent = state_->extents[ordinal];
-    const auto length = extent.end - (ordinal ? state_->extents[ordinal - 1].end : 0);
-    if (offset > length || size > length - offset || (size && !out)) fail("read outside named component");
-    if (size) extent.read(offset, static_cast<char *>(out), size);
+    if (!state_ || ordinal >= state_->files.size()) fail("invalid component ordinal or closed reader");
+    const auto &file = state_->files[ordinal];
+    if (offset > file.size || size > file.size - offset || (size && !out)) fail("read outside named component");
+    if (size) file.read(offset, static_cast<char *>(out), size);
 #else
     (void)ordinal;
     (void)offset;
@@ -641,28 +647,25 @@ void Layout::read_component(std::size_t ordinal, std::uint64_t offset, void *out
 #endif
 }
 
-std::size_t Layout::read(std::uint64_t offset, void *out, std::size_t size) {
+void Layout::read_file_sectors(std::uint64_t offset, void *out, std::size_t size) const {
     const std::shared_lock lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)
     if (!state_ || offset > state_->logical || size > state_->logical - offset || (size && !out))
-        fail("read outside logical disc or closed reader");
-    if (!size) return 0;
-    const auto &extents = state_->extents;
-    auto extent = std::upper_bound(extents.begin(), extents.end(), offset,
-                                   [](std::uint64_t at, const State::Extent &part) { return at < part.end; });
-    auto start = extent == extents.begin() ? 0 : (extent - 1)->end;
-    auto *dst = static_cast<char *>(out);
-    std::size_t left = size;
-    while (left) {
-        const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(left, extent->end - offset));
-        extent->read(offset - start, dst, n);
-        left -= n;
-        dst += n;
-        offset += n;
-        start = extent->end;
-        ++extent;
-    }
-    return size;
+        fail("file sector request outside installed source coordinates");
+    if (!size) return;
+    const auto &files = state_->files;
+    const auto next = std::upper_bound(files.begin(), files.end(), offset,
+        [](std::uint64_t at, const State::File &file) { return at < file.start; });
+    if (next == files.begin()) fail("sector request does not select an installed file");
+    const auto &file = *std::prev(next);
+    const auto relative = offset - file.start;
+    if (!file.file || relative >= file.size) fail("sector request does not select an installed file");
+    const auto payload = std::min<std::uint64_t>(size, file.size - relative);
+    const auto tail = size - payload;
+    if (tail > file.last_sector.size()) fail("sector request crosses the selected file");
+    auto *dest = static_cast<char *>(out);
+    file.read(relative, dest, payload);
+    if (tail) std::memcpy(dest + payload, file.last_sector.data(), tail);
 #else
     (void)offset;
     (void)out;

@@ -26,18 +26,6 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
         assert(d && d->directory && d->sector == 267 && d->size == 156);
         return 0;
     }
-    if (test == "large") {
-        assert(disc::open(ps2::os::utf8(input)));
-        constexpr auto at = 1ull << 32;
-        constexpr auto component_start = 23 * disc::kSector;
-        std::array<char, 8> result{};
-        disc::prepare_native_read(at - 3, result.size()).read(result.data());
-        assert(std::string(result.data(), result.size()) == "large-LB");
-        // The offset into this component, not only the logical LBA, is >= 4 GiB.
-        disc::prepare_native_read(component_start + at + 11, result.size()).read(result.data());
-        assert(std::string(result.data(), result.size()) == "nt64-bit");
-        return 0;
-    }
     std::ifstream original(raw, std::ios::binary);
     const std::vector<char> expected(std::istreambuf_iterator<char>{original}, {});
     const auto mount_fixture = [&] {
@@ -68,7 +56,7 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
 
     if (test == "positioned") {
         // Four actual mounted consumers read disjoint windows of the same
-        // held file in different orders while others cross logical extents.
+        // held file in different orders through both source-sector and file APIs.
         // Distinct offsets must neither share the cursor nor clobber a result.
         const auto rpk = disc::find("RPK.BIN");
         assert(rpk && rpk->size >= 2048);
@@ -88,8 +76,8 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
                         positioned.read_component(rpk->component-1, at, bytes.data(), bytes.size());
                         assert(std::equal(bytes.begin(), bytes.end(), expected.begin()+base+at));
                     } else {
-                        const auto across=base-100+(at%210);
-                        assert(positioned.read(across, bytes.data(), bytes.size()) == bytes.size());
+                        const auto across=base+at;
+                        positioned.read_file_sectors(across, bytes.data(), bytes.size());
                         assert(std::equal(bytes.begin(), bytes.end(), expected.begin()+across));
                     }
                 }
@@ -103,7 +91,7 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
         fs::resize_file(part, 0);
         bool called = false;
         try {
-            disc::read_native_bytes(21 * disc::kSector - 10, 40, [&](auto, auto, auto) { called = true; });
+            disc::read_native_bytes(21 * disc::kSector, 40, [&](auto, auto, auto) { called = true; });
             assert(false);
         } catch (const std::runtime_error &) { assert(!called); }
         std::vector<std::uint8_t> elf;
@@ -153,19 +141,23 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
 #endif
     }
 
-    std::vector<char> actual(expected.size());
-    disc::prepare_native_read(0, actual.size()).read(actual.data());
-    assert(actual == expected);
+    std::vector<char> actual(2 * disc::kSector);
+    disc::prepare_native_read(22 * disc::kSector, actual.size()).read(actual.data());
+    assert(std::equal(actual.begin(), actual.end(), expected.begin() + 22 * disc::kSector));
     assert(!disc::prepare_native_read(logical, 1).read);
-    disc::prepare_native_read(22 * disc::kSector, 3 * disc::kSector).read(actual.data());
-    assert(std::equal(actual.begin(), actual.begin() + 3 * disc::kSector, expected.begin() + 22 * disc::kSector));
+    for (auto offset : {0u, 23u * disc::kSector + 512u, 24u * disc::kSector}) {
+        try {
+            disc::read_native_bytes(offset, 1, [](auto, auto, auto) { assert(false); });
+            assert(false);
+        } catch (const std::runtime_error &) {}
+    }
     std::vector<std::uint8_t> elf;
     assert(disc::read_file(ps2::host::game_program, 64u << 20, elf) && elf.size() == 61);
     assert(disc::read_file("RPK.BIN", 3000, elf) && elf.size() == 2501);
     assert(std::equal(elf.begin(), elf.end(), reinterpret_cast<const std::uint8_t *>(expected.data() + 22 * disc::kSector)));
 
     constexpr auto from = 22 * disc::kSector + 9;
-    constexpr auto span = 3 * disc::kSector + 19;
+    constexpr auto span = 2 * disc::kSector - 9;
     std::size_t delivered = 0;
     disc::read_native_bytes(from, span, [&](std::size_t at, const std::uint8_t *data, std::size_t size) {
         assert(at == delivered && size <= span - delivered);
