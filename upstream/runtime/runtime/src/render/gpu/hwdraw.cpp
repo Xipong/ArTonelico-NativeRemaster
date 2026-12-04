@@ -2279,17 +2279,8 @@ void SceneDepth::ensure_integer(At1HalEncoder encoder,unsigned width,unsigned he
     if (!floating) floating=view;
     if (!encoder || !floating || !integer_view || !width || !height)
         throw std::runtime_error("Native integer depth export has no source");
-    At1HalTextureView before=nullptr;
-    if (!integer_derivable_ && !native_depth_sync.direct_depth_sync()) {
-        if (!snapshot_view) throw std::runtime_error("Native integer depth export has no snapshot");
-        auto source=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT,destination=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
-        source.texture=integer;destination.texture=snapshot;
-        const At1HalExtent3D extent{width,height,1};
-        at1HalEncoderCopyTextureToTexture(encoder,&source,&destination,&extent);
-        before=snapshot_view;
-    }
     // Cache only the depth owner's stable attachment tuple, never private replay D32 views.
-    native_depth_sync.sync_authored_depth(encoder,floating,before,integer_view,width,height,integer_derivable_,
+    native_depth_sync.sync_authored_depth(encoder,floating,integer_view,width,height,integer_derivable_,
         floating==view ? &export_binding : nullptr);
     if(trace)tail_trace::event("scene-depth-export",frame,integer_derivable_,std::uint64_t(width)*height,
         begin,tail_trace::Clock::now());
@@ -3977,13 +3968,6 @@ static bool init_scene(Context &ctx) {
         if(!g_gpu.world_uv_pipeline)throw std::runtime_error("Cannot create native UV value pipeline");
     }
     if (!native_depth_sync.initialize(ctx.device)) return false;
-    const auto *force_snapshot=std::getenv("AT1_AUTHORED_DEPTH_SNAPSHOT_QA");
-    const bool direct_depth=!(force_snapshot && std::string_view(force_snapshot)=="1");
-    if (!native_depth_sync.build_depth_sync(direct_depth)) {
-        native_depth_sync.discard_depth_sync(direct_depth);
-        return false;
-    }
-    if (!native_depth_sync.build_depth_sync(true,true)) return false;
     if (!native_texture_decoder.init(ctx.device,ctx.discrete_adapter)) return false;
     make_scene_canvas_pipeline(ctx);
     if (!g_gpu.scene_canvas_layout || !g_gpu.scene_canvas) return false;

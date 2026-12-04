@@ -1622,8 +1622,7 @@ int main(int argc,char **argv) try {
         hw::native_surface_capture_pixels();
         return 0;
     }
-    if(argc==2 && (std::string_view(argv[1])=="native-depth-owner" ||
-                  std::string_view(argv[1])=="native-depth-owner-snapshot")) {
+    if(argc==2 && std::string_view(argv[1])=="native-depth-owner") {
         hw::native_depth_owner_fixture();
         return 0;
     }

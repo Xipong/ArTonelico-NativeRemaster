@@ -195,8 +195,6 @@ def main():
             source = '531'
             args.append(source)
             selected = env | {'AT1_RENDER_TAIL_TRACE': f'{source}:{source}', 'AT1_WORLD_DRAW_SPLIT_TRACE': '1'}
-        if fixture == 'native-depth-owner-snapshot':
-            selected = env | {'AT1_AUTHORED_DEPTH_SNAPSHOT_QA': '1'}
         if fixture == 'native-hip-snapshot-bounds':
             selected = env | {'AT1_NATIVE_SNAPSHOT_COMPARE_QA': '1'}
         submit_modes = ('0', '1') if fixture == 'resident-materials' else ('0',)

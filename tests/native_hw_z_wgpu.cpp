@@ -254,7 +254,7 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
     std::cout<<"PASS paired authored-depth oracle, including ordered native depth reader and alpha failures\n";
 }
 
-void run_z(const char *output,bool control,bool z16,bool authored_snapshot) {
+void run_z(const char *output,bool control,bool z16) {
     need(init(Mode::primary) && g_scale==1 && g_pc_scene,"production headless scene initialization");
     hw::scene_extent(w,h,w,h);
     const auto sequence=z16 ? std::span<const Draw>(z16_draws) : std::span<const Draw>(draws);
@@ -345,21 +345,16 @@ void run_z(const char *output,bool control,bool z16,bool authored_snapshot) {
         check(1);
     }
     std::cout<<"PASS native CT24/"<<(z16 ? "Z16S" : "Z32")<<"; depth comparison="<<(control ? "snapshot" : "attachment")
-             <<"; authored sync="<<(authored_snapshot ? "snapshot" : "in-place")
              <<"; 3072 exact samples/plane at each of two checkpoints\n";
 }
 }
 }
 
 int main(int argc,char **argv) try {
-    if (argc==4) {
-        const std::string_view seed=argv[3];
-        ps2::renderer::gpu::run_paired_depth(argv[1],std::string_view(argv[2])=="paired",
-            seed=="saturated",seed=="mesh-only");
-        return 0;
-    }
-    if (argc!=5) throw std::runtime_error("usage: native-hw-z OUTPUT snapshot|attachment 32|16s snapshot|in-place");
-    ps2::renderer::gpu::run_z(argv[1],std::string_view(argv[2])=="snapshot",std::string_view(argv[3])=="16s",
-                        std::string_view(argv[4])=="snapshot");
+    if(argc!=4)throw std::runtime_error("usage: native-hw-z OUTPUT paired|sync baseline|saturated|mesh-only OR OUTPUT snapshot|attachment 32|16s");
+    const std::string_view route=argv[2],seed=argv[3];
+    if(route=="snapshot" || route=="attachment")
+        ps2::renderer::gpu::run_z(argv[1],route=="snapshot",seed=="16s");
+    else ps2::renderer::gpu::run_paired_depth(argv[1],route=="paired",seed=="saturated",seed=="mesh-only");
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
