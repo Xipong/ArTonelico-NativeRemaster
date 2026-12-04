@@ -858,9 +858,11 @@ impl RenderState {
                 device.raw.cmd_set_depth_write_enable(command, material.depth_write);
                 device.raw.cmd_set_depth_compare_op(command, material.depth_compare);
                 if let Some(color) = &device.dynamic_color {
-                    color.cmd_set_color_blend_enable(command, 0, &material.blend_enable);
-                    color.cmd_set_color_blend_equation(command, 0, &material.blend_equations);
-                    color.cmd_set_color_write_mask(command, 0, &material.write_masks);
+                    if !material.blend_enable.is_empty() {
+                        color.cmd_set_color_blend_enable(command, 0, &material.blend_enable);
+                        color.cmd_set_color_blend_equation(command, 0, &material.blend_equations);
+                        color.cmd_set_color_write_mask(command, 0, &material.write_masks);
+                    }
                 }
             }
             self.material_dirty = false;

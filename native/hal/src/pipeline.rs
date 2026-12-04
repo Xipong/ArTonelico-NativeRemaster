@@ -1684,7 +1684,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                     vk::DynamicState::DEPTH_WRITE_ENABLE,
                     vk::DynamicState::DEPTH_COMPARE_OP,
                 ]);
-                if device.dynamic_color.is_some() {
+                if !blend_attachments.is_empty() && device.dynamic_color.is_some() {
                     dynamic_states.extend([
                         vk::DynamicState::COLOR_BLEND_ENABLE_EXT,
                         vk::DynamicState::COLOR_BLEND_EQUATION_EXT,
