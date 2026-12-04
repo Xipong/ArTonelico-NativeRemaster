@@ -138,28 +138,6 @@ def verify_draw_frame(stdout, stderr):
         raise RuntimeError('GPU bucket counts must agree with the independent executed HAL arguments')
 
 
-def verify_world_pso_diagnostics(stdout, stderr, enabled):
-    site = ('frame', 'command', 'primitive', 'setup', 'color')
-    witness = trace_records(stdout, 'world-pso-diagnostic-input', numbers=site + ('attempts',))
-    lines = [line for line in stderr.splitlines() if line.startswith('[hw-pipeline] site=')]
-    if len(witness) != 1:
-        raise RuntimeError(f'expected one world PSO diagnostic workload receipt\n{stdout}{stderr}')
-    if not enabled:
-        if lines:
-            raise RuntimeError(f'disabled world PSO diagnostics emitted cold-miss records\n{stderr}')
-        return
-
-    expected = witness[0]
-    rows = trace_records('\n'.join(lines), 'hw-pipeline', numbers=site, strings=('create_ms', 'result'))
-    scoped = [row for row in rows if row['frame'] == expected['frame']]
-    if not 2 <= len(scoped) <= len(rows) < expected['attempts']:
-        raise RuntimeError(f'world PSO diagnostics did not report both outcomes within a bounded log\n{stdout}{stderr}')
-    if (any(row[key] != expected[key] for row in scoped for key in site) or
-            any(not 0 <= float(row['create_ms']) < float('inf') for row in scoped) or
-            [row['result'] for row in scoped[:2]] != ['failed', 'ok'] or
-            any(row['result'] != 'failed' for row in scoped[2:])):
-        raise RuntimeError(f'world PSO diagnostic attribution or retry outcomes do not match the caller\n{stdout}{stderr}')
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--optimize', action='store_true', help='compile the production renderer with -O2')
@@ -198,7 +176,7 @@ def main():
              'at1HalQueueWriteRgba8MipChain',
              'at1HalComputePassDispatchWorkgroups', 'at1HalRenderPassDrawWithState',
              'at1HalRenderPassDrawIndirectWithState', 'at1HalRenderPassDrawIndirectCountWithState',
-             'at1HalDeviceCreateRenderPipeline')
+             'at1HalDeviceCreateRenderPipeline','at1HalCreateRasterMaterial')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
                     '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
     if args.build_only:
@@ -227,8 +205,6 @@ def main():
             configs.append(('0', {'AT1_QMAP_RASTER_DEPTH_QA': '1'}))
         if fixture == 'native-map-interlock':
             configs.append(('0', {'AT1_VULKAN_MAP_PASS_COALESCE_QA': '1'}))
-        if fixture == 'native-world-pso-diagnostics':
-            configs.extend(('0', setting) for setting in ({'PS2_HW_PIPELINE_LOG': '1'}, {'PS2_HITCH_LOG': '30'}))
         for submit_mode, diagnostic_env in configs:
             run_env = selected | {'PS2_GPU_SUBMIT_THREAD': submit_mode} | diagnostic_env
             run = subprocess.run(args, env=run_env, capture_output=True, text=True, timeout=120)
@@ -237,8 +213,6 @@ def main():
                                    f'exit {run.returncode}\n{run.stdout}{run.stderr}')
             if fixture in ('native-draw-frame', 'native-draw-sample'):
                 verify_draw_frame(run.stdout, run.stderr)
-            if fixture == 'native-world-pso-diagnostics':
-                verify_world_pso_diagnostics(run.stdout, run.stderr, bool(diagnostic_env))
             output.extend(line + '\n' for line in run.stdout.splitlines()
                           if not line.startswith('[draw-object-witness] '))
             output.extend(line + '\n' for line in run.stderr.splitlines()

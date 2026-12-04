@@ -92,6 +92,7 @@ int main() {
     Target centered(context.device),full(context.device),surround(context.device);
     Target scene(context.device),fading(context.device);
     hw::SurfaceResampler surfaces;
+    surfaces.prepare(context.device);
     Pixels before;
     for(unsigned i=0;i<width*height;++i) {
         before[0][i]=0x123456u|((16u+5u*i)<<24u);

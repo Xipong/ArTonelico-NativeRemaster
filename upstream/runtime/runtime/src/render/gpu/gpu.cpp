@@ -2762,9 +2762,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     ensure_capacity();
 
     if (window_scene) {
-        hw::Context hc{g_device, g_device, g_layout, g_scale, kNativeCanvasShader, true, post::drain, g_discrete_adapter};
-        // The canvas uses the checked native canvas shader. A trusted
-        // transfer module must never silently relax canvas runtime checks.
+        hw::Context hc{g_device, g_device, g_layout, g_scale, kNativeCanvasShader, post::drain, g_discrete_adapter};
         hc.startup_canvas_module=module.get();
         g_pc_scene = hw::scene_init(hc);
         if (!g_pc_scene) throw std::runtime_error("native PC scene initialization failed");

@@ -32,7 +32,6 @@ struct Context {
     At1HalBindGroupLayout layout;
     std::uint32_t scale;
     const char *canvas_shader;
-    bool parallel_material_startup = false; // opt in only on the known Vulkan C-ABI path
     void (*drain_pending_submit)() = nullptr; // synchronous callers have no worker to drain
     bool discrete_adapter = false;
     // Borrowed only for synchronous scene_init. The caller supplies the

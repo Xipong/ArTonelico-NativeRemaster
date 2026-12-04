@@ -1,3 +1,4 @@
+#include "../../native_pipeline_layout.hpp"
 // Real WebGPU prefix copies and the renderer's retained endpoint leases.
 #include "at1_display_resources.hpp"
 #include "at1_native_capture.hpp"
@@ -66,6 +67,7 @@ extern "C" At1HalStatus __wrap_at1HalDeviceGetLimits(At1HalDevice device,At1HalL
 }
 extern "C" At1HalBool __real_at1HalDeviceHasFeature(At1HalDevice,At1HalFeatureName);
 extern "C" At1HalBool __wrap_at1HalDeviceHasFeature(At1HalDevice device,At1HalFeatureName feature) {
+    if(ps2::renderer::gpu::hw::world_pso_test::immutable_color && feature==At1HalFeatureName_DynamicColorState)return false;
     if(limited_world_caps==LimitedWorldCaps::indirect_feature && feature==At1HalFeatureName_IndirectFirstInstance)
         return false;
     return __real_at1HalDeviceHasFeature(device,feature);
@@ -175,6 +177,16 @@ extern "C" At1HalRenderPipeline __wrap_at1HalDeviceCreateRenderPipeline(At1HalDe
         else pc_qmap_raster_pipelines.erase(pipeline);
     }
     return pipeline;
+}
+extern "C" At1HalRenderPipeline __real_at1HalCreateRasterMaterial(At1HalRenderPipeline,const At1HalRasterMaterialState *);
+extern "C" At1HalRenderPipeline __wrap_at1HalCreateRasterMaterial(At1HalRenderPipeline program,
+        const At1HalRasterMaterialState *state) {
+    const auto material=__real_at1HalCreateRasterMaterial(program,state);
+    if(pc_material_pipelines.contains(program))pc_material_pipelines.insert(material);
+    else pc_material_pipelines.erase(material);
+    if(pc_qmap_raster_pipelines.contains(program))pc_qmap_raster_pipelines.insert(material);
+    else pc_qmap_raster_pipelines.erase(material);
+    return material;
 }
 extern "C" void __real_at1HalComputePassDispatchWorkgroups(At1HalComputePass,
         std::uint32_t,std::uint32_t,std::uint32_t);
@@ -598,6 +610,11 @@ void partial_replay_snapshot_pixels() {
     const auto module=at1HalCompileShader(g_device,&shader);
     auto desc=AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
     desc.compute.module=module;desc.compute.entryPoint={"sample",6};
+    const hal_test::NativePipelineLayout owner(g_device,{{
+        hal_test::image_binding(0,At1HalTextureSampleType_UnfilterableFloat),
+        hal_test::image_binding(1,At1HalTextureSampleType_Uint),
+        hal_test::buffer_binding(2,At1HalBufferBindingType_Storage)}});
+    desc.layout=owner.value;
     const auto pipeline=at1HalDeviceCreateComputePipeline(g_device,&desc);
     need(module && pipeline,"compile the replay pixel reader");
     const auto layout=at1HalComputePipelineGetBindGroupLayout(pipeline,0);
@@ -708,6 +725,12 @@ fn pack(x: vec4f) -> u32 {
     const auto module=at1HalCompileShader(g_device,&module_desc);
     auto pipeline_desc=AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
     pipeline_desc.compute.module=module;pipeline_desc.compute.entryPoint={"recycle_check",13};
+    const hal_test::NativePipelineLayout owner(g_device,{{
+        hal_test::image_binding(0,At1HalTextureSampleType_UnfilterableFloat),
+        hal_test::image_binding(1,At1HalTextureSampleType_UnfilterableFloat),
+        hal_test::image_binding(2,At1HalTextureSampleType_Uint),
+        hal_test::buffer_binding(3,At1HalBufferBindingType_Storage)}});
+    pipeline_desc.layout=owner.value;
     const auto pipeline=at1HalDeviceCreateComputePipeline(g_device,&pipeline_desc);
     const auto layout=at1HalComputePipelineGetBindGroupLayout(pipeline,0);
     const auto record=[&](At1HalEncoder encoder,Gen &target,At1HalTextureView frozen) {
@@ -1459,11 +1482,9 @@ int main(int argc,char **argv) try {
         if(fixture=="native-pc-no-indirect")limited_world_caps=LimitedWorldCaps::indirect_feature;
         if(fixture=="native-pc-indirect-minimum")limited_world_caps=LimitedWorldCaps::indirect_minimum;
         namespace pso=hw::world_pso_test;
-        if (fixture=="native-world-pso-serial") return pso::startup(false,false);
-        if (fixture=="native-world-pso-parallel") return pso::startup(true,false);
-        if (fixture=="native-world-pso-serial-retry") return pso::startup(false,true);
-        if (fixture=="native-world-pso-parallel-retry") return pso::startup(true,true);
-        if (fixture=="native-world-pso-diagnostics") return pso::diagnostics();
+        if(fixture=="native-program-closure")return pso::exercise(false);
+        if(fixture=="native-program-immutable-color")return pso::exercise(true);
+        if(fixture=="native-program-init-failure")return pso::required_failure();
     }
     need(init(Mode::primary) && g_pc_scene,"headless renderer initialization");
     if(limited_world_caps!=LimitedWorldCaps::none) {

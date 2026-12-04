@@ -75,7 +75,7 @@ int main(int argc, char **argv) try {
     }
     At1HalBindGroupLayoutDescriptor ld = AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT; ld.entryCount = slots.size(); ld.entries = entries;
     auto layout = at1HalDeviceCreateBindGroupLayout(d, &ld);
-    At1HalPipelineLayoutDescriptor pld = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT; pld.bindGroupLayoutCount = 1; pld.bindGroupLayouts = &layout;
+    At1HalPipelineLayoutDescriptor pld = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT; pld.pushConstantBytes=AT1_HAL_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t); pld.bindGroupLayoutCount = 1; pld.bindGroupLayouts = &layout;
     auto pl = at1HalDeviceCreatePipelineLayout(d, &pld);
     At1HalVertexAttribute attrs[6];
     const At1HalVertexFormat formats[]{At1HalVertexFormat_Float32x2,At1HalVertexFormat_Float32,At1HalVertexFormat_Float32x4,
@@ -91,14 +91,21 @@ int main(int argc, char **argv) try {
     colors[1].format = At1HalTextureFormat_R32Uint;
     At1HalFragmentState fs = AT1_HAL_FRAGMENT_STATE_INIT;
     fs.module = module; fs.entryPoint = At1HalStringView{"fs", 2}; fs.targetCount = std::size(colors); fs.targets = colors;
-    auto constant=AT1_HAL_CONSTANT_ENTRY_INIT;
-    constant.key={"PC_SCENE_RGBA8",14};
-    fs.constantCount=1;fs.constants=&constant;
     At1HalRenderPipelineDescriptor pd = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
     pd.layout = pl; pd.vertex.module = module; pd.vertex.entryPoint = At1HalStringView{"vs", 2};
     pd.vertex.bufferCount = 1; pd.vertex.buffers = &vb; pd.fragment = &fs;
+    pd.nativeRaster=true;
+    const auto program=at1HalDeviceCreateRenderPipeline(d,&pd);
+    check(program,"native raster program creation failed");
     At1HalRenderPipeline pipes[2];
-    for (unsigned i=0; i<2; ++i) { constant.value=i; pipes[i] = at1HalDeviceCreateRenderPipeline(d, &pd); }
+    for(unsigned i=0;i<2;++i) {
+        At1HalRasterMaterialState material{};
+        material.parameters[2]=i;material.parameters[16]=4;
+        material.depthCompare=At1HalCompareFunction_Always;
+        material.colorCount=std::size(colors);material.colors=colors;
+        pipes[i]=at1HalCreateRasterMaterial(program,&material);
+    }
+    at1HalRenderPipelineRelease(program);
     check(pipes[0] && pipes[1] && !errors, "production pipeline creation failed");
     const At1HalExtent3D extent{side,side,1};
     At1HalTextureDescriptor td = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;

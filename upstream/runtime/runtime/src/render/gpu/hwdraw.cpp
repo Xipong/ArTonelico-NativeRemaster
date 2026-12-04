@@ -254,6 +254,7 @@ static_assert(sizeof(Vtx) == 48);
 
 // How one setup (one state of the chip's registers) is drawn by the card.
 enum Factor { kZero, kOne, kSrcA, kInvSrcA, kConst, kInvConst };
+bool g_native_color_state=true;
 struct Look {
     bool ok = false, skip = false, two_pass = false, alpha_out = false, zwrite = false, alpha_two = false;
     const char *why = "";
@@ -476,7 +477,7 @@ bool exact_unit_blend(const std::uint32_t *s, Look &l) {
 enum class BlendSource { screen, world, world_byte_fog };
 unsigned native_attachment_blend(const std::uint32_t *s,Look &l,BlendSource source=BlendSource::screen) {
     constexpr unsigned excluded=128u|1024u|65536u; // DATE/PABE/DIMX
-    if (!l.native_compose || !l.blend || !l.mask || l.storage_depth || s[3]>1 ||
+    if (!g_native_color_state || !l.native_compose || !l.blend || !l.mask || l.storage_depth || s[3]>1 ||
         !(s[0]&2048u) || (s[0]&excluded) || ((s[0]&4u) && source!=BlendSource::world_byte_fog))
         return 0;
     const bool world=source!=BlendSource::screen;
@@ -533,7 +534,7 @@ Look classify(const std::uint32_t *s, bool decodable) {
     Look unused;
     const bool blend_needs_copy=(flags&8u) &&
         (result.ztest || result.zwrite || result.two_pass || !exact_unit_blend(s,unused));
-    const bool compose=!result.ok || result.alpha_two || s[3]>=48 || blend_needs_copy || (flags&(128u|1024u)) ||
+    const bool compose=!g_native_color_state || !result.ok || result.alpha_two || s[3]>=48 || blend_needs_copy || (flags&(128u|1024u)) ||
         format==2 || format==10 || ((flags&512u) && s[6]==0x30);
     if (!compose) return result;
     result=Look{};
@@ -673,7 +674,6 @@ constexpr std::uint64_t world_indirect_storage_bytes=world_indirect_bytes*world_
 // The four World paths mirror WORLD_PATH in hwdraw.wgsl.
 enum class WorldPath : unsigned { field, model, particle, particle_model, none };
 constexpr auto world_path_count=static_cast<unsigned>(WorldPath::none);
-constexpr std::array pipeline_path_names{"field", "model", "particle", "particle_model", "screen"};
 
 struct Gpu {
     Context *ctx = nullptr;
@@ -704,7 +704,7 @@ struct Gpu {
     At1HalPipelineLayout field_pl{};
     At1HalBuffer field_samples{};
     std::array<At1HalRenderPipeline,3> field_pipelines{};
-    bool field_pipeline_attempted{},field_dynamic_meta{};
+    bool field_dynamic_meta{};
     std::uint32_t field_storage_alignment{};
     std::uint32_t raster_view_alignment{};
     At1HalBindGroupLayout field_read_layout{};
@@ -713,7 +713,6 @@ struct Gpu {
     std::array<At1HalRenderPipeline,2> field_write{};
     At1HalBuffer field_results{};
     At1HalBindGroup field_write_group{};
-    bool field_direct_attempted{};
     std::unordered_map<std::uint64_t,At1HalRenderPipeline> pipelines;
     std::array<std::unordered_map<std::uint64_t,At1HalRenderPipeline>,world_path_count> world_pipelines;
     At1HalShaderModule pc_dual_module{};
@@ -754,42 +753,64 @@ void use_gs_source_over(Look &l) {
     l.blend = l.alpha_out = false;
 }
 
-struct PipelineSite {
-    std::uint64_t frame;
-    std::uint32_t command, primitive, setup;
-    std::uint64_t color_resource;
-};
-enum class PipelineUse { Draw, Startup, StartupBatch, Cached };
-
-// Cold native scene PSOs only, not the canonical startup shaders. Follow the
-// launcher-supported hitch log unless the direct runtime override is set.
-// Inventory runs record every unique creation; hitch diagnostics stay bounded.
-bool trace_pipeline_miss(bool startup=false) {
-    enum class Mode { off,bounded,inventory };
-    static const auto mode = [] {
-        const auto *value = std::getenv("PS2_HW_PIPELINE_LOG");
-        if (value && std::strcmp(value,"inventory")==0) return Mode::inventory;
-        return (value ? std::strcmp(value,"1")==0 : ps2::hitch::on()) ? Mode::bounded : Mode::off;
-    }();
-    if (mode!=Mode::bounded) return mode==Mode::inventory;
-    // Cold boot work must not spend the transition's diagnostic budget.
-    static std::atomic<unsigned> startup_remaining{64},draw_remaining{64};
-    auto &remaining=startup ? startup_remaining : draw_remaining;
-    auto n = remaining.load(std::memory_order_relaxed);
-    while (n && !remaining.compare_exchange_weak(n, n - 1, std::memory_order_relaxed)) {}
-    if (!n) return false;
-    if (n == 1) std::fprintf(stderr,"[hw-pipeline] %s budget exhausted after the next miss record\n",
-        startup ? "startup" : "draw");
-    return true;
-}
+enum class PipelineUse { Draw, Program, Cached };
 
 auto &pipeline_cache(WorldPath path) {
     return path==WorldPath::none ? g_gpu.pipelines : g_gpu.world_pipelines[static_cast<unsigned>(path)];
 }
 
+struct RasterProgramKey {
+    At1HalPipelineLayout layout{};
+    At1HalShaderModule vertex{},fragment{};
+    std::string_view vertex_entry,fragment_entry;
+    std::array<At1HalTextureFormat,2> formats{};
+    std::array<std::uint32_t,2> masks{};
+    At1HalTextureFormat depth{};
+    std::uint32_t colors{},streams{};
+    bool operator==(const RasterProgramKey &) const = default;
+};
+struct RasterProgram { RasterProgramKey key; At1HalRenderPipeline pipeline{}; };
+std::vector<RasterProgram> raster_programs;
+using RasterParameters=std::array<std::uint32_t,AT1_HAL_RASTER_PARAMETER_WORDS>;
+
+// A source material is a small immutable value. Only initialization creates
+// Vulkan programs; recording selects a precompiled signature and copies values.
+At1HalRenderPipeline raster_material(At1HalRenderPipelineDescriptor &desc,
+        const RasterParameters &parameters,PipelineUse use) {
+    desc.nativeRaster=true;
+    RasterProgramKey key{.layout=desc.layout,.vertex=desc.vertex.module,
+        .fragment=desc.fragment->module,.vertex_entry=desc.vertex.entryPoint.data,
+        .fragment_entry=desc.fragment->entryPoint.data,
+        .depth=desc.depthStencil ? desc.depthStencil->format : At1HalTextureFormat_Undefined,
+        .colors=std::uint32_t(desc.fragment->targetCount),.streams=std::uint32_t(desc.vertex.bufferCount)};
+    for(unsigned i=0;i<key.colors;++i) {
+        key.formats[i]=desc.fragment->targets[i].format;
+        key.masks[i]=g_native_color_state ? 0u : desc.fragment->targets[i].writeMask;
+    }
+    auto found=std::ranges::find(raster_programs,key,&RasterProgram::key);
+    if(found==raster_programs.end()) {
+        if(use!=PipelineUse::Program)
+            throw std::logic_error("native material has an unprepared program signature");
+        const auto program=memlog::new_rpipe(g_gpu.ctx->device,&desc);
+        if(!program)throw std::runtime_error("Cannot create required native raster program");
+        raster_programs.push_back({key,program});found=std::prev(raster_programs.end());
+    }
+    At1HalRasterMaterialState state{};
+    std::ranges::copy(parameters,state.parameters);
+    if(desc.depthStencil) {
+        state.depthTestEnabled=desc.depthStencil->depthCompare!=At1HalCompareFunction_Undefined;
+        state.depthWriteEnabled=desc.depthStencil->depthWriteEnabled==At1HalOptionalBool_True;
+        state.depthCompare=desc.depthStencil->depthCompare;
+    } else state.depthCompare=At1HalCompareFunction_Always;
+    state.colorCount=desc.fragment->targetCount;state.colors=desc.fragment->targets;
+    const auto material=at1HalCreateRasterMaterial(found->pipeline,&state);
+    if(g_memlog && material)memlog::note(memlog::S.rpipe,material,0);
+    return material;
+}
+
 enum class FieldPipeline { none, gather, color, depth, commit_color, commit_depth };
 At1HalRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_only,
-                                  std::uint64_t key, const PipelineSite *site, PipelineUse use,
+                                  PipelineUse use,
                                   FieldPipeline field = FieldPipeline::none,WorldPath path=WorldPath::none) {
     Context &c = *g_gpu.ctx;
     const bool world=path!=WorldPath::none;
@@ -834,37 +855,17 @@ At1HalRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_o
     ds.format = At1HalTextureFormat_Depth32Float;
     ds.depthWriteEnabled = write_depth ? At1HalOptionalBool_True : At1HalOptionalBool_False;
     ds.depthCompare = (l.native_compose && !l.hardware_z) || l.ztest == 0 ? At1HalCompareFunction_Always : l.ztest == 1 ? At1HalCompareFunction_GreaterEqual : At1HalCompareFunction_Greater;
-    At1HalConstantEntry k[11];
-    for (auto &e : k) e = AT1_HAL_CONSTANT_ENTRY_INIT;
-    k[0].key = sv("DEPTH_ONLY");
-    k[0].value = depth_only ? 1.0 : 0.0;
-    k[1].key = sv("ALPHA_ONLY");
-    k[1].value = alpha_only ? 1.0 : 0.0;
-    // BMODE 2 / 3 = the shader computes the product floor / ceil(Cs * C) itself; BMODE 1 = the colour is moved down by whole levels so that the
-    // card's rounding to nearest comes out as the chip's cutting down. BMODE 4 computes the full GS source-over
-    // against a snapshot; the color attachment blend is disabled for that draw.
-    const bool colour_draw = !depth_only && !alpha_only && g_round > 0.0f;
-    const bool shifted = colour_draw && l.blend && !l.premul && l.src >= kSrcA;
-    k[2].key = sv("BMODE");
-    k[2].value = l.direct_color ? 6.0 : l.native_compose ? 5.0 : !colour_draw ? 0.0 : l.gs_source_over ? 4.0 : l.premul == 1 ? 2.0 : l.premul == 2 ? 3.0 : shifted ? 1.0 : 0.0;
-    k[3].key = sv("BFAC");
-    k[3].value = l.fix ? 1.0 : 0.0;
-    k[4].key = sv("BINV");
-    k[4].value = (l.src == kInvSrcA || l.src == kInvConst) ? 1.0 : 0.0;
-    At1HalConstantEntry rk = AT1_HAL_CONSTANT_ENTRY_INIT;
-    rk.key = sv("RND");
-    rk.value = static_cast<double>(g_round);
-    k[5] = rk;
-    k[6].key = sv("PC_SCENE_RGBA8");
-    k[6].value = l.scene_rgba8 ? 1.0 : 0.0;
-    k[7].key = sv("PABE_PASS");
-    k[7].value = l.pabe_pass;
-    k[8].key = sv("STORAGE_DEPTH");
-    k[8].value = l.storage_depth;
-    k[9].key = sv("FUSED_AFAIL");
-    k[9].value = l.fused_afail;
-    k[10].key = sv("HARDWARE_Z");
-    k[10].value = l.hardware_z;
+    RasterParameters parameters{};
+    parameters[0]=alpha_only;parameters[1]=l.pabe_pass;parameters[2]=l.scene_rgba8;
+    const bool colour_draw=!depth_only && !alpha_only && g_round>0.0f;
+    const bool shifted=colour_draw && l.blend && !l.premul && l.src>=kSrcA;
+    parameters[3]=l.direct_color ? 6u : l.native_compose ? 5u : !colour_draw ? 0u :
+        l.gs_source_over ? 4u : l.premul==1 ? 2u : l.premul==2 ? 3u : shifted ? 1u : 0u;
+    parameters[4]=l.fix;parameters[5]=l.src==kInvSrcA || l.src==kInvConst;
+    parameters[6]=std::bit_cast<std::uint32_t>(g_round);
+    parameters[7]=depth_only;parameters[8]=l.storage_depth;
+    parameters[9]=l.fused_afail;parameters[10]=l.hardware_z;
+    parameters[16]=unsigned(path);
     At1HalFragmentState fs = AT1_HAL_FRAGMENT_STATE_INIT;
     fs.module = g_gpu.render_module;
     // Color-only passes must not export an integer-depth value. In particular,
@@ -876,8 +877,7 @@ At1HalRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_o
         (fragment_depth ? "fs_color_depth" : "fs_color");
     if (l.reads_fork_alpha) fragment="fs_ct24_fork";
     fs.entryPoint = sv(fragment);
-    fs.constantCount = l.reads_fork_alpha ? 0u : std::size(k);
-    fs.constants = l.reads_fork_alpha ? nullptr : k;
+
     fs.targetCount = l.live_exact_depth ? 1u : std::size(targets);
     fs.targets = targets;
     At1HalRenderPipelineDescriptor d = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
@@ -886,12 +886,7 @@ At1HalRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_o
     d.vertex.entryPoint = sv(l.reads_fork_alpha ? "vs_ct24_fork" : l.sloped_depth ? "vs_depth" : "vs");
     d.vertex.bufferCount = 1;
     d.vertex.buffers = &vbl;
-    At1HalConstantEntry world_path=AT1_HAL_CONSTANT_ENTRY_INIT;
     if (world) {
-        world_path.key=sv("WORLD_PATH");
-        world_path.value=static_cast<unsigned>(path);
-        d.vertex.constantCount=1;
-        d.vertex.constants=&world_path;
         d.vertex.entryPoint=sv("vs_world");
         d.vertex.bufferCount=1;
         d.vertex.buffers=&vbl;
@@ -925,47 +920,19 @@ At1HalRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_o
         ds.depthWriteEnabled=depth ? At1HalOptionalBool_True : At1HalOptionalBool_False;
         ds.depthCompare=At1HalCompareFunction_Always;
         d.depthStencil=gather ? nullptr : &ds;
-        return memlog::new_rpipe(c.device,&d);
+        parameters={};parameters[16]=4;
+        return raster_material(d,parameters,PipelineUse::Program);
     }
-    const bool trace = trace_pipeline_miss(use!=PipelineUse::Draw && !site);
-    const auto frame = site && site->frame ? site->frame : tail_trace::source_frame;
-    const bool count_miss = use == PipelineUse::Draw && tail_trace::includes(frame);
-    using Clock = std::chrono::steady_clock;
-    const auto mark = [trace, count_miss] { return (trace || count_miss) ? Clock::now() : Clock::time_point{}; };
-    const auto start = mark();
-    const auto pipeline = [&] {
-        const hitch_history::Scope compile("render-pipeline-miss", "window", frame, key, static_cast<unsigned>(path));
-        return memlog::new_rpipe(c.device, &d);
-    }();
-    const auto created = mark();
-    if (count_miss) {
-        tail_trace::event("scene-pipeline-miss", frame, key, pipeline != nullptr, start, created);
-        if (world) tail_trace::event("scene-pipeline-world-path", frame, key, static_cast<unsigned>(path), start, created);
-    }
-    if (trace) {
-        const auto ms = [](auto duration) { return std::chrono::duration<double, std::milli>(duration).count(); };
-        const PipelineSite s = site ? *site : PipelineSite{};
-        const char *phase = use != PipelineUse::Draw ? "startup" : site ? "admit" : "encode";
-        std::fprintf(stderr, "[hw-pipeline] site=%s frame=%llu command=%u primitive=%u setup=%u color=%llu key=0x%08llx "
-                     "entry=%s depth=%u alpha=%u bmode=%.0f rgba8=%u pabe=%u world_path=%s "
-                     "create_ms=%.3f result=%s\n",
-                     phase, static_cast<unsigned long long>(s.frame), s.command, s.primitive, s.setup, static_cast<unsigned long long>(s.color_resource), static_cast<unsigned long long>(key),
-                     fragment, unsigned(depth_only), unsigned(alpha_only), k[2].value,
-                     unsigned(l.scene_rgba8), l.pabe_pass, pipeline_path_names[static_cast<unsigned>(path)],
-                     ms(created - start), pipeline ? "ok" : "failed");
-    }
-    return pipeline;
+    return raster_material(d,parameters,use);
 }
 
-At1HalRenderPipeline pipeline_for(const Look &l, bool depth_only, bool alpha_only, const PipelineSite *site = nullptr,
+At1HalRenderPipeline pipeline_for(const Look &l, bool depth_only, bool alpha_only,
                                 PipelineUse use=PipelineUse::Draw,WorldPath path=WorldPath::none) {
     const auto key = pipe_key(l, depth_only, alpha_only);
     auto &pipelines = pipeline_cache(path);
     if (const auto it = pipelines.find(key); it != pipelines.end()) return it->second;
-    if (use==PipelineUse::Cached) return nullptr;
-    const auto pipeline = build_pipeline(l, depth_only, alpha_only, key, site, use, FieldPipeline::none, path);
-    // An optional startup failure must not foreclose the normal draw attempt.
-    if (pipeline || use == PipelineUse::Draw) pipelines.emplace(key, pipeline);
+    const auto pipeline = build_pipeline(l, depth_only, alpha_only, use, FieldPipeline::none, path);
+    if (pipeline) pipelines.emplace(key, pipeline);
     return pipeline;
 }
 
@@ -1040,11 +1007,7 @@ At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         bool indirect=false,bool raster_depth=false) {
     const auto key=pc_pipeline_key(material,pass,path,replacement,raster_depth)|(std::uint64_t(indirect)<<27);
     if(const auto found=g_gpu.pc_pipelines.find(key);found!=g_gpu.pc_pipelines.end())return found->second;
-    if(use==PipelineUse::Cached)return nullptr;
-    const auto frame=tail_trace::source_frame;
-    const hitch_history::Scope compile("world-pipeline-miss", "window", frame, key, static_cast<unsigned>(path));
-    const bool log=trace_pipeline_miss(use!=PipelineUse::Draw),trace=tail_trace::includes(frame);
-    const auto begin=log || trace ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
+
     const auto module=pass.dual_source ? pc_dual_module() : g_gpu.render_module;
     if(!module)return nullptr;
     auto blend=AT1_HAL_BLEND_STATE_INIT;
@@ -1064,21 +1027,19 @@ At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     depth.depthWriteEnabled=pass.depth_write ? At1HalOptionalBool_True : At1HalOptionalBool_False;
     depth.depthCompare=material.depth==pc_material::DepthCompare::greater ? At1HalCompareFunction_Greater :
         material.depth==pc_material::DepthCompare::greater_equal ? At1HalCompareFunction_GreaterEqual : At1HalCompareFunction_Always;
-    const At1HalConstantEntry constants[]{
-        {sv("PC_MATERIAL"),1.0},
-        {sv("PC_COVERAGE"),double(pass.gate)},
-        {sv("PC_EXACT_TEXEL_FILTER"),double(material.exact_texel_filter)},
-        {sv("PC_PREMULTIPLY"),pass.alpha_only ? 0.0 : double(material.premultiply)},
-        {sv("PC_FACTOR_ALPHA"),double(material.uses_alpha_factor() && !pass.alpha_only && !pass.dual_source)},
-        {sv("PC_SCENE_RGBA8"),double(replacement)},
-    };
+    RasterParameters parameters{};
+    parameters[2]=replacement;parameters[11]=1;parameters[12]=unsigned(pass.gate);
+    parameters[13]=material.exact_texel_filter;
+    parameters[14]=pass.alpha_only ? 0u : unsigned(material.premultiply);
+    parameters[15]=material.uses_alpha_factor() && !pass.alpha_only && !pass.dual_source;
+    parameters[16]=unsigned(path);
     auto fragment=AT1_HAL_FRAGMENT_STATE_INIT;
     fragment.module=module;
     fragment.entryPoint=sv(raster_depth ?
         (pass.dual_source ? "fs_pc_dual_raster_depth" : "fs_pc_raster_depth") :
         (pass.dual_source ? "fs_pc_dual" : "fs_pc_material"));
     fragment.targetCount=1;fragment.targets=&color;
-    fragment.constantCount=std::size(constants);fragment.constants=constants;
+
     auto index=AT1_HAL_VERTEX_ATTRIBUTE_INIT;
     index.format=At1HalVertexFormat_Uint32;index.shaderLocation=0;
     auto candidate=index;
@@ -1094,25 +1055,12 @@ At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     desc.vertex.module=module;
     desc.vertex.entryPoint=sv(raster_depth ? "vs_world_raster_depth" : indirect ? "vs_world_indirect" : "vs_world");
     desc.vertex.bufferCount=indirect ? 2 : 1;desc.vertex.buffers=vertices.data();
-    const At1HalConstantEntry vertex_constants[]{
-        {sv("WORLD_PATH"),double(path)},
-    };
-    desc.vertex.constantCount=std::size(vertex_constants);
-    desc.vertex.constants=vertex_constants;
     desc.primitive.topology=At1HalPrimitiveTopology_TriangleList;
     desc.primitive.cullMode=At1HalCullMode_None;desc.primitive.frontFace=At1HalFrontFace_CCW;
     desc.depthStencil=&depth;desc.fragment=&fragment;
-    const auto result=memlog::new_rpipe(g_gpu.ctx->device,&desc);
-    if(result)g_gpu.pc_pipelines.emplace(key,result);
-    if(log || trace) {
-        const auto end=tail_trace::Clock::now();
-        if(trace)tail_trace::event("scene-native-pipeline-miss",frame,key,result!=nullptr,begin,end);
-        if(log)std::fprintf(stderr,"[hw-native-pipeline] frame=%llu key=0x%llx path=%s coverage=%u dual=%u create_ms=%.3f result=%s site=%s\n",
-            static_cast<unsigned long long>(frame),static_cast<unsigned long long>(key),
-            pipeline_path_names[static_cast<unsigned>(path)],unsigned(pass.gate),unsigned(pass.dual_source),
-            std::chrono::duration<double,std::milli>(end-begin).count(),result ? "ok" : "failed",
-            use==PipelineUse::Draw ? "draw" : "startup");
-    }
+    const auto result=raster_material(desc,parameters,use);
+    if(result && use!=PipelineUse::Program)g_gpu.pc_pipelines.emplace(key,result);
+
     return result;
 }
 
@@ -1193,10 +1141,8 @@ public:
     }
 };
 
-bool field_pipelines_ok() {
+bool prepare_field_pipelines() {
     auto &g=g_gpu;
-    if (g.field_pipeline_attempted) return g.field_samples!=nullptr;
-    g.field_pipeline_attempted=true;
     auto &c=*g.ctx;
     auto l=AT1_HAL_LIMITS_INIT;
     if (at1HalDeviceGetLimits(c.device,&l)!=At1HalStatus_Success ||
@@ -1218,11 +1164,11 @@ bool field_pipelines_ok() {
     samples.binding=1; samples.buffer.type=At1HalBufferBindingType_Storage;
     g.field_layout=make_layout(c,{meta,samples});
     const At1HalBindGroupLayout groups[]{g.render_layout,g.field_layout};
-    auto pd=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    auto pd=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.pushConstantBytes=AT1_HAL_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
     pd.bindGroupLayoutCount=std::size(groups); pd.bindGroupLayouts=groups;
     if (g.field_layout) g.field_pl=at1HalDeviceCreatePipelineLayout(c.device,&pd);
     if (g.field_pl) for (unsigned i=0;i<g.field_pipelines.size();++i)
-        g.field_pipelines[i]=build_pipeline({},false,false,0,nullptr,PipelineUse::Draw,static_cast<FieldPipeline>(i+1));
+        g.field_pipelines[i]=build_pipeline({},false,false,PipelineUse::Draw,static_cast<FieldPipeline>(i+1));
     if (std::ranges::all_of(g.field_pipelines,[](auto p) { return p!=nullptr; })) {
         g.field_samples=make_buffer(c,field_sample_bytes,At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst);
     }
@@ -1233,15 +1179,13 @@ bool field_pipelines_ok() {
     return false;
 }
 
-bool field_direct_ok() {
+bool prepare_field_resolve() {
     static const bool snapshot=[] {
         const auto *v=std::getenv("AT1_FIELD_SNAPSHOT_RESOLVE_QA");
         return v && std::string_view(v)=="1";
     }();
     auto &g=g_gpu;
     if (snapshot || !g.field_samples) return false;
-    if (g.field_direct_attempted) return g.field_write_group!=nullptr;
-    g.field_direct_attempted=true;
     auto &c=*g.ctx;
     auto color=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT, depth=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
     color.binding=9; depth.binding=10;
@@ -1257,7 +1201,7 @@ bool field_direct_ok() {
     const auto write=make_layout(c,{result});
     const auto layout=[&](At1HalBindGroupLayout first) {
         const At1HalBindGroupLayout layouts[]{first,g.field_layout};
-        auto d=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+        auto d=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;d.pushConstantBytes=AT1_HAL_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
         d.bindGroupLayoutCount=std::size(layouts); d.bindGroupLayouts=layouts;
         return first ? at1HalDeviceCreatePipelineLayout(c.device,&d) : nullptr;
     };
@@ -1270,8 +1214,8 @@ bool field_direct_ok() {
         at1HalPipelineLayoutRelease(compute);
     }
     if (g.field_write_pl) {
-        g.field_write[0]=build_pipeline({},false,false,0,nullptr,PipelineUse::Draw,FieldPipeline::commit_color);
-        g.field_write[1]=build_pipeline({},false,false,0,nullptr,PipelineUse::Draw,FieldPipeline::commit_depth);
+        g.field_write[0]=build_pipeline({},false,false,PipelineUse::Draw,FieldPipeline::commit_color);
+        g.field_write[1]=build_pipeline({},false,false,PipelineUse::Draw,FieldPipeline::commit_depth);
     }
     if (write && g.field_resolve && g.field_write[0] && g.field_write[1]) {
         g.field_results=make_buffer(c,field_sample_bytes,At1HalBufferUsage_Storage);
@@ -1320,6 +1264,7 @@ bool build_layouts(Context &c) {
     const auto pipeline_layout = [&](std::initializer_list<At1HalBindGroupLayout> ls) {
         std::vector<At1HalBindGroupLayout> v(ls);
         At1HalPipelineLayoutDescriptor d = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+        d.pushConstantBytes=AT1_HAL_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
         d.bindGroupLayoutCount = v.size();
         d.bindGroupLayouts = v.data();
         return at1HalDeviceCreatePipelineLayout(c.device, &d);
@@ -3480,11 +3425,11 @@ bool decodable_of(const std::uint32_t *s) {
     return inside(mu, s[18], tw) && inside(mv, s[19], th);
 }
 
-bool pipelines_ok(const Look &l, const PipelineSite &site) {
-    return pipeline_for(l, false, false, &site) &&
-        (l.pabe_pass != 1 || pipeline_for(pabe_unblended(l), false, false, &site)) &&
-        (!l.two_pass || pipeline_for(l, true, false, &site)) &&
-        (!l.alpha_two || pipeline_for(l, false, true, &site));
+bool pipelines_ok(const Look &l) {
+    return pipeline_for(l, false, false) &&
+        (l.pabe_pass != 1 || pipeline_for(pabe_unblended(l), false, false)) &&
+        (!l.two_pass || pipeline_for(l, true, false)) &&
+        (!l.alpha_two || pipeline_for(l, false, true));
 }
 
 void scene_refuse(const char *reason) {
@@ -3860,7 +3805,7 @@ static void make_scene_canvas_pipeline(Context &ctx) {
     if (!g_gpu.scene_canvas_layout) return;
 
     const At1HalBindGroupLayout groups[] = {ctx.layout, g_gpu.scene_canvas_layout};
-    auto layout_desc = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    auto layout_desc = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;layout_desc.pushConstantBytes=AT1_HAL_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
     layout_desc.bindGroupLayoutCount = std::size(groups);
     layout_desc.bindGroupLayouts = groups;
     const auto layout = at1HalDeviceCreatePipelineLayout(ctx.device, &layout_desc);
@@ -3896,7 +3841,7 @@ static void make_scene_canvas_pipeline(Context &ctx) {
         header.buffer.type=At1HalBufferBindingType_Uniform;
         auto replay=make_layout(ctx,{src,ink,dst,header});
         const auto make=[&](std::span<const At1HalBindGroupLayout> groups,const char *entry) {
-            auto pd=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+            auto pd=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.pushConstantBytes=AT1_HAL_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
             pd.bindGroupLayoutCount=groups.size();pd.bindGroupLayouts=groups.data();
             const auto pl=at1HalDeviceCreatePipelineLayout(ctx.device,&pd);
             if (!pl) return At1HalComputePipeline{};
@@ -3922,183 +3867,37 @@ static void make_scene_canvas_pipeline(Context &ctx) {
     if (!ctx.startup_canvas_module) at1HalShaderModuleRelease(module);
 }
 
-// Optional cold-key replay uses the material key and vertex path recorded
-// in the frame trace. Bare keys retain the ordinary GS path.
-static bool warm_pipeline_key(std::uint64_t key, Look &l, bool &depth_only, bool &alpha_only) {
-    l.ok=true;
-    l.blend=(key&1u)!=0;
-    l.src=(key>>1)&7u; l.dst=(key>>4)&7u; l.op=(key>>7)&3u;
-    l.ztest=(key>>9)&3u; l.zwrite=(key&(1u<<11))!=0;
-    l.mask=(key>>12)&15u; l.two_pass=(key&(1u<<16))!=0;
-    depth_only=(key&(1u<<17))!=0; alpha_only=(key&(1u<<18))!=0;
-    l.direct_color=(key&(1u<<19))!=0;
-    l.premul=(key>>20)&3u; l.fix=(key&(1u<<22))!=0;
-    l.scene_rgba8=(key&(1u<<23))!=0; l.pabe_pass=(key>>24)&3u;
-    l.gs_source_over=(key&(1u<<26))!=0; l.storage_depth=(key&(1u<<27))!=0;
-    l.sloped_depth=(key&(1u<<28))!=0; l.native_compose=(key&(1u<<29))!=0;
-    l.fused_afail=(key&(1u<<30))!=0;
-    l.hardware_z=(key&(1u<<31))!=0;
-    l.live_exact_depth=(key&(1ull<<32))!=0;
-    l.reads_fork_alpha=(key&(1ull<<33))!=0;
-    return l.src<=kInvConst && l.dst<=kInvConst && l.op<=2 && l.ztest<=2 && l.premul<=2 &&
-        (!l.hardware_z || (l.native_compose && (l.sloped_depth || !l.zwrite) && l.ztest && !l.storage_depth &&
-                          !l.pabe_pass && !l.gs_source_over && !alpha_only)) &&
-        (!l.direct_color || l.native_compose) &&
-        (!l.live_exact_depth || (l.native_compose && l.ztest && !l.hardware_z && !l.storage_depth && !l.fused_afail)) &&
-        (!l.fused_afail || (l.native_compose && !l.direct_color && l.zwrite && l.ztest && !l.two_pass && !l.storage_depth &&
-                           !l.pabe_pass && !l.gs_source_over && !depth_only && !alpha_only)) &&
-        (!l.reads_fork_alpha || (!depth_only && !alpha_only &&
-          key==pipe_key(fork_alpha_look(),false,false))) &&
-        l.pabe_pass<=2 && !(depth_only && alpha_only) && pipe_key(l,depth_only,alpha_only)==key;
-}
-
-#include "scene_pipeline_inventory.inc"
-
-// The native material key contains every immutable PSO input. Numeric
-// opacity/alpha-test references remain parameters of the normal draw.
-static bool warm_pc_pipeline(std::uint64_t key) {
-    pc_material::Material material;
-    material.source=pc_material::Factor(key&7u);
-    material.destination=pc_material::Factor((key>>3)&7u);
-    material.operation=pc_material::Operation((key>>6)&3u);
-    material.depth=pc_material::DepthCompare((key>>8)&3u);
-    material.premultiply=pc_material::Premultiply((key>>20)&3u);
-    material.exact_texel_filter=key&(1u<<28);
-    const pc_material::CoveragePass pass{pc_material::Gate((key>>10)&7u),static_cast<std::uint8_t>((key>>13)&15u),
-        bool(key&(1u<<17)),bool(key&(1u<<18)),bool(key&(1u<<19))};
-    const auto path=WorldPath((key>>24)&7u);
-    const bool replacement=key&(1u<<23),indirect=key&(1u<<27),raster_depth=key&(1u<<29);
-    if (path>=WorldPath::none || material.source>pc_material::Factor::inverse_constant ||
-        material.destination>pc_material::Factor::inverse_constant || material.operation>pc_material::Operation::reverse_subtract ||
-        material.depth>pc_material::DepthCompare::greater || material.premultiply>pc_material::Premultiply::inverse_weight ||
-        pass.gate>pc_material::Gate::all_filtered || (pass.dual_source && !g_gpu.pc_dual_source) ||
-        (indirect && !g_gpu.world_indirect) ||
-        (raster_depth && (indirect || path!=WorldPath::field || !qmap_raster_depth_qa())) ||
-        (pc_pipeline_key(material,pass,path,replacement,raster_depth)|(std::uint64_t(indirect)<<27))!=key)
-        return false;
-    return pc_pipeline_for(material,pass,path,replacement,PipelineUse::Startup,indirect,raster_depth)!=nullptr;
-}
-
-static void prepare_native_scene_pipelines() {
+// Finite shader/attachment signatures, derived from the renderer's semantic
+// states. Material numbers, fades, gates and texture replacements are values.
+static void prepare_scene_pipelines() {
     const auto start=std::chrono::steady_clock::now();
-    // A material program is shared by field geometry, actors and particles.
-    // The recorded inventory used to warm only the vertex paths reached by
-    // its sample scene, leaving the same material cold on the first battle
-    // actor. Prepare each real vertex program before source publication starts.
-    // Direct draws are required even when the device supports indirect: an
-    // ordered multi-pass material cannot be submitted as a single indirect run.
-    std::vector<std::uint64_t> keys;
-    keys.reserve(observed_pc_pipelines.size()*world_path_count*2);
-    for (const auto observed:observed_pc_pipelines) {
-        if (observed&(1ull<<29)) { keys.push_back(observed);continue; } // field-only raster depth
-        for (unsigned path=0;path<world_path_count;++path) {
-            const auto key=(observed&~(7ull<<24))|(std::uint64_t(path)<<24);
-            keys.push_back(key&~(1ull<<27));
-            if (g_gpu.world_indirect && (key&(1ull<<27))) keys.push_back(key);
-        }
+    raster_programs.reserve(160);
+    for(const auto path:{WorldPath::none,WorldPath::field})
+    for(const bool sloped:{false,true})for(const bool hardware:{false,true})
+    for(const bool storage:{false,true})for(const bool exact:{false,true})
+    for(const bool write:{false,true})for(const bool depth:{false,true})
+    for(const bool alpha:{false,true})for(const unsigned mask:{0u,7u,8u,15u}) {
+        if(depth && alpha)continue;
+        Look look;look.ok=true;look.native_compose=true;
+        look.sloped_depth=sloped;look.hardware_z=hardware;look.storage_depth=storage;
+        look.live_exact_depth=exact;look.zwrite=write;look.mask=mask;
+        const auto material=build_pipeline(look,depth,alpha,PipelineUse::Program,FieldPipeline::none,path);
+        if(material)memlog::del_rpipe(material);
     }
-    std::sort(keys.begin(),keys.end());
-    keys.erase(std::unique(keys.begin(),keys.end()),keys.end());
-    std::size_t ready=0;
-    for (const auto key:keys) ready+=warm_pc_pipeline(key);
-    std::fprintf(stderr,"[hw-native-pipeline-startup] requested=%zu ready=%zu ms=%.2f\n",
-        keys.size(),ready,
+    const auto fork=build_pipeline(fork_alpha_look(),false,false,PipelineUse::Program);
+    if(fork)memlog::del_rpipe(fork);
+    std::fprintf(stderr,"[native-programs] exact=%zu ms=%.2f\n",raster_programs.size(),
         std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
 }
-
-static void prepare_scene_pipelines(bool parallel) {
-    struct Job { Look look; bool depth_only, alpha_only; WorldPath path; std::uint64_t key; };
-    constexpr std::size_t requested_keys=32;
-    constexpr std::size_t profile_capacity=observed_scene_pipelines.size()+requested_keys;
-    std::array<Job,profile_capacity> jobs{};
-    std::size_t count = 0;
-    const auto add = [&](const Look &look, WorldPath path, bool depth_only, bool alpha_only=false) {
-        if (count==jobs.size()) return;
-        const auto key = pipe_key(look, depth_only, alpha_only);
-        if (pipeline_cache(path).contains(key) || std::any_of(jobs.begin(), jobs.begin() + count,
-                [path, key](const Job &j) { return j.path == path && j.key == key; })) return;
-        jobs[count++] = {look, depth_only, alpha_only, path, key};
-    };
-    const auto report_world_job = [](const Job &job, bool ready) {
-        if (job.path==WorldPath::none) return;
-        std::fprintf(stderr, "[hw-world-pipeline-startup] world_path=%s key=0x%08llx result=%s\n",
-                     pipeline_path_names[static_cast<unsigned>(job.path)],
-                     static_cast<unsigned long long>(job.key), ready ? "ready" : "failed");
-    };
-    for (const auto &[path,key]:observed_scene_pipelines) {
-        Look look;
-        bool depth_only=false,alpha_only=false;
-        if (warm_pipeline_key(key,look,depth_only,alpha_only)) add(look,path,depth_only,alpha_only);
-    }
-    if (const auto *extra=std::getenv("AT1_RENDER_WARM_KEYS")) {
-        std::string_view keys(extra);
-        auto remaining=requested_keys;
-        while (!keys.empty() && remaining-- && count<jobs.size()) {
-            const auto comma=keys.find(',');
-            auto token=keys.substr(0,comma);
-            std::optional<WorldPath> path = WorldPath::none;
-            if (const auto colon=token.find(':'); colon!=token.npos) {
-                const auto name=token.substr(0,colon);
-                const auto it=std::ranges::find(pipeline_path_names,name);
-                if (it!=pipeline_path_names.end()) path=static_cast<WorldPath>(it-pipeline_path_names.begin());
-                else path.reset();
-                token.remove_prefix(colon+1);
-            }
-            int base=10;
-            if (token.starts_with("0x")) { token.remove_prefix(2);base=16; }
-            std::uint64_t key{};
-            const auto [end,error]=std::from_chars(token.data(),token.data()+token.size(),key,base);
-            Look look;
-            bool depth_only=false,alpha_only=false;
-            if (path && error==std::errc{} && end==token.data()+token.size() &&
-                warm_pipeline_key(key,look,depth_only,alpha_only))
-                add(look,*path,depth_only,alpha_only);
-            if (comma==keys.npos) break;
-            keys.remove_prefix(comma+1);
-        }
-    }
-    if (parallel && count > 1) {
-        struct Results {
-            std::array<At1HalRenderPipeline, profile_capacity> handles{};
-            ~Results() { for (auto p : handles) if (p) memlog::del_rpipe(p); }
-        } results;
-        std::atomic<std::size_t> next{0};
-        const auto compile = [&] {
-            for (auto i = next.fetch_add(1, std::memory_order_relaxed); i < count;
-                 i = next.fetch_add(1, std::memory_order_relaxed)) {
-                const auto &j = jobs[i];
-                results.handles[i] = build_pipeline(j.look, j.depth_only, j.alpha_only, j.key, nullptr,
-                                                    PipelineUse::StartupBatch, FieldPipeline::none, j.path);
-            }
-        };
-        const auto start = std::chrono::steady_clock::now();
-        unsigned threads = 1;
-        std::array<std::thread, 3> workers;
-        for (auto &t : workers) {
-            try { t = std::thread(compile); ++threads; }
-            catch (const std::system_error &) { break; }
-        }
-        compile();
-        for (auto &t : workers) if (t.joinable()) t.join();
-        std::size_t prepared{};
-        for (std::size_t i = 0; i < count; ++i) {
-            const auto &job = jobs[i];
-            auto &pipeline = results.handles[i];
-            if (pipeline && pipeline_cache(job.path).emplace(job.key, pipeline).second) {
-                pipeline = nullptr;
-                ++prepared;
-            }
-            report_world_job(job, pipeline_cache(job.path).contains(job.key));
-        }
-        std::fprintf(stderr, "[hw-pipeline-startup] batch=%zu workers=%u ms=%.2f prepared=%zu\n",
-            count, threads, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(),
-            prepared);
-        return;
-    }
-    for (std::size_t i = 0; i < count; ++i) {
-        const auto &job = jobs[i];
-        const auto handle = pipeline_for(job.look, job.depth_only, job.alpha_only, nullptr, PipelineUse::Startup, job.path);
-        report_world_job(job, handle!=nullptr);
+static void prepare_native_scene_pipelines() {
+    if(!g_native_color_state)return;
+    if(g_gpu.pc_dual_source && !pc_dual_module())throw std::runtime_error("Cannot compile native dual-source program");
+    for(const bool dual:{false,true})for(const bool indirect:{false,true})for(const bool raster_depth:{false,true}) {
+        if((dual && !g_gpu.pc_dual_source) || (indirect && (!g_gpu.world_indirect || raster_depth)))continue;
+        pc_material::Material material;
+        pc_material::CoveragePass pass;pass.color_mask=15;pass.dual_source=dual;
+        const auto value=pc_pipeline_for(material,pass,WorldPath::field,false,PipelineUse::Program,indirect,raster_depth);
+        if(value)memlog::del_rpipe(value);
     }
 }
 
@@ -4121,7 +3920,8 @@ static bool init_scene(Context &ctx) {
     // this call; never leave its handle or address-table span in live state.
     LV.ctx.startup_canvas_module=nullptr;
     g_gpu.ctx = &LV.ctx;
-    g_gpu.pc_dual_source=at1HalDeviceHasFeature(ctx.device,At1HalFeatureName_DualSourceBlending);
+    g_native_color_state=at1HalDeviceHasFeature(ctx.device,At1HalFeatureName_DynamicColorState);
+    g_gpu.pc_dual_source=g_native_color_state && at1HalDeviceHasFeature(ctx.device,At1HalFeatureName_DualSourceBlending);
     // The indirect layout adds candidates, poses and cameras to the four
     // vertex storage buffers used by direct World draws. Keep the direct
     // route when those optional descriptors or their dynamic offset do not fit.
@@ -4151,6 +3951,13 @@ static bool init_scene(Context &ctx) {
         group.layout=g_gpu.world_indirect_output;group.entryCount=1;group.entries=&entry;
         g_gpu.world_indirect_output_group=memlog::new_group(ctx.device,&group);
         if (!g_gpu.world_indirect_output_group) return false;
+    }
+    {
+        auto descriptor=AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+        descriptor.label=sv("native source UV value");descriptor.layout=g_gpu.world_uv_pl;
+        descriptor.compute.module=g_gpu.render_module;descriptor.compute.entryPoint=sv("resolve_world_uv");
+        g_gpu.world_uv_pipeline=at1HalDeviceCreateComputePipeline(ctx.device,&descriptor);
+        if(!g_gpu.world_uv_pipeline)throw std::runtime_error("Cannot create native UV value pipeline");
     }
     if (!native_depth_sync.initialize(ctx.device)) return false;
     const auto *force_snapshot=std::getenv("AT1_AUTHORED_DEPTH_SNAPSHOT_QA");
@@ -4196,7 +4003,7 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
     if (!target) return;
 
     const At1HalBindGroupLayout groups[]{g_gpu.world_layout,g_gpu.world_camera_layout,target};
-    auto layout_desc=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    auto layout_desc=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;layout_desc.pushConstantBytes=AT1_HAL_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
     layout_desc.bindGroupLayoutCount=std::size(groups);
     layout_desc.bindGroupLayouts=groups;
     const auto layout=at1HalDeviceCreatePipelineLayout(ctx.device,&layout_desc);
@@ -4244,8 +4051,6 @@ fn fs_map_ordered(raw: VOut) -> @builtin(frag_depth) f32 {
     const auto entry=sv("fs_map_ordered");
     const auto module=layout ? at1HalCompileOrderedFragmentShader(ctx.device,&shader,entry) : nullptr;
     if (module) {
-        const At1HalConstantEntry world_path{sv("WORLD_PATH"),double(WorldPath::model)};
-        const At1HalConstantEntry compose{sv("BMODE"),5.0};
         auto attribute=AT1_HAL_VERTEX_ATTRIBUTE_INIT;
         attribute.format=At1HalVertexFormat_Uint32;
         auto vertex=AT1_HAL_VERTEX_BUFFER_LAYOUT_INIT;
@@ -4256,8 +4061,6 @@ fn fs_map_ordered(raw: VOut) -> @builtin(frag_depth) f32 {
         auto fragment=AT1_HAL_FRAGMENT_STATE_INIT;
         fragment.module=module;
         fragment.entryPoint=entry;
-        fragment.constantCount=1;
-        fragment.constants=&compose;
         auto z=AT1_HAL_DEPTH_STENCIL_STATE_INIT;
         z.format=At1HalTextureFormat_Depth32Float;
         z.depthWriteEnabled=At1HalOptionalBool_True;
@@ -4269,8 +4072,6 @@ fn fs_map_ordered(raw: VOut) -> @builtin(frag_depth) f32 {
         desc.vertex.entryPoint=sv("vs_world");
         desc.vertex.bufferCount=1;
         desc.vertex.buffers=&vertex;
-        desc.vertex.constantCount=1;
-        desc.vertex.constants=&world_path;
         desc.primitive.topology=At1HalPrimitiveTopology_TriangleList;
         desc.primitive.cullMode=At1HalCullMode_None;
         desc.primitive.frontFace=At1HalFrontFace_CCW;
@@ -4278,7 +4079,8 @@ fn fs_map_ordered(raw: VOut) -> @builtin(frag_depth) f32 {
         desc.multisample.count=1;
         desc.multisample.mask=0xffffffffu;
         desc.fragment=&fragment;
-        g_gpu.map_ordered_pipeline=memlog::new_rpipe(ctx.device,&desc);
+        RasterParameters parameters{};parameters[3]=5;parameters[16]=unsigned(WorldPath::model);
+        g_gpu.map_ordered_pipeline=raster_material(desc,parameters,PipelineUse::Program);
         at1HalShaderModuleRelease(module);
     }
     if (layout) at1HalPipelineLayoutRelease(layout);
@@ -4291,23 +4093,18 @@ fn fs_map_ordered(raw: VOut) -> @builtin(frag_depth) f32 {
 
 bool scene_init(Context &ctx) {
     if (!init_scene(ctx)) return false;
-    live::surface_resampler.prepare_capture(ctx.device);
-    // The Vulkan startup owner opts into parallel creation after checking
-    // device capabilities; frame recording does not compile optional work.
-    const bool parallel = ctx.parallel_material_startup && std::thread::hardware_concurrency() >= 4 &&
-        os::env("AT1_SERIAL_MATERIAL_STARTUP") != "1";
-    prepare_scene_pipelines(parallel);
+    live::surface_resampler.prepare(ctx.device);
+    // Every shader/attachment program exists before source publication.
+    prepare_scene_pipelines();
     prepare_native_scene_pipelines();
     prepare_map_ordered_pipeline(ctx);
     if (field_capture_enabled()) {
         // Screen effects retain their ordered destination fold. Prepare
         // its fixed variants on the device owner without recording work.
         const auto start=std::chrono::steady_clock::now();
-        const bool capture=field_pipelines_ok();
-        const bool direct=capture && field_direct_ok();
-        // Optional preparation must not swallow the normal live attempt.
-        if (!capture) g_gpu.field_pipeline_attempted=false;
-        if (!direct) g_gpu.field_direct_attempted=false;
+        const bool capture=prepare_field_pipelines();
+        const bool direct=capture && prepare_field_resolve();
+        if(!capture || !direct)return false;
         std::fprintf(stderr,"[hw-field-startup] capture=%u direct=%u ms=%.3f\n",
             unsigned(capture),unsigned(direct),
             std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
@@ -4585,8 +4382,7 @@ LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32
         // the op's bounds, including transparent/CT24 cases. Each dispatch
         // precedes a copy of exactly that origin-zero rectangle; capacity
         // reserved for future larger canvases is never read.
-        td.usage = At1HalTextureUsage_StorageBinding | At1HalTextureUsage_CopySrc |
-                   At1HalTextureUsage_ScratchWriteBeforeRead;
+        td.usage = At1HalTextureUsage_StorageBinding | At1HalTextureUsage_CopySrc ;
         const auto scratch = memlog::new_texture(ctx.device, &td);
         const auto view = scratch ? at1HalTextureCreateView(scratch, nullptr) : nullptr;
         if (!view) {
@@ -5142,21 +4938,21 @@ void scene_restore_surfaces() {
 }
 
 namespace {
-// These allocations are immutable after Unmap. Queue order cannot change a
+// These Upload allocations are immutable after publication. Queue order cannot change a
 // retained frame's geometry, even when the same resource ID is revised later.
 template<class T>
 live::SceneBuffer resident_buffer(std::span<const T> bytes,At1HalBufferUsage usage,const char *label="world material") {
     auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
     desc.label=sv(label);
     desc.size=std::max<std::size_t>(16,bytes.size_bytes());
-    desc.usage=usage; desc.mappedAtCreation=true;
+    desc.usage=usage; desc.memory=At1HalMemory_Upload;
     auto buffer=live::SceneBuffer(memlog::new_buffer(live::LV.ctx.device,&desc),memlog::del_buffer);
     if (!buffer) throw std::runtime_error("Cannot allocate resident world resource");
-    auto *mapped=at1HalBufferGetMappedRange(buffer.get(),0,desc.size);
+    auto *mapped=at1HalBufferHostPointer(buffer.get());
     if (!mapped) throw std::runtime_error("Cannot initialize resident world resource");
     std::memset(mapped,0,desc.size);
     std::memcpy(mapped,bytes.data(),bytes.size_bytes());
-    at1HalBufferUnmap(buffer.get());
+    if(!at1HalBufferFlush(buffer.get(),0,desc.size))throw std::runtime_error("Cannot publish resident world resource");
     return buffer;
 }
 
@@ -5758,7 +5554,7 @@ void scene_world_draw(const SceneWorldDraw &draw) {
             (a==b || (c==2u && (setup[9]&255u)==0u)));
         const auto blend_source=mesh->byte_fog ? BlendSource::world_byte_fog : BlendSource::world;
         words[51]=native_attachment_blend(setup,look,blend_source);
-        if (!words[51] && look.native_compose && setup[3]<=1 && !(setup[0]&128u)) {
+        if (g_native_color_state && !words[51] && look.native_compose && setup[3]<=1 && !(setup[0]&128u)) {
             // Source-only color and whole-byte FBMSK can use the native
             // attachment mask independently of the depth path. CT24 never
             // writes physical alpha. CT32 RGB_ONLY conditionally preserves it.
@@ -6206,7 +6002,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         const bool snapshot = feedback || copy_destination;
         if (bank_copy) emit(false); // unlike self feedback, no copy needed
 
-        if (!pipelines_ok(l, {b.frame, LV.at, i, r[0], b.color_resource})) return fail("pipeline unavailable");
+        if (!pipelines_ok(l)) return fail("pipeline unavailable");
 
         if (!sc[2] || !sc[3]) continue;
         const bool full_surface = (r[1]&3u)==1 && scene_full_x_scissor(s[10]) &&
@@ -7473,7 +7269,7 @@ struct FieldBatch {
     At1HalTextureView input_color{},input_depth{};
     bool direct{};
     bool bind_live(At1HalTextureView color,At1HalTextureView depth) {
-        if (!field_direct_ok()) return false;
+        if (!bool(g_gpu.field_write_group)) return false;
         if (live_inputs && color==input_color && depth==input_depth) return true;
         if (live_inputs) memlog::del_group(std::exchange(live_inputs,nullptr));
         At1HalBindGroupEntry e[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
@@ -7882,13 +7678,7 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1HalEncoder encoder,
     result->value=own_world_uv_slice(world_uv_values[result->arena].reserve(LV.ctx.device));
     const auto operation=world_uv_operations.upload(LV.ctx.device,
         {expression.vertex,unsigned(expression.kind),unsigned(result->value.slice.offset/16),0});
-    if(!g_gpu.world_uv_pipeline) {
-        auto descriptor=AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
-        descriptor.label=sv("native source UV value");descriptor.layout=g_gpu.world_uv_pl;
-        descriptor.compute.module=g_gpu.render_module;descriptor.compute.entryPoint=sv("resolve_world_uv");
-        g_gpu.world_uv_pipeline=at1HalDeviceCreateComputePipeline(LV.ctx.device,&descriptor);
-        if(!g_gpu.world_uv_pipeline)throw std::runtime_error("Cannot create native UV value pipeline");
-    }
+
     if(!mesh.uv_bindings)mesh.uv_bindings=std::make_shared<SceneBindings>();
     SceneBindingKey input{};input.arena=mesh.storage.get();input.view=pose.slice.buffer;
     input.program=parameters.slice.buffer;
@@ -8076,10 +7866,10 @@ struct RasterPipelines {
 
 RasterPipelines prepare_raster_pipelines(const Look &look,WorldPath path=WorldPath::none,PipelineUse use=PipelineUse::Draw) {
     return {
-        pipeline_for(look,false,false,nullptr,use,path),
-        look.two_pass ? pipeline_for(look,true,false,nullptr,use,path) : nullptr,
-        look.alpha_two ? pipeline_for(look,false,true,nullptr,use,path) : nullptr,
-        look.pabe_pass==1 ? pipeline_for(pabe_unblended(look),false,false,nullptr,use,path) : nullptr,
+        pipeline_for(look,false,false,use,path),
+        look.two_pass ? pipeline_for(look,true,false,use,path) : nullptr,
+        look.alpha_two ? pipeline_for(look,false,true,use,path) : nullptr,
+        look.pabe_pass==1 ? pipeline_for(pabe_unblended(look),false,false,use,path) : nullptr,
     };
 }
 
@@ -9222,7 +9012,7 @@ void reset_world_preparation(WorldInstance &node) {
 
 bool world_pipelines_ready(const Look &look,WorldPath path) {
     const auto cached=[&](const Look &state,bool depth=false,bool alpha=false) {
-        return pipeline_for(state,depth,alpha,nullptr,PipelineUse::Cached,path)!=nullptr;
+        return pipeline_for(state,depth,alpha,PipelineUse::Cached,path)!=nullptr;
     };
     return cached(look) && (!look.two_pass || cached(look,true)) &&
         (!look.alpha_two || cached(look,false,true)) &&
@@ -9296,7 +9086,7 @@ bool world_uses_pc_material(const pc_material::Material &material,const SceneDep
         std::uint32_t mask) {
     // An empty pass layout cannot observe the incoming depth. It stays empty
     // even after a writer changed the target's raw depth comparison domain.
-    return material.hardware() && (!material.pass_count || !material.uses_depth() ||
+    return g_native_color_state && material.hardware() && (!material.pass_count || !material.uses_depth() ||
         (mask<=0xffffffu && depth.supports_native_compare(mask)));
 }
 
@@ -9448,6 +9238,7 @@ bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
 // endpoints use only one gate. Prepare the material's possible pass layouts
 // on the source turn; recording an optional image must remain cache-only.
 bool prepare_world_coverage(const WorldInstance &node,const WorldInstance &right) {
+    if(!g_native_color_state)return true;
     const auto &owner=*node.material;
     const auto &raster=owner.authored;
     if (!raster.tests_opacity()) return true;
@@ -9842,14 +9633,14 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         auto mode=look;
         mode.fused_afail=true;
         mode.two_pass=false;
-        if (const auto pipeline=pipeline_for(mode,false,false,nullptr,PipelineUse::Draw,path)) {
+        if (const auto pipeline=pipeline_for(mode,false,false,PipelineUse::Draw,path)) {
             prepare(pipeline,mode,false,false,0,step);
             fused=true;
         }
     }
     if (!fused) {
         if (split_draws(look)) record_split_shapes(run,look,0,prepare,path,use);
-        else prepare(pipeline_for(look,false,false,nullptr,use,path),look,false,false,0,step);
+        else prepare(pipeline_for(look,false,false,use,path),look,false,false,0,step);
     }
     if (!valid) return false;
     bool hit=false;
@@ -10083,7 +9874,7 @@ bool OrderedSceneFrame::prepare_source(At1HalEncoder encoder) const noexcept try
         const std::array<float,4> view{float(logical_w),float(logical_h),float(height),0};
         candidate->view=upload_scene_range(device,encoder,std::as_bytes(std::span(view)),At1HalBufferUsage_Uniform);
         if(!candidate->vertices || !candidate->setups || !candidate->view)return false;
-        if(field_capture_enabled() && field_pipelines_ok() && g_gpu.field_storage_alignment) {
+        if(field_capture_enabled() && bool(g_gpu.field_samples) && g_gpu.field_storage_alignment) {
             candidate->fields=plan_held_fields(actions,candidate->bounds,field);
             if(!candidate->fields.empty()) {
                 std::vector<std::uint32_t> words;
@@ -11268,7 +11059,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                             admitted=members; admitted_pixels=pixels; admitted_bounds=bounds;
                         }
                     }
-                    if (admitted && field_pipelines_ok()) try {
+                    if (admitted && bool(g_gpu.field_samples)) try {
                         meta[0]=admitted;
                         meta[4]=admitted_bounds.x; meta[5]=admitted_bounds.y;
                         meta[6]=admitted_bounds.w; meta[7]=admitted_bounds.h;
@@ -12169,6 +11960,8 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
         cache.clear();
     };
     pipelines(g_gpu.pipelines); pipelines(g_gpu.pc_pipelines);
+    for(auto &program:raster_programs)release(program.pipeline,memlog::del_rpipe);
+    raster_programs.clear();
     for (auto &cache:g_gpu.world_pipelines) pipelines(cache);
     for (auto &pipeline:g_gpu.field_pipelines) release(pipeline,memlog::del_rpipe);
     for (auto &pipeline:g_gpu.field_write) release(pipeline,memlog::del_rpipe);

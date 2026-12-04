@@ -143,7 +143,7 @@ physical display timing from the separate uninstrumented run.
 - `submission-index` и `wait-for-submission` связывают отправку с ожиданием
   того же fence по индексу `a` и поколению очереди `b`. `acquire` и
   `present` показывают границы вызова HAL. Событие показа Windows берите из ETW.
-- `render-pipeline-miss` и `world-pipeline-miss` включают создание pipeline.
+- `[native-programs]` измеряет создание конечного набора Vulkan-программ до первого кадра. Материалы кадров используют готовые программы.
   Поля `a` и `b` содержат ключ и путь геометрии. Для разделения работы
   приложения и драйвера используйте CPU stacks из отдельной записи WPR.
 
@@ -274,7 +274,6 @@ The trace records EE World lease waits of 50 microseconds or longer.
 | `scene-world-material-direct-draws` | native material direct draws | destination effect direct draws |
 | `scene-world-effect-copy` | ordered effect snapshot copies | bytes |
 | `scene-world-depth-snapshot` | World exact-Z copy commands | World requests covered by an existing exact snapshot |
-| `scene-pipeline-miss` | exact PSO key | success |
 | `scene-native-pipeline-miss` | native blend/coverage/depth PSO key | success |
 | `scene-depth-export` | pure D32 export (1) or preserve-high-bits export (0) | pixels |
 | `scene-pipeline-validation` | same key | blocking poll count |
@@ -341,11 +340,10 @@ request an ordered snapshot. The `scene-destination-copy` and
 `scene-exact-z-copy` counters count Screen copies, and
 `scene-world-effect-copy` counts World copies.
 
-An optional startup `AT1_RENDER_WARM_KEYS` comma-separated list of up to
-32 entries isolates a PSO cold miss from ongoing work. Bare decimal or hex
-keys select the screen cache, also named explicitly with `screen:`. For World, pair the key with its recorded path,
-for example `field:0x30017a03`.
-Keep ordinary cold and warmed traces separate.
+`native-program-closure` and `native-program-immutable-color` verify that
+previously unseen material values never request driver compilation after
+startup. Program creation time is reported by `[native-programs]`; measure it
+separately from source recording and GPU execution.
 
 Set `AT1_GPU_FRONTIER_TRACE=FIRST:LAST` and leave `AT1_RENDER_TAIL_TRACE`
 unset to profile dense CLUT and native draws. The renderer records a source
