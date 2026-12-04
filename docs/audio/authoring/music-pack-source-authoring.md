@@ -12,8 +12,7 @@ python3 tools/music_pack_source_index.py --game-data "/path/to/PLAYER/game-data"
 The report maps 121 original ADX filenames to the exact campaign stream member
 IDs, rates and frame counts. It includes loop points for 104 cues and the
 original 99-entry Music Hall mapping. It verifies the boot ELF and the original
-stream table. It reads the ADX headers and, with `--disc`, checks the CRCs of
-accessed AT1PAK blocks. It exports metadata only.
+stream table. It reads ADX headers from installed tracks or their original extents in the ISO. It exports metadata only.
 
 ## Prepare your replacements
 
