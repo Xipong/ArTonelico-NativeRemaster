@@ -163,3 +163,9 @@ namespace ps2::iop::spu2 {void output_discontinuity(){++fixture::input_timeline_
 namespace ps2 {
 bool memory_card_image(std::vector<std::uint8_t>&, bool) { return false; }
 }
+
+// No sequenced audio is playing in the synthetic save/load machine.
+namespace ps2::at1_sequence_source {
+void reset() {}
+void source_state(ps2::state::Stream&) {}
+}

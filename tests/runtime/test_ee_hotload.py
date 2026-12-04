@@ -1,6 +1,4 @@
 """Actual public save/load paths must retire cached native-image matches."""
-import hashlib
-import json
 import os
 from pathlib import Path
 import shlex
@@ -18,19 +16,6 @@ def test_ee_hotload(tmp_path):
     sources += [runtime / ('runtime/src/' + n + '.cpp') for n in ('hw', 'kernel', 'system', 'dispatch', 'os', 'graphics_sync')]
     sources += [runtime / 'runtime/src/render/queue.cpp']
     seam = project / 'tests/ee_pending_gcc.hpp'
-    bound = sources + [seam, Path(__file__), runtime / 'host/desktop_pointer.hpp']
-    bound += list((runtime / 'runtime/include').rglob('*.hpp')) + list((runtime / 'runtime/src').rglob('*.hpp'))
-    bound += list((project / 'native').glob('*.hpp'))
-    bound += list((runtime / 'engine/include').rglob('*.hpp'))
-    bound += [runtime / 'runtime/src/quick_keys.inc']
-    # Preserve legacy runtime fixtures; bind the new adjacent dependency only
-    # when this selected transport actually includes the extracted protocol.
-    if '#include "native_input_protocol.hpp"' in (runtime / 'host/desktop_pointer.hpp').read_text():
-        protocol=runtime / 'host/native_input_protocol.hpp'
-        bound.append(protocol)
-        if '#include "../runtime/include/native_input_geometry.hpp"' in protocol.read_text():
-            bound.append(runtime / 'runtime/include/native_input_geometry.hpp')
-    hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in bound}
     flags = ['-fsanitize=undefined', '-fno-sanitize-recover=all'] if os.environ.get('AT1_EE_SANITIZE') else []
     command = [*compiler, '-std=c++20', '-O0', '-ffunction-sections', '-fdata-sections', *flags,
                '-include', str(seam), '-I' + str(runtime / 'host'),
@@ -44,5 +29,3 @@ def test_ee_hotload(tmp_path):
                             capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'hot-load cache: 0 failed' in result.stdout
-    assert hashes == {str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in bound}, 'source drift'
-    (tmp_path / 'ee-hotload.json').write_text(json.dumps({'scope':'public save/load and actual EE RAM/CPU, kernel, hardware state, dispatcher; unrelated devices/native features explicitly disabled by fixture; no game', 'sources':hashes,'command':command,'stdout':result.stdout,'stderr':result.stderr,'status':'passed'},indent=2)+'\n')

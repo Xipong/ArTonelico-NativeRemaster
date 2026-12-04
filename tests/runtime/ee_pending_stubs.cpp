@@ -17,15 +17,16 @@ void invalidate_window_instances() { std::abort(); }
 bool has_code(std::uint32_t) { return false; }
 namespace renderer {
 void reset() {}
-std::uint64_t read_privileged(std::uint32_t) { std::abort(); }
-void write_privileged(std::uint32_t, std::uint64_t) { std::abort(); }
+void reset_source_surfaces() { std::abort(); }
 }
-namespace graphics_sync { void reset() {} }
+namespace iop { void run(std::uint64_t) {} }
+namespace at1_event_vm { void discard_thread(int) {} }
 namespace vif { void reset() {} }
-namespace vu { void reset() {} }
+namespace vu { void reset() {} void code_changed() {} }
 namespace dmac { void reset() {} }
 namespace ipu { void reset() {} }
 namespace sif {
+void pump() {}
 std::int32_t dma_stat(std::uint32_t) { std::abort(); }
 std::uint32_t set_dma(std::uint32_t, std::uint32_t) { std::abort(); }
 void packet_processed() { std::abort(); }
