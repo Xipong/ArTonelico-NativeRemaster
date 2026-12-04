@@ -160,7 +160,7 @@ struct VisualOwners {
         if(!state || state->time!=source.time || !state->camera ||
            state->camera->sample(INT64_MAX).sample!=source.sample)
             state=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
-                source.time,{},{},field_camera::visual_lease(source)});
+                source.time,{},{},field_camera::visual_lease(source),field_camera::visual_updates(source)});
         return state;
     }
     void publish(scene_source::WorldDraw &source,scene_source::VisualTime time) {
@@ -174,7 +174,7 @@ struct VisualOwners {
         const auto view=camera(source.source.camera)->camera;
         if(!entry.state || entry.state->object!=curve || entry.state->camera!=view)
             entry.state=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
-                time,curve,{},view});
+                time,curve,{},view,field_camera::visual_updates(source.source.camera)});
         if(source.visual)source.placement_visual=entry.state;
         else source.visual=entry.state;
     }
@@ -186,7 +186,7 @@ struct VisualOwners {
         if(!entry.state || entry.frame!=frame || entry.state->camera!=view_state->camera) {
             const auto time=visual_time();
             entry.state=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
-                time,{},entry.owner.publish(pose,time),view_state->camera});
+                time,{},entry.owner.publish(pose,time),view_state->camera,view_state->camera_updates});
             entry.frame=frame;
         }
         return entry.state;

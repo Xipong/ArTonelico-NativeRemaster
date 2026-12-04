@@ -68,6 +68,7 @@ struct WorldAnimationBinding {
     bool operator==(const WorldAnimationBinding &) const = default;
 };
 struct VisualWorldState;
+class VisualWorldChannel;
 
 struct Camera {
     std::uint64_t identity{};   // high32: render context (+960 picking); low32: source camera
@@ -395,6 +396,9 @@ struct WorldDraw {
     // Explicit simulation membership event. An unset value means the owner
     // predates this observation, such as a world restored from a checkpoint.
     VisualTime birth_time{};
+    // A native simulation owner can publish coefficients without issuing a
+    // raster draw. Existing resource instances retain this typed channel.
+    std::shared_ptr<const VisualWorldChannel> visual_updates{};
 };
 inline void apply_actor_pose(WorldDraw &draw,const WorldActorPose &pose) noexcept {
     draw.source.anchor=pose.anchor;

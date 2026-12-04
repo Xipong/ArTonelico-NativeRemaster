@@ -19,6 +19,19 @@ using scene_source::WorldDraw;
 
 inline constexpr std::int64_t tick_ns=scene_source::nominal_tick_ns;
 
+// The producer replaces an immutable coefficient lease. The render owner
+// acquires it once for a sample; it never observes mutable guest storage.
+template<class Value> class CoefficientChannel {
+    std::atomic<std::shared_ptr<const Value>> current_;
+public:
+    void publish(std::shared_ptr<const Value> value) noexcept {
+        current_.store(std::move(value),std::memory_order_release);
+    }
+    std::shared_ptr<const Value> lease() const noexcept {
+        return current_.load(std::memory_order_acquire);
+    }
+};
+
 inline bool ordered(VisualTime a,VisualTime b) noexcept {
     return a.epoch && a.epoch==b.epoch && a.time_ns>=0 && b.time_ns>a.time_ns;
 }
@@ -172,17 +185,21 @@ class CameraOwner {
     Camera last_{},previous_{};
     CoefficientHistory<CameraSegment> history_;
     std::shared_ptr<const CameraCurve> curve_;
+    std::shared_ptr<CoefficientChannel<CameraCurve>> updates_;
 public:
     const std::shared_ptr<const CameraCurve> &publish(Camera camera,bool cut=false) {
         if(curve_ && camera==last_ && !cut)return curve_;
         if(camera.time!=last_.time)previous_=last_;
         history_.append(std::make_shared<const CameraSegment>(previous_,camera,cut));
         curve_=std::make_shared<const CameraCurve>(history_.view());
+        if(!updates_)updates_=std::make_shared<CoefficientChannel<CameraCurve>>();
+        updates_->publish(curve_);
         last_=std::move(camera);
         return curve_;
     }
-    void reset() noexcept {last_={};previous_={};history_.reset();curve_.reset();}
+    void reset() noexcept {last_={};previous_={};history_.reset();curve_.reset();updates_.reset();}
     const std::shared_ptr<const CameraCurve> &current() const noexcept {return curve_;}
+    std::shared_ptr<const CoefficientChannel<CameraCurve>> updates() const noexcept {return updates_;}
 };
 
 struct ObjectValues {
@@ -368,16 +385,30 @@ struct VisualWorldState {
     std::shared_ptr<const visual_state::ObjectCurve> object;
     std::shared_ptr<const visual_state::ActorCurve> actor;
     std::shared_ptr<const visual_state::CameraCurve> camera;
+    std::shared_ptr<const visual_state::CoefficientChannel<visual_state::CameraCurve>> camera_updates{};
 };
+class VisualWorldChannel : public visual_state::CoefficientChannel<VisualWorldState> {};
 }
 
 namespace ps2::visual_state {
 inline void evaluate_into(WorldDraw &draw,VisualTime time) {
-    for(const auto &state:{draw.visual,draw.placement_visual}) {
+    const auto primary=draw.visual_updates ? draw.visual_updates->lease() : draw.visual;
+    bool has_camera=false;
+    for(const auto &state:{primary,draw.placement_visual}) {
         if(!state || (time.epoch && state->time.epoch!=time.epoch))continue;
         if(state->object)state->object->sample(draw,time.time_ns);
         if(state->actor)state->actor->sample(draw,time.time_ns);
-        if(state->camera)draw.source.camera=state->camera->sample(time.time_ns);
+        // The native camera owner takes precedence over a generic placement
+        // channel's older camera observation. A reset cannot change epochs
+        // underneath an already retained scene.
+        auto camera=state->camera;
+        if(state->camera_updates) {
+            const auto current=state->camera_updates->lease();
+            if(current && current->epoch()==state->time.epoch)camera=current;
+        }
+        if(!has_camera && camera) {
+            draw.source.camera=camera->sample(time.time_ns);has_camera=true;
+        }
     }
     if(draw.animation) {
         Matrix normal;

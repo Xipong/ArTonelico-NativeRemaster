@@ -27,6 +27,7 @@ struct Lifetime {
     std::uint32_t rotation{};
     bool has_rotation{};
     visual_state::ObjectOwner visual;
+    std::shared_ptr<scene_source::VisualWorldChannel> updates;
 };
 struct Lifetimes {
     std::uint64_t epoch{};
@@ -148,7 +149,24 @@ void source_parameters(Lifetime &life,const binding::PoolSlot &slot) {
     const auto u0=std::bit_cast<std::int32_t>(ld32(record+96)),v0=std::bit_cast<std::int32_t>(ld32(record+100));
     const auto u1=std::bit_cast<std::int32_t>(ld32(record+104)),v1=std::bit_cast<std::int32_t>(ld32(record+108));
     draw.uv_transform={float(u1-u0)/16.f,float(v1-v0)/16.f,float(u0)/16.f,float(v0)/16.f};
+    draw.image_source={std::uint64_t{0xadeae0}+std::uint64_t(ld16(record+8))*320,0,0};
     draw.tint=0;for(unsigned i=0;i<4;++i)draw.tint|=(ld32(record+64+4*i)&255u)<<(8*i);
+}
+void publish_motion(Lifetime &life) {
+    auto &draw=life.draw;
+    const scene_source::VisualTime time{scene_source::visual_epoch,
+        scene_source::source_time_ns(ps2::now(),kEeClock)};
+    // The projector supplies fog later, but all actual particle dynamics are
+    // already authored here. They continue to update when draw culling skips
+    // the packet writer. The generic fog channel remains independently owned.
+    const auto curve=life.visual.publish(draw,time,false,life.source_frame+1,
+        visual_state::ObjectCurve::all&~visual_state::ObjectCurve::fog);
+    const auto view=field_camera::visual_lease(draw.source.camera);
+    if(!draw.visual || draw.visual->object!=curve || draw.visual->camera!=view)
+        draw.visual=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
+            time,curve,{},view,field_camera::visual_updates(draw.source.camera)});
+    if(!life.updates)life.updates=std::make_shared<scene_source::VisualWorldChannel>();
+    life.updates->publish(draw.visual);draw.visual_updates=life.updates;
 }
 Lifetime &prepared(Cpu &c) {
     const auto sp=c.r[29].w[0],record=c.r[17].w[0];
@@ -160,6 +178,7 @@ Lifetime &prepared(Cpu &c) {
     if(!life.draw.geometry || life.source_frame!=frame_count())source_pose(life,*slot);
     source_parameters(life,*slot);
     life.draw.fog=float((c.r[19].w[0]>>4)&255u);
+    if(!life.draw.visual)publish_motion(life); // a checkpoint can resume inside the source writer
     return life;
 }
 }
@@ -192,7 +211,8 @@ void retain_position(const Cpu &cpu) {
     // or screen-space reconstruction. The original sort/cull still follows.
     for(unsigned i=0;i<3;++i)st32(slot->record+160+4*i,ld32(slot->record+32+4*i));
     st32(slot->record+172,slot->pool);
-    auto &life=lifetime(*slot);source_pose(life,*slot);
+    auto &life=lifetime(*slot);source_pose(life,*slot);source_parameters(life,*slot);
+    publish_motion(life);
 }
 void camera_model(const Cpu &cpu) {
     current_lifetimes();const auto model=read<Matrix>(cpu.r[4].w[0]);
@@ -211,6 +231,7 @@ void prepare(Cpu &c) {
     auto &life=lifetime(*slot);
     if(!life.draw.geometry || life.source_frame!=frame_count())source_pose(life,*slot);
     source_parameters(life,*slot);life.draw.fog=float((c.r[19].w[0]>>4)&255u);
+    if(!life.draw.visual)publish_motion(life);
     if(!scene_source::valid(life.draw))throw std::runtime_error("Invalid persistent particle source");
     st64(c.r[29].w[0],phase_cookie|slot->record);
 }
@@ -222,13 +243,11 @@ void complete(Cpu &c) {
     draw.tex0=ld64(descriptor+32);
     draw.image_source={descriptor,0,0};
     draw.palette_source=at1_texture_manager::palette_source(static_cast<unsigned>(descriptor),*draw.tex0);
-    const scene_source::VisualTime time{scene_source::visual_epoch,
-        scene_source::source_time_ns(ps2::now(),kEeClock)};
-    const auto curve=life.visual.publish(draw,time,false,life.source_frame+1);
     const auto view=field_camera::visual_lease(draw.source.camera);
-    if(!draw.visual || draw.visual->object!=curve || draw.visual->camera!=view)
+    if(draw.visual->camera!=view)
         draw.visual=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
-            time,curve,{},view});
+            draw.visual->time,draw.visual->object,{},view,field_camera::visual_updates(draw.source.camera)});
+    life.updates->publish(draw.visual);
     const auto submit=at1_geometry::world_submit.load(std::memory_order_acquire);
     if(!submit || !submit(c,writer,draw))throw std::runtime_error("Persistent particle publication failed");
     st64(c.r[29].w[0],0);

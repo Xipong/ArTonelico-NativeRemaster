@@ -326,6 +326,13 @@ inline std::shared_ptr<const visual_state::CameraCurve> visual_lease(const scene
     // slot. Its value remains a valid constant camera, with no newer curve.
     return std::make_shared<const visual_state::CameraCurve>(camera,camera,true);
 }
+inline std::shared_ptr<const visual_state::CoefficientChannel<visual_state::CameraCurve>>
+visual_updates(const scene_source::Camera &camera) noexcept {
+    for(const auto &publication:cameras)
+        if(publication.camera.identity==camera.identity && publication.camera.generation==camera.generation &&
+           publication.camera.sample==camera.sample)return publication.visual.updates();
+    return {};
+}
 inline const std::shared_ptr<const scene_source::Camera> *hold_matrices_lease(
     unsigned context,const scene_source::Matrix &view,const scene_source::Matrix &projection) {
     auto *publication=hold_matrix_publication(context,view,projection);

@@ -44,6 +44,22 @@ int main() {
     assert(source_time_ns(UINT64_MAX,294912000)==-1);
     assert(source_time_ns(1,0)==-1);
 
+    // A native camera update reaches a retained resource without another
+    // raster publication. The sampled lease is immutable and epoch scoped.
+    visual_state::CameraOwner moving_camera;
+    auto retained_view=object(0);
+    moving_camera.publish(retained_view.source.camera);
+    retained_view.visual=std::make_shared<const VisualWorldState>(VisualWorldState{
+        {1,0},{},{},moving_camera.current(),moving_camera.updates()});
+    retained_view.placement_visual=std::make_shared<const VisualWorldState>(VisualWorldState{
+        {1,0},{},{},moving_camera.current()});
+    moving_camera.publish(camera(16'666'666,2));
+    close(visual_state::evaluate(retained_view,8'333'333).source.camera.eye[0],.5);
+    close(retained_view.visual->camera->sample(8'333'333).eye[0],0);
+    auto reset_camera=camera(33'333'333,3);reset_camera.time.epoch=2;
+    moving_camera.publish(reset_camera,true);
+    close(visual_state::evaluate(retained_view,8'333'333).source.camera.eye[0],0);
+
     // Independent output rates sample the same owner timeline. Neither a
     // draw ordinal nor a source-frame pair participates in this operation.
     for(unsigned rate:{60,73,90,117,144,165,170,240}) {

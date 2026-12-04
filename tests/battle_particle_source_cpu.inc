@@ -16,6 +16,7 @@ constexpr unsigned camera=0xc26870;
 constexpr std::uint64_t texture=0x20059705dd30b740;
 std::uint64_t frame=42;
 std::uint64_t frame_count(){return frame;}
+std::uint64_t now(){return frame*(kEeClock/60);}
 std::uint32_t observed_cos{};
 unsigned material_calls{},texture_calls{},palette_calls{},flushes{},submissions{},retirements{},terminal_materials{};
 bool native_case{},yielding_palette{},advance_palette_request{};
@@ -181,6 +182,29 @@ int main(int argc,char **argv){try {
         const auto unchanged=native_draw();check(unchanged.instance==value.instance && unchanged.geometry==value.geometry);
         ++poses;
     }
+    // The real source projector runs even when its later cull omits the
+    // packet writer. A turn at that omitted tick must remain in the native
+    // trajectory instead of joining only two rendered endpoint positions.
+    st32(actor+24,0);real(actor+16,.29f);
+    ++frame;real(actor+32,0);source_tick();
+    const auto first=native_draw();
+    const auto first_time=world::source_time_ns(now(),kEeClock);
+    ++frame;real(actor+32,12);source_tick();
+    const auto middle_time=world::source_time_ns(now(),kEeClock);
+    // Deliberately skip native_particle for this simulated tick.
+    check(first.visual_updates && std::abs(visual_state::evaluate(first,middle_time).source.anchor[0]-12)<.0001f);
+    check(std::abs(visual_state::evaluate(first,first_time+(middle_time-first_time)/2).source.anchor[0]-6)<.0001f);
+    auto old_numeric=first;first.visual->object->sample(old_numeric,middle_time);
+    check(old_numeric.source.anchor[0]==0); // publication leases remain immutable
+    ++frame;real(actor+32,0);source_tick();
+    const auto final=native_draw();
+    const auto final_time=world::source_time_ns(now(),kEeClock);
+    const auto sample=[&](std::int64_t time){return visual_state::evaluate(final,time).source.anchor[0];};
+    check(std::abs(sample(first_time))<.0001f && std::abs(sample(middle_time)-12)<.0001f);
+    check(std::abs(sample(first_time+(middle_time-first_time)/2)-6)<.0001f);
+    check(std::abs(sample(middle_time+(final_time-middle_time)/2)-6)<.0001f);
+    check(std::abs(sample(final_time))<.0001f);
+    check(visual_state::evaluate(first,final_time).source.anchor[0]==0);
     // Both the completed palette bank and image identity belong to this draw.
     // A completed palette callback can already request the next bank, while
     // relocating TEX0 must not change the source object or an older draw.
@@ -205,6 +229,7 @@ int main(int argc,char **argv){try {
     st32(stack+48,metadata);st32(stack+32,matrix+1536);st32(stack+20,1);st16(matrix+1542,30);
     spawn_particle(spawn);check(ld32(counter)==30 && ld16(actor+10)==0 && ld32(actor+172)==0 && retirements);
     source_tick();const auto reused=native_draw();check(reused.instance!=old && reused.geometry==strip);
+    check(reused.birth_time==world::VisualTime{world::visual_epoch,world::source_time_ns(now(),kEeClock)});
     Cpu clear{};clear.budget=100000;set32(clear.r[4],pool);set32(clear.r[31],0x777770);
     clear_particles(clear);check(retirements>=2 && ld32(counter)==0);
     std::cout<<poses<<" exact retail particle poses; "<<checks<<" source/callback/dirty/lifetime/save-resume checks passed\n";
