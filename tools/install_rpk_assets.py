@@ -212,7 +212,7 @@ class InstalledRpk:
                 if member.read(1):
                     raise ValueError(f'installed RPK member grew: {name}')
             files.append(_file_record(name, size, sha) | {'offset': at})
-        self._hash_gap(digest, logical_hash, gap_at, self._gap_ends[-1])
+        self._hash_gap(digest, logical_hash, gap_at, COMPAT_BYTES)
         if digest.hexdigest() != ARCHIVE_SHA256:
             raise ValueError('installed RPK files do not reconstruct the retail archive digest')
         return _receipt(files)
