@@ -60,11 +60,18 @@ int main() {
     std::vector<PointerDispatch> pending;
     bridge.set_event_sink([&](const PointerDispatch &value){pending.push_back(value);});
     bridge.click_window(20,960,540,scene,31,false);check(pending.size()==1);
-    check(pending.back().space==PointerSpace::source_scene);
     surface.space=PointerSpace::native_canvas;bridge.publish(surface);
     check(!bridge.submit(pending.back(),20)); // same generation is not the same coordinate owner
     surface.space=PointerSpace::source_scene;bridge.publish(surface);
     check(!bridge.submit(pending.back(),20)); // returning to the old space cannot resurrect it
+    pending.clear();
+
+    // Reusing a published generation cannot revive an outstanding activation.
+    bridge.click_window(20,960,540,scene,31,false);
+    const auto old_click=pending.back();
+    ++surface.generation;bridge.publish(surface);
+    --surface.generation;bridge.publish(surface);
+    check(!bridge.submit(old_click,20));
     pending.clear();
 
     surface.space=PointerSpace::native_canvas;surface.drag_owner=91;
@@ -78,6 +85,38 @@ int main() {
     check(bridge.take(21,78,command));
     check(command.action==PointerAction::position && command.x==1800*65536/1920);
     check(!bridge.take(21,78,command));
+
+    // A release may still be in the host dispatcher or already in the EE queue.
+    // Recreating an identical slider must never deliver that old gesture.
+    const auto original = surface;
+    for (bool deferred : {false, true}) {
+        for (bool change_owner : {false, true}) {
+            pending.clear();
+            bridge.click(21, 100, 100, false);
+            bridge.drag(21, 200, 200, true);
+            check(pending.size() == 2);
+            if (!deferred) check(bridge.submit(pending.back(), 21));
+            if (change_owner) ++surface.drag_owner;
+            else ++surface.drag_regions[0].bounds[0];
+            bridge.publish(surface);
+            surface = original;
+            bridge.publish(surface);
+            if (deferred) check(!bridge.submit(pending.back(), 21));
+            check(!bridge.take(21, surface.generation, command));
+            bridge.click(21, 110, 110, false);
+            check(bridge.submit(pending.back(), 21));
+            check(bridge.take(21, surface.generation, command) && command.target == 5);
+        }
+    }
+
+    // A new physical drag supersedes a release still waiting for an EE read.
+    bridge.click(21, 100, 100, false);
+    bridge.drag(21, 200, 200, true);
+    check(bridge.submit(pending.back(), 21));
+    bridge.click(21, 300, 300, false);
+    check(!bridge.take(21, surface.generation, command));
+    check(bridge.submit(pending.back(), 21));
+    check(bridge.take(21, surface.generation, command) && command.x == 300);
 
     // Switching coordinate owner cancels capture, even with identical numeric
     // drag owner and regions. A delayed source command cannot become a UI drag.
@@ -96,7 +135,7 @@ int main() {
     check(!bridge.take(21,78,command));
     bridge.publish(surface);pending.clear();
     bridge.click_window(21,1800,540,scene,32,false);
-    check(pending.size()==1 && pending.front().viewport_revision==32);
+    check(pending.size()==1);
     check(bridge.submit(pending.front(),21));check(bridge.take(21,78,command));
     check(command.x==1800*65536/1920); // no second DPI multiplication
 
@@ -109,17 +148,17 @@ int main() {
     bridge.drag_window(21,-1,100,scene,32,true);
     check(!bridge.submit(pending.front(),21));
 
-    // The production ordered action envelope retains the space and revision.
+    // The ordered dispatcher delivers the displayed native-canvas coordinates.
     bridge.clear();surface.drag_owner=0;surface.drag_regions={};bridge.publish(surface);
     at1_host_input::InputDispatcher actions;
     bridge.set_event_sink([&](const PointerDispatch &value){actions.pointer(value);});
     bridge.click_window(21,100,100,scene,32,false);
     actions.drain([&](const at1_host_input::RoutedAction &action){
         check(action.target==at1_host_input::Target::pointer);
-        check(action.pointer.space==PointerSpace::native_canvas);
         check(bridge.submit(action.pointer,21));
     });
     check(bridge.take(21,78,command));
+    check(command.x==100*65536/1921 && command.y==100*65536/1080);
 
     env.drawable_height=0;bridge.publish_environment(env);bridge.publish(surface);
     pending.clear();bridge.set_event_sink([&](const PointerDispatch &value){pending.push_back(value);});

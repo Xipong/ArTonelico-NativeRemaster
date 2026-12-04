@@ -87,20 +87,12 @@ public:
     }
     bool submit(const PointerDispatch &dispatch,std::uint64_t frame) {
         std::lock_guard lock(mutex_);
-        auto command=dispatch.command;
+        const auto &command=dispatch.command;
+        if (dispatch.epoch != command_epoch(command.action)) return false;
         const bool stop_field=command.action==PointerAction::cancel && field_cancel_available();
-        if(dispatch.epoch!=epoch_ || dispatch.space!=surface_.space || dispatch.viewport_revision!=environment_.viewport_revision ||
-           dispatch.widescreen!=environment_.widescreen || (!stop_field && !fresh(frame)) || command.frame>frame || frame-command.frame>2 ||
-           (command.action==PointerAction::cancel && !surface_.can_cancel))return false;
-        if(command.action==PointerAction::position) {
-            // A final release may cross a publication boundary, but never a
-            // source owner, region, gesture, or host-environment boundary.
-            if(surface_.kind!=SurfaceKind::menu || !dispatch.drag_owner ||
-               dispatch.drag_owner!=surface_.drag_owner || dispatch.drag_regions!=surface_.drag_regions ||
-               command.gesture!=gesture_)return false;
-            command.generation=surface_.generation;
-        } else if(command.generation!=surface_.generation)return false;
-        if(command.action==PointerAction::cancel){size_=0;capture_={};}
+        if ((!stop_field && !fresh(frame)) || command.frame > frame || frame - command.frame > 2 ||
+            (command.action == PointerAction::cancel && !surface_.can_cancel)) return false;
+        if (command.action == PointerAction::cancel) size_ = 0;
         return queue_command(command);
     }
     void publish_environment(const HostEnvironment &environment) {
@@ -110,7 +102,8 @@ public:
             environment.drawable_width!=environment_.drawable_width || environment.drawable_height!=environment_.drawable_height;
         if(!environment.published || !environment.focused || !environment.viewport_revision || changed) {
             keyboard_navigation().revoke_context();
-            capture_={};size_=0;surface_admitted_=false;++epoch_;
+            retire_commands();
+            surface_admitted_ = false;
         }
         environment_ = environment;
     }
@@ -120,23 +113,15 @@ public:
     }
     void publish(Surface surface,GeometryReceipt geometry={}) {
         std::lock_guard<std::mutex> lock(mutex_);
-        surface.geometry_serial=geometry ? geometry->identity.serial : 0;
-        surface.geometry_image=geometry ? geometry->image : 0;
-        if(surface.space!=surface_.space || surface.scene_pointer!=surface_.scene_pointer) {capture_={};size_=0;++epoch_;}
-        const bool same_drag=surface.drag_owner && surface.drag_owner==surface_.drag_owner &&
-            surface.drag_regions==surface_.drag_regions && surface.kind==SurfaceKind::menu && surface.space==surface_.space;
-        if(surface.generation!=surface_.generation || surface.kind!=surface_.kind) {
-            unsigned retained=0;
-            // A release can arrive between EE take and the next presentation.
-            // Retarget only position commands across an identical source-owned
-            // range. Preserve the event clock and never revive other clicks.
-            if(same_drag)for(unsigned i=0;i<size_;++i)if(commands_[i].action==PointerAction::position) {
-                commands_[i].generation=surface.generation;commands_[retained++]=commands_[i];
-            }
-            size_=retained;
+        if (!surface.generation) {
+            surface = {};
+            geometry.reset();
         }
-        if(capture_.gesture && (surface.kind!=SurfaceKind::menu || !surface.generation || surface.drag_owner!=capture_.owner ||
-            surface.drag_regions!=surface_.drag_regions)) { capture_={};size_=0; }
+        const bool new_context = !surface.generation || surface.kind != surface_.kind ||
+            surface.space != surface_.space || surface.scene_pointer != surface_.scene_pointer;
+        retire_commands(new_context || surface.generation != surface_.generation,
+                        new_context || surface.drag_owner != surface_.drag_owner ||
+                            (surface.drag_owner && surface.drag_regions != surface_.drag_regions));
         surface_ = surface;
         surface_history_ticks_=history_ticks_locked(surface.frame);
         surface_geometry_=std::move(geometry);
@@ -144,13 +129,13 @@ public:
         // published. Regaining focus or restoring a viewport cannot revive the
         // previous presentation; the native owner must publish it again.
         surface_admitted_ = allowed() && space_available();
-        if (!surface_.generation) { surface_ = {}; size_ = 0; capture_={}; ++epoch_; }
     }
     void clear() {
         std::lock_guard<std::mutex> lock(mutex_);
         surface_ = {};
         surface_geometry_.reset();
-        size_ = 0; capture_={};surface_admitted_=false;++epoch_;
+        retire_commands();
+        surface_admitted_ = false;
     }
     // Every successful output publishes its actual visual camera. EE source
     // admission can trail this receipt; no endpoint-pair agreement is needed.
@@ -169,14 +154,18 @@ public:
         std::lock_guard lock(mutex_);
         scene_timeline_=timeline;
         shown_scene_=0;shown_camera_={};
-        if (surface_.scene_pointer!=ScenePointer::none) {size_=0;surface_admitted_=false;++epoch_;}
+        if (surface_.scene_pointer != ScenePointer::none) {
+            retire_commands();
+            surface_admitted_ = false;
+        }
         surface_history_ticks_=shown_history_ticks_=0;
         shown_geometry_.reset();
     }
     void forget_scene() {
         std::lock_guard lock(mutex_);
         shown_geometry_.reset();shown_scene_=0;shown_camera_={};surface_history_ticks_=shown_history_ticks_=0;
-        surface_admitted_=false;size_=0;capture_={};++epoch_;
+        retire_commands();
+        surface_admitted_ = false;
     }
     bool image_current(const GeometryReceipt &image) {
         std::lock_guard lock(mutex_);
@@ -227,16 +216,16 @@ public:
     }
 private:
     PointerResult drag_locked(std::uint64_t frame,int x,int y,bool release) {
-        if(!capture_.gesture)return {};
+        if (!captured_target_) return {};
         PointerResult result{true,0,surface_.generation};
         if(!fresh(frame) || x<0 || y<0 || x>=65536 || y>=65536) {cancel_drag_locked();return result;}
         // Captured movement stays on its original target, never another row.
         queue_position(frame,x,y);
-        if(release)capture_={};
+        if (release) captured_target_ = 0;
         return result;
     }
     PointerResult click_locked(std::uint64_t frame,int x,int y,bool right) {
-        if(right){capture_={};size_=0;++epoch_;}
+        if (right) retire_commands();
         if (!(right && field_cancel_available()) && !fresh(frame)) return {surface_.kind != SurfaceKind::none, 0, 0};
         PointerResult result{true, 0, surface_.generation};
         if (x < 0 || y < 0 || x >= 65536 || y >= 65536) return result;
@@ -248,7 +237,7 @@ private:
         if(!right && surface_.kind==SurfaceKind::menu && surface_.drag_owner && allowed()) {
             for(const auto &r:surface_.drag_regions)if(r.target && x>=r.bounds[0] && x<r.bounds[2] && y>=r.bounds[1] && y<r.bounds[3]) {
                 if(!++gesture_)++gesture_;
-                capture_={gesture_,surface_.drag_owner,r.target};
+                captured_target_ = r.target;
                 queue_position(frame,x,y);return result;
             }
         }
@@ -281,12 +270,10 @@ public:
         const bool current=fresh(frame);
         if ((!current && !field_cancel_available()) || generation != surface_.generation) { size_ = 0; return false; }
         while (size_) {
-            const auto command = commands_[0];
-            bool live=false;
-            if (command.generation==generation && command.frame<=frame) {
-                const auto age=frame-command.frame;
-                live=age<=2;
-            }
+            auto command = commands_[0];
+            if (command.action == PointerAction::position) command.generation = surface_.generation;
+            const bool live = command.generation == generation && command.frame <= frame && frame - command.frame <= 2 &&
+                (command.action != PointerAction::position || command.gesture == gesture_);
             if (live && uses_scene_picture(command.action) &&
                 (!current || command.presented_frame>surface_.frame)) return false;
             // An earlier source hook may consume wheel only. Preserve a valid
@@ -303,7 +290,7 @@ public:
         return false;
     }
 private:
-    struct Capture { std::uint64_t gesture{},owner{};std::uint32_t target{}; } capture_;
+    std::uint32_t captured_target_{};
     std::uint64_t gesture_{},epoch_{};
     bool allowed() const {return environment_.published && environment_.focused && environment_.viewport_revision;}
     bool space_available() const {
@@ -312,7 +299,29 @@ private:
              environment_.client_width>0 && environment_.client_height>0 &&
              environment_.drawable_width>0 && environment_.drawable_height>0);
     }
-    void cancel_drag_locked() {if(capture_.gesture){capture_={};size_=0;++epoch_;}}
+    // Clicks belong to one surface publication. A slider gesture can span
+    // redraws until its source owner, hit region or coordinate space changes.
+    std::uint64_t command_epoch(PointerAction action) const {
+        return action == PointerAction::position ? gesture_ : epoch_;
+    }
+    void retire_commands(bool clicks = true, bool drag = true) {
+        if (!clicks && !drag) return;
+        if (clicks) ++epoch_;
+        if (drag) {
+            captured_target_ = 0;
+            ++gesture_;
+        }
+        if (clicks && drag) {
+            size_ = 0;
+        } else {
+            const auto end = std::remove_if(commands_.begin(), commands_.begin() + size_,
+                [&](const PointerCommand &command) {
+                    return command.action == PointerAction::position ? drag : clicks;
+                });
+            size_ = static_cast<unsigned>(end - commands_.begin());
+        }
+    }
+    void cancel_drag_locked() { if (captured_target_) retire_commands(); }
     bool window_point(int x,int y,ClientViewport scene,std::uint64_t revision,int &nx,int &ny) const {
         if(!revision || revision!=environment_.viewport_revision || !space_available())return false;
         const auto viewport=surface_.space==PointerSpace::native_canvas
@@ -322,7 +331,7 @@ private:
     void queue_position(std::uint64_t frame,int x,int y) {
         // Coalesce movement without losing the most recent release position.
         // Position owns the queue for the duration of one physical gesture.
-        emit({PointerAction::position,surface_.generation,frame,x,y,surface_.frame,capture_.gesture,capture_.target});
+        emit({PointerAction::position,surface_.generation,frame,x,y,surface_.frame,gesture_,captured_target_});
     }
     bool uses_scene_picture(PointerAction action) const {
         if (surface_.scene_pointer==ScenePointer::none) return false;
@@ -349,8 +358,8 @@ private:
         commands_[size_++]=command;return true;
     }
     void emit(const PointerCommand &command) {
-        if(event_sink_)event_sink_({command,epoch_,environment_.viewport_revision,surface_.drag_owner,
-            environment_.widescreen,surface_.drag_regions,surface_.space});else queue_command(command);
+        if (event_sink_) event_sink_({command, command_epoch(command.action)});
+        else queue_command(command);
     }
     unsigned history_ticks_locked(std::uint64_t source) const {
         return source && source==shown_scene_ ? shown_history_ticks_ : 0;
@@ -365,8 +374,7 @@ private:
     bool fresh(std::uint64_t frame) const {
         if (!admitted() || frame<surface_.frame) return false;
         if (surface_geometry_)
-            return surface_.geometry_serial==surface_geometry_->identity.serial && surface_.geometry_image==surface_geometry_->image &&
-                (surface_geometry_==shown_geometry_ || same_visible_ui(surface_geometry_,shown_geometry_)) &&
+            return (surface_geometry_==shown_geometry_ || same_visible_ui(surface_geometry_,shown_geometry_)) &&
                 surface_geometry_->identity.viewport==environment_.viewport_revision &&
                 surface_geometry_->identity.source==surface_.frame;
         return frame-surface_.frame<=2+surface_history_ticks_ ||
