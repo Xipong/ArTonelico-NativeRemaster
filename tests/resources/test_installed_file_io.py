@@ -17,7 +17,7 @@ from test_native_file_io import RUNTIME, compile_fixture
 @pytest.fixture(scope='module')
 def executable(tmp_path_factory):
     return compile_fixture(tmp_path_factory, 'installed-file-io', 'installed_file_io_cpu.cpp',
-                           [RUNTIME / 'src/iop/io.cpp'],
+                           [RUNTIME / 'src/iop/io.cpp', RUNTIME / 'src/os.cpp'],
                            ['-I' + str(RUNTIME.parent / 'host')])
 
 

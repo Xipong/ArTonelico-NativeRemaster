@@ -51,7 +51,7 @@ def executable(tmp_path_factory):
         flags += ['-municode', '-static']
     elif os.environ.get('AT1_FILE_IO_SANITIZE') == '1':
         flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer', '-no-pie']
-    sources = [ROOT / 'tests/component_disc_reader.cpp', RUNTIME / 'src/disc.cpp',
+    sources = [ROOT / 'tests/component_disc_reader.cpp', RUNTIME / 'src/disc.cpp', RUNTIME / 'src/os.cpp',
                ROOT / 'native/at1_game_data_layout.cpp']
     invoke([*compiler, *flags, '-I' + native(RUNTIME / 'include'),
             '-I' + native(RUNTIME.parent / 'host'), '-I' + native(ROOT / 'native'),
