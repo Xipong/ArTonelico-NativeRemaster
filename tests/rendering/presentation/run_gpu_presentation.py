@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 from test_gpu_present_ack import (
-    OLDER_SOURCE_CASES, PROJECT, RUNTIME, RETAINED_VISIBILITY_ROUTES, RUNTIME_MOTION_CASES, compile_presentation_fixture,
+    PROJECT, RUNTIME, PRESENTATION_CASES, VISUAL_RUNTIME_CASES, compile_presentation_fixture,
     presentation_scopes, run_presentation_case,
 )
 
@@ -49,30 +49,23 @@ def main():
     selected = presentation_scopes(gpu.read_text())
     inputs = [gpu, RUNTIME / 'host/window.cpp', RUNTIME / 'host/presentation.hpp',
               RUNTIME / 'runtime/src/render/gpu/at1_hd_textures.cpp', RUNTIME / 'runtime/src/os.cpp',
-              RUNTIME / 'engine/motion_presenter.cpp', RUNTIME / 'engine/scene_motion.cpp',
+              RUNTIME / 'engine/visual_scene.cpp', RUNTIME / 'host/visual_clock.hpp',
               Path(__file__).resolve(), PROJECT / 'tests/rendering/presentation/test_gpu_present_ack.py',
-              PROJECT / 'tests/rendering/presentation/gpu_present_ack_cpu.cpp',
-              PROJECT / 'tests/rendering/presentation/gpu_present_slow_fixture.hpp',
-              PROJECT / 'tests/rendering/presentation/gpu_present_surface_recovery_fixture.hpp']
+              PROJECT / 'tests/rendering/presentation/gpu_present_ack_cpu.cpp']
     for directory in (RUNTIME / 'runtime/include', RUNTIME / 'runtime/src/render/gpu',
                       RUNTIME / 'engine/include', PROJECT / 'native'):
         inputs.extend(directory.rglob('*.hpp'))
     sources = {path: digest(path) for path in sorted(set(inputs))}
     report = {
-        'scope': 'Actual GPU, host pacing, indexed completion and MotionPresenter owners with controlled scene raster/Vulkan APIs; no GPU/game performance claim.',
+        'scope': 'Actual one-scene output, host pacing and indexed completion owners with controlled source raster/Vulkan APIs; no GPU/game performance claim.',
         'source_sha256': hashlib.sha256(selected.encode()).hexdigest(),
         'sources': {str(path.relative_to(PROJECT)): value for path, value in sources.items()},
         'cases': [], 'status': 'started',
     }
     try:
         binary = compile_presentation_fixture(selected, out, 'gpu-presentation')
-        cases = [(mode, arguments) for mode in (0, 1, 2)
-                 for arguments in [(), ('slow-motion',), ('field-history',),
-                     *(('slow-motion', case) for case in OLDER_SOURCE_CASES),
-                     *(('runtime-motion', case) for case in RUNTIME_MOTION_CASES)]]
-        cases += [(2, ('motion-no-candidate',)), (2, ('clocked-source',))]
-        cases += [(mode, ('retained-visibility',)) for mode in RETAINED_VISIBILITY_ROUTES]
-        cases += [(mode, (status,)) for mode in (0, 1, 2) for status in ('surface-outdated', 'surface-lost')]
+        cases = [(mode, (case,)) for mode in (0, 1, 2)
+                 for case in (*PRESENTATION_CASES, *VISUAL_RUNTIME_CASES)]
         for mode, arguments in cases:
             name = '-'.join(arguments) or 'acknowledgement'
             result = run_presentation_case(binary, mode, *arguments)
