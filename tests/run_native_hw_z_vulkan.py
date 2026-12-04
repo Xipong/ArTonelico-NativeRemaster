@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare native integer snapshot and attachment-depth routes on headless Vulkan."""
+"""Verify native integer and attachment depth against independent pixel oracles."""
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -92,17 +92,12 @@ def main():
         meshes.append(image.read_bytes())
     assert meshes[0] == meshes[1], 'batched and first-use meshes must render identical RGBA8/R32Uint/Depth32Float'
     for layout in ('32', '16s'):
-        results = []
-        for route in ('snapshot', 'attachment'):
-            image = out / f'{layout}-{route}'
-            settings = {'AT1_NATIVE_SNAPSHOT_COMPARE_QA': '1'} if route == 'snapshot' else {}
-            result = subprocess.run([binary, image, route, layout], env=env | settings,
-                                    capture_output=True, text=True, timeout=120)
-            if result.returncode or 'Validation Error' in result.stderr or '[gpu] graphics API: Vulkan' not in result.stdout + result.stderr:
-                raise RuntimeError(f'{layout}/{route} exit {result.returncode}\n{result.stdout}{result.stderr}')
-            print(result.stdout, end='', flush=True)
-            results.append(image.read_bytes())
-        assert all(result == results[0] for result in results[1:]), 'RGBA8/R32Uint/Depth32Float must match bitwise'
+        image = out / f'compare-{layout}'
+        result = subprocess.run([binary, image, 'compare', layout], env=env,
+                                capture_output=True, text=True, timeout=120)
+        if result.returncode or 'Validation Error' in result.stderr or '[gpu] graphics API: Vulkan' not in result.stdout + result.stderr:
+            raise RuntimeError(f'{layout} exit {result.returncode}\n{result.stdout}{result.stderr}')
+        print(result.stdout, end='', flush=True)
 
 
 

@@ -601,14 +601,6 @@ bool scene_copy_exact_depth(const Look &look) {
 
 bool split_draws(const Look &l) { return l.pabe_pass || l.two_pass || l.alpha_two; }
 
-bool force_snapshot_z() {
-    static const bool force = [] {
-        const char *v=std::getenv("AT1_NATIVE_SNAPSHOT_COMPARE_QA");
-        return v && std::string_view(v)=="1";
-    }();
-    return force;
-}
-
 bool snapshot_census_enabled() {
     static const bool on=[] {
         const auto *v=std::getenv("AT1_RENDER_SNAPSHOT_CENSUS");
@@ -616,14 +608,6 @@ bool snapshot_census_enabled() {
         return v && std::string_view(v)=="1" && r.first && r.last-r.first<8;
     }();
     return on;
-}
-
-bool force_split_afail() {
-    static const bool force = [] {
-        const char *v=std::getenv("AT1_NATIVE_SPLIT_AFAIL_QA");
-        return v && std::string_view(v)=="1";
-    }();
-    return force;
 }
 
 bool qmap_raster_depth_qa() {
@@ -838,7 +822,8 @@ At1HalRenderPipeline raster_material(At1HalRenderPipelineDescriptor &desc,
     } else state.depthCompare=At1HalCompareFunction_Always;
     state.colorCount=desc.fragment->targetCount;state.colors=desc.fragment->targets;
     const auto material=at1HalCreateRasterMaterial(found->pipeline,&state);
-    if(g_memlog && material)memlog::note(memlog::S.rpipe,material,0);
+    if(!material)throw std::runtime_error("Cannot create required native raster material");
+    if(g_memlog)memlog::note(memlog::S.rpipe,material,0);
     return material;
 }
 
@@ -5971,7 +5956,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             // CT24 preserves physical alpha with its attachment write mask.
             // Alpha-tested CT32 can still preserve alpha within the shader.
             const bool ct32=s[3]==0u && !(s[0]&(64u|65536u));
-            const bool ct24=s[3]==1u && !force_snapshot_z();
+            const bool ct24=s[3]==1u;
             if (ct32 || ct24) {
                 unsigned channels=0;
                 bool whole_bytes=true;
@@ -5981,7 +5966,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                     if (!lane) channels|=1u<<i;
                 }
                 if (whole_bytes) { l.mask &= channels; depth_snapshot_only=true; }
-            } else if ((s[3]==2u || s[3]==10u) && !force_snapshot_z()) {
+            } else if (s[3]==2u || s[3]==10u) {
                 // Both packed color formats retain only these mask bits.
                 // RGB_ONLY may preserve the packed alpha bit, and DIMX
                 // currently uses the snapshot extent as its physical chart.
@@ -5990,7 +5975,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                     depth_snapshot_only=true;
             }
         }
-        const unsigned attachment_color=plain_material && (triangle || primitive_kind==1) && !force_snapshot_z()
+        const unsigned attachment_color=plain_material && (triangle || primitive_kind==1)
             ? native_attachment_blend(s,l) : 0;
         depth_snapshot_only |= attachment_color!=0;
         // Integer color composition is not itself a read dependency. The
@@ -6280,11 +6265,11 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                 copy.snapshot_shape = fixed_placement && (triangle || primitive_kind==1);
                 if (capture_snapshot_gate) {
                     // Batch portraits, batch party, wide-only, feedback, bank,
-                    // replacement, this portrait, this party, forced snapshot.
+                    // replacement, this portrait, this party.
                     const unsigned gate=unsigned(!b.portraits.empty()) | (unsigned(!b.party.empty())<<1) |
                         (unsigned(b.wide_only)<<2) | (unsigned(feedback)<<3) | (unsigned(bank_copy!=nullptr)<<4) |
                         (unsigned(l.scene_rgba8)<<5) | (unsigned(portrait!=nullptr)<<6) |
-                        (unsigned(part!=nullptr)<<7) | (unsigned(force_snapshot_z())<<8);
+                        (unsigned(part!=nullptr)<<7);
                     copy.snapshot_probe=static_cast<std::uint16_t>(primitive_kind | (gate<<2));
                 }
                 if (!empty) std::copy_n(rect,4,copy.rect);
@@ -9367,7 +9352,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     }
     // The depth owner certifies when D32 gives the same comparison as exact
     // integer Z. Source and sampled frames use that same material contract.
-    if (!native && look.native_compose && look.ztest && exact_attachment_compare && !force_snapshot_z())
+    if (!native && look.native_compose && look.ztest && exact_attachment_compare)
         look.hardware_z=true;
     const bool destination=!native && ((look.native_compose && !node.material->setup[51]) || look.gs_source_over);
     const bool exact=!native && scene_copy_exact_depth(look) && !look.hardware_z;
@@ -9608,18 +9593,14 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     const auto instances=1u+unsigned(state.parameters[2]!=0.f);
     // A destination effect can preserve its incoming Z on FB_ONLY failure
     // in the same pass when the shared float attachment is certified.
-    bool fused=false;
-    if (!replay && destination && exact && node.mesh->arity==3 &&
-        z.exact_float_view && field_capture_material(look,setup) && !force_split_afail()) {
+    const bool fused=!replay && destination && exact && node.mesh->arity==3 &&
+        z.exact_float_view && field_capture_material(look,setup);
+    if (fused) {
         auto mode=look;
         mode.fused_afail=true;
         mode.two_pass=false;
-        if (const auto pipeline=pipeline_for(mode,false,false,path)) {
-            prepare(pipeline,mode,false,false,0,step);
-            fused=true;
-        }
-    }
-    if (!fused) {
+        prepare(pipeline_for(mode,false,false,path),mode,false,false,0,step);
+    } else {
         if (split_draws(look)) record_split_shapes(run,look,0,prepare,path);
         else prepare(pipeline_for(look,false,false,path),look,false,false,0,step);
     }
@@ -10958,7 +10939,7 @@ void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalDescriptorSet scene
                     copy.copy_exact_depth && !copy.copy_color;
             };
             if (op.kind==LOp::Copy && LV.ops.size()-begin>=4 &&
-                op.surface_layout.valid() && !force_snapshot_z() && reads_live_depth(begin)) {
+                op.surface_layout.valid() && reads_live_depth(begin)) {
                 for (auto at=begin+2; count<max_group_ops && at+1<LV.ops.size() && reads_live_depth(at); at+=2)
                     ++count;
             }
@@ -11073,8 +11054,7 @@ void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalDescriptorSet scene
                 }
                 g.depth_owner->ensure_integer(enc,unsigned(g.w),unsigned(g.h));
                 compare_group=&LV.ops[begin+1];
-            } else if (!field.metadata && op.kind==LOp::Copy && op.copy_exact_depth && op.g->depth_owner->exact_float_view &&
-                !force_snapshot_z()) {
+            } else if (!field.metadata && op.kind==LOp::Copy && op.copy_exact_depth && op.g->depth_owner->exact_float_view) {
                 bool z16_range=op.g->depth_owner->z16_range;
                 for (unsigned i=0;i<count && begin+2*i+1<LV.ops.size();++i) {
                     const auto &copy=LV.ops[begin+2*i], &draw=LV.ops[begin+2*i+1];
@@ -11088,17 +11068,17 @@ void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalDescriptorSet scene
                         // increasing below its ceiling. Every saturated old
                         // value is still greater than this flat candidate.
                         auto candidate=comparison_look(run.look,ZCompare::attachment);
-                        if (run.snapshot_afail==2 && !force_split_afail()) {
+                        if (run.snapshot_afail==2) {
                             candidate.fused_afail=true;
                             candidate.two_pass=false;
-                            if (pipeline_for(candidate,false,false)) z_compare[i]=ZCompare::attachment_fused;
-                            candidate.fused_afail=false;
-                            candidate.two_pass=true;
-                        }
-                        if (z_compare[i]==ZCompare::snapshot && pipeline_for(candidate,false,false) &&
-                            (!candidate.two_pass || pipeline_for(candidate,true,false)))
+                            pipeline_for(candidate,false,false);
+                            z_compare[i]=ZCompare::attachment_fused;
+                        } else {
+                            pipeline_for(candidate,false,false);
+                            if (candidate.two_pass) pipeline_for(candidate,true,false);
                             z_compare[i]=ZCompare::attachment;
-                        if (z_compare[i]!=ZCompare::snapshot) compare_group=&LV.ops[begin+1];
+                        }
+                        compare_group=&LV.ops[begin+1];
                     }
                     // A preceding grouped member may revoke the proof. Do
                     // not elide later copies in that group in that case.
@@ -11108,7 +11088,7 @@ void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalDescriptorSet scene
                 }
             }
             if (count==1 && !field.metadata && op.kind==LOp::Copy && op.copy_exact_depth &&
-                z_compare[0]==ZCompare::snapshot && !force_snapshot_z() && begin+1<LV.ops.size()) {
+                z_compare[0]==ZCompare::snapshot && begin+1<LV.ops.size()) {
                 const auto &draw=LV.ops[begin+1];
                 if (draw.kind==LOp::Draw && draw.g==op.g && draw.after==op.after && draw.run_count==1 &&
                     draw.destination_snapshot && !draw.clear && !draw.clear_color && !draw.clear_depth) {
@@ -11612,11 +11592,12 @@ void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalDescriptorSet scene
                 const auto look=comparison_look(r.look,item.compare);
                 if (item.compare==ZCompare::attachment_fused ||
                     (!live_exact_depth && !look.hardware_z && r.snapshot_afail && r.shapes==1 && !item.op->clear && !item.op->clear_color && !item.op->clear_depth &&
-                     !force_split_afail() && (r.snapshot_afail==2u || (look.sloped_depth && g.depth_owner->exact_float_view)))) {
+                     (r.snapshot_afail==2u || (look.sloped_depth && g.depth_owner->exact_float_view)))) {
                     Look fused=look;
                     fused.fused_afail=true;
                     fused.two_pass=false;
-                    if (draw(pipeline_for(fused,false,false),fused,false,false,r.first_vertex,r.vertices)) continue;
+                    draw(pipeline_for(fused,false,false),fused,false,false,r.first_vertex,r.vertices);
+                    continue;
                 }
                 const auto *prepared=live_exact_depth ? &live_depth_pipelines[i] : nullptr;
                 if (split_draws(look)) {

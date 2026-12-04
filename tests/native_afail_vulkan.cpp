@@ -135,7 +135,7 @@ void run_afail(const char *output) {
     std::ofstream file(output, std::ios::binary);
     file.write(reinterpret_cast<const char *>(actual.data()), sizeof actual);
     file.close();
-    need(bool(file), "write three-plane result for bitwise A/B");
+    need(bool(file), "write three-plane oracle evidence");
     std::cout << "PASS AFAIL1/2/3: " << stamps.size() - 1 << " ordered triangles; all "
               << w * h << " RGBA8, R32Uint and Depth32Float pixels match oracle\n";
 }

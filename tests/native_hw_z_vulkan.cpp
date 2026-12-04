@@ -254,7 +254,7 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
     std::cout<<"PASS paired authored-depth oracle, including ordered native depth reader and alpha failures\n";
 }
 
-void run_z(const char *output,bool control,bool z16) {
+void run_z(const char *output,bool z16) {
     need(init(Mode::primary) && g_scale==1 && g_pc_scene,"production headless scene initialization");
     hw::scene_extent(w,h,w,h);
     const auto sequence=z16 ? std::span<const Draw>(z16_draws) : std::span<const Draw>(draws);
@@ -304,7 +304,7 @@ void run_z(const char *output,bool control,bool z16) {
     at1HalBufferRelease(buf);
     std::ofstream file(output,std::ios::binary);
     file.write(reinterpret_cast<const char *>(actual.data()),sizeof actual); file.close();
-    need(bool(file),"write bitwise A/B evidence");
+    need(bool(file),"write three-plane depth oracle evidence");
 
     const auto sample_depth=[](unsigned depth) { return float(std::min(depth,0xffffffu))/16777216.f; };
     for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
@@ -344,17 +344,17 @@ void run_z(const char *output,bool control,bool z16) {
         }
         check(1);
     }
-    std::cout<<"PASS native CT24/"<<(z16 ? "Z16S" : "Z32")<<"; depth comparison="<<(control ? "snapshot" : "attachment")
+    std::cout<<"PASS native CT24/"<<(z16 ? "Z16S" : "Z32")
              <<"; 3072 exact samples/plane at each of two checkpoints\n";
 }
 }
 }
 
 int main(int argc,char **argv) try {
-    if(argc!=4)throw std::runtime_error("usage: native-hw-z OUTPUT paired|sync baseline|saturated|mesh-only OR OUTPUT snapshot|attachment 32|16s");
+    if(argc!=4)throw std::runtime_error("usage: native-hw-z OUTPUT paired|sync baseline|saturated|mesh-only OR OUTPUT compare 32|16s");
     const std::string_view route=argv[2],seed=argv[3];
-    if(route=="snapshot" || route=="attachment")
-        ps2::renderer::gpu::run_z(argv[1],route=="snapshot",seed=="16s");
+    if(route=="compare")
+        ps2::renderer::gpu::run_z(argv[1],seed=="16s");
     else ps2::renderer::gpu::run_paired_depth(argv[1],route=="paired",seed=="saturated",seed=="mesh-only");
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }

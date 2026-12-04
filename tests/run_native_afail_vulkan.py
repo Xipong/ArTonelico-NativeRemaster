@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run via agent-storage with AT1_LINUX_VULKAN_ROOT set to the Linux Vulkan SDK."""
+"""Verify native alpha-failure color and depth against the independent pixel oracle."""
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -36,17 +36,13 @@ def main():
 
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'), PS2_GPU_BACKEND='vulkan',
-               AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', PS2_DECODE_CACHE='0',
-               AT1_NATIVE_SNAPSHOT_COMPARE_QA='1')  # compare the two snapshot pipelines, not attachment depth
-    reference, optimized = out / 'split.rgba-z32-f32', out / 'fused.rgba-z32-f32'
-    for image, settings in ((reference, {'AT1_NATIVE_SPLIT_AFAIL_QA': '1'}), (optimized, {})):
-        result = subprocess.run([binary, image], env=env | settings, capture_output=True, text=True, timeout=120)
-        if result.returncode or 'Validation Error' in result.stderr:
-            raise RuntimeError(f'{image.name} exit {result.returncode}\n{result.stdout}{result.stderr}')
-        print(result.stdout, end='', flush=True)
-    if reference.read_bytes() != optimized.read_bytes():
-        raise RuntimeError('split and optimized RGBA8, R32Uint, or Depth32Float differ bitwise')
-    print('PASS native integer AFAIL: split and default paths match the independent oracle and each other in all three planes')
+               AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', PS2_DECODE_CACHE='0')
+    image = out / 'native-afail.rgba-z32-f32'
+    result = subprocess.run([binary, image], env=env, capture_output=True, text=True, timeout=120)
+    if result.returncode or 'Validation Error' in result.stderr:
+        raise RuntimeError(f'{image.name} exit {result.returncode}\n{result.stdout}{result.stderr}')
+    print(result.stdout, end='', flush=True)
+    print('PASS native integer AFAIL: RGBA8, R32Uint, and Depth32Float match the independent oracle')
 
 
 if __name__ == '__main__':
