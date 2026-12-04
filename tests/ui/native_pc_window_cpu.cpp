@@ -23,11 +23,13 @@ int main() {
         f.draw();
         assert(std::equal(before.begin(),before.end(),ps2::g_ram+f.widget(0)));
         assert(captured.glyph_opacity==128);
+        const auto row_count=at1::pc_settings::layout(f.host).count;
         for(unsigned i=0;i<page::plates;++i) {
-            check_chrome(f,i,0);
-            if(i<page::rows)check_chrome(f,page::bezel_slot+i,2);
+            if(i<row_count||i==page::rows)check_chrome(f,i,0);
+            else assert(page::read<std::uint16_t>(f.widget(i)+8)==0xffff);
+            if(i<row_count)check_chrome(f,page::bezel_slot+i,2);
             else assert(page::read<std::uint16_t>(f.widget(page::bezel_slot+i)+8)==0xffff);
-            if(i && i<page::rows) {
+            if(i && i<row_count) {
                 const auto x=page::read<std::uint16_t>(f.widget(i)+4);
                 const auto previous=page::read<std::uint16_t>(f.widget(i-1)+4);
                 assert(x==previous+(wide?4:6));
@@ -47,7 +49,7 @@ int main() {
         f.draw();const auto moved=f.collect();
         assert(ui::target_x(captured)+captured.glyphs.front().x==glyph_x+12);
         assert(captured.y+captured.glyphs.front().y==glyph_y+3);
-        for(unsigned i=0;i<page::rows;++i) {
+        for(unsigned i=0;i<row_count;++i) {
             const auto r=p.bounds[i];assert(r[0]<r[2]&&r[1]<r[3]);
             {
                 const auto widget=f.widget(i);
@@ -61,7 +63,7 @@ int main() {
                     [&](const auto &g){return captured.y+g.y==52+3+page::text_style(i+1,f.binding,wide).y;});
                 assert(q!=captured.glyphs.end());
                 assert(captured.x+q->x>=179+12+authored_x);
-                if(i<5)assert(captured.x+q->x==179+12+authored_x); // two-column rows
+                if(i<4)assert(captured.x+q->x==179+12+authored_x); // two-column rows
                 const auto last=std::find_if(captured.glyphs.rbegin(),captured.glyphs.rend(),
                     [&](const auto &g){return g.y==q->y;});
                 assert(last!=captured.glyphs.rend());
@@ -71,6 +73,8 @@ int main() {
             assert(moved.bounds[i]==(std::array{r[0]+dx,r[1]+3*page::pointer_units,
                                                r[2]+dx,r[3]+3*page::pointer_units}));
         }
+        for(unsigned i=row_count;i<page::rows;++i)
+            assert((p.bounds[i]==std::array<int,4>{} && moved.bounds[i]==std::array<int,4>{}));
     }
 
     {
