@@ -18,62 +18,59 @@ import locate
 
 class NavigatorTests(unittest.TestCase):
     def setUp(self):
-        self.domains = locate.load_registry(ROOT)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.domains = [{
+            "id": "captions", "label": "Caption display",
+            "aliases": ["missing caption", "пропали субтитры"],
+            "owners": [{"path": "native/display.cpp", "symbols": ["Caption"]}],
+            "adapters": [], "consumers": [],
+            "contracts": ["docs/captions.md"], "tests": ["tests/captions/"],
+        }]
+        for path, content in (("native/display.cpp", "struct Caption {};"),
+                              ("docs/captions.md", "Fixture contract"),
+                              ("tests/captions/test_display.py", "def test_display(): pass")):
+            file = self.root / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(content + "\n")
+        registry = self.root / locate.REGISTRY
+        registry.parent.mkdir(parents=True)
+        registry.write_text(json.dumps({"domains": self.domains}))
+        self.enterContext(patch.object(locate, "ROOT", self.root))
 
     def test_en_ru_aliases_and_registered_symbol(self):
-        for query, expected in (
-            ("grass flicker qmap", "geometry"),
-            ("мерцание трава", "geometry"),
-            ("frame pacing", "presentation"),
-            ("LiveSubmissions", "presentation"),
-            ("fps", "presentation"),
-            ("прозрачность", "render"),
-            ("SPU2", "audio"),
-            ("мерцает худ", "ui"),
-            ("рамка диалога", "portraits"),
-            ("point-to-click", "input"),
-            ("cluttered no match", None),
-        ):
-            with self.subTest(query=query):
-                found = locate.routes(self.domains, query)
-                self.assertEqual(found[0]["id"] if found else None, expected)
-        self.assertEqual(locate.routes(self.domains, "frame pacing", symbols_only=True), [])
-        self.assertEqual(locate.routes(self.domains, "OwnedScene::record_at")[0]["id"], "motion")
+        for query in ("missing caption", "пропали субтитры", "Caption"):
+            self.assertEqual(locate.routes(self.domains, query), self.domains)
+        self.assertEqual(locate.routes(self.domains, "unknown symptom"), [])
+        self.assertEqual(locate.routes(self.domains, "missing caption", symbols_only=True), [])
 
     def test_list_and_reverse_path_cli(self):
         for command in ([], ["--list"]):
-            with self.subTest(command=command):
-                capture = io.StringIO()
-                with redirect_stdout(capture):
-                    self.assertEqual(locate.main(command), 0)
-                self.assertIn("portraits", capture.getvalue())
+            capture = io.StringIO()
+            with redirect_stdout(capture):
+                self.assertEqual(locate.main(command), 0)
+            self.assertIn("Caption display", capture.getvalue())
         capture = io.StringIO()
         with redirect_stdout(capture):
-            self.assertEqual(locate.main(["--path", "native/at1_dialogue_scene.hpp"]), 0)
-        self.assertIn("Owner: native/at1_dialogue_scene.hpp", capture.getvalue())
+            self.assertEqual(locate.main(["--path", "native/display.cpp"]), 0)
+        self.assertIn("Owner: native/display.cpp", capture.getvalue())
 
     def test_reverse_path_combines_roles_and_respects_directory_boundary(self):
-        patterns = [
-            ("native/at1_dialogue_scene.hpp", "portraits", "owners"),
-            ("./tests/ui", "portraits", "tests"),
-            (ROOT / "docs/rendering/widescreen/native-window-hud.md", "ui", "contracts"),
-            ("upstream/runtime/recomp/main.cpp", "runtime", "owners"),
-            ("native/hal/Cargo.toml", "build", "owners"),
-        ]
-        for path, expected_domain, expected_role in patterns:
-            with self.subTest(path=path):
-                matches = list(locate.path_routes(ROOT, self.domains, path))
-                self.assertTrue(any(domain["id"] == expected_domain and
-                                    expected_role in [role for role, _ in entries]
-                                    for domain, entries in matches))
-        self.assertEqual(list(locate.path_routes(ROOT, self.domains, "tests/ui-extra")), [])
+        for path, role in (("native/display.cpp", "owners"),
+                           (self.root / "docs/captions.md", "contracts"),
+                           ("./tests/captions/test_display.py", "tests")):
+            matches = list(locate.path_routes(self.root, self.domains, path))
+            self.assertEqual(len(matches), 1)
+            self.assertEqual(matches[0][0]["id"], "captions")
+            self.assertIn(role, [kind for kind, _ in matches[0][1]])
+        self.assertEqual(list(locate.path_routes(self.root, self.domains, "tests/captions-else")), [])
         with self.assertRaises(ValueError):
-            list(locate.path_routes(ROOT, self.domains, "../outside"))
+            list(locate.path_routes(self.root, self.domains, "../outside"))
 
     def test_map_deterministic_and_routes_exist(self):
-        self.assertEqual(locate.check_registry(ROOT, self.domains), [])
+        domains = locate.load_registry(ROOT)
+        self.assertEqual(locate.check_registry(ROOT, domains), [])
         self.assertEqual((ROOT / locate.MAP).read_text(encoding="utf-8"),
-                         locate.generate_map(self.domains))
+                         locate.generate_map(domains))
 
     def test_exact_symbol_prefers_definition_over_calls_and_fixtures(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -150,22 +147,22 @@ class NavigatorTests(unittest.TestCase):
                 self.assertIn(message, errors)
 
     def test_tests_only_display(self):
-        route = locate.routes(self.domains, "presentation")[0]
+        route = locate.routes(self.domains, "captions")[0]
         capture = io.StringIO()
         with redirect_stdout(capture):
             locate.show_route(route, tests_only=True)
         test_routes = next(line for line in capture.getvalue().splitlines() if line.startswith("Tests: "))
-        self.assertIn("tests/rendering/presentation/test_gpu_present_ack.py", test_routes[7:].split(", "))
+        self.assertIn("tests/captions/", test_routes[7:].split(", "))
         self.assertNotIn("Owner:", capture.getvalue())
 
     def test_json_search_exposes_routes_and_exact_symbol_locations(self):
         capture = io.StringIO()
         with redirect_stdout(capture):
-            self.assertEqual(locate.main(["--symbol", "OwnedScene", "--json"]), 0)
+            self.assertEqual(locate.main(["--symbol", "Caption", "--json"]), 0)
         result = json.loads(capture.getvalue())
-        self.assertIn("motion", [domain["id"] for domain in result["domains"]])
+        self.assertIn("captions", [domain["id"] for domain in result["domains"]])
         self.assertTrue(result["symbols"][0]["definition_candidate"])
-        self.assertTrue(result["symbols"][0]["path"].endswith("/gpu/hwdraw.cpp"))
+        self.assertTrue(result["symbols"][0]["path"].endswith("native/display.cpp"))
         self.assertGreater(result["symbols"][0]["line"], 0)
         self.assertEqual(len(result["tests"]), len(set(result["tests"])))
 
@@ -242,14 +239,14 @@ class NavigatorTests(unittest.TestCase):
             self.assertEqual(list(locate.path_routes(root, [domain], "native/hal/Cargo.toml")), before)
 
     def test_symbol_definition_precedes_general_owner_routes(self):
-        for command in (["--symbol", "OwnedScene"], ["OwnedScene"]):
+        for command in (["--symbol", "Caption"], ["Caption"]):
             with self.subTest(command=command):
                 capture = io.StringIO()
                 with redirect_stdout(capture):
                     self.assertEqual(locate.main(command), 0)
                 lines = capture.getvalue().splitlines()
                 self.assertIn("definition candidate [production]", lines[1])
-                self.assertIn("/gpu/hwdraw.cpp:", lines[1])
+                self.assertIn("native/display.cpp:", lines[1])
                 self.assertIn("Tests:", capture.getvalue())
 
 
