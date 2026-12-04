@@ -600,13 +600,7 @@ void load() {
         return;
     }
     const bool was_resumed = g_resumed;
-    bool restore_started = false;
-    if (!load_state_data(data.data(), data.size(), restore_started)) {
-        if (!restore_started) {
-            notice(QuickKey::load, 4, "Could not load the quick save; the game goes on where it was",
-                   "Не удалось загрузить сохранение. Игра продолжится");
-            return;
-        }
+    if (!restore_checkpoint(data.data(), data.size())) {
         if (ps2::load_state(before.out.data(), before.out.size())) {
             g_resumed = was_resumed;
             notice(QuickKey::load, 4, "Could not load the quick save; the game goes on where it was",

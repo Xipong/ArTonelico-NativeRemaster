@@ -126,6 +126,9 @@ int main(int argc,char** argv) {
     queue_input();check(!ps2::load_state(partial.data(),partial.size()),"valid envelope with damaged payload fails after RAM read");
     check_input_reset();
     check(run()==1,"partial-read failure cannot retain future-image cache");
+    auto trailing = state_a;
+    trailing.insert(trailing.end(), state_a.end() - 8, state_a.end());
+    check(!ps2::load_state(trailing.data(), trailing.size()), "refuse a checkpoint with bytes after its end section");
     // F8 must use the same timeline reset as a file load and roll back a
     // late format error without retaining inputs, PCM, or source bindings.
     namespace fs = std::filesystem;

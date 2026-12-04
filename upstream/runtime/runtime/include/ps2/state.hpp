@@ -209,6 +209,10 @@ public:
         remaining_ -= size;
     }
 
+    void require_end() const {
+        if (remaining_) throw std::runtime_error("state file has trailing data");
+    }
+
 private:
     void require_bytes(std::size_t size) const override {
         if (size > remaining_) throw std::runtime_error("state file is truncated");

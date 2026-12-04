@@ -42,7 +42,6 @@
 #include "ps2/memory.hpp"
 #include "ps2/os.hpp"
 #include "ps2/state.hpp"
-#include "ps2/state_request.hpp"
 #include "ps2/quick_file_worker.hpp"
 #include "ps2/system.hpp"
 #include "ps2/video.hpp"
@@ -69,7 +68,6 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iterator>
-#include <mutex>
 #include <stdexcept>
 #include <condition_variable>
 #include <ctime>
@@ -158,11 +156,6 @@ std::uint64_t g_iop_synced = 0;
 bool g_state_request = false;
 bool g_file_state_request = false;  // the request is for --save-state, not (only) for a key
 bool g_resumed = false;
-std::atomic<int> g_state_operation{0};
-std::mutex g_state_mutex;
-std::string g_state_path;
-void (*g_state_complete)(bool, bool) = nullptr;
-
 std::atomic<std::uint32_t> g_video_options{0};
 
 Event *next_event() {
@@ -575,9 +568,7 @@ std::uint64_t scheduled_at(int event) {
 
 bool preempt(Cpu &c) {
     refill(c, run_due_events());
-    const bool machine_boundary = g_halted || g_state_request || g_state_operation.load(std::memory_order_relaxed);
-    const bool unwind = machine_boundary || kernel::must_unwind();
-    return unwind;
+    return g_halted || g_state_request || kernel::must_unwind();
 }
 
 bool advance_cadence_wait(Cpu &c) {
@@ -600,15 +591,6 @@ void halt(const std::string &reason) {
 
 bool halted() { return g_halted; }
 const std::string &halt_reason() { return g_halt_reason; }
-
-bool request_state_operation(bool loading, const char *path, void (*complete)(bool, bool)) {
-    std::lock_guard<std::mutex> lock(g_state_mutex);
-    if (g_state_operation.load(std::memory_order_acquire)) return false;
-    g_state_path = path;
-    g_state_complete = complete;
-    g_state_operation.store(loading ? 2 : 1, std::memory_order_release);
-    return true;
-}
 
 void set_video_options(std::uint32_t options) { g_video_options.store(options, std::memory_order_relaxed); }
 std::uint32_t video_options() { return g_video_options.load(std::memory_order_relaxed); }
@@ -804,19 +786,12 @@ bool save_state(const std::string &path) {
     }
 }
 
-static bool load_state_data(const std::uint8_t *data, std::size_t size, bool &restore_started) {
-    restore_started = false;
-    try {
-        preflight_state_load(data, size);
-    } catch (const std::exception &e) {
-        std::fprintf(stderr, "[state] cannot load: %s\n", e.what());
-        return false;
-    }
-    restore_started = true;
+static bool restore_checkpoint(const std::uint8_t *data, std::size_t size) {
     retire_native_timeline(false);
     try {
         state::Reader r(data, size);
         machine_state(r);
+        r.require_end();
         g_resumed = true;
         std::fprintf(stderr, "[state] loaded frame %llu\n", static_cast<unsigned long long>(g_frames));
         return true;
@@ -827,25 +802,25 @@ static bool load_state_data(const std::uint8_t *data, std::size_t size, bool &re
 }
 
 bool load_state(const std::uint8_t *data, std::size_t size) {
-    bool restore_started = false;
-    return load_state_data(data, size, restore_started);
+    try {
+        preflight_state_load(data, size);
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "[state] cannot load: %s\n", e.what());
+        return false;
+    }
+    return restore_checkpoint(data, size);
 }
 
-static bool load_state_file(const std::string &path, bool &restore_started) {
+bool load_state(const std::string &path) {
     std::ifstream in(os::path(path), std::ios::binary);
     if (!in) {
         std::fprintf(stderr, "[state] cannot open %s\n", path.c_str());
         return false;
     }
     const std::vector<std::uint8_t> data{std::istreambuf_iterator<char>(in), {}};
-    if (!load_state_data(data.data(), data.size(), restore_started)) return false;
+    if (!load_state(data.data(), data.size())) return false;
     quick::card_note(os::path(path));  // a state made by a quick key has a copy of its memory card beside it; says so if the card differs
     return true;
-}
-
-bool load_state(const std::string &path) {
-    bool restore_started = false;
-    return load_state_file(path, restore_started);
 }
 
 #include "quick_keys.inc"
@@ -1094,19 +1069,6 @@ int run() {
     if (!g_resumed) set_budget(c, kMaxSlice);
     while (!g_halted) {
         core_sample(Who::Emulation);
-        if (const int operation = g_state_operation.load(std::memory_order_acquire)) {
-            // Request fields stay immutable until completion; never serialize
-            // from a host thread while the emulated CPUs are running.
-            const bool loading = operation == 2;
-            bool restore_started = false;
-            const bool success = loading ? load_state_file(g_state_path, restore_started) : save_state(g_state_path);
-            const auto complete = g_state_complete;
-            g_state_operation.store(0, std::memory_order_release);
-            if (complete) complete(loading, success);
-            // A malformed state may have partially replaced machine memory.
-            if (restore_started && !success) halt("Quick load failed. Reload the player to continue safely.");
-            if (g_halted) break;
-        }
         if (g_state_request) {
             g_state_request = false;
             if (g_file_state_request) {
@@ -1120,7 +1082,7 @@ int run() {
         kernel::service(c);
         if (g_halted) break;
         if (c.pc==at1_game_cadence::wait_resume &&
-            (g_state_request || g_state_operation.load(std::memory_order_relaxed) || advance_cadence_wait(c)))continue;
+            (g_state_request || advance_cadence_wait(c)))continue;
         if (c.pc == kIdle) {
             idle(c);
             continue;
