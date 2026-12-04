@@ -186,6 +186,13 @@ public:
 };
 
 struct ObjectValues {
+    struct UvMapping {
+        std::shared_ptr<const scene_source::WorldGeometry> geometry;
+        scene_source::ImageSource image;
+        std::optional<std::array<std::int32_t,4>> atlas_cell;
+        std::uint64_t surface{};
+        bool operator==(const UvMapping &) const=default;
+    } uv_mapping;
     Matrix model{};
     Vector anchor{};
     Basis billboard{};
@@ -197,12 +204,15 @@ struct ObjectValues {
     unsigned floor_plane_count{};
     bool operator==(const ObjectValues &) const=default;
     explicit ObjectValues(const WorldDraw &draw) noexcept
-        :model(draw.model),anchor(draw.source.anchor),billboard(draw.source.billboard),
+        :uv_mapping{draw.geometry,draw.image_source.object ? draw.image_source :
+            draw.material ? draw.material->image_source : scene_source::ImageSource{},draw.atlas_cell,
+            draw.material ? draw.material->surface_source : 0},
+         model(draw.model),anchor(draw.source.anchor),billboard(draw.source.billboard),
          particle(draw.particle),tint(draw.tint),fog(draw.fog),uv_transform(draw.uv_transform),
          floor_planes(draw.floor_planes),floor_plane_count(draw.floor_plane_count) {}
 };
 struct ObjectSegment {
-    enum Field :unsigned {model=1,placement=2,particle=4,appearance=8,clipping=16,all=31};
+    enum Field :unsigned {model=1,placement=2,particle=4,appearance=8,clipping=16,fog=32,all=63};
     VisualTime begin,end;
     ObjectValues from,to;
     TransformKey from_model,to_model,from_basis,to_basis,from_attachment,to_attachment;
@@ -242,15 +252,18 @@ struct ObjectSegment {
             const auto channel=std::lround(std::lerp(float((from.tint>>shift)&255),float((to.tint>>shift)&255),t));
             draw.tint|=std::uint32_t(std::clamp(channel,0l,255l))<<shift;
         }
-        draw.fog=std::lerp(from.fog,to.fog,t);
-        draw.uv_transform=mix(from.uv_transform,to.uv_transform,t);
+        const auto uv_phase=from.uv_mapping==to.uv_mapping ? t : continuous_phase(begin,end,time_ns,false);
+        draw.uv_transform=mix(from.uv_transform,to.uv_transform,uv_phase);
         }
+        if(fields&fog)draw.fog=std::lerp(from.fog,to.fog,t);
         if(fields&clipping) {
             // A clipping topology change is an owner event. Only coefficients
             // of the same plane roster describe a continuous authored motion.
-            draw.floor_plane_count=to.floor_plane_count;
-            draw.floor_planes=to.floor_planes;
-            if(from.floor_plane_count==to.floor_plane_count)
+            const bool same=from.floor_plane_count==to.floor_plane_count;
+            const auto &selected=!same && continuous_phase(begin,end,time_ns,false)==0 ? from : to;
+            draw.floor_plane_count=selected.floor_plane_count;
+            draw.floor_planes=selected.floor_planes;
+            if(same)
                 for(unsigned plane=0;plane<draw.floor_plane_count;++plane)
                     draw.floor_planes[plane]=mix(from.floor_planes[plane],to.floor_planes[plane],t);
         }
@@ -260,7 +273,7 @@ struct ObjectSegment {
 struct ObjectCurve {
     using Field=ObjectSegment::Field;
     static constexpr unsigned model=ObjectSegment::model,placement=ObjectSegment::placement,
-        particle=ObjectSegment::particle,appearance=ObjectSegment::appearance,clipping=ObjectSegment::clipping,
+        particle=ObjectSegment::particle,appearance=ObjectSegment::appearance,clipping=ObjectSegment::clipping,fog=ObjectSegment::fog,
         all=ObjectSegment::all;
     unsigned fields{};
     explicit ObjectCurve(std::span<const std::shared_ptr<const ObjectSegment>> leaves)

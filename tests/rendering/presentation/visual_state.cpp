@@ -154,6 +154,17 @@ int main() {
     assert(visual_state::evaluate(floor_to,0).floor_planes==floor_from.floor_planes);
     assert(visual_state::evaluate(floor_to,16'666'666).floor_planes==floor_to.floor_planes);
 
+    // A changed image/atlas/geometry owns a discrete UV mapping event. Do
+    // not scroll between unrelated atlas cells while sampling old geometry.
+    visual_state::ObjectOwner atlas;
+    auto old_cell=object(0),new_cell=object(16'666'666);
+    old_cell.image_source={1,0,0};new_cell.image_source={2,0,0};
+    old_cell.uv_transform={1,1,2,3};new_cell.uv_transform={2,2,20,30};
+    atlas.publish(old_cell,{1,0});
+    const auto atlas_curve=atlas.publish(new_cell,{1,16'666'666});
+    auto uv=new_cell;atlas_curve->sample(uv,16'666'665);assert(uv.uv_transform==old_cell.uv_transform);
+    atlas_curve->sample(uv,16'666'666);assert(uv.uv_transform==new_cell.uv_transform);
+
     // A real rotation remains orthonormal, including a +/-pi wrap. The
     // expected angle is independent of the quaternion implementation.
     auto turn=[](double degrees) {
