@@ -387,15 +387,7 @@ if(PS2_GENERATED)
         target_link_libraries(ps2run PRIVATE ${CMAKE_DL_LIBS})
     endif()
     if(WIN32)
-        set(PS2_EMBEDDED_PLAYER_SOURCE ""
-            CACHE FILEPATH "Source of the embedded Ar tonelico Windows entry")
-        if(NOT PS2_EMBEDDED_PLAYER_SOURCE)
-            set(PS2_EMBEDDED_PLAYER_SOURCE "${AT1_NATIVE_SOURCE_DIR}/port_launcher.cpp")
-        endif()
-        if(NOT EXISTS "${PS2_EMBEDDED_PLAYER_SOURCE}")
-            message(FATAL_ERROR "The native Windows player requires its embedded entrypoint source")
-        endif()
-        target_sources(ps2run PRIVATE "${PS2_EMBEDDED_PLAYER_SOURCE}")
+        target_sources(ps2run PRIVATE "${AT1_NATIVE_SOURCE_DIR}/port_launcher.cpp")
         target_compile_definitions(ps2run PRIVATE AT1_EMBEDDED_PLAYER)
         target_link_libraries(ps2run PRIVATE bcrypt shell32 user32)
     endif()
@@ -408,29 +400,24 @@ if(PS2_GENERATED)
         target_link_libraries(ps2run PRIVATE winmm)
     endif()
     if(WIN32)
-        # Keep the production stack reserve; the former overflow-reproduction
-        # configuration is not a second player build.
         target_link_options(ps2run PRIVATE -Wl,--stack,16777216)
         list(APPEND CMAKE_PREFIX_PATH "${CMAKE_SOURCE_DIR}/third_party/sdl2")
         set(SDL2_NO_MWINDOWS ON)
     endif()
     find_package(SDL2 REQUIRED)
-    if(SDL2_FOUND)
-        target_sources(ps2run PRIVATE host/window.cpp host/keymap.cpp host/quickmenu.cpp host/stretch.cpp)
-        target_compile_definitions(ps2run PRIVATE PS2_WINDOW)
-        target_link_libraries(ps2run PRIVATE SDL2::SDL2)
-        if(WIN32)
-            add_custom_command(TARGET ps2run POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:SDL2::SDL2> $<TARGET_FILE_DIR:ps2run>)
-            # A window (GUI) program, so a double-click or a shortcut opens no console window (-mwindows; SDL2_NO_MWINDOWS above
-            # keeps SDL's own package from adding it). The entry point still reaches main() in host/main.cpp, which gives stdout
-            # and stderr back: a pipe or file of the parent as it is, else the console of the parent, else NUL.
-            set_target_properties(ps2run PROPERTIES WIN32_EXECUTABLE ON)
-        endif()
-        # the game controller path tested with SDL's virtual controllers, no game needed: ninja -C build/native-<game> ps2padtest
-        add_executable(ps2padtest EXCLUDE_FROM_ALL host/pad_test.cpp host/window.cpp host/keymap.cpp host/quickmenu.cpp host/stretch.cpp)
-        target_include_directories(ps2padtest PRIVATE runtime/src)
-        target_link_libraries(ps2padtest PRIVATE ps2runtime SDL2::SDL2)
+    target_sources(ps2run PRIVATE host/window.cpp host/keymap.cpp host/quickmenu.cpp host/stretch.cpp)
+    target_link_libraries(ps2run PRIVATE SDL2::SDL2)
+    if(WIN32)
+        add_custom_command(TARGET ps2run POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:SDL2::SDL2> $<TARGET_FILE_DIR:ps2run>)
+        # A window (GUI) program, so a double-click or a shortcut opens no console window (-mwindows; SDL2_NO_MWINDOWS above
+        # keeps SDL's own package from adding it). The entry point still reaches main() in host/main.cpp, which gives stdout
+        # and stderr back: a pipe or file of the parent as it is, else the console of the parent, else NUL.
+        set_target_properties(ps2run PROPERTIES WIN32_EXECUTABLE ON)
     endif()
+    # the game controller path tested with SDL's virtual controllers, no game needed: ninja -C build/native-<game> ps2padtest
+    add_executable(ps2padtest EXCLUDE_FROM_ALL host/pad_test.cpp host/window.cpp host/keymap.cpp host/quickmenu.cpp host/stretch.cpp)
+    target_include_directories(ps2padtest PRIVATE runtime/src)
+    target_link_libraries(ps2padtest PRIVATE ps2runtime SDL2::SDL2)
 endif()
 
 # Preserve the exact rounding/order contract of the imported IPU transform.

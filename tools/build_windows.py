@@ -1337,7 +1337,6 @@ def main() -> int:
                      '-DAT1_VULKAN_LIBRARY=' + winpath(vulkan_library),
                      '-DSDL2_DIR=' + winpath(deps / 'sdl2/lib/cmake/SDL2')]
         configure.append('-DAT1_NATIVE_SOURCE_DIR=' + winpath(compile_project / 'native'))
-        configure.append('-DPS2_EMBEDDED_PLAYER_SOURCE=' + winpath(compile_project / entrypoint_files[0]))
         configure.extend(optimization.cmake_options(profile_snapshot, winpath))
         if optimization.lto == 'thin':
             configure.extend(('-DCMAKE_AR=' + winpath(ar), '-DCMAKE_RANLIB=' + winpath(ranlib)))
