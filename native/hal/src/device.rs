@@ -575,10 +575,6 @@ unsafe fn inspect_adapter(
         ),
         (timestamp_valid_bits != 0, At1HalFeatureName_TimestampQuery),
         (
-            timestamp_valid_bits != 0,
-            At1HalFeatureName_TimestampQueryInsideEncoders,
-        ),
-        (
             instance
                 .raw
                 .get_physical_device_format_properties(physical, vk::Format::D32_SFLOAT_S8_UINT)

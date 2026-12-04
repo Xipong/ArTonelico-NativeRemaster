@@ -54,7 +54,7 @@ struct Context {
 
         timestamps = at1HalDeviceHasFeature(device, At1HalFeatureName_TimestampQuery);
         const At1HalFeatureName features[] = {
-            At1HalFeatureName_TimestampQuery, At1HalFeatureName_TimestampQueryInsideEncoders,
+            At1HalFeatureName_TimestampQuery,
         };
         encoder_timestamps = timestamps && at1HalDeviceHasFeature(device, features[1]);
     }
@@ -526,7 +526,7 @@ static void completion(Context &c) {
             "observed completion never moves backwards");
     at1HalBufferRelease(source);at1HalBufferRelease(readback);
     if(c.timestamps){
-        auto qd=AT1_HAL_QUERY_SET_DESCRIPTOR_INIT;qd.type=At1HalQueryType_Timestamp;
+        auto qd=AT1_HAL_QUERY_SET_DESCRIPTOR_INIT;
         qd.count=c.encoder_timestamps ? 4 : 2;
         const auto bytes=qd.count*sizeof(std::uint64_t);
         auto query=at1HalDeviceCreateQuerySet(c.device,&qd);require(query,"timestamp query");

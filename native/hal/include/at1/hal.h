@@ -244,7 +244,6 @@ typedef enum At1HalFeatureName {
     At1HalFeatureName_TextureCompressionBC = 0x0000000B,
     At1HalFeatureName_DualSourceBlending = 0x00000011,
     At1HalFeatureName_PrimitiveIndex = 0x00000015,
-    At1HalFeatureName_TimestampQueryInsideEncoders = 0x00030024,
     At1HalFeatureName_IndirectFirstInstance = 0x00030025,
     At1HalFeatureName_MultiDrawIndirectCount = 0x00030026,
     At1HalFeatureName_DynamicColorState = 0x00030027,
@@ -317,11 +316,7 @@ typedef enum At1HalPrimitiveTopology {
     At1HalPrimitiveTopology_Force32 = 0x7FFFFFFF
 } At1HalPrimitiveTopology;
 
-typedef enum At1HalQueryType {
-    At1HalQueryType_Occlusion = 0x00000001,
-    At1HalQueryType_Timestamp = 0x00000002,
-    At1HalQueryType_Force32 = 0x7FFFFFFF
-} At1HalQueryType;
+
 
 typedef enum At1HalQueueWorkDoneStatus {
     At1HalQueueWorkDoneStatus_Success = 0x00000001,
@@ -722,13 +717,11 @@ typedef struct At1HalPrimitiveState {
 
 typedef struct At1HalQuerySetDescriptor {
     At1HalStringView label;
-    At1HalQueryType type;
     uint32_t count;
 } At1HalQuerySetDescriptor;
 
 #define AT1_HAL_QUERY_SET_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalQuerySetDescriptor, { \
     AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
-    AT1_HAL_ENUM_ZERO_INIT(At1HalQueryType) AT1_HAL_COMMA \
     0 AT1_HAL_COMMA \
 })
 
@@ -1185,14 +1178,12 @@ typedef struct At1HalRenderPassDescriptor {
     size_t colorAttachmentCount;
     At1HalRenderPassColorAttachment const * colorAttachments;
     At1HalRenderPassDepthStencilAttachment const * depthStencilAttachment;
-    At1HalQuerySet occlusionQuerySet;
     At1HalPassTimestampWrites const * timestampWrites;
 } At1HalRenderPassDescriptor;
 
 #define AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalRenderPassDescriptor, { \
     AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
     0 AT1_HAL_COMMA \
-    NULL AT1_HAL_COMMA \
     NULL AT1_HAL_COMMA \
     NULL AT1_HAL_COMMA \
     NULL AT1_HAL_COMMA \

@@ -1527,8 +1527,7 @@ int main(int argc,char **argv) {
     At1HalDevice device{};
     auto desc=AT1_HAL_DEVICE_DESCRIPTOR_INIT;
     const bool gpu_timestamps=argc==2 && std::string_view(argv[1])=="--bench-qhd-gpu";
-    const At1HalFeatureName features[]={At1HalFeatureName_TimestampQuery,
-        At1HalFeatureName_TimestampQueryInsideEncoders};
+    const At1HalFeatureName features[]={At1HalFeatureName_TimestampQuery};
     std::atomic_uint errors{};
     desc.uncapturedErrorCallbackInfo.userdata1=&errors;
     desc.uncapturedErrorCallbackInfo.callback=[](At1HalDevice ,At1HalErrorType,At1HalStringView v,void *p) {

@@ -243,7 +243,7 @@ At1HalStatus at1HalDeviceGetInfo(At1HalDevice, At1HalDeviceInfo *i) {
     return At1HalStatus_Success;
 }
 At1HalBool at1HalDeviceHasFeature(At1HalDevice, At1HalFeatureName f) {
-    return (f == At1HalFeatureName_TimestampQuery || f == At1HalFeatureName_TimestampQueryInsideEncoders) ? fake::timestamp : f == At1HalFeatureName_DualSourceBlending ? fake::dual : false;
+    return (f == At1HalFeatureName_TimestampQuery) ? fake::timestamp : f == At1HalFeatureName_DualSourceBlending ? fake::dual : false;
 }
 At1HalDevice at1HalCreateDevice(At1HalInstance i, const At1HalDeviceDescriptor *d) {
     using namespace fake;

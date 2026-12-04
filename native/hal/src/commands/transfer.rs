@@ -451,7 +451,6 @@ pub unsafe extern "C" fn at1HalEncoderWriteTimestamp(
     let set = clone_handle::<QuerySet, _>(q);
     if !same_device(&encoder.device, &set.device)
         || index >= set.count
-        || set.ty != At1HalQueryType_Timestamp
     {
         state.failed = true;
         fail(&encoder.device, "Invalid timestamp query");

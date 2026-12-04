@@ -244,7 +244,6 @@ pub(crate) struct QuerySet {
     pub raw: vk::QueryPool,
     pub device: Arc<Device>,
     pub count: u32,
-    pub ty: u32,
 }
 impl QuerySet {
     pub fn raw(&self) -> vk::QueryPool {
@@ -1038,23 +1037,17 @@ pub unsafe extern "C" fn at1HalDeviceCreateQuerySet(
     }
     let device = clone_handle::<Device, _>(device);
     let d = &*desc;
-    let ty = match d.type_ {
-        At1HalQueryType_Timestamp if device.has_feature(At1HalFeatureName_TimestampQuery) => {
-            vk::QueryType::TIMESTAMP
-        }
-        At1HalQueryType_Occlusion => vk::QueryType::OCCLUSION,
-        _ => {
-            device.report_error(At1HalErrorType_Validation, "unsupported query type");
-            return ptr::null_mut();
-        }
-    };
+    if !device.has_feature(At1HalFeatureName_TimestampQuery) {
+        device.report_error(At1HalErrorType_Validation, "device has no timestamp capability");
+        return ptr::null_mut();
+    }
     if d.count == 0 {
         device.report_error(At1HalErrorType_Validation, "query count is zero");
         return ptr::null_mut();
     }
     match device.raw.create_query_pool(
         &vk::QueryPoolCreateInfo::default()
-            .query_type(ty)
+            .query_type(vk::QueryType::TIMESTAMP)
             .query_count(d.count),
         None,
     ) {
@@ -1067,7 +1060,6 @@ pub unsafe extern "C" fn at1HalDeviceCreateQuerySet(
                 raw,
                 device,
                 count: d.count,
-                ty: d.type_,
             }))
         }
         Err(e) => {

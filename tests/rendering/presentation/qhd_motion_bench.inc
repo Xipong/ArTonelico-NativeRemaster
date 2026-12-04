@@ -39,7 +39,7 @@ void benchmark_qhd_motion(At1HalDevice device, At1HalDevice queue, bool gpu_time
     At1HalQuerySet queries{};
     if (gpu_timestamps) {
         auto q=AT1_HAL_QUERY_SET_DESCRIPTOR_INIT;
-        q.type=At1HalQueryType_Timestamp; q.count=samples*2;
+        q.count=samples*2;
         queries=at1HalDeviceCreateQuerySet(device,&q); assert(queries);
     }
     auto check=[&](unsigned slot) {

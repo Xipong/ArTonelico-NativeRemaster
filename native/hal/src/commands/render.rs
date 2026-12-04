@@ -94,11 +94,11 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
     let Some(locked) = encoder.outside_pass() else {
         return ptr::null_mut();
     };
-    if desc.colorAttachmentCount > 8 || !desc.occlusionQuerySet.is_null() {
+    if desc.colorAttachmentCount > 8 {
         render_error(
             &encoder.device,
             locked,
-            "Invalid render attachment count or unsupported occlusion query scope",
+            "Invalid native render attachment count",
         );
         return ptr::null_mut();
     }
