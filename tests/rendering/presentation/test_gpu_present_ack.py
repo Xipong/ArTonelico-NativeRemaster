@@ -125,12 +125,14 @@ def compile_presentation_fixture(source: str, out: Path, name: str, support=None
     return binary
 
 
-def run_presentation_case(binary: Path, mode: int, *args, depth=None):
+def run_presentation_case(binary: Path, mode: int, *args, depth=None, visual_timing=False):
     env = os.environ.copy()
     for key in ('PS2_PRESENT_FAKE', 'PS2_PRESENT_LOG', 'PS2_HITCH_LOG',
                 'AT1_GPU_SUBMISSION_DEPTH_QA', 'AT1_VULKAN_SOURCE_LEAD_QA'):
         env.pop(key, None)
     env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
+    if visual_timing:
+        env['AT1_VISUAL_TIMING'] = '1'
     if depth is not None:
         env['AT1_GPU_SUBMISSION_DEPTH_QA'] = str(depth)
     try:
@@ -170,6 +172,23 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                     self.assertEqual(re.findall(r'terminal source ACK (\d+) (\d+)', proc.stderr), [('99', '0')])
                     self.assertIn('terminal surface present failure' if case == 'surface-error'
                                   else 'terminal device loss', proc.stderr)
+
+    def test_changed_content_includes_window_ui_and_overlay_without_source_receipts(self):
+        for mode in (0, 1, 2):
+            with self.subTest(submit_thread=mode):
+                proc = run_presentation_case(self.binary, mode, 'composite-content', visual_timing=True)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                keys = [int(value) for value in re.findall(r'\[visual-sample\].*? content=(\d+)', proc.stderr)]
+                self.assertEqual(len(keys), 9, proc.stderr)
+                self.assertNotEqual(keys[0], 0)
+                self.assertEqual(keys[0], keys[1], 'a repeated world image changed the fingerprint')
+                self.assertNotEqual(keys[1], keys[2], 'new window UI was invisible to telemetry')
+                self.assertEqual(keys[2], keys[3], 'a new source receipt changed identical window content')
+                self.assertNotEqual(keys[3], keys[4], 'updated window ink did not change content')
+                self.assertNotEqual(keys[4], keys[5], 'visible overlay was absent from content')
+                self.assertEqual(keys[5], keys[6], 'identical overlay upload changed content')
+                self.assertEqual(keys[4], keys[7], 'hiding the overlay did not restore the visible content')
+                self.assertEqual(keys[8], 0, 'known UI incorrectly certified unknown world content')
 
 
 if __name__ == '__main__':

@@ -304,10 +304,12 @@ struct Evaluation {std::int64_t time;std::uint64_t generation;At1HalTexture targ
 std::vector<Evaluation> evaluations;
 unsigned scene_builds{},scene_destroyed{};
 std::uint64_t generation=1;
+std::uint64_t certified_content{};
 class World final : public scene::VisualScene {
 public:
     explicit World(std::uint64_t generation):generation_(generation) {++scene_builds;}
     ~World() override {++scene_destroyed;}
+    std::uint64_t content_key() const noexcept override {return certified_content;}
     bool record_at(std::int64_t time,At1HalEncoder encoder,const scene::VisualTarget &target) const override {
         check(encoder && time>=0,"visual owner received an invalid evaluation");
         check(last_use[target.color()]<=completed_index,"overwrote a target before its last queue consumer completed");
@@ -415,6 +417,35 @@ void stage_window(std::uint64_t frame) {
     g_window_pipeline=fake::overlay_resource<At1HalRenderPipeline>();g_window_format=g_surface_format;
     check(g_window_pictures.stage(layer),"source window UI could not be staged");
     fake::ui_frame=frame;
+}
+void composite_content() {
+    // A known stationary visual owner with separately authored window UI.
+    // Exercise publication/reuse and the production final presentation pass.
+    fake::certified_content=0x314159;
+    g_mode=Mode::primary;
+    g_window_pipeline=fake::overlay_resource<At1HalRenderPipeline>();g_window_format=g_surface_format;
+    const auto show=[] {
+        fake::time_ns+=2'000'000;
+        check(display()==PictureAdmission::completed,"composite content was not presented");
+    };
+    publish(99);show();show();
+    at1::window_ui::Canvas canvas;
+    canvas.space=at1::window_ui::space();canvas.frame=100;canvas.owner_epoch=77;
+    canvas.fills.push_back({{0,0,16,16},0xffffffffu});
+    const auto stage=[&] {
+        const char *reason{};
+        check(draw_window_ui(canvas,&reason),reason ? reason : "window content staging failed");
+        publish(unsigned(canvas.frame));show();
+    };
+    stage();
+    ++canvas.frame;stage(); // New receipt, identical visible GPU data.
+    ++canvas.frame;canvas.fills.front().rgba=0xff00ff00u;stage();
+    const std::uint32_t pixels[]{0xff0000ffu,0xff0000ffu,0xff0000ffu,0xff0000ffu};
+    set_overlay(pixels,2,2,0,0);show();
+    set_overlay(pixels,2,2,0,0);show(); // A repeated upload is still identical content.
+    set_overlay(nullptr,0,0,0,0);show();
+    fake::certified_content=0;show(); // Window content cannot certify an unknown world.
+    host_presentation::finish_visual_journal();
 }
 void ack() {
     stage_window(99);
@@ -634,6 +665,7 @@ int main(int argc,char **argv) {
         else if(scenario=="resize")fixture::resize();
         else if(scenario=="resources")fixture::resources();
         else if(scenario=="visual-ownership")fixture::visual_ownership();
+        else if(scenario=="composite-content")fixture::composite_content();
         else fixture::terminal(scenario);
         fixture::cleanup();
         std::printf("visual presentation %.*s: PASS (%d assertions)\n",int(scenario.size()),scenario.data(),int(fake::checks.load()));

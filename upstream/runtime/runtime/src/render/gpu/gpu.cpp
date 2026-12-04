@@ -9,6 +9,7 @@
 #include "ps2/at1_draw_trace.hpp"
 #include "hwdraw.hpp"
 #include "visual_scene_output.hpp"
+#include "at1/visual_content.hpp"
 #include "../../../../host/visual_clock.hpp"
 #include "../../../../host/visual_timing.hpp"
 #include "native_image_binding.hpp"
@@ -316,11 +317,15 @@ struct Overlay {
     At1HalBuffer pixels = nullptr, rect = nullptr;
     std::uint64_t capacity = 0;  // bytes of `pixels`
     std::uint32_t x = 0, y = 0, width = 0, height = 0;
+    std::uint64_t content_key{};
     bool on = false;
 } g_overlay;
 bool prepare_overlay_resources(std::uint64_t bytes);
 struct WindowLayer {
     at1::window_ui::Packet packet;
+    // Reused with byte/field-identical shown payloads. Source receipt changes
+    // alone never create a visual change, and output never scans the atlas.
+    std::uint64_t content_revision{};
     // Presentation tickets belong to a source frame; unchanged GPU data does not.
     struct Payload {
         At1HalBindGroup group=nullptr;
@@ -391,11 +396,12 @@ struct WindowLayer {
 };
 at1::window_ui::Pictures<WindowLayer> g_window_pictures;
 WindowLayer::Pool g_window_payload_pool;
+std::uint64_t g_window_content_revision{};
 At1HalRenderPipeline g_window_pipeline=nullptr;
 At1HalTextureFormat g_window_format=At1HalTextureFormat_Undefined;
 At1HalBindGroupLayout g_window_layout=nullptr;
 WindowReceipts encode_window_ui(At1HalRenderPass pass,const WindowPicture &window,
-                                at1::window_ui::FittedViewport fitted);
+                                at1::window_ui::FittedViewport fitted,std::uint64_t *content_key=nullptr);
 WindowReceipts g_encoded_window_receipts{}; // sync completion only; async copies into its job
 std::uint32_t g_scale = 1;
 int g_render_percent = 0; // nonzero only for output-driven primary startup with a drawable
@@ -1516,7 +1522,8 @@ bool window_fits_drawable(at1::ui_coordinates::DisplayMetrics display) {
 }
 
 WindowReceipts encode_picture(At1HalEncoder enc,At1HalTextureView present_view,const RetainedPicture &picture,
-                              const std::uint32_t (&words)[8],At1HalBindGroup retained_group) {
+                              const std::uint32_t (&words)[8],At1HalBindGroup retained_group,
+                              std::uint64_t &content_key) {
     wt::Scope s(wt::kRenderPass);
     At1HalRenderPassColorAttachment color = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     color.view = present_view;
@@ -1536,8 +1543,16 @@ WindowReceipts encode_picture(At1HalEncoder enc,At1HalTextureView present_view,c
     at1HalRenderPassSetBindGroup(rp, 0, retained_group ? retained_group :
         g_scene_texture.group, 0, nullptr);
     at1HalRenderPassDraw(rp, 3, 1, 0, 0);
-    const auto receipts=encode_window_ui(rp,picture.window,rect);
-    if (g_overlay.on && g_overlay.group && g_surface_width && g_surface_height) {
+    std::uint64_t window_content{};
+    const auto receipts=encode_window_ui(rp,picture.window,rect,&window_content);
+    at1::VisualContent content;
+    content.add(content_key);content.add(words[0]);content.add(words[1]);
+    content.add(words[5]);content.add(words[6]);content.add(words[7]);content.add(window_content);
+    content.add(g_surface_width);content.add(g_surface_height);
+    const bool overlay_drawn=g_overlay.on && g_overlay.group && g_surface_width && g_surface_height;
+    content.add(overlay_drawn);
+    if (overlay_drawn) {
+        content.add(g_overlay.content_key);
         // the panel's own rectangle, cut to the window (a window made smaller than the panel shows its top left part)
         const std::uint32_t ox = std::min(g_overlay.x, g_surface_width - 1), oy = std::min(g_overlay.y, g_surface_height - 1);
         const std::uint32_t ow = std::min(g_overlay.width, g_surface_width - ox), oh = std::min(g_overlay.height, g_surface_height - oy);
@@ -1549,6 +1564,7 @@ WindowReceipts encode_picture(At1HalEncoder enc,At1HalTextureView present_view,c
     }
     at1HalRenderPassEnd(rp);
     at1HalRenderPassRelease(rp);
+    content_key=content_key && window_content && (!overlay_drawn || g_overlay.content_key) ? content.key() : 0;
     if (&picture==&g_picture && g_present_capture.armed())
         g_present_capture.encode(g_device,enc,g_present_texture,picture.capture_frame,words,g_video_limits.maxBufferSize);
     return receipts;
@@ -2441,8 +2457,11 @@ bool make_window_ui_pipeline() {
     g_window_layout=layout;return true;
 }
 WindowReceipts encode_window_ui(At1HalRenderPass pass,const WindowPicture &window,
-                                at1::window_ui::FittedViewport fitted) {
+                                at1::window_ui::FittedViewport fitted,std::uint64_t *content_key) {
     WindowReceipts receipts{};
+    at1::VisualContent content;
+    bool known=true;
+    if(content_key)*content_key=content.key(); // No visible window layers is known empty content.
     if((!window.visible_hud() && !window.layers[1]) ||
        !g_window_pipeline || !window_fits_drawable(window.display) ||
        !at1::window_ui::same_display(window.display,at1::window_ui::display()))return receipts;
@@ -2468,6 +2487,8 @@ WindowReceipts encode_window_ui(At1HalRenderPass pass,const WindowPicture &windo
             at1HalRenderPassSetBindGroup(pass,0,previous_group=layer.gpu->group,0,nullptr);
         g_window_payload_pool.record(layer.gpu.get());
         at1HalRenderPassDraw(pass,6,draws,0,*instances);
+        known=known && layer.content_revision;
+        content.add(layer.content_revision);content.add(draws);content.add(hud);content.add(*instances);
         return true;
     };
     // Borrow only the authored base. Its previous overlays are outside the
@@ -2480,6 +2501,7 @@ WindowReceipts encode_window_ui(At1HalRenderPass pass,const WindowPicture &windo
         if (!layer || !draw(*layer,unsigned(layer->packet.draws.size()))) continue;
         receipts[i]={layer->packet.frame,layer->packet.space.display.revision,layer->packet.owner_epoch,layer->packet.layer};
     }
+    if(content_key)*content_key=known ? content.key() : 0;
     return receipts;
 }
 }
@@ -2505,6 +2527,7 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
         if(shown && shown->packet.space==packet.space && shown->packet.draws==packet.draws && shown->packet.atlas==packet.atlas) {
             auto layer=std::make_shared<WindowLayer>();
             layer->packet=std::move(packet);layer->gpu=shown->gpu;
+            layer->content_revision=shown->content_revision;
             return g_window_pictures.stage(std::move(layer)) || refuse("window-source-retired");
         }
         if(auto *pending=g_window_pictures.pending_hud(packet);
@@ -2519,7 +2542,8 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
                 packet.atlas.visit(pixels,[&](std::size_t offset,std::span<const std::uint32_t> block){
                     at1HalQueueWriteBuffer(g_queue,pending->gpu->atlas,offset*sizeof(std::uint32_t),block.data(),block.size_bytes());
                 });
-            pending->packet=std::move(packet);return true;
+            pending->packet=std::move(packet);
+            pending->content_revision=++g_window_content_revision;return true;
         }
         auto layer=std::make_shared<WindowLayer>();layer->packet=std::move(packet);
         const bool pooled=canvas.layer==at1::window_ui::Layer::hud;
@@ -2563,6 +2587,7 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
         // A late/dropped source cannot overwrite a retained page. Once sealed
         // a layer is immutable; an encoded async job owns its references.
         layer->gpu=std::move(payload);
+        layer->content_revision=++g_window_content_revision;
         if(!g_window_pictures.stage(std::move(layer)))return refuse("window-source-retired");
         return true;
     } catch(const std::bad_alloc &) {return refuse("window-payload-allocation");}
@@ -4006,6 +4031,9 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
     at1HalQueueWriteBuffer(g_queue,g_overlay.pixels,0,rgba,bytes);
     const std::uint32_t rect[4]={x,y,width,height};
     at1HalQueueWriteBuffer(g_queue,g_overlay.rect,0,rect,sizeof rect);
+    at1::VisualContent content;
+    content.add(rect);content.bytes(std::as_bytes(std::span(rgba,std::size_t(texels))));
+    g_overlay.content_key=content.key();
     g_overlay.x=x;g_overlay.y=y;g_overlay.width=width;g_overlay.height=height;
     g_overlay.on=true;
     ++g_overlay_revision;
@@ -4145,7 +4173,8 @@ PictureAdmission present_visual(bool exact_time) {
     retained_blit_words(g_picture,words);
     write_picture_uniform(words);
     g_present_texture=drawable.texture;
-    g_encoded_window_receipts=encode_picture(image_encoder.get(),view,g_picture,words,group);
+    auto content=recording.scene ? recording.scene->content_key() : 0;
+    g_encoded_window_receipts=encode_picture(image_encoder.get(),view,g_picture,words,group,content);
     g_present_texture=nullptr;
     const auto pending=g_pending_present_source.exchange(0);
     const auto frame=std::uint64_t(native_pointer_source_frame(pending));
@@ -4179,7 +4208,6 @@ PictureAdmission present_visual(bool exact_time) {
     }
     const bool shown=require_presented(result,"visual",g_picture.frame);
     const auto returned_at=PresentationClock::now();
-    const auto content=recording.scene ? recording.scene->content_key() : 0;
     if(auto *journal=host_presentation::visual_journal()) {
         const auto ns=[](auto value) {return std::chrono::duration_cast<std::chrono::nanoseconds>(value.time_since_epoch()).count();};
         journal->push({visual::rendered,g_picture.frame,sample.epoch,content,index,sample.time_ns,
