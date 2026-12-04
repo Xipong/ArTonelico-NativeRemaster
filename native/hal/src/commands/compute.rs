@@ -24,20 +24,19 @@ pub unsafe extern "C" fn at1HalEncoderBeginComputePass(
         return ptr::null_mut();
     }
     let encoder = clone_handle::<Encoder, _>(handle);
-    let Some(mut locked) = encoder.outside_pass() else {
+    let Some(locked) = encoder.outside_pass() else {
         return ptr::null_mut();
     };
     let timestamps = desc
         .as_ref()
         .and_then(|d| Timestamps::read(d.timestampWrites));
     if let Some(t) = &timestamps {
-        t.prepare(&mut locked);
+        t.prepare(locked);
         if !locked.failed {
             t.write_begin(&locked);
         }
     }
     locked.active = true;
-    drop(locked);
     arc_handle(Arc::new(ComputePass {
         encoder,
         state: UnsafeCell::new(ComputeState {
@@ -58,7 +57,7 @@ pub unsafe extern "C" fn at1HalComputePassSetPipeline(
     pipeline: At1HalComputePipeline,
 ) {
     let pass = ref_handle::<ComputePass, _>(handle);
-    let mut encoder = pass.encoder.state.lock();
+    let encoder = pass.encoder.state_mut();
     let state = &mut *pass.state.get();
     if state.ended || pipeline.is_null() {
         encoder.failed = true;
@@ -95,7 +94,7 @@ pub unsafe extern "C" fn at1HalComputePassSetBindGroup(
     offsets: *const u32,
 ) {
     let pass = ref_handle::<ComputePass, _>(handle);
-    let mut encoder = pass.encoder.state.lock();
+    let encoder = pass.encoder.state_mut();
     let state = &mut *pass.state.get();
     if state.ended {
         encoder.failed = true;
@@ -123,7 +122,7 @@ pub unsafe extern "C" fn at1HalComputePassDispatchWorkgroups(
 ) {
     let pass = ref_handle::<ComputePass, _>(handle);
     let device = &pass.encoder.device;
-    let mut encoder = pass.encoder.state.lock();
+    let encoder = pass.encoder.state_mut();
     let state = &mut *pass.state.get();
     if state.ended || encoder.failed {
         return;
@@ -160,7 +159,7 @@ pub unsafe extern "C" fn at1HalComputePassDispatchWorkgroups(
     }
     // Vulkan compute has no pass scope. Barriers between dispatches stay in the
     // same native command buffer and are restricted to its actual dependencies.
-    state.resources.record(&mut encoder);
+    state.resources.record(encoder);
     if encoder.failed {
         return;
     }
@@ -195,7 +194,7 @@ pub unsafe extern "C" fn at1HalComputePassDispatchWorkgroups(
 #[no_mangle]
 pub unsafe extern "C" fn at1HalComputePassEnd(handle: At1HalComputePass) {
     let pass = ref_handle::<ComputePass, _>(handle);
-    let mut encoder = pass.encoder.state.lock();
+    let encoder = pass.encoder.state_mut();
     let state = &mut *pass.state.get();
     if !state.ended {
         if !encoder.failed {
@@ -209,7 +208,7 @@ pub unsafe extern "C" fn at1HalComputePassEnd(handle: At1HalComputePass) {
 }
 impl Drop for ComputePass {
     fn drop(&mut self) {
-        let mut encoder = self.encoder.state.lock();
+        let encoder = unsafe { self.encoder.state_mut() };
         if !self.state.get_mut().ended {
             encoder.failed = true;
             encoder.active = false;
@@ -226,7 +225,7 @@ pub unsafe extern "C" fn at1HalComputePassInsertDebugMarker(
     label: At1HalStringView,
 ) {
     let pass = ref_handle::<ComputePass, _>(handle);
-    let encoder = pass.encoder.state.lock();
+    let encoder = pass.encoder.state_mut();
     if !(*pass.state.get()).ended {
         pass.encoder
             .device

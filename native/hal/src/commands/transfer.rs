@@ -43,7 +43,7 @@ pub unsafe extern "C" fn at1HalEncoderClearBuffer(
     size: u64,
 ) {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(mut state) = encoder.outside_pass() else {
+    let Some(state) = encoder.outside_pass() else {
         return;
     };
     let buffer = clone_handle::<Buffer, _>(b);
@@ -87,7 +87,7 @@ pub unsafe extern "C" fn at1HalEncoderCopyBufferToBuffer(
     bytes: u64,
 ) {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(mut state) = encoder.outside_pass() else {
+    let Some(state) = encoder.outside_pass() else {
         return;
     };
     let source = clone_handle::<Buffer, _>(src);
@@ -283,7 +283,7 @@ pub unsafe extern "C" fn at1HalEncoderCopyBufferToTexture(
     size: *const At1HalExtent3D,
 ) {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(mut state) = encoder.outside_pass() else {
+    let Some(state) = encoder.outside_pass() else {
         return;
     };
     let (Some(src), Some(dst), Some(size)) = (src.as_ref(), dst.as_ref(), size.as_ref()) else {
@@ -334,7 +334,7 @@ pub unsafe extern "C" fn at1HalEncoderCopyTextureToBuffer(
     size: *const At1HalExtent3D,
 ) {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(mut state) = encoder.outside_pass() else {
+    let Some(state) = encoder.outside_pass() else {
         return;
     };
     let (Some(src), Some(dst), Some(size)) = (src.as_ref(), dst.as_ref(), size.as_ref()) else {
@@ -391,7 +391,7 @@ pub unsafe extern "C" fn at1HalEncoderCopyTextureToTexture(
     size: *const At1HalExtent3D,
 ) {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(mut state) = encoder.outside_pass() else {
+    let Some(state) = encoder.outside_pass() else {
         return;
     };
     let (Some(src), Some(dst), Some(size)) = (src.as_ref(), dst.as_ref(), size.as_ref()) else {
@@ -461,7 +461,7 @@ pub unsafe extern "C" fn at1HalEncoderCopyTextureToTexture(
 #[no_mangle]
 pub unsafe extern "C" fn at1HalEncoderPrepareSampledView(h: At1HalEncoder, v: At1HalTextureView) {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(mut state) = encoder.outside_pass() else {
+    let Some(state) = encoder.outside_pass() else {
         return;
     };
     let view = clone_handle::<TextureView, _>(v);
@@ -497,7 +497,7 @@ pub unsafe extern "C" fn at1HalEncoderWriteTimestamp(
     index: u32,
 ) {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(mut state) = encoder.outside_pass() else {
+    let Some(state) = encoder.outside_pass() else {
         return;
     };
     let set = clone_handle::<QuerySet, _>(q);
@@ -530,7 +530,7 @@ pub unsafe extern "C" fn at1HalEncoderResolveQuerySet(
     offset: u64,
 ) {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(mut state) = encoder.outside_pass() else {
+    let Some(state) = encoder.outside_pass() else {
         return;
     };
     let set = clone_handle::<QuerySet, _>(q);
@@ -578,7 +578,7 @@ pub unsafe extern "C" fn at1HalEncoderReserveBufferPrefix(
     capacity: u64,
 ) -> *mut c_void {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(mut state) = encoder.outside_pass() else {
+    let Some(state) = encoder.outside_pass() else {
         return ptr::null_mut();
     };
     let buffer = clone_handle::<Buffer, _>(b);
@@ -638,7 +638,7 @@ pub unsafe extern "C" fn at1HalEncoderSealBufferPrefix(
     bytes: u64,
 ) -> At1HalBool {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(mut state) = encoder.outside_pass() else {
+    let Some(state) = encoder.outside_pass() else {
         return 0;
     };
     let Some(upload) = state

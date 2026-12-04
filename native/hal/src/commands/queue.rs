@@ -354,7 +354,7 @@ pub(super) unsafe fn submit(
             if !same_device(device, &command.device) {
                 return Err("Command list belongs to another device");
             }
-            let recorded = command.recorded.lock();
+            let recorded = &*command.recorded.get();
             let record = recorded
                 .as_ref()
                 .ok_or("Command list was already submitted")?;
@@ -393,9 +393,7 @@ pub(super) unsafe fn submit(
     }
     for &handle in handles {
         lists.push(
-            ref_handle::<CommandBuffer, _>(handle)
-                .recorded
-                .lock()
+            (&mut *ref_handle::<CommandBuffer, _>(handle).recorded.get())
                 .take()
                 .unwrap(),
         );

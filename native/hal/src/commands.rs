@@ -198,8 +198,10 @@ struct EncoderState {
     active: bool,
     failed: bool,
 }
+/// A recorder has one CPU owner, transferred only at the engine handoff.
+/// Like VkCommandPool, its mutation is externally synchronized.
 pub(crate) struct Encoder {
-    state: Mutex<EncoderState>,
+    state: UnsafeCell<EncoderState>,
     device: Arc<Device>,
 }
 impl Drop for EncoderState {
@@ -214,7 +216,7 @@ impl Drop for EncoderState {
     }
 }
 pub(crate) struct CommandBuffer {
-    recorded: Mutex<Option<Recorded>>,
+    recorded: UnsafeCell<Option<Recorded>>,
     device: Arc<Device>,
 }
 

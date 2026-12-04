@@ -85,13 +85,13 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
     let Some(desc) = desc.as_ref() else {
         return ptr::null_mut();
     };
-    let Some(mut locked) = encoder.outside_pass() else {
+    let Some(locked) = encoder.outside_pass() else {
         return ptr::null_mut();
     };
     if desc.colorAttachmentCount > 8 || !desc.occlusionQuerySet.is_null() {
         render_error(
             &encoder.device,
-            &mut locked,
+            locked,
             "Invalid render attachment count or unsupported occlusion query scope",
         );
         return ptr::null_mut();
@@ -150,7 +150,7 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
         {
             render_error(
                 &encoder.device,
-                &mut locked,
+                locked,
                 "Render attachments alias or have incompatible device/subresources",
             );
             return ptr::null_mut();
@@ -165,7 +165,7 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
     let Some(first) = targets.first() else {
         render_error(
             &encoder.device,
-            &mut locked,
+            locked,
             "Render pass requires an attachment",
         );
         return ptr::null_mut();
@@ -179,7 +179,7 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
         if view.texture.sample_count != samples {
             render_error(
                 &encoder.device,
-                &mut locked,
+                locked,
                 "Render attachment sample counts differ",
             );
             return ptr::null_mut();
@@ -199,7 +199,7 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
             {
                 render_error(
                     &encoder.device,
-                    &mut locked,
+                    locked,
                     "Invalid multisample resolve target",
                 );
                 return ptr::null_mut();
@@ -207,7 +207,6 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
         }
     }
     locked.active = true;
-    drop(locked);
     let pad_colorless = encoder.device.adapter.driver_id == vk::DriverId::MESA_LLVMPIPE;
     arc_handle(Arc::new(RenderPass {
         encoder,
@@ -258,10 +257,10 @@ unsafe fn with_render(
         return;
     }
     let pass = ref_handle::<RenderPass, _>(handle);
-    let mut encoder = pass.encoder.state.lock();
+    let encoder = pass.encoder.state_mut();
     let state = &mut *pass.state.get();
     if !state.ended && !encoder.failed {
-        operation(&pass.encoder.device, &mut encoder, state);
+        operation(&pass.encoder.device, encoder, state);
     }
 }
 unsafe fn set_pipeline(
@@ -1163,12 +1162,12 @@ pub unsafe extern "C" fn at1HalRenderPassEnd(h: At1HalRenderPass) {
         return;
     }
     let pass = ref_handle::<RenderPass, _>(h);
-    let mut encoder = pass.encoder.state.lock();
+    let encoder = pass.encoder.state_mut();
     let state = &mut *pass.state.get();
     if state.ended {
         return;
     }
-    if state.native_open || (!encoder.failed && state.begin_native(&mut encoder)) {
+    if state.native_open || (!encoder.failed && state.begin_native(encoder)) {
         encoder.raw.cmd_end_rendering(encoder.command());
         state.native_open = false;
         if let Some(t) = &state.timestamps {
@@ -1199,7 +1198,7 @@ pub unsafe extern "C" fn at1HalRenderPassEnd(h: At1HalRenderPass) {
 }
 impl Drop for RenderPass {
     fn drop(&mut self) {
-        let mut encoder = self.encoder.state.lock();
+        let encoder = unsafe { self.encoder.state_mut() };
         let state = self.state.get_mut();
         if !state.ended {
             if state.native_open {

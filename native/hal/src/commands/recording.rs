@@ -85,13 +85,15 @@ pub(super) unsafe fn clear_image(
 }
 
 impl Encoder {
-    pub(super) fn outside_pass(&self) -> Option<parking_lot::MutexGuard<'_, EncoderState>> {
-        let mut state = self.state.lock();
+    pub(super) unsafe fn state_mut(&self) -> &mut EncoderState {
+        &mut *self.state.get()
+    }
+    pub(super) unsafe fn outside_pass(&self) -> Option<&mut EncoderState> {
+        let state = self.state_mut();
         if state.native.is_some() && !state.active && !state.failed {
             return Some(state);
         }
         state.failed = true;
-        drop(state);
         fail(
             &self.device,
             "Command requires a recording encoder outside a pass",
@@ -328,7 +330,7 @@ pub unsafe extern "C" fn at1HalBeginEncoding(
     let device = clone_handle::<Device, _>(device);
     match new_state(&device) {
         Ok(state) => arc_handle(Arc::new(Encoder {
-            state: Mutex::new(state),
+            state: UnsafeCell::new(state),
             device,
         })),
         Err(error) => {
@@ -346,7 +348,7 @@ pub unsafe extern "C" fn at1HalEncoderFinish(
         return ptr::null_mut();
     }
     let encoder = ref_handle::<Encoder, _>(handle);
-    let Some(mut locked) = encoder.outside_pass() else {
+    let Some(locked) = encoder.outside_pass() else {
         return ptr::null_mut();
     };
     if locked
@@ -371,10 +373,9 @@ pub unsafe extern "C" fn at1HalEncoderFinish(
         active: false,
         failed: false,
     };
-    drop(locked);
     match state.finish() {
         Ok(recorded) => arc_handle(Arc::new(CommandBuffer {
-            recorded: Mutex::new(Some(recorded)),
+            recorded: UnsafeCell::new(Some(recorded)),
             device: encoder.device.clone(),
         })),
         Err(error) => {
