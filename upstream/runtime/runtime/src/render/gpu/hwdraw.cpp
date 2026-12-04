@@ -2018,6 +2018,7 @@ struct Gen {
     std::shared_ptr<const OwnedScene> published_scene;
     std::shared_ptr<const OwnedScene> pending_visual;
     bool visual_dirty{};
+    bool requires_visual_scene{};
     std::uint64_t encounter_field{}; // verified Qmap field view of the current color
     at1::dialogue_scene::Receipt dialogue_paint;
     at1::presented_geometry::Roster pointer_roster;
@@ -3004,18 +3005,6 @@ bool motion_draw_identity(const auto &draw) noexcept {
     return draw.motion_part && draw.motion_lifetime;
 }
 
-bool maybe_motion_draw(const Gen &gen,const LOp &seal) noexcept {
-    if (!seal.picture || !seal.picture_layout || !seal.motion_epoch) return false;
-    if (gen.motion && gen.motion->epoch==seal.motion_epoch && motion_has_parts(*gen.motion)) return true;
-    // A generation can outlive its tape. Recheck the exact owner and payload
-    // at the saved ordinal, so a reused slot cannot carry a stale maybe bit.
-    const auto at=gen.last_motion_op;
-    if (at<=LV.cursor || at>LV.ops.size()) return false;
-    const auto &op=LV.ops[at-1];
-    if (op.g!=&gen || op.motion_epoch!=seal.motion_epoch) return false;
-    return (op.kind==LOp::Draw || op.kind==LOp::Authored || op.kind==LOp::World) && op.motion_marked;
-}
-
 void publish_visual_scene(At1HalEncoder,const LOp &op) {
     namespace scene=::at1::wgpu_scene;
     LV.sealed_motion.reset();
@@ -3032,7 +3021,11 @@ void publish_visual_scene(At1HalEncoder,const LOp &op) {
         publication=std::move(update->native);
         surface.published_scene=publication;
     }
-    if (!publication) return; // A discrete surface has its own raster owner.
+    if (!publication) {
+        if(surface.requires_visual_scene)
+            throw std::runtime_error("Native visual surface has no scene owner");
+        return;
+    }
     const auto target=scene::VisualTarget::retain_source(
         {op.picture_layout,std::uint32_t(surface.w),std::uint32_t(surface.h)},surface.id,
         surface.color,0xffffffu,surface.x_scale);
@@ -3179,6 +3172,7 @@ Gen *writable_scene(Gen *old, SceneForkReason reason,std::uint64_t trace_source=
     next->x_scale = old->x_scale;
     next->surface_layout = old->surface_layout;
     next->color_resource = old->color_resource;
+    next->requires_visual_scene=old->requires_visual_scene;
     auto *result = next.get();
     next->encounter_field=old->encounter_field;
     next->pointer_roster=old->pointer_roster;
@@ -5591,6 +5585,7 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     const auto fork_reason=access.color ? SceneForkReason::world_color : SceneForkReason::world_motion_depth;
     if ((access.color) && !writable_scene(SC.gen.get(),fork_reason))
         throw std::runtime_error("World target lease allocation failed");
+    SC.gen->requires_visual_scene=true;
     SC.gen->surface_layout.color=access.color; SC.gen->surface_layout.depth=access.depth;
     invalidate_surface_versions(access.color,access.depth);
     const auto mesh=LV.world_resources.get({object.lifetime,object.resource,object.geometry->variant},object.geometry,
@@ -6866,6 +6861,7 @@ void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
     op.rgb24_surround=surround;
     op.surface_layout.color=true;op.surface_layout.depth=false;
     generation->motion.reset();generation->motion_refusal="native-rgb24-write";
+    generation->published_scene.reset();generation->requires_visual_scene=false;
     generation->last_motion_op=0;generation->motion_clean_color={};
     generation->encounter_field=0;generation->portrait_paint={};
     pointer_color_revoke(*generation);
@@ -6964,8 +6960,6 @@ SceneTexture scene_seal_texture(SceneTextureDestination destination, void *conte
     LV.sealed_colors.reserve(LV.sealed_colors.size()+1);
     if (destination && !destination(selected->color_view, context)) return {};
     scene_seal_selection();
-    auto &seal=LV.ops.back();
-    const auto candidate=maybe_motion_draw(*selected,seal) ? seal.picture : 0;
     LV.sealed_colors.push_back(owner);
     selected->sealed_color = owner;
     // The selected bank, not the newest EE snapshot, owns input geometry.
@@ -6980,7 +6974,8 @@ SceneTexture scene_seal_texture(SceneTextureDestination destination, void *conte
             selected->pointer_geometry=at1::presented_geometry::project(source,selected->id,selected->x_scale,balloon?side.dx:0);
     }
     return {selected->color_view,std::move(owner),selected->id,
-        static_cast<std::uint32_t>(selected->w),static_cast<std::uint32_t>(selected->h),selected->color,candidate,
+        static_cast<std::uint32_t>(selected->w),static_cast<std::uint32_t>(selected->h),selected->color,
+        SC.non_movie_source && selected->requires_visual_scene,
         selected->encounter_field,scene_dialogue_selected(),SC.non_movie_source?selected->pointer_geometry:desktop_input::GeometryReceipt{}};
 } catch (const std::bad_alloc &) { return {}; }
 
@@ -7042,11 +7037,12 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
     const auto index=LV.authored.size();
     SceneWork::AuthoredWork entry{std::move(owned),record,{},0,{}};
     entry.resident=std::move(resident);
-    // Retain only real source groups that the already prepared canonical
-    // recording consumes. Allocation failure cannot refuse canonical work.
+    // Typed effects retain the group consumed by their visual owner. There
+    // is no optional capture that may disappear under allocation pressure.
     bool motion_draw=false;
-    if (recipe && !recipe->surfaces.empty() && recipe->images.size()<=64 &&
-        !recipe->passes.empty() && recipe->passes.size()<=128) try {
+    if(typed && (!recipe || recipe->surfaces.empty() || recipe->passes.empty()))
+        throw std::invalid_argument("Authored visual work has no owner group");
+    if (recipe && !recipe->surfaces.empty() && !recipe->passes.empty()) {
         namespace author=::at1::effect_author;
         const auto clear=std::holds_alternative<author::Clear>(recipe->passes.front());
         const auto draws=std::span(recipe->passes).subspan(clear ? 1 : 0);
@@ -7058,10 +7054,11 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
         motion_draw |= entry.resident && entry.resident->source_owner() && entry.resident->source_lifetime();
         entry.motion=std::make_shared<const author::Group>(*recipe);
         entry.motion_layout=authored_scene::layout.load(std::memory_order_acquire);
-    } catch (const std::bad_alloc &) {}
+    }
     try {
         LV.authored.push_back(std::move(entry));
         auto &op=push_op(LOp::Authored,SC.gen.get());
+        op.g->requires_visual_scene |= typed;
         op.param=static_cast<std::uint32_t>(index);
         op.surface_layout.depth=depth==SceneDepthAccess::may_write;
         pointer_color_write(*op.g,ps2::renderer::input_source_frame());
@@ -7077,7 +7074,7 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
         }
     } catch (const std::bad_alloc &) {
         if (LV.authored.size()!=index) LV.authored.pop_back();
-        return false;
+        throw;
     }
     return true;
 }
@@ -11290,17 +11287,15 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             if (!g.motion || !g.motion->native) {
                 throw std::runtime_error("World visual owner unavailable");
             }
-            if (motion_write(op,op.surface_layout.depth)) {
-                motion_mark_written(op);
-                if (g.motion && g.motion->native) {
-                    auto &frame=*g.motion->native;
-                    frame.actions.emplace_back(std::shared_ptr<const WorldInstance>(op.world));
-                    for (const auto &state:{node.source.object.visual,node.source.object.placement_visual})
-                        if (state)frame.source_time_ns=std::max(frame.source_time_ns,state->time.time_ns);
-                    frame.source_time_ns=std::max(frame.source_time_ns,node.source.object.source.camera.time.time_ns);
-                    g.pending_visual=g.motion->native;g.visual_dirty=true;
-                }
-            }
+            if (!motion_write(op,op.surface_layout.depth) || !g.motion || !g.motion->native)
+                throw std::runtime_error("World owner lost its ordered resource dependency");
+            motion_mark_written(op);
+            auto &frame=*g.motion->native;
+            frame.actions.emplace_back(std::shared_ptr<const WorldInstance>(op.world));
+            for (const auto &state:{node.source.object.visual,node.source.object.placement_visual})
+                if (state)frame.source_time_ns=std::max(frame.source_time_ns,state->time.time_ns);
+            frame.source_time_ns=std::max(frame.source_time_ns,node.source.object.source.camera.time.time_ns);
+            g.pending_visual=g.motion->native;g.visual_dirty=true;
             break;
         }
         case LOp::Draw: {

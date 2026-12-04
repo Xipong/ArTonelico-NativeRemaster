@@ -231,9 +231,9 @@ struct SceneTexture {
     std::uint64_t generation{};
     std::uint32_t width{}, height{};
     At1HalTexture color{}; // same pinned image, for explicit ordered capture
-    // Exact source token with a possible typed draw in this seal. Zero proves
-    // no candidate; nonzero is not coverage or permission to interpolate.
-    std::uint64_t motion_candidate{};
+    // Native world/effect owners require a complete visual publication.
+    // Raster UI, still images and movie surfaces are explicit discrete owners.
+    bool requires_visual_scene{};
     std::uint64_t encounter_field{}; // authored field-camera generation on the sealed color
     at1::dialogue_scene::Receipt dialogue;
     desktop_input::GeometryReceipt geometry;
