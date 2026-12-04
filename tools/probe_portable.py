@@ -633,7 +633,7 @@ def main() -> int:
         'skip_opening': a.skip_opening,
     }
     adapter = next((line for line in text.splitlines()
-                    if line.startswith('[gpu] ') and (' on Vulkan' in line or ' on Direct3D 12' in line)), None)
+                    if line.startswith('[gpu] Vulkan: ')), None)
     pipeline_timing = None
     if a.pipeline_timing:
         pipeline_timing = route | {

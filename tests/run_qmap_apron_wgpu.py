@@ -93,7 +93,7 @@ def main():
             if run.returncode or 'Validation Error' in run.stderr:
                 failures.append(f'offscreen ordinary field {case} exit {run.returncode}\n{run.stdout}{run.stderr}')
             else:
-                assert 'on Vulkan' in run.stderr + run.stdout, run.stderr
+                assert '[gpu] graphics API: Vulkan' in run.stderr + run.stdout, run.stderr
                 print(run.stdout, end='', flush=True)
     if failures:
         raise RuntimeError('\n'.join(failures))

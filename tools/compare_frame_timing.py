@@ -503,7 +503,7 @@ def exact_qhd_settings(run: dict, text: str) -> tuple[dict, list[str]]:
     """Use observed native raster and adapter, not only CLI requests."""
     reasons = []
     adapters = {line for line in text.splitlines()
-                if line.startswith('[gpu] ') and (' on Vulkan' in line or ' on Direct3D 12' in line)}
+                if line.startswith('[gpu] Vulkan: ')}
     adapter = run.get('adapter')
     if not isinstance(adapter, str) or adapters != {adapter} or not re.search(r'\bRX\s+6800\s+XT\b', adapter, re.I):
         reasons.append('observed RX 6800 XT required')
