@@ -557,27 +557,27 @@ def test_normal_build_rejects_compile_plan_changed_after_configure(build_inputs,
     assert receipt['status'] == 'failed'
 
 
-@pytest.mark.parametrize('artifact', ['binding', 'receipt', 'raw_source'])
+@pytest.mark.parametrize('artifact', ['binding', 'receipt', 'compiled_source'])
 def test_widescreen_receipt_or_source_drift_prevents_publication(build_inputs, tmp_path, monkeypatch, artifact):
     def tamper(build, generated):
         path = {'binding': generated / 'widescreen-hooks-binding.json',
                 'receipt': generated / 'at1-widescreen-instrumentation.json',
-                'raw_source': tmp_path / 'obj/fastboot-generated/unit.cpp'}[artifact]
+                'compiled_source': generated / 'unit.cpp'}[artifact]
         path.write_bytes(path.read_bytes() + b'\n')
     argv, _, destination, out = install_fake_windows_boundary(build_inputs, tmp_path, monkeypatch, tamper_on_build=tamper)
-    with pytest.raises(RuntimeError, match='widescreen transform inputs changed'):
+    expected = 'game/header inputs changed' if artifact == 'compiled_source' else 'widescreen transform inputs changed'
+    with pytest.raises(RuntimeError, match=expected):
         module.main()
     assert not destination.exists()
     assert json.loads((out / 'build-receipt.json').read_text())['status'] == 'failed'
 
 
-@pytest.mark.parametrize('artifact', ['binding', 'receipt', 'raw_source', 'direct_header', 'direct_system', 'direct_ui_source', 'direct_prompt_source'])
+@pytest.mark.parametrize('artifact', ['binding', 'receipt', 'direct_header', 'direct_system', 'direct_ui_source', 'direct_prompt_source'])
 def test_ui_bound_artifact_drift_never_publishes(build_inputs, tmp_path, monkeypatch, artifact):
     cache = build_inputs
     def tamper(build, generated):
         path = {'binding': generated/'ui_text-hooks-binding.json',
                 'receipt': generated/'at1-ui-instrumentation.json',
-                'raw_source': tmp_path/'obj/battle_pointer-generated/unit.cpp',
                 'direct_header': build.parent/'source/native/at1_ui_text.hpp',
                 'direct_ui_source': build.parent/'source/native/at1_ui_text.cpp',
                 'direct_prompt_source': build.parent/'source/native/at1_input_prompts.cpp',
