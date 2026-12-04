@@ -160,6 +160,7 @@ void seal_scene_pixels(At1HalBuffer output,unsigned row_pitch) {
     const auto source=hw::scene_seal_texture();
     need(bool(source),"seal source-owned scene texture");
     submit();
+    post::drain(); // Submit the producing work before queuing the readback copy.
     const auto encoder=at1HalBeginEncoding(g_device);
     auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=source.color;
     auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;
@@ -966,7 +967,7 @@ void complete_motion_regression() {
         // view and projection are separate; the scissor of the later
         // producer must still cut the resulting source-time motion.
         a::ImageQuad moving{0,7,{},depth,{},31,19};
-        auto &part=moving.source.emplace();
+        auto &part=moving.source.emplace(a::ImageQuad::Source{});
         part.x={4,4,0,0};part.y={6,0,6,0};part.uv16={0,0,16,16};part.rectangle=true;
         for(unsigned i=0;i<4;++i)part.model[i][i]=part.view[i][i]=part.projection[i][i]=1;
         part.model[3][0]=float(x);part.model[3][1]=12;part.projection[3][2]=262144;

@@ -97,7 +97,8 @@ class WidescreenTests(unittest.TestCase):
         self.assertTrue(cxx,'existing C++20 compiler required')
         checked([cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror',
                  '-Wno-unused-label','-Wno-unused-parameter',
-                 '-I'+str(PROJECT/'native'),'-I'+str(RUNTIME),
+                 '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
+                 '-I'+str(PROJECT/'upstream/runtime/engine/include'),'-I'+str(PROJECT/'native'),'-I'+str(RUNTIME),
                  PROJECT/'native/at1_widescreen.cpp',PROJECT/'tests/native_widescreen_test.cpp',source,'-o',binary])
         result=checked([binary,ELF])
         print(result,end='')

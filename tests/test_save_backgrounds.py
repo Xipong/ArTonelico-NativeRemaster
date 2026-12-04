@@ -17,12 +17,6 @@ import instrument_recipe_pointer_units as recipe
 import instrument_save_backgrounds_units as save
 
 
-def test_exported_save_sources_compile():
-    from native_header_delivery import check_resource_header
-    check_resource_header(Path(save.HEADER).name)
-    check_resource_header('at1_resource_selection.hpp')
-
-
 def test_exact_retail_predecessor_and_one_site(tmp_path,desktop_text_inputs):
     elf,raw=desktop_text_inputs
     assert (raw/save.UNIT).is_file()

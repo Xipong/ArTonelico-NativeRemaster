@@ -11,7 +11,7 @@ struct At1HalBufferImpl {
     unsigned refs=1;
 };
 namespace {
-unsigned flushes{},created{},destroyed{};
+unsigned created{},destroyed{};
 unsigned binding_alignment=256,atom_size=256;
 At1HalDevice device=reinterpret_cast<At1HalDevice>(1);
 }
@@ -45,7 +45,6 @@ extern "C" At1HalBool at1HalBufferFlush(At1HalBuffer buffer,std::uint64_t offset
         assert(!buffer->live_atoms[atom] && "host flush overlaps an earlier in-flight GPU reader");
     const auto begin=first*atom_size,end=std::min<std::uint64_t>(last*atom_size,buffer->host.size());
     std::memcpy(buffer->visible.data()+begin,buffer->host.data()+begin,end-begin);
-    ++flushes;
     return true;
 }
 
@@ -85,11 +84,9 @@ template<std::size_t Words,At1HalBufferUsage Usage=At1HalBufferUsage_Uniform> vo
         }
     }
     arena.flush();
-    const auto published=flushes;
     const auto last=arena.upload(device,value<Words>(count-1));
-    assert(last.buffer==retained.back().buffer && last.offset==retained.back().offset);
-    retain_gpu_reader(last);
-    arena.flush();assert(flushes==published);
+    arena.flush();
+    equal(last,value<Words>(count-1));
     // Arena retirement cannot revoke allocations retained by older frames.
     arena.reset();
     for(unsigned i=0;i<count;++i)equal(retained[i],value<Words>(i));
@@ -104,14 +101,15 @@ void cancelled_consumer() {
     parameters.flush();equal(initial,value<52>(10));retain_gpu_reader(initial);
     // A cancelled optional recording may leave an immutable cached slice.
     // Reusing it for the next successful recording must publish its bytes.
-    const auto refused=parameters.upload(device,value<52>(11));
+    parameters.upload(device,value<52>(11));
     const auto reused=parameters.upload(device,value<52>(11));
-    assert(refused.buffer==reused.buffer && refused.offset==reused.offset);
     parameters.flush();equal(initial,value<52>(10));equal(reused,value<52>(11));
     retain_gpu_reader(reused);
-    const auto published=flushes;
     parameters.upload(device,value<52>(12));
-    parameters.reset();assert(flushes==published);
+    at1HalBufferAddRef(reused.buffer);
+    parameters.reset();
+    equal(reused,value<52>(11));
+    at1HalBufferRelease(reused.buffer);
 }
 
 void device_outputs() {

@@ -1,4 +1,4 @@
-"""Native effect geometry residency, with real Vulkan pixels and upload counts."""
+"""Native effect geometry and material lifetimes across Vulkan readbacks."""
 import os
 from pathlib import Path
 import subprocess

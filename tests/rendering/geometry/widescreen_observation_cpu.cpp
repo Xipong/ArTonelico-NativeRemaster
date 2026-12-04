@@ -1,5 +1,3 @@
-// Synthetic ELF identity; executes the production binding/observation methods.
-// The fixture is not a retail game or proof of downstream object visibility.
 #include "at1_widescreen.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
@@ -22,10 +20,10 @@ void check(bool value, const char *reason) { if (!value) throw std::runtime_erro
 int main(int argc, char **argv) { try {
     using namespace ps2;
     using namespace ps2::at1_widescreen;
-    check(argc==2, "synthetic ELF path required");
+    check(argc==2, "ELF path required");
     std::ifstream file(argv[1],std::ios::binary);
     const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(file)),{});
-    check(elf.size()==9974324, "synthetic source size");
+    check(elf.size()==9974324, "unexpected ELF size");
     std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
     std::fill(std::begin(g_spr),std::end(g_spr),0x93);
     const auto ram=std::vector<std::uint8_t>(std::begin(g_ram),std::end(g_ram));

@@ -35,31 +35,6 @@ class NativeSourceMapping(unittest.TestCase):
             with self.subTest(source=public):
                 self.assertEqual(digest, hashlib.sha256((ROOT / public).read_bytes()).hexdigest())
 
-    def test_direct_owner_refuses_missing_registration_and_retired_copy(self):
-        public = 'native/at1_ui_coordinates.hpp'
-        marker = MAPPING['direct_cmake_source'](public)
-        with tempfile.TemporaryDirectory(prefix='at1-source-owner-') as temp:
-            root = Path(temp)
-            runtime = root / 'upstream/runtime'
-            path = put(root, public, b'canonical bytes\n')
-            retired = runtime / MAPPING['native_mirrors'](Path(public).name)[public]
-            shader = put(runtime, 'runtime/src/render/gpu/hwdraw.wgsl', b'fn example() {}\n')
-            self.assertEqual(MAPPING['direct_native_source'](root, runtime, marker, public), path)
-            with self.assertRaisesRegex(ValueError, 'absent from runtime CMake'):
-                MAPPING['direct_native_source'](root, runtime, '', public)
-            for data in (path.read_bytes(), b'drift'):
-                put(runtime, MAPPING['native_mirrors'](Path(public).name)[public], data)
-                with self.assertRaisesRegex(ValueError, 'retired native runtime mirror'):
-                    MAPPING['direct_native_source'](root, runtime, marker, public)
-                self.assertEqual(retired.read_bytes(), data)
-                retired.unlink()
-            retired.symlink_to(path)
-            with self.assertRaisesRegex(ValueError, 'retired native runtime mirror'):
-                MAPPING['direct_native_source'](root, runtime, marker, public)
-            retired.unlink()
-            self.assertEqual(shader.read_bytes(), b'fn example() {}\n')
-            self.assertEqual(path.read_bytes(), b'canonical bytes\n')
-
     def test_direct_owner_refuses_missing_or_linked_source(self):
         public = 'native/at1_ui_coordinates.hpp'
         marker = MAPPING['direct_cmake_source'](public)

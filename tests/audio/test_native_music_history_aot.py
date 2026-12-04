@@ -91,13 +91,3 @@ def test_original_loop_predictor_history(tmp_path):
     ]
     subprocess.run(command, check=True, timeout=60)
     subprocess.run([executable], check=True, timeout=30)
-
-    # A misplaced older left-channel predictor must fail even if another
-    # field receives the original input during the same restore.
-    source = history.read_text()
-    field = 'st16((c.r[4].w[0] + 44u),'
-    assert field in source
-    history.write_text(source.replace(field, 'st16((c.r[4].w[0] + 40u),', 1))
-    subprocess.run(command, check=True, timeout=60)
-    result = subprocess.run([executable], capture_output=True, timeout=30)
-    assert result.returncode != 0

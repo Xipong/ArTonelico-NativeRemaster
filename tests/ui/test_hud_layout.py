@@ -34,9 +34,8 @@ def copy_headers(tmp_path):
     # Quoted includes resolve beside each production header. Isolate only
     # source headers, then compile both generated profiles through those exact
     # consumers without modifying the checkout or weakening source guards.
-    for directory in (ROOT/'upstream/runtime/runtime/include', ROOT/'native'):
-        for header in directory.glob('*.hpp'):
-            shutil.copy2(header,includes/header.name)
+    for header in (ROOT/'native').glob('*.hpp'):
+        shutil.copy2(header,includes/header.name)
     return includes
 
 
@@ -62,11 +61,10 @@ def test_edited_hud_layout_consumers(tmp_path):
 
 
 def test_edited_artwork_and_caption_render_consumers(tmp_path):
-    from test_native_hud_gpu import prepare_dependencies
+    from test_native_hud_gpu import build_cpu_hud
 
     authoring=authoring_module()
     includes=copy_headers(tmp_path)
-    runtime,gpu=prepare_dependencies(ROOT,tmp_path)
     for mode in ('edited','offscreen'):
         document=edited_document(authoring)
         if mode=='offscreen':
@@ -74,13 +72,7 @@ def test_edited_artwork_and_caption_render_consumers(tmp_path):
             document['placements']['dialogue.advance'].update(anchor='center',offset_x=0,offset_y=1080)
         (includes/'at1_ui_layout_data.hpp').write_text(authoring.render_header(document),encoding='utf-8')
         binary=tmp_path/(mode+'-render-consumers')
-        command=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-g',
-                 '-Wall','-Wextra','-Werror','-Wno-unused-function','-pthread','-ffp-contract=off',
-                 '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
-                 *('-I'+str(path) for path in (tmp_path,includes,gpu,runtime/'include',runtime/'src')),
-                 str(ROOT/'tests/native_hud_gpu_cpu.cpp'),str(gpu/'at1_hd_textures.cpp'),'-o',str(binary)]
-        built=subprocess.run(command,text=True,capture_output=True,timeout=180)
-        assert built.returncode==0,built.stdout+built.stderr
+        build_cpu_hud(ROOT, binary, includes)
         result=subprocess.run([str(binary),mode+'-layout'],text=True,capture_output=True,timeout=90,
                               env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0:halt_on_error=1'})
         assert result.returncode==0,result.stdout+result.stderr

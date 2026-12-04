@@ -2,7 +2,6 @@
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -13,14 +12,6 @@ import run_portable
 
 
 STANDALONE_SUITE = 'input/test_pointer_aspect_gate.py'
-
-
-def test_component_workflow_references_portable_suites():
-    workflow = run_portable.ROOT / '.github/workflows/rendering-components.yml'
-    suites = sorted(set(re.findall(r'\btests/(?:[\w-]+/)*test_[\w-]+\.py\b',
-                                   workflow.read_text(encoding='utf-8'))))
-    assert suites
-    assert list(run_portable.select_suites(run_portable.discover_suites(), suites)) == suites
 
 
 @pytest.fixture

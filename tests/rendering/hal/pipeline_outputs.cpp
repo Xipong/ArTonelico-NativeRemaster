@@ -906,6 +906,12 @@ int main(int argc, char **argv){
         at1HalComputePipelineRelease(compute);
         at1HalShaderModuleRelease(module);
     }
+    auto invalid_shader = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+    invalid_shader.code = text("@compute fn broken(");
+    const auto previous_errors = errors;
+    assert(!at1HalCompileShader(device, &invalid_shader));
+    assert(errors > previous_errors);
+    errors = previous_errors;
     color_output(false);color_output(false,1);if(dual)color_output(true);else std::puts("SKIP dual-source blend: adapter lacks feature");
     stencil_output();blend_default();stencil_output(true);override_output();stage_reuse_output();
     integer_mask_after_depth(false);integer_mask_after_depth(true);

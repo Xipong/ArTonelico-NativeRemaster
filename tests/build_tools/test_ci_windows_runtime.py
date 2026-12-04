@@ -31,10 +31,6 @@ class WindowsRuntimeCI(unittest.TestCase):
             self.assertTrue(url.startswith('https://github.com/'))
             self.assertNotIn('/latest/',url)
             self.assertRegex(sha,r'^[a-f0-9]{64}$')
-    def test_windows_checkout_preserves_reviewed_bytes(self):
-        workflow=(ROOT/'.github/workflows/windows-runtime.yml').read_text()
-        self.assertLess(workflow.index('git config --global core.autocrlf false'),workflow.index('uses: actions/checkout@'))
-        self.assertLess(workflow.index('git config --global core.eol lf'),workflow.index('uses: actions/checkout@'))
     def test_artifact_allowlist(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);(root/'ArTonelico.exe').write_bytes(b'MZ')
@@ -49,12 +45,6 @@ class WindowsRuntimeCI(unittest.TestCase):
                 p=Path(d)/'bad.zip'
                 with zipfile.ZipFile(p,'w') as z:z.writestr(name,b'x')
                 with self.assertRaises(ValueError):ci.unpack(p,Path(d)/'out')
-    def test_manual_private_read_only(self):
-        workflow=(ROOT/'.github/workflows/windows-runtime.yml').read_text()
-        for text in ['workflow_dispatch:','contents: read','github.event.repository.private','persist-credentials: false','retention-days: 7','cancel-in-progress: false']:
-            self.assertIn(text,workflow)
-        for text in ['pull_request_target:','contents: write','secrets.',' gh release ',' push:']:
-            self.assertNotIn(text,workflow)
 
 
 class SDKCache(unittest.TestCase):

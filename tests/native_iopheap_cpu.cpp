@@ -5,7 +5,6 @@
 #include "iop/sif.cpp"
 #include "ps2/os.hpp"
 
-#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -123,38 +122,7 @@ void failure(const char *image, const std::vector<std::uint8_t> &expected) {
     }
 }
 
-// The old consumer's exact byte publication loop, kept only as the measurement
-// reference. This is not used to read files or implement the tested consumer.
-[[gnu::noinline]] void old_publish(std::uint32_t address, const void *data, std::size_t size) {
-    const auto *bytes = static_cast<const std::uint8_t *>(data);
-    for (std::size_t i = 0; i < size; ++i) *iop::ram_ptr(address + static_cast<std::uint32_t>(i)) = bytes[i];
-}
-[[gnu::noinline]] void bulk_publish(std::uint32_t address, const void *data, std::size_t size) {
-    iop::put_ram("IOPHEAP measurement", address, data, size);
-}
-void measure() {
-    std::vector<std::uint8_t> data(chunk);
-    for (std::size_t i = 0; i < data.size(); ++i) data[i] = static_cast<std::uint8_t>((i * 31) ^ (i >> 8));
-    constexpr unsigned iterations = 1024, samples = 9;
-    std::array<double, samples> old{}, bulk{};
-    const auto time = [&](auto publish) {
-        const auto start = std::chrono::steady_clock::now();
-        for (unsigned i = 0; i < iterations; ++i) publish(0x40000, data.data(), data.size());
-        const auto ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count();
-        check(std::equal(data.begin(), data.end(), iop::g_ram + 0x40000), "measured publication bytes");
-        return ns / iterations;
-    };
-    old_publish(0x40000, data.data(), data.size());
-    bulk_publish(0x40000, data.data(), data.size());
-    for (unsigned i = 0; i < samples; ++i) {
-        if (i % 2) { bulk[i] = time(bulk_publish); old[i] = time(old_publish); }
-        else { old[i] = time(old_publish); bulk[i] = time(bulk_publish); }
-    }
-    std::sort(old.begin(), old.end()); std::sort(bulk.begin(), bulk.end());
-    std::cout << ",\"copy_bytes\":" << chunk << ",\"copies_per_sample\":" << iterations
-              << ",\"samples\":" << samples << ",\"old_median_ns\":" << old[samples / 2]
-              << ",\"bulk_median_ns\":" << bulk[samples / 2];
-}
+
 }
 
 int main(int argc, char **argv) {
@@ -164,9 +132,8 @@ int main(int argc, char **argv) {
         const auto expected = read_file(argv[3]);
         if (mode == "iopheap-native") transfer(argv[2], expected);
         else if (mode == "iopheap-truncated") failure(argv[2], expected);
-        else check(mode == "iopheap-copy", "known mode");
+        else throw std::runtime_error("unknown iopheap test case");
         std::cout << "{\"case\":\"" << mode << "\"";
-        if (mode == "iopheap-copy") measure();
         std::cout << ",\"checks\":" << checks << "}\n";
         return 0;
     } catch (const std::exception &error) {

@@ -18,5 +18,6 @@ def test_native_display_control_and_material_state(tmp_path):
         Path(__file__).with_name('native_display_control_cpu.cpp'),
         runtime/'src/render/renderer.cpp',runtime/'src/render/queue.cpp',runtime/'src/graphics_sync.cpp',
         ROOT/'native/at1_widescreen.cpp','-o',binary],check=True,timeout=180)
-    subprocess.run([str(binary)],check=True,timeout=30,
+    elf = Path(os.environ.get("AT1_ELF", ROOT / "game-data/boot.elf"))
+    subprocess.run([binary, elf],check=True,timeout=30,
         env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))

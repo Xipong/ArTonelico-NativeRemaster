@@ -18,15 +18,6 @@ using scene::DepthWrite;
 using scene::NearDepth;
 using scene::Paint;
 
-#ifdef AT1_COUNT_NATIVE_DRAWS
-static unsigned native_draws;
-extern "C" void __real_at1HalRenderPassDraw(At1HalRenderPass,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t);
-extern "C" void __wrap_at1HalRenderPassDraw(At1HalRenderPass pass,std::uint32_t count,std::uint32_t instances,
-                                                  std::uint32_t first,std::uint32_t base) {
-    ++native_draws;
-    __real_at1HalRenderPassDraw(pass,count,instances,first,base);
-}
-#endif
 
 namespace {
 constexpr unsigned width=24, height=12, pitch=256;
@@ -102,9 +93,6 @@ void exercise(At1HalDevice device, At1HalDevice queue, NearDepth near, bool pers
             {{target.view,depth.view,At1HalLoadOp_Load},effect},
         }};
         const auto encoder=at1HalBeginEncoding(device); assert(encoder);
-#ifdef AT1_COUNT_NATIVE_DRAWS
-        native_draws=0;
-#endif
         assert(painter.encode_ordered(encoder,vb,vertices.size(),passes));
         if (refusal_control) {
             auto invalid=draw;

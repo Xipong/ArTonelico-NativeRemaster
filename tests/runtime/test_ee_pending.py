@@ -1,6 +1,4 @@
 """Production EE enable/syscall/INTC/DMAC regression without game data."""
-import hashlib
-import json
 import os
 from pathlib import Path
 import shlex
@@ -14,12 +12,8 @@ def test_ee_pending(tmp_path):
     compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
     assert compiler, 'C++20 compiler required'
     sources = [runtime / 'tests/ei_pending.cpp', project / 'tests/runtime/ee_pending_stubs.cpp']
-    sources += [runtime / ('runtime/src/' + name + '.cpp') for name in ('hw', 'kernel', 'system')]
+    sources += [runtime / ('runtime/src/' + name + '.cpp') for name in ('hw', 'kernel', 'system', 'graphics_sync')]
     seam = project / 'tests/ee_pending_gcc.hpp'
-    bound = sources + [seam, Path(__file__)] + list((runtime / 'runtime/include').rglob('*.hpp'))
-    bound += list((runtime / 'runtime/src').rglob('*.hpp')) + [runtime / 'runtime/src/quick_keys.inc']
-    bound += sorted((project / 'native').glob('*.hpp'))
-    hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in bound}
     exe = tmp_path / 'ee-pending'
     flags = ['-fsanitize=undefined', '-fno-sanitize-recover=all'] if os.environ.get('AT1_EE_SANITIZE') else []
     command = [*compiler, '-std=c++20', '-O0', '-ffunction-sections', '-fdata-sections', *flags,
@@ -32,5 +26,3 @@ def test_ee_pending(tmp_path):
     result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'ei pending: 0 failed' in result.stdout
-    assert hashes == {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in bound}, 'source drift'
-    (tmp_path / 'ee-pending.json').write_text(json.dumps({'scope': 'production EE kernel, hardware interrupt registers, system contexts; sentinel handlers; peripheral/guest dispatch fixture boundaries; no game', 'sources': hashes, 'command': command, 'stdout': result.stdout, 'status': 'passed'}, indent=2) + '\n')

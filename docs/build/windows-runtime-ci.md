@@ -59,7 +59,7 @@ Notices берутся из закреплённых SDK и проверенны
 ## Проверка изменения workflow
 
 Публичный workflow
-[`rendering-components.yml`](../../.github/workflows/rendering-components.yml)
+[`rendering-components.yml`](https://github.com/Xipong/ArTonelico-NativeRemaster/actions/workflows/rendering-components.yml)
 проверяет GPU-контракты отдельно от Windows runtime artifact. Его
 Linux GPU runtime проходит отдельную проверку настоящего loader и Lavapipe
 на Vulkan 1.4, чтобы проверить как современный путь, так и базовый Vulkan 1.3
@@ -108,11 +108,7 @@ native boundaries запускает управление дисплеем, до
 GPU-набор `test_visual_scene.py` проверяет выходные цели и их leases;
 проверки старых пар законченных сцен удалены.
 
-Шард `presentation-ack` исполняет единый `present_visual` через штатный код
-с подставным HAL. Он проверяет обычный submission budget, повтор после
-acquire, квитанции источника, фактически показанную камеру и освобождение
-выходных целей по completion. Проверка 70/170 Гц, пауз, смены эпохи и resize
-исполняет тот же путь. Отдельных кредитов для промежуточных кадров нет.
+Шард `presentation-exchange` проверяет, как показанный кадр получает свою квитанцию и как смена игровой временной шкалы влияет на историю показа. Vulkan-прогон сравнивает пиксели после повторных отправок команд.
 
 ```sh
 python -m unittest discover -s tests/build_tools -p test_ci_windows_runtime.py

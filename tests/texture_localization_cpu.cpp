@@ -40,7 +40,7 @@ void fixture(const std::filesystem::path &root) {
     recolored.palette=registry.intern_palette(entries,recolored.palette->valid);
     check(!consumer.lookup_native(source.request,recolored) && bool(image()),"new palette damaged retained localized material");
     registry.clear();consumer.reset();verify(0x68880080);
-    check(!consumer.lookup_native(source.request,{}),"missing source borrowed an unrelated image");
+    check(!consumer.lookup_native(source.request,hdtest::owned::Texture{}),"missing source borrowed an unrelated image");
     auto mip=source.request;mip.mipmapped=true;
     check(!consumer.lookup_native(mip,source.texture),"unsupported mip chain selected base-only locale");
 

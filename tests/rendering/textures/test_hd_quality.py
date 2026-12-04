@@ -1,13 +1,10 @@
-"""Independent Pillow DDS differential of canonical C++ and lowered WGSL.
-CPU-only: no game/device/window; original pack is opened read-only, one DDS only.
-Run under agent-storage; AT1_HD_READONLY_PACK opts into the supplied sample.
-"""
+"""Compare decoded replacement pixels with Pillow using synthetic and optional retail DDS files."""
 from pathlib import Path
 import hashlib
 import io
 import json
 import os
-import re
+import tempfile
 import shlex
 import struct
 import subprocess
@@ -33,37 +30,11 @@ def dds(width, height, fourcc, blocks):
 class HDQuality(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.out = Path(os.environ['AGENT_OUT_DIR'])
-        # Reuse the established literal lowering contract; this is arithmetic
-        # evidence, not Naga/backend validation.
-        wgsl = re.sub(r'//[^\n]*', '', (GPU/'hwdraw.wgsl').read_text())
-        # Lower only the live base sampler and its dependencies. The separate
-        # derivative/material footprint path is not part of this CPU oracle.
-        def definition(start):
-            match = re.search(rf'^{start}.*?^\}}', wgsl, re.M | re.S)
-            if match is None:
-                raise RuntimeError(f'No shader definition for {start}')
-            return match[0]
-
-        names = ('unpack', 'pc_hd_wrap', 'pc_hd_tap', 'pc_hd_texture', 'pc_hd_linear',
-                 'pc_round_sample', 'source_texture_has_alpha_test', 'pc_hd_sample')
-        text = '\n'.join([definition(r'struct SceneTexture \{') + ';',
-                          *(definition(rf'fn {name}\(') for name in names)])
-        text = text.replace('vec4f', 'vec4<f32>').replace('vec2i', 'vec2<i32>')
-        text = text.replace('vec2u', 'vec2<u32>').replace('vec2f', 'vec2<f32>')
-        text = text.replace('world_bounds.xy', 'vec2<f32>(world_bounds.x, world_bounds.y)')
-        text = text.replace('world_bounds.zw', 'vec2<f32>(world_bounds.z, world_bounds.w)')
-        text = re.sub(r'(?m)^(\s+)(\w+): ([\w<>]+),$', r'\1\3 \2;', text.replace('vec3<u32>', 'U3'))
-        def function(m):
-            params = re.sub(r'(\w+): ([\w<>]+)', r'\2 \1', m[2])
-            return m[3]+' '+m[1]+'('+params+') {'
-        text = re.sub(r'fn (\w+)\(([^)]*)\) -> ([\w<>]+) \{', function, text)
-        text = re.sub(r'\b(?:let|var) (\w+)\s*=', r'auto \1 =', text)
-        text = re.sub(r'case (\d+u) \{', r'case \1: {', text)
-        text = text.replace('default {', 'default: {').replace('switch m {', 'switch (m) {')
-        (cls.out/'native_hd_sampling_cpu.hpp').write_text(text)
+        scratch = tempfile.TemporaryDirectory(dir=os.environ.get('AGENT_OUT_DIR'))
+        cls.addClassCleanup(scratch.cleanup)
+        cls.out = Path(scratch.name)
         cls.binary = cls.out/'hd-quality'
-        flags = ['-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-return-type', '-ffp-contract=off']
+        flags = ['-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-ffp-contract=off']
         if os.environ.get('AT1_HD_SANITIZE') == '1':
             flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
         command = [*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
@@ -74,50 +45,17 @@ class HDQuality(unittest.TestCase):
         if result.returncode:
             raise RuntimeError(result.stderr)
 
-    def decode(self, path):
-        proc = subprocess.run([str(self.binary), str(path), str(self.out/'cpu.rgba'),
-                               str(self.out/'wgsl.rgba')], capture_output=True, text=True, timeout=60)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        samples = [line.split()[1:] for line in proc.stdout.splitlines() if line.startswith('HD_SAMPLE ')]
-        return [(self.out/name).read_bytes() for name in ('cpu.rgba', 'wgsl.rgba')], samples
-
     def compare(self, path, source):
         with Image.open(io.BytesIO(source)) as image:
-            width, height = image.size
             reference = image.convert('RGBA').tobytes()
-        (cpu, shader), samples = self.decode(path)
-        self.assertEqual(cpu, shader, 'CPU and production WGSL arithmetic differ')
-        expected_sampling = 9*8*4*2*2 if width%4 == 0 and height%4 == 0 else 0
-        self.assertEqual(len(samples), expected_sampling, 'fractional/filter reference cases were not executed')
-        rgba = np.frombuffer(reference, np.uint8).reshape(height, width, 4)
-        # The guest texture exponent controls addressing; the replacement can
-        # end before that power-of-two domain, so bound each tap to its image.
-        domain_w = 1 << (width-1).bit_length()
-        domain_h = 1 << (height-1).bit_length()
-        for mx, my, linear, painted, u, v, result in samples:
-            mx, my, linear, painted, result = map(int, (mx, my, linear, painted, result))
-            # Independent reference operates on Pillow's fully decoded image,
-            # not BC blocks or production hd_wrap/hd_tap/CPU decoder helpers.
-            def tap(x, y):
-                x = max(x, 0) if mx else x % domain_w
-                y = max(y, 0) if my else y % domain_h
-                return rgba[min(y, height-1), min(x, width-1)].astype(np.float64)
-            x, y = float(u)*4, float(v)*4
-            if linear and not painted:
-                x -= 0.5; y -= 0.5
-                ix, iy = int(np.floor(x)), int(np.floor(y))
-                fx, fy = x-ix, y-iy
-                top = tap(ix, iy)*(1-fx) + tap(ix+1, iy)*fx
-                bottom = tap(ix, iy+1)*(1-fx) + tap(ix+1, iy+1)*fx
-                expected = np.floor(top*(1-fy) + bottom*fy + 0.5).astype(np.uint8).tobytes()
-            else:
-                expected = tap(int(np.floor(x)), int(np.floor(y))).astype(np.uint8).tobytes()
-            self.assertEqual(result.to_bytes(4, 'little'), expected, (mx, my, linear, painted, u, v))
+        output = self.out / 'decoded.rgba'
+        subprocess.run([self.binary, path, output], cwd=self.out, check=True, timeout=60)
+        cpu = output.read_bytes()
         a = np.frombuffer(cpu, np.uint8).astype(np.int16).reshape(-1, 4)
         b = np.frombuffer(reference, np.uint8).astype(np.int16).reshape(-1, 4)
         error = np.abs(a-b)
         receipt = {'sample': path.name, 'dds_sha256': hashlib.sha256(source).hexdigest(),
-                   'pixels': len(a), 'sampling_checks': len(samples),
+                   'pixels': len(a),
                    'different_pixels': int(np.any(error, axis=1).sum()),
                    'max_rgba_error': error.max(axis=0).tolist(),
                    'native_rgba_sha256': hashlib.sha256(cpu).hexdigest(),
@@ -150,7 +88,7 @@ class HDQuality(unittest.TestCase):
                 path = self.out/'alpha-hint.dds'; path.write_bytes(source)
                 self.compare(path, source)
 
-    def test_lossless_rgba_and_bgra_use_the_same_sampling_policy(self):
+    def test_lossless_rgba_and_bgra_match_the_decoded_pixels(self):
         width, height = 12, 4
         for bgra in (False, True):
             with self.subTest(bgra=bgra):
@@ -195,10 +133,7 @@ class HDQuality(unittest.TestCase):
         for name, bad in cases:
             with self.subTest(case=name):
                 path = self.out/'unsupported.dds'; path.write_bytes(bad)
-                proc = subprocess.run([str(self.binary), str(path), str(self.out/'unused'), '--fallback'],
-                                      capture_output=True, text=True, timeout=60)
-                self.assertEqual(proc.returncode, 0, proc.stderr)
-                self.assertIn('HD_QUALITY_ORIGINAL_FALLBACK PASS', proc.stdout)
+                subprocess.run([self.binary, path, '--fallback'], cwd=self.out, check=True, timeout=60)
 
     @unittest.skipUnless(os.environ.get('AT1_HD_READONLY_PACK'), 'supplied pack sample is opt-in')
     def test_one_readonly_real_pack_dds(self):

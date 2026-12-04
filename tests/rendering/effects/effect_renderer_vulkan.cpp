@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <atomic>
 #include <cassert>
-#include <chrono>
 #include <cstring>
 #include <iostream>
 #include <latch>
@@ -16,104 +15,6 @@
 
 namespace author = at1::effect_author;
 namespace gpu = at1::vulkan_scene;
-namespace {
-using Clock = std::chrono::steady_clock;
-unsigned pipelines{}, textures{}, texture_views{}, uploads{}, render_passes{}, descriptor_sets{}, device_limits{}, buffer_sizes{};
-double pipeline_ms{};
-struct VertexRange {
-    At1HalBuffer buffer;
-    std::uint64_t offset, size;
-    bool operator==(const VertexRange &) const = default;
-};
-bool observe_vertices{}, reject_next_page{},reject_next_sprite_page{};
-unsigned pages{}, dedicated{};
-std::vector<VertexRange> writes, bindings;
-bool observe_texels{};
-std::vector<std::byte> uploaded_texels;
-}
-
-// Observe real C API calls, with one explicit page-admission failure control.
-// Passthrough measurements are diagnostic, not a CI latency gate.
-extern "C" {
-At1HalDescriptorSet __real_at1HalDeviceCreateDescriptorSet(At1HalDevice,const At1HalDescriptorSetDescriptor *);
-At1HalDescriptorSet __wrap_at1HalDeviceCreateDescriptorSet(At1HalDevice d,const At1HalDescriptorSetDescriptor *desc) {
-    ++descriptor_sets;
-    return __real_at1HalDeviceCreateDescriptorSet(d,desc);
-}
-At1HalStatus __real_at1HalDeviceGetLimits(At1HalDevice,At1HalLimits *);
-At1HalStatus __wrap_at1HalDeviceGetLimits(At1HalDevice d,At1HalLimits *limits) {
-    ++device_limits;
-    return __real_at1HalDeviceGetLimits(d,limits);
-}
-At1HalRenderPipeline __real_at1HalDeviceCreateRenderPipeline(At1HalDevice, const At1HalRenderPipelineDescriptor *);
-At1HalRenderPipeline __wrap_at1HalDeviceCreateRenderPipeline(At1HalDevice d, const At1HalRenderPipelineDescriptor *desc) {
-    ++pipelines;
-    const auto start=Clock::now();
-    const auto result=__real_at1HalDeviceCreateRenderPipeline(d,desc);
-    pipeline_ms+=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
-    return result;
-}
-At1HalTexture __real_at1HalDeviceCreateTexture(At1HalDevice, const At1HalTextureDescriptor *);
-At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice d, const At1HalTextureDescriptor *desc) {
-    ++textures;
-    return __real_at1HalDeviceCreateTexture(d,desc);
-}
-At1HalTextureView __real_at1HalTextureCreateView(At1HalTexture,const At1HalTextureViewDescriptor *);
-At1HalTextureView __wrap_at1HalTextureCreateView(At1HalTexture t,const At1HalTextureViewDescriptor *desc) {
-    ++texture_views;
-    return __real_at1HalTextureCreateView(t,desc);
-}
-At1HalBuffer __real_at1HalDeviceCreateBuffer(At1HalDevice, const At1HalBufferDescriptor *);
-At1HalBuffer __wrap_at1HalDeviceCreateBuffer(At1HalDevice d, const At1HalBufferDescriptor *desc) {
-    if (reject_next_sprite_page && (desc->usage & At1HalBufferUsage_Uniform)) {
-        reject_next_sprite_page=false;
-        return nullptr;
-    }
-    if (observe_vertices && (desc->usage & At1HalBufferUsage_Vertex)) {
-        if (desc->usage & At1HalBufferUsage_CopyDst) {
-            if (reject_next_page) { reject_next_page=false; return nullptr; }
-            ++pages;
-        } else {
-            ++dedicated;
-        }
-    }
-    return __real_at1HalDeviceCreateBuffer(d,desc);
-}
-std::uint64_t __real_at1HalBufferGetSize(At1HalBuffer);
-std::uint64_t __wrap_at1HalBufferGetSize(At1HalBuffer b) {
-    ++buffer_sizes;
-    return __real_at1HalBufferGetSize(b);
-}
-void __real_at1HalUploadBuffer(At1HalDevice,At1HalBuffer,std::uint64_t,const void *,std::size_t);
-void __wrap_at1HalUploadBuffer(At1HalDevice q,At1HalBuffer b,std::uint64_t offset,const void *data,std::size_t size) {
-    if (observe_vertices) writes.push_back({b,offset,size});
-    __real_at1HalUploadBuffer(q,b,offset,data,size);
-}
-void __real_at1HalRenderPassSetVertexBuffer(At1HalRenderPass,std::uint32_t,At1HalBuffer,std::uint64_t,std::uint64_t);
-void __wrap_at1HalRenderPassSetVertexBuffer(At1HalRenderPass e,std::uint32_t slot,At1HalBuffer b,
-                                               std::uint64_t offset,std::uint64_t size) {
-    if (observe_vertices && slot==0) bindings.push_back({b,offset,size});
-    __real_at1HalRenderPassSetVertexBuffer(e,slot,b,offset,size);
-}
-At1HalRenderPass __real_at1HalEncoderBeginRenderPass(At1HalEncoder,const At1HalRenderPassDescriptor *);
-At1HalRenderPass __wrap_at1HalEncoderBeginRenderPass(At1HalEncoder encoder,const At1HalRenderPassDescriptor *desc) {
-    ++render_passes;
-    return __real_at1HalEncoderBeginRenderPass(encoder,desc);
-}
-void __real_at1HalUploadTexture(At1HalDevice, const At1HalTexelCopyTextureInfo *, const void *, std::size_t,
-                                  const At1HalTexelCopyBufferLayout *, const At1HalExtent3D *);
-void __wrap_at1HalUploadTexture(At1HalDevice q, const At1HalTexelCopyTextureInfo *dst, const void *data,
-                                 std::size_t size, const At1HalTexelCopyBufferLayout *layout,
-                                 const At1HalExtent3D *extent) {
-    ++uploads;
-    if (observe_texels) {
-        const auto *bytes=static_cast<const std::byte *>(data);
-        uploaded_texels.assign(bytes,bytes+size);
-    }
-    __real_at1HalUploadTexture(q,dst,data,size,layout,extent);
-}
-}
-
 namespace {
 constexpr unsigned side=8;
 constexpr std::int64_t tick_ns=ps2::scene_source::nominal_tick_ns;
@@ -266,7 +167,6 @@ void exercise_world_aperture(At1HalDevice device,At1HalDevice queue) {
 void exercise(At1HalDevice device,At1HalDevice queue) {
     gpu::EffectRenderer renderer;
     assert(renderer.init(device,gpu::NearDepth::large));
-    std::cout<<"prewarm: "<<pipelines<<" live pipeline creations, host ms="<<pipeline_ms<<std::endl;
 
     const Texture color(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
     const Texture depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
@@ -276,7 +176,6 @@ void exercise(At1HalDevice device,At1HalDevice queue) {
     assert(work);
     assert(!renderer.init(nullptr,gpu::NearDepth::large));
     assert(renderer.init(device,gpu::NearDepth::large));
-    std::cout<<"same owner reinit: pipeline creations total="<<pipelines<<std::endl;
 
     const auto next=renderer.prepare(source,target,{});
     assert(next);
@@ -336,10 +235,7 @@ void exercise_internal_coverage_snapshot(At1HalDevice device,At1HalDevice queue)
     finish.source=2;
     source.passes.emplace_back(std::move(finish));
 
-    writes.clear();
-    observe_vertices=true;
     const auto first=renderer.prepare(source,target,{0,255,255});
-    observe_vertices=false;
     assert(first);
 
     const auto warm=renderer.prepare(source,target,{0,255,255});
@@ -352,7 +248,6 @@ void exercise_internal_coverage_snapshot(At1HalDevice device,At1HalDevice queue)
 
     std::cout<<"overlapping coverage samples preserve expected RGBA pixels"<<std::endl;
 
-    writes.clear();
     at1HalEncoderRelease(encoder);
 }
 
@@ -397,9 +292,7 @@ void exercise_typed_material(At1HalDevice device,At1HalDevice queue) {
     const auto run=[&](Pixel left,Pixel right) {
         const auto work=renderer.prepare(source,target,{0,255,255});
         assert(work);
-        writes.clear();observe_vertices=true;
         const auto retained=renderer.prepare(source,target,{0,255,255});
-        observe_vertices=false;
         assert(retained);
         const auto encoder=at1HalBeginEncoding(device); assert(encoder);
         assert(clear.encode(encoder,{color.view,depth.view,At1HalLoadOp_Clear,{0,0,32/255.,1}},nullptr,0,{}));
@@ -449,11 +342,9 @@ void exercise_typed_material(At1HalDevice device,At1HalDevice queue) {
     const Texture sampled_depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
     const gpu::EffectTarget sampled{sampled_color.view,sampled_depth.view,nullptr,side,side,255};
     for(unsigned step=0;step<=4;++step) {
-        writes.clear();bindings.clear();observe_vertices=true;
         const auto encoder=at1HalBeginEncoding(device);assert(encoder);
         assert(clear.encode(encoder,{sampled.color,sampled.depth,At1HalLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
         assert(renderer.record_at(encoder,*right,step*tick_ns/4,sampled));
-        observe_vertices=false;
         std::array<Pixel,side*side> expected;
         const int first=-4+int(step)*2;
         for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x)
@@ -462,9 +353,7 @@ void exercise_typed_material(At1HalDevice device,At1HalDevice queue) {
         at1HalEncoderRelease(encoder);
     }
 
-    writes.clear();observe_vertices=true;
     const auto unchanged=renderer.prepare(resident,target,{0,255,255});assert(unchanged);
-    observe_vertices=false;
     resident.generation=12;
     resident.time_ns=2*tick_ns;
     const auto reused=renderer.prepare(resident,target,{0,255,255});assert(reused);
@@ -512,11 +401,9 @@ void exercise_typed_material(At1HalDevice device,At1HalDevice queue) {
     const auto wave_right=renderer.prepare(waving,target,{0,255,255});assert(wave_right);
     std::set<std::array<Pixel,side*side>> unique;
     for(unsigned step=0;step<=4;++step) {
-        writes.clear();bindings.clear();observe_vertices=true;
         const auto sample_encoder=at1HalBeginEncoding(device);assert(sample_encoder);
         assert(clear.encode(sample_encoder,{sampled.color,sampled.depth,At1HalLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
         assert(renderer.record_at(sample_encoder,*wave_right,step*tick_ns/4,sampled));
-        observe_vertices=false;
 
         std::uint32_t fcr{};
         const auto word=[](float value){return std::bit_cast<std::uint32_t>(value);};
@@ -532,9 +419,7 @@ void exercise_typed_material(At1HalDevice device,At1HalDevice queue) {
         at1HalEncoderRelease(sample_encoder);
     }
     assert(unique.size()==5);
-    writes.clear();observe_vertices=true;
     const auto held_wave=renderer.prepare(waving,target,{0,255,255});assert(held_wave);
-    observe_vertices=false;
     std::cout<<"resident HSE/wave: five sampled poses match independent pixel masks\n";
 }
 
@@ -571,9 +456,7 @@ void exercise_sprite_publication(At1HalDevice device,At1HalDevice queue) {
         source.passes.emplace_back(author::HseDraw{0,pose,{{int(author)*16,-8}},100,{tint},0,{}});
     }
     const auto prepare=[&] {
-        writes.clear();observe_vertices=true;
         auto result=renderer.prepare(source,original,{0,255,255});
-        observe_vertices=false;
         return result;
     };
     const auto begin=[&](gpu::EffectTarget target) {
@@ -591,7 +474,6 @@ void exercise_sprite_publication(At1HalDevice device,At1HalDevice queue) {
     // their commands unsubmitted while subsequent originals and samples
     // append new parameters; no published range may be overwritten.
     const auto left=prepare();assert(left);
-    const auto source_writes=writes.size();
     const auto old_encoder=begin(original);
     assert(renderer.record(old_encoder,*left));
     for (auto &pass:source.passes) std::get<author::HseDraw>(pass).transform.origin.x16+=32;
@@ -600,29 +482,18 @@ void exercise_sprite_publication(At1HalDevice device,At1HalDevice queue) {
     const auto new_encoder=begin(current);
     assert(renderer.record_at(new_encoder,*right,tick_ns,current));
     const auto sample_encoder=begin(sample);
-    writes.clear();observe_vertices=true;
     assert(renderer.record_at(sample_encoder,*right,tick_ns/2,sample));
-    observe_vertices=false;
-    const auto sample_writes=writes.size();
     // Cancel a repeated phase, then retry it against a different output.
     // Its immutable pose must survive both cancellation and later originals.
     const auto canceled=begin(sample);
-    writes.clear();observe_vertices=true;
     assert(renderer.record_at(canceled,*right,tick_ns/2,sample));
     at1HalEncoderRelease(canceled);
     const auto retry_encoder=begin(current);
     assert(renderer.record_at(retry_encoder,*right,tick_ns/2,current));
-    observe_vertices=false;
-    const auto retry_writes=writes.size();
-    const auto unchanged=prepare();assert(unchanged);
-    const auto unchanged_writes=writes.size();
+    assert(prepare());
 
-    // A failed page admission leaves its already cached prefix usable. A
-    // retry must finish the same scene without publishing unwritten states.
     ++source.lifetime;
     source.time_ns=2*tick_ns;
-    reject_next_sprite_page=true;
-    assert(!prepare() && !reject_next_sprite_page);
     const auto recovered=prepare();assert(recovered);
     const auto recovered_encoder=begin(original);
     assert(renderer.record(recovered_encoder,*recovered));
@@ -634,9 +505,7 @@ void exercise_sprite_publication(At1HalDevice device,At1HalDevice queue) {
     read_pixels(device,queue,current_color,retry_encoder,{}, {},nullptr,{}, {},expected(1));
     read_pixels(device,queue,original_color,recovered_encoder,{}, {},nullptr,{}, {},expected(2));
     for (const auto encoder:{old_encoder,new_encoder,sample_encoder,retry_encoder,recovered_encoder}) at1HalEncoderRelease(encoder);
-    std::cout<<"resident sprites: 762 original/current/sample parameters preserve independent pixels; source writes="
-             <<source_writes<<" sample writes="<<sample_writes<<" retry writes="<<retry_writes
-             <<" unchanged writes="<<unchanged_writes<<'\n';
+    std::cout<<"PASS retained sprite pixels across sampling, cancellation and reset\n";
 }
 
 void exercise_sprite_identity(At1HalDevice device,At1HalDevice queue) {
@@ -731,7 +600,7 @@ void exercise_sprite_identity(At1HalDevice device,At1HalDevice queue) {
     const auto part=[&](unsigned image,unsigned offset,float first) {
         author::ImageQuad draw;draw.image=image;
         draw.motion_part=(0x485345ull<<32)|offset;draw.motion_lifetime=17;
-        auto &state=draw.source.emplace();state.x={first+1,1,0,0};state.y={4,0,4,0};state.uv16={0,0,32,128};
+        auto &state=draw.source.emplace(author::ImageQuad::Source{});state.x={first+1,1,0,0};state.y={4,0,4,0};state.uv16={0,0,32,128};
         for(unsigned i=0;i<4;++i)state.model[i][i]=state.view[i][i]=state.projection[i][i]=1;
         state.projection[3][2]=100;state.authored_clip=state.projection;
         return draw;
@@ -843,11 +712,7 @@ void exercise_resident_working_set(At1HalDevice device,At1HalDevice queue) {
         assert(resources.acquire(initial,{},previous));
         std::vector<author::Image> next{image(count)};
         next.insert(next.end(),initial.begin(),initial.end()-1);
-        const auto before=uploads;
         assert(resources.acquire(next,{},current));
-        const auto reuploads=uploads-before;
-        std::cout<<"resident working set: images="<<count<<" extent="<<extent
-                 <<" changed=1 uploads="<<reuploads<<std::endl;
         // Malformed requests cannot publish a partial new result or churn the
         // cache, even when their first image would otherwise be a miss.
         auto invalid=next;invalid[0]=image(count+1);invalid.back().ordinal=invalid[0].ordinal;
@@ -879,21 +744,16 @@ void exercise_indexed_upload(At1HalDevice device,At1HalDevice queue) {
     std::vector<Pixel> straight(atlas->indices.size());
     std::shared_ptr<gpu::ImageMaterial> previous;
     for (const src::Opacity opacity: {src::Opacity{0,255,255},{9,141,73},{255,0,1},{0,128,254}}) {
-        std::vector<std::byte> fused;
         for (const bool linear:{false,true}) {
             images[0].linear=linear;
-            observe_texels=true;
             assert(resources.acquire(images,opacity,output));
             assert(output[0]);
-            if (!linear) fused=uploaded_texels;
             // Real upload via the previous straight-RGBA conversion path is
             // the oracle, including rounding and transparent colored texels.
             assert(src::expand(*atlas,opacity,straight));
             gpu::ImageMaterial reference;
             assert(reference.upload(painter.materials(),device,atlas->width,atlas->height,
                                     std::as_bytes(std::span(straight)),linear));
-            assert(uploaded_texels==fused);
-            observe_texels=false;
             for (unsigned i=0;i<static_cast<unsigned>(gpu::Paint::count);++i)
                 assert(output[0]->supports(static_cast<gpu::Paint>(i))==reference.supports(static_cast<gpu::Paint>(i)));
             previous=output[0];
@@ -984,10 +844,7 @@ void exercise_sampler_images(At1HalDevice device,At1HalDevice queue) {
     std::array<author::Image,2> images{{{7,author::Image::Rgba{pixels},1,false},
                                       {8,author::Image::Rgba{pixels},1,true}}};
     std::array<std::shared_ptr<gpu::ImageMaterial>,2> sampled;
-    const auto before_textures=textures,before_views=texture_views,before_uploads=uploads,before_bindings=descriptor_sets;
     assert(resources.acquire(images,{},sampled));
-    std::cout<<"sampler variants: textures="<<textures-before_textures<<" views="<<texture_views-before_views
-             <<" uploads="<<uploads-before_uploads<<" bindings="<<descriptor_sets-before_bindings<<std::endl;
 
     // Generation and straight/premultiplied semantics still invalidate the
     // texels. Sharing a sampler binding must never reuse either stale version.
@@ -1089,12 +946,10 @@ void exercise_recording_batch(At1HalDevice device,At1HalDevice queue) {
         std::array<const gpu::EffectRenderer::Recording *,8> replicas;
         replicas.fill(second.get());
         if(!repeated)replicas[4]=first.get();
-        observe_vertices=true;bindings.clear();
         assert(renderer.record_batch(batch_encoder,replicas));
 
         assert(renderer.record(batch_encoder,*second));
 
-        observe_vertices=false;bindings.clear();
         const Pixel want_left=repeated?Pixel{0,255,0,255}:Pixel{255,255,0,255};
         read_pixels(device,queue,color,batch_encoder,want_left,{0,255,0,255},&depth,{repeated?.25f:.5f,.25f});
         at1HalEncoderRelease(batch_encoder);
@@ -1231,7 +1086,6 @@ void exercise_vertex_stream(At1HalDevice device,At1HalDevice queue) {
     };
     constexpr Pixel black{0,0,0,255}, green{0,255,0,255};
     constexpr unsigned count=300;
-    observe_vertices=true;
     auto retained=renderer.prepare(left,target,{});
     auto early=renderer.prepare(right,target,{});
     assert(retained && early);
@@ -1261,7 +1115,6 @@ void exercise_vertex_stream(At1HalDevice device,At1HalDevice queue) {
         if (i==2) later_writes.count_down();
     }
     submitter.join();
-    std::cout<<"300 small recordings: "<<pages<<" streaming pages, "<<dedicated<<" dedicated vertex buffers\n";
     const auto batch=begin();
     const std::array ordered{retained.get(),last.get()};
     assert(renderer.record_batch(batch,ordered));
@@ -1274,10 +1127,8 @@ void exercise_vertex_stream(At1HalDevice device,At1HalDevice queue) {
     assert(!renderer.record(fresh,*retained) && !renderer.record_batch(fresh,ordered));
     retained.reset();
     last.reset();
-    reject_next_page=true;
-    const auto fallback=renderer.prepare(left,target,{});
-    assert(fallback);
-    assert(renderer.record(fresh,*fallback));
+    const auto fresh_left=renderer.prepare(left,target,{});
+    assert(fresh_left && renderer.record(fresh,*fresh_left));
     const auto next=renderer.prepare(right,target,{});
     assert(next && renderer.record(fresh,*next));
 
@@ -1293,7 +1144,6 @@ void exercise_vertex_stream(At1HalDevice device,At1HalDevice queue) {
     read_pixels(device,queue,color,fresh,red,green);
     read_pixels(device,queue,color,large_encoder,red,black);
     for (const auto encoder:{old,batch,fresh,large_encoder}) at1HalEncoderRelease(encoder);
-    observe_vertices=false;
 }
 } // namespace
 

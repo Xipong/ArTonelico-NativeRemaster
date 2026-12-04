@@ -83,17 +83,16 @@ Canvas, UV compute, field composition, capture и surface resample также
 Три владельца компилируются параллельно; каждый WGSL-модуль и descriptor layout
 создаётся один раз. После восстановления surface выбирается готовая программа,
 а сохранённые HUD и blit descriptors продолжают использовать тот же layout.
-[Связанный HUD-тест](../../../tests/run_native_hud_window_vulkan.py) запрещает
-компиляцию после инициализации и проверяет сохранённые пиксели после переключения
+[Связанный HUD-тест](../../../tests/run_native_hud_window_vulkan.py) сравнивает пиксели QHD с эталоном для семи кадров, включая переключение
 RGBA8 → BGRA8 → RGBA8.
 
 [Vulkan-проверки](../../../tests/rendering/presentation/run_native_motion_prefix_vulkan.py)
 `native-program-closure` и `native-program-immutable-color` после старта запрещают
-драйверу создавать новые программы, перебирают значения игровых материалов и
-проверяют RGBA/D32 реальной записью Screen. `native-program-init-failure` проверяет,
+драйверу создавать новые программы и сравнивают считанные пиксели при смешивании,
+проверке глубины и применении масок записи кадра. `native-program-init-failure` проверяет,
 что отказ обязательной программы не допускает рендеринг с неполным набором.
-[CPU-проверка](../../../tests/rendering/materials/test_native_pc_pipeline.py) отдельно
-проверяет разделение общей программы и blend/depth/coverage значений.
+[Материалы сцены](../../../tests/rendering/materials/test_engine_scene_material_vulkan.py) проверяются
+по считанным пикселям и результату проверки глубины при разных настройках материала.
 
 `native-pc-transitions`, `native-pc-translation` и `native-pc-materials` проверяют
 цвет, глубину, движущиеся World-экземпляры и coverage промежуточного кадра.
@@ -136,10 +135,9 @@ ACK. `initial_blob_bytes` подтверждает передачу blob в Vulk
 Команды ниже выполняются из корня проекта с [рабочими каталогами](../../../SOURCE-BUILD.md#рабочие-каталоги). Для GPU-проверок укажите `AT1_LINUX_VULKAN_ROOT` на каталог SDK, собранный из этого checkout.
 
 ```sh
-python -m pytest -q tests/test_shader_startup.py
-AT1_SHADER_STARTUP_SANITIZE=1 CXX=g++ python -m pytest -q tests/test_shader_startup.py
 export AT1_LINUX_VULKAN_ROOT="$AGENT_OUT_DIR/hal-sdk"
 python tools/build_vulkan_hal.py --sdk "$AT1_LINUX_VULKAN_ROOT"
+python tests/rendering/hal/run_hal_pipeline.py --library "$AT1_LINUX_VULKAN_ROOT/lib/libat1_vulkan_hal.so" --work-dir "$AGENT_OUT_DIR/hal-pixels"
 AGENT_OBJ_DIR="$AGENT_OUT_DIR/scene-seal" python tests/run_scene_texture_seal_vulkan.py
 python tests/run_native_blit_linux.py --out "$AGENT_OUT_DIR/blit-validation"
 python tests/run_window_ui_vulkan.py --backend vulkan-cpu --work-dir "$AGENT_OUT_DIR/window-ui"
@@ -147,7 +145,7 @@ python tests/run_texture_style_vulkan.py --backend vulkan-cpu --work-dir "$AGENT
 python tests/run_scene_bc_vulkan.py --backend vulkan-cpu --out "$AGENT_OUT_DIR/bc-validation.json"
 ```
 
-CPU-тест проверяет Vulkan-инициализацию, ветки отказа и освобождение ресурсов. `run_scene_texture_seal_vulkan.py` вызывает штатный старт рендерера и сравнивает пиксели и целочисленную плоскость глубины после записи, повторного использования и смены размера. Отдельные пиксельные проверки blit и window UI компилируют их штатные WGSL-модули на HAL. Строки `[shader-startup]` в журнале обычного PLAYER показывают компиляцию обязательных entry points на выбранном API.
+Тест HAL передаёт некорректный WGSL и проверяет отказ компиляции, затем на том же устройстве рендерит корректными шейдерами и считывает результат. `run_scene_texture_seal_vulkan.py` вызывает штатный старт рендерера и сравнивает пиксели и целочисленную плоскость глубины после записи, повторного использования и смены размера. Отдельные пиксельные проверки blit и window UI компилируют их штатные WGSL-модули на HAL. Строки `[shader-startup]` в журнале обычного PLAYER показывают компиляцию обязательных entry points на выбранном API. При сообщении драйвера о потере устройства [проверка рендерера](../../../tests/run_native_hud_window_vulkan.py) вызывает ожидание GPU или смену размера поверхности и проверяет код завершения процесса и причину в журнале.
 
 `run_texture_style_vulkan.py` исполняет `pc_hd_sample` из полного [штатного `hwdraw.wgsl`](../../../upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl) и сравнивает все четыре канала BC3, RGBA8 и BGRA8 при чтении из арены и резидентного буфера. `run_scene_bc_vulkan.py` сравнивает чтение BC1, BC2, BC3 и RGBA8 с независимым целочисленным декодером. Оба JSON-отчёта содержат фактический адаптер.
 

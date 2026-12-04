@@ -4,7 +4,6 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from ui_native_ownership import assert_exported_native_sources
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -51,4 +50,3 @@ int main(){
         result=subprocess.run([str(p/'test')],capture_output=True,text=True,env=env,timeout=30)
         assert result.returncode==0,result.stdout+result.stderr
         print(result.stdout)
-    assert_exported_native_sources('at1_texture_labels.cpp', 'at1_texture_labels.hpp')

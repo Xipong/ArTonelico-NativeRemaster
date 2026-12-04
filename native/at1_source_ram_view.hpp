@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <span>
 namespace at1::source_ui {
@@ -9,7 +10,8 @@ class SourceRamView {
 public:
     explicit SourceRamView(std::span<const std::uint8_t> bytes) noexcept:bytes_(bytes){}
     bool range(std::uint64_t address,unsigned size) const noexcept {
-        return address && address+size<=bytes_.size() && address+size<=32u*1024u*1024u;
+        const auto limit = std::min<std::size_t>(bytes_.size(), 32u * 1024u * 1024u);
+        return address != 0 && address <= limit && size <= limit - address;
     }
     std::uint32_t u32(std::uint32_t address) const noexcept {
         if(!range(address,4))return 0xffffffffu;

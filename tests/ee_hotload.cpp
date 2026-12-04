@@ -1,5 +1,6 @@
 // Public save_state/load_state + production native-module dispatch. No game data.
 #include "ps2/generated.hpp"
+#include "at1_native_resources.hpp"
 #include "ps2/system.hpp"
 #include "hw.hpp"
 #include "at1_hip_scene.hpp"
@@ -17,11 +18,56 @@ extern bool text_cold_boot;
 extern unsigned snapshots;
 extern unsigned input_timeline_audio_resets, archive_audio_resets;
 }
+namespace ps2::at1_native_resources {
+Session& session(){static Session s;return s;}
+void Session::state(ps2::state::Stream& s,bool){
+    if(s.saving())++fixture::snapshots;
+    if (s.saving() && fixture::fail_snapshot) throw std::runtime_error("fixture: cannot snapshot");
+    s.tag("fixture-resource");
+}
+}
 namespace {
 int failed=0;
 void check(bool ok,const char* why) { if(!ok){++failed;std::printf("FAIL %s\n",why);} }
 void before(ps2::Cpu& c,std::uint32_t,std::uint32_t){ps2::set32(c.r[2],1);c.pc=c.r[31].w[0];}
 void after(ps2::Cpu& c,std::uint32_t,std::uint32_t){ps2::set32(c.r[2],2);c.pc=c.r[31].w[0];}
+// Each guest module calls the next syscall and appends its own data digit
+// after returning. Reading with a callee's relocation base changes the result.
+void append_module_digit(ps2::Cpu &c, unsigned, unsigned) {
+    const auto next = ps2::ld32(c.base + 4);
+    ps2::set32(c.r[2], 0);
+    if (next) {
+        ps2::set32(c.r[3], next);
+        ps2::syscall(c, c.pc);
+    }
+    ps2::set32(c.r[2], 10 * c.r[2].w[0] + ps2::ld32(c.base + 8));
+    c.pc = c.r[31].w[0];
+}
+
+void check_nested_guest_calls(ps2::Cpu &c) {
+    static constexpr std::uint16_t entries[]{1};
+    static constexpr ps2::UnitInfo unit{0, 4, append_module_digit, entries};
+    static constexpr std::array modules{
+        ps2::ModuleInfo{"A", 0x1100000, 4, nullptr, 0, &unit, 1},
+        ps2::ModuleInfo{"B", 0x1101000, 4, nullptr, 0, &unit, 1},
+        ps2::ModuleInfo{"C", 0x1102000, 4, nullptr, 0, &unit, 1},
+    };
+    ps2::register_modules(modules.data(), modules.size());
+    constexpr unsigned first_call = 0xd0;
+    for (unsigned i = 0; i < modules.size(); ++i) {
+        const auto base = modules[i].fixed_base;
+        ps2::st32(base + 4, i + 1 < modules.size() ? first_call + i + 1 : 0);
+        ps2::st32(base + 8, i + 1);
+        ps2::set32(c.r[3], 0x74);  // SetSyscall
+        ps2::set32(c.r[4], first_call + i);
+        ps2::set32(c.r[5], base);
+        ps2::syscall(c, c.pc);
+    }
+    ps2::set32(c.r[3], first_call);
+    ps2::syscall(c, c.pc);
+    check(c.r[2].w[0] == 321, "C, B and A read their own guest data after nested returns");
+}
+
 std::vector<std::uint8_t> read(const char* p) {std::ifstream f(p,std::ios::binary);return {std::istreambuf_iterator<char>(f),{}};}
 void queue_input() {
     using namespace at1::input;
@@ -197,5 +243,6 @@ int main(int argc,char** argv) {
     expect_quick(1, "F5 confirms a completed save", ps2::QuickKey::save, "Игра сохранена (F5)");
     ps2::quick_request(ps2::QuickKey::report);
     expect_quick(0, "F9 progress remains out of the picture", ps2::QuickKey::report);
+    check_nested_guest_calls(c);
     std::remove(argv[1]);std::printf("hot-load cache: %d failed\n",failed);return failed?1:0;
 }

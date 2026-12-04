@@ -14,29 +14,19 @@ class MappingTests(unittest.TestCase):
                     source={'byte_offset':12,'size':4,'sha256':'2'*64},
                     decoded={'codec':codec,'size':8,'sha256':'3'*64})
 
-    def test_exact_field_order_and_paths(self):
+    def test_projected_metadata_and_paths(self):
         for codec in ('identity','LZR'):
             for nested in (False,True):
                 r=self.row(codec,nested);out=m.source_row(r)
-                self.assertEqual(list(out),['asset_id','container_path','name','offset','size','original_sha256','codec','decoded_size','decoded_sha256','file'])
                 self.assertEqual(out,dict(asset_id=r['asset_id'],container_path=r['container_path'],
                     name=r['archive_path'] or r['original_path'],offset=12,size=4,original_sha256='2'*64,
                     codec=codec,decoded_size=8,decoded_sha256='3'*64,
                     file='assets/'+('fpack/test.fp/' if nested else '')+'res/TIM/sample.tm2'))
 
-    def test_missing_key_error_order(self):
-        r=self.row();del r['source'];del r['decoded']
-        with self.assertRaises(KeyError) as error:m.source_row(r)
-        self.assertEqual(error.exception.args,('source',))
-        r=self.row();del r['archive_path'];del r['original_path']
-        with self.assertRaises(KeyError) as error:m.source_row(r)
-        self.assertEqual(error.exception.args,('archive_path',))
-
-    def test_result_is_new_mapping_not_new_authority(self):
+    def test_projection_preserves_input_and_rejects_invalid_identity_at_admission(self):
         r=self.row();before=copy.deepcopy(r)
-        a=m.source_row(r);b=m.source_row(r)
-        self.assertEqual(r,before);self.assertIsNot(a,b)
-        self.assertIs(a['container_path'],r['container_path']) # Previous borrowed metadata semantics.
+        a=m.source_row(r)
+        self.assertEqual(r,before)
         # Projection intentionally does not replace admission/ID validation.
         with self.assertRaisesRegex(ValueError,'identity differs'):
             m.validate_rows([a],1024)

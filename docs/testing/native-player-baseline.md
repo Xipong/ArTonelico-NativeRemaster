@@ -246,7 +246,7 @@ inputs separately.
 | Authored immutable scene color, cache leases and vertices | `python -m pytest -q tests/rendering/textures/test_scene_texture_seal.py tests/rendering/materials/test_engine_vertex_reuse.py tests/rendering/textures/test_resident_texture_alias.py` |
 | Effect vertices, material, surface compositing | `python -m pytest -q tests/rendering/effects/test_effect_renderer_vulkan.py tests/rendering/materials/test_engine_scene_material_vulkan.py tests/rendering/effects/test_surface_compositor_vulkan.py` |
 | CPU recipe / geometry / direct HSE and original source | `python -m pytest -q tests/rendering/effects/test_effect_recipe.py tests/rendering/effects/test_effect_projection.py tests/rendering/effects/test_effect_hse_source.py tests/rendering/effects/test_effect_hse_geometry.py tests/rendering/effects/test_effect_projected_hse.py` |
-| Native resource ownership, ACK credit and worker modes 0/1/2 | `python -m pytest -q tests/rendering/resources/test_native_resource_runtime.py tests/test_live_submission_depth_vulkan.py tests/rendering/presentation/test_gpu_present_ack.py tests/rendering/presentation/test_present_capture.py` |
+| Resource lifetime, presentation receipts and capture | `python -m pytest -q tests/rendering/resources/test_native_resource_runtime.py tests/test_live_submission_depth_vulkan.py tests/rendering/presentation/test_presentation_exchange.py tests/rendering/presentation/test_present_capture.py` |
 | HD resource residency and CPU eviction | `python -m pytest -q tests/test_native_hd.py tests/rendering/textures/test_resident_texture_alias.py` |
 | Native build optimizations and blit | `python -m pytest -q tests/build_tools/test_build_optimization.py`; `python tests/run_native_blit_linux.py --out "$AGENT_OUT_DIR/native-blit"` |
 
@@ -254,7 +254,7 @@ The `engine_vertex_reuse_vulkan` fixture executable accepts
 `--bench 1`, `--bench 16`, `--bench 128`; repeated and changing groups
 measure CPU preparation + GPU upload work, not frame rate. Do not change
 the independent output check or treat hash equality as vertex identity.
-Keep the old 300-distinct-stream page-streaming test as a distinct guard.
+The fixture prepares 300 distinct vertex streams, then redraws the first frame and compares its pixels with the original.
 
 ### Render-tail counters and PSO trial
 

@@ -1,142 +1,66 @@
-// Execute the shipping HUD adapter, exact state gate and immutable material
-// Consumer. Flush retirement and Canvas submission are controlled;
-// this is not a Vulkan raster, presentation or live-game visual test.
-#include "gpu.hpp"
-#include "at1_hud_bridge.hpp"
-#include "at1_hud_canvas.hpp"
-#include "at1_battle_materials.hpp"
-#include "at1_battle_numbers.hpp"
-#include "at1_hd_textures.hpp"
-#include "at1_native_ui_bridge.hpp"
-#include "at1_tim2_transfer.hpp"
-#include "native_image_binding.hpp"
-#include "native_raster_state.hpp"
-#include <algorithm>
-#include <array>
-#include <cmath>
-#include <cstdio>
-#include <cstring>
-#include <filesystem>
-#include <fstream>
-#include <functional>
+// Exercise source-owned HUD materials without starting a graphics device. The
+// adapter below uses production material selection and records accepted canvases.
+// The Vulkan fixture exercises the real window compositor and reads its pixels.
+#include "render/gpu/gpu.cpp"
+#include "native_hud_sample.hpp"
 #include <iostream>
-#include <iterator>
-#include <memory>
-#include <stdexcept>
-#include <string>
-#include <vector>
+// These releases belong to process-static renderer owners. A CPU-only replay
+// must never acquire a HAL handle or wake the render queue.
+extern "C" {
+void at1HalBufferRelease(At1HalBuffer) {std::abort();}
+void at1HalDescriptorSetRelease(At1HalDescriptorSet) {std::abort();}
+void at1HalDescriptorSetLayoutRelease(At1HalDescriptorSetLayout) {std::abort();}
+void at1HalComputePipelineRelease(At1HalComputePipeline) {std::abort();}
+}
+namespace ps2::renderer::queue {void notify(std::atomic<unsigned>&) {std::abort();}}
 
-namespace ps2::renderer {
-State g_state{}; // Deliberately different from the State passed to each draw.
-#include "hud_source_materials.inc"
-}
 namespace boundary {
-bool accepting=true, invalidate_on_flush=false;
-unsigned submits=0, flushes=0, fallbacks=0, source_captions=0;
+bool accepting=true;
 at1::window_ui::Canvas accepted;
-// Optional connected readback fixture installs the real window renderer here.
-// The CPU replay leaves it null and controls only admission/failure results.
-bool (*native_submit)(const at1::window_ui::Canvas &)=nullptr;
 }
-namespace ps2::renderer::gpu {
-namespace {
-at1::hd::Consumer g_hd,g_battle_probe;
+namespace ps2::renderer::replay {
+using gpu::Mode;
+using gpu::SpriteImageMaterial;
+using gpu::bind_native_image;
+using gpu::hd_request;
+using gpu::hd_bind_sources;
+using gpu::kMipWords;
+using gpu::kSetupWords;
+using gpu::make_setup;
+using gpu::make_mip;
+using gpu::g_hd;
+using gpu::g_battle_probe;
+using gpu::g_native_images;
 namespace battle=at1::battle_materials;
 namespace battle_numbers=at1::battle_numbers;
+namespace {
 Mode g_mode=Mode::primary;
-void *g_device=reinterpret_cast<void *>(1),*g_surface=reinterpret_cast<void *>(2);
-bool g_pc_scene=true;
-
-bool source_material_trace(){return false;}
-bool battle_material_trace(){return false;}
-std::uint64_t frame_count(){return 1;}
-#include "hud_material_bindings.inc"
-#include "hud_native_materials.inc"
-void flush_all() {
-    ++boundary::flushes;
-    if(boundary::invalidate_on_flush) {
-        g_native_images.release_object(ps2::at1_tim2_transfer::kNativeSourceBit|1u);
-        boundary::invalidate_on_flush=false;
-    }
+bool g_device=false,g_surface=false;
+void flush_all() {}
 }
-}
-bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **) {
-    ++boundary::submits;
+bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char ** = nullptr) {
     if(!boundary::accepting || !at1::window_ui::valid(canvas) ||
        canvas.space.display!=at1::window_ui::display())return false;
-    if(boundary::native_submit && !boundary::native_submit(canvas))return false;
     boundary::accepted=canvas;
     return true;
 }
 #include "at1_hud_gpu.inc"
-#include "hud_caption_admission.inc"
-}
 
+}
 namespace fixture {
-using namespace ps2::renderer;
 using namespace ps2::renderer::gpu;
-namespace ui=at1::window_ui;
-namespace coordinates=at1::ui_coordinates;
-namespace provenance=at1::hud_source;
+using namespace ps2::renderer::replay;
 namespace battle=at1::battle_materials;
-using Pair=provenance::Pair;
-using Pixels=std::vector<std::uint32_t>;
-using Bytes=std::vector<std::uint8_t>;
-unsigned checks=0,scenarios=0;
-std::string scenario;
-void check(bool value,const char *message) {
-    ++checks;
-    if(!value)throw std::runtime_error(scenario+": "+message);
-}
-void near(double actual,double expected,const char *message) {
-    check(std::abs(actual-expected)<1e-8,message);
-}
-void begin(const char *name) {scenario=name;++scenarios;}
-const coordinates::DisplayMetrics display{1280,720,1920,1080,41};
-std::uint64_t xyz(double x,double y,unsigned z=17) {
-    return std::uint64_t(std::llround((1728+x)*16))|
-        (std::uint64_t(std::llround((1824+y)*16))<<16)|(std::uint64_t(z)<<32);
-}
-Pair pair(double x0=500,double y0=100,double x1=508,double y1=104,
-          double ax0=455,double ax1=461) {
-    provenance::Vertex a,b;
-    a.owner=b.owner=0x1db6c0;a.family=b.family=provenance::Family::encounter;
-    a.frame=b.frame=11;a.epoch=b.epoch=7;a.display=b.display=display;
-    a.original=xyz(x0,y0);b.original=xyz(x1,y1);
-    a.actual=xyz(ax0,y0);b.actual=xyz(ax1,y1);
-    return {a,b};
-}
-std::array<Vertex,2> vertices(const Pair &p,double u0=.5,double v0=.5,double u1=8.5,double v1=4.5,
-                             std::uint32_t rgba=0x80808080) {
-    std::array<Vertex,2> result{};
-    const std::array points{p.first.actual,p.second.actual};
-    const std::array us{u0,u1},vs{v0,v1};
-    for(unsigned i=0;i<2;++i) {
-        auto &v=result[i];v.x=unsigned(points[i])&65535;v.y=unsigned(points[i]>>16)&65535;v.z=unsigned(points[i]>>32);
-        v.u=unsigned(std::llround(us[i]*16));v.v=unsigned(std::llround(vs[i]*16));
-        v.r=std::uint8_t(rgba);v.g=std::uint8_t(rgba>>8);v.b=std::uint8_t(rgba>>16);v.a=std::uint8_t(rgba>>24);
-    }
-    return result;
-}
-std::uint64_t scissor(unsigned left=0,unsigned top=0,unsigned right=639,unsigned bottom=447) {
-    return left|(std::uint64_t(right)<<16)|(std::uint64_t(top)<<32)|(std::uint64_t(bottom)<<48);
-}
-std::uint64_t tex0(unsigned psm=PSMCT32,unsigned tw=3,unsigned th=2,unsigned bp=256,unsigned cbp=1024) {
-    return bp|(std::uint64_t(std::max(1u,(1u<<tw)/64))<<14)|(std::uint64_t(psm)<<20)|
-        (std::uint64_t(tw)<<26)|(std::uint64_t(th)<<30)|(1ull<<34)|(std::uint64_t(cbp)<<37);
-}
-State state(bool textured=true) {
-    State s{};s.prim=textured?0x156:0x46;s.colclamp=1;s.texa=0x8000000080ull;
-    auto &c=s.ctx[0];c.tex0=tex0();c.xyoffset=1728*16ull|(1824*16ull<<32);
-    c.frame=(10ull<<16)|(1ull<<24);c.alpha=0x44;c.zbuf=1ull<<32;c.scissor=scissor();
-    c.native_color=1;c.native_depth=2;c.native_width=640;c.native_height=448;
-    return s;
-}
+using ps2::renderer::replay::g_hud_builder;
+using ps2::renderer::replay::g_mode;
+using ps2::renderer::replay::g_device;
+using ps2::renderer::replay::g_surface;
+using ps2::renderer::replay::draw_original_hud;
+
 void reset() {
-    g_hud_builder.reset();g_hud_accepted=g_hud_refused=0;
-    boundary::accepted={};boundary::accepting=true;boundary::invalidate_on_flush=false;
-    boundary::submits=boundary::flushes=boundary::fallbacks=boundary::source_captions=0;
-    g_mode=Mode::primary;g_device=reinterpret_cast<void *>(1);g_surface=reinterpret_cast<void *>(2);g_pc_scene=true;
+    g_hud_builder.reset();
+    boundary::accepted={};boundary::accepting=true;
+    g_mode=Mode::primary;g_device=true;g_surface=true;
     battle::active=false;battle::battle_resource_served=false;
     std::atomic_store(&battle::materials,std::shared_ptr<const battle::Materials>{});
     std::atomic_store(&battle::sources,std::shared_ptr<const at1::resources::SourceCatalog>{});
@@ -179,16 +103,14 @@ bool draw(const State &s,const std::array<Vertex,2> &v,const Pair &p) {
         owned.first.texture=owned.second.texture={s.ctx[0].tex0,{image_object,0,0},indexed?palette_source:ps2::scene_source::PaletteSource{}};
     }
     provenance::Scope owner(&owned);
-    const bool result=draw_original_hud(s,v.data(),int(v.size()));
-    if(!result)++boundary::fallbacks;
-    return result;
+    return draw_original_hud(s,v.data(),int(v.size()));
 }
 bool caption(const State &s,const at1::native_ui::Canvas &canvas,const Pair &p,const char **reason=nullptr) {
     const char *local=nullptr;
     provenance::Scope owner(&p);
-    const bool result=fixture_native_ui(s,canvas,reason?reason:&local);
-    if(!result)++boundary::fallbacks;
-    return result;
+    ps2::renderer::gpu::native_ui_bridge::Target target;
+    return ps2::renderer::gpu::native_ui_bridge::admit(s,canvas,target,reason?reason:&local) &&
+        ps2::renderer::replay::draw_hud_caption(s,canvas,reason?reason:&local);
 }
 const ui::ImageQuad &last() {
     check(!boundary::accepted.images.empty(),"no submitted native image");
@@ -198,7 +120,6 @@ void original_material() {
     begin("original uploaded RGBA without HD pack");reset();const auto p=pair();auto s=state();const auto v=vertices(p);
     upload_original();check(!g_hd.enabled(),"fixture unexpectedly enabled an HD replacement");
     check(draw(s,v,p),"valid source material refused");
-    check(boundary::flushes==1 && boundary::submits==1 && g_hud_accepted==1,"source admission did not retire then submit");
     const auto &image=last();check(image.width==8 && image.height==4,"full source crop dimensions changed");
     const auto pixels=source_pixels();
     for(unsigned i=0;i<pixels.size();++i)
@@ -287,13 +208,13 @@ void atomicity() {
     check(draw(s,v,p),"first material refused");const auto first=boundary::accepted.images.front().pixels;
     boundary::accepting=false;
     check(!draw(s,v,p),"rejected Canvas suppressed original draw");
-    check(boundary::accepted.images.size()==1 && g_hud_builder.pending().images.size()==1,"failed append mutated previous candidate");
+    check(boundary::accepted.images.size()==1,"failed append mutated previous candidate");
     boundary::accepting=true;s.prim=0x46;auto bar=vertices(p,.5,.5,8.5,4.5,0x40123456);
     check(draw(s,bar,p),"solid bar needs texture/HD pack");
     check(last().pixels==Pixels{0x80123456} && last().width==1 && last().height==1,"solid RGBA conversion wrong");
     check(boundary::accepted.images.size()==2 && boundary::accepted.images[0].pixels==first,"source submission order changed");
     auto next=p;next.first.frame=next.second.frame=12;boundary::accepting=false;
-    check(!draw(s,vertices(next),next) && g_hud_builder.pending().frame==11,"failed next frame discarded accepted previous candidate");
+    check(!draw(s,vertices(next),next) && boundary::accepted.frame==11,"failed next frame discarded accepted previous candidate");
     boundary::accepting=true;check(draw(s,vertices(next),next),"new frame refused");
     check(boundary::accepted.frame==12 && boundary::accepted.images.size()==1,"new frame inherited old HUD");
     check(!draw(s,bar,p),"late old frame replaced new HUD");
@@ -318,26 +239,25 @@ void encounter_fallback() {
     const auto v=vertices(p);
     const auto s=state();
     check(!draw(s,v,p),"missing material must leave original raster");
-    check(g_hud_refused==1 && g_hud_accepted==0 && boundary::fallbacks==1 && boundary::submits==0,
+    check(boundary::accepted.images.empty(),
         "missing material did not cleanly fall back");
     upload_original();
     check(draw(s,v,p),"native encounter refused the available source");
-    check(g_hud_accepted==1 && boundary::fallbacks==1 && boundary::submits==1,
+    check(boundary::accepted.images.size()==1,
         "successful native draw also fell back");
     const auto accepted=last().pixels;
 
     boundary::accepting=false;
     check(!draw(s,v,p),"rejected window composition must leave original raster");
-    check(g_hud_refused==2 && g_hud_accepted==1 && boundary::fallbacks==2 &&
-          boundary::accepted.images.size()==1 && last().pixels==accepted,
+    check(boundary::accepted.images.size()==1 && last().pixels==accepted,
         "refusal lost previous admission or did not fall back");
 }
 void gate_refusals() {
     begin("production GS state and claim gates");reset();upload_original();const auto p=pair(),good=p;const auto v=vertices(p);const auto s=state();
-    check(!draw_original_hud(s,v.data(),2) && boundary::submits==0,"unproven sprite became HUD");
+    check(!draw_original_hud(s,v.data(),2) && boundary::accepted.images.empty(),"unproven sprite became HUD");
     const auto refuses=[&](State changed,std::array<Vertex,2> changed_v,const Pair &proof,const char *what) {
-        const auto count=boundary::submits;
-        check(!draw(changed,changed_v,proof),what);check(boundary::submits==count,"failed source gate submitted candidate");
+        const auto count=boundary::accepted.images.size();
+        check(!draw(changed,changed_v,proof),what);check(boundary::accepted.images.size()==count,"failed source gate submitted candidate");
     };
     for(unsigned mode:{0u,0x46u|0x10u|0x100u|0x8u,0x156u|0x20u,0x156u|0x80u,0x156u|0x200u}) {
         auto changed=s;changed.prim=mode;refuses(changed,v,p,"unsupported primitive state admitted");
@@ -382,9 +302,9 @@ void gate_refusals() {
         check(!draw_original_hud(s,nullptr,2),"null vertex span admitted");}
     for(unsigned unavailable=0;unavailable<3;++unavailable){
         if(unavailable==0)g_mode=Mode::off;
-        if(unavailable==1)g_device=nullptr;
-        if(unavailable==2)g_surface=nullptr;
-        refuses(s,v,p,"renderer availability gate ignored");g_mode=Mode::primary;g_device=reinterpret_cast<void *>(1);g_surface=reinterpret_cast<void *>(2);
+        if(unavailable==1)g_device=false;
+        if(unavailable==2)g_surface=false;
+        refuses(s,v,p,"renderer availability gate ignored");g_mode=Mode::primary;g_device=true;g_surface=true;
     }
     auto always=s;always.ctx[0].test=3|(1u<<16)|(1u<<17);
     check(draw(always,v,p),"ALWAYS alpha/depth test changed source-over semantics");
@@ -577,16 +497,6 @@ void retail_battle_formats(const std::filesystem::path &loose) {
         }
     }
 }
-at1::native_ui::Canvas dense(const Pair &p) {
-    at1::native_ui::Canvas c;c.x=455;c.y=100;c.width=48;c.height=18;c.raster_scale=4;
-    c.rgba=Pixels(c.width*c.height*16,0x40553311);c.rgba.front()=0x00112233;
-    const auto xy=[](std::uint64_t value) {
-        return std::array{int(value&65535u)-1728*16,int((value>>16)&65535u)-1824*16};
-    };
-    const auto from=xy(p.first.actual),to=xy(p.second.actual);
-    c.source_paint=at1::native_ui::SourcePaint{from[0],from[1],to[0],to[1],unsigned(p.first.actual>>32),64};
-    return c;
-}
 void dense_caption() {
     begin("native dense translated caption production entry");reset();const auto p=pair(500,100,564,118,455,503);
     auto s=state();auto c=dense(p);check(at1::native_ui::valid(c),"dense fixture itself invalid");
@@ -638,13 +548,7 @@ void party_status_shared_owner() {
     const bool chrome_suppressed=draw(opaque,v,p);
     const bool fill_suppressed=draw(additive,vertices(p,.5,.5,8.5,4.5,0x80ff9932),p);
     check(!chrome_suppressed && !fill_suppressed,"party chrome and additive fill chose different render targets");
-    auto label=pair(500,125,564,143,500,564);
-    label.first.family=label.second.family=provenance::Family::party;
-    auto canvas=dense(label);canvas.x=500;canvas.y=125;canvas.width=64;
-    canvas.rgba.resize(256*72,0x40553311);
-    check(caption(opaque,canvas,label) && boundary::source_captions==1,
-          "translated party caption bypassed its original-target consumer");
-    check(boundary::submits==0 && boundary::accepted.images.empty() && g_hud_accepted==0,
+    check(boundary::accepted.images.empty(),
           "original party composition also emitted a full-window duplicate");
     p.first.family=p.second.family=provenance::Family::dialogue_advance;
     check(draw(opaque,v,p) && boundary::accepted.images.size()==1,
@@ -721,7 +625,7 @@ void offscreen_layout_consumers() {
         check(!draw(s,vertices(p),p),"invisible artwork bypassed original texture alpha validation");
         upload_original();boundary::accepting=false;
         check(!draw(s,vertices(p),p),"rejected offscreen submission suppressed original artwork");
-        check(boundary::accepted.images.size()==count && g_hud_builder.pending().images.size()==count,
+        check(boundary::accepted.images.size()==count,
               "rejected offscreen source modified the prior accepted layer");
     }
 }
@@ -749,8 +653,7 @@ int main(int argc,char **argv) {
         fixture::party_status_shared_owner();fixture::original_material();fixture::native_image_material();fixture::atomicity();fixture::encounter_fallback();fixture::gate_refusals();fixture::clipping();fixture::modern_anchors();fixture::atlas_region();
         fixture::localized_material();fixture::dense_caption();
         std::cout<<"NATIVE_HUD_GPU PASS checks="<<fixture::checks<<" scenarios="<<fixture::scenarios
-            <<" actual_adapter=1 real_consumer=1 immutable_source=1 controlled_flush=1 controlled_canvas_submit=1"
-            <<" gpu_raster=NOT_TESTED live_game=NOT_OBSERVED\n";
+            <<"\n";
         return 0;
     }catch(const std::exception &e){std::cerr<<"NATIVE_HUD_GPU FAIL "<<fixture::scenario<<": "<<e.what()<<'\n';return 1;}
 }

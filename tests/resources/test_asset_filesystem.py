@@ -1,5 +1,4 @@
 """Filesystem operations preserve contents, handle lifetimes and boundaries."""
-import hashlib
 import os
 from pathlib import Path
 import sys
@@ -70,16 +69,3 @@ class FilesystemContract(unittest.TestCase):
         with patch.object(fs.sys,'platform','win32'):
             with self.assertRaisesRegex(ValueError,'^secure importer currently requires Linux/WSL$'):
                 fs.directory_fd('.')
-    def test_source_export_delivers_sibling(self):
-        import importlib.util
-        tools=Path(__file__).resolve().parents[2]/'tools'
-        spec=importlib.util.spec_from_file_location('filesystem_package_port',tools/'package_port.py')
-        package=importlib.util.module_from_spec(spec);spec.loader.exec_module(package)
-        with tempfile.TemporaryDirectory() as d:
-            root=Path(d);(root/'tools').mkdir()
-            for name in ('asset_directory.py','asset_filesystem.py','artonelico_resources.py'):
-                (root/'tools'/name).write_bytes((tools/name).read_bytes())
-            payload=package.Payload();package.add_project_sources(payload,root)
-            for name in ('asset_directory.py','asset_filesystem.py','artonelico_resources.py'):
-                self.assertIn('tools/'+name,payload.files)
-                self.assertEqual(payload.inventory['tools/'+name]['sha256'],hashlib.sha256((tools/name).read_bytes()).hexdigest())

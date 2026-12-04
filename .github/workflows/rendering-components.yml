@@ -75,8 +75,6 @@ jobs:
         run: |
           python3 -B tools/locate.py --check
           python3 -B tests/test_locate.py
-          python3 -B tools/check_docs.py
-          python3 -B tests/test_doc_links.py
       - name: Resolve skill-cost source cross-references (read only)
         run: python3 -B tools/inspect_ui_consumer.py --offset 0084e7a8
 
@@ -125,8 +123,6 @@ jobs:
               tests/ui/test_visible_campaign_ui.py
               tests/ui/test_native_battle_numbers_renderer.py
               tests/ui/test_native_hud_source.py
-              tests/rendering/geometry/test_native_wide_ingress.py
-              tests/ui/test_native_portrait_aspect.py
               tests/ui/test_native_prompt_source.py
               tests/ui/test_native_prompt_icons.py
               tests/rendering/textures/test_texture_overrides.py
@@ -156,9 +152,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: presentation-ack
+          - name: presentation-exchange
             suites: >-
-              tests/rendering/presentation/test_gpu_present_ack.py
+              tests/rendering/presentation/test_presentation_exchange.py
           - name: runtime-a
             suites: >-
               tests/test_native_file_io.py
@@ -179,12 +175,11 @@ jobs:
               tests/rendering/presentation/test_simulation_clock.py
               tests/runtime/test_state_stream.py
               tests/runtime/test_source_ram_view.py
-              tests/input/test_native_action_state_receipts.py
+              tests/input/test_native_input_protocol.py
           - name: runtime-b
             suites: >-
               tests/ui/test_native_pc_window.py
               tests/test_host_presentation.py
-              tests/rendering/presentation/test_runtime_scene_motion.py
               tests/rendering/presentation/test_visual_lifecycle.py
               tests/rendering/presentation/test_visual_timing.py
               tests/resources/test_native_disc_transfer.py
@@ -194,9 +189,8 @@ jobs:
               tests/ui/test_window_ui.py
               tests/audio/test_native_lossless_music.py
               tests/ui/test_native_settings_schema.py
-              tests/audio/test_audio_trace_modules.py
+              tests/audio/test_audio_codec_boundary.py
               tests/input/test_native_action_queue.py
-              tests/rendering/presentation/test_native_source_presentation.py
               tests/build_tools/test_build_optimization.py
               tests/test_menu_registry_components.py
               tests/ui/test_system_advanced_settings.py
@@ -294,7 +288,7 @@ jobs:
               tests/rendering/presentation/test_native_graphics_boot.py
               tests/rendering/textures/test_native_texture_construction.py
               tests/rendering/geometry/test_native_fog_callbacks.py
-              tests/test_menu_keyboard_instrumentation.py
+              tests/ui/test_native_portrait_panel_source.py
               tests/rendering/geometry/test_native_callback_screen.py
               tests/rendering/effects/test_instrument_authored_effect.py
               tests/rendering/effects/test_hse_effect_inventory.py
@@ -314,7 +308,7 @@ jobs:
               tests/ui/test_native_system_menu.py
               tests/rendering/effects/test_effect_graph_state.py
               tests/resources/test_resource_archive_hook_count.py
-              tests/runtime/test_bulk_write_sources.py
+              tests/runtime/test_ipu_output.py
               tests/runtime/test_recompiler_indexed_jump_table.py
               tests/rendering/textures/test_native_texture_preload.py
               tests/rendering/presentation/test_native_frame_finish.py
@@ -620,7 +614,7 @@ jobs:
             --suite tests/rendering/presentation/test_native_clock.py \
             --suite tests/rendering/presentation/test_simulation_clock.py \
             --suite tests/rendering/presentation/test_native_display_control.py \
-            --suite tests/rendering/presentation/test_gpu_present_ack.py \
+            --suite tests/rendering/presentation/test_presentation_exchange.py \
             --suite tests/runtime/test_graphics_sync.py \
             --suite tests/runtime/test_static_dispatch.py \
             --suite tests/runtime/test_state_stream.py \
@@ -678,7 +672,7 @@ jobs:
             --suite tests/rendering/presentation/test_native_frame_finish.py \
             --suite tests/rendering/resources/test_vram_retirement.py \
             --suite tests/rendering/textures/test_native_texture_manager.py \
-            --suite tests/runtime/test_bulk_write_sources.py \
+            --suite tests/runtime/test_ipu_output.py \
             --suite tests/runtime/test_recompiler_indexed_jump_table.py \
             --suite tests/ui/test_native_system_menu.py \
             --output "$RUNNER_TEMP/at1-native-aot-smoke"

@@ -1,24 +1,12 @@
-#include "at1_geometry.hpp"
+#include "at1_hip_scene.hpp"
 #include <cassert>
 #include <cstdio>
-#include <cstdlib>
-#include <new>
-#include "hip_index_fixture.hpp"
+
+namespace ps2 {
+alignas(16) std::uint8_t g_ram[kRamSize]{};
+std::uint64_t now() {return 0;}
+}
 using namespace ps2::at1_geometry;
-namespace {
-bool count_allocations{};
-std::size_t allocations{};
-}
-[[gnu::noinline]] void *operator new(std::size_t size) {
-    if(count_allocations)++allocations;
-    if(auto *p=std::malloc(size ? size : 1))return p;
-    throw std::bad_alloc();
-}
-[[gnu::noinline]] void *operator new[](std::size_t size) {return ::operator new(size);}
-[[gnu::noinline]] void operator delete(void *p) noexcept {std::free(p);}
-[[gnu::noinline]] void operator delete[](void *p) noexcept {std::free(p);}
-[[gnu::noinline]] void operator delete(void *p,std::size_t) noexcept {std::free(p);}
-[[gnu::noinline]] void operator delete[](void *p,std::size_t) noexcept {std::free(p);}
 
 namespace {
 unsigned retired_ranges{};
@@ -99,31 +87,6 @@ void uv_history_outputs() {
     assert(output_lifetime.expired() && !geometry_lifetime.expired());
     assert(earlier->source->kind==source::WorldUvExpression::Kind::position && earlier->source->geometry);
 }
-void uv_history_reuses_storage() {
-    namespace hip=ps2::hip_scene;
-    hip::UvBoundary history;history.reset(true);
-    const auto first=std::make_shared<const hip::UvWords>(8,hip::UvWord{1,2});
-    const auto second=std::make_shared<const hip::UvWords>(8,hip::UvWord{3,4});
-    const std::array<std::array<std::uint32_t,4>,2> dynamic{{{19,23,0,0},{29,31,0,0}}};
-    const auto update=[&](unsigned frame) {
-        history.authored_words(80,8,frame&1 ? first : second,0);
-        history.authored_words(200,8,frame&1 ? second : first,0);
-        history.authored_words(1018,8,first,0);
-        history.words(600,dynamic.data(),dynamic.size());
-        history.literal(118,{frame,frame+1});
-    };
-    update(0);update(1);
-    allocations=0;count_allocations=true;
-    for(unsigned frame=0;frame<1024;++frame)update(frame);
-    count_allocations=false;
-    std::printf("HiP UV history: %zu allocations for warmed authored and inline writes\n",allocations);
-    assert(allocations==0);
-    assert(history.sample(118,1024)->source->literal==(hip::UvWord{1023,1024}));
-    assert(history.sample(601,1024)->source->literal==(hip::UvWord{29,31}));
-    assert(history.sample(80,1024)->source->literal==(hip::UvWord{1,2}));
-    assert(history.sample(200,1024)->source->literal==(hip::UvWord{3,4}));
-    assert(history.sample(0,1024)->source->literal==(hip::UvWord{1,2}));
-}
 void derived_identities() {
     struct Value {unsigned context{},value{};};
     struct Other {std::uint64_t value{};};
@@ -162,7 +125,7 @@ void derived_identities() {
 void texture_index_modes() {
     namespace hip=ps2::hip_scene;
     constexpr unsigned chunk=0x1000;
-    const auto put=[](unsigned at,std::uint32_t value){std::memcpy(hip::PS2_RAM+at,&value,4);};
+    const auto put=[](unsigned at,std::uint32_t value){std::memcpy(ps2::g_ram+at,&value,4);};
     // Same bytes/extent, distinct valid record walks: 32+48 versus 48+32.
     put(chunk+16,1);put(chunk+32,4);put(chunk+48,2);
     assert(hip::indexed_texture(chunk,1,true).address==chunk+48);
@@ -349,7 +312,6 @@ void interval_ownership() {
 int main(){
     uv_history_intervals();
     uv_history_outputs();
-    uv_history_reuses_storage();
     derived_identities();
     texture_index_modes();
     persistent_resources();

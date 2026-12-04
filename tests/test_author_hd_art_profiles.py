@@ -41,20 +41,21 @@ class Profiles(unittest.TestCase):
 
     def test_painted_default_preserves_palette_edges_and_raw_alpha(self):
         source = self.image()
-        result, method, _ = art.render_master(source, (32, 16), self.options())
+        result, _, _ = art.render_master(source, (32, 16), self.options())
         self.assertEqual(result.tobytes(), source.resize((32, 16), Image.Resampling.NEAREST).tobytes())
-        self.assertEqual(method, "nearest")
 
     def test_smoothing_is_opt_in_and_alpha_is_unchanged(self):
         source = self.image()
         for options in (self.options(smooth=True), self.options(profile="model")):
-            result, method, _ = art.render_master(source, (32, 16), options)
-            self.assertIn("lanczos", method)
+            result, _, _ = art.render_master(source, (32, 16), options)
+            nearest = source.resize((32, 16), Image.Resampling.NEAREST)
+            self.assertNotEqual(result.convert("RGB").tobytes(), nearest.convert("RGB").tobytes())
             self.assertEqual(result.getchannel("A").tobytes(), source.getchannel("A").resize((32, 16), Image.Resampling.NEAREST).tobytes())
 
     def test_nearest_can_override_model(self):
-        _, method, _ = art.render_master(self.image(), (32, 16), self.options(profile="model", nearest=True))
-        self.assertEqual(method, "nearest")
+        source = self.image()
+        result, _, _ = art.render_master(source, (32, 16), self.options(profile="model", nearest=True))
+        self.assertEqual(result.tobytes(), source.resize((32, 16), Image.Resampling.NEAREST).tobytes())
 
     @unittest.skipUnless(shutil.which("clang++"), "native texture witness needs clang++")
     def test_indexed_full_upload_with_unassigned_header_pitch(self):
@@ -172,13 +173,12 @@ class Profiles(unittest.TestCase):
 
     def test_pixel_edges_reconstruct_corner_without_new_palette(self):
         source = self.edge_fixture()
-        result, method, _ = art.render_master(source, (8, 8), self.options(pixel_edges=True))
+        result, _, _ = art.render_master(source, (8, 8), self.options(pixel_edges=True))
         self.assertEqual(result.getpixel((2, 2)), (255, 255, 255, 128))
         self.assertEqual(result.getpixel((3, 3)), (0, 0, 0, 128))
         self.assertNotEqual(result.tobytes(), source.resize((8, 8), Image.Resampling.NEAREST).tobytes())
         palette = {source.getpixel((x, y)) for y in range(4) for x in range(4)}
         self.assertTrue(all(result.getpixel((x, y)) in palette for y in range(8) for x in range(8)))
-        self.assertIn("palette-edges", method)
 
     def test_pixel_edges_cannot_grow_alpha_silhouette(self):
         for alpha in (0, 64):

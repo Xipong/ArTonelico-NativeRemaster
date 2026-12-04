@@ -963,7 +963,8 @@ def add_project_sources(payload: Payload, project: Path, *, exclude=()):
                 continue
             selected = path.suffix == '.md' or notice
         else:
-            selected = parts[0] in roots and (path.suffix.lower() in SOURCE_SUFFIXES or notice)
+            cpp_test_template = parts[0] == 'tests' and path.name.endswith('.cpp.in')
+            selected = parts[0] in roots and (path.suffix.lower() in SOURCE_SUFFIXES or cpp_test_template or notice)
             if parts[0] == 'localization':
                 selected = path.suffix == '.md'  # workbook/data are deliberately private
         if not selected:

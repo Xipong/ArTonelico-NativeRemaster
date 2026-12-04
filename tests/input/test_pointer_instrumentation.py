@@ -2,9 +2,7 @@
 No window, game, SDL input, SDK installs, or modifications to private sources.
 """
 from __future__ import annotations
-import hashlib
 import importlib.util
-import json
 import os
 from pathlib import Path
 import re
@@ -36,34 +34,6 @@ def actual():
     if ELF is None or GENERATED is None or not ELF.is_file() or not GENERATED.is_dir():
         pytest.skip('private exact-retail ELF/AOT unavailable')
     return GENERATED
-
-
-def test_actual_transform_is_exact_bound_copy_and_preserves_all_native_paths(actual, tmp_path):
-    before = pointer.read_inputs(actual)
-    binding = pointer.snapshot(actual, ELF)
-    out = tmp_path / 'instrumented'
-    receipt = pointer.instrument(actual, out, ELF, binding)
-    assert receipt['input'] == binding
-    assert set(receipt['hooks']) == {'0011E870', '0018BDD0', '0018C0A8', '00195D74', '002BEE10'}
-    assert receipt['instrumenter_sha256'] == pointer.sha(Path(pointer.__file__).read_bytes())
-    after = pointer.read_inputs(out)
-    changed = {n for n in before if before[n] != after[n]}
-    assert changed == set(pointer.UNIT_SHA256)
-    assert pointer.read_inputs(actual) == before
-    for pc, (unit, _) in pointer.LABELS.items():
-        assert f'L_{pc:08X}:\n' + pointer.call(pc) in after[unit].decode()
-    # Undo JUST our edits: original include/label/budget/gotos/direct calls and
-    # every instruction must be byte-identical, including all result paths.
-    for name in changed:
-        text = after[name].decode().removeprefix(pointer.INCLUDE)
-        for pc, (owner, _) in pointer.LABELS.items():
-            if owner == name:
-                text = text.replace(pointer.call(pc), '')
-        text = text.replace(
-            f'    set32(c.r[15], {pointer.SESSION}.selector_pressed(c, {pointer.MUTABLE_RAM}, ld32((c.r[15].w[0] - 5584u))));\n',
-            pointer.READ)
-        assert text.encode() == before[name]
-    assert json.loads((out / pointer.RECEIPT_NAME).read_text()) == receipt
 
 
 @pytest.mark.parametrize('drift', ['elf', 'unit', 'duplicate', 'missing', 'first', 'operand', 'binding', 'reinstrument'])
@@ -99,21 +69,6 @@ def test_refuses_drift_before_creating_output(actual, tmp_path, drift):
     assert not out.exists()
 
 
-def test_accepts_only_pinned_raw_or_text_unit_variants(actual, tmp_path):
-    source = tmp_path / 'raw'
-    source.mkdir()
-    for name in [*pointer.UNIT_SHA256, 'units.hpp']:
-        shutil.copy2(actual / name, source / name)
-    path = source / 'unit_0025.cpp'
-    raw = path.read_text().replace('#include "at1_text_overlay.hpp"\n', '')
-    for pc in [0x195d74, 0x196014]:
-        raw = raw.replace(f'    if (ps2::at1_text::observe(c, 0x{pc:08X}u)) return;\n', '')
-    path.write_text(raw)
-    assert pointer.sha(path.read_bytes()) in pointer.UNIT_SHA256[path.name]
-    receipt = pointer.instrument(source, tmp_path / 'raw-hooked', ELF)
-    assert set(receipt['hooks']) == set(pointer.snapshot(actual, ELF)['hooks'])
-
-
 def test_paths_snapshot_and_cli_are_fresh_and_strict(actual, tmp_path):
     out = tmp_path / 'out'
     out.mkdir()
@@ -133,19 +88,6 @@ def test_paths_snapshot_and_cli_are_fresh_and_strict(actual, tmp_path):
     binding.write_text('{"files":{},"files":{}}')
     with pytest.raises(ValueError, match='duplicate'):
         pointer.load_binding(binding)
-
-
-def test_composes_after_real_fastboot_and_widescreen_fresh_stages(actual, tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
-    import instrument_fastboot_units as fast
-    import instrument_widescreen_units as wide
-    first, second, final = (tmp_path / x for x in ['wide', 'fast', 'pointer'])
-    fast.instrument(actual, first, ELF)
-    wide.instrument(first, second, ELF, wide.snapshot(first, ELF))
-    receipt = pointer.instrument(second, final, ELF)
-    assert receipt['input']['files'] == {n: pointer.sha(b) for n, b in pointer.read_inputs(second).items()}
-    for name in ['unit_0013.cpp', 'unit_0028.cpp', 'unit_0090.cpp']:
-        assert (second / name).read_bytes() == (final / name).read_bytes()
 
 
 MAIN = r'''

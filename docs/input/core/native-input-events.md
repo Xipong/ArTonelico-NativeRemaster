@@ -29,8 +29,8 @@ The [controller source transform](../../../tools/instrument_controller_units.py)
 
 Run `python -m pytest -q tests/input/test_native_input_events.py tests/input/test_native_action_queue.py tests/input/test_host_input_lifecycle.py` from the repository root. These cover tick projection, event order, revocation, focus, device changes and SDL routing. SDL legs need `sdl2-config` or `SDL2_INCLUDE_DIR` and `SDL2_LIBRARY`; an SDK skip is not input acceptance. Exercise the changed menu/action in a PLAYER with an isolated profile to verify the result.
 
-Do not use one list of files for three different jobs:
+Build and diagnostic tools use the following inputs.
 
-- [input_source_profiles.py](../../../tools/input_source_profiles.py) defines ordered **receipt inputs** and Windows **staging maps**. EVD, Desktop, Recipe desktop (adds Shop), standalone Recipe, and Battle differ. Headers can belong to staging or byte identity without being translation units. Compile canonical native sources directly; run [staging/receipt tests](../../../tests/input/test_input_profile_receipts.py).
-- [native_input_link_profiles.py](../../../tests/native_input_link_profiles.py) defines fixture **link inputs**. In the PC-mouse fixture System and Coordinator implementations are included by the fixture itself; do not link them twice. SDL keymap linkage remains conditional. Check [compiler-command parity](../../../tests/input/test_native_input_link_profiles.py).
+- The [input profiles](../../../tools/input_source_profiles.py) supply Windows build and instrumentation inputs. The [relocated SOURCE test](../../../tests/input/test_input_profile_package.py) launches the exported commands from a clean directory.
+- The [desktop mouse fixture](../../../tests/input/test_native_pc_mouse.py) links the input consumers and exercises mouse actions. Its SDL cases use the SDK described above.
 - [instrument_input_identity.py](../../../tools/instrument_input_identity.py) binds UI/name/caption snapshots to the exact local helper digest map. Regenerate stale snapshots before apply; do not relax identity checks. Producer self-consistency is not a signature. [Identity regression](../../../tests/test_instrument_input_identity.py).

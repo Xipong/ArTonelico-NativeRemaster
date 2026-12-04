@@ -29,7 +29,7 @@ RUNTIME = ROOT / 'upstream/runtime'
 # These are source/tool prerequisites, not an allowlist of passing assertions.
 # New test modules are included automatically and failures remain failures.
 EXCLUDED = {
-    **dict.fromkeys(('tests/test_port_launcher.py', 'tests/test_texture_localization.py', 'tests/test_embedded_player_startup.py',
+    **dict.fromkeys(('tests/test_port_launcher.py', 'tests/test_embedded_player_startup.py',
                     'tests/test_native_pc_font_catalog_gdi.py'),
                    'Requires Windows compiler/process/desktop interop.'),
     **dict.fromkeys(('tests/test_native_external_dialogue.py', 'tests/test_native_mirrored_balloon.py',
@@ -38,11 +38,9 @@ EXCLUDED = {
                     'tests/test_native_ui_text.py', 'tests/test_native_input_prompts.py',
                     'tests/test_native_name_text.py', 'tests/test_native_opening_payload.py'),
                    'Requires historical retail AOT, RPK and/or authored translation fixtures outside the repository.'),
-    'tests/test_game_data_real.py': 'Standalone full imported-game payload check; disc.at1pak is not supplied here.',
     'tests/test_help_texture_native.py': 'Requires prior Windows PLAYER receipt and retail HELP texture fixture.',
     'tests/test_inspect_art_trace.py': 'Requires previously captured retail art trace outside the repository.',
     'tests/test_native_art_trace.py': 'Requires historical capture/retail artifacts and Windows interop.',
-    'tests/test_native_font_raster.py': 'Historical runner hardcodes private runtime headers and Windows GDI toolchain.',
 }
 # Fixture and vendored sources are not active suite directories.
 NON_SUITE_DIRECTORIES = frozenset(('fixtures', 'vendor', '__pycache__'))
