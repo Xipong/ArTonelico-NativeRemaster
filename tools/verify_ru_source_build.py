@@ -190,38 +190,20 @@ def instrument_sources(build, source, runtime, raw, elf, obj, out, native, *, co
         hooks = {'script': {'path': str(script), **bound(script)},
                  'interpreter': {'path': sys.executable, **bound(sys.executable)},
                  'raw_generated': str(prior), 'raw_inputs': build.game_inputs(prior, runtime)}
-        log = None
-        if mode in build.NATIVE_API_TRANSFORMS:
-            options = {'desktop_modal': True} if mode in ('pointer', 'recipe_pointer') else {}
-            receipt = build.apply_api_transform(script, prior, destination, elf, **options)
-            (out / (mode + '-transform.json')).write_text(json.dumps(receipt, indent=2) + '\n')
-            target = destination / receipt_name
-            if target.exists():
-                if json.loads(target.read_text()) != receipt:
-                    raise ValueError(mode + ' instrumenter receipt/return mismatch')
-            else:
-                with target.open('x', encoding='utf-8') as stream:
-                    json.dump(receipt, stream, indent=2)
-                    stream.write('\n')
-            hooks['execution'] = ('instrument(source, destination, elf, desktop_modal=True)'
-                                  if options else 'instrument(source, destination, elf)')
-            if mode in ('pointer', 'recipe_pointer', 'menu_keyboard'):
-                build.validate_pointer_sources(runtime, receipt, mode=mode)
-        else:
-            binding = out / (mode + '-hooks-binding.json')
-            log = out / ('transform-' + mode + '.log')
-            with log.open('wb') as stream:
-                for operation in ('snapshot', 'apply'):
-                    command = [sys.executable, str(script), operation, '--input', str(prior),
-                               '--elf', str(elf), '--binding', str(binding)]
-                    if operation == 'apply':
-                        command += ['--output', str(destination)]
-                        if mode == 'resource':
-                            command += ['--runtime', str(runtime)]
-                    subprocess.run(command, cwd=source, stdout=stream, stderr=subprocess.STDOUT, check=True)
+        binding = None if mode in build.NATIVE_API_TRANSFORMS else out / (mode + '-hooks-binding.json')
+        log = out / ('transform-' + mode + '.log') if binding is not None else None
+
+        def run_command(command):
+            with log.open('ab') as stream:
+                subprocess.run(command, cwd=source, stdout=stream, stderr=subprocess.STDOUT, check=True)
+
+        receipt = build.run_native_stage(mode, script, prior, destination, elf, receipt_name,
+                                         binding, run_command, runtime=runtime)
+        if binding is not None:
             sidecars[mode] = binding
             hooks['binding'] = {'path': str(binding), **bound(binding)}
-            hooks['execution'] = 'snapshot/apply --input --elf --binding'
+        if mode in ('pointer', 'recipe_pointer', 'menu_keyboard'):
+            build.validate_pointer_sources(runtime, receipt, mode=mode)
         receipt_path = destination / receipt_name
         hooks['receipt'] = {'path': str(receipt_path), **bound(receipt_path)}
         with receipt_path.open('rb') as src, (out / receipt_name).open('xb') as dst:

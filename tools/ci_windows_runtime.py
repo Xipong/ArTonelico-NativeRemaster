@@ -190,7 +190,7 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
         nxt = work / ('generated-' + stage)
         binding = None if stage in NATIVE_API_TRANSFORMS else work / (stage + '.json')
         run_native_stage(stage, src / f'tools/instrument_{stage}_units.py', current, nxt,
-                         elf, receipt_name, binding, lambda command: run(*command), cache=stage_cache)
+                         elf, receipt_name, binding, lambda command: run(*command), runtime=runtime_source, cache=stage_cache)
         current = nxt
     if stage_cache is not None:
         stage_cache.verify()
