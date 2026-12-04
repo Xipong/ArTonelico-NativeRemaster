@@ -140,22 +140,27 @@ struct ObjectValues {
          particle(draw.particle),tint(draw.tint),fog(draw.fog) {}
 };
 struct ObjectCurve {
+    enum Field :unsigned {model=1,placement=2,particle=4,appearance=8,all=15};
     VisualTime begin,end;
     ObjectValues from,to;
     TransformKey from_model,to_model,from_basis,to_basis,from_attachment,to_attachment;
     bool continuous{};
+    unsigned fields{all};
 
-    ObjectCurve(VisualTime first,const ObjectValues &a,VisualTime last,const ObjectValues &b,bool cut)
+    ObjectCurve(VisualTime first,const ObjectValues &a,VisualTime last,const ObjectValues &b,bool cut,unsigned selected=all)
         :begin(first),end(last),from(a),to(b),from_model(a.model),to_model(b.model),
          from_basis(basis_key(a.billboard)),to_basis(basis_key(b.billboard)),
          from_attachment(a.particle.camera_transform),to_attachment(b.particle.camera_transform),
-         continuous(!cut && ordered(first,last)) {}
+         continuous(!cut && ordered(first,last)),fields(selected) {}
     void sample(WorldDraw &draw,std::int64_t time_ns) const noexcept {
         const auto t=continuous ? phase(begin,end,time_ns) : 1.f;
-        draw.model=transform(from_model,to_model,t);
-        draw.source.anchor=mix(from.anchor,to.anchor,t);
-        const auto basis=transform(from_basis,to_basis,t);
-        draw.source.billboard={basis[0],basis[1],basis[2]};
+        if(fields&model)draw.model=transform(from_model,to_model,t);
+        if(fields&placement) {
+            draw.source.anchor=mix(from.anchor,to.anchor,t);
+            const auto basis=transform(from_basis,to_basis,t);
+            draw.source.billboard={basis[0],basis[1],basis[2]};
+        }
+        if(fields&particle) {
         draw.particle.translation=mix(from.particle.translation,to.particle.translation,t);
         draw.particle.camera_transform=transform(from_attachment,to_attachment,t);
         // Authored particle extents are linear; its angle follows the shortest
@@ -168,12 +173,15 @@ struct ObjectCurve {
             draw.particle.extent_rotation[2]=std::cos(angle+t*delta);
             draw.particle.extent_rotation[3]=std::sin(angle+t*delta);
         }
+        }
+        if(fields&appearance) {
         draw.tint=0;
         for(unsigned shift=0;shift<32;shift+=8) {
             const auto channel=std::lround(std::lerp(float((from.tint>>shift)&255),float((to.tint>>shift)&255),t));
             draw.tint|=std::uint32_t(std::clamp(channel,0l,255l))<<shift;
         }
         draw.fog=std::lerp(from.fog,to.fog,t);
+        }
     }
 };
 
@@ -181,18 +189,21 @@ class ObjectOwner {
     std::optional<ObjectValues> last_;
     VisualTime time_{};
     std::shared_ptr<const ObjectCurve> curve_;
+    std::uint64_t serial_{};
 public:
-    const std::shared_ptr<const ObjectCurve> &publish(const WorldDraw &draw,VisualTime time,bool cut=false) {
+    const std::shared_ptr<const ObjectCurve> &publish(const WorldDraw &draw,VisualTime time,bool cut=false,
+                                                    std::uint64_t serial=0,unsigned fields=ObjectCurve::all) {
         ObjectValues value(draw);
+        if(curve_ && time.epoch==time_.epoch && serial && serial==serial_ && value==*last_ && !cut)return curve_;
         if(curve_ && time.epoch==time_.epoch && value==*last_ && curve_->from==curve_->to && !cut) {
-            time_=time;
+            time_=time;serial_=serial;
             return curve_;
         }
-        curve_=std::make_shared<const ObjectCurve>(time_,last_.value_or(value),time,value,cut);
-        last_=std::move(value);time_=time;
+        curve_=std::make_shared<const ObjectCurve>(time_,last_.value_or(value),time,value,cut,fields);
+        last_=std::move(value);time_=time;serial_=serial;
         return curve_;
     }
-    void reset() noexcept {last_.reset();time_={};curve_.reset();}
+    void reset() noexcept {last_.reset();time_={};serial_=0;curve_.reset();}
 };
 
 struct ActorCurve {

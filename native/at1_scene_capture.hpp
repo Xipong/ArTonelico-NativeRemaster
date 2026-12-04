@@ -125,6 +125,7 @@ struct Part {
     Parameters parameters{};
     scene_source::WorldDraw draw;
     std::shared_ptr<const scene_source::WorldDraw> held;
+    visual_state::ObjectOwner visual;
 };
 struct WarmPose {
     unsigned cycles{};
@@ -242,6 +243,7 @@ inline Part *prepare_part(ActorState &actor,unsigned ordinal,const at1_actor_pro
     auto &node=actor.parts[ordinal];
     auto &draw=node.draw;
     if(!draw.geometry || node.parameters!=source) {
+        const bool cel_change=!draw.geometry || node.parameters.part!=source.part;
         auto updated=draw;
         if(!parameters(source,updated))return nullptr;
         if(!updated.instance) {
@@ -253,6 +255,11 @@ inline Part *prepare_part(ActorState &actor,unsigned ordinal,const at1_actor_pro
         updated.resource=(std::uint64_t{0x41435452u+(updated.geometry->count==2 ? 1u : 0u)}<<32)|actor.address;
         updated.actor_opacity=::at1::hse_source::part_alpha(128,part.flags);
         draw=std::move(updated);
+        const scene_source::VisualTime time{scene_source::visual_epoch,
+            scene_source::source_time_ns(ps2::now(),kEeClock)};
+        draw.visual=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
+            time,node.visual.publish(draw,time,cel_change,frame_number ? frame_number()+1 : 0,
+                                     visual_state::ObjectCurve::model),{}, {}});
         node.parameters=source;
         node.held.reset();
     }

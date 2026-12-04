@@ -16,6 +16,7 @@
 #include <vector>
 
 namespace ps2 {
+std::uint64_t now() {return 0;}
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 bool preempt(Cpu &) {std::abort();}
 std::uint8_t slow_ld8(unsigned){std::abort();}

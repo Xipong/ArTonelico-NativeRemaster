@@ -26,6 +26,7 @@ struct Lifetime {
     scene_source::WorldDraw draw;
     std::uint32_t rotation{};
     bool has_rotation{};
+    visual_state::ObjectOwner visual;
 };
 struct Lifetimes {
     std::uint64_t epoch{};
@@ -219,6 +220,13 @@ void complete(Cpu &c) {
     draw.tex0=ld64(descriptor+32);
     draw.image_source={descriptor,0,0};
     draw.palette_source=at1_texture_manager::palette_source(static_cast<unsigned>(descriptor),*draw.tex0);
+    const scene_source::VisualTime time{scene_source::visual_epoch,
+        scene_source::source_time_ns(ps2::now(),kEeClock)};
+    const auto curve=life.visual.publish(draw,time,false,life.source_frame+1);
+    const auto view=field_camera::visual_lease(draw.source.camera);
+    if(!draw.visual || draw.visual->object!=curve || draw.visual->camera!=view)
+        draw.visual=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
+            time,curve,{},view});
     const auto submit=at1_geometry::world_submit.load(std::memory_order_acquire);
     if(!submit || !submit(c,writer,draw))throw std::runtime_error("Persistent particle publication failed");
     st64(c.r[29].w[0],0);
