@@ -63,7 +63,9 @@ struct Pass {
 struct ScenePass {
     Pass target;
     std::span<const Draw> draws;
-    bool samples_surface{}; // a read of a produced attachment, not an immutable image
+    // Produced attachments consumed by this phase; immutable image inputs
+    // already enter command recording in their published read state.
+    std::span<const At1HalTextureView> sampled_views{};
 };
 
 // The renderer borrows native targets and decoded texture views. Resource

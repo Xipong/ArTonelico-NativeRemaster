@@ -127,7 +127,7 @@ std::optional<EffectRenderer::DirectPlan> EffectRenderer::prepare_direct(const G
     direct.parts.reserve(count);
     direct.clips.reserve(count);
     for (const auto &batch:plan->batches) {
-        if (batch.samples_surface || (direct.parts.size() && batch.target.load!=At1HalLoadOp_Load)) return {};
+        if (!batch.sampled_views.empty() || (direct.parts.size() && batch.target.load!=At1HalLoadOp_Load)) return {};
         const auto rect=batch.target.scissor[2] ? batch.target.scissor : Rect{0,0,scene.width,scene.height};
         for (const auto &item:batch.draws) {
             const auto i=direct.parts.size();
@@ -251,7 +251,7 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
         const auto &pass=batch.target;
         const bool scene_depth=pass.depth==scene.depth;
         out->main_scene_load_only_ &= scene_depth && pass.color==scene.color &&
-            pass.load==At1HalLoadOp_Load && !batch.samples_surface;
+            pass.load==At1HalLoadOp_Load && batch.sampled_views.empty();
         if(scene_depth && batch.target.load==At1HalLoadOp_Clear) out->writes_scene_depth_=true;
         at1HalTextureViewAddRef(batch.target.color);
         at1HalTextureViewAddRef(batch.target.depth);
@@ -263,7 +263,7 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
             at1HalBindGroupAddRef(d.material);
             if (d.backdrop) at1HalBindGroupAddRef(d.backdrop);
         }
-        out->passes_.push_back({pass,batch.draws,batch.samples_surface});
+        out->passes_.push_back({pass,batch.draws,batch.sampled_views});
     }
     if (!s.painter.valid_passes({.vertices=out->vertices_,.vertex_offset=out->vertex_offset_},
                                out->vertex_count_,out->passes_)) return {};

@@ -30,7 +30,7 @@ struct EffectPlan {
     struct Batch {
         Pass target;
         std::vector<Draw> draws;
-        bool samples_surface{};
+        std::vector<At1HalTextureView> sampled_views{};
     };
     struct Sprite {
         SpriteState state;

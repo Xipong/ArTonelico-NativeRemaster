@@ -224,6 +224,26 @@ void exercise_composition(Context &c) {
     gpu::EffectRenderer refusing; assert(refusing.init(c.device,gpu::NearDepth::large));
     expect(run(c,refusing,mask(64,color),base,1,true),base,base);
 }
+void exercise_late_surface_input(Context &c) {
+    gpu::EffectRenderer renderer;
+    assert(renderer.init(c.device,gpu::NearDepth::large));
+    constexpr Pixel red{255,0,0,255},green{0,255,0,255};
+    author::Group group;
+    group.surfaces={{{0,0,width,height}},{{0,0,width,height}}};
+    const auto image=std::make_shared<author::RgbaImage>(author::RgbaImage{1,1,{red}});
+    group.images.push_back({7,author::Image::Rgba{image},1,false});
+    group.passes.emplace_back(author::Clear{1,{0,128,0,128}});
+    group.passes.emplace_back(author::ImageQuad{0,7,corners(),{}, {}});
+    author::SurfaceDraw surface;
+    surface.source=1;
+    auto right=corners(width);
+    for (auto &vertex:right) vertex.x16=(vertex.x16+width*16)/2;
+    surface.quads.push_back({right,false});
+    group.passes.emplace_back(std::move(surface));
+    // Both scene draws share one prepared raster phase. The preceding
+    // surface writer must be published before its second draw first binds it.
+    expect(run(c,renderer,group,{0,0,0,255}),red,green);
+}
 void exercise_part_alpha(Context &c) {
     gpu::EffectRenderer renderer; assert(renderer.init(c.device,gpu::NearDepth::large));
     auto image=std::make_shared<at1::hse_source::IndexedImage>();
@@ -392,6 +412,7 @@ void exercise_replaced_alpha(Context &c) {
 int main() {
     Context context;
     exercise_composition(context);
+    exercise_late_surface_input(context);
     exercise_part_alpha(context);
     exercise_held_hse_pose(context);
     exercise_replaced_alpha(context);

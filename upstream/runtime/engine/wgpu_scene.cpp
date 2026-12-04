@@ -112,6 +112,8 @@ bool Painter::encode_validated_passes(At1HalEncoder encoder, Streams streams,
     if (!encoder || !materials_.ready()) return false;
     const auto size = std::uint64_t{vertex_count} * sizeof(Vertex);
     for (const auto &entry:passes) {
+        if (!entry.sampled_views.empty())
+            at1HalEncoderPrepareReads(encoder,0,nullptr,entry.sampled_views.size(),entry.sampled_views.data());
         const auto render=begin_pass(encoder,entry.target);
         if (!render) return false;
         DrawState state;
@@ -173,10 +175,19 @@ bool Painter::encode_recordings(At1HalEncoder encoder,std::span<const RecordingV
         const auto exact=target.depth==scene_depth ? exact_depth : nullptr;
         // Exact view identity fixes subresource, dimensions and usages.
         // Scissor changes have their own dynamic commands inside the pass.
-        const bool shares=scene_pass || (render && !previous_samples && !entry.samples_surface &&
+        const bool shares=scene_pass || (render && !previous_samples && entry.sampled_views.empty() &&
             target.load==At1HalLoadOp_Load && previous.color==target.color && previous.depth==target.depth);
         if (!shares) {
             close();
+            if (!entry.sampled_views.empty()) {
+                // Scene compilation admits at most 32 surfaces. Substitute
+                // only the sampled scene plane when replay targets a new owner.
+                std::array<At1HalTextureView,32> sampled;
+                std::ranges::transform(entry.sampled_views,sampled.begin(),[&](At1HalTextureView view) {
+                    return r.output_color && view==r.source_color ? r.output_color : view;
+                });
+                at1HalEncoderPrepareReads(encoder,0,nullptr,entry.sampled_views.size(),sampled.data());
+            }
             render=begin_pass(encoder,target,exact);
             if (!render) return false;
             state={};
@@ -187,7 +198,7 @@ bool Painter::encode_recordings(At1HalEncoder encoder,std::span<const RecordingV
         record_draws(render,r.streams,std::uint64_t{r.vertex_count}*sizeof(Vertex),entry.draws,state,{},
                      exact!=nullptr,r.substitutions);
         previous=target;
-        previous_samples=entry.samples_surface;
+        previous_samples=!entry.sampled_views.empty();
     }
     close();
     return true;
