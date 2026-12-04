@@ -377,6 +377,13 @@ At1HalPresentMode g_present_mode = At1HalPresentMode_Fifo;
 int g_boot_present_request = 0;
 std::uint32_t g_frame_latency = 0;  // pictures the swap chain may keep in flight; 0 = the library's default (2)
 std::uint32_t g_surface_width = 0, g_surface_height = 0;
+struct SurfacePrograms {
+    At1HalTextureFormat format{};
+    At1HalRenderPipeline blit{},window{},overlay{};
+};
+// One device owns every advertised output-format program and each compositor's
+// canonical descriptor layout. Active handles below borrow from this table.
+std::vector<SurfacePrograms> g_surface_programs;
 At1HalRenderPipeline g_blit = nullptr;
 At1HalBuffer g_blit_params = nullptr;
 bool g_pc_scene = false;
@@ -458,7 +465,6 @@ bool begin_source_surface(const RetainedPicture &picture,bool original) {
 // sit in a storage buffer like everything else here (no texture: the same code on every native backend).
 struct Overlay {
     At1HalRenderPipeline pipeline = nullptr;
-    At1HalTextureFormat format = At1HalTextureFormat_Undefined;
     At1HalBindGroupLayout layout = nullptr;
     At1HalBindGroup group = nullptr;
     At1HalBuffer pixels = nullptr, rect = nullptr;
@@ -540,7 +546,6 @@ struct WindowLayer {
 at1::window_ui::Pictures<WindowLayer> g_window_pictures;
 WindowLayer::Pool g_window_payload_pool;
 At1HalRenderPipeline g_window_pipeline=nullptr;
-At1HalTextureFormat g_window_format=At1HalTextureFormat_Undefined;
 At1HalBindGroupLayout g_window_layout=nullptr;
 WindowReceipts encode_window_ui(At1HalRenderPass pass,const WindowPicture &window,
                                 at1::window_ui::FittedViewport fitted,bool canonical);
@@ -2544,8 +2549,8 @@ Mode g_current_mode = Mode::off;
 
 static bool prepare_surface(const SurfaceTarget &target);
 static void shutdown_native(bool process_exit) noexcept;
-static bool build_surface_pipelines();
-static bool rebuild_overlay_pipeline();
+static bool prepare_surface_programs(std::span<const At1HalTextureFormat>);
+static bool select_surface_programs();
 static At1HalPresentMode choose_surface_mode(const At1HalSurfaceCapabilities &, int request, bool allow_auto);
 static bool window_scene_extents_fit(std::uint32_t width, std::uint32_t height, int percent);
 
@@ -2954,12 +2959,37 @@ bool draw_battle_numbers(const State &state, const at1::battle_numbers::Draw &dr
 }
 
 namespace {
-bool make_window_ui_pipeline() {
-    if(g_window_pipeline)return true;
-    At1HalShaderModuleDescriptor md=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
-    md.code = view(kWindowUiShader);
-    const auto module=at1HalCompileShader(g_device,&md);
+bool create_surface_programs(const char *shader,At1HalBindGroupLayout bindings,
+        std::span<SurfacePrograms> programs,At1HalRenderPipeline SurfacePrograms::*slot,bool blending) {
+    auto module_desc=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+    module_desc.code=view(shader);
+    const auto module=at1HalCompileShader(g_device,&module_desc);
     if(!module)return false;
+    auto layout_desc=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    layout_desc.bindGroupLayoutCount=1;layout_desc.bindGroupLayouts=&bindings;
+    const auto layout=at1HalDeviceCreatePipelineLayout(g_device,&layout_desc);
+    if(!layout) {at1HalShaderModuleRelease(module);return false;}
+    auto blend=AT1_HAL_BLEND_STATE_INIT;
+    blend.color.operation=blend.alpha.operation=At1HalBlendOperation_Add;
+    blend.color.srcFactor=At1HalBlendFactor_SrcAlpha;blend.color.dstFactor=At1HalBlendFactor_OneMinusSrcAlpha;
+    blend.alpha.srcFactor=At1HalBlendFactor_One;blend.alpha.dstFactor=At1HalBlendFactor_OneMinusSrcAlpha;
+    auto color=AT1_HAL_COLOR_TARGET_STATE_INIT;color.blend=blending ? &blend : nullptr;
+    auto fragment=AT1_HAL_FRAGMENT_STATE_INIT;
+    fragment.module=module;fragment.entryPoint=view("fs");fragment.targetCount=1;fragment.targets=&color;
+    auto descriptor=AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    descriptor.layout=layout;descriptor.vertex.module=module;descriptor.vertex.entryPoint=view("vs");
+    descriptor.fragment=&fragment;
+    bool ready=true;
+    for(auto &program:programs) {
+        color.format=program.format;
+        program.*slot=at1HalDeviceCreateRenderPipeline(g_device,&descriptor);
+        if(!(program.*slot)) {ready=false;break;}
+    }
+    at1HalPipelineLayoutRelease(layout);at1HalShaderModuleRelease(module);
+    return ready;
+}
+
+bool prepare_window_ui_programs(std::span<SurfacePrograms> programs) {
     At1HalBindGroupLayoutEntry entries[3]={AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT,AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT,AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
     for(unsigned i=0;i<3;++i) {
         entries[i].binding=i;
@@ -2967,25 +2997,10 @@ bool make_window_ui_pipeline() {
         entries[i].buffer.type=i?At1HalBufferBindingType_ReadOnlyStorage:At1HalBufferBindingType_Uniform;
     }
     entries[0].buffer.minBindingSize=16;
-    At1HalBindGroupLayoutDescriptor ld=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;ld.entryCount=3;ld.entries=entries;
-    const auto layout=at1HalDeviceCreateBindGroupLayout(g_device,&ld);
-    if(!layout){at1HalShaderModuleRelease(module);return false;}
-    At1HalPipelineLayoutDescriptor pld=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pld.bindGroupLayoutCount=1;pld.bindGroupLayouts=&layout;
-    const auto pipeline_layout=at1HalDeviceCreatePipelineLayout(g_device,&pld);
-    if(!pipeline_layout){at1HalBindGroupLayoutRelease(layout);at1HalShaderModuleRelease(module);return false;}
-    At1HalBlendState blend=AT1_HAL_BLEND_STATE_INIT;
-    blend.color.operation=blend.alpha.operation=At1HalBlendOperation_Add;
-    blend.color.srcFactor=At1HalBlendFactor_SrcAlpha;blend.color.dstFactor=At1HalBlendFactor_OneMinusSrcAlpha;
-    blend.alpha.srcFactor=At1HalBlendFactor_One;blend.alpha.dstFactor=At1HalBlendFactor_OneMinusSrcAlpha;
-    At1HalColorTargetState color=AT1_HAL_COLOR_TARGET_STATE_INIT;color.format=g_surface_format;color.blend=&blend;
-    At1HalFragmentState fragment=AT1_HAL_FRAGMENT_STATE_INIT;fragment.module=module;fragment.entryPoint=view("fs");fragment.targetCount=1;fragment.targets=&color;
-    At1HalRenderPipelineDescriptor rd=AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
-    rd.layout=pipeline_layout;rd.vertex.module=module;rd.vertex.entryPoint=view("vs");rd.fragment=&fragment;
-    rd.primitive.topology=At1HalPrimitiveTopology_TriangleList;rd.primitive.cullMode=At1HalCullMode_None;
-    g_window_pipeline=at1HalDeviceCreateRenderPipeline(g_device,&rd);
-    at1HalPipelineLayoutRelease(pipeline_layout);at1HalShaderModuleRelease(module);
-    if(!g_window_pipeline){at1HalBindGroupLayoutRelease(layout);return false;}
-    g_window_layout=layout;return true;
+    auto descriptor=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    descriptor.entryCount=std::size(entries);descriptor.entries=entries;
+    g_window_layout=at1HalDeviceCreateBindGroupLayout(g_device,&descriptor);
+    return g_window_layout && create_surface_programs(kWindowUiShader,g_window_layout,programs,&SurfacePrograms::window,true);
 }
 WindowReceipts encode_window_ui(At1HalRenderPass pass,const WindowPicture &window,
                                 at1::window_ui::FittedViewport fitted,bool canonical) {
@@ -3959,12 +3974,14 @@ void configure_surface() {
         }
         const auto formats=std::span(caps.formats,caps.formatCount);
         if (std::find(formats.begin(),formats.end(),g_surface_format)==formats.end()) {
-            g_surface_format=caps.formats[0];
-            for (const auto format:formats)
-                if (format==At1HalTextureFormat_BGRA8Unorm || format==At1HalTextureFormat_RGBA8Unorm) {
-                    g_surface_format=format;
-                    break;
+            g_surface_format=At1HalTextureFormat_Undefined;
+            for(const auto format:formats) {
+                if(std::ranges::find(g_surface_programs,format,&SurfacePrograms::format)==g_surface_programs.end())continue;
+                if(g_surface_format==At1HalTextureFormat_Undefined)g_surface_format=format;
+                if(format==At1HalTextureFormat_BGRA8Unorm || format==At1HalTextureFormat_RGBA8Unorm) {
+                    g_surface_format=format;break;
                 }
+            }
             format_changed=true;
         }
         const auto modes=std::span(caps.presentModes,caps.presentModeCount);
@@ -3972,8 +3989,8 @@ void configure_surface() {
             g_present_mode=choose_surface_mode(caps,0,true);
         g_present_capture.configure(caps.usages,g_surface_format);
         at1HalSurfaceCapabilitiesFreeMembers(caps);
-        if (g_present_mode==At1HalPresentMode_Undefined) {
-            ::ps2::terminal_log::report("%s","[gpu] recreated Vulkan surface has no compatible presentation mode\n");
+        if (g_present_mode==At1HalPresentMode_Undefined || g_surface_format==At1HalTextureFormat_Undefined) {
+            ::ps2::terminal_log::report("%s","[gpu] recreated Vulkan surface is outside the initialized output contract\n");
             exit_failed_presentation();
         }
     }
@@ -4000,8 +4017,8 @@ void configure_surface() {
     if (g_frame_latency) config.maximumFrameLatency = g_frame_latency;
     require_live_device();
     at1HalSurfaceConfigure(g_surface, &config);
-    if (format_changed && !build_surface_pipelines()) {
-        ::ps2::terminal_log::report("%s","[gpu] cannot rebuild presentation pipelines for the recreated surface\n");
+    if (format_changed && !select_surface_programs()) {
+        ::ps2::terminal_log::report("%s","[gpu] recreated surface has no prepared presentation program\n");
         exit_failed_presentation();
     }
 }
@@ -4135,79 +4152,23 @@ bool attach_surface(const SurfaceTarget &target) {
         std::fprintf(stderr, "[gpu] presenting with %s (the surface offers %s), frame latency %s\n", present_mode_name(g_present_mode), offers.c_str(),
                      g_frame_latency ? std::to_string(g_frame_latency).c_str() : "default");
     }
+    const bool programs_ready=!g_surface_programs.empty() ||
+        prepare_surface_programs(std::span(caps.formats,caps.formatCount));
     at1HalSurfaceCapabilitiesFreeMembers(caps);
+    if(!programs_ready || !select_surface_programs())return false;
+    if(!prepare_overlay_resources(1u<<20))return false;
     g_surface_width = target.width;
     g_surface_height = target.height;
     configure_surface();
 
-    return build_surface_pipelines();
+    return true;
 }
 
-static bool build_surface_pipelines() {
-    At1HalShaderModuleDescriptor md = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
-    md.code = view(kBlitShader);
-    At1HalShaderModule module = at1HalCompileShader(g_device, &md);
-    At1HalBindGroupLayoutEntry le[2] = {AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT, AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
-    le[0].binding=1;le[0].visibility=At1HalShaderStage_Fragment;le[0].buffer.type=At1HalBufferBindingType_Uniform;
-    le[1].binding=2;le[1].visibility=At1HalShaderStage_Fragment;
-    le[1].texture.sampleType=At1HalTextureSampleType_UnfilterableFloat;
-    le[1].texture.viewDimension=At1HalTextureViewDimension_2D;
-    At1HalBindGroupLayoutDescriptor ld=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-    ld.entryCount=2;ld.entries=le;
-    At1HalBindGroupLayout layout=at1HalDeviceCreateBindGroupLayout(g_device,&ld);
-    At1HalPipelineLayoutDescriptor pld = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-    pld.bindGroupLayoutCount = 1;
-    pld.bindGroupLayouts = &layout;
-    At1HalPipelineLayout pipeline_layout = at1HalDeviceCreatePipelineLayout(g_device, &pld);
-    At1HalColorTargetState color = AT1_HAL_COLOR_TARGET_STATE_INIT;
-    color.format = g_surface_format;
-    At1HalFragmentState fragment = AT1_HAL_FRAGMENT_STATE_INIT;
-    fragment.module = module;
-    fragment.entryPoint = view("fs");
-    fragment.targetCount = 1;
-    fragment.targets = &color;
-    At1HalRenderPipelineDescriptor rd = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
-    rd.layout = pipeline_layout;
-    rd.vertex.module = module;
-    rd.vertex.entryPoint = view("vs");
-    rd.fragment = &fragment;
-    if (g_blit) at1HalRenderPipelineRelease(g_blit);
-    g_blit = at1HalDeviceCreateRenderPipeline(g_device, &rd);
-    at1HalShaderModuleRelease(module);
-    at1HalPipelineLayoutRelease(pipeline_layout);
-    if (!g_blit_params) g_blit_params = make_buffer(32, At1HalBufferUsage_Uniform | At1HalBufferUsage_CopyDst);
-    post::g_blit_valid = false;
-    if (g_blit_layout) at1HalBindGroupLayoutRelease(g_blit_layout);
-    g_blit_layout = layout;
-    if (!g_blit || !g_blit_params) {
-        std::fprintf(stderr,"[gpu] surface attach refused: blit pipeline creation failed\n");
-        return false;
-    }
-    // The first authored HUD must not compile shaders inside a queue message.
-    // Resolve the attachment format and prepare both window compositors here.
-    if (g_window_format != g_surface_format) {
-        // Only the attachment format changes. Identical descriptor layouts
-        // keep the retained HUD buffers, their source snapshots and receipts
-        // valid across native surface recreation.
-        if (g_window_pipeline) at1HalRenderPipelineRelease(g_window_pipeline);
-        if (g_window_layout) at1HalBindGroupLayoutRelease(g_window_layout);
-        g_window_pipeline = nullptr;
-        g_window_layout = nullptr;
-        g_window_format = g_surface_format;
-    }
-    const auto begin = std::chrono::steady_clock::now();
-    const bool window_ready = make_window_ui_pipeline();
-    const auto ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
-    std::fprintf(stderr,"[gpu] window UI pipeline prepared in %.2f ms (%s)\n",ms,window_ready ? "ready" : "unavailable");
-    if (!window_ready || !rebuild_overlay_pipeline()) return false;
-    // Prepare the settings compositor before its first open, without
-    // discarding retained overlay resources during a WSI format change.
-    const auto overlay_begin=std::chrono::steady_clock::now();
-    const bool overlay_ready=prepare_overlay_resources(1u<<20);
-    std::fprintf(stderr,"[gpu] settings overlay prepared in %.2f ms (%s)\n",
-        std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-overlay_begin).count(),
-        overlay_ready ? "ready" : "unavailable");
-    return true;
+static bool select_surface_programs() {
+    const auto program=std::ranges::find(g_surface_programs,g_surface_format,&SurfacePrograms::format);
+    if(program==g_surface_programs.end())return false;
+    g_blit=program->blit;g_window_pipeline=program->window;g_overlay.pipeline=program->overlay;
+    return g_blit && g_window_pipeline && g_overlay.pipeline;
 }
 
 void resize_surface(std::uint32_t width, std::uint32_t height) {
@@ -4755,23 +4716,13 @@ fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
 }
 )";
 
-// Optional presentation resources: a rejected allocation is not a failure
-// to initialize the machine. This scope owns everything until commit.
+// A panel resize publishes its new buffer and descriptor together.
 struct OverlayAllocation {
-    At1HalShaderModule module{};
-    At1HalPipelineLayout pipeline_layout{};
-    At1HalRenderPipeline pipeline{};
-    At1HalBindGroupLayout layout{};
     At1HalBindGroup group{};
-    At1HalBuffer rect{},pixels{};
+    At1HalBuffer pixels{};
     ~OverlayAllocation() {
-        if (group) at1HalBindGroupRelease(group);
-        if (pixels) at1HalBufferRelease(pixels);
-        if (rect) at1HalBufferRelease(rect);
-        if (pipeline) at1HalRenderPipelineRelease(pipeline);
-        if (pipeline_layout) at1HalPipelineLayoutRelease(pipeline_layout);
-        if (layout) at1HalBindGroupLayoutRelease(layout);
-        if (module) at1HalShaderModuleRelease(module);
+        if(group)at1HalBindGroupRelease(group);
+        if(pixels)at1HalBufferRelease(pixels);
     }
 };
 
@@ -4781,98 +4732,63 @@ At1HalBuffer make_optional_overlay_buffer(std::uint64_t size,At1HalBufferUsage u
     return at1HalDeviceCreateBuffer(g_device,&desc);
 }
 
-bool make_overlay_pipeline(OverlayAllocation &pending,bool allocate_rect=true) {
-    At1HalShaderModuleDescriptor md = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
-    md.code = view(kOverlayShader);
-    pending.module = at1HalCompileShader(g_device, &md);
-    if (!pending.module) return false;
-    At1HalBindGroupLayoutEntry le[2] = {AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT, AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
-    le[0].binding = 0;
-    le[0].visibility = At1HalShaderStage_Fragment;
-    le[0].buffer.type = At1HalBufferBindingType_ReadOnlyStorage;
-    le[1].binding = 1;
-    le[1].visibility = At1HalShaderStage_Fragment;
-    le[1].buffer.type = At1HalBufferBindingType_Uniform;
-    At1HalBindGroupLayoutDescriptor ld = AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-    ld.entryCount = 2;
-    ld.entries = le;
-    pending.layout = at1HalDeviceCreateBindGroupLayout(g_device, &ld);
-    if (!pending.layout) return false;
-    At1HalPipelineLayoutDescriptor pld = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-    pld.bindGroupLayoutCount = 1;
-    pld.bindGroupLayouts = &pending.layout;
-    pending.pipeline_layout = at1HalDeviceCreatePipelineLayout(g_device, &pld);
-    if (!pending.pipeline_layout) return false;
-    At1HalBlendState blend = AT1_HAL_BLEND_STATE_INIT;
-    blend.color.operation = At1HalBlendOperation_Add;
-    blend.color.srcFactor = At1HalBlendFactor_SrcAlpha;
-    blend.color.dstFactor = At1HalBlendFactor_OneMinusSrcAlpha;
-    blend.alpha.operation = At1HalBlendOperation_Add;
-    blend.alpha.srcFactor = At1HalBlendFactor_One;
-    blend.alpha.dstFactor = At1HalBlendFactor_OneMinusSrcAlpha;
-    At1HalColorTargetState color = AT1_HAL_COLOR_TARGET_STATE_INIT;
-    color.format = g_surface_format;
-    color.blend = &blend;
-    At1HalFragmentState fragment = AT1_HAL_FRAGMENT_STATE_INIT;
-    fragment.module = pending.module;
-    fragment.entryPoint = view("fs");
-    fragment.targetCount = 1;
-    fragment.targets = &color;
-    At1HalRenderPipelineDescriptor rd = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
-    rd.layout = pending.pipeline_layout;
-    rd.vertex.module = pending.module;
-    rd.vertex.entryPoint = view("vs");
-    rd.fragment = &fragment;
-    pending.pipeline = at1HalDeviceCreateRenderPipeline(g_device, &rd);
-    if (!pending.pipeline) return false;
-    if (allocate_rect)
-        pending.rect = make_optional_overlay_buffer(16,At1HalBufferUsage_Uniform|At1HalBufferUsage_CopyDst);
-    return !allocate_rect || pending.rect != nullptr;
-}
-
 bool prepare_overlay_resources(std::uint64_t bytes) {
-    if (!g_device || !g_surface || !bytes) return false;
+    if (!g_device || !g_surface || !g_overlay.pipeline || !bytes) return false;
     const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize);
     if (bytes>limit) return false;
-    const bool new_pipeline=!g_overlay.pipeline || g_overlay.format!=g_surface_format;
-    if (new_pipeline || bytes>g_overlay.capacity || !g_overlay.group) {
+    if (bytes>g_overlay.capacity || !g_overlay.group) {
         // Commit the replacement only when every native resource exists.
         OverlayAllocation pending;
-        if (new_pipeline && !make_overlay_pipeline(pending)) return false;
         const auto capacity=std::min(limit,std::max<std::uint64_t>(bytes,1u<<20));
         pending.pixels=make_optional_overlay_buffer(capacity,At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst);
         if (!pending.pixels) return false;
         At1HalBindGroupEntry be[2] = {AT1_HAL_BIND_GROUP_ENTRY_INIT, AT1_HAL_BIND_GROUP_ENTRY_INIT};
         be[0].binding=0;be[0].buffer=pending.pixels;be[0].size=AT1_HAL_WHOLE_SIZE;
-        be[1].binding=1;be[1].buffer=new_pipeline?pending.rect:g_overlay.rect;be[1].size=16;
+        be[1].binding=1;be[1].buffer=g_overlay.rect;be[1].size=16;
         auto bd=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
-        bd.layout=new_pipeline?pending.layout:g_overlay.layout;bd.entryCount=2;bd.entries=be;
+        bd.layout=g_overlay.layout;bd.entryCount=2;bd.entries=be;
         pending.group=at1HalDeviceCreateBindGroup(g_device,&bd);
         if (!pending.group) return false;
         std::swap(g_overlay.group,pending.group);
         std::swap(g_overlay.pixels,pending.pixels);
         g_overlay.capacity=capacity;
-        if (new_pipeline) {
-            std::swap(g_overlay.pipeline,pending.pipeline);
-            std::swap(g_overlay.layout,pending.layout);
-            std::swap(g_overlay.rect,pending.rect);
-            g_overlay.format=g_surface_format;
-        }
     }
     return true;
 }
 
 }  // namespace
 
-static bool rebuild_overlay_pipeline() {
-    if (!g_overlay.pipeline || g_overlay.format==g_surface_format) return true;
-    OverlayAllocation pending;
-    if (!make_overlay_pipeline(pending,false)) return false;
-    // The overlay's pixel/rectangle buffers and compatible descriptor set
-    // still describe the exact visible menu. Replace only its target pipeline.
-    std::swap(g_overlay.pipeline,pending.pipeline);
-    std::swap(g_overlay.layout,pending.layout);
-    g_overlay.format=g_surface_format;
+static bool prepare_surface_programs(std::span<const At1HalTextureFormat> formats) {
+    for(const auto format:formats)
+        if(std::ranges::find(g_surface_programs,format,&SurfacePrograms::format)==g_surface_programs.end())
+            g_surface_programs.push_back({format});
+    At1HalBindGroupLayoutEntry blit[2]={AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT,AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    blit[0].binding=1;blit[0].visibility=At1HalShaderStage_Fragment;blit[0].buffer.type=At1HalBufferBindingType_Uniform;
+    blit[1].binding=2;blit[1].visibility=At1HalShaderStage_Fragment;
+    blit[1].texture.sampleType=At1HalTextureSampleType_UnfilterableFloat;
+    blit[1].texture.viewDimension=At1HalTextureViewDimension_2D;
+    auto layout=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;layout.entryCount=std::size(blit);layout.entries=blit;
+    g_blit_layout=at1HalDeviceCreateBindGroupLayout(g_device,&layout);
+    At1HalBindGroupLayoutEntry overlay[2]={AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT,AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    overlay[0].binding=0;overlay[0].visibility=At1HalShaderStage_Fragment;overlay[0].buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
+    overlay[1].binding=1;overlay[1].visibility=At1HalShaderStage_Fragment;overlay[1].buffer.type=At1HalBufferBindingType_Uniform;
+    layout.entryCount=std::size(overlay);layout.entries=overlay;
+    g_overlay.layout=at1HalDeviceCreateBindGroupLayout(g_device,&layout);
+    if(!g_blit_layout || !g_overlay.layout)return false;
+    const auto started=std::chrono::steady_clock::now();
+    auto blit_programs=std::async(std::launch::async,[] {
+        return create_surface_programs(kBlitShader,g_blit_layout,g_surface_programs,&SurfacePrograms::blit,false);
+    });
+    auto window_programs=std::async(std::launch::async,[] {return prepare_window_ui_programs(g_surface_programs);});
+    const bool overlay_ready=create_surface_programs(kOverlayShader,g_overlay.layout,g_surface_programs,&SurfacePrograms::overlay,true);
+    const bool blit_ready=blit_programs.get(),window_ready=window_programs.get();
+    if(!blit_ready || !window_ready || !overlay_ready)return false;
+    g_blit_params=make_buffer(32,At1HalBufferUsage_Uniform|At1HalBufferUsage_CopyDst);
+    post::g_blit_valid=false;
+    g_overlay.rect=make_optional_overlay_buffer(16,At1HalBufferUsage_Uniform|At1HalBufferUsage_CopyDst);
+    if(!g_blit_params || !g_overlay.rect)return false;
+    std::fprintf(stderr,"[gpu] surface programs=%zu prepared in %.2f ms\n",g_surface_programs.size()*3,
+        std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count());
     return true;
 }
 
@@ -5712,14 +5628,14 @@ static void shutdown_native(bool process_exit) noexcept {
     const auto release=[](auto &handle,auto destroy) {
         if (handle) destroy(std::exchange(handle,nullptr));
     };
+    for(auto &program:g_surface_programs)
+        for(auto *handle:{&program.blit,&program.window,&program.overlay})release(*handle,at1HalRenderPipelineRelease);
+    g_surface_programs.clear();g_blit=g_window_pipeline=g_overlay.pipeline=nullptr;
     release(g_overlay.group,at1HalBindGroupRelease);
-    release(g_overlay.pipeline,at1HalRenderPipelineRelease);
     release(g_overlay.layout,at1HalBindGroupLayoutRelease);
     release(g_overlay.pixels,at1HalBufferRelease);
     release(g_overlay.rect,at1HalBufferRelease);
-    release(g_window_pipeline,at1HalRenderPipelineRelease);
     release(g_window_layout,at1HalBindGroupLayoutRelease);
-    release(g_blit,at1HalRenderPipelineRelease);
     release(g_blit_layout,at1HalBindGroupLayoutRelease);
     release(g_blit_params,at1HalBufferRelease);
     release(g_group,at1HalBindGroupRelease);

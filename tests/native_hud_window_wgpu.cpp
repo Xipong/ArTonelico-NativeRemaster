@@ -9,6 +9,13 @@
 #include <iterator>
 #include <mutex>
 
+namespace { bool forbid_program_compilation{}; }
+extern "C" At1HalRenderPipeline __real_at1HalDeviceCreateRenderPipeline(At1HalDevice,const At1HalRenderPipelineDescriptor *);
+extern "C" At1HalRenderPipeline __wrap_at1HalDeviceCreateRenderPipeline(At1HalDevice device,const At1HalRenderPipelineDescriptor *descriptor) {
+    if(forbid_program_compilation)throw std::runtime_error("surface compositor compiled after startup");
+    return __real_at1HalDeviceCreateRenderPipeline(device,descriptor);
+}
+
 namespace connected_window {
 using Mode=ps2::renderer::gpu::Mode;
 Mode g_mode=Mode::primary;
@@ -24,6 +31,7 @@ std::string shader;
 const char *kWindowUiShader=nullptr;
 struct {bool on{};} g_overlay;
 #include "hud_window_types.inc"
+std::array<SurfacePrograms,2> surface_programs{{{At1HalTextureFormat_RGBA8Unorm},{At1HalTextureFormat_BGRA8Unorm}}};
 at1::window_ui::Pictures<WindowLayer> g_window_pictures;
 WindowLayer::Pool g_window_payload_pool;
 At1HalRenderPipeline g_window_pipeline=nullptr;
@@ -75,7 +83,7 @@ int hud_window_begin(unsigned width,unsigned height,const char *shader_path,cons
         fixture::check(instance,"HAL instance unavailable");
 
         auto desc = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
-        desc.preference = At1HalDevicePreference_LowPower;
+        desc.preference = At1HalDevicePreference_Software;
         connected_window::g_device=at1HalCreateDevice(instance,&desc);
         fixture::check(connected_window::g_device,"cannot open HAL device");
         auto info=AT1_HAL_DEVICE_INFO_INIT;
@@ -90,7 +98,10 @@ int hud_window_begin(unsigned width,unsigned height,const char *shader_path,cons
         connected_window::shader={std::istreambuf_iterator<char>(source),{}};
         fixture::check(bool(source) && !connected_window::shader.empty(),"cannot read shipping window WGSL");
         connected_window::kWindowUiShader=connected_window::shader.c_str();
-        fixture::check(connected_window::make_window_ui_pipeline(),"prepare window compositor before first HUD");
+        fixture::check(connected_window::prepare_window_ui_programs(connected_window::surface_programs),
+                       "prepare window compositor formats before first HUD");
+        connected_window::g_window_pipeline=connected_window::surface_programs[0].window;
+        forbid_program_compilation=true;
         const at1::ui_coordinates::DisplayMetrics display{int(width),int(height),int(width),int(height),41};
         at1::window_ui::publish_display(display);
         boundary::native_submit=connected_submit;
@@ -157,7 +168,7 @@ std::uint64_t hud_window_render(std::uint64_t frame,int x,int y,int w,int h,
         const auto display=at1::window_ui::display();
         const WindowPicture window{display,pictures.shown(display),{}};
         auto td=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
-        td.format=At1HalTextureFormat_RGBA8Unorm;
+        td.format=g_surface_format;
         td.size={width,height,1};
         td.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc;
         auto target=own<at1HalTextureRelease>(at1HalDeviceCreateTexture(g_device,&td));
@@ -207,14 +218,23 @@ std::uint64_t hud_window_render(std::uint64_t frame,int x,int y,int w,int h,
         const auto *data=static_cast<const std::uint8_t *>(at1HalBufferHostPointer(readback.get()));
         fixture::check(data,"read mapped HUD pixels");
         for(unsigned y=0;y<height;++y)std::memcpy(pixels+y*row,data+y*pitch,row);
+        if(g_surface_format==At1HalTextureFormat_BGRA8Unorm)
+            for(std::size_t pixel=0;pixel<std::size_t(width)*height;++pixel)std::swap(pixels[4*pixel],pixels[4*pixel+2]);
         return frame;
     }catch(const std::exception &error){failure=error.what();return UINT64_MAX;}
+}
+void hud_window_format(bool bgra) {
+    const auto &program=connected_window::surface_programs[bgra];
+    connected_window::g_surface_format=program.format;
+    connected_window::g_window_pipeline=program.window;
 }
 void hud_window_end() {
     boundary::native_submit=nullptr;
     connected_window::g_window_pictures.reset();
     connected_window::g_window_payload_pool.clear();
-    if(connected_window::g_window_pipeline)at1HalRenderPipelineRelease(connected_window::g_window_pipeline);
+    for(auto &program:connected_window::surface_programs)
+        if(program.window)at1HalRenderPipelineRelease(std::exchange(program.window,nullptr));
+    forbid_program_compilation=false;
     if(connected_window::g_window_layout)at1HalBindGroupLayoutRelease(connected_window::g_window_layout);
     connected_window::g_window_pipeline=nullptr;connected_window::g_window_layout=nullptr;
 

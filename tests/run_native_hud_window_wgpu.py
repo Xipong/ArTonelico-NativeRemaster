@@ -34,12 +34,14 @@ def main():
     runtime, gpu = prepare_dependencies(source, work)
     cpp = (gpu / 'gpu.cpp').read_text()
     types = next(line for line in cpp.splitlines() if line.startswith('using WindowReceipts='))
-    types += '\n' + scope(cpp, 'struct WindowLayer {') + ';\n'
+    types += '\n' + scope(cpp, 'struct SurfacePrograms {') + ';\n'
+    types += scope(cpp, 'struct WindowLayer {') + ';\n'
     types += scope(cpp, 'struct WindowPicture {') + ';\n'
-    window_cpp = cpp[cpp.index('bool make_window_ui_pipeline() {'):]
+    window_cpp = cpp[cpp.index('bool create_surface_programs('):]
     functions = [scope(cpp, 'At1HalStringView view(const char *s)'),
                  scope(cpp, 'bool window_fits_drawable('),
-                 scope(window_cpp, 'bool make_window_ui_pipeline() {'),
+                 scope(window_cpp, 'bool create_surface_programs('),
+                 scope(window_cpp, 'bool prepare_window_ui_programs('),
                  scope(window_cpp, 'WindowReceipts encode_window_ui('),
                  scope(window_cpp, 'bool draw_window_ui(')]
     (work / 'hud_window_types.inc').write_text(types)
@@ -59,7 +61,7 @@ def main():
                '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-pthread', '-ffp-contract=off',
                *('-I' + str(path) for path in includes), str(ROOT / 'tests/native_hud_window_wgpu.cpp'),
                str(gpu / 'at1_hd_textures.cpp'), str(hal_library),
-               '-Wl,-rpath,' + str(hal_library.parent), '-o', str(library)]
+               '-Wl,-rpath,' + str(hal_library.parent), '-Wl,--wrap=at1HalDeviceCreateRenderPipeline', '-o', str(library)]
     subprocess.run(command, check=True, timeout=180)
     native = ctypes.CDLL(str(library))
     native.hud_window_begin.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_char_p, ctypes.c_char_p]
@@ -68,6 +70,8 @@ def main():
     native.hud_window_render.restype = ctypes.c_uint64
     native.hud_window_error.restype = ctypes.c_char_p
     native.hud_window_adapter.restype = ctypes.c_char_p
+    native.hud_window_format.argtypes = [ctypes.c_bool]
+    native.hud_window_format.restype = None
     native.hud_window_end.argtypes = []
     native.hud_window_end.restype = None
     width, height = 2560, 1440
@@ -84,8 +88,11 @@ def main():
                 ('classic', (320, 0, 1920, 1440), 12, 12),
                 ('odd-classic', (320, 0, 1919, 1440), 12, 12),
                 ('odd-letterbox', (0, 47, 2560, 1345), 12, 12),
+                ('bgra-retained', (320, 0, 1920, 1440), 12, 12),
+                ('rgba-retained', (320, 0, 1920, 1440), 12, 12),
                 ('unowned', (0, 0, width, height), 13, 0)]
         for name, fit, frame, expected_ticket in fits:
+            native.hud_window_format(name == 'bgra-retained')
             actual = np.empty((height, width, 4), dtype=np.uint8)
             ticket = native.hud_window_render(frame, *fit, actual.ctypes.data, actual.nbytes)
             if ticket != expected_ticket:

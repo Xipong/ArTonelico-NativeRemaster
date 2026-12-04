@@ -81,6 +81,15 @@ Canvas, UV compute, field composition, capture и surface resample также
 задают descriptor layouts; shader reflection только проверяет контракт и
 помечает используемые bindings.
 
+Оконные compositors также имеют конечный контракт: blit, HUD и меню заранее
+создают программы для всех форматов, предложенных исходной Vulkan surface.
+Три владельца компилируются параллельно; каждый WGSL-модуль и descriptor layout
+создаётся один раз. После восстановления surface выбирается готовая программа,
+а сохранённые HUD и blit descriptors продолжают использовать тот же layout.
+[Связанный HUD-тест](../../../tests/run_native_hud_window_wgpu.py) запрещает
+компиляцию после инициализации и проверяет сохранённые пиксели после переключения
+RGBA8 → BGRA8 → RGBA8.
+
 [Vulkan-проверки](../../../tests/rendering/presentation/run_native_motion_prefix_wgpu.py)
 `native-program-closure` и `native-program-immutable-color` после старта запрещают
 драйверу создавать новые программы, перебирают значения игровых материалов и
