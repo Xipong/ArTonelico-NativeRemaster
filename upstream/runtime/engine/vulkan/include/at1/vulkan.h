@@ -1000,6 +1000,8 @@ typedef struct At1VkRenderPassDescriptor {
     At1VkTexture orderedColor, orderedDepth;
     /* Feedback loops keep storage-backed color planes in GENERAL. */
     At1VkBool snapshotFeedback;
+    /* Physical x, y, width and height. All zero selects the full target. */
+    uint32_t renderArea[4];
 } At1VkRenderPassDescriptor;
 
 #define AT1_VK_RENDER_PASS_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkRenderPassDescriptor, { \
@@ -1008,7 +1010,7 @@ typedef struct At1VkRenderPassDescriptor {
     NULL AT1_VK_COMMA \
     NULL AT1_VK_COMMA \
     NULL AT1_VK_COMMA NULL AT1_VK_COMMA NULL AT1_VK_COMMA \
-    AT1_VK_FALSE AT1_VK_COMMA \
+    AT1_VK_FALSE AT1_VK_COMMA AT1_VK_STRUCT_ZERO_INIT AT1_VK_COMMA \
 })
 
 typedef struct At1VkVertexState {

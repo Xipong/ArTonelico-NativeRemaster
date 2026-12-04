@@ -8045,7 +8045,8 @@ struct WorldPaint {
         commands.vertices(0,vertices);
         commands.binding(0,material,material_offsets.data(),material_offsets.size());
         commands.binding(1,camera,&camera_offset);
-        commands.scissor(scissor.data());
+        if (copy_color || copy_depth) commands.scissor(bounds.x,bounds.y,bounds.w,bounds.h);
+        else commands.scissor(scissor.data());
         if (blend) commands.blend(blend_constant);
         if (paired_coverage) {
             // The passed and failed gates cannot write the same sample of
@@ -8305,6 +8306,7 @@ class SceneRenderPass {
     At1VkDescriptorSet ordered_targets_{};
     NativePassCommands commands_;
     std::array<At1VkTexture,3> views_{};
+    scene_snapshot_batch::Rect render_area_{};
     bool contains_world_{},contains_effects_{},traced_visible_on_cpu_{};
     scene_snapshot_batch::AttachmentSnapshot<At1VkEncoder,At1VkTexture> color_snapshot_,exact_snapshot_;
     // Keep both native direct draws and visibility candidates in authored
@@ -8399,15 +8401,23 @@ class SceneRenderPass {
         }
         copied_bytes+=box.area()*4*(unsigned(color)+unsigned(depth));
     }
-    bool begin(At1VkEncoder encoder,const WorldAttachments &target) {
+    bool begin(At1VkEncoder encoder,const WorldAttachments &target,scene_snapshot_batch::Rect area={}) {
         const std::array views{target.color,target.exact,target.depth};
-        if (ordered_targets_ || pass_encoder_!=encoder || views_!=views)
+        // Each feedback draw can load/store only its certified pixel region.
+        // An ordinary user requires the full target and its original viewport.
+        const bool outside=render_area_.area() && (!area.area() || area.x<render_area_.x || area.y<render_area_.y ||
+            area.x+area.w>render_area_.x+render_area_.w || area.y+area.h>render_area_.y+render_area_.h);
+        if (ordered_targets_ || pass_encoder_!=encoder || views_!=views || outside)
             end_pass(world_split_order | (views_[1]!=views[1] || views_[2]!=views[2] ? world_split_depth : 0u));
         if (!pass_) {
             std::array<At1VkRenderPassColorAttachment,2> colors{
                 AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
             auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-            const auto desc=target.pass(colors,z);
+            auto desc=target.pass(colors,z);
+            desc.snapshotFeedback=area.area()!=0;
+            desc.renderArea[0]=area.x;desc.renderArea[1]=area.y;
+            desc.renderArea[2]=area.w;desc.renderArea[3]=area.h;
+            render_area_=area;
             pass_=memlog::begin_render(encoder,&desc);
             if (!pass_) return false;
             pass_encoder_=encoder;
@@ -8702,7 +8712,7 @@ public:
         } else {
             if (!flush_pending()) return false;
             copies(encoder,target,run);
-            if (!begin(encoder,target)) return false;
+            if (!begin(encoder,target,run.copy_color || run.copy_depth ? run.bounds : scene_snapshot_batch::Rect{})) return false;
             if (!contains_world_) {
                 contains_world_=true;
                 ++pass_count;
@@ -8718,7 +8728,7 @@ public:
             }
         }
         const auto &sc=run.scissor;
-        const scene_snapshot_batch::Rect writes{sc[0],sc[1],sc[2],sc[3]};
+        const auto writes=run.copy_color || run.copy_depth ? run.bounds : scene_snapshot_batch::Rect{sc[0],sc[1],sc[2],sc[3]};
         if (run.writes&scene_snapshot_batch::color) color_snapshot_.written(writes);
         if (run.writes&scene_snapshot_batch::depth) exact_snapshot_.written(writes);
         if (!run.native) {
