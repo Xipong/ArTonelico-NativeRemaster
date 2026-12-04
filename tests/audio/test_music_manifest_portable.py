@@ -27,9 +27,9 @@ int main(int argc,char**argv){assert(argc==2);using namespace ps2::iop::native_m
  for(const auto& header:{std::string("AT1_LOSSLESS_MUSIC_V3\n"),std::string("\xef\xbb\xbf")+"AT1_LOSSLESS_MUSIC_V3\r\n"}){
   write(header+row+" - -\r\n");assert(catalog.load_manifest(manifest,&error));
  }
- std::array<std::int16_t,4> left{},right{};const auto revision=catalog.revision();
+ std::array<std::int16_t,4> left{},right{};
  for(const auto& content:{std::string("AT1_LOSSLESS_MUSIC_V3\n0 17 \"bad\xff.wav\" - - - -\n"),std::string("AT1_LOSSLESS_MUSIC_V3\n")+std::string(4097,'x'),std::string("AT1_LOSSLESS_MUSIC_V3\n")+row+" - -\n0 17 \"missing.wav\" - - - -"}){
-  write(content);assert(!catalog.load_manifest(manifest,&error));assert(!error.empty());assert(catalog.revision()==revision);
+  write(content);assert(!catalog.load_manifest(manifest,&error));assert(!error.empty());
   assert(catalog.replace(key,0,left,right)&&left[0]==1234&&right[0]==-1234);
  }
  write(std::string("\xef\xbb\xbf")+"AT1_LOSSLESS_MUSIC_V3\r\n"+row+" 1 5");

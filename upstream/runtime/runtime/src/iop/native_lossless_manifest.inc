@@ -36,12 +36,11 @@ bool manifest_utf8(std::string_view text) {
     return true;
 }
 }
-// Transactional catalog admission; same owner and revision.
+// Publish the complete catalog after all tracks have been validated.
 bool LosslessMusicCatalog::load_manifest(const std::filesystem::path& manifest,std::string *error) {
     if(error)error->clear();
     std::size_t line_number=0;
     const auto fail=[&](const char *why){if(error)*error="line "+std::to_string(line_number)+": "+why;return false;};
-    if(revision_==std::numeric_limits<std::uint64_t>::max())return fail("catalog revision exhausted");
     std::error_code ec;
     const auto bytes=std::filesystem::file_size(manifest,ec);
     if(ec||bytes>1024*1024)return fail("manifest inaccessible or larger than 1 MiB");
@@ -53,7 +52,7 @@ bool LosslessMusicCatalog::load_manifest(const std::filesystem::path& manifest,s
     if(status!=ManifestLine::line)return fail("manifest header is empty, unreadable or oversized");
     ++line_number;
     if(line.starts_with("\xef\xbb\xbf"))line.erase(0,3);
-    if(line!="AT1_LOSSLESS_MUSIC_V3")return fail("expected AT1_LOSSLESS_MUSIC_V3 header (UTF-8, optional BOM); regenerate old packs with music_pack_source_index.py");
+    if(line!="AT1_LOSSLESS_MUSIC_V3")return fail("expected AT1_LOSSLESS_MUSIC_V3 header (UTF-8, optional BOM)");
     LosslessMusicCatalog pending;
     std::size_t count=0;
     auto number=[](const std::string& text,auto& out) {
@@ -102,5 +101,5 @@ bool LosslessMusicCatalog::load_manifest(const std::filesystem::path& manifest,s
         return fail("manifest read failed");
     }
     if(!count)return fail("manifest contains no tracks");
-    impl_.swap(pending.impl_);++revision_;return true;
+    impl_.swap(pending.impl_);return true;
 }

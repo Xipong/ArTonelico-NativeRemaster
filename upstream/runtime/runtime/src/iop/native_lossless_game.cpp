@@ -8,9 +8,9 @@
 
 namespace ps2::iop::native_music {
 namespace {
-std::shared_ptr<LosslessMusicCatalog> catalog;
+std::shared_ptr<const LosslessMusicCatalog> catalog;
 }
-std::shared_ptr<PcmSource> game_lossless_source() { return catalog; }
+std::shared_ptr<const LosslessMusicCatalog> game_lossless_source() { return catalog; }
 int inspect_game_lossless_pack(const std::filesystem::path &manifest,std::ostream &out,bool deep_pcm) {
     LosslessMusicCatalog inspected;std::string error;
     bool valid=false;

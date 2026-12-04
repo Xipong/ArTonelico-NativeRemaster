@@ -21,9 +21,9 @@ Bytes wav() {
 void save(const std::filesystem::path& p,const Bytes& b) { std::ofstream f(p,std::ios::binary);f.write(reinterpret_cast<const char*>(b.data()),b.size()); }
 int main(int argc,char** argv) {
     assert(argc==2);std::filesystem::path p=argv[1];auto b=wav();save(p,b);
-    LosslessMusicCatalog c;assert(c.revision()==0);TrackKey key{7,17};
-    assert(c.add(key,p));assert(c.revision()==1);
-    assert(!c.add(key,p));assert(c.revision()==1);
+    LosslessMusicCatalog c;TrackKey key{7,17};
+    assert(c.add(key,p));
+    assert(!c.add(key,p));
     const auto& view=c;
     assert(view.tracks().size()==1&&view.tracks()[0].key.member==17);
     assert(!view.describe({7,18}));
@@ -42,7 +42,7 @@ int main(int argc,char** argv) {
     assert(!c.replace(key,0,l,l));assert(l==oldl);
     assert(!c.replace(key,0,std::span(l).first(7),r));
     assert(!c.replace(key,std::numeric_limits<std::uint64_t>::max(),l,r));
-    assert(c.add({7,18},p,FrameLoop{2,5}));assert(c.revision()==2);
+    assert(c.add({7,18},p,FrameLoop{2,5}));
     const auto loopmeta=view.describe({7,18});assert(loopmeta&&loopmeta->frame_count==8);
     assert(loopmeta->loop&&loopmeta->loop->begin==2&&loopmeta->loop->end==5);
     assert(c.replace({7,18},3,l,r));
@@ -54,26 +54,24 @@ int main(int argc,char** argv) {
     for(std::size_t n=0;n<b.size();n++) { auto truncated=Bytes(b.begin(),b.begin()+n);save(p,truncated);assert(!c.add({8,1},p)); }
     for(auto field: {30,32,34,38,42,44}) {auto bad=b;bad[field]^=1;save(p,bad);assert(!c.add({8,1},p));}
     auto bad=b;bad[50]=255;save(p,bad);assert(!c.add({8,1},p));
-    save(p,b);assert(c.revision()==2);c.clear();assert(c.revision()==3);
-    c.clear();assert(c.revision()==4);assert(!view.describe(key)&&!view.describe({7,18}));
-    assert(meta->frame_count==8&&!meta->loop&&loopmeta->loop->end==5); // snapshots survive clear
-    assert(c.add(key,p));assert(!c.replace({7,18},0,l,r));
+    save(p,b);
     const auto manifest=p.parent_path()/"music.txt";
     auto config=[&](const std::string& text) {std::ofstream f(manifest);f<<text;};
     config("AT1_LOSSLESS_MUSIC_V3\r\n7 17 \"synthetic.wav\" 2 5 - -\r\n");
-    const auto before_load=c.revision();assert(c.load_manifest(manifest));assert(c.revision()==before_load+1);
+    assert(c.load_manifest(manifest));
+    assert(!view.describe({7,18}));
     assert(view.describe(key)->loop&&view.describe(key)->loop->end==5);
     assert(c.replace(key,3,l,r));assert(l[0]==300);
     for(const auto& row: {"7 17 \"../synthetic.wav\" - - - -", "7 17 \"/etc/passwd\" - - - -",
         "4294967296 17 \"synthetic.wav\" - - - -", "-1 17 \"synthetic.wav\" - - - -",
         "7 17 \"synthetic.wav\" - 5 - -", "7 17 \"synthetic.wav\" 2 99 - -", "7 17 \"missing.wav\" - - - -",
         "7 17 \"synthetic.wav\" - - - - extra", "7 17 \"synthetic.wav\" - - - -\n7 17 \"synthetic.wav\" - - - -"}) {
-        config(std::string("AT1_LOSSLESS_MUSIC_V3\n")+row+"\n");const auto before_failed=c.revision();assert(!c.load_manifest(manifest));assert(c.revision()==before_failed);
+        config(std::string("AT1_LOSSLESS_MUSIC_V3\n")+row+"\n");assert(!c.load_manifest(manifest));
         assert(c.replace(key,3,l,r)&&l[0]==300); // failed loads preserve active catalog
     }
     for (const auto* version : {"AT1_LOSSLESS_MUSIC_V1", "AT1_LOSSLESS_MUSIC_V2"}) {
         config(std::string(version)+"\n7 17 \"synthetic.wav\" - - - -\n");
-        const auto revision=c.revision();assert(!c.load_manifest(manifest));assert(c.revision()==revision);
+        assert(!c.load_manifest(manifest));
         assert(c.replace(key,3,l,r)&&l[0]==300);
     }
     config("AT1_LOSSLESS_MUSIC_V3\n");assert(!c.load_manifest(manifest));
@@ -112,7 +110,6 @@ int main(int argc,char** argv) {
     // An evicted source replaced on disk must not silently rebind to new bytes.
     std::filesystem::last_write_time(p,std::filesystem::last_write_time(p)+std::chrono::seconds(2));
     l.fill(123);r.fill(-123);assert(!many.replace({9,0},0,l,r));assert(l[0]==123&&r[0]==-123);
-    many.clear();assert(many.active_reader_count()==0);
     // Late I/O failure must leave caller's already decoded fallback intact.
     std::filesystem::resize_file(p,0);l.fill(123);r.fill(-123);
     assert(!c.replace(key,0,l,r));for(int i=0;i<8;i++)assert(l[i]==123&&r[i]==-123);
