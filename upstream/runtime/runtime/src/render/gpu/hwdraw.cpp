@@ -4695,6 +4695,7 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
     }
     op->canvas_content_key=content.key();
     op->canvas_owner=canvas.visual_owner;
+    op->picture_layout=authored_scene::layout.load(std::memory_order_acquire);
     if(party) {
         // The native party author supplies the slot; this is not an index
         // inferred from a finished renderer composition.
@@ -11162,6 +11163,18 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
         }
         case LOp::SceneCanvas: {
             close();
+            auto &surface=*op.g;
+            // A native label can precede every world draw. Its visibility
+            // event still belongs to the persistent display composition.
+            // Color-only offscreen producers keep their direct resource write.
+            if(op.canvas_owner && surface.depth_owner && surface.depth) {
+                surface.requires_visual_scene=true;
+                if(!surface.motion) {
+                    motion_begin_native(surface,op);
+                    if(!motion_snapshot_seed(enc,surface))
+                        throw std::runtime_error("cannot retain native canvas surface dependency");
+                }
+            }
             const auto capture=retain_scene_canvas(op);
             open();
             at1HalComputePassSetPipeline(cp, capture ? g_gpu.canvas_capture : g_gpu.scene_canvas);
