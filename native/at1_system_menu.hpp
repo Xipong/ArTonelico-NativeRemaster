@@ -16,28 +16,13 @@ struct MeterLayout {
                   origin_offset, knob_offset, value_offset;
 };
 struct Layout {
-    std::array<std::uint32_t, 6> selection, arrows;
     std::array<std::uint32_t, 3> choices;
     std::array<MeterLayout, 2> meters;
     std::array<std::uint32_t, 2> modes;
     std::uint32_t stride, visibility_offset, extent, divisor;
     std::int32_t knob_bias;
 };
-struct Values {
-    std::uint32_t selected;
-    std::array<std::uint32_t, 3> choices;
-    std::array<std::uint32_t, 2> levels, origins;
-    std::uint16_t mode;
-};
-struct Prepared {
-    std::array<std::uint16_t, 6> visibility;
-    std::array<std::uint32_t, 3> choices;
-    std::array<std::uint32_t, 2> levels, fills;
-    std::array<std::uint16_t, 2> knobs;
-    std::uint16_t mode;
-};
-// The checked layout has a nonzero divisor; the admitted levels are 0..divisor.
-Prepared prepare(const Layout &, const Values &);
+
 }
 
 namespace ps2::at1_system_menu {
@@ -48,12 +33,10 @@ struct Binding {
                   caller_stack_bytes, selected_offset, widgets, widget_bytes,
                   settings, selection_table, arrow_table, instruction_budget;
     std::array<std::uint32_t, 3> choice_tables;
-    std::array<std::array<std::uint32_t, 2>, 3> choice_sources;
     at1::system_menu::Layout layout;
 };
-// True returns to the checked original caller; false is a byte-preserving
-// fallthrough to the complete original AOT function, including its preemption.
-bool prepare(Cpu &, const Binding &);
+void prepare(Cpu &, const Binding &);
+void resume_widgets(Cpu &, const Binding &);
 
 // Narrow, asynchronous UI-thread seam. The EE worker never calls SDL or writes
 // an INI. Host takes each request once and completes it after using its existing

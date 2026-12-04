@@ -25,7 +25,7 @@ import instrument_ui_text_units as instrumenter
 
 
 class NativeSystemMenuTests(unittest.TestCase):
-    def test_actual_aot_differential_and_atomic_fallback(self):
+    def test_retail_widget_output_and_scheduler_resume(self):
         elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
         generated = os.environ.get('AT1_SYSTEM_MENU_GENERATED') or os.environ.get('AT1_GENERATED')
         if not generated or not elf.is_file():
@@ -47,8 +47,7 @@ class NativeSystemMenuTests(unittest.TestCase):
             # event scheduling, budget refill and thread switching are not run.
             dispatch = ('using namespace ps2;\n'
                         'if ((c.pc & ~kUnwind) == 0x002CD898u) goto L_002CD898;\n')
-            hooked_body = body.replace('L_002CD860:\n', 'L_002CD860:\n'
-                '    if (ps2::at1_system_menu::prepare(c, at1_system_menu_binding)) return;\n', 1)
+            hooked_body = instrumenter.native_widget_body()
             (output / 'system_menu_actual_aot.hpp').write_text(
                 instrumenter.system_widget_prefix(binding) +
                 '\nnamespace ps2 {\n' + set32 + '}\n' +
@@ -60,6 +59,7 @@ class NativeSystemMenuTests(unittest.TestCase):
                        '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                        '-I' + str(output), '-I' + str(ROOT / 'native'),
                        '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+                       '-I' + str(ROOT / 'upstream/runtime/engine/include'),
                        '-I' + str(ROOT / 'upstream/runtime/host'),
                        str(ROOT / 'tests/ui/native_system_menu_test.cpp'),
                        str(ROOT / 'native/at1_system_menu.cpp'), '-o', str(executable)]

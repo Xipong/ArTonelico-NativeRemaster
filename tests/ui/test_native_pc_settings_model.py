@@ -15,7 +15,7 @@ class NativePcSettingsModel(unittest.TestCase):
                 command=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1',
                     '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
                     '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
-                    '-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/host'),
+                    '-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/engine/include'),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/host'),
                     str(ROOT/'tests'/f'{name}.cpp'),'-o',str(binary)]
                 subprocess.run(command,check=True,timeout=90)
                 env=dict(os.environ);env['ASAN_OPTIONS']=env.get('ASAN_OPTIONS','')+':detect_leaks=0'
