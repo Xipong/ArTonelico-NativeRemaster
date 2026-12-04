@@ -15,7 +15,8 @@ int main() {
     for(int b=0;b<256;++b)assert(desktop_input::mouse_input(Uint8(b))==legacy::mouse_input(Uint8(b)));
     for(int y:{INT_MIN,-100,-1,0,1,100,INT_MAX})for(Uint32 d:{Uint32(SDL_MOUSEWHEEL_NORMAL),Uint32(SDL_MOUSEWHEEL_FLIPPED),Uint32(99)}){
         SDL_MouseWheelEvent wheel{};wheel.y=y;wheel.direction=d;
-        assert(desktop_input::wheel_vertical(wheel)==legacy::wheel_vertical(wheel));
+        const auto magnitude=y==INT_MIN ? -INT_MAX : y;
+        assert(desktop_input::wheel_vertical(wheel)==(d==SDL_MOUSEWHEEL_FLIPPED ? -magnitude : magnitude));
     }
     unsigned cases=0;
     auto check=[&] {

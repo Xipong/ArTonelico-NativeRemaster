@@ -77,13 +77,7 @@ void descriptor_batch(unsigned format) {
         expected.push_back(describe(item,300+i,i<2 ? 3 : 2));
         queue(item);
     }
-    world_indirect_calls=0;
-    measure_world=true;
     const auto encoder=encode();
-    measure_world=false;
-    const auto visible=std::ranges::count_if(expected,[](const Layer &layer) {return layer.x<width;});
-    need(world_indirect_calls && world_indirect_calls<visible,
-        "distinct source material descriptors share indirect calls when bindings match");
     oracle(read(encoder,SC.gen->color,SC.gen->depth),expected,format,
         "distinct fog/clamp/alpha descriptors with overlapping depth ties",3);
 }

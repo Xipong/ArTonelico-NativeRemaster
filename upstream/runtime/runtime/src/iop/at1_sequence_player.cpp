@@ -168,9 +168,20 @@ void Player::play_note(unsigned port, unsigned handle, unsigned program, unsigne
 void Player::move_note(unsigned port_id, unsigned handle, unsigned program, unsigned note,
                        unsigned gain, unsigned pan, unsigned duration, unsigned pan_controller,
                        std::uint64_t now) {
-    const auto &source = port(port_id);
-    const auto at = next_quantum(now);
-    const auto ticks = modulation_ticks(duration);
+    if(program >= 128 || note >= 128) return;
+    // A direct note starts on a synth boundary. Its modulation belongs in
+    // the same ordered stream, including commands issued before key-on.
+    actions_.push_back({next_quantum(now),port_id,handle,program,note,level(gain),level(pan),
+                        Action::move_note,duration,pan_controller});
+    schedule_changed_=true;
+}
+
+void Player::begin_note_ramp(const TimedAction &action) {
+    const auto port_id=action.port,handle=action.handle,program=action.program_or_channel,note=action.note;
+    const auto gain=action.gain,pan=action.pan,pan_controller=action.pan_controller;
+    const auto &source=port(port_id);
+    const auto at=action.due;
+    const auto ticks = modulation_ticks(action.duration);
     const auto gain_ticks = std::max(2u, ticks) - 1;
     const auto pan_ticks = std::max(1u, ticks);
     voices_.change([=](const NoteVoice &voice) {
@@ -424,6 +435,9 @@ void Player::apply(const TimedAction &action) {
         midi_note(action.port, 0, action.program_or_channel, action.note, action.gain,
                   VoiceSource::immediate, action.pan, action.handle);
         break;
+    case Action::move_note:
+        begin_note_ramp(action);
+        break;
     case Action::stop_note:
         voices_.stop([&](const NoteVoice &voice) {
             return voice.source == VoiceSource::immediate && voice.port == action.port &&
@@ -448,7 +462,7 @@ void Player::apply(const TimedAction &action) {
 
 void Player::advance(std::uint64_t through) {
     if (through <= last_quantum_) return;
-    if (last_quantum_ < last_ramp_quantum_) advance_note_ramps(through);
+    const auto previous_quantum=last_quantum_;
     last_quantum_ = through;
     const auto actions_done = std::find_if(actions_.begin(), actions_.end(),
                                            [=](const auto &action) { return action.due > through; });
@@ -481,6 +495,10 @@ void Player::advance(std::uint64_t through) {
     for (auto it = actions_.begin(); it != actions_done; ++it) {
         if (it->action < Action::stop_midi) apply(*it);
     }
+    // Gain ramps advance only after the ordered start/move/stop events
+    // have established their owners. A move at key-on therefore contributes
+    // its first gain step to the very first rendered quantum.
+    if(previous_quantum<last_ramp_quantum_)advance_note_ramps(through);
     actions_.erase(actions_.begin(), actions_done);
     schedule_changed_ = true;
 }

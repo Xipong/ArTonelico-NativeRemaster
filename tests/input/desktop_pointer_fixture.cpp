@@ -694,9 +694,11 @@ int main(int argc,char **argv){try{
  ps2::st32(pad_address,0);c.r[4].w[0]=ef::M+28;c.r[29].w[0]=SP;native_confirm(c,0,0);
  check(c.r[2].w[0]!=1&&ps2::ld16(ef::M+1058)==0,"choice queued click replayed native cancel");}
 
+ ps2::st32(0xadea28,0xffff0000u);
  dclick(110,297);c.r[4].w[0]=SLOT;check(co.pressed_read(c,ram,0)==0,"dialogue stole choice click");
  c.budget=1000000;c.r[4].w[0]=ef::M+28;c.r[29].w[0]=SP;c.r[31].w[0]=0x11111110;native_confirm(c,0,0);
- check(c.r[2].w[0]==1&&ps2::ld16(ef::M+1058)==2,"real EVD selector");
+ check(c.r[2].w[0]==1&&ps2::ld16(ef::M+1058)==2&&ps2::ld32(0xadea28)==0xffff0000u,"real EVD selector under neutral pad");
+ ps2::st32(0xadea28,0);
  // Real main-menu builder, higher than still-active EVD; source mode/owner
  // restored only by native resume, never an arbitrary parent-supplied generation.
  transport.publish_environment({true,true,false,3});
@@ -705,7 +707,9 @@ int main(int argc,char **argv){try{
  draw_menu(c);submit(20);ack(20);flush();check(co.owner()==Owner::main_menu,"main-menu precedence");
  check(desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"presented main menu lacks navigation");
  for(unsigned poll=0;poll<120;++poll){flush();check(desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"held menu permit oscillated");}
- dclick(40,81);selector(c);check(c.r[2].w[0]==1&&ps2::ld16(mf::N+1058)==1&&ps2::ld16(mf::N+1082)==14,"coordinate actual ID14 not old ID17");
+ ps2::st32(0xadea28,0xffff0000u);
+ dclick(40,81);selector(c);check(c.r[2].w[0]==1&&ps2::ld16(mf::N+1058)==1&&ps2::ld16(mf::N+1082)==14&&ps2::ld32(0xadea28)==0xffff0000u,"coordinate actual ID14 under neutral pad");
+ ps2::st32(0xadea28,0);
  check(!desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"consumed menu retained navigation");
  // Native accepted result retires the interval before its recursive dispatcher.
  c.r[29].w[0]=mf::N;c.r[18].w[0]=mf::N;native_main_result(c,0,0);

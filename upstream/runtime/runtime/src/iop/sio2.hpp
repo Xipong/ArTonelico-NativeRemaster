@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <future>
 #include <string>
 #include <vector>
 
@@ -44,6 +45,11 @@ card::Status create_card_directory(std::string_view path);
 card::Status set_card_directory_mode(std::string_view path, std::uint16_t mode);
 card::Status delete_card_entry(std::string_view path);
 card::Status format_card(bool formatted);
+// A receipt is tied to the exact immutable card revision accepted by the
+// writer. A native game write may be polled without blocking simulation.
+using CardWriteReceipt=std::shared_future<bool>;
+enum class CardPersistence { pending, saved, failed };
+CardPersistence poll_card_persistence(CardWriteReceipt &,bool wait);
 void flush_cards();
 bool flush_cards_now(bool hurry);
 bool card_write_failed() noexcept;

@@ -3,6 +3,7 @@
 #include "at1_presented_history.hpp"
 #include "at1_field_floor_picker.hpp"
 #include "at1_source_ram_view.hpp"
+#include "at1_pointer.hpp"
 #include "ps2/cpu.hpp"
 #include "native_input_geometry.hpp"
 #include <array>
@@ -62,9 +63,7 @@ inline bool manual(const Cpu&c,Ram ram){
     // decision. Raw axes need not be exactly centered for that decision to
     // be neutral; don't discard a click on drift inside its dead zone.
     if(c.r[2].d[0]||c.r[20].d[0]||!r.range(0xadea28u,12))return true;
-    // The retail held latch includes 0xffff0000 when all buttons are released.
-    const auto held=r.u32(0xadea28u);
-    return (held&&held!=0xffff0000u)||r.u32(0xadea30u);
+    return at1_pointer::pad_activity(r.u32(0xadea30u),r.u32(0xadea28u));
 }
 struct Image {
     std::uint64_t frame{}, viewport{};

@@ -255,8 +255,12 @@ private:
         PointerResult result{true,0,surface_.generation};
         if(!fresh(frame) || !direction || x<0 || y<0 || x>=65536 || y>=65536 || size_==commands_.size())return result;
         const auto action=direction>0 ? PointerAction::increment : PointerAction::decrement;
-        if (uses_scene_picture(action)) emit_scene_pick(action,frame,x,y);
-        else emit({action,surface_.generation,frame,x,y,surface_.frame});
+        const auto steps=unsigned(std::min<std::int64_t>(direction>0 ? std::int64_t(direction) : -std::int64_t(direction),
+                                                        commands_.size()-size_));
+        for(unsigned n=0;n<steps;++n) {
+            if (uses_scene_picture(action)) emit_scene_pick(action,frame,x,y);
+            else emit({action,surface_.generation,frame,x,y,surface_.frame});
+        }
         return result;
     }
 public:

@@ -13,6 +13,11 @@ inline constexpr std::string_view retail_sha256 =
     "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15";
 using Rect = ::at1::ui_coordinates::source::Rect;
 using Viewport = ::at1::ui_coordinates::source::Viewport;
+// Retail pad latch: both zero before initialization and FFFF0000 with all
+// buttons released are neutral. Actual button activity wins over the pointer.
+constexpr bool pad_activity(std::uint32_t pressed,std::uint32_t held) {
+    return pressed || (held && held!=0xffff0000u);
+}
 struct Binding {
     std::uint32_t descriptor{};
     std::uint64_t generation{}; // parent owns setup-entry/reload/free/reset invalidation
