@@ -153,7 +153,9 @@ public:
         dispatch.workgroups[0]=(width*height+255u)/256u;
         dispatch.workgroups[1]=1;
         dispatch.workgroups[2]=1;
-        at1VkEncoderDispatch(encoder,&dispatch,1);
+        const At1VkComputeUse uses[]{
+            {.image=source}, {.buffer=coordinates_}, {.buffer=pixels_,.writable=true}};
+        at1VkEncoderDispatch(encoder,&dispatch,1,uses,std::size(uses));
         at1VkDescriptorSetRelease(group);
         at1VkEncoderCopyBufferToBuffer(encoder,pixels_,0,staging_,0,bytes);
     }

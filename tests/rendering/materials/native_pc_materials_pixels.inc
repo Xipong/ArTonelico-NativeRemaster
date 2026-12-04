@@ -94,7 +94,7 @@ void initialize(unsigned format,unsigned physical_w=width,unsigned physical_h=he
     // fixture clears the known background for the measured source recipe.
     hw::scene_prepare();
     const auto encoder=at1VkBeginEncoding(g_device);
-    hw::scene_encode(encoder,~0u,nullptr);
+    hw::scene_encode(encoder,~0u);
     submit(encoder);
 }
 void publish(const Layer &layer) {
@@ -170,7 +170,7 @@ At1VkEncoder encode(bool clear_target=true,unsigned clear_color=background,bool 
             SC.gen->pending_visual.reset();SC.gen->visual_dirty=false;
         }
     }
-    hw::scene_encode(encoder,~0u,nullptr);
+    hw::scene_encode(encoder,~0u);
     return encoder;
 }
 Pixels render(const std::vector<Recipe> &recipes) {
@@ -1004,7 +1004,7 @@ void map_ordered_feedback() {
             // Model a target whose current integer plane cannot be replaced
             // by a hardware D32 compare in the ordinary effect path.
             SC.gen->depth_owner->exact_float_view=false;
-            hw::scene_encode(enc,~0u,nullptr);
+            hw::scene_encode(enc,~0u);
             auto pixels=read(enc,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
             if (ordered && paletted && format==PSMCT32 && zfmt==PSMZ16S)
                 check_map_feedback_target_changes(item,pixels);

@@ -70,11 +70,12 @@ extern "C" At1VkComputePipeline __wrap_at1VkDeviceCreateComputePipeline(At1VkDev
         observed_world_uv_pipeline=pipeline;
     return pipeline;
 }
-extern "C" void __real_at1VkEncoderDispatch(At1VkEncoder,const At1VkComputeDispatch *,std::size_t);
-extern "C" void __wrap_at1VkEncoderDispatch(At1VkEncoder encoder,const At1VkComputeDispatch *dispatches,std::size_t count) {
+extern "C" void __real_at1VkEncoderDispatch(At1VkEncoder,const At1VkComputeDispatch *,std::size_t,const At1VkComputeUse *,std::size_t);
+extern "C" void __wrap_at1VkEncoderDispatch(At1VkEncoder encoder,const At1VkComputeDispatch *dispatches,std::size_t count,
+                                              const At1VkComputeUse *uses,std::size_t use_count) {
     for(std::size_t i=0;i<count;++i)
         world_uv_dispatches+=dispatches[i].pipeline==observed_world_uv_pipeline;
-    __real_at1VkEncoderDispatch(encoder,dispatches,count);
+    __real_at1VkEncoderDispatch(encoder,dispatches,count,uses,use_count);
 }
 extern "C" At1VkTexture __real_at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *);
 extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice dev,const At1VkTextureDescriptor *d) {
@@ -213,7 +214,9 @@ struct ApronDepthProbe {
         dispatch.workgroups[0]=(w+7)/8;
         dispatch.workgroups[1]=(h+7)/8;
         dispatch.workgroups[2]=1;
-        at1VkEncoderDispatch(encoder,&dispatch,1);
+        const At1VkComputeUse uses[]{
+            {.image=depth}, {.buffer=output,.writable=true}};
+        at1VkEncoderDispatch(encoder,&dispatch,1,uses,std::size(uses));
 
         const auto commands=at1VkEncoderFinish(encoder);
         at1VkSubmit(g_device,1,&commands);

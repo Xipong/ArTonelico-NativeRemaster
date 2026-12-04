@@ -122,7 +122,9 @@ public:
         dispatch.workgroups[0]=(width+7)/8;
         dispatch.workgroups[1]=(height+7)/8;
         dispatch.workgroups[2]=1;
-        at1VkEncoderDispatch(encoder,&dispatch,1);
+        const At1VkComputeUse uses[]{
+            {.image=source}, {.image=target,.writable=true}};
+        at1VkEncoderDispatch(encoder,&dispatch,1,uses,std::size(uses));
 
     }
 };

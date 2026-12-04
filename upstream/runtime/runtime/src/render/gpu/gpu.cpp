@@ -1628,7 +1628,7 @@ void submit() {
     if (trace) { trace->async=true; trace->begin=EncodeFrontierTrace::Clock::now(); }
     const auto scene_begin=trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
     if(card_work) {
-        hw::scene_encode(enc,~0u,g_group);
+        hw::scene_encode(enc,~0u,{g_group,g_params,g_data,g_cache});
     }
     for(const auto &command:g_commands) {
         ++g_dispatches[command.pipeline];

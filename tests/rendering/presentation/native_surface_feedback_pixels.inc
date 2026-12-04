@@ -39,7 +39,7 @@ void native_surface_feedback_pixels() {
             std::vector<unsigned> result(std::size_t(width)*height);
             const auto buffer=gpu::make_buffer(result.size()*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
             const auto encoder=at1VkBeginEncoding(g_device);
-            hw::scene_encode(encoder,~0u,nullptr);
+            hw::scene_encode(encoder,~0u);
             auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=SC.gen->color;
             auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;
             to.layout={0,width*4,height};

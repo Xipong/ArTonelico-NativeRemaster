@@ -133,10 +133,11 @@ extern "C" At1VkRenderPipeline __wrap_at1VkCreateRasterMaterial(At1VkRenderPipel
     else pc_material_pipelines.erase(material);
     return material;
 }
-extern "C" void __real_at1VkEncoderDispatch(At1VkEncoder,const At1VkComputeDispatch *,std::size_t);
-extern "C" void __wrap_at1VkEncoderDispatch(At1VkEncoder encoder,const At1VkComputeDispatch *dispatches,std::size_t count) {
+extern "C" void __real_at1VkEncoderDispatch(At1VkEncoder,const At1VkComputeDispatch *,std::size_t,const At1VkComputeUse *,std::size_t);
+extern "C" void __wrap_at1VkEncoderDispatch(At1VkEncoder encoder,const At1VkComputeDispatch *dispatches,std::size_t count,
+                                              const At1VkComputeUse *uses,std::size_t use_count) {
     if(measure_world)world_compute_dispatches+=count;
-    __real_at1VkEncoderDispatch(encoder,dispatches,count);
+    __real_at1VkEncoderDispatch(encoder,dispatches,count,uses,use_count);
 }
 namespace ps2::renderer::gpu::hw {
 namespace {
@@ -321,7 +322,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
              "request resident World color and both depth planes");
         hw::scene_prepare();
         const auto encoder=at1VkBeginEncoding(g_device);
-        hw::scene_encode(encoder,~0u,nullptr);
+        hw::scene_encode(encoder,~0u);
         return read(encoder,*SC.gen);
     };
     const auto replayed=[&](const WorldInstance &node) {
@@ -605,7 +606,10 @@ void partial_replay_snapshot_pixels() {
         dispatch.workgroups[0]=1;
         dispatch.workgroups[1]=1;
         dispatch.workgroups[2]=1;
-        at1VkEncoderDispatch(encoder,&dispatch,1);
+        const At1VkComputeUse uses[]{
+            {.image=shadow.texture}, {.image=scratch->depth_owner->snapshot},
+            {.buffer=result,.writable=true}};
+        at1VkEncoderDispatch(encoder,&dispatch,1,uses,std::size(uses));
 
         const auto commands=at1VkEncoderFinish(encoder);
         need(commands && at1VkSubmit(g_device,1,&commands),"submit partial replay and readback");
@@ -679,7 +683,7 @@ fn pack(x: vec4f) -> u32 {
     const auto record=[&](At1VkEncoder encoder,Gen &target,At1VkTexture frozen) {
         auto &copy=push_op(LOp::Copy,&target);
         copy.rect[2]=2;copy.rect[3]=1;
-        scene_encode(encoder,~0u,nullptr);
+        scene_encode(encoder,~0u);
         const auto *shadow=scene_shadow(target,false);
         need(shadow,"destination copied by scene recording");
         const auto read=gpu::make_buffer(3*sizeof(unsigned),At1VkBufferUsage_Storage|At1VkBufferUsage_CopySrc);
@@ -698,7 +702,10 @@ fn pack(x: vec4f) -> u32 {
         dispatch.workgroups[0]=1;
         dispatch.workgroups[1]=1;
         dispatch.workgroups[2]=1;
-        at1VkEncoderDispatch(encoder,&dispatch,1);
+        const At1VkComputeUse uses[]{
+            {.image=shadow->texture}, {.image=frozen}, {.image=target.depth_owner->integer},
+            {.buffer=read,.writable=true}};
+        at1VkEncoderDispatch(encoder,&dispatch,1,uses,std::size(uses));
 
         at1VkDescriptorSetRelease(group);
         return read;
@@ -1045,7 +1052,7 @@ void scene_fork_liveness_fixture() {
         scene_submitted();
     };
     const auto encode=[](At1VkEncoder encoder,unsigned upto=~0u) {
-        scene_encode(encoder,upto,nullptr);
+        scene_encode(encoder,upto);
     };
     const auto select=[](unsigned picture) {
         need(scene_picture({fixture_color,width,height,picture},true).width==width,"select fork source");
@@ -1310,7 +1317,7 @@ void scene_fork_recycled_color_fixture() {
     const auto finish=[&] {
         scene_prepare({});
         const auto encoder=at1VkBeginEncoding(g_device);
-        scene_encode(encoder,~0u,nullptr);
+        scene_encode(encoder,~0u);
         submit(encoder);
     };
 

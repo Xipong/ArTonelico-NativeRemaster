@@ -1117,6 +1117,7 @@ using FieldMetadata=std::array<std::uint32_t,8+8*field_batch_max>;
 NativeParameterArena<std::tuple_size_v<FieldMetadata>,At1VkBufferUsage_Storage> field_params;
 
 struct FieldMetadataBinding {
+    At1VkBuffer params{};
     At1VkDescriptorSet group{};
     std::uint32_t offset{};
     bool pinned{};
@@ -1158,7 +1159,7 @@ public:
         if (use_page && page_group_ && page_==meta.buffer && page_range_==meta.size &&
             samples_==g_gpu.field_samples && layout_==g_gpu.field_layout) {
             at1VkDescriptorSetAddRef(page_group_);
-            return {page_group_,static_cast<std::uint32_t>(meta.offset),true};
+            return {meta.buffer,page_group_,static_cast<std::uint32_t>(meta.offset),true};
         }
         At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
         meta.bind(entries[0]);
@@ -1168,14 +1169,14 @@ public:
         gd.label=sv("native field metadata");
         gd.layout=g_gpu.field_layout; gd.entryCount=std::size(entries); gd.entries=entries;
         const auto group=memlog::new_group(c.device,&gd);
-        if (!group || !use_page) return {group,0,false};
+        if (!group || !use_page) return {meta.buffer,group,0,false};
         // Cache holds the page's exact buffer reference. An older group is
         // still pinned by an admitted or encoded batch across rollover.
         if (page_group_) memlog::del_group(page_group_);
         page_=meta.buffer; page_range_=meta.size; page_group_=group;
         samples_=g_gpu.field_samples;layout_=g_gpu.field_layout;
         at1VkDescriptorSetAddRef(group);
-        return {group,static_cast<std::uint32_t>(meta.offset),true};
+        return {meta.buffer,group,static_cast<std::uint32_t>(meta.offset),true};
     }
 };
 
@@ -2077,6 +2078,7 @@ struct LOp {
     bool backdrop = false, clear_color = false, clear_depth = false;
     std::uint16_t snapshot_probe = 0;
     At1VkDescriptorSet canvas_group = nullptr;
+    At1VkBuffer canvas_atlas{};
     At1VkTexture canvas_scratch = nullptr;
     std::shared_ptr<WorldInstance> world;
     std::shared_ptr<scene_source::WorldUvValue> world_uv;
@@ -4199,6 +4201,7 @@ LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32
     op.rect[2] = width;
     op.rect[3] = height;
     op.canvas_group = group;
+    op.canvas_atlas = entries[2].buffer;
     at1VkTextureAddRef(SC.canvas_scratch);
     op.canvas_scratch = SC.canvas_scratch;
     pointer_color_write(g,ps2::renderer::input_source_frame());
@@ -4260,7 +4263,7 @@ std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::ui
     return next;
 }
 
-At1VkDescriptorSet retain_scene_canvas(const LOp &op) {
+const HeldCanvasInk *retain_scene_canvas(const LOp &op) {
     auto &gen=*op.g;
     if (!gen.motion) return nullptr;
     auto *tape=gen.motion->native.get();
@@ -4269,11 +4272,11 @@ At1VkDescriptorSet retain_scene_canvas(const LOp &op) {
         throw std::runtime_error("native canvas has no valid scene owner");
     auto ink=canvas_ink(op.rect[2],op.rect[3],op.motion_epoch);
     ink->content_key=op.canvas_content_key;
-    const auto group=ink->capture;
+    const auto capture=ink.get();
     if(!op.canvas_owner)throw std::runtime_error("native visual canvas has no author identity");
     tape->actions.emplace_back(OwnedScene::Canvas{std::move(ink),{op.rect[0],op.rect[1],op.rect[2],op.rect[3]},op.canvas_owner,{}});
     tape->geometry_current=false;
-    return group;
+    return capture;
 }
 
 } // namespace live
@@ -7109,7 +7112,8 @@ void record_field_gather(At1VkEncoder enc,At1VkRenderPassDescriptor rd,At1VkDesc
 }
 
 void record_field_resolve(At1VkEncoder enc,At1VkRenderPassDescriptor rd,At1VkDescriptorSet metadata,
-                          std::uint32_t metadata_offset,At1VkDescriptorSet inputs,scene_snapshot_batch::Rect box) {
+                          std::uint32_t metadata_offset,At1VkBuffer params,At1VkDescriptorSet inputs,
+                          At1VkTexture color,At1VkTexture depth,scene_snapshot_batch::Rect box) {
     const unsigned offsets=g_gpu.field_dynamic_meta ? 1u : 0u;
     const auto *offset=offsets ? &metadata_offset : nullptr;
     At1VkComputeDispatch dispatch{};
@@ -7119,7 +7123,10 @@ void record_field_resolve(At1VkEncoder enc,At1VkRenderPassDescriptor rd,At1VkDes
     dispatch.workgroups[0]=(box.w+7)/8;
     dispatch.workgroups[1]=(box.h+7)/8;
     dispatch.workgroups[2]=1;
-    at1VkEncoderDispatch(enc,&dispatch,1);
+    const At1VkComputeUse uses[]{
+        {.buffer=params}, {.buffer=g_gpu.field_samples}, {.image=color}, {.image=depth},
+        {.buffer=g_gpu.field_results,.writable=true}};
+    at1VkEncoderDispatch(enc,&dispatch,1,uses,std::size(uses));
     at1VkEncoderPrepareReads(enc,1,&g_gpu.field_results,0,nullptr);
 
     rd.label=sv("native ordered field resolve");
@@ -7437,7 +7444,11 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
     dispatch.workgroups[0]=1;
     dispatch.workgroups[1]=1;
     dispatch.workgroups[2]=1;
-    at1VkEncoderDispatch(encoder,&dispatch,1);
+    const At1VkComputeUse uses[]{
+        {.buffer=input.arena}, {.buffer=input.view}, {.buffer=input.program},
+        {.buffer=input.uv_left}, {.buffer=output.view},
+        {.buffer=output.arena,.writable=true}};
+    at1VkEncoderDispatch(encoder,&dispatch,1,uses,std::size(uses));
     at1VkEncoderPrepareReads(encoder,1,&result->value.slice.buffer,0,nullptr);
     auto number=std::make_shared<WorldUvNumber>();number->value=result->value;number->arena=result->arena;
     result->number=number;
@@ -8323,6 +8334,7 @@ class SceneRenderPass {
     struct PreparedIndirect {
         unsigned candidates{},buckets{};
         At1VkDescriptorSet input{};
+        At1VkBuffer candidates_page{};
         std::uint32_t offset{};
         ~PreparedIndirect() { if (input) at1VkDescriptorSetRelease(input); }
     };
@@ -8359,7 +8371,7 @@ class SceneRenderPass {
         // exact descriptor across the small bind-group cache's evictions.
         at1VkDescriptorSetAddRef(input);
         prepared.candidates=input_page.candidates;prepared.buckets=input_page.buckets;
-        prepared.input=input;prepared.offset=static_cast<std::uint32_t>(slice.offset);
+        prepared.input=input;prepared.candidates_page=slice.buffer;prepared.offset=static_cast<std::uint32_t>(slice.offset);
         return true;
     }
 
@@ -8379,8 +8391,13 @@ class SceneRenderPass {
             // Every block owns a disjoint output window. The encoder records
             // their shared input/output dependency once before this batch.
             std::array<At1VkComputeDispatch,world_indirect_block_limit> dispatches{};
+            std::array<At1VkComputeUse,1+3*world_indirect_block_limit> uses{};
+            uses[0]={.buffer=g_gpu.world_indirect_commands,.writable=true};
             for (unsigned i=0;i<blocks;++i) {
                 const auto &batch=prepared[i];
+                uses[1+i*3].buffer=batch.candidates_page;
+                uses[2+i*3].buffer=pending_blocks_[i].pose;
+                uses[3+i*3].buffer=pending_blocks_[i].camera;
                 auto &dispatch=dispatches[i];
                 dispatch.pipeline=g_gpu.world_indirect_compute;
                 dispatch.sets[0]={g_gpu.world_indirect_output_group,0,nullptr};
@@ -8390,7 +8407,7 @@ class SceneRenderPass {
                 indirect_candidates+=batch.candidates;
                 indirect_buckets+=batch.buckets;++indirect_dispatches;
             }
-            at1VkEncoderDispatch(encoder,dispatches.data(),blocks);
+            at1VkEncoderDispatch(encoder,dispatches.data(),blocks,uses.data(),1+3*blocks);
             if (draw_trace::current) [[unlikely]] {
                 std::array<draw_trace::Readback::BucketRange,world_indirect_block_limit> ranges;
                 for (unsigned i=0;i<blocks;++i)
@@ -9590,7 +9607,10 @@ static bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,
     dispatch.workgroups[0]=(r.w+7)/8;
     dispatch.workgroups[1]=(r.h+7)/8;
     dispatch.workgroups[2]=1;
-    at1VkEncoderDispatch(encoder,&dispatch,1);
+    const At1VkComputeUse uses[]{
+        {.image=color}, {.image=ink.texture}, {.buffer=ink.header},
+        {.image=SC.canvas_scratch,.writable=true}};
+    at1VkEncoderDispatch(encoder,&dispatch,1,uses,std::size(uses));
     memlog::del_group(group);
     auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
     from.texture=SC.canvas_scratch;to.texture=color;to.origin={r.x,r.y,0};
@@ -9986,7 +10006,8 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
                 ++binding_creates;
             }
             if(!inputs)return false;
-            record_field_resolve(encoder,pass_descriptor(false),field_binding,0,inputs.get(),batch->bounds);
+            record_field_resolve(encoder,pass_descriptor(false),field_binding,0,metadata,inputs.get(),
+                                 actual.color,target.depth_owner->integer,batch->bounds);
             cached_depth={};
             // Gathered fragments retain tape order; one compute fold supplies
             // both exact native Z and color to the attachment commit.
@@ -10223,7 +10244,7 @@ public:
 };
 } // namespace
 
-void scene_encode(At1VkEncoder enc,std::uint32_t upto,At1VkDescriptorSet scene_data) {
+void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &scene_data) {
     using namespace live;
     SceneRenderPass world_pass;
     bool world_ok=true;
@@ -10751,14 +10772,20 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,At1VkDescriptorSet scene_d
 
             At1VkComputeDispatch dispatch{};
             dispatch.pipeline=capture ? g_gpu.canvas_capture : g_gpu.scene_canvas;
-            dispatch.sets[0]={scene_data,1,&op.param};
+            dispatch.sets[0]={scene_data.descriptors,1,&op.param};
             dispatch.sets[1]={op.canvas_group,0,nullptr};
-            if(capture) dispatch.sets[2]={capture,0,nullptr};
+            if(capture) dispatch.sets[2]={capture->capture,0,nullptr};
             dispatch.workgroups[0]=(op.rect[2]+7)/8;
             dispatch.workgroups[1]=(op.rect[3]+7)/8;
             dispatch.workgroups[2]=1;
             LV.encoded_work=true;
-            at1VkEncoderDispatch(enc,&dispatch,1);
+            const At1VkComputeUse uses[]{
+                {.buffer=scene_data.params}, {.buffer=scene_data.data}, {.buffer=scene_data.cache},
+                {.buffer=op.canvas_atlas}, {.image=surface.color},
+                {.image=op.canvas_scratch,.writable=true},
+                {.image=capture ? capture->texture : nullptr,.writable=true},
+                {.buffer=capture ? capture->header : nullptr,.writable=true}};
+            at1VkEncoderDispatch(enc,&dispatch,1,uses,std::size(uses));
             if (capture) {
                 op.g->pending_visual=op.g->motion->native;op.g->visual_dirty=true;
                 break;
@@ -11158,7 +11185,8 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,At1VkDescriptorSet scene_d
                         const auto &run=*item.run;
                         return OrderedFieldDraw{run.scissor,run.vertices,run.first_vertex,item.group};
                     });
-                record_field_resolve(enc,rd,field.metadata.group,field.metadata.offset,field.live_inputs,field.bounds);
+                record_field_resolve(enc,rd,field.metadata.group,field.metadata.offset,field.metadata.params,
+                                     field.live_inputs,field.input_color,field.input_depth,field.bounds);
                 field.reset();
                 if (trace_copies) { render_passes+=2; batched_ops+=op_count; draw_calls+=run_count+2; }
             } else {

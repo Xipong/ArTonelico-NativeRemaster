@@ -86,7 +86,7 @@ void copy_scene_color(At1VkEncoder encoder,At1VkBuffer output,unsigned row_pitch
     const auto source=hw::scene_read_color(resource);need(bool(source),"read named native scene color");
     // Requesting the surface enqueues a visual resolve. Record it before
     // the Vulkan copies the attachment; a seal alone isn't a raster pass.
-    hw::scene_encode(encoder,~0u,nullptr);
+    hw::scene_encode(encoder,~0u);
     auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=source.color;
     auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;
     to.layout.bytesPerRow=row_pitch;to.layout.rowsPerImage=source.height;
@@ -123,7 +123,7 @@ int cold_states() {
     const auto sealed=hw::scene_seal_texture();need(bool(sealed),"seal native color texture");
     hw::scene_prepare();
     const auto enc=at1VkBeginEncoding(g_device);
-    hw::scene_encode(enc,0,nullptr);
+    hw::scene_encode(enc,0);
     copy_scene_color(enc,output,pitch);
     hw::scene_submitted();
     const auto buf=at1VkEncoderFinish(enc);
@@ -180,13 +180,13 @@ int authored_batch() {
     hw::scene_prepare();
     const auto encoder=at1VkBeginEncoding(g_device);
 
-    hw::scene_encode(encoder,0,nullptr);
+    hw::scene_encode(encoder,0);
 
 
-    hw::scene_encode(encoder,1,nullptr);
+    hw::scene_encode(encoder,1);
 
 
-    hw::scene_encode(encoder,4,nullptr);
+    hw::scene_encode(encoder,4);
 
 
     copy_scene_color(encoder,output,pitch);
@@ -275,9 +275,9 @@ int authored_capacity(unsigned limit) {
     const auto sealed=hw::scene_seal_texture();need(bool(sealed),"seal native color texture");
     hw::scene_prepare();
     const auto encoder=at1VkBeginEncoding(g_device);
-    hw::scene_encode(encoder,0,nullptr);
+    hw::scene_encode(encoder,0);
 
-    hw::scene_encode(encoder,1,nullptr);
+    hw::scene_encode(encoder,1);
     need(!calls,"work moved past the observer");
 
     // Canonical observer overwrites color, not depth. A later draw that
@@ -290,10 +290,10 @@ int authored_capacity(unsigned limit) {
     const auto observer=at1VkEncoderBeginRenderPass(encoder,&desc);
     at1VkRenderPassEnd(observer);
 
-    hw::scene_encode(encoder,2,nullptr);
+    hw::scene_encode(encoder,2);
     need(calls==unsigned(expanded),"lost callback at the requested boundary");
     need(!hw::scene_before(3),"refusal modified the scene tape");
-    hw::scene_encode(encoder,4,nullptr);
+    hw::scene_encode(encoder,4);
     need(!hw::scene_pending() && queue_submits==submits,"scene recording submitted work early");
     copy_scene_color(encoder,output,pitch);
     const auto commands=at1VkEncoderFinish(encoder);

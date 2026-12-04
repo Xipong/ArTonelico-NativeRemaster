@@ -116,7 +116,6 @@ pub(crate) struct ComputePipeline {
     pub device: Arc<Device>,
     pub raw: vk::Pipeline,
     pub layout: Arc<PipelineLayout>,
-    pub used_bindings: UsedBindings,
     pub used_sets: u64,
 }
 pub(crate) struct RenderProgram {
@@ -1357,7 +1356,6 @@ pub unsafe extern "C" fn at1VkDeviceCreateComputePipeline(
                 used_sets: used_bindings
                     .iter()
                     .fold(0, |mask, (index, _)| mask | 1 << index),
-                used_bindings,
             }))
         })(),
     )

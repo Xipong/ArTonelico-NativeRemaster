@@ -732,7 +732,8 @@ static void reader_publication(Context &c) {
         ~Program() {
             at1VkComputePipelineRelease(pipeline); at1VkDescriptorSetLayoutRelease(group_layout);
         }
-        void dispatch(At1VkEncoder encoder, std::initializer_list<At1VkDescriptorSetEntry> entries) {
+        void dispatch(At1VkEncoder encoder, std::initializer_list<At1VkDescriptorSetEntry> entries,
+                      std::initializer_list<At1VkComputeUse> uses) {
             auto gd = AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
             gd.layout = group_layout; gd.entryCount = entries.size(); gd.entries = entries.begin();
             const auto group = at1VkDeviceCreateDescriptorSet(device, &gd);
@@ -743,7 +744,7 @@ static void reader_publication(Context &c) {
             dispatch.workgroups[0]=1;
             dispatch.workgroups[1]=1;
             dispatch.workgroups[2]=1;
-            at1VkEncoderDispatch(encoder,&dispatch,1);
+            at1VkEncoderDispatch(encoder,&dispatch,1,uses.begin(),uses.size());
               at1VkDescriptorSetRelease(group);
         }
     };
@@ -770,11 +771,11 @@ static void reader_publication(Context &c) {
         "@compute @workgroup_size(1) fn run(){result[0]=value[0];}",
         {buffer_layout(0, At1VkBinding_ReadOnlyStorageBuffer), buffer_layout(1, At1VkBinding_StorageBuffer)});
     auto first = c.encoder();
-    buffer_writer.dispatch(first, {buffer_entry(0, source)});
+    buffer_writer.dispatch(first, {buffer_entry(0, source)}, {{.buffer=source,.writable=true}});
     at1VkEncoderCopyBufferToBuffer(first, source, 0, receipt, 0, 4);
     const auto producer = c.finish(first);
     auto second = c.encoder();
-    buffer_reader.dispatch(second, {buffer_entry(0, source), buffer_entry(1, result)});
+    buffer_reader.dispatch(second, {buffer_entry(0, source), buffer_entry(1, result)}, {{.buffer=source},{.buffer=result,.writable=true}});
     at1VkEncoderCopyBufferToBuffer(second, result, 0, receipt, 4, 4);
     const auto consumer = c.finish(second);
     const At1VkCommandBuffer buffer_batch[]{producer,consumer};
@@ -807,12 +808,12 @@ static void reader_publication(Context &c) {
         "@group(0) @binding(1) var<storage,read_write> result:array<u32>;"
         "@compute @workgroup_size(1) fn run(){result[0]=textureLoad(image,vec2i(0),0).x;}",
         {sampled, buffer_layout(1, At1VkBinding_StorageBuffer)});
-    first = c.encoder(); image_writer.dispatch(first, {texture_entry});
+    first = c.encoder(); image_writer.dispatch(first, {texture_entry}, {{.image=image,.writable=true}});
     auto from = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture = image;
     auto to = AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer = receipt; to.layout = {8,256,1};
     const At1VkExtent3D extent{1,1,1}; at1VkEncoderCopyTextureToBuffer(first, &from, &to, &extent);
     const auto image_producer = c.finish(first);
-    second = c.encoder(); image_reader.dispatch(second, {texture_entry, buffer_entry(1, result)});
+    second = c.encoder(); image_reader.dispatch(second, {texture_entry, buffer_entry(1, result)}, {{.image=image},{.buffer=result,.writable=true}});
     at1VkEncoderCopyBufferToBuffer(second, result, 0, receipt, 12, 4);
     const auto image_consumer = c.finish(second);
     c.submit(image_producer); const auto image_fence = c.submit(image_consumer);

@@ -145,7 +145,9 @@ int main(int argc, char **argv) {
             dispatch.workgroups[0]=words / 64;
             dispatch.workgroups[1]=1;
             dispatch.workgroups[2]=1;
-            at1VkEncoderDispatch(enc,&dispatch,1);
+            const At1VkComputeUse uses[]{
+                {.buffer=buffers[i&1]}, {.buffer=buffers[(i&1)^1],.writable=true}, {.buffer=params}};
+            at1VkEncoderDispatch(enc,&dispatch,1,uses,std::size(uses));
             expected += grouped ? (offset ? 3 : 1) * (double_delta ? 2 : 1) : 1;
             if (grouped && i + 1 == checkpoint) {
                 expected_checkpoint = expected;

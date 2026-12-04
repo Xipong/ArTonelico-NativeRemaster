@@ -277,9 +277,7 @@ impl QueueState {
     }
 }
 
-/// Borrowed scratch for one dependency preparation. Bound sets/streams or the
-/// dispatch call own these resources until record() completes; the encoder then
-/// retains each actual allocation once in its existing resource-use map.
+/// Scratch for the shader inputs of a graphics draw.
 #[derive(Default)]
 struct PassResources {
     buffers: Vec<(*const Buffer, BufferState)>,
@@ -325,18 +323,6 @@ impl PassResources {
                     }
                 }
             }
-        }
-    }
-    unsafe fn record(&self, encoder: &mut EncoderState) {
-        for (buffer, usage) in &self.buffers {
-            encoder.use_buffer(&**buffer, *usage);
-        }
-        for (view, usage) in &self.textures {
-            let view = &**view;
-            encoder.use_texture(
-                view,
-                view.range(),
-                *usage);
         }
     }
 }

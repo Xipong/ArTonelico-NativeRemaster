@@ -92,7 +92,7 @@ void run_afail(const char *output) {
     hw::scene_prepare();
     auto encoder = at1VkBeginEncoding(g_device);
     for (unsigned i = 0; i < stamps.size(); ++i)
-        hw::scene_encode(encoder, i, nullptr);
+        hw::scene_encode(encoder, i);
 
     constexpr std::size_t plane_bytes = w * h * sizeof(unsigned);
     const auto buf = make_buffer(plane_bytes * plane_count, At1VkBufferUsage_CopySrc | At1VkBufferUsage_CopyDst);

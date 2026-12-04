@@ -114,7 +114,7 @@ hw::SceneTexture seal_selected(unsigned frame) {
 void seal_submit() {
     hw::scene_prepare();
     auto encoder=at1VkBeginEncoding(g_device);
-    hw::scene_encode(encoder,UINT32_MAX,nullptr);
+    hw::scene_encode(encoder,UINT32_MAX);
     auto commands=at1VkEncoderFinish(encoder);
     at1VkSubmit(g_device,1,&commands);
     at1VkCommandBufferRelease(commands); at1VkEncoderRelease(encoder);
@@ -220,11 +220,11 @@ void dense_scene_order() {
         };
         auto encoder=at1VkBeginEncoding(g_device);
         if(multiple_frontiers) {
-            hw::scene_encode(encoder,0,nullptr);
-            hw::scene_encode(encoder,1,nullptr);
-            hw::scene_encode(encoder,~0u,nullptr);
+            hw::scene_encode(encoder,0);
+            hw::scene_encode(encoder,1);
+            hw::scene_encode(encoder,~0u);
         } else {
-            hw::scene_encode(encoder,~0u,nullptr);
+            hw::scene_encode(encoder,~0u);
         }
         finish(encoder);hw::scene_submitted();
         return seal_read(output);
@@ -256,7 +256,7 @@ void cached_texture_pixels() {
         at1VkCommandBufferRelease(cmd);at1VkEncoderRelease(enc);
     };
     auto enc=at1VkBeginEncoding(g_device);
-    hw::scene_encode(enc,~0u,nullptr);
+    hw::scene_encode(enc,~0u);
     finish(enc);hw::scene_submitted();
     const auto pixels=seal_read(output);
     constexpr auto stride=(pw+63)&~63u;

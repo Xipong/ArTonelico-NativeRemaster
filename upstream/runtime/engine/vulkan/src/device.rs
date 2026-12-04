@@ -1127,7 +1127,7 @@ mod tests {
         fn at1VkBeginEncoding(
             device: At1VkDevice) -> At1VkEncoder;
         fn at1VkEncoderDispatch(encoder: At1VkEncoder, dispatch: *const At1VkComputeDispatch,
-                                 count: usize);
+                                 count: usize, uses: *const At1VkComputeUse, use_count: usize);
         fn at1VkEncoderBeginRenderPass(
             encoder: At1VkEncoder,
             desc: *const At1VkRenderPassDescriptor,
@@ -1269,7 +1269,8 @@ mod tests {
         let encoder = at1VkBeginEncoding(device);
         let mut dispatch = At1VkComputeDispatch { pipeline, workgroups: [1, 1, 1], ..Default::default() };
         dispatch.sets[0].set = group;
-        at1VkEncoderDispatch(encoder, &dispatch, 1);
+        let output_use = At1VkComputeUse { buffer: output, writable: 1, ..Default::default() };
+        at1VkEncoderDispatch(encoder, &dispatch, 1, &output_use, 1);
         at1VkEncoderCopyBufferToBuffer(encoder, output, 0, readback, 0, bytes as u64);
         submit_test_encoder(device, encoder);
         let result = test_readback(device, readback, bytes);

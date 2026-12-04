@@ -27,7 +27,7 @@ void native_source_image_pixels() {
         const auto output=gpu::make_buffer(result.size()*sizeof(unsigned),
             At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         const auto encoder=at1VkBeginEncoding(g_device);
-        hw::scene_encode(encoder,~0u,nullptr);
+        hw::scene_encode(encoder,~0u);
         hw::scene_export_depth(encoder,resource);
         const auto surface=hw::scene_read_surface(resource);
         need(surface.color && surface.color.width==width && surface.color.height==height,"native World surface extent");

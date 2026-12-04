@@ -328,7 +328,11 @@ bool scene_before(std::uint32_t command);
 void scene_prepare(std::span<ScenePartyParam> params={});
 
 // Encode scene work directly into the caller's ordered native command list.
-void scene_encode(At1VkEncoder enc,std::uint32_t upto,At1VkDescriptorSet scene_data);
+struct SceneCanvasData {
+    At1VkDescriptorSet descriptors{};
+    At1VkBuffer params{},data{},cache{};
+};
+void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &scene_data={});
 void scene_submitted();
 
 extern bool g_memlog;

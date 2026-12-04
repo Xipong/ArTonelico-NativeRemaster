@@ -29,7 +29,7 @@ void native_display_resource_pixels() {
         const auto buffer=gpu::make_buffer(result.size()*sizeof(unsigned),
             At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         const auto encoder=at1VkBeginEncoding(g_device);
-        hw::scene_encode(encoder,~0u,nullptr);
+        hw::scene_encode(encoder,~0u);
         if(resource) {
             hw::scene_export_depth(encoder,resource);
             raw=hw::scene_read_surface(resource).integer;

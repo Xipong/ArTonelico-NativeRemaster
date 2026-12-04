@@ -96,7 +96,10 @@ int main(int argc, char **argv) try {
         dispatch.workgroups[0]=workgroups;
         dispatch.workgroups[1]=1;
         dispatch.workgroups[2]=1;
-        at1VkEncoderDispatch(encoder.get(),&dispatch,1);
+        const At1VkComputeUse uses[]{
+            {.buffer=setups.get()}, {.image=texture->texture},
+            {.buffer=storage.get(),.writable=true}};
+        at1VkEncoderDispatch(encoder.get(),&dispatch,1,uses,std::size(uses));
 
         at1VkEncoderCopyBufferToBuffer(encoder.get(), storage.get(), 0, readback.get(), 0, bytes);
         const auto producing = gpu.submit(encoder.get());

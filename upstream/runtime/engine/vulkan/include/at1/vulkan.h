@@ -1150,6 +1150,14 @@ typedef struct At1VkComputeBinding {
     uint32_t const * offsets;
 } At1VkComputeBinding;
 
+/* Concrete inputs and outputs of one native compute operation. Buffer and
+ * image handles point directly to the allocations used by its shaders. */
+typedef struct At1VkComputeUse {
+    At1VkBuffer buffer;
+    At1VkTexture image;
+    At1VkBool writable;
+} At1VkComputeUse;
+
 typedef struct At1VkComputeDispatch {
     At1VkComputePipeline pipeline;
     At1VkComputeBinding sets[8];
@@ -1195,7 +1203,8 @@ void at1VkCommandBufferRelease(At1VkCommandBuffer commandBuffer);
  * read another entry's output, and writes must address disjoint regions.
  * Dependencies are published once before the batch. Use separate calls for
  * ordered dispatches; the encoder inserts the required Vulkan dependency. */
-void at1VkEncoderDispatch(At1VkEncoder encoder, At1VkComputeDispatch const * dispatches, size_t count);
+void at1VkEncoderDispatch(At1VkEncoder encoder, At1VkComputeDispatch const * dispatches, size_t count,
+                         At1VkComputeUse const * resources, size_t resourceCount);
 void at1VkEncoderInsertDebugMarker(At1VkEncoder encoder, At1VkStringView label);
 /* One scope maps to one Vulkan dynamic rendering instance. Prepare producer
  * outputs before opening it. Storage writes within a scope must be independent

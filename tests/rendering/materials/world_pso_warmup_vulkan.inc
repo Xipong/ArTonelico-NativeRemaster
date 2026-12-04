@@ -46,7 +46,7 @@ void verify_frame_masks() {
     need(output,"allocate masked native source readback");
     need(bool(scene_seal_texture()),"seal masked native source");scene_prepare();
     const auto encoder=at1VkBeginEncoding(g_device);
-    scene_encode(encoder,0,nullptr);
+    scene_encode(encoder,0);
     copy_scene_color(encoder,output,pitch);
     scene_submitted();
     const auto command=at1VkEncoderFinish(encoder);

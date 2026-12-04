@@ -95,12 +95,12 @@ void native_backdrop_no_copies() {
         const auto begin_copies=seal_texture_copies;
         const auto begin_bytes=seal_texture_copy_bytes;
         count_seal_work=true;
-        hw::scene_encode(enc,1,nullptr);
+        hw::scene_encode(enc,1);
         count_seal_work=false;
         Result out;
         out.copies=seal_texture_copies-begin_copies;
         out.bytes=seal_texture_copy_bytes-begin_bytes;
-        hw::scene_encode(enc,~0u,nullptr);
+        hw::scene_encode(enc,~0u);
 
         const auto commands=at1VkEncoderFinish(enc);
         at1VkSubmit(g_device,1,&commands);

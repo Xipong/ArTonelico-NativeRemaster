@@ -106,7 +106,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
     hw::scene_prepare();
     ps2::tail_trace::source_frame=1;
     auto enc=at1VkBeginEncoding(g_device);
-    hw::scene_encode(enc,1,nullptr);
+    hw::scene_encode(enc,1);
     namespace live=hw::live;
     auto &source=*live::SC.gen;
     live::LOp opening{};
@@ -118,7 +118,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
     for(auto &op:live::LV.ops)if(op.after>1) {
         op.picture=opening.picture;op.picture_layout=opening.picture_layout;op.motion_epoch=opening.motion_epoch;
     }
-    hw::scene_encode(enc,~0u,nullptr);
+    hw::scene_encode(enc,~0u);
     need(source.motion && source.motion->native,"retain the ordered field tape");
     const auto retained=source.motion->native;
     constexpr std::size_t bytes=w*h*sizeof(unsigned);

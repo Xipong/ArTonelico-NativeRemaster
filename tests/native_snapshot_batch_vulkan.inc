@@ -82,7 +82,7 @@ void native_snapshot_batch_order() {
         const auto before_bytes=seal_copy_plane_bytes;
         const auto before_passes=render_passes,before_draws=native_draw_calls;
         count_seal_work=true;
-        hw::scene_encode(encoder,~0u,nullptr);
+        hw::scene_encode(encoder,~0u);
         count_seal_work=false;
 
         const auto commands=at1VkEncoderFinish(encoder);

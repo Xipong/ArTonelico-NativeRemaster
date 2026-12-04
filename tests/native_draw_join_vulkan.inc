@@ -95,9 +95,9 @@ void native_draw_join_order() {
         Result out{};
         out.dense.split_for_control=out.mixed.split_for_control=control;
         draw_call_census=&out.dense;
-        hw::scene_encode(enc,1,nullptr);
+        hw::scene_encode(enc,1);
         draw_call_census=&out.mixed;
-        hw::scene_encode(enc,~0u,nullptr);
+        hw::scene_encode(enc,~0u);
         draw_call_census=nullptr;
 
         const auto commands=at1VkEncoderFinish(enc);
