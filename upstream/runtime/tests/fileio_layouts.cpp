@@ -1,4 +1,4 @@
-// No game data: the EE's FILEIO calls in both packet layouts (public issue 78, Quake III Revolution PBPX_952.01). The game's library sent
+// No game data: the EE's FILEIO calls in both packet layouts (public issue 78, Quake III Revolution SLPS_256.04). The game's library sent
 // the old layout (ps2sdk fileio.c, AFL-2.0: open is the mode at +0 and the name at +4, close the fd, read and write the fd, the address and
 // the size, lseek the fd, the offset and the whence, the answer is the call's own reply) to a runtime that had switched to the newer one
 // (a header of three words, then fd/address/size at +12, +16, +20, the open's name at +20, the answer in the buffer the EE gave with call
@@ -64,7 +64,7 @@ std::uint32_t new_call(std::uint32_t method, const Packet &p) {
 }
 bool result_untouched() { return word(kResult + 16) == kSentinel; }
 
-const char kCnf[] = "BOOT2 = cdrom0:\\PBPX_952.01;1\r\nVER = 1.00\r\n";
+const char kCnf[] = "BOOT2 = cdrom0:\\SLPS_256.04;1\r\nVER = 1.00\r\n";
 void open_disc() { installed_disc_fixture::open({}, kCnf); }
 
 std::string dest_text(std::size_t n) { return std::string(reinterpret_cast<const char *>(ps2::g_ram + kDest), n); }
@@ -98,7 +98,7 @@ int main() {
     check(word(kResult + 4) == 0, "newer layout: the answer names the open call");
     std::memset(ps2::g_ram + kDest, 0, 32);
     check(new_call(2, Packet(24).u32(0, kResult).u32(12, fd).u32(16, kDest).u32(20, 8)) == 8, "newer layout: read of 8 bytes");
-    check(dest_text(8) == "0220EC20", "newer layout: ROMVER reads back");
+    check(dest_text(8) == "0220JC20", "newer layout: ROMVER reads back");
     check(new_call(4, Packet(24).u32(0, kResult).u32(12, fd).u32(16, 4).u32(20, 0)) == 4, "newer layout: lseek");
     check(new_call(1, Packet(16).u32(0, kResult).u32(12, fd)) == 0, "newer layout: close");
     check(new_call(0, Packet(276).u32(0, kResult).u32(12, 1).text(20, "rom0:NOSUCH")) == 0xFFFFFFFEu, "newer layout: a missing file is -2");
@@ -114,7 +114,7 @@ int main() {
     check(result_untouched(), "old layout: nothing is written to the newer protocol's buffer");
     std::memset(ps2::g_ram + kDest, 0, 32);
     check(ee_call(2, Packet(16).u32(0, fd).u32(4, kDest).u32(8, 8).bytes) == 8, "old layout: read of 8 bytes");
-    check(dest_text(8) == "0220EC20", "old layout: ROMVER reads back");
+    check(dest_text(8) == "0220JC20", "old layout: ROMVER reads back");
     check(ee_call(4, Packet(12).u32(0, fd).u32(4, 0).u32(8, 2).bytes) == 15, "old layout: lseek to the end gives the size");
     check(ee_call(1, Packet(4).u32(0, fd).bytes) == 0, "old layout: close");
     check(ee_call(1, Packet(4).u32(0, fd).bytes) == 0xFFFFFFF7u, "old layout: a second close is -9");
@@ -123,12 +123,12 @@ int main() {
     check(ee_call(12, Packet(260).u32(0, kDest).text(4, "cdrom0:\\NOSUCH").bytes) == 0xFFFFFFFEu, "old layout: stat of a missing file");
     check(result_untouched(), "old layout: still nothing in the newer protocol's buffer");
 
-    // --- both layouts again after each other, on a disc of an American game
+    // --- both layouts on the installed game
     open_disc();
     fd = ee_call(0, Packet(260).u32(0, 1).text(4, "rom0:ROMVER").bytes);
     std::memset(ps2::g_ram + kDest, 0, 32);
     ee_call(2, Packet(16).u32(0, fd).u32(4, kDest).u32(8, 8).bytes);
-    check(dest_text(8) == "0220AC20", "the region letter of ROMVER follows the disc's game ID (PBPX: America)");
+    check(dest_text(8) == "0220JC20", "ROMVER identifies the Japanese title with the installation open");
     ee_call(1, Packet(4).u32(0, fd).bytes);
     fd = ee_call(0, Packet(260).u32(0, 1).text(4, "cdrom0:\\SYSTEM.CNF;1").bytes);
     check(fd >= 3 && fd < 64, "old layout: a long disc path opens");

@@ -67,8 +67,6 @@ std::optional<std::uint32_t> native_movie_sector(const std::string &name);
 // File-relative reads select a single held component, not the LBA reader.
 void read_native_file(const Entry &file, std::uint64_t offset, void *out, std::size_t size);
 void read_native_file(const Entry &file, std::uint64_t offset, std::size_t size, const ByteSink &sink);
-// Reattach an old save's sector + size to an exact file in the current roster.
-Entry restore_file(Entry saved);
 // Bounded whole-file load for module/LOADFILE consumers. Reads exact installed
 // file bytes and publishes out only on success; source errors propagate with
 // out empty. Missing/directory/oversized entries return false with out empty.

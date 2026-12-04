@@ -32,7 +32,10 @@ std::uint32_t g_watch_lo=0,g_watch_hi=0;
 void write8(std::uint32_t a,std::uint8_t v) { ++dispatches; g_ram[phys(a)&(kRamSize-1)]=v; }
 }
 namespace ps2::disc {
-Entry restore_file(Entry saved) { return saved; }
+std::optional<Entry> find(const std::string &name) {
+    if (name == "cdrom0:fixture") return Entry{10, 14, false, 1, 1};
+    return {};
+}
 void read_native_file(const Entry &, std::uint64_t offset, void *out, std::size_t size) {
     auto *p = static_cast<std::uint8_t *>(out);
     for (std::size_t i = 0; i < size; ++i) p[i] = static_cast<std::uint8_t>(offset + i);
@@ -45,27 +48,31 @@ void read_native_file(const Entry &file, std::uint64_t offset, std::size_t size,
 }
 namespace ps2::iop::io { int read_to_iop(int fd, std::uint32_t dst, std::uint32_t size); }
 namespace io=ps2::iop::io;
-void restore(bool rom,std::uint32_t size,std::uint64_t position) {
-    ps2::state::Writer w;w.tag("iopio");
-    std::uint32_t count=1,sector=0;int fd=3;std::vector<std::uint8_t> memory;
-    if(rom) { memory.resize(size);for(std::size_t i=0;i<size;++i)memory[i]=static_cast<std::uint8_t>(i); }
-    w.pod(count);w.pod(fd);w.pod(sector);w.pod(size);w.pod(position);w.vec(memory);w.pod(rom);
-    ps2::state::Reader r(w.out.data(),w.out.size());io::state(r);
+namespace ps2::iop::kernel { bool g_trace_hle = false; }
+void begin(bool rom) {
+    io::reset();
+    check(io::open(rom ? "rom0:ROMVER" : "cdrom0:fixture", 1) == 3);
+    check(io::seek(3, 3, 0) == 3);
 }
 int main() {
     try {
         for(bool rom:{false,true}) for(bool watch:{false,true})
         for(auto request:{17u,0x7fffffffu,0xffffffffu}) {
-            restore(rom,14,3);
+            begin(rom);
             std::fill_n(ps2::iop::g_ram,64,0xa5);
             ps2::iop::g_watch_hi=watch?1:0;dispatches=0;largest=0;guarded=true;
             const auto n=io::read_to_iop(3,8,request);guarded=false;
-            check(n==11);check(largest<=11);check(io::seek(3,0,1)==14);
-            check(dispatches==(watch?11u:0u));
-            for(unsigned i=0;i<64;++i)check(ps2::iop::g_ram[i]==(i>=8&&i<19?i-5:0xa5));
+            const unsigned bytes = rom ? 12 : 11;
+            check(n == int(bytes) && largest <= bytes && io::seek(3, 0, 1) == bytes + 3);
+            check(dispatches == (watch ? bytes : 0));
+            constexpr std::string_view version = "0220JC20060210\n";
+            for (unsigned i = 0; i < 64; ++i) {
+                const auto expected = i >= 8 && i < 8 + bytes ? (rom ? version[i-5] : i-5) : 0xa5;
+                check(ps2::iop::g_ram[i] == expected);
+            }
             largest=0;guarded=true;check(io::read_to_iop(3,8,request)==0);guarded=false;check(largest==0);
         }
-        restore(true,14,3);largest=0;guarded=true;
+        begin(true);largest=0;guarded=true;
         check(io::read_to_iop(3,8,0)==0);check(io::read_to_iop(-1,8,0xffffffffu)==-9);
         guarded=false;check(largest==0);check(io::seek(3,0,1)==3);
         std::cout<<checks<<" checks passed\n";

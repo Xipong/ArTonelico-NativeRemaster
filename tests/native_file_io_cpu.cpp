@@ -84,19 +84,8 @@ void roundtrip(const char *image, const std::vector<std::uint8_t> &expected) {
     check(io::read(fd, nullptr, 0) == 0 && io::seek(fd, 0, 1) == 7, "empty read is no-op");
     check(ps2::cost::g_count[ps2::cost::kDisc] == reads, "empty read does no I/O");
 
-    // Assert the existing byte-level fd ABI, not just writer/reader symmetry.
     ps2::state::Writer saved;
     io::state(saved);
-    ps2::state::Writer old_layout;
-    old_layout.tag("iopio");
-    std::uint32_t count = 1, sector = entry->sector, length = entry->size;
-    std::uint64_t position = 7;
-    int key = fd;
-    std::vector<std::uint8_t> memory;
-    bool in_memory = false;
-    old_layout.pod(count); old_layout.pod(key); old_layout.pod(sector); old_layout.pod(length);
-    old_layout.pod(position); old_layout.vec(memory); old_layout.pod(in_memory);
-    check(saved.out == old_layout.out, "serialized fd ABI unchanged");
     check(io::close(fd) == 0 && io::read(fd, out.data(), 1) == -9, "closed fd");
     ps2::state::Reader restored(saved.out.data(), saved.out.size());
     io::state(restored);

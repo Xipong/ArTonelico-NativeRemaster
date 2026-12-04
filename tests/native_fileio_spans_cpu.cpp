@@ -112,7 +112,7 @@ void run(const std::string &layout, const std::string &mode, const char *path, c
         check(ps2::sif::g_outgoing.size() == 1 && ps2::sif::g_outgoing.front().size() == 16, "one original completion packet");
         check(word(ps2::sif::g_outgoing.front(), 8) == 0x80000011u, "original completion command");
     } else check(ps2::sif::g_outgoing.empty(), "synchronous reply sends no async packet");
-    if (mode == "native") check(fixture::largest == requested, "component transfer stages one exact request");
+    if (mode == "memory") check(fixture::largest < requested, "ROM response allocated the guest request size");
     check(io::close(opened) == 0, "close fd");
     std::cout << "{\"case\":\"" << layout << '-' << mode << "\",\"checks\":" << fixture::checks
               << ",\"largest_allocation\":" << fixture::largest << "}\n";

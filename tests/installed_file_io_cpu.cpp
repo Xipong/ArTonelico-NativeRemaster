@@ -61,7 +61,7 @@ int main(int argc, char **argv) {
         assert(io::read(fd, out.data(), out.size()) == 0);
         assert(io::seek(fd, -7, 2) == static_cast<std::int64_t>(size - 7));
         int published = 0;
-        assert(io::read_native(fd, std::numeric_limits<std::uint32_t>::max(), [&](auto at, auto *data, auto n) {
+        assert(io::read_to(fd, std::numeric_limits<std::uint32_t>::max(), [&](auto at, auto *data, auto n) {
             assert(at == 0 && n == 7 && std::ranges::equal(std::span(data, n), reference(part, n, size - 7)));
             ++published;
         }) == 7);
@@ -74,9 +74,6 @@ int main(int argc, char **argv) {
         io::state(reader);
         assert(io::read(fd, out.data(), out.size()) == 7);
         assert(std::ranges::equal(std::span(out).first(7), reference(part, 7, size - 7)));
-        auto wrong = *file;
-        ++wrong.size;
-        rejects([&] { disc::restore_file(wrong); });
         rejects([&] { disc::read_native_file(*file, size - 1, out.data(), 2); });
         assert(io::close(fd) == 0);
     };
@@ -120,7 +117,7 @@ int main(int argc, char **argv) {
         // partial archive read. The old descriptor and position stay put.
         const int fd = io::open("cdrom0:RPK.BIN", 1);
         fs::resize_file(root / "assets/RPK.BIN", 8);
-        rejects([&] { io::read_native(fd, 64, [](auto, auto *, auto) { assert(false); }); });
+        rejects([&] { io::read_to(fd, 64, [](auto, auto *, auto) { assert(false); }); });
         assert(io::seek(fd, 0, 1) == 0 && io::close(fd) == 0);
     }
     disc::close();

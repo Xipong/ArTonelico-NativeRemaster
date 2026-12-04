@@ -1097,18 +1097,10 @@ void fileio_reply(std::uint32_t args, std::uint32_t command, const std::vector<s
 
 int fileio_read_to_ee(int fd, std::uint32_t dst, std::uint32_t size) {
     const auto at = dst & (kRamSize - 1);
-    const auto native = iop::io::read_native(fd, size,
+    return iop::io::read_to(fd, size,
         [at](std::size_t offset, const std::uint8_t *data, std::size_t n) {
             copy_to_ram(at + offset, data, n);
         });
-    int n = 0;
-    if (native) n = *native;
-    else {
-        std::vector<std::uint8_t> buffer(size);
-        n = iop::io::read(fd, buffer.data(), size);
-        if (n > 0) copy_to_ram(at, buffer.data(), static_cast<std::size_t>(n));
-    }
-    return n;
 }
 
 bool fileio_async(std::uint32_t method, std::uint32_t args, std::uint32_t, std::uint32_t ret, std::uint32_t) {

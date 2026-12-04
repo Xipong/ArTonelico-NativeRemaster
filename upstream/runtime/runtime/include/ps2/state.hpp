@@ -65,8 +65,8 @@ public:
         return v;
     }
 
-    void str(std::string &s) {
-        const std::uint32_t n = count(s.size());
+    void str(std::string &s, std::uint32_t limit = UINT32_MAX) {
+        const std::uint32_t n = count(s.size(), limit);
         if (loading()) { require_bytes(n); s.resize(n); }
         bytes(s.data(), n);
     }

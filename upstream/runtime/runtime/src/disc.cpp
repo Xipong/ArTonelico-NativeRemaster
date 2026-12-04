@@ -24,7 +24,6 @@ namespace {
 std::shared_ptr<at1::data::Layout> g_native_layout;
 std::map<std::string, Entry> g_index;
 std::map<std::string, Entry, std::less<>> g_files;
-std::map<std::uint32_t, Entry> g_file_extents;
 // In logical order, but each entry selects one validated, held named file.
 std::set<std::size_t> g_movie_components;
 std::uint64_t g_mount = 0;
@@ -103,7 +102,6 @@ void index_components(const at1::data::Layout &layout) {
                          false, ordinal, g_mount};
         if (!g_files.emplace(name, file).second)
             throw std::runtime_error("duplicate installed guest file: " + name);
-        g_file_extents.emplace(file.sector, file);
         if (retail && name.starts_with("MOVIE/") && name.ends_with(".SFD"))
             g_movie_components.insert(ordinal);
         for (auto slash = name.rfind('/'); slash != std::string::npos; slash = name.rfind('/')) {
@@ -135,7 +133,6 @@ void close() {
     at1_encounter_hud::bind_installed();
     g_index.clear();
     g_files.clear();
-    g_file_extents.clear();
     g_movie_components.clear();
 }
 
@@ -322,13 +319,6 @@ void read_native_file(const Entry &file, std::uint64_t offset, std::size_t size,
     StagedRead bytes(size);
     read_native_file(file, offset, bytes.get(), size);
     if (size) sink(0, bytes.get(), size);
-}
-
-Entry restore_file(Entry saved) {
-    const auto it = g_file_extents.find(saved.sector);
-    if (it == g_file_extents.end() || it->second.size != saved.size)
-        throw std::runtime_error("[disc] saved file does not identify an installed component");
-    return it->second;
 }
 
 namespace {
