@@ -431,7 +431,7 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
         const auto is_rpk = [&](std::size_t i) {
             const auto &row = rows[i];
             const auto start = start_at(i);
-            return candidate->retail_index && installed_rpk::matches_component(row.name, start, row.end - start, row.sha);
+            return installed_rpk::matches_component(row.name, start, row.end - start, row.sha);
         };
         const auto is_stream = [&](std::size_t i) {
             const auto &row = rows[i];
@@ -444,7 +444,7 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
                 if (is_rpk(i)) {
                     auto pinned = std::make_shared<SafeRoot>(path.parent_path() / fs::path(installed_rpk::physical_path));
                     auto open = [pinned](std::string_view name) { return pinned->file(fs::path(name)); };
-                    candidate->named_bank = std::make_unique<installed_rpk::Bank<Handle>>(open, rpk_file_info, read_file);
+                    candidate->named_bank = std::make_unique<installed_rpk::Bank<Handle>>(root.file("boot.elf"), open, rpk_file_info, read_file);
                     return {row.end, std::string(row.name), Handle(invalid_handle)};
                 }
                 bool directory = false;

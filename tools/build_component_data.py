@@ -403,13 +403,11 @@ def _validate(root):
     rpk_extent = next((row for row, rec in zip(layout, inventory)
                        if rpk.matches_component(row.path, row.offset, row.size, rec['sha256'])), None)
     banks = {}
-    for extent, prefix, module, bank_type in (
-        (stream_extent, streams.COMPONENT_PATH, streams, streams.InstalledStream),
-        (rpk_extent, rpk.PHYSICAL_PATH, rpk, rpk.InstalledRpk),
-    ):
-        if extent is not None:
-            sidecar = f'{prefix}/{module.COMPAT_FILE}'
-            banks[extent] = prefix, bank_type(metadata(sidecar, module.COMPAT_BYTES))
+    if rpk_extent is not None:
+        banks[rpk_extent] = rpk.PHYSICAL_PATH, rpk.InstalledRpk(metadata('boot.elf', rpk.ELF_BYTES))
+    if stream_extent is not None:
+        sidecar = f'{streams.COMPONENT_PATH}/{streams.COMPAT_FILE}'
+        banks[stream_extent] = streams.COMPONENT_PATH, streams.InstalledStream(metadata(sidecar, streams.COMPAT_BYTES))
     virtual_paths = {row.path for row in banks}
     paths = [r['path'] for r in inventory if r['path'] not in virtual_paths]
     for prefix, bank in banks.values():

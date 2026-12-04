@@ -1656,10 +1656,16 @@ def verify_component_game_data(archive, manifest, record, data_names, launcher):
             if split_names:
                 if tool not in tools or reader not in producers or member in data_names or not matches:
                     fail(f'component game-data archive split {label} binding mismatch')
-                compat = prefix + helper.COMPAT_FILE
-                if compat not in split_names or archive.getinfo(compat).file_size != helper.COMPAT_BYTES:
-                    fail(f'component game-data archive split {label} complement missing or wrong size')
-                bank = bank_type(archive.read(compat))
+                if helper is rpk:
+                    boot = 'game-data/boot.elf'
+                    if archive.getinfo(boot).file_size != rpk.ELF_BYTES:
+                        fail('component game-data archive split RPK.BIN boot ELF binding mismatch')
+                    bank = bank_type(archive.read(boot))
+                else:
+                    catalog = prefix + helper.COMPAT_FILE
+                    if catalog not in split_names or archive.getinfo(catalog).file_size != helper.COMPAT_BYTES:
+                        fail(f'component game-data archive split {label} complement missing or wrong size')
+                    bank = bank_type(archive.read(catalog))
                 if split_names != {prefix + child for child in bank.files}:
                     fail(f'component game-data archive split {label} inventory mismatch')
                 for child, length in bank.files.items():

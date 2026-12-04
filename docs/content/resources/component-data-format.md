@@ -24,7 +24,7 @@ python3 tools/build_component_data.py --validate /path/to/game-data
 
 | Логический файл | Физическое хранение в `game-data` | Источник истины |
 |---|---|---|
-| `assets/RPK.BIN` | `assets/rpk/` — 2805 файлов под исходными именами из ELF + `rpk.layout.bin` (таблица и байты промежутков). Вложенный FP остаётся FP. | [Разделение и офлайн-проверка](../../../tools/install_rpk_assets.py), [нативный Bank](../../../native/at1_installed_rpk.hpp) |
+| `assets/RPK.BIN` | `assets/rpk/` — 2805 файлов под исходными именами. Таблицу и строки имён движок читает прямо из установленного `boot.elf`. Вложенный FP остаётся FP. | [Разделение и офлайн-проверка](../../../tools/install_rpk_assets.py), [нативный Bank](../../../native/at1_installed_rpk.hpp) |
 | `audio/STREAM/STREAM.AFS` | Одноимённый каталог со 121 исходным ADX + `stream.layout.bin` (заголовок, таблица имён, промежутки и padding). Без WAV, перекодирования и дублирования архива. | [Разделение AFS](../../../tools/install_stream_audio.py), [нативный Bank](../../../native/at1_installed_stream.hpp), [музыкальный пак](../../audio/authoring/music-pack-source-authoring.md) |
 
 И файл-relative, и секторные чтения используют одни и те же данные: гостевые имена, LBA, границы, EOF и привязка дескрипторов сохранения не меняются. В RPK проверяется sidecar; файлы открываются под закреплённым каталогом, с проверкой идентичности и размера, а не с тысячами открытых дескрипторов. Это не снимок изменяемого дерева и не полная проверка payload. Полный архив PLAYER проверяет `python tools/package_port.py --verify PLAYER.zip`; распакованную установку — `--validate` выше.
@@ -33,7 +33,7 @@ python3 tools/build_component_data.py --validate /path/to/game-data
 
 ```sh
 python3 tools/install_rpk_assets.py --source /input/RPK.BIN --elf /input/boot.elf --output /stage/rpk
-python3 tools/install_rpk_assets.py --validate /stage/rpk
+python3 tools/install_rpk_assets.py --validate /stage/rpk --elf /input/boot.elf
 python3 tools/install_stream_audio.py --source /input/STREAM.AFS --output /stage/STREAM.AFS
 python3 tools/install_stream_audio.py --validate /stage/STREAM.AFS
 ```

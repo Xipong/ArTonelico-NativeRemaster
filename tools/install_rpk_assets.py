@@ -27,15 +27,9 @@ ELF_LOAD = (0x1000, 0x100000, 9_938_616)
 COUNT = 2_805
 SECTOR = 2_048
 CHUNK_BYTES = 1 << 20
-MAGIC = b'AT1RPK01\n'
-COMPAT_FILE = 'rpk.layout.bin'
-TABLE_BYTES = 105_250
 GAP_BYTES = 2_182_512
-COMPAT_BYTES = TABLE_BYTES + GAP_BYTES
-COMPAT_SHA256 = 'b738b5a0b108880637301bca08390803ab7ca1d21b91e70a77fdf7211c1aea5d'
 SEGMENT = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}\Z')
 DEVICE = re.compile(r'(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\Z')
-DECIMAL = re.compile(rb'(?:0|[1-9][0-9]{0,9})\Z')
 
 
 def matches_component(path, offset, size, sha256):
@@ -75,7 +69,7 @@ def _check_rows(rows):
         covered += size
     if covered + GAP_BYTES != ARCHIVE_BYTES:
         raise ValueError('wrong RPK gap geometry')
-    _tree([*(name for _, _, name in rows), COMPAT_FILE])
+    _tree(name for _, _, name in rows)
 
 
 def _elf_rows(elf):
@@ -96,23 +90,6 @@ def _elf_rows(elf):
     return rows
 
 
-def _encode_rows(rows):
-    return MAGIC + ''.join(f'{at}\t{size}\t{name}\n' for at, size, name in rows).encode('ascii')
-
-
-def _decode_rows(table):
-    if not table.startswith(MAGIC) or not table.endswith(b'\n'):
-        raise ValueError('bad installed RPK table framing')
-    rows = []
-    for row in table[len(MAGIC):-1].split(b'\n'):
-        at, size, name = row.split(b'\t')
-        if not DECIMAL.fullmatch(at) or not DECIMAL.fullmatch(size):
-            raise ValueError('bad RPK extent decimal')
-        rows.append((int(at), int(size), name.decode('ascii')))
-    _check_rows(rows)
-    return rows
-
-
 def _file_record(path, size, sha):
     return {'path': path, 'size': size, 'sha256': sha}
 
@@ -120,7 +97,7 @@ def _file_record(path, size, sha):
 def _receipt(files):
     return {'format': 'at1-installed-rpk-v1', 'archive_size': ARCHIVE_BYTES,
             'archive_sha256': ARCHIVE_SHA256, 'elf_sha256': ELF_SHA256,
-            'members': COUNT, 'files': files + [_file_record(COMPAT_FILE, COMPAT_BYTES, COMPAT_SHA256)]}
+            'members': COUNT, 'files': files}
 
 
 def _exact(data, count):
@@ -146,35 +123,21 @@ def _copy(read, at, size, archive_hash, logical_hash, write=None):
 
 
 def plan_original(read, elf, output=None, logical_hash=None):
-    """Stream authentic sector-relative slices in logical order, hashing them once.
-
-    read(offset, count) returns exactly count archive-relative bytes (<= 1 MiB).
-    output(name), if supplied, yields a fresh writable binary stream in a private
-    stage which the caller must discard on failure. No output means only the
-    bounded compatibility bytes and slice records are retained for ZIP export.
-    """
+    """Import only files requested by name. Authenticate the original stream during extraction."""
     rows = _elf_rows(elf)
-    compat = bytearray(_encode_rows(rows))
-    if len(compat) != TABLE_BYTES:
-        raise ValueError('wrong retail RPK table size')
     digest = hashlib.sha256()
     files = []
     end = 0
     for at, size, name in rows:
-        _copy(read, end, at - end, digest, logical_hash, compat.extend)
+        _copy(read, end, at - end, digest, logical_hash)
         with (output(name) if output is not None else nullcontext()) as dest:
             sha = _copy(read, at, size, digest, logical_hash, None if dest is None else dest.write)
         files.append(_file_record(name, size, sha) | {'offset': at})
         end = at + size
-    _copy(read, end, ARCHIVE_BYTES - end, digest, logical_hash, compat.extend)
-    if (digest.hexdigest() != ARCHIVE_SHA256 or len(compat) != COMPAT_BYTES
-            or hashlib.sha256(compat).hexdigest() != COMPAT_SHA256):
-        raise ValueError('unsupported retail RPK content or compatibility digest')
-    raw = bytes(compat)
-    if output is not None:
-        with output(COMPAT_FILE) as dest:
-            dest.write(raw)
-    return raw, _receipt(files)
+    _copy(read, end, ARCHIVE_BYTES - end, digest, logical_hash)
+    if digest.hexdigest() != ARCHIVE_SHA256:
+        raise ValueError('unsupported retail RPK content')
+    return _receipt(files)
 
 
 def scan_original(source, elf, output=None, logical_hash=None):
@@ -190,39 +153,35 @@ def scan_original(source, elf, output=None, logical_hash=None):
 
 
 class InstalledRpk:
-    """Shared offline projection for loose and ZIP readers; no member buffering."""
-    def __init__(self, compat):
-        if len(compat) != COMPAT_BYTES or hashlib.sha256(compat).hexdigest() != COMPAT_SHA256:
-            raise ValueError('wrong installed RPK compatibility size or SHA-256')
-        self.compat = compat
-        self.members = tuple(_decode_rows(compat[:TABLE_BYTES]))
-        self.files = {name: size for _, size, name in self.members} | {COMPAT_FILE: COMPAT_BYTES}
+    """File membership and retail order come from the installed game executable."""
+    def __init__(self, elf):
+        self.members = _elf_rows(elf)
+        self.files = {name: size for _, size, name in self.members}
 
     def verify(self, open_member, logical_hash=None):
         digest = hashlib.sha256()
         files = []
-        gap_at = TABLE_BYTES
         end = 0
+        def padding(size):
+            # Retail RPK sector tails are all zero. Feed the independent source
+            # hash without storing tails or exposing container reads to the game.
+            for n in range(0, size, CHUNK_BYTES):
+                zeros = bytes(min(size - n, CHUNK_BYTES))
+                digest.update(zeros)
+                if logical_hash is not None:
+                    logical_hash.update(zeros)
         for at, size, name in self.members:
-            next_gap = gap_at + at - end
-            self._hash_gap(digest, logical_hash, gap_at, next_gap)
-            gap_at, end = next_gap, at + size
+            padding(at - end)
+            end = at + size
             with open_member(name, size) as member:
                 sha = _copy(lambda _, n: member.read(n), 0, size, digest, logical_hash)
                 if member.read(1):
                     raise ValueError(f'installed RPK member grew: {name}')
             files.append(_file_record(name, size, sha) | {'offset': at})
-        self._hash_gap(digest, logical_hash, gap_at, COMPAT_BYTES)
+        padding(ARCHIVE_BYTES - end)
         if digest.hexdigest() != ARCHIVE_SHA256:
             raise ValueError('installed RPK files do not reconstruct the retail archive digest')
         return _receipt(files)
-
-    def _hash_gap(self, digest, logical_hash, at, end):
-        gap = memoryview(self.compat)[at:end]
-        digest.update(gap)
-        if logical_hash is not None:
-            logical_hash.update(gap)
-
 
 def _stamp(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
@@ -286,7 +245,7 @@ def install(source_path, elf_path, destination):
                 os.fsync(dest.fileno())
 
         with source_file(source_path) as source, source_file(elf_path) as elf:
-            _, receipt = scan_original(source, elf.read(ELF_BYTES + 1), output=emit)
+            receipt = scan_original(source, elf.read(ELF_BYTES + 1), output=emit)
         sync_directory(stage, recursive=True)
         if not os.path.samestat(os.stat(stage_name, dir_fd=parent, follow_symlinks=False), os.fstat(stage)):
             raise ValueError('RPK staging identity changed')
@@ -322,12 +281,12 @@ def _check_roster(root, tree):
                 os.close(child)
 
 
-def validate(path):
+def validate(path, elf_path):
     from asset_filesystem import directory_fd, regular_at
     root = directory_fd(path)
     try:
-        with regular_at(root, COMPAT_FILE) as stream:
-            bank = InstalledRpk(stream.read(COMPAT_BYTES + 1))
+        with elf_path.open('rb') as stream:
+            bank = InstalledRpk(stream.read(ELF_BYTES + 1))
         _check_roster(root, _tree(bank.files))
 
         @contextmanager
@@ -350,14 +309,13 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--source', type=Path, help='read-only retail RPK.BIN')
     mode.add_argument('--validate', type=Path, help='verify a split RPK directory offline')
-    parser.add_argument('--elf', type=Path, help='matching read-only retail boot ELF')
+    parser.add_argument('--elf', required=True, type=Path, help='matching read-only retail boot ELF')
     parser.add_argument('--output', type=Path, help='new RPK directory in an existing parent')
     args = parser.parse_args(argv)
-    if (args.source is not None and (args.elf is None or args.output is None)) or (
-            args.validate is not None and (args.elf is not None or args.output is not None)):
-        parser.error('--elf and --output are required with --source and forbidden with --validate')
+    if (args.output is None) == (args.source is not None):
+        parser.error('--output is required with --source')
     try:
-        result = validate(args.validate) if args.validate is not None else install(args.source, args.elf, args.output)
+        result = validate(args.validate, args.elf) if args.validate is not None else install(args.source, args.elf, args.output)
     except (OSError, ValueError) as exc:
         parser.exit(2, f'installed RPK: {exc}\n')
     print(json.dumps(result, indent=2))

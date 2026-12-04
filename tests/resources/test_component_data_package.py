@@ -348,10 +348,10 @@ def test_player_exports_both_virtual_extents_and_verifies_rpk(component, disc, m
     monkeypatch.setattr(port, 'installed_stream_helper', lambda: streams)
     monkeypatch.setattr(port, 'installed_rpk_helper', lambda: rpk)
     monkeypatch.setattr(port, 'component_disc_identity', lambda: (cd.ISO_BYTES, cd.ISO_SHA256))
-    _, raw, members, compat, _ = importer_fixture.invented_rpk(disc[2]['boot.elf'][1][:96])
+    _, raw, members, _ = importer_fixture.invented_rpk(disc[2]['boot.elf'][1][:96])
     original_rpk = 'game-data/' + rpk.COMPONENT_PATH
     prefix = 'game-data/' + rpk.PHYSICAL_PATH + '/'
-    expected = {prefix + name: body for name, body in (members | {rpk.COMPAT_FILE: compat}).items()}
+    expected = {prefix + name: body for name, body in members.items()}
     first = prefix + 'Event/open.evd'
     absent = {original_rpk, 'game-data/' + streams.COMPONENT_PATH}
     source_member = data / rpk.PHYSICAL_PATH / "Event/open.evd"
@@ -403,7 +403,6 @@ def test_player_exports_both_virtual_extents_and_verifies_rpk(component, disc, m
         ({original_rpk: raw, **dict.fromkeys(expected)}, 'must ship split RPK.BIN'),
         ({first: None}, 'split RPK.BIN inventory mismatch'),
         ({prefix + 'foreign.bin': b'extra'}, 'split RPK.BIN inventory mismatch'),
-        ({prefix + rpk.COMPAT_FILE: b'!' + compat[1:]}, 'compatibility size or SHA-256'),
         ({first: b'!' + expected[first][1:]}, 'do not reconstruct the retail archive digest'),
         ({'game-data/disc.at1layout': (data / 'disc.at1layout').read_bytes().replace(cd.ISO_SHA256.encode(), b'1' * 64)},
          'split RPK.BIN logical source binding mismatch'),

@@ -77,23 +77,24 @@ void refuses(Run run, const char *why) {
 }
 
 int main(int argc, char **argv) try {
-    check(argc == 4, "usage: native_installed_rpk_cpu original-rpk installed-rpk ranges.tsv");
+    check(argc == 5, "usage: native_installed_rpk_cpu original-rpk installed-rpk ranges.tsv boot.elf");
     struct rlimit limit{};
     check(getrlimit(RLIMIT_NOFILE, &limit) == 0 && limit.rlim_cur >= 32, "need at least 32 file descriptors");
     limit.rlim_cur = 32;
     check(!setrlimit(RLIMIT_NOFILE, &limit), "cannot enforce the descriptor bound");
     const Handle original(open(argv[1], O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
     check(inspect(original).size == rpk::component_bytes, "wrong original RPK size");
+    const Handle boot(open(argv[4], O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
     const Handle tree(open(argv[2], O_RDONLY | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC));
     std::size_t opens = 0;
     const auto opener = [&](std::string_view name) {
         ++opens;
         return open_member(tree.fd(), name);
     };
-    refuses([&] { rpk::Bank<Handle> corrupt(opener, inspect, corrupt_read); }, "corrupt compatibility admitted");
-    check(opens == 1, "member opened before compatibility was authenticated");
-    rpk::Bank<Handle> bank(opener, inspect, read_exact);
-    check(opens == rpk::member_count + 2, "not every member was validated at admission");
+    refuses([&] { rpk::Bank<Handle> corrupt(boot, opener, inspect, corrupt_read); }, "corrupt catalog admitted");
+    check(opens == 0, "member opened before catalog was authenticated");
+    rpk::Bank<Handle> bank(boot, opener, inspect, read_exact);
+    check(opens == rpk::member_count, "not every member was validated at admission");
 
     constexpr auto block_bytes = 1u << 20;
     std::vector<char> actual(block_bytes), expected(block_bytes);
@@ -136,7 +137,7 @@ int main(int argc, char **argv) try {
     }
     refuses([&] { bank.read_member(last, last_size - 1, actual.data(), 1); }, "accepted same-size different inode");
     fs::resize_file(leaf, last_size - 1);
-    refuses([&] { rpk::Bank<Handle> wrong_size(opener, inspect, read_exact); }, "accepted truncated member at admission");
+    refuses([&] { rpk::Bank<Handle> wrong_size(boot, opener, inspect, read_exact); }, "accepted truncated member at admission");
     fs::remove(leaf);
     fs::rename(saved, leaf);
     const auto dir = leaf.parent_path(), saved_dir = fs::path(dir.string() + ".saved");

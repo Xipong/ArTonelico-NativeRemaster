@@ -27,7 +27,6 @@ def sha(data):
 
 class ProjectionTest(unittest.TestCase):
     def setUp(self):
-        self.archive = bytes(i % 251 for i in range(7_000))
         self.rows = ((2_048, 171, 'Event/open.evd'), (4_096, 1_233, 'res/picture/file.lzr'))
         elf = bytearray(256)
         at = 64
@@ -38,18 +37,19 @@ class ProjectionTest(unittest.TestCase):
             elf[at:at + len(raw)] = raw
             at += len(raw)
         self.elf = bytes(elf)
-        table = b'AT1RPK01\n2048\t171\tEvent/open.evd\n4096\t1233\tres/picture/file.lzr\n'
-        self.compat = table + self.archive[:2048] + self.archive[2219:4096] + self.archive[5329:]
+        archive = bytearray(7000)
+        for addr, size, _ in self.rows:
+            archive[addr:addr + size] = bytes(n % 251 for n in range(size))
+        self.archive = bytes(archive)
         self.controls = patch.multiple(
             rpk, ARCHIVE_BYTES=len(self.archive), ARCHIVE_SHA256=sha(self.archive),
             ELF_BYTES=len(elf), ELF_SHA256=sha(elf), ELF_TABLE_OFFSET=0, ELF_LOAD=(0, va, len(elf)),
-            TABLE_BYTES=len(table), GAP_BYTES=len(self.compat) - len(table),
-            COMPAT_BYTES=len(self.compat), COMPAT_SHA256=sha(self.compat), COUNT=len(self.rows), CHUNK_BYTES=751,
+            GAP_BYTES=len(archive) - sum(row[1] for row in self.rows), COUNT=len(self.rows), CHUNK_BYTES=751,
         )
         self.controls.start()
         self.addCleanup(self.controls.stop)
 
-    def test_plan_and_reassemble_nonzero_gaps_and_encoded_members(self):
+    def test_import_and_verify_named_files_against_the_retail_archive(self):
         writes, reads = {}, []
 
         @contextmanager
@@ -71,17 +71,15 @@ class ProjectionTest(unittest.TestCase):
             return self.archive[at:at + size]
 
         logical = hashlib.sha256(b'ISO prefix')
-        compat, receipt = rpk.plan_original(read, self.elf, output, logical)
+        receipt = rpk.plan_original(read, self.elf, output, logical)
         self.assertEqual(sum(reads), len(self.archive))
-        self.assertEqual(compat, self.compat)
         self.assertEqual(logical.hexdigest(), sha(b'ISO prefix' + self.archive))
-        self.assertEqual((compat, receipt), rpk.scan_original(BytesIO(self.archive), self.elf))
+        self.assertEqual(receipt, rpk.scan_original(BytesIO(self.archive), self.elf))
         self.assertEqual(writes, {
             'Event/open.evd': self.archive[2048:2219], 'res/picture/file.lzr': self.archive[4096:5329],
-            'rpk.layout.bin': self.compat,
         })
-        bank = rpk.InstalledRpk(compat)
-        self.assertEqual(bank.members, self.rows)
+        bank = rpk.InstalledRpk(self.elf)
+        self.assertEqual(tuple(bank.members), self.rows)
         self.assertEqual(bank.verify(member), receipt)
         writes['Event/open.evd'] = bytes(171)  # same name and length, different payload
         with self.assertRaisesRegex(ValueError, 'reconstruct'):
@@ -96,8 +94,8 @@ class ProjectionTest(unittest.TestCase):
             rpk.plan_original(lambda at, n: self.archive[at:at + n - 1], self.elf)
         with self.assertRaisesRegex(ValueError, 'retail RPK content'):
             rpk.scan_original(BytesIO(self.archive[:-1] + b'x'), self.elf)
-        with self.assertRaisesRegex(ValueError, 'compatibility.*SHA-256'):
-            rpk.InstalledRpk(self.compat[:-1] + b'x')
+        with self.assertRaisesRegex(ValueError, 'actual boot ELF'):
+            rpk.InstalledRpk(self.elf[:-1])
         for path in ('../file', '/absolute/file', 'x/LPT5.png', 'x\\file', 'x/stem.', 'Event/open.evd/child', 'event/other'):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 rpk._check_rows([self.rows[0], (4096, 1233, path)])
@@ -116,14 +114,14 @@ class ProjectionTest(unittest.TestCase):
                 rpk.install(source, elf, dest)
             self.assertEqual(list(dest.parent.iterdir()), [])
             source.write_bytes(self.archive)
-            self.assertEqual(rpk.install(source, elf, dest), rpk.validate(dest))
+            self.assertEqual(rpk.install(source, elf, dest), rpk.validate(dest, elf))
             with self.assertRaisesRegex(FileExistsError, 'output already exists'):
                 rpk.install(source, elf, dest)
             path = dest / 'Event/open.evd'
             path.rename(tmp / 'elsewhere')
             path.symlink_to(tmp / 'elsewhere')
             with self.assertRaisesRegex(ValueError, 'not a regular file'):
-                rpk.validate(dest)
+                rpk.validate(dest, elf)
 
 
 @pytest.fixture(scope='module')
@@ -170,10 +168,10 @@ class RetailNativeDifferential(unittest.TestCase):
             self.assertEqual(receipt['archive_size'], 1_366_632_448)
             files = {p.relative_to(dest).as_posix(): p.stat().st_size for p in dest.rglob('*') if p.is_file()}
             self.assertEqual(files, {row['path']: row['size'] for row in receipt['files']})
-            self.assertEqual(sum(files.values()), 1_366_632_448 + 105_250)
+            self.assertEqual(sum(files.values()), 1_366_632_448 - 2_182_512)
             self.assertFalse((tmp / rpk.COMPONENT_PATH).exists())
             ranges = tmp / 'ranges.tsv'
             ranges.write_text(''.join(f"{row['offset']}\t{row['size']}\t{row['path']}\n"
                                       for row in receipt['files'] if 'offset' in row), encoding='ascii')
-            subprocess.run([fixture, archive, dest, ranges], check=True, timeout=120)
+            subprocess.run([fixture, archive, dest, ranges, elf], check=True, timeout=120)
         self.assertEqual(before, {p: rpk._stamp(p.stat()) for p in (archive, elf)})
