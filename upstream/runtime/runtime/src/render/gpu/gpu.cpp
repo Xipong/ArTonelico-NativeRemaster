@@ -2574,7 +2574,10 @@ static bool open_vulkan(const SurfaceTarget *target = nullptr) {
         at1HalSetLogLevel(At1HalLogLevel_Warn);
     }
     g_instance = at1HalCreateInstance(nullptr);
-    if (!g_instance) return false;
+    if (!g_instance) {
+        std::fprintf(stderr, "[gpu] Vulkan instance creation failed\n");
+        return false;
+    }
     const auto give_up = [&] {
         if (g_device) at1HalDeviceRelease(g_device);
         if (g_surface) at1HalSurfaceRelease(g_surface);
@@ -2593,7 +2596,10 @@ static bool open_vulkan(const SurfaceTarget *target = nullptr) {
     descriptor.uncapturedErrorCallbackInfo.callback = on_error;
     descriptor.deviceLostCallbackInfo.callback = on_device_lost;
     g_device = at1HalCreateDevice(g_instance, &descriptor);
-    if (!g_device) return give_up();
+    if (!g_device) {
+        std::fprintf(stderr, "[gpu] Vulkan device creation failed\n");
+        return give_up();
+    }
     auto info = AT1_HAL_DEVICE_INFO_INIT;
     if (at1HalDeviceGetInfo(g_device, &info) != At1HalStatus_Success) return give_up();
     g_vendor_id = info.vendorID;
@@ -2604,7 +2610,7 @@ static bool open_vulkan(const SurfaceTarget *target = nullptr) {
                      int(info.device.length), info.device.data);
         return give_up();
     }
-    std::fprintf(stderr, "[gpu] %.*s (%.*s)%s\n", int(info.device.length), info.device.data,
+    std::fprintf(stderr, "[gpu] Vulkan: %.*s (%.*s)%s\n", int(info.device.length), info.device.data,
                  int(info.description.length), info.description.data, software ? " (software device)" : "");
     if (g_surface) {
         auto caps = AT1_HAL_SURFACE_CAPABILITIES_INIT;
