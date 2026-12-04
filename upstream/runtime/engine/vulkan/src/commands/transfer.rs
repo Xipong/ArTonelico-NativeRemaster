@@ -167,7 +167,7 @@ unsafe fn image_region(
     if !all.contains(aspect) || aspect.as_raw().count_ones() != 1 {
         return Err("Image copy must select a supported single aspect");
     }
-    let (bw, bh, _) = convert::block_info(texture.format);
+    let (bw, bh, _) = convert::block_info(texture.format).ok_or("Unsupported image copy format")?;
     if info.origin.x % bw != 0
         || info.origin.y % bh != 0
         || (extent.width % bw != 0 && info.origin.x + extent.width != width)
@@ -211,7 +211,7 @@ fn copy_layout(
     layout: &At1VkTexelCopyBufferLayout,
     available: u64,
 ) -> Result<u64, &'static str> {
-    let (bw, bh, mut block) = convert::block_info(region.texture.format);
+    let (bw, bh, mut block) = convert::block_info(region.texture.format).ok_or("Unsupported image copy format")?;
     if region.range.aspect_mask == vk::ImageAspectFlags::STENCIL {
         block = 1;
     }

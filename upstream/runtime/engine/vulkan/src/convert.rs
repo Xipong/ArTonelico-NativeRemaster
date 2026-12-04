@@ -2,41 +2,6 @@
 use crate::ffi;
 use ash::vk;
 
-macro_rules! texture_formats {
-    ($($abi:ident => $native:ident),* $(,)?) => {
-        pub(crate) fn format(value: u32) -> Option<vk::Format> {
-            match value { $(ffi::$abi => Some(vk::Format::$native),)* _ => None }
-        }
-        pub(crate) fn format_c(value: vk::Format) -> u32 {
-            match value { $(vk::Format::$native => ffi::$abi,)* _ => ffi::At1VkTextureFormat_Undefined }
-        }
-    };
-}
-texture_formats! {
-    At1VkTextureFormat_R8Unorm => R8_UNORM,
-    At1VkTextureFormat_R8Uint => R8_UINT,
-    At1VkTextureFormat_R16Uint => R16_UINT,
-    At1VkTextureFormat_R16Float => R16_SFLOAT,
-    At1VkTextureFormat_RG8Unorm => R8G8_UNORM,
-    At1VkTextureFormat_R32Uint => R32_UINT,
-    At1VkTextureFormat_RGBA8Unorm => R8G8B8A8_UNORM,
-    At1VkTextureFormat_RGBA8UnormSrgb => R8G8B8A8_SRGB,
-    At1VkTextureFormat_BGRA8Unorm => B8G8R8A8_UNORM,
-    At1VkTextureFormat_BGRA8UnormSrgb => B8G8R8A8_SRGB,
-    At1VkTextureFormat_RG32Float => R32G32_SFLOAT,
-    At1VkTextureFormat_RG32Uint => R32G32_UINT,
-    At1VkTextureFormat_RGBA16Float => R16G16B16A16_SFLOAT,
-    At1VkTextureFormat_RGBA32Float => R32G32B32A32_SFLOAT,
-    At1VkTextureFormat_RGBA32Uint => R32G32B32A32_UINT,
-    At1VkTextureFormat_Depth16Unorm => D16_UNORM,
-    At1VkTextureFormat_Depth24PlusStencil8 => D24_UNORM_S8_UINT,
-    At1VkTextureFormat_Depth32Float => D32_SFLOAT,
-    At1VkTextureFormat_Depth32FloatStencil8 => D32_SFLOAT_S8_UINT,
-    At1VkTextureFormat_BC1RGBAUnorm => BC1_RGBA_UNORM_BLOCK,
-    At1VkTextureFormat_BC2RGBAUnorm => BC2_UNORM_BLOCK,
-    At1VkTextureFormat_BC3RGBAUnorm => BC3_UNORM_BLOCK,
-}
-
 pub(crate) fn aspects(format: vk::Format) -> vk::ImageAspectFlags {
     match format {
         vk::Format::D16_UNORM | vk::Format::D32_SFLOAT => vk::ImageAspectFlags::DEPTH,
@@ -49,8 +14,8 @@ pub(crate) fn aspects(format: vk::Format) -> vk::ImageAspectFlags {
 
 /// Width, height and byte size of one storage block. Depth/stencil copies select
 /// their aspect separately; D32S8's depth plane is a four-byte float.
-pub(crate) fn block_info(format: vk::Format) -> (u32, u32, u32) {
-    match format {
+pub(crate) fn block_info(format: vk::Format) -> Option<(u32, u32, u32)> {
+    Some(match format {
         vk::Format::BC1_RGBA_UNORM_BLOCK => (4, 4, 8),
         vk::Format::BC2_UNORM_BLOCK | vk::Format::BC3_UNORM_BLOCK => (4, 4, 16),
         vk::Format::R8_UNORM | vk::Format::R8_UINT => (1, 1, 1),
@@ -62,8 +27,14 @@ pub(crate) fn block_info(format: vk::Format) -> (u32, u32, u32) {
             (1, 1, 8)
         }
         vk::Format::R32G32B32A32_SFLOAT | vk::Format::R32G32B32A32_UINT => (1, 1, 16),
-        _ => (1, 1, 4),
-    }
+        vk::Format::R32_UINT | vk::Format::R32_SFLOAT
+        | vk::Format::R8G8B8A8_UNORM | vk::Format::R8G8B8A8_SRGB
+        | vk::Format::B8G8R8A8_UNORM | vk::Format::B8G8R8A8_SRGB
+        | vk::Format::D24_UNORM_S8_UINT | vk::Format::D32_SFLOAT
+        | vk::Format::D32_SFLOAT_S8_UINT => (1, 1, 4),
+        vk::Format::R32G32B32_SFLOAT => (1, 1, 12),
+        _ => return None,
+    })
 }
 
 pub(crate) fn compare(value: u32) -> vk::CompareOp {
@@ -189,14 +160,4 @@ pub(crate) fn stencil_face(
         .compare_op(compare(value.compare))
         .compare_mask(read)
         .write_mask(write)
-}
-pub(crate) fn vertex_format(value: u32) -> Option<vk::Format> {
-    Some(match value {
-        ffi::At1VkVertexFormat_Float32 => vk::Format::R32_SFLOAT,
-        ffi::At1VkVertexFormat_Float32x2 => vk::Format::R32G32_SFLOAT,
-        ffi::At1VkVertexFormat_Float32x3 => vk::Format::R32G32B32_SFLOAT,
-        ffi::At1VkVertexFormat_Float32x4 => vk::Format::R32G32B32A32_SFLOAT,
-        ffi::At1VkVertexFormat_Uint32 => vk::Format::R32_UINT,
-        _ => return None,
-    })
 }

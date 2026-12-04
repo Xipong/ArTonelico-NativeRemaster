@@ -59,7 +59,7 @@ struct Colors{@location(0) @blend_src(0) color:vec4f,@location(0) @blend_src(1) 
     auto result=at1VkCompileShader(device,&d);assert(result);return result;
 }
 At1VkRenderPipeline pipeline(At1VkShaderModule module,bool dual,int stencil_mode=0,bool constant_blend=false,bool specialize=false,unsigned vertex_slot=0){
-    auto attribute=AT1_VK_VERTEX_ATTRIBUTE_INIT;attribute.format=At1VkVertexFormat_Float32x2;
+    auto attribute=AT1_VK_VERTEX_ATTRIBUTE_INIT;attribute.format=At1VkTextureFormat_RG32Float;
     std::array<At1VkVertexBufferLayout,2> vertices{AT1_VK_VERTEX_BUFFER_LAYOUT_INIT,AT1_VK_VERTEX_BUFFER_LAYOUT_INIT};
     assert(vertex_slot<vertices.size());
     vertices[vertex_slot].arrayStride=2*sizeof(float);vertices[vertex_slot].attributeCount=1;vertices[vertex_slot].attributes=&attribute;

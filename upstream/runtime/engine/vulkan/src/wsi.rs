@@ -121,7 +121,6 @@ struct SwapchainGeneration {
     _surface: Arc<NativeSurface>,
     extent: vk::Extent2D,
     format: vk::Format,
-    format_c: u32,
     usage: u32,
     images: Vec<vk::Image>,
     views: Vec<vk::ImageView>,
@@ -540,7 +539,7 @@ impl SwapchainGeneration {
         let modes = loader
             .get_physical_device_surface_present_modes(physical, surface.raw)
             .map_err(|error| error.to_string())?;
-        let format = convert::format(config.format).ok_or("unsupported surface texture format")?;
+        let format = vk::Format::from_raw(config.format as i32);
         if !srgb_formats(&formats).contains(&config.format) {
             return Err("surface format is unavailable in the sRGB nonlinear color space".into());
         }
@@ -623,7 +622,6 @@ impl SwapchainGeneration {
             _surface: surface.native.clone(),
             extent,
             format,
-            format_c: config.format,
             usage: config.usage,
             images: Vec::new(),
             views: Vec::new(),
@@ -946,11 +944,8 @@ fn srgb_formats(formats: &[vk::SurfaceFormatKHR]) -> Vec<u32> {
                 At1VkTextureFormat_RGBA8Unorm,
                 At1VkTextureFormat_RGBA8UnormSrgb,
             ]);
-        } else {
-            let format = convert::format_c(entry.format);
-            if format != At1VkTextureFormat_Undefined {
-                result.push(format);
-            }
+        } else if convert::block_info(entry.format).is_some() {
+            result.push(entry.format.as_raw() as u32);
         }
     }
     result.sort_unstable();
@@ -1423,7 +1418,6 @@ pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
                 },
                 mip_count: 1,
                 format: generation.format,
-                format_c: generation.format_c,
                 usage: generation.usage,
                 view: generation.views.get(image as usize).copied(),
                 boundary: resources::surface_boundary(generation.usage),

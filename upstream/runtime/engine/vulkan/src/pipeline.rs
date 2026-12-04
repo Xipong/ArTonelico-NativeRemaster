@@ -1207,11 +1207,19 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                     {
                         return Err("duplicate vertex attribute location".into());
                     }
+                    let format = vk::Format::from_raw(attribute.format as i32);
+                    if convert::block_info(format).is_none() {
+                        return Err("unsupported vertex attribute format".into());
+                    }
+                    let features = device.adapter.instance.raw
+                        .get_physical_device_format_properties(device.adapter.raw, format);
+                    if !features.buffer_features.contains(vk::FormatFeatureFlags::VERTEX_BUFFER) {
+                        return Err("format is unavailable for vertex input".into());
+                    }
                     attributes.push(vk::VertexInputAttributeDescription {
                         location: attribute.shaderLocation,
                         binding: slot as u32,
-                        format: convert::vertex_format(attribute.format)
-                            .ok_or("unsupported vertex attribute format")?,
+                        format,
                         offset: u32::try_from(attribute.offset)
                             .map_err(|_| "vertex attribute offset overflow")?,
                     });
@@ -1254,10 +1262,10 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                         color_formats.push(vk::Format::UNDEFINED);
                         blend_attachments.push(vk::PipelineColorBlendAttachmentState::default());
                     } else {
-                        let format = convert::format(target.format)
-                            .ok_or("unsupported color attachment format")?;
-                        if convert::aspects(format) != vk::ImageAspectFlags::COLOR {
-                            return Err("color target uses a depth format".into());
+                        let format = vk::Format::from_raw(target.format as i32);
+                        if convert::block_info(format).is_none()
+                            || convert::aspects(format) != vk::ImageAspectFlags::COLOR {
+                            return Err("unsupported color attachment format".into());
                         }
                         color_formats.push(format);
                         blend_attachments.push(convert::color_blend(target));
@@ -1284,8 +1292,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
             let mut depth_state = vk::PipelineDepthStencilStateCreateInfo::default();
             let (mut depth_format, mut stencil_format) = (None, vk::Format::UNDEFINED);
             if let Some(depth) = desc.depthStencil.as_ref() {
-                let format =
-                    convert::format(depth.format).ok_or("unsupported depth/stencil format")?;
+                let format = vk::Format::from_raw(depth.format as i32);
                 let aspects = convert::aspects(format);
                 if !aspects.contains(vk::ImageAspectFlags::DEPTH) {
                     return Err("depth target uses a color format".into());

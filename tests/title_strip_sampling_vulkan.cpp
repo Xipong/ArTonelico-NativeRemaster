@@ -46,9 +46,9 @@ struct Probe {
             at1VkCompileShader(gpu.device.get(), &source_desc));
         require(bool(module), "compile shipping scene shader");
 
-        constexpr std::array<At1VkVertexFormat, 6> formats{
-            At1VkVertexFormat_Float32x2, At1VkVertexFormat_Float32, At1VkVertexFormat_Float32x4,
-            At1VkVertexFormat_Float32x3, At1VkVertexFormat_Float32, At1VkVertexFormat_Uint32,
+        constexpr std::array<At1VkTextureFormat, 6> formats{
+            At1VkTextureFormat_RG32Float, At1VkTextureFormat_R32Float, At1VkTextureFormat_RGBA32Float,
+            At1VkTextureFormat_RGB32Float, At1VkTextureFormat_R32Float, At1VkTextureFormat_R32Uint,
         };
         constexpr std::array offsets{
             offsetof(Vertex,x), offsetof(Vertex,z), offsetof(Vertex,r),

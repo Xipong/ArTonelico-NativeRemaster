@@ -75,8 +75,8 @@ int main(int argc, char **argv) try {
     At1VkPipelineLayoutDescriptor pld = AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT; pld.pushConstantBytes=AT1_VK_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t); pld.descriptorSetLayoutCount = 1; pld.descriptorSetLayouts = &layout;
     auto pl = at1VkDeviceCreatePipelineLayout(d, &pld);
     At1VkVertexAttribute attrs[6];
-    const At1VkVertexFormat formats[]{At1VkVertexFormat_Float32x2,At1VkVertexFormat_Float32,At1VkVertexFormat_Float32x4,
-                                    At1VkVertexFormat_Float32x3,At1VkVertexFormat_Float32,At1VkVertexFormat_Uint32};
+    const At1VkTextureFormat formats[]{At1VkTextureFormat_RG32Float,At1VkTextureFormat_R32Float,At1VkTextureFormat_RGBA32Float,
+                                    At1VkTextureFormat_RGB32Float,At1VkTextureFormat_R32Float,At1VkTextureFormat_R32Uint};
     const unsigned offsets[]{0,8,12,28,40,44};
     for (unsigned i=0; i<6; ++i) {
         attrs[i] = AT1_VK_VERTEX_ATTRIBUTE_INIT; attrs[i].format = formats[i]; attrs[i].offset = offsets[i]; attrs[i].shaderLocation = i;

@@ -342,44 +342,34 @@ typedef enum At1VkTextureAspect {
 
 } At1VkTextureAspect;
 
+/* VkFormat values shared by image resources and vertex attributes. */
 typedef enum At1VkTextureFormat {
-    At1VkTextureFormat_Undefined = 0x00000000,
-    At1VkTextureFormat_R8Unorm = 0x00000001,
-    At1VkTextureFormat_R8Uint = 0x00000003,
-    At1VkTextureFormat_R16Uint = 0x00000007,
-    At1VkTextureFormat_R16Float = 0x00000009,
-    At1VkTextureFormat_RG8Unorm = 0x0000000A,
-    At1VkTextureFormat_R32Uint = 0x0000000F,
-    At1VkTextureFormat_RGBA8Unorm = 0x00000016,
-    At1VkTextureFormat_RGBA8UnormSrgb = 0x00000017,
-    At1VkTextureFormat_BGRA8Unorm = 0x0000001B,
-    At1VkTextureFormat_BGRA8UnormSrgb = 0x0000001C,
-    At1VkTextureFormat_RG32Float = 0x00000021,
-    At1VkTextureFormat_RG32Uint = 0x00000022,
-    At1VkTextureFormat_RGBA16Float = 0x00000028,
-    At1VkTextureFormat_RGBA32Float = 0x00000029,
-    At1VkTextureFormat_RGBA32Uint = 0x0000002A,
-    At1VkTextureFormat_Depth16Unorm = 0x0000002D,
-    At1VkTextureFormat_Depth24PlusStencil8 = 0x0000002F,
-    At1VkTextureFormat_Depth32Float = 0x00000030,
-    At1VkTextureFormat_Depth32FloatStencil8 = 0x00000031,
-    At1VkTextureFormat_BC1RGBAUnorm = 0x00000032,
-    At1VkTextureFormat_BC2RGBAUnorm = 0x00000034,
-    At1VkTextureFormat_BC3RGBAUnorm = 0x00000036,
-
+    At1VkTextureFormat_Undefined = 0,
+    At1VkTextureFormat_R8Unorm = 9,
+    At1VkTextureFormat_R8Uint = 13,
+    At1VkTextureFormat_RG8Unorm = 16,
+    At1VkTextureFormat_RGBA8Unorm = 37,
+    At1VkTextureFormat_RGBA8UnormSrgb = 43,
+    At1VkTextureFormat_BGRA8Unorm = 44,
+    At1VkTextureFormat_BGRA8UnormSrgb = 50,
+    At1VkTextureFormat_R16Uint = 74,
+    At1VkTextureFormat_R16Float = 76,
+    At1VkTextureFormat_RGBA16Float = 97,
+    At1VkTextureFormat_R32Uint = 98,
+    At1VkTextureFormat_R32Float = 100,
+    At1VkTextureFormat_RG32Uint = 101,
+    At1VkTextureFormat_RG32Float = 103,
+    At1VkTextureFormat_RGB32Float = 106,
+    At1VkTextureFormat_RGBA32Uint = 107,
+    At1VkTextureFormat_RGBA32Float = 109,
+    At1VkTextureFormat_Depth16Unorm = 124,
+    At1VkTextureFormat_Depth32Float = 126,
+    At1VkTextureFormat_Depth24PlusStencil8 = 129,
+    At1VkTextureFormat_Depth32FloatStencil8 = 130,
+    At1VkTextureFormat_BC1RGBAUnorm = 133,
+    At1VkTextureFormat_BC2RGBAUnorm = 135,
+    At1VkTextureFormat_BC3RGBAUnorm = 137,
 } At1VkTextureFormat;
-
-
-
-
-typedef enum At1VkVertexFormat {
-    At1VkVertexFormat_Float32 = 0x0000001C,
-    At1VkVertexFormat_Float32x2 = 0x0000001D,
-    At1VkVertexFormat_Float32x3 = 0x0000001E,
-    At1VkVertexFormat_Float32x4 = 0x0000001F,
-    At1VkVertexFormat_Uint32 = 0x00000020,
-
-} At1VkVertexFormat;
 
 typedef enum At1VkVertexStepMode {
     At1VkVertexStepMode_Undefined = 0x00000000,
@@ -731,13 +721,13 @@ typedef struct At1VkTexelCopyBufferLayout {
 })
 
 typedef struct At1VkVertexAttribute {
-    At1VkVertexFormat format;
+    At1VkTextureFormat format;
     uint64_t offset;
     uint32_t shaderLocation;
 } At1VkVertexAttribute;
 
 #define AT1_VK_VERTEX_ATTRIBUTE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkVertexAttribute, { \
-    AT1_VK_ENUM_ZERO_INIT(At1VkVertexFormat) AT1_VK_COMMA \
+    AT1_VK_ENUM_ZERO_INIT(At1VkTextureFormat) AT1_VK_COMMA \
     0 AT1_VK_COMMA \
     0 AT1_VK_COMMA \
 })

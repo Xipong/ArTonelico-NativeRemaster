@@ -142,7 +142,6 @@ pub(crate) struct Texture {
     pub size: vk::Extent3D,
     pub mip_count: u32,
     pub format: vk::Format,
-    pub format_c: u32,
     pub usage: u32,
     pub(super) view: Option<vk::ImageView>,
     pub boundary: TextureState,
@@ -580,8 +579,8 @@ unsafe fn create_texture(
     if device.lost.load(Ordering::Acquire) {
         return Err("image creation on a lost device".into());
     }
-    let format = convert::format(d.format).ok_or("unsupported texture format")?;
-    let (block_width, _, _) = convert::block_info(format);
+    let format = vk::Format::from_raw(d.format as i32);
+    let (block_width, _, _) = convert::block_info(format).ok_or("unsupported texture format")?;
     if block_width > 1 && !device.has_feature(At1VkFeatureName_TextureCompressionBC) {
         return Err("BC texture compression is unavailable".into());
     }
@@ -697,7 +696,6 @@ unsafe fn create_texture(
         size,
         mip_count: d.mipLevelCount,
         format,
-        format_c: d.format,
         usage,
         view: None,
         boundary: image_read_scope(usage, aspects),
@@ -872,5 +870,5 @@ pub unsafe extern "C" fn at1VkTextureGetUsage(h: At1VkTexture) -> At1VkTextureUs
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkTextureGetFormat(h: At1VkTexture) -> At1VkTextureFormat {
-    ref_handle::<Texture, _>(h).format_c
+    ref_handle::<Texture, _>(h).format.as_raw() as u32
 }

@@ -306,8 +306,8 @@ At1VkRenderPipeline pipeline(At1VkDevice device, At1VkShaderModule module,
     fragment.targetCount = paired_depth ? 2 : 1;
     fragment.targets = colors;
 
-    const std::array formats{At1VkVertexFormat_Float32x3, At1VkVertexFormat_Float32x2,
-                             At1VkVertexFormat_Float32x4, At1VkVertexFormat_Float32};
+    const std::array formats{At1VkTextureFormat_RGB32Float, At1VkTextureFormat_RG32Float,
+                             At1VkTextureFormat_RGBA32Float, At1VkTextureFormat_R32Float};
     const std::array offsets{offsetof(Vertex,x), offsetof(Vertex,u), offsetof(Vertex,r), offsetof(Vertex,w)};
     At1VkVertexAttribute attributes[4];
     for (unsigned i = 0; i < formats.size(); ++i) {

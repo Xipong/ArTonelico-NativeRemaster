@@ -859,7 +859,7 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
                                   FieldPipeline field = FieldPipeline::none,WorldPath path=WorldPath::none) {
     const bool world=path!=WorldPath::none;
     At1VkVertexAttribute attrs[6] = {};
-    const At1VkVertexFormat formats[6] = {At1VkVertexFormat_Float32x2, At1VkVertexFormat_Float32, At1VkVertexFormat_Float32x4, At1VkVertexFormat_Float32x3, At1VkVertexFormat_Float32, At1VkVertexFormat_Uint32};
+    const At1VkTextureFormat formats[6] = {At1VkTextureFormat_RG32Float, At1VkTextureFormat_R32Float, At1VkTextureFormat_RGBA32Float, At1VkTextureFormat_RGB32Float, At1VkTextureFormat_R32Float, At1VkTextureFormat_R32Uint};
     const std::uint64_t offsets[6] = {0, 8, 12, 28, 40, 44};
     for (int i = 0; i < 6; ++i) {
         attrs[i] = AT1_VK_VERTEX_ATTRIBUTE_INIT;
@@ -873,7 +873,7 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
     vbl.attributeCount = 6;
     vbl.attributes = attrs;
     auto world_index=AT1_VK_VERTEX_ATTRIBUTE_INIT;
-    world_index.format=At1VkVertexFormat_Uint32;world_index.shaderLocation=0;
+    world_index.format=At1VkTextureFormat_R32Uint;world_index.shaderLocation=0;
     if(world) {vbl.arrayStride=sizeof(std::uint32_t);vbl.attributeCount=1;vbl.attributes=&world_index;}
     At1VkBlendState bs = AT1_VK_BLEND_STATE_INIT;
     bs.color.operation = l.op == 0 ? At1VkBlendOperation_Add : l.op == 1 ? At1VkBlendOperation_Subtract : At1VkBlendOperation_ReverseSubtract;
@@ -1079,7 +1079,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     fragment.targetCount=1;fragment.targets=&color;
 
     auto index=AT1_VK_VERTEX_ATTRIBUTE_INIT;
-    index.format=At1VkVertexFormat_Uint32;index.shaderLocation=0;
+    index.format=At1VkTextureFormat_R32Uint;index.shaderLocation=0;
     auto candidate=index;
     candidate.shaderLocation=1;
     std::array<At1VkVertexBufferLayout,2> vertices{
@@ -3830,7 +3830,7 @@ fn fs_map_ordered(raw: VOut) -> @builtin(frag_depth) f32 {
     const auto module=layout ? at1VkCompileOrderedFragmentShader(ctx.device,&shader,entry) : nullptr;
     if (module) {
         auto attribute=AT1_VK_VERTEX_ATTRIBUTE_INIT;
-        attribute.format=At1VkVertexFormat_Uint32;
+        attribute.format=At1VkTextureFormat_R32Uint;
         auto vertex=AT1_VK_VERTEX_BUFFER_LAYOUT_INIT;
         vertex.arrayStride=sizeof(std::uint32_t);
         vertex.stepMode=At1VkVertexStepMode_Vertex;
