@@ -166,8 +166,7 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
     if sdk is not None:
         sdk = Path(sdk).resolve()
         sdk.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(staged / 'upstream/runtime/engine/vulkan/include', sdk / 'include',
-                        dirs_exist_ok=True)
+        workspace.sync_tree(staged / 'upstream/runtime/engine/vulkan/include', sdk / 'include')
         (sdk / 'lib').mkdir(exist_ok=True)
         for name in (library.name, 'at1_vulkan.dll', 'libat1_vulkan.dll.a',
                      'libat1_vulkan.so', 'libat1_vulkan.dylib'):

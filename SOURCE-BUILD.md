@@ -76,6 +76,7 @@ python3 tools/build_windows.py \
 [`upstream/runtime/engine/vulkan/Cargo.lock`](upstream/runtime/engine/vulkan/Cargo.lock). Игровой C++ обращается к
 нативным командам Vulkan через внутренний интерфейс C++/Rust в
 [`upstream/runtime/engine/vulkan/include/at1/vulkan.h`](upstream/runtime/engine/vulkan/include/at1/vulkan.h).
+Объявления Vulkan API предоставляет закреплённый `ash`; отдельные C/C++ заголовки Khronos для сборки не нужны.
 Loader и устройство должны поддерживать Vulkan 1.3 или новее. Используются
 synchronization2, timeline semaphores, dynamic rendering и maintenance4.
 При доступности выбирается Vulkan 1.4; maintenance5 ускоряет создание pipeline
