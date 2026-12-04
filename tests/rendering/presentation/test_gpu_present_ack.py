@@ -18,7 +18,7 @@ PROJECT = Path(__file__).resolve().parents[3]
 RUNTIME = Path(os.environ.get('AT1_RUNTIME_ROOT', PROJECT / 'upstream/runtime'))
 VULKAN = Path(os.environ.get('AT1_VULKAN_ROOT', PROJECT / 'native/hal'))
 VISUAL_RUNTIME_CASES = ('hz70', 'hz170', 'stall-pause', 'epoch-reset', 'resize', 'resources')
-PRESENTATION_CASES = ('ack', 'acquire-retry', 'replace-unseen', 'surface-outdated', 'surface-lost')
+PRESENTATION_CASES = ('ack', 'acquire-retry', 'replace-unseen', 'surface-outdated', 'surface-lost', 'visual-ownership')
 TERMINAL_CASES = ('lose-on-submit', 'lose-on-present', 'lose-on-acquire', 'lose-on-view',
                   'lose-on-oldest-fence', 'surface-error')
 

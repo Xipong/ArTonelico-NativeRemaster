@@ -1492,10 +1492,13 @@ void publish() {
             source_target=publication->target;
             if (!output->publish(std::move(publication->scene),publication->target))
                 throw std::runtime_error("invalid visual scene publication");
-        } else if (source_target && source_target->color()!=g_scene_texture.texture.color) {
-            // Movie/image surfaces are discrete owners, not guessed world
-            // reconstructions. Their immutable native texture is sampled as is.
-            output->reset();source_target.reset();
+        } else {
+            if (g_scene_texture.texture.requires_visual_scene)
+                throw std::runtime_error("native world surface has no visual owner publication");
+            // A discrete image can replace a world in the very same native
+            // surface. Classification comes from its owner, never color identity.
+            if (output) output->reset();
+            source_target.reset();
         }
     }
 }

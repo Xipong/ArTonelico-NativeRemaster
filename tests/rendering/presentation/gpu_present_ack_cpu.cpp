@@ -328,6 +328,8 @@ private:
 scene::VisualTarget::Lease source_target;
 std::shared_ptr<const World> world;
 std::optional<hw::VisualPublication> staged;
+enum class VisualSource { world, discrete, missing_world };
+VisualSource source_kind=VisualSource::world;
 void stage_scene(std::uint64_t picture) {
     if (!world) world=std::make_shared<World>(generation);
     const auto layout=ps2::renderer::authored_scene::layout.load();
@@ -343,13 +345,15 @@ void stage_scene(std::uint64_t picture) {
     }
     g_scene_texture.texture.color=source_target->color();
     g_scene_texture.texture.generation=source_target->generation();
-    staged=hw::VisualPublication{picture,layout,generation,source_target,world};
+    g_scene_texture.texture.requires_visual_scene=source_kind!=VisualSource::discrete;
+    if(source_kind==VisualSource::world) staged=hw::VisualPublication{picture,layout,generation,source_target,world};
+    else staged.reset();
 }
 }
 namespace ps2::renderer::gpu::hw {
 std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout,std::int64_t game_time_ns) {
-    if (!fake::staged || fake::staged->picture!=picture || fake::staged->layout!=layout ||
-        game_time_ns!=g_picture.publication.time_ns) std::abort();
+    if (game_time_ns!=g_picture.publication.time_ns) std::abort();
+    if (fake::staged && (fake::staged->picture!=picture || fake::staged->layout!=layout)) std::abort();
     return std::exchange(fake::staged,std::nullopt);
 }
 }
@@ -575,6 +579,27 @@ void resources() {
     // Texture release checks in the fake HAL reject both in-flight destruction
     // and reuse before the final queue consumer completes.
 }
+void visual_ownership() {
+    publish(99);check(display()==PictureAdmission::completed,"initial world missing");
+    const auto source_color=g_scene_texture.texture.color;
+    const auto evaluated=fake::evaluations.size();
+    fake::source_kind=fake::VisualSource::discrete;
+    publish(100,game_origin+period);
+    check(g_scene_texture.texture.color==source_color,"fixture failed to reuse the native surface");
+    check(display()==PictureAdmission::completed,"explicit discrete owner did not present");
+    check(fake::evaluations.size()==evaluated,"discrete image retained the previous world scene");
+    fake::source_kind=fake::VisualSource::world;
+    publish(101,game_origin+2*period);
+    check(display()==PictureAdmission::completed && fake::evaluations.size()==evaluated+1,
+          "world publication did not replace the discrete owner");
+    fake::source_kind=fake::VisualSource::missing_world;
+    bool rejected=false;
+    try {publish(102,game_origin+3*period);}
+    catch(const std::runtime_error &error) {
+        rejected=std::string_view(error.what())=="native world surface has no visual owner publication";
+    }
+    check(rejected,"missing required world publication silently retained a stale scene");
+}
 void terminal(std::string_view scenario) {
     publish(99);
     if(scenario=="lose-on-submit")fake::lose_on_submit=true;
@@ -608,6 +633,7 @@ int main(int argc,char **argv) {
         else if(scenario=="epoch-reset")fixture::epoch_reset();
         else if(scenario=="resize")fixture::resize();
         else if(scenario=="resources")fixture::resources();
+        else if(scenario=="visual-ownership")fixture::visual_ownership();
         else fixture::terminal(scenario);
         fixture::cleanup();
         std::printf("visual presentation %.*s: PASS (%d assertions)\n",int(scenario.size()),scenario.data(),int(fake::checks.load()));
