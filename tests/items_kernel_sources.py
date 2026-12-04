@@ -67,7 +67,59 @@ bool presented(ps2::at1_desktop_pointer::Coordinator &co,std::uint64_t frame,
     const auto &image=images[frame%images.size()];
     const auto geometry=image.frame==frame ? image.geometry : desktop_input::GeometryReceipt{};
     if(success)desktop_input::pointer_bridge().shown_scene(0,frame,{},geometry);
-    return co.on_frame_presented(frame,success,aspect,0,{},geometry);
+    return co.on_frame_presented(frame,success,aspect,0,geometry);
 }
 }
 ''' + source
+
+
+WIDE_LIST_KERNEL_SOURCES = ITEMS_KERNEL_SOURCES + (
+    _NATIVE / "at1_text_overlay.cpp",
+    _NATIVE / "at1_texture_labels.cpp",
+)
+
+
+def wide_list_producers(text_stage: Path, elf: Path) -> str:
+    """Extract the cap, fill and strip writers used by the displayed list."""
+    import instrument_screen_ui_units as screen
+    import instrument_texture_residency_units as residency
+    import instrument_widescreen_units as wide
+
+    wide.elf_binding(elf)
+    files = {name: (text_stage / name).read_bytes() for name in wide.COMPOSITION_UNITS}
+    composed, _ = wide.composition_transform(files, True)
+    name = "unit_0005.cpp"
+    retail = elf.read_bytes()
+    sprites = screen.instrument_unit(name, composed[name].decode("ascii"), retail)
+    sprites = residency.instrument_unit(name, sprites, retail)
+    strip = files["unit_0008.cpp"].decode("ascii")
+
+    # The list harness has no caption catalogue or System Menu page. Their real
+    # observers still run at the completed screen draw, with empty bindings.
+    source = r'''
+#include "at1_ui_screen.hpp"
+#include "at1_texture_labels.hpp"
+#include "at1_text_overlay.hpp"
+namespace {
+constexpr ps2::at1_texture_labels::Binding at1_texture_label_binding{};
+constexpr ps2::at1_system_menu::PageBinding at1_system_page_binding{};
+bool accept_list_sprite(ps2::Cpu &, const ps2::screen_source::Draw &draw) {
+    return draw.count == 2 && !draw.material_only &&
+           draw.topology == ps2::scene_source::WorldTopology::rectangle;
+}
+struct ListScreenSink {
+    ps2::screen_source::Submit previous = ps2::screen_source::submit.exchange(accept_list_sprite);
+    ~ListScreenSink() { ps2::screen_source::submit.store(previous); }
+};
+}
+'''
+    for writer, unit, first, end in (
+        ("caps", sprites, 0x1147E8, 0x114A28),
+        ("fill", sprites, 0x114CCC, 0x114F44),
+        ("strip", strip, 0x123BD8, 0x123F40),
+    ):
+        start = unit.index(f"L_{first:08X}:")
+        finish = unit.index(f"L_{end:08X}:", start)
+        source += f"void {writer}(Cpu &c, unsigned depth) {{\nListScreenSink sink;\n"
+        source += unit[start:finish] + "}\n"
+    return source

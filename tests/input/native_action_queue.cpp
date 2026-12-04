@@ -51,6 +51,48 @@ static void verify_dispatch_ownership() {
     assert(game.latch().buttons(1)==(1u<<13));
 }
 
+static void verify_revocation_survives_repoll() {
+    InputDispatcher dispatcher;
+    keymap::Config keys;
+    keys.inputs[keymap::DpadUp] = {10};
+    at1::input::Timeline<> game;
+    InputDispatcher::Sinks sinks{};
+    sinks.game = [&](const auto &event) { game.submit(event); };
+    sinks.reset = [&](Source source, unsigned port) { game.revoke(source, port); };
+
+    dispatcher.set_menu_navigation(keys, true);
+    dispatcher.desktop(keys, 10, true);
+    dispatcher.controller(1, 1u << 13); // confirm
+    dispatcher.dispatch(sinks);
+    auto frame = game.latch();
+    assert(frame.down[0] == at1::input::bit(Action::up));
+    assert(frame.down[1] == at1::input::bit(Action::confirm));
+
+    // Opening the host menu and polling a disconnected controller can both
+    // revoke an owner before the action stream reaches the EE.
+    dispatcher.revoke_gameplay();
+    dispatcher.revoke(Source::controller, 1);
+    dispatcher.dispatch(sinks);
+    frame = game.latch();
+    assert(!frame.down[0] && frame.released[0] == at1::input::bit(Action::up));
+    assert(!frame.down[1] && frame.released[1] == at1::input::bit(Action::confirm));
+    assert(frame.count == 2);
+
+    // A new physical press after the reset must still reach the game.
+    dispatcher.controller(1, 1u << 13);
+    dispatcher.dispatch(sinks);
+    frame = game.latch();
+    assert(frame.down[1] == at1::input::bit(Action::confirm) && frame.count == 1);
+
+    // Overflow schedules resets for every lane, including currently inactive
+    // ones. A focus loss before delivery must preserve those barriers as well.
+    for (unsigned i = 0; i < 257; ++i) dispatcher.menu(Action::menu, Edge::press);
+    dispatcher.revoke_gameplay();
+    dispatcher.dispatch(sinks);
+    frame = game.latch();
+    assert(!frame.down[1] && frame.released[1] == at1::input::bit(Action::confirm));
+}
+
 static void verify_wrapped_revoke() {
     InputDispatcher queue;
     for(unsigned t=0;t<253;++t) queue.menu(Action::up,Edge::press,t);
@@ -84,6 +126,7 @@ static void verify_wrapped_revoke() {
 }
 int main() {
     verify_dispatch_ownership();
+    verify_revocation_survives_repoll();
     verify_wrapped_revoke();
     InputDispatcher queue;
     at1::input::Timeline<> game;

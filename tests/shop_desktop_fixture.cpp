@@ -45,7 +45,7 @@ bool acknowledge(std::uint64_t frame,bool success,bool matches) {
   desktop_input::pointer_bridge().shown_scene(0,frame,{},geometry);
   shown=geometry;
  }
- return co.on_frame_presented(frame,success,matches,0,{},geometry);
+ return co.on_frame_presented(frame,success,matches,0,geometry);
 }
 void click(int x,int y) {
  // Independent affine oracle: source centre is fixed; horizontal extent is

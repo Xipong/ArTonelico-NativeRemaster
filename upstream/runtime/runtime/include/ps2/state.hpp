@@ -56,11 +56,12 @@ public:
         if (loading() && std::memcmp(got, text, sizeof got) != 0) throw std::runtime_error(std::string("state section mismatch at ") + name);
     }
 
-    std::uint32_t count(std::size_t n) {
+    std::uint32_t count(std::size_t n, std::uint32_t limit = UINT32_MAX) {
         if (saving() && n > std::numeric_limits<std::uint32_t>::max())
             throw std::runtime_error("state container count overflow");
         std::uint32_t v = static_cast<std::uint32_t>(n);
         pod(v);
+        if (v > limit) throw std::runtime_error("state container count exceeds limit");
         return v;
     }
 
@@ -71,53 +72,31 @@ public:
     }
 
     template <typename T>
-    void vec(std::vector<T> &v) {
+    void bounded_vec(std::vector<T> &v, std::uint32_t limit) {
         static_assert(std::is_trivially_copyable_v<T>);
-        const std::uint32_t n = count(v.size());
+        const std::uint32_t n = count(v.size(), limit);
         if (loading()) { require_elements<T>(n); v.resize(n); }
         bytes(v.data(), static_cast<std::size_t>(n) * sizeof(T));
     }
 
+    template <typename T>
+    void vec(std::vector<T> &v) { bounded_vec(v, UINT32_MAX); }
+
     template <typename T, typename F>
     void vec(std::vector<T> &v, F each) {
-        const std::uint32_t n = count(v.size());
-        if (saving()) {
-            for (T &item : v) each(item);
-            return;
-        }
-        // Each callback owns a variable-size serialized record. Read before
-        // admitting it instead of trusting an unverified allocation count.
-        std::vector<T> restored;
-        for (std::uint32_t i = 0; i < n; ++i) {
-            T item{};
-            each(item);
-            restored.push_back(std::move(item));
-        }
-        v.swap(restored);
+        sequence(v, count(v.size()), each);
     }
 
     template <typename T>
     void deque(std::deque<T> &d) {
-        static_assert(std::is_trivially_copyable_v<T>);
-        const std::uint32_t n = count(d.size());
-        if (loading()) { require_elements<T>(n); d.assign(n, T{}); }
-        for (T &item : d) pod(item);
+        const auto n = count(d.size());
+        if (loading()) require_elements<T>(n);
+        sequence(d, n, [this](T &item) { pod(item); });
     }
 
     template <typename T, typename F>
     void deque(std::deque<T> &d, F each) {
-        const std::uint32_t n = count(d.size());
-        if (saving()) {
-            for (T &item : d) each(item);
-            return;
-        }
-        std::deque<T> restored;
-        for (std::uint32_t i = 0; i < n; ++i) {
-            T item{};
-            each(item);
-            restored.push_back(std::move(item));
-        }
-        d.swap(restored);
+        sequence(d, count(d.size()), each);
     }
 
     template <typename T>
@@ -128,56 +107,48 @@ public:
             for (T item : s) pod(item);
             return;
         }
-        s.clear();
+        require_elements<T>(n);
+        std::set<T> restored;
         for (std::uint32_t i = 0; i < n; ++i) {
             T item{};
             pod(item);
-            s.insert(item);
+            if (!restored.insert(item).second) throw std::runtime_error("duplicate state set item");
         }
+        s.swap(restored);
+    }
+
+    // The old table remains available to owners that rebind host resources
+    // while decoding. Publish the new table only after every key and value succeeds.
+    template <typename K, typename V, typename F>
+    void keyed_map(std::map<K, V> &m, F record, std::uint32_t limit = UINT32_MAX) {
+        const std::uint32_t n = count(m.size(), limit);
+        if (saving()) {
+            for (auto &[k, value] : m) {
+                K key = k;
+                map_key(key);
+                record(k, value);
+            }
+            return;
+        }
+        std::map<K, V> restored;
+        for (std::uint32_t i = 0; i < n; ++i) {
+            K key{};
+            map_key(key);
+            auto [it, inserted] = restored.try_emplace(std::move(key));
+            if (!inserted) throw std::runtime_error("duplicate state map key");
+            record(it->first, it->second);
+        }
+        m.swap(restored);
     }
 
     template <typename K, typename V, typename F>
     void map(std::map<K, V> &m, F each) {
-        static_assert(std::is_trivially_copyable_v<K>);
-        const std::uint32_t n = count(m.size());
-        if (saving()) {
-            for (auto &[k, v] : m) {
-                K key = k;
-                pod(key);
-                each(v);
-            }
-            return;
-        }
-        m.clear();
-        for (std::uint32_t i = 0; i < n; ++i) {
-            K key{};
-            pod(key);
-            each(m[key]);
-        }
+        keyed_map(m, [&](const K &, V &value) { each(value); });
     }
 
     template <typename K, typename V>
     void map(std::map<K, V> &m) {
-        map(m, [this](V &v) { pod(v); });
-    }
-
-    template <typename V, typename F>
-    void string_map(std::map<std::string, V> &m, F each) {
-        const std::uint32_t n = count(m.size());
-        if (saving()) {
-            for (auto &[k, v] : m) {
-                std::string key = k;
-                str(key);
-                each(v);
-            }
-            return;
-        }
-        m.clear();
-        for (std::uint32_t i = 0; i < n; ++i) {
-            std::string key;
-            str(key);
-            each(m[key]);
-        }
+        map(m, [this](V &value) { pod(value); });
     }
 
 protected:
@@ -186,6 +157,26 @@ protected:
     virtual void require_bytes(std::size_t) const {}
 
 private:
+    void map_key(std::string &key) { str(key); }
+    template<class K> void map_key(K &key) { pod(key); }
+
+    template <typename Sequence, typename F>
+    void sequence(Sequence &items, std::uint32_t n, F &&each) {
+        if (saving()) {
+            for (auto &item : items) each(item);
+            return;
+        }
+        // Each record has its own wire length. Read it before allocating
+        // container storage for it, and commit only the complete sequence.
+        Sequence restored;
+        for (std::uint32_t i = 0; i < n; ++i) {
+            typename Sequence::value_type item{};
+            each(item);
+            restored.push_back(std::move(item));
+        }
+        items.swap(restored);
+    }
+
     template<class T> void require_elements(std::uint32_t n) const {
         if (n > std::numeric_limits<std::size_t>::max() / sizeof(T))
             throw std::runtime_error("state container size overflow");

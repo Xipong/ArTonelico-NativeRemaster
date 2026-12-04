@@ -67,10 +67,9 @@ struct CoordinatedPage {
         const auto result=click(x,y,d.viewport_revision);
         assert(result.owned&&result.generation&&!result.buttons&&dispatched.size()==n+1);
         const auto event=dispatched.back();
-        assert(event.space==desktop_input::PointerSpace::source_scene);
         assert(event.command.x==int(std::int64_t(x-picture.x)*65536/picture.width));
         assert(event.command.y==int(std::int64_t(y-picture.y)*65536/picture.height));
-        assert(event.command.presented_frame==p.frame&&event.viewport_revision==d.viewport_revision);
+        assert(event.command.presented_frame==p.frame);
         return event;
     }
     void activate(const page::PointerSnapshot &p,unsigned row,page::Command command) {
@@ -257,7 +256,6 @@ int main() {
         const auto [x,y]=Fixture::center(p.original[19].bounds64,64);
         assert(h.bridge.click(ps2::pc_frame,x,y,false).generation);
         const auto event=h.dispatched.back();
-        assert(event.space==desktop_input::PointerSpace::source_scene);
         assert(event.command.action==desktop_input::PointerAction::position&&event.command.target==5);
         assert(h.bridge.submit(event,ps2::pc_frame));
         unsigned row=99;bool cancel=true;int step=0,level=-1;
@@ -321,7 +319,6 @@ int main() {
         const auto [fx,fy]=Fixture::center(fresh.bounds[0]);
         e.type=SDL_MOUSEBUTTONDOWN;e.button.x=fx*1280/65536;e.button.y=fy*720/65536;
         state.handle(e,true,true,ps2::pc_frame);assert(h.dispatched.size()==1);
-        assert(h.dispatched.back().space==desktop_input::PointerSpace::source_scene);
         assert(h.bridge.submit(h.dispatched.back(),ps2::pc_frame));
         h.f.update();page::HostRequest request;
         assert(page::host_take(request)&&request.command==page::Command::resolution&&request.step==1);

@@ -8,7 +8,10 @@ namespace ps2::disc {
 bool is_native_data() { throw std::runtime_error("unexpected disc access"); }
 bool read(std::uint32_t, std::uint32_t, void *) { throw std::runtime_error("unexpected disc access"); }
 void read_native_file(const Entry &, std::uint64_t, void *, std::size_t) { throw std::runtime_error("unexpected disc access"); }
-Entry restore_file(Entry saved) { return saved; }
+Entry restore_file(Entry saved) {
+    if (saved.sector != 0) throw std::runtime_error("disc component unavailable");
+    return saved;
+}
 }
 namespace io = ps2::iop::io;
 using ps2::state::Writer;
@@ -17,8 +20,7 @@ void check(bool ok) { ++checks; if (!ok) throw std::runtime_error("state check f
 void load(const std::vector<std::uint8_t> &v) { ps2::state::Reader r(v.data(), v.size()); io::state(r); }
 std::vector<std::uint8_t> save() { Writer w; io::state(w); return w.out; }
 void entry(Writer &w, int fd=3, std::uint32_t size=3, std::uint64_t pos=1,
-           std::vector<std::uint8_t> memory={'a','b','c'}, std::uint8_t rom=1) {
-    std::uint32_t sector=0;
+           std::vector<std::uint8_t> memory={'a','b','c'}, std::uint8_t rom=1, std::uint32_t sector=0) {
     w.pod(fd); w.pod(sector); w.pod(size); w.pod(pos); w.vec(memory); w.pod(rom);
 }
 Writer header(std::uint32_t n=1) { Writer w; w.tag("iopio"); w.pod(n); return w; }
@@ -40,6 +42,7 @@ int main() {
         for(int fd: {-1,0,2,64,999}) { auto w=header(); entry(w,fd); rejected(w.out); }
         { auto w=header(2); entry(w); entry(w); rejected(w.out); }
         { auto w=header(62); rejected(w.out); }
+        { auto w=header(2); entry(w,3,2,0,{'x','y'}); entry(w,4,100,0,{},0,99); rejected(w.out); }
         { auto w=header(); entry(w,3,4); rejected(w.out); } // OOB ROM read before fix
         { auto w=header(); entry(w,3,2); rejected(w.out); }
         { auto w=header(); entry(w,3,3,4); rejected(w.out); }

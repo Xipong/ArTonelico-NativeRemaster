@@ -1699,22 +1699,15 @@ void state(ps2::state::Stream &s) {
         s.pod(server.cfunc);
         s.pod(server.cbuf);
     };
-    std::map<std::uint32_t, Server> servers;
-    if (s.saving()) servers = g_servers;
-    s.map(servers, state_server);
-    if (s.loading()) {
-        for (auto &[id, server] : servers) {
-            if (!server.hle) continue;
+    s.keyed_map(g_servers, [&](std::uint32_t id, Server &server) {
+        state_server(server);
+        if (s.loading() && server.hle) {
             const auto it = g_servers.find(id);
             if (it == g_servers.end() || !it->second.hle) throw std::runtime_error("an HLE RPC server is missing");
             server.invoke = it->second.invoke;
         }
-        g_servers = std::move(servers);
-    }
-    std::map<std::uint32_t, Server> guest_servers;
-    if (s.saving()) guest_servers = g_guest_servers;
-    s.map(guest_servers, state_server);
-    if (s.loading()) g_guest_servers = std::move(guest_servers);
+    });
+    s.map(g_guest_servers, state_server);
     s.map(g_server_order, [&s](std::vector<std::uint32_t> &order) { s.vec(order); });
     s.map(g_binds);
     s.map(g_held_calls);

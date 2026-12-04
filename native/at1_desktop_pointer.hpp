@@ -20,6 +20,9 @@
 #include "at1_presentation_exchange.hpp"
 #include "at1_presented_history.hpp"
 #include "at1_hud_source.hpp"
+#include <memory>
+#include <utility>
+#include <variant>
 
 namespace desktop_input { struct Surface; }
 
@@ -72,7 +75,7 @@ public:
     // Render AFTER checked actual surface present; success=false for skip/failure.
     bool on_frame_presented(std::uint64_t frame, bool success,
                             bool source_viewport_matches = true, std::uint32_t timeline = 0,
-                            ::at1::dialogue_scene::Receipt side = {}, desktop_input::GeometryReceipt geometry = {});
+                            desktop_input::GeometryReceipt geometry = {});
     Owner owner() const noexcept { return owner_; } // EE diagnostics only
     at1_crafting_pointer::Binding main_menu_binding() const noexcept;
 private:
@@ -103,38 +106,55 @@ private:
         bool operator==(const GalleryBinding &) const = default;
     };
     struct FrameworkFrame { std::uint32_t object{}, stack{}; std::uint64_t scope{}; std::uint32_t caller{}, initial_stage{}; };
-    struct Submitted {
-        std::uint64_t frame{}, epoch{};
-        Owner owner{};
-        bool valid{}, acknowledged{}, success{}, viewport_matches{true};
-        at1_field_pointer::Image field{};
-        at1_pointer::Snapshot choice{};
-        at1_crafting_pointer::Snapshot menu{};
-        at1_dialogue_pointer::Snapshot dialogue{};
-        ::at1::dialogue_scene::Receipt side{};
-        desktop_input::GeometryReceipt geometry;
-        at1_items_pointer::Snapshot items{};
-        at1_shop_pointer::Snapshot shop{};
-        bool shop_valid{};
-        at1_shop_pointer::QuantitySnapshot quantity{};
-        bool quantity_valid{};
-        at1_shop_pointer::ConfirmationSnapshot shop_confirmation{};
-        bool shop_confirmation_valid{};
-        at1_items_categories::Snapshot item_tabs{};
-        at1_items_confirmation::Snapshot item_confirm{};
-        at1_items_target::Snapshot item_target{};
-        bool items_empty_valid{}, items_list_valid{},items_tabs_valid{};
-        at1_recipe_pointer::Snapshot recipe{};
-        at1_battle_pointer::Snapshot battle{};
-        at1_system_menu::PointerSnapshot pc{};
-        GalleryBinding gallery{};
-        GrathnodeBinding grathnode{};
-        ReyvateilBinding reyvateil{};
-        KeyboardMenuBinding equipment{}, save{}, title{}, extra{}, music{}, movie{};
+    struct ShopActions {
+        KeyboardMenuBinding equipment;
+        at1_shop_pointer::Snapshot shop;
+        at1_shop_pointer::QuantitySnapshot quantity;
+        at1_shop_pointer::ConfirmationSnapshot shop_confirmation;
+        bool shop_valid{}, quantity_valid{}, shop_confirmation_valid{};
     };
-    void publish_geometry(const Submitted &);
-    static bool same_geometry_actions(const Submitted &,const Submitted &);
-    std::shared_ptr<const Submitted> geometry_author_;
+    struct ItemsActions {
+        at1_items_pointer::Snapshot items;
+        at1_items_categories::Snapshot item_tabs;
+        bool items_empty_valid{}, items_list_valid{}, items_tabs_valid{};
+    };
+    using MenuPayload = std::variant<at1_pointer::Snapshot, at1_crafting_pointer::Snapshot,
+        at1_dialogue_pointer::Snapshot, ShopActions, ItemsActions, at1_items_confirmation::Snapshot,
+        at1_items_target::Snapshot, at1_recipe_pointer::Snapshot>;
+    // Only these menu actions travel with a retained color. Field cameras, battle
+    // targets and keyboard-only owners have their own presentation contracts.
+    struct MenuActions {
+        std::uint64_t frame, epoch;
+        Owner owner;
+        MenuPayload data;
+
+        template<class T, class... Args>
+        MenuActions(std::uint64_t frame, std::uint64_t epoch, Owner owner, std::in_place_type_t<T> type, Args&&... args)
+            : frame(frame), epoch(epoch), owner(owner), data(type, std::forward<Args>(args)...) {}
+    };
+    struct Submitted {
+        explicit Submitted(std::uint64_t source_frame) : frame(source_frame) {}
+        std::uint64_t frame, epoch{};
+        Owner owner{};
+        bool viewport_matches{true};
+        std::variant<std::monostate, MenuActions, KeyboardMenuBinding, GalleryBinding,
+            GrathnodeBinding, ReyvateilBinding, at1_field_pointer::Image,
+            at1_system_menu::PointerSnapshot, at1_battle_pointer::Snapshot> data;
+
+        template<class T, class... Args>
+        T &emplace_menu(Args&&... args) {
+            auto &actions = data.emplace<MenuActions>(frame, epoch, owner,
+                std::in_place_type<T>, std::forward<Args>(args)...);
+            return std::get<T>(actions.data);
+        }
+        template<class T> const T &menu() const {
+            return std::get<T>(std::get<MenuActions>(data).data);
+        }
+    };
+    void collect_submission(Submitted &, std::span<const std::uint8_t> ram, bool viewport_matches);
+    void publish_geometry(const MenuActions &);
+    static bool same_geometry_actions(const MenuActions &, const MenuActions &);
+    std::shared_ptr<const MenuActions> geometry_author_;
     std::uint64_t geometry_actions_revision_{};
     void publish_surface(desktop_input::Surface);
     bool image_fresh(std::uint64_t) const;
@@ -223,7 +243,8 @@ private:
     std::uint32_t recipe_update_sp_{};
     at1_battle_pointer::Bridge battle_{""};
     at1_battle_pointer::Binding battle_identity_{};
-    at1_battle_pointer::Snapshot battle_collected_{}, battle_presented_{};
+    at1_battle_pointer::Snapshot battle_collected_{};
+    at1_battle_pointer::SelectorState battle_presented_{};
     // EE-owned bounded history, separate from render's submitted ACK mailbox.
     // A click retains its immutable image even after a newer pulsing sword ACK.
     ::at1::input::PresentedHistory<at1_battle_pointer::Snapshot,3> battle_acked_;
@@ -306,7 +327,12 @@ private:
     // Bounded source-author metadata, independent of render targets and FPS.
     static constexpr unsigned input_receipt_capacity=4;
     static constexpr unsigned input_receipt_base=3;
-    at1_input::PresentationExchange<Submitted,input_receipt_capacity> presentation_;
+    struct PresentResult {
+        bool success{}, viewport_matches{};
+        desktop_input::GeometryReceipt geometry;
+    };
+    using Exchange = at1_input::PresentationExchange<Submitted, PresentResult, input_receipt_capacity>;
+    Exchange presentation_;
 };
 Coordinator &session();
 } // namespace ps2::at1_desktop_pointer

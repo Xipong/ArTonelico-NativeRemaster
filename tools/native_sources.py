@@ -229,7 +229,7 @@ HOST_SUPPORT_HEADERS = {
     'at1_hud_bridge.hpp': ('runtime/src/render/gpu/gpu.cpp',),
     'at1_resource_selection.hpp': ('native/at1_text_bootstrap.cpp', 'runtime/src/render/gpu/at1_hd_textures.cpp', 'runtime/src/iop/native_lossless_game.cpp'),
     'at1_font_profiles.hpp': ('native/at1_text_bootstrap.cpp', 'native/at1_system_menu.cpp', 'host/window.cpp'),
-    'at1_input_events.hpp': ('host/input_dispatcher.hpp', 'runtime/include/ps2/system.hpp'),
+    'at1_input_events.hpp': ('host/input_dispatcher.hpp', 'host/source_pad_projection.hpp', 'runtime/include/ps2/system.hpp'),
     'at1_input_lifecycle.hpp': ('host/at1_host_input.hpp',),
     'at1_utf8.hpp': ('host/quickmenu.cpp', 'native/at1_texture_labels.cpp', 'native/at1_text_overlay.cpp', 'native/at1_resource_selection.hpp'),
     'at1_battle_text.hpp': ('native/at1_texture_labels.cpp',),

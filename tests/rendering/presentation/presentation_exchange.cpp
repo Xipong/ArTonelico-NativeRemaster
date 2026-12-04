@@ -1,127 +1,100 @@
 #include "at1_presentation_exchange.hpp"
 #include "at1_presented_history.hpp"
-#include <algorithm>
-#include <array>
 #include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <iostream>
 #include <thread>
 
-struct Record {
+struct Source {
     std::uint64_t frame{}, identity{};
-    bool acknowledged{}, success{};
-    bool operator==(const Record&) const = default;
 };
-struct PointerRecord {
-    std::uint64_t frame{};
-    bool acknowledged{}, success{}, viewport_matches{true};
+struct Receipt {
+    bool success{}, viewport_matches{};
 };
-
-template<class Records>
-static auto record_for(const Records &records, std::uint64_t frame) {
-    return std::find_if(records.begin(), records.end(),
-                        [=](const auto &record) { return record.frame == frame; });
-}
 
 static void exchange() {
-    using Exchange = ps2::at1_input::PresentationExchange<Record, 3>;
+    using Exchange = ps2::at1_input::PresentationExchange<Source, Receipt, 3>;
     Exchange flow;
-    assert(flow.submit({10, 100}));
-    assert(flow.submit({11, 200}));
-    assert(flow.submit({12, 300}));
-    assert(!flow.submit({13, 400}));
-    assert(!flow.acknowledge(99, true));
+    Exchange::Batch batch;
+    auto submit = [&](unsigned frame, unsigned identity, unsigned limit = 3) {
+        auto *source = flow.submit(frame, limit);
+        if (source) source->identity = identity;
+        return source != nullptr;
+    };
+    assert(submit(10, 100) && submit(11, 200));
+    assert(!submit(12, 300, 2));
+    assert(submit(12, 300) && !submit(13, 400));
+    assert(!flow.acknowledge(99, 0, {true, true}));
     assert(!flow.has_acknowledged());
-    assert(flow.acknowledge(11, false));
-    assert(!flow.acknowledge(10, true));
-    auto ready = flow.drain_acknowledged();
-    const auto failed = record_for(ready, 11);
-    assert(failed != ready.end() && *failed == (Record{11, 200, true, false}));
-    assert(record_for(ready, 10) == ready.end() && record_for(ready, 12) == ready.end());
+    assert(flow.acknowledge(11, 0, {false, true}));
+    assert(!flow.acknowledge(10, 0, {true, true}));
+    auto ready = flow.drain(batch);
+    assert(ready.size() == 1 && ready[0].source->frame == 11 && ready[0].source->identity == 200);
+    assert(!ready[0].receipt.success && ready[0].receipt.viewport_matches);
     assert(!flow.has_acknowledged());
-    assert(flow.submit({13, 400}));
-    assert(flow.acknowledge(12, true));
-    assert(flow.acknowledge(13, true));
-    ready = flow.drain_acknowledged();
-    for (const auto frame : {12u, 13u}) {
-        auto found = record_for(ready, frame);
-        assert(found != ready.end() && found->success && found->identity == (frame - 9) * 100);
-    }
-    // Draining a completion is destructive; a late duplicate cannot act again.
-    assert(!flow.acknowledge(13, true));
-    ready = flow.drain_acknowledged();
-    assert(std::none_of(ready.begin(), ready.end(), [](auto r) { return r.frame; }));
-    flow.clear_pending();
-    assert(!flow.acknowledge(10, true));
 
-    // Exercise repeated reuse without prescribing slot positions or a mutex type.
-    for (unsigned batch = 0; batch < 1000; ++batch) {
-        const std::uint64_t first = 100 + 3 * batch;
-        for (unsigned i = 0; i < 3; ++i) assert(flow.submit({first + i, 7 * (first + i)}));
-        for (unsigned i = 0; i < 3; ++i) assert(flow.acknowledge(first + i, i != 1));
-        ready = flow.drain_acknowledged();
+    // The skipped source cannot be acknowledged after 11. It must not consume
+    // one of the three slots forever. A full new batch can now complete.
+    assert(submit(13, 400) && submit(14, 500));
+    assert(flow.acknowledge(12, 0, {true, false}));
+    assert(flow.acknowledge(13, 0, {true, true}));
+    assert(flow.acknowledge(14, 0, {false, false}));
+    ready = flow.drain(batch);
+    assert(ready.size() == 3);
+    assert(ready[0].source->identity == 300 && ready[0].receipt.success && !ready[0].receipt.viewport_matches);
+    assert(ready[1].source->identity == 400 && ready[1].receipt.success && ready[1].receipt.viewport_matches);
+    assert(ready[2].source->identity == 500 && !ready[2].receipt.success && !ready[2].receipt.viewport_matches);
+    assert(!flow.acknowledge(14, 0, {true, true}) && flow.drain(batch).empty());
+
+    for (unsigned n = 0; n < 1000; ++n) {
+        const unsigned first = 100 + 3 * n;
+        for (unsigned i = 0; i < 3; ++i) assert(submit(first + i, 7 * (first + i)));
+        for (unsigned i = 0; i < 3; ++i) assert(flow.acknowledge(first + i, 0, {i != 1, true}));
+        ready = flow.drain(batch);
+        assert(ready.size() == 3);
         for (unsigned i = 0; i < 3; ++i) {
-            const auto found = record_for(ready, first + i);
-            assert(found != ready.end());
-            assert(found->identity == 7 * (first + i) && found->acknowledged && found->success == (i != 1));
+            assert(ready[i].source->identity == 7 * (first + i));
+            assert(ready[i].receipt.success == (i != 1));
         }
     }
-
-    Exchange retired;
-    assert(retired.submit({200, 9}));
-    retired.clear_pending();
-    std::thread late_render([&] { assert(!retired.acknowledge(200, true)); });
+    assert(submit(4000, 9));
+    flow.clear_pending();
+    std::thread late_render([&] { assert(!flow.acknowledge(4000, 0, {true, true})); });
     late_render.join();
-    assert(!retired.has_acknowledged());
+    assert(flow.drain(batch).empty());
 
     Exchange threaded;
     std::atomic<unsigned> phase{0};
     std::thread render([&] {
         for (unsigned i = 1; i <= 128; ++i) {
             while (phase.load() != 2 * i - 1) std::this_thread::yield();
-            assert(threaded.acknowledge(i, i % 2));
+            assert(threaded.acknowledge(i, 0, {bool(i % 2), true}));
             phase.store(2 * i);
         }
     });
     for (unsigned i = 1; i <= 128; ++i) {
-        assert(threaded.submit({i, i + 1000}));
+        auto *source = threaded.submit(i);
+        assert(source);
+        source->identity = i + 1000;
         phase.store(2 * i - 1);
         while (phase.load() != 2 * i) std::this_thread::yield();
-        const auto out = threaded.drain_acknowledged();
-        const auto found = record_for(out, i);
-        assert(found != out.end() && *found == (Record{i, i + 1000, true, bool(i % 2)}));
+        const auto out = threaded.drain(batch);
+        assert(out.size() == 1 && out[0].source->identity == i + 1000 && out[0].receipt.success == bool(i % 2));
     }
     render.join();
 
-    // Surface success and input-coordinate compatibility have separate effects.
-    ps2::at1_input::PresentationExchange<PointerRecord, 4> pointer;
-    assert(pointer.submit({301, false, false, true}));
-    assert(pointer.submit({302, false, false, false}));
-    assert(pointer.submit({303, false, false, true}));
-    assert(pointer.submit({304, false, false, true}));
-    assert(pointer.acknowledge(301, true, false));
-    assert(pointer.acknowledge(302, true, true));
-    assert(pointer.acknowledge(303, false, true));
-    assert(pointer.acknowledge(304, true, true));
-    const auto pictures = pointer.drain_acknowledged();
-    for (const auto frame : {301u, 302u, 303u, 304u}) {
-        auto found = record_for(pictures, frame);
-        assert(found != pictures.end());
-        assert(found->success == (frame != 303));
-        assert(found->viewport_matches == (frame >= 303));
-    }
-    // Loading/rewinding may reuse a frame number. Old completions must not bless it.
+    // A machine restore can reuse frame IDs, including one with a queued result.
     for (std::uint32_t timeline = 1; timeline < 8; ++timeline) {
-        pointer.reset_timeline(timeline);
-        assert(pointer.submit({301, false, false, true}));
-        std::thread stale([&] { assert(!pointer.acknowledge(301, true, true, timeline - 1)); });
+        flow.reset_timeline(timeline);
+        assert(submit(301, timeline));
+        std::thread stale([&] { assert(!flow.acknowledge(301, timeline - 1, {true, true})); });
         stale.join();
-        assert(!pointer.has_acknowledged());
-        assert(pointer.acknowledge(301, true, true, timeline));
-        auto out = pointer.drain_acknowledged();
-        auto found = record_for(out, 301);
-        assert(found != out.end() && found->success && found->viewport_matches);
+        assert(!flow.has_acknowledged());
+        assert(flow.acknowledge(301, timeline, {true, true}));
+        const auto out = flow.drain(batch);
+        assert(out.size() == 1 && out[0].source->identity == timeline && out[0].receipt.success);
+        assert(submit(302, timeline) && flow.acknowledge(302, timeline, {true, false}));
     }
     std::cout << "presentation exchange: completion identity, retirement and timeline isolation PASS\n";
 }
