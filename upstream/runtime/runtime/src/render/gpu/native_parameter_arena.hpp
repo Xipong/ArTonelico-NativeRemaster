@@ -66,7 +66,7 @@ public:
                     throw std::runtime_error("Cannot query native parameter buffer alignment");
                 auto alignment=std::uint64_t((Usage&At1HalBufferUsage_Uniform)!=0 ?
                     limits.minUniformBufferOffsetAlignment : limits.minStorageBufferOffsetAlignment);
-                if(!alignment || alignment==AT1_HAL_LIMIT_U32_UNDEFINED)
+                if(!alignment)
                     throw std::runtime_error("Invalid native parameter buffer alignment");
                 if constexpr(Memory==At1HalMemory_Upload)
                     alignment=std::max(alignment,limits.nonCoherentAtomSize);

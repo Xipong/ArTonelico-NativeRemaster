@@ -3,7 +3,6 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include <math.h>
 
 /*
  * Ar tonelico renderer's private boundary between C++ resource owners and HAL.
@@ -81,12 +80,6 @@ struct At1HalVertexState;
 #define AT1_HAL_FALSE (UINT32_C(0))
 
 #define AT1_HAL_COPY_STRIDE_UNDEFINED (UINT32_MAX)
-
-#define AT1_HAL_DEPTH_CLEAR_VALUE_UNDEFINED (NAN)
-
-#define AT1_HAL_LIMIT_U32_UNDEFINED (UINT32_MAX)
-
-#define AT1_HAL_LIMIT_U64_UNDEFINED (UINT64_MAX)
 
 #define AT1_HAL_QUERY_SET_INDEX_UNDEFINED (UINT32_MAX)
 
@@ -723,7 +716,7 @@ typedef struct At1HalRenderPassDepthStencilAttachment {
     NULL AT1_HAL_COMMA \
     At1HalLoadOp_Undefined AT1_HAL_COMMA \
     At1HalStoreOp_Undefined AT1_HAL_COMMA \
-    AT1_HAL_DEPTH_CLEAR_VALUE_UNDEFINED AT1_HAL_COMMA \
+    0.0f AT1_HAL_COMMA \
     AT1_HAL_FALSE AT1_HAL_COMMA \
     At1HalLoadOp_Undefined AT1_HAL_COMMA \
     At1HalStoreOp_Undefined AT1_HAL_COMMA \

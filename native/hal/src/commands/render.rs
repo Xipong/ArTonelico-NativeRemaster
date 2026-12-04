@@ -129,11 +129,7 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
             },
             stencil_store: a.stencilStoreOp,
             clear: vk::ClearDepthStencilValue {
-                depth: if a.depthClearValue.is_finite() {
-                    a.depthClearValue
-                } else {
-                    0.0
-                },
+                depth: a.depthClearValue,
                 stencil: a.stencilClearValue,
             },
             depth_readonly: a.depthReadOnly != 0,

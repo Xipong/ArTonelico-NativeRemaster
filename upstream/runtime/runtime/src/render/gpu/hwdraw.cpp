@@ -1211,8 +1211,7 @@ bool prepare_field_pipelines() {
     if (at1HalDeviceGetLimits(c.device,&l)!=At1HalStatus_Success ||
         l.maxStorageBufferBindingSize<field_sample_bytes || l.maxBufferSize<field_sample_bytes ||
         l.maxStorageBuffersPerShaderStage<6) return false;
-    if (l.minStorageBufferOffsetAlignment!=AT1_HAL_LIMIT_U32_UNDEFINED)
-        g.field_storage_alignment=l.minStorageBufferOffsetAlignment;
+    g.field_storage_alignment=l.minStorageBufferOffsetAlignment;
     auto meta=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT, samples=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
     samples.visibility=At1HalShaderStage_Fragment|At1HalShaderStage_Compute;
     meta.visibility=samples.visibility|At1HalShaderStage_Vertex;
@@ -1220,8 +1219,7 @@ bool prepare_field_pipelines() {
         const auto *v=std::getenv("AT1_FIELD_STATIC_BINDINGS_QA");
         return v && std::string_view(v)=="1";
     }();
-    g.field_dynamic_meta=!static_meta && l.maxDynamicStorageBuffersPerPipelineLayout!=AT1_HAL_LIMIT_U32_UNDEFINED &&
-        l.maxDynamicStorageBuffersPerPipelineLayout>=1;
+    g.field_dynamic_meta=!static_meta && l.maxDynamicStorageBuffersPerPipelineLayout>=1;
     meta.buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
     meta.buffer.hasDynamicOffset=g.field_dynamic_meta;
     samples.binding=1; samples.buffer.type=At1HalBufferBindingType_Storage;
@@ -3930,7 +3928,7 @@ static bool init_scene(Context &ctx) {
     if (SC.on) return LV.ctx.device == ctx.device;
     auto limits=AT1_HAL_LIMITS_INIT;
     if (at1HalDeviceGetLimits(ctx.device,&limits)!=At1HalStatus_Success ||
-        !limits.minUniformBufferOffsetAlignment || limits.minUniformBufferOffsetAlignment==AT1_HAL_LIMIT_U32_UNDEFINED)
+        !limits.minUniformBufferOffsetAlignment)
         return false;
     g_gpu.raster_view_alignment=std::max(4u,limits.minUniformBufferOffsetAlignment);
     LV.last_shadow=nullptr;
@@ -3949,9 +3947,7 @@ static bool init_scene(Context &ctx) {
     // The indirect layout adds candidates, poses and cameras to the four
     // vertex storage buffers used by direct World draws. Keep the direct
     // route when those optional descriptors or their dynamic offset do not fit.
-    g_gpu.world_indirect=limits.maxStorageBuffersPerShaderStage!=AT1_HAL_LIMIT_U32_UNDEFINED &&
-        limits.maxStorageBuffersPerShaderStage>=7 &&
-        limits.maxDynamicStorageBuffersPerPipelineLayout!=AT1_HAL_LIMIT_U32_UNDEFINED &&
+    g_gpu.world_indirect=limits.maxStorageBuffersPerShaderStage>=7 &&
         limits.maxDynamicStorageBuffersPerPipelineLayout>=1 &&
         at1HalDeviceHasFeature(ctx.device,At1HalFeatureName_IndirectFirstInstance);
     g_gpu.world_indirect_count=g_gpu.world_indirect &&
@@ -8475,7 +8471,7 @@ public:
         if (!slots || at1HalDeviceGetLimits(device_,&limits)!=At1HalStatus_Success) return false;
         const auto alignment=(usage_&At1HalBufferUsage_Uniform) ?
             limits.minUniformBufferOffsetAlignment : limits.minStorageBufferOffsetAlignment;
-        if (!alignment || alignment==AT1_HAL_LIMIT_U32_UNDEFINED) return false;
+        if (!alignment) return false;
         alignment_=std::max<std::uint64_t>(std::max(4u,alignment),limits.nonCoherentAtomSize);
         std::uint64_t stride=0;
         for (const auto width:widths) stride+=align(width);
