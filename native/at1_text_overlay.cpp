@@ -95,19 +95,20 @@ struct Record {std::uint32_t offset,length;std::array<std::uint32_t,5> h;std::ui
 struct Choice {std::uint32_t group,option,offset,length;std::uint16_t target=kNoTarget;};
 struct EventSource {
     Bytes evd;
-    Hash digest{};
     std::vector<Record> records;
     std::array<std::uint32_t,2> vm{};
     std::vector<Choice> choices;
     std::vector<std::uint32_t> choice_counts;
     std::vector<std::uint16_t> choice_targets; // translated labels in package publication order
 };
+using at1_story_controls::Grammar;
 struct Target {
-    std::uint32_t event{},ordinal{},offset{},source_length{},blob_offset{};unsigned version=3;
+    std::uint32_t event{},ordinal{},offset{},source_length{},blob_offset{};
+    Grammar grammar = Grammar::dialogue;
     std::span<const std::uint8_t> original; // checked slice of the owning event (caller-owned during synchronous V4 layout)
     Bytes replacement;
     ChoiceLiteral literal;
-    bool virtual_ascii{}; // additive V2 domain; no reinterpretation of original pairs
+    bool virtual_ascii{}; // text contains glyphs from the translation atlas
     bool is_choice() const {return (ordinal&0x80000000u)!=0;}
     unsigned group() const {return (ordinal>>16)&0x7fffu;}
     unsigned option() const {return ordinal&0xffffu;}
@@ -146,17 +147,17 @@ bool equal_owned(ram_revision::Proof &proof,std::uint32_t p,std::span<const std:
     return span(p,b.size()) && proof.check(p,b.size(),[&]{return equal_guest(p,b);});
 }
 constexpr auto &kKinsoku=::at1::text_flow::stock_closing_pairs;
-auto story_alternate(std::span<const std::uint8_t> b,std::size_t p,unsigned version) {
+auto story_alternate(std::span<const std::uint8_t> b,std::size_t p,Grammar grammar) {
     using at1_story_controls::AlternateFontToken;
-    if(version!=3||b[p]!='#')return AlternateFontToken{};
+    if(grammar!=Grammar::dialogue||b[p]!='#')return AlternateFontToken{};
     auto token=at1_story_controls::parse_alternate_font(b,p);
     if(!token)return AlternateFontToken{};
     const std::string_view raw(reinterpret_cast<const char*>(token.raw.data()),token.raw.size());
     return raw=="#1MULE_TEIWAZ_ARTONELICO"||raw=="#1MISYA_FEHU_EOLIA_ARTONELICO"?token:AlternateFontToken{};
 }
-std::size_t control(std::span<const std::uint8_t> b,std::size_t p,unsigned version=2) {
-    if(auto token=story_alternate(b,p,version))return token.raw.size();
-    auto token=at1_story_controls::parse(b,p,version);
+std::size_t control(std::span<const std::uint8_t> b,std::size_t p,Grammar grammar=Grammar::dialogue) {
+    if(auto token=story_alternate(b,p,grammar))return token.raw.size();
+    auto token=at1_story_controls::parse(b,p,grammar);
     require(bool(token),"unsupported geometry/control before measurement");return token.consumed;
 }
 constexpr std::uint32_t scaled_fixed(std::uint32_t units, unsigned scale) {
@@ -170,7 +171,7 @@ bool ordinary_run(std::span<const std::uint8_t> bytes) {
     for(std::size_t i=0;i<bytes.size();i+=2)if(!ordinary_pair(bytes[i],bytes[i+1]))return false;
     return true;
 }
-unsigned preflight(const Bytes &b,unsigned columns,unsigned version=2,unsigned d=352) {
+unsigned preflight(const Bytes &b,unsigned columns,Grammar grammar=Grammar::dialogue,unsigned d=352) {
     require(columns>0&&columns<=255,"native columns bound");
     require(!b.empty()&&b.back()==0&&std::find(b.begin(),b.end()-1,0)==b.end()-1,"target NUL contract");
     unsigned glyphs=0,line=0,col=0,scale=100;
@@ -184,12 +185,12 @@ unsigned preflight(const Bytes &b,unsigned columns,unsigned version=2,unsigned d
         if(b[i]>=128){
             require(i+2<b.size()&&ordinary_pair(b[i],b[i+1]),"ordinary native pair");
             i+=2;ordinary(i);
-        }else if(auto alternate=story_alternate(b,i,version)){
+        }else if(auto alternate=story_alternate(b,i,grammar)){
             const auto metrics=at1_story_controls::measure_alternate_font(alternate,100,d);
             require(metrics.has_value(),"inline Hymmnos preflight geometry");
             col+=metrics->columns;i+=alternate.raw.size();
         }else{
-            auto token=at1_story_controls::parse(b,i,version);require(bool(token),"unsupported geometry/control before measurement");
+            auto token=at1_story_controls::parse(b,i,grammar);require(bool(token),"unsupported geometry/control before measurement");
             using Kind=at1_story_controls::Kind;
             if(token.kind==Kind::newline){++line;col=0;}
             else if(token.kind==Kind::image){require(d>0,"native image D bound");col+=scaled_fixed(token.width_fixed,scale)/d;} // no immediate wrap
@@ -201,14 +202,14 @@ unsigned preflight(const Bytes &b,unsigned columns,unsigned version=2,unsigned d
     }
     return line;
 }
-std::vector<Bytes> tokens(std::span<const std::uint8_t> b,bool target,unsigned version=2) {
+std::vector<Bytes> tokens(std::span<const std::uint8_t> b,bool target,Grammar grammar=Grammar::dialogue) {
     std::vector<Bytes> out;
     for(std::size_t i=0;i+1<b.size();){
         if(b[i]>=128){require(i+2<b.size(),"source pair bound");i+=2;continue;}
         if(!target && b[i]!='#'){auto at=i;while(i+1<b.size()&&b[i]<128&&b[i]!='#')++i;
             Bytes run(b.begin()+at,b.begin()+i);
-            for(std::size_t j=0;j<run.size();){auto n=control(run,j,version);out.emplace_back(run.begin()+j,run.begin()+j+n);j+=n;}
-        }else{auto n=control(b,i,version);out.emplace_back(b.begin()+i,b.begin()+i+n);i+=n;}
+            for(std::size_t j=0;j<run.size();){auto n=control(run,j,grammar);out.emplace_back(run.begin()+j,run.begin()+j+n);j+=n;}
+        }else{auto n=control(b,i,grammar);out.emplace_back(b.begin()+i,b.begin()+i+n);i+=n;}
     }
     return out;
 }
@@ -239,15 +240,15 @@ struct FontIndex {
 };
 void validate_target(Target &c,const FontIndex &font) {
     c.virtual_ascii=false;
-    preflight(c.replacement,13,c.version);
+    preflight(c.replacement,13,c.grammar);
     c.literal=c.is_choice()?choice_literal(c.original):ChoiceLiteral{};
     if(c.literal) {
         require(c.literal.matches(c.replacement),"protected choice literal edge/body changed");
     } else {
-        validate_controls(tokens(c.original,false,c.version),tokens(c.replacement,true,c.version));
+        validate_controls(tokens(c.original,false,c.grammar),tokens(c.replacement,true,c.grammar));
     }
     for(std::size_t i=0;i+1<c.replacement.size();){
-        if(c.replacement[i]<128){i+=control(c.replacement,i,c.version);continue;}
+        if(c.replacement[i]<128){i+=control(c.replacement,i,c.grammar);continue;}
         std::uint16_t pair=std::uint16_t(c.replacement[i]*256+c.replacement[i+1]);
         const auto owned=glyph_index(pair);
         c.virtual_ascii=c.virtual_ascii||owned>=kRussianCount;
@@ -369,7 +370,7 @@ unsigned apply_edits(Target &target,const RecordEdits &edits,const FontIndex &fo
             } else edited.insert(edited.end(),original.begin()+start,original.begin()+at);
             ++part;
         } else {
-            at+=original[at]>=0x80?2:control(original,at,target.version);
+            at+=original[at]>=0x80?2:control(original,at,target.grammar);
             edited.insert(edited.end(),original.begin()+start,original.begin()+at);
         }
     }
@@ -427,7 +428,7 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
     const auto &b=target.replacement;
     bool alternate_font=false;
     for(std::size_t i=0;i+1<b.size();){
-        if(auto token=story_alternate(b,i,target.version)){
+        if(auto token=story_alternate(b,i,target.grammar)){
             const auto metric=at1_story_controls::measure_alternate_font(token,ld16(text+174),s.d);
             require(metric.has_value(),"inline Hymmnos layout geometry");
             const auto n=std::uint32_t(token.raw.size());
@@ -447,7 +448,7 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
             alternate_font=true;i+=n;continue;
         }
         if(b[i]<128){
-            auto token=at1_story_controls::parse(b,i,target.version);require(bool(token),"unsupported geometry/control before measurement");
+            auto token=at1_story_controls::parse(b,i,target.grammar);require(bool(token),"unsupported geometry/control before measurement");
             using Kind=at1_story_controls::Kind;
             if(token.kind==Kind::newline){measured.push_back({std::uint32_t(i),token.consumed,0,0,0,0,false,false,true});}
             else if(token.kind==Kind::legacy_ascii){
@@ -495,10 +496,10 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
     ::at1::text_flow::Layout planned;
     const auto error=::at1::text_flow::plan(b,measured,std::uint32_t(width),planned);
     require(error==::at1::text_flow::Error::none,::at1::text_flow::message(error));
-    if(alternate_font)validate_controls(tokens(b,true,target.version),tokens(planned.bytes,true,target.version));
+    if(alternate_font)validate_controls(tokens(b,true,target.grammar),tokens(planned.bytes,true,target.grammar));
     require(std::uint64_t(planned.lines)*(max_height+s.v)<=65535,"native proportional halfword height overflow");
     s.layout=std::move(planned.bytes);s.offsets=std::move(planned.offsets);s.advances=std::move(planned.advances);
-    preflight(s.layout,255,target.version,s.d);return s;
+    preflight(s.layout,255,target.grammar,s.d);return s;
 }
 bool metric_advance(Cpu &c,std::uint32_t pc) {
     auto text=pc==0x1321d4?c.r[17].w[0]:c.r[16].w[0];
@@ -803,8 +804,7 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
             require(first,"duplicate V4 event table identity");
             auto &source=entry->second;
             source.evd=r.take(evdlen);
-            source.digest=hash(source.evd.data(),source.evd.size());
-            require(source.digest==expected,"V4 event table source hash drift");
+            require(hash(source.evd.data(),source.evd.size())==expected,"V4 event table source hash drift");
             parse_source(source);
             validate_event_file(event,source,read_event);
         }
@@ -850,7 +850,7 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
                                           "record absent from package: "+edits.begin()->first);
         next.virtual_ascii=std::any_of(next.targets.begin(),next.targets.end(),[](const auto &t){return t.virtual_ascii;});
         if(count&&mode==Mode::present){
-            require(!font.file.empty(),"production V2 requires an explicit private bundled TTF, not implicit Arial");
+            require(!font.file.empty(),"missing bundled font for translated text");
             const bool ascii=next.virtual_ascii;
             for(int i=0;i<(ascii?kGlyphCount:kRussianCount);++i){std::string why;
                 if(!(ascii?rasterize_translated_glyph(glyph_scalar(i),font,next.tiles[i],why,&next.metrics[i]):
@@ -921,7 +921,7 @@ bool present_external_dialogue(Cpu &c,std::uint32_t source,std::span<const std::
        !std::equal(original.begin(),original.end(),g_ram+slot+244)){
         error="UI dialogue copy/slot/source/geometry binding refused";return false;
     }
-    Target target;target.version=origin==CopyOrigin::field_pickup?at1_story_controls::kFieldPickupGrammar:4;
+    Target target;target.grammar=origin==CopyOrigin::field_pickup?Grammar::field_pickup:Grammar::interface_text;
     target.original=original;
     target.source_length=std::uint32_t(original.size());target.replacement.assign(replacement.begin(),replacement.end());
     Bytes controls_source;
@@ -1079,7 +1079,7 @@ bool observe(Cpu &c,std::uint32_t pc) {
            !span(c.r[29].w[0],112)||std::uint64_t(c.r[29].w[0])+144!=selection.sp||
            !equal_guest(slot+244,t.original)){++stats.refusals;return false;}
         Slot planned;
-        try{if(config.proportional)planned=plan_layout(t,slot+64);else preflight(t.replacement,ld8(slot+0x5e),t.version,ld16(slot+86));}catch(const std::exception &e){++stats.refusals;std::fprintf(stderr,"[at1-text] %s: %s\n",t.id().c_str(),e.what());return false;}
+        try{if(config.proportional)planned=plan_layout(t,slot+64);else preflight(t.replacement,ld8(slot+0x5e),t.grammar,ld16(slot+86));}catch(const std::exception &e){++stats.refusals;std::fprintf(stderr,"[at1-text] %s: %s\n",t.id().c_str(),e.what());return false;}
         if(config.heap_declined)return false;
         if(!config.guest_blob){std::string error;if(!ensure_external_text_blob(c,0x13f2e8,error)){
             ++stats.refusals;std::fprintf(stderr,"[at1-text] %s: %s\n",t.id().c_str(),error.c_str());return false;}}

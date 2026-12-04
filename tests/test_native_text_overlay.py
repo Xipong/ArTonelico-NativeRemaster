@@ -861,7 +861,7 @@ class NativeOverlayTests(unittest.TestCase):
         extra = empty[:-32]+b'\x99'
         extra += hashlib.sha256(extra).digest()
         target_len = len(comp.lower(self.row['segments'],self.overlay['targets'][self.id]['segments'],self.font))
-        unknown = self.package[:-32-target_len]+b'\xf0\xa1'+self.package[-32-target_len+2:-32]
+        unknown = self.package[:-32-target_len]+b'\xf0\xa2'+self.package[-32-target_len+2:-32]
         unknown += hashlib.sha256(unknown).digest()
         retired = b'AT1RU01\0' + self.package[8:-32]
         retired += hashlib.sha256(retired).digest()

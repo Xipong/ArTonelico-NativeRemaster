@@ -61,7 +61,7 @@ void layout_contracts(){
     auto rejects=[&](Bytes b,unsigned w){bool threw=false;try{preflight(b,w);}catch(...){threw=true;}check(threw,"overflow/control admitted");};
     rejects(pairs(256),26); rejects(pairs(20),1);check(preflight(pairs(19),1)==19,"draw last glyph wrap boundary");
     Bytes lines;for(int i=0;i<19;++i){lines.push_back('C');lines.push_back('R');}lines.push_back(0);check(preflight(lines,13)==19,"19 trailing CR");lines.insert(lines.end()-1,{'C','R'});rejects(lines,13);
-    for(auto tag:{"SC01","IM00","RG000000","ALff","4X","VB00","WF00","#0","F1","TG","SP00"}){Bytes b(tag,tag+std::strlen(tag));b.push_back(0);rejects(b,13);}
+    for(auto tag:{"SC01","IM01","RG000000","ALff","4X","VB00","WF00","#0","F1","TG","SP00"}){Bytes b(tag,tag+std::strlen(tag));b.push_back(0);rejects(b,13);}
     auto b=pairs(13);b.insert(b.end()-1,{'C','R'});check(preflight(b,13)==1,"CR suppresses preceding auto wrap");
     b=pairs(13);b.insert(b.end()-1,{0x81,0x49});check(preflight(b,13)==1,"kinsoku ! deferred wrap");
     b=pairs(13);b.insert(b.end()-1,{'C','L','R','E'});check(preflight(b,13)==1,"color does not suppress wrap");

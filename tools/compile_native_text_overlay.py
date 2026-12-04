@@ -117,8 +117,8 @@ def story_control(raw, offset=0):
 def layout(raw, columns, *, d=352, scale_x=100):
     """Mirror measure 132bc0..132cb0 AND ordinary draw 132150..1321a8.
     Draw also wraps at final NUL; measure does not. Both suppress before CR or
-    next kinsoku pair; CR advances even when trailing. V3 adds only the verified
-    story controls. Actual runtime D/scale/extent must still be rechecked.
+    the next kinsoku pair. A trailing CR advances the line. Runtime layout
+    uses the active text box dimensions and scale.
     """
     if (not 1 <= columns <= 255
             or not 1 <= d <= 65535 or not 1 <= scale_x <= 65535
@@ -293,7 +293,7 @@ def compile_package(source, catalog, overlay, *, events=None):
                    'selected catalog record')
         m = re.fullmatch(r'Event/(0|[1-9][0-9]*)\.evd:(dialogue/(0|[1-9][0-9]*)|choice/(0|[1-9][0-9]*)/(0|[1-9][0-9]*))', key)
         if not m or int(m[1]) > 0x7fffffff:
-            raise ValueError('only canonical source-bound event/dialogue or V3 choice IDs supported')
+            raise ValueError('expected a source-bound dialogue or choice ID')
         event = int(m[1]); record_key = m[2]
         if m[3] is not None:
             ordinal = int(m[3]); expected_kind = 'dialogue'
