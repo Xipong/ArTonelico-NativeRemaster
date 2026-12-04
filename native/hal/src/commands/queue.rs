@@ -5,8 +5,7 @@ fn fail_submission(
     queue: parking_lot::MutexGuard<'_, QueueState>,
     message: &str,
 ) -> u64 {
-    // Keep speculative resource states inaccessible before another thread
-    // obtains the queue, then permit caller-controlled loss handling to reenter.
+    // Release native queue ownership before invoking caller-controlled loss handling.
     let notify = device.mark_lost();
     drop(queue);
     if notify {
@@ -24,7 +23,6 @@ pub(super) unsafe fn submit(
         return 0;
     }
     let mut surfaces = Vec::<Arc<Texture>>::new();
-    let mut seen = HashSet::new();
     // Validate the one-shot command and acquired image ownership before moving
     // any lists. Queue ownership also serializes presentation retirement.
     let preflight = (|| -> Result<(), &'static str> {
@@ -41,8 +39,8 @@ pub(super) unsafe fn submit(
             }
             Ok(())
         };
-        for &handle in handles {
-            if handle.is_null() || !seen.insert(handle as usize) {
+        for (index, &handle) in handles.iter().enumerate() {
+            if handle.is_null() || handles[..index].contains(&handle) {
                 return Err("Null or duplicate submitted command list");
             }
             let command = ref_handle::<CommandBuffer, _>(handle);
@@ -173,7 +171,8 @@ pub(super) unsafe fn submit(
         },
         None => None,
     };
-    let mut command_infos = Vec::with_capacity(lists.len() + 2);
+    let mut command_infos = std::mem::take(&mut queue.submit_commands);
+    command_infos.clear();
     if let Some(record) = &start {
         command_infos.push(
             vk::CommandBufferSubmitInfo::default()
@@ -190,8 +189,10 @@ pub(super) unsafe fn submit(
                 .command_buffer(record.native.as_ref().unwrap().command),
         );
     }
-    let mut waits = Vec::with_capacity(surfaces.len());
-    let mut signals = Vec::with_capacity(surfaces.len() + 1);
+    let mut waits = std::mem::take(&mut queue.submit_waits);
+    let mut signals = std::mem::take(&mut queue.submit_signals);
+    waits.clear();
+    signals.clear();
     for texture in &surfaces {
         let frame = texture.surface_frame().unwrap();
         if let Some(semaphore) = frame.acquire_wait() {
@@ -237,6 +238,9 @@ pub(super) unsafe fn submit(
         .raw
         .queue_submit2(device.queue, &[submission], vk::Fence::null());
     trace_vulkan(format_args!("end vkQueueSubmit2 index={index} result={result:?}"));
+    queue.submit_commands = command_infos;
+    queue.submit_waits = waits;
+    queue.submit_signals = signals;
     if let Err(error) = result {
         for texture in &surfaces {
             texture.surface_frame().unwrap().mark_submission_failed();
@@ -320,7 +324,13 @@ pub unsafe extern "C" fn at1HalOnSubmissionComplete(
 pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> bool {
     let target = {
         let queue = device.state.lock();
-        target.unwrap_or(queue.last).min(queue.last)
+        let target = target.unwrap_or(queue.last);
+        if target > queue.last {
+            drop(queue);
+            fail(device, "Submission receipt has not been submitted to this device");
+            return false;
+        }
+        target
     };
     if wait {
         let semaphores = [device.timeline];
