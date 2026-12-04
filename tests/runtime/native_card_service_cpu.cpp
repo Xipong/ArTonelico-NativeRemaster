@@ -13,6 +13,8 @@
 #include <fstream>
 #include <iterator>
 #include <vector>
+#include <chrono>
+#include <thread>
 
 #ifdef AT1_CARD_MENU_WITNESS
 #include "units.hpp"
@@ -92,6 +94,12 @@ public:
         cpu.r[5].w[0] = command;
         cpu.r[6].w[0] = result;
         game::poll(cpu);
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+        // Nonblocking save polls may complete on a later frame.
+        while(expected==1 && cpu.r[2].sd[0]==0 && std::chrono::steady_clock::now()<deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            game::poll(cpu);
+        }
         expect(expected);
         return static_cast<std::int32_t>(ld32(result));
     }
@@ -244,6 +252,18 @@ int main(int argc, char **argv) {
 
     std::vector<std::uint8_t> before, after;
     assert(device::card_image(before, true));
+    // The game's write completion means the actual card file is durable.
+    assert(disk_image(argv[1])==before);
+    const auto temp=std::filesystem::path(std::string(argv[1])+".tmp");
+    assert(std::filesystem::create_directory(temp));
+    st8(payload_at,static_cast<std::uint8_t>(original[0]^0xffu));
+    test.submit(Operation::write,name_at,payload_at,0,1);
+    assert(test.poll(1)==status(0x05));
+    assert(disk_image(argv[1])==before);
+    assert(std::filesystem::remove(temp));
+    test.submit(Operation::write,name_at,payload_at,0,1);
+    assert(test.poll(1)==1);
+    assert(device::card_image(before,true) && disk_image(argv[1])==before);
     test.submit(Operation::write, name_at, payload_at, 0, 8192 * 1024);
     assert(test.poll(1) == status(0x1c));
     assert(device::card_image(after, true) && before == after);

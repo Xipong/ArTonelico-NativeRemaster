@@ -162,12 +162,13 @@ public:
 private:
     static constexpr auto no_deadline = std::numeric_limits<std::uint64_t>::max();
 
-    enum class Action : std::uint8_t { start_note, stop_note, stop_midi, release_port, group_gain, channel_gain };
+    enum class Action : std::uint8_t { start_note, move_note, stop_note, stop_midi, release_port, group_gain, channel_gain };
 
     struct TimedAction {
         std::uint64_t due{};
         unsigned port{}, handle{}, program_or_channel{}, note{}, gain{}, pan{};
         Action action{};
+        unsigned duration{}, pan_controller{};
 
         template <class Stream>
         void state(Stream &stream) {
@@ -179,6 +180,10 @@ private:
             stream.pod(gain);
             stream.pod(pan);
             stream.pod(action);
+            if(action==Action::move_note) {
+                stream.pod(duration);
+                stream.pod(pan_controller);
+            }
             const auto maximum_gain = action == Action::group_gain ? 256u :
                                       action == Action::channel_gain ? 255u : 127u;
             const auto program_limit = action == Action::channel_gain ? 16u : 128u;
@@ -196,6 +201,7 @@ private:
     }
     void advance(std::uint64_t through);
     void apply(const TimedAction &action);
+    void begin_note_ramp(const TimedAction &action);
     void cancel_midi(unsigned port);
     void release_midi_voices(unsigned port, bool immediate);
     void release_voices(unsigned port);

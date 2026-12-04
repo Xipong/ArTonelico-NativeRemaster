@@ -27,11 +27,14 @@ struct Job {
     bool wait_callback{};
     std::array<char, 128> path{};
     std::uint32_t data{}, offset{}, length{}, count{};
+    bool applied{}, ready{};
+    std::int32_t result{};
 };
 
 struct Service {
     bool started{}, opened{}, detected{};
     Job pending;
+    owner::CardWriteReceipt persistence;
 };
 
 Service service;
@@ -161,6 +164,26 @@ std::int32_t complete(const Job &job) {
     return invalid;
 }
 
+bool mutates_card(Operation operation) {
+    switch(operation) {
+    case Operation::format:case Operation::unformat:case Operation::create:
+    case Operation::erase:case Operation::mkdir:case Operation::set_mode:case Operation::write:
+        return true;
+    default:return false;
+    }
+}
+
+bool settle_persistence(Job &job,owner::CardWriteReceipt &receipt,bool wait) {
+    if(job.ready)return true;
+    switch(owner::poll_card_persistence(receipt,wait)) {
+    case owner::CardPersistence::pending:return false;
+    case owner::CardPersistence::saved:break;
+    case owner::CardPersistence::failed:job.result=status_code(0x05);break; // I/O error
+    }
+    job.ready=true;
+    return true;
+}
+
 bool decode(Cpu &cpu, Job &job) {
     switch (job.operation) {
     case Operation::format:
@@ -254,6 +277,7 @@ void open(Cpu &cpu) {
 void close(Cpu &cpu) {
     service.opened = false;
     service.pending = {};
+    service.persistence={};
     finish(cpu, 0);
 }
 
@@ -298,8 +322,21 @@ void poll(Cpu &cpu) {
         finish(cpu, 0);
         return;
     }
-    const auto job = std::exchange(pending, {});
-    const auto status = complete(job);
+    // Execute each mutation exactly once. A successful RAM mutation is
+    // not yet a successful game save; wait for its writer receipt, including
+    // failures such as a full disk or refused atomic replacement.
+    if(!pending.applied) {
+        pending.result=complete(pending);
+        pending.applied=true;
+        pending.ready=pending.result<0 || !mutates_card(pending.operation);
+    }
+    if(!settle_persistence(pending,service.persistence,cpu.r[4].w[0]==0)) {
+        finish(cpu,0);
+        return;
+    }
+    const auto status=pending.result;
+    pending={};
+    service.persistence={};
     if (result && valid_buffer(result, 4)) st32(ram_address::offset(result), static_cast<std::uint32_t>(status));
     finish(cpu, 1);
 }
@@ -310,6 +347,10 @@ void omit_module(Cpu &cpu) {
 }
 
 void state(ps2::state::Stream &stream) {
+    // Checkpoints do not contain the external card image. Resolve an
+    // already-applied operation before saving its result, never replay it.
+    if(stream.saving() && service.pending.applied && !service.pending.ready)
+        (void)settle_persistence(service.pending,service.persistence,true);
     Service stored = service;
     stream.tag("at1-card");
     stream.pod(stored.started);
@@ -323,10 +364,16 @@ void state(ps2::state::Stream &stream) {
     stream.pod(job.offset);
     stream.pod(job.length);
     stream.pod(job.count);
+    stream.pod(job.applied);
+    stream.pod(job.ready);
+    stream.pod(job.result);
     if (!stream.loading()) return;
+    stored.persistence={};
     if (!known_operation(job.operation) || job.path.back() || !request_buffers_valid(job) ||
         (stored.opened && !stored.started) || (job.operation != Operation::idle && !stored.opened) ||
-        (job.operation == Operation::idle && job.wait_callback))
+        (job.operation == Operation::idle && job.wait_callback) ||
+        (job.applied && (!job.ready || job.wait_callback || !mutates_card(job.operation))) ||
+        (!job.applied && (job.ready || job.result)))
         throw std::runtime_error("invalid game card checkpoint");
     service = stored;
 }
