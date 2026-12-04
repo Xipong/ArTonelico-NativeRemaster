@@ -13,7 +13,7 @@
 namespace ps2::renderer {
 std::uint32_t g_setup_generation{};
 at1::hud_source::TextureSource benchmark_texture;
-std::uint64_t input_source_frame() noexcept { return frame_count()+1; }
+std::uint64_t input_source_frame() noexcept { return frame_count(); }
 at1::hud_source::TextureSource source_texture(unsigned) {return benchmark_texture;}
 std::array<scene_source::ImageSource,6> source_texture_mips(unsigned) {return {};}
 }
@@ -125,6 +125,10 @@ hw::SceneTexture frame(U phase, bool stream, std::uint64_t id) {
     auto seal = hw::scene_seal_texture();
     need(bool(seal) && seal.color && seal.width == qhd_w && seal.height == qhd_h, "invalid QHD texture seal");
     flush();
+    // A sealed picture may still have deferred visual draws. Materialize this
+    // frame even in the timed loop, where we do not copy pixels back to the CPU.
+    need(bool(hw::scene_read_surface(display.color_resource)), "resolve QHD scene");
+    submit();
     return seal;
 }
 
@@ -148,7 +152,7 @@ std::uint64_t verify(const hw::SceneTexture &seal, U phase) {
     need(producing, "submit texture readback");
     at1HalCommandBufferRelease(cmd);
     at1HalEncoderRelease(enc);
-    at1HalDevicePoll(g_device, true, &producing);
+    need(at1HalDevicePoll(g_device, true, &producing), "complete texture readback");
     need(at1HalBufferInvalidate(buf, 0, bd.size), "invalidate texture readback");
     const auto *bytes = static_cast<const std::uint8_t *>(at1HalBufferHostPointer(buf));
     need(bytes != nullptr, "missing texture map");
