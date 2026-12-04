@@ -1637,9 +1637,9 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                 depth_state = depth_state
                     .depth_test_enable(
                         depth.depthCompare != At1HalCompareFunction_Undefined
-                            || depth.depthWriteEnabled == At1HalOptionalBool_True,
+                            || depth.depthWriteEnabled != 0,
                     )
-                    .depth_write_enable(depth.depthWriteEnabled == At1HalOptionalBool_True)
+                    .depth_write_enable(depth.depthWriteEnabled != 0)
                     .depth_compare_op(convert::compare(depth.depthCompare))
                     .stencil_test_enable(
                         has_stencil && (depth.stencilReadMask != 0 || depth.stencilWriteMask != 0),

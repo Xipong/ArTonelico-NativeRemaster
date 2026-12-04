@@ -187,7 +187,7 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
         fragment.module=module;fragment.entryPoint={"fragment",8};
         fragment.targetCount=targets.size();fragment.targets=targets.data();descriptor.fragment=&fragment;
         auto depth=AT1_HAL_DEPTH_STENCIL_STATE_INIT;
-        depth.format=At1HalTextureFormat_Depth32Float;depth.depthWriteEnabled=At1HalOptionalBool_True;
+        depth.format=At1HalTextureFormat_Depth32Float;depth.depthWriteEnabled=AT1_HAL_TRUE;
         depth.depthCompare=At1HalCompareFunction_Always;descriptor.depthStencil=&depth;
         std::array<At1HalDescriptorSetLayoutEntry,4> entries;
         for(unsigned i=0;i<entries.size();++i) {
@@ -222,7 +222,7 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
         fragment.module=module;fragment.entryPoint={"fragment",8};
         fragment.targetCount=targets.size();fragment.targets=targets.data();descriptor.fragment=&fragment;
         auto depth=AT1_HAL_DEPTH_STENCIL_STATE_INIT;
-        depth.format=At1HalTextureFormat_Depth32Float;depth.depthWriteEnabled=At1HalOptionalBool_True;
+        depth.format=At1HalTextureFormat_Depth32Float;depth.depthWriteEnabled=AT1_HAL_TRUE;
         depth.depthCompare=At1HalCompareFunction_Always;descriptor.depthStencil=&depth;
         auto entry=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
         entry.visibility=At1HalShaderStage_Fragment;entry.buffer.type=At1HalBufferBindingType_ReadOnlyStorage;

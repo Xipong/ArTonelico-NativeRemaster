@@ -275,13 +275,6 @@ typedef enum At1HalMipmapFilterMode {
     At1HalMipmapFilterMode_Force32 = 0x7FFFFFFF
 } At1HalMipmapFilterMode;
 
-typedef enum At1HalOptionalBool {
-    At1HalOptionalBool_False = 0x00000000,
-    At1HalOptionalBool_True = 0x00000001,
-    At1HalOptionalBool_Undefined = 0x00000002,
-    At1HalOptionalBool_Force32 = 0x7FFFFFFF
-} At1HalOptionalBool;
-
 typedef enum At1HalDevicePreference {
     At1HalDevicePreference_HighPerformance = 0,
     At1HalDevicePreference_LowPower = 1,
@@ -924,7 +917,7 @@ typedef struct At1HalComputeState {
 
 typedef struct At1HalDepthStencilState {
     At1HalTextureFormat format;
-    At1HalOptionalBool depthWriteEnabled;
+    At1HalBool depthWriteEnabled;
     At1HalCompareFunction depthCompare;
     At1HalStencilFaceState stencilFront;
     At1HalStencilFaceState stencilBack;
@@ -937,7 +930,7 @@ typedef struct At1HalDepthStencilState {
 
 #define AT1_HAL_DEPTH_STENCIL_STATE_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalDepthStencilState, { \
     At1HalTextureFormat_Undefined AT1_HAL_COMMA \
-    At1HalOptionalBool_Undefined AT1_HAL_COMMA \
+    AT1_HAL_FALSE AT1_HAL_COMMA \
     At1HalCompareFunction_Undefined AT1_HAL_COMMA \
     AT1_HAL_STENCIL_FACE_STATE_INIT AT1_HAL_COMMA \
     AT1_HAL_STENCIL_FACE_STATE_INIT AT1_HAL_COMMA \

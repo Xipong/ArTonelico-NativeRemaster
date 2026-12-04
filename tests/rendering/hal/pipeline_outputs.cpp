@@ -69,7 +69,7 @@ At1HalRenderPipeline pipeline(At1HalShaderModule module,bool dual,int stencil_mo
     if(constant_blend){blend.color.srcFactor=At1HalBlendFactor_Constant;blend.color.dstFactor=At1HalBlendFactor_OneMinusConstant;target.blend=&blend;}
     if(stencil_mode==1)target.writeMask=At1HalColorWriteMask_None;
     auto fragment=AT1_HAL_FRAGMENT_STATE_INIT;fragment.module=module;fragment.entryPoint=text("fs");fragment.targetCount=1;fragment.targets=&target;
-    auto depth=AT1_HAL_DEPTH_STENCIL_STATE_INIT;depth.format=At1HalTextureFormat_Depth24PlusStencil8;depth.depthWriteEnabled=At1HalOptionalBool_False;depth.depthCompare=At1HalCompareFunction_Always;
+    auto depth=AT1_HAL_DEPTH_STENCIL_STATE_INIT;depth.format=At1HalTextureFormat_Depth24PlusStencil8;depth.depthWriteEnabled=AT1_HAL_FALSE;depth.depthCompare=At1HalCompareFunction_Always;
     depth.stencilFront.compare=stencil_mode==1?At1HalCompareFunction_Always:At1HalCompareFunction_Equal;
     depth.stencilFront.passOp=stencil_mode==1?At1HalStencilOperation_Replace:At1HalStencilOperation_Keep;depth.stencilBack=depth.stencilFront;
     depth.stencilReadMask=depth.stencilWriteMask=0xff;
@@ -344,14 +344,14 @@ struct Result { @location(0) color:vec4f, @location(1) integer:u32, @builtin(fra
     auto fragment=AT1_HAL_FRAGMENT_STATE_INIT;fragment.module=module;fragment.entryPoint=text("color");
     fragment.targetCount=2;fragment.targets=targets;
     auto z=AT1_HAL_DEPTH_STENCIL_STATE_INIT;z.format=At1HalTextureFormat_Depth32Float;
-    z.depthCompare=At1HalCompareFunction_Always;z.depthWriteEnabled=At1HalOptionalBool_False;
+    z.depthCompare=At1HalCompareFunction_Always;z.depthWriteEnabled=AT1_HAL_FALSE;
     auto pipeline_desc=AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
     pipeline_desc.vertex.module=module;pipeline_desc.vertex.entryPoint=text("vertex");
     pipeline_desc.fragment=&fragment;pipeline_desc.depthStencil=&z;
     const hal_test::NativePipelineLayout layout(device,{});pipeline_desc.layout=layout.value;
     auto color_pipeline=at1HalDeviceCreateRenderPipeline(device,&pipeline_desc);assert(color_pipeline);
     fragment.entryPoint=text("depth");fragment.targetCount=0;fragment.targets=nullptr;
-    z.depthWriteEnabled=At1HalOptionalBool_True;
+    z.depthWriteEnabled=AT1_HAL_TRUE;
     auto depth_pipeline=at1HalDeviceCreateRenderPipeline(device,&pipeline_desc);assert(depth_pipeline);
     at1HalShaderModuleRelease(module);
 

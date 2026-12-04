@@ -90,7 +90,7 @@ std::shared_ptr<ScopedDepthWrite> authored_write(At1HalTextureView depth) {
     auto z=AT1_HAL_DEPTH_STENCIL_STATE_INIT;
     z.format=At1HalTextureFormat_Depth32Float;
     z.depthCompare=At1HalCompareFunction_Always;
-    z.depthWriteEnabled=At1HalOptionalBool_True;
+    z.depthWriteEnabled=AT1_HAL_TRUE;
     pipeline.depthStencil=&z;
     const hal_test::NativePipelineLayout layout(g_device,{});pipeline.layout=layout.value;
     work->pipeline=at1HalDeviceCreateRenderPipeline(g_device,&pipeline);

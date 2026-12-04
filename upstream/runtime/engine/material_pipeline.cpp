@@ -316,7 +316,7 @@ At1HalRenderPipeline pipeline(At1HalDevice device, At1HalShaderModule module,
     auto depth = AT1_HAL_DEPTH_STENCIL_STATE_INIT;
     depth.format = MaterialPipeline::depth_format;
     depth.depthCompare = near_depth==NearDepth::large ? At1HalCompareFunction_GreaterEqual : At1HalCompareFunction_LessEqual;
-    depth.depthWriteEnabled = depth_write ? At1HalOptionalBool_True : At1HalOptionalBool_False;
+    depth.depthWriteEnabled = depth_write ? AT1_HAL_TRUE : AT1_HAL_FALSE;
 
     auto fragment = AT1_HAL_FRAGMENT_STATE_INIT;
     fragment.module = module;

@@ -810,7 +810,7 @@ At1HalRenderPipeline raster_material(At1HalRenderPipelineDescriptor &desc,
     std::ranges::copy(parameters,state.parameters);
     if(desc.depthStencil) {
         state.depthTestEnabled=desc.depthStencil->depthCompare!=At1HalCompareFunction_Undefined;
-        state.depthWriteEnabled=desc.depthStencil->depthWriteEnabled==At1HalOptionalBool_True;
+        state.depthWriteEnabled=desc.depthStencil->depthWriteEnabled!=0;
         state.depthCompare=desc.depthStencil->depthCompare;
     } else state.depthCompare=At1HalCompareFunction_Always;
     state.colorCount=desc.fragment->targetCount;state.colors=desc.fragment->targets;
@@ -894,7 +894,7 @@ At1HalRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_o
     const At1HalColorTargetState targets[]{ct,integer_depth};
     At1HalDepthStencilState ds = AT1_HAL_DEPTH_STENCIL_STATE_INIT;
     ds.format = At1HalTextureFormat_Depth32Float;
-    ds.depthWriteEnabled = write_depth ? At1HalOptionalBool_True : At1HalOptionalBool_False;
+    ds.depthWriteEnabled = write_depth ? AT1_HAL_TRUE : AT1_HAL_FALSE;
     ds.depthCompare = (l.native_compose && !l.hardware_z) || l.ztest == 0 ? At1HalCompareFunction_Always : l.ztest == 1 ? At1HalCompareFunction_GreaterEqual : At1HalCompareFunction_Greater;
     RasterParameters parameters{};
     parameters[0]=alpha_only;parameters[1]=l.pabe_pass;parameters[2]=l.scene_rgba8;
@@ -954,7 +954,7 @@ At1HalRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_o
         d.layout=gather ? g_gpu.field_pl : g_gpu.field_write_pl;
         d.vertex.entryPoint=sv(gather ? "vs_field" : "vs_field_write");
         if (!gather) { d.vertex.bufferCount=0; d.vertex.buffers=nullptr; }
-        ds.depthWriteEnabled=depth ? At1HalOptionalBool_True : At1HalOptionalBool_False;
+        ds.depthWriteEnabled=depth ? AT1_HAL_TRUE : AT1_HAL_FALSE;
         ds.depthCompare=At1HalCompareFunction_Always;
         d.depthStencil=gather ? nullptr : &ds;
         parameters={};parameters[15]=4;
@@ -1061,7 +1061,7 @@ At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     color.blend=material.blended() && !pass.alpha_only && (pass.color_mask&7u) ? &blend : nullptr;
     auto depth=AT1_HAL_DEPTH_STENCIL_STATE_INIT;
     depth.format=At1HalTextureFormat_Depth32Float;
-    depth.depthWriteEnabled=pass.depth_write ? At1HalOptionalBool_True : At1HalOptionalBool_False;
+    depth.depthWriteEnabled=pass.depth_write ? AT1_HAL_TRUE : AT1_HAL_FALSE;
     depth.depthCompare=material.depth==pc_material::DepthCompare::greater ? At1HalCompareFunction_Greater :
         material.depth==pc_material::DepthCompare::greater_equal ? At1HalCompareFunction_GreaterEqual : At1HalCompareFunction_Always;
     RasterParameters parameters{};
@@ -4039,7 +4039,7 @@ fn fs_map_ordered(raw: VOut) -> @builtin(frag_depth) f32 {
         fragment.entryPoint=entry;
         auto z=AT1_HAL_DEPTH_STENCIL_STATE_INIT;
         z.format=At1HalTextureFormat_Depth32Float;
-        z.depthWriteEnabled=At1HalOptionalBool_True;
+        z.depthWriteEnabled=AT1_HAL_TRUE;
         z.depthCompare=At1HalCompareFunction_Always;
         auto desc=AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
         desc.label=shader.label;
