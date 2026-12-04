@@ -1031,6 +1031,17 @@ void check_visual_animation_owner() {
     check(transforms->animation!=draw.animation,"new source state replaces only its immutable owner publication");
     const auto retained=visual_state::evaluate(draw,8'333'333);
     near_pose(retained.model[3][0],.5f,"new EE tick mutated an already published skeleton");
+    constexpr unsigned next_state=frames_state+2048,next_values=next_state+64;
+    store(next_state,frames_tracks);store(next_state+4,pose_joints);
+    store(next_state+8,frames_modes);store(next_state+12,frames_times);store(next_state+16,next_values);
+    store(next_values,next_values+32);store(next_values+16,0x200u);
+    store(next_values+32,Vector{100,0,0,1});store(next_values+48,Vector{160,0,0,1});
+    visual_cycles=3*kEeClock/60;hip_pose::sample_animation(next_state,0);hip_pose::update_hierarchy(pose_state,0);
+    scene_source::WorldDraw switched;switched.animation=transforms->animation;
+    const auto before_switch=visual_state::evaluate(switched,41'666'666);
+    near_pose(before_switch.model[3][0],2.5f,"new source clip appeared before its activation time");
+    const auto after_switch=visual_state::evaluate(switched,50'000'000);
+    near_pose(after_switch.model[3][0],100.f,"source clip activation did not select its exact new pose");
     store(output,Matrix{});at1_geometry::world_resource_written(output,sizeof(Matrix));
     check(!hip_pose::blend_animation(output).animation,"another palette author invalidates stale joint provenance");
     at1_geometry::world_resources.clear();

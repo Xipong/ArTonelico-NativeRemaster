@@ -506,6 +506,7 @@ class VisualSkeletonPose final : public scene_source::WorldAnimation {
     mutable std::vector<LocalJoint> locals_;
     mutable std::vector<JointTransform> sampled_;
     mutable std::optional<std::int64_t> sampled_time_;
+    mutable std::optional<Matrix> sampled_parent_;
 public:
     VisualSkeletonPose(std::shared_ptr<const std::vector<HierarchyJoint>> order,
             std::vector<LocalJoint> source,std::vector<JointTransform> exact,
@@ -538,15 +539,24 @@ public:
         locals_=source_;
     }
     bool sample(std::int64_t game_time_ns,unsigned joint,Matrix &world,Matrix &normal) const override {
+        return sample_under_parent(game_time_ns,joint,world,normal,nullptr);
+    }
+    // Clip activation and the object's root trajectory are independent owners.
+    // A previous clip may still be active while the root already moves toward
+    // its next key. Keep that root motion when selecting an earlier clip event.
+    bool sample_under_parent(std::int64_t game_time_ns,unsigned joint,Matrix &world,Matrix &normal,
+                             const Matrix *parent_override) const {
         if(joint>=exact_.size() || !order_ || source_time_.time_ns<0)return false;
-        if(game_time_ns==source_time_.time_ns) {
+        if(game_time_ns==source_time_.time_ns && (!parent_override || *parent_override==parent_.to.exact)) {
             world=exact_[joint].world;normal=exact_[joint].normal;return true;
         }
-        if(!sampled_time_ || *sampled_time_!=game_time_ns) {
+        const bool same_parent=parent_override ? sampled_parent_ && *sampled_parent_==*parent_override : !sampled_parent_;
+        if(!sampled_time_ || *sampled_time_!=game_time_ns || !same_parent) {
             const auto first=clock_.start_ns+(source_time_.time_ns-clock_.source.time_ns);
             const auto time=std::max(game_time_ns,first);
             const auto phase=visual_state::phase(previous_time_,source_time_,game_time_ns);
-            const auto parent=parent_.sample(game_time_ns);
+            const auto parent=parent_override ? *parent_override : parent_.sample(game_time_ns);
+            sampled_parent_=parent_override ? std::optional<Matrix>(parent) : std::nullopt;
             if(phase==1.f && parent==parent_.to.exact &&
                (!clock_.clip || clock_.rate==0. || time==source_time_.time_ns)) {
                 sampled_=exact_;sampled_time_=game_time_ns;
@@ -586,6 +596,64 @@ public:
     }
 };
 
+struct SkeletonEvent {
+    scene_source::VisualTime activation;
+    std::shared_ptr<const VisualSkeletonPose> pose;
+};
+
+// Only animation-owner events are retained: decoded clips, hierarchy and
+// local parameters. No completed source scene/image enters this timeline.
+class VisualSkeletonTimeline final : public scene_source::WorldAnimation {
+    std::vector<SkeletonEvent> events_;
+    ParentMotion parent_;
+    mutable std::optional<std::int64_t> parent_time_;
+    mutable Matrix parent_matrix_{};
+public:
+    VisualSkeletonTimeline(std::vector<SkeletonEvent> events,ParentMotion parent)
+        :events_(std::move(events)),parent_(std::move(parent)) {}
+    bool sample(std::int64_t game_time_ns,unsigned joint,Matrix &world,Matrix &normal) const override {
+        if(events_.empty())return false;
+        auto event=std::upper_bound(events_.begin(),events_.end(),game_time_ns,
+            [](auto time,const auto &entry){return time<entry.activation.time_ns;});
+        if(event!=events_.begin())--event;
+        if(!event->pose)return false;
+        if(!visual_state::ordered(parent_.begin,parent_.end))
+            return event->pose->sample(game_time_ns,joint,world,normal);
+        if(parent_time_!=game_time_ns) {
+            parent_matrix_=parent_.sample(game_time_ns);parent_time_=game_time_ns;
+        }
+        return event->pose->sample_under_parent(game_time_ns,joint,world,normal,&parent_matrix_);
+    }
+};
+
+class SkeletonEvents {
+    std::vector<SkeletonEvent> events_;
+    AnimationClock clock_;
+    scene_source::VisualTime time_;
+    ParentMotion parent_;
+public:
+    std::shared_ptr<const scene_source::WorldAnimation> publish(
+            std::shared_ptr<const VisualSkeletonPose> pose,const AnimationClock &clock,
+            scene_source::VisualTime time,const ParentMotion &parent,bool cut) {
+        if(time_.epoch!=time.epoch || time.time_ns<time_.time_ns)events_.clear();
+        const bool same_time=!cut && time_==time && visual_state::ordered(parent_.begin,parent_.end);
+        // Several authors can run before the EE clock advances. Their final
+        // value replaces this key, not the preceding distinct root key.
+        parent_=same_time ? ParentMotion{parent_.begin,time,parent_.from,parent.to} : parent;
+        const bool event=cut || clock_.clip!=clock.clip || clock_.start_ns!=clock.start_ns || clock_.rate!=clock.rate;
+        if(events_.empty() || (event && time.time_ns>events_.back().activation.time_ns))
+            events_.push_back({time,std::move(pose)});
+        else events_.back().pose=std::move(pose); // same timestamp coalesces the final authored value
+        clock_=clock;time_=time;
+        const auto oldest=time.time_ns-scene_source::visual_history_ns;
+        auto keep=std::upper_bound(events_.begin(),events_.end(),oldest,
+            [](auto value,const auto &entry){return value<entry.activation.time_ns;});
+        if(keep!=events_.begin())events_.erase(events_.begin(),keep-1); // retain the active predecessor
+        if(events_.size()==1 && !same_time)return events_.front().pose;
+        return std::make_shared<VisualSkeletonTimeline>(events_,parent_);
+    }
+};
+
 struct Hierarchy {
     using Joint=HierarchyJoint;
     static constexpr unsigned root=~0u;
@@ -598,6 +666,7 @@ struct Hierarchy {
     mutable std::uint64_t pose_revision{};
     mutable std::uint64_t joint_generation{}, joint_revision{},animation_revision{};
     mutable bool evaluated{};
+    mutable SkeletonEvents visual_events;
 
     void rebuild(const JointChannels &joints,unsigned pivot) const {
         const auto count=unsigned(joints.rows.size());
@@ -672,9 +741,10 @@ struct Hierarchy {
         const bool cut=topology_changed || !evaluated || parent_time.epoch!=time.epoch;
         const ParentMotion motion{cut ? time : parent_time,time,
             visual_state::TransformKey(cut ? world : parent_matrix),visual_state::TransformKey(world)};
-        pose->animation=std::make_shared<VisualSkeletonPose>(order,channels,pose->rows,
+        auto visual=std::make_shared<VisualSkeletonPose>(order,channels,pose->rows,
             world,joints.rotation_order,joints.animation,time,motion,
             cut ? channels : local_channels,cut ? time : parent_time);
+        pose->animation=visual_events.publish(std::move(visual),joints.animation,time,motion,cut);
         pose->animation_time=time;
         local_channels=std::move(channels);
         parent_time=time;

@@ -8,8 +8,10 @@ using namespace ps2::hip_pose;
 unsigned checks{};
 void near(float actual,double expected,const char *label) {
     ++checks;
-    if(std::abs(actual-expected)>2e-5*std::max(1.,std::abs(expected)))
+    if(std::abs(actual-expected)>2e-5*std::max(1.,std::abs(expected))) {
+        std::cerr<<label<<": "<<actual<<" != "<<expected<<'\n';
         throw std::runtime_error(label);
+    }
 }
 LocalJoint initial() {return {{13,17,19,1},{0,0,0,0},{1,1,1,0}};}
 Track translation(Interpolation mode) {
@@ -108,8 +110,79 @@ void hierarchy() {
     pose.sample(250'000'000,0,world,normal);
     near(world[3][0],1+std::cos(pi/4),"source mutation changed a retained visual binding");
 }
+
+void clip_events() {
+    constexpr auto tick=ps2::scene_source::nominal_tick_ns;
+    const auto clip=[](float origin) {
+        auto out=std::make_shared<AnimationClip>();
+        auto track=translation(Interpolation::linear);
+        track.times={0,60};track.keys={{origin,0,0,1},{origin+60,0,0,1}};
+        out->tracks={track};out->destinations={0};return out;
+    };
+    const auto a=clip(0),b=clip(100),c=clip(200),d=clip(300),e=clip(400);
+    const auto order=std::make_shared<const std::vector<HierarchyJoint>>(
+        std::initializer_list<HierarchyJoint>{{0,~0u,{}}});
+    SkeletonEvents events;AnimationClock clock;
+    std::shared_ptr<const VisualSkeletonPose> leaf;
+    std::shared_ptr<const ps2::scene_source::WorldAnimation> publication;
+    auto root=identity;
+    ps2::scene_source::VisualTime previous{7,0};
+    const auto publish=[&](auto authored,Word frame,std::int64_t ns,bool external=false,std::uint64_t epoch=7) {
+        const ps2::scene_source::VisualTime time{epoch,ns};
+        auto parent=identity;parent[3][0]=float(double(ns)*10./tick);
+        const ParentMotion motion{previous,time,ps2::visual_state::TransformKey(root),
+                                  ps2::visual_state::TransformKey(parent)};
+        clock.publish(authored,frame,time,external);
+        std::vector<LocalJoint> local{initial()};authored->sample(frame,local);
+        auto exact=identity;exact[3][0]=parent[3][0]+local[0].translation[0];
+        leaf=std::make_shared<VisualSkeletonPose>(order,local,
+            std::vector<JointTransform>{{exact,identity}},parent,0,clock,time,motion);
+        publication=events.publish(leaf,clock,time,motion,false);
+        root=parent;previous=time;
+    };
+    Matrix world{},normal{};
+    const auto at=[&](std::int64_t ns,double x,const char *label) {
+        if(!publication->sample(ns,0,world,normal))throw std::runtime_error("clip event lost a valid joint");
+        near(world[3][0],x,label);
+    };
+    publish(a,0,0);publish(a,1,tick);
+    const std::weak_ptr<const VisualSkeletonPose> old_a=leaf;
+    publish(b,0,2*tick);
+    auto retained=publication;
+    at(tick+tick/2,16.5,"new clip appeared before its source activation or froze the moving root");
+    at(2*tick,120,"clip activation did not keep its exact source pose");
+    for(double rate:{70.,117.,165.,239.76})for(unsigned output=1;output<100;++output) {
+        const auto ns=std::int64_t(output*1.e9/rate);
+        if(ns>tick && ns<2*tick)
+            at(ns,1.+double(ns-tick)*60./1.e9+double(ns)*10./tick,
+               "arbitrary output rate advanced a clip event early");
+    }
+    publish(b,1,3*tick);at(2*tick+tick/2,125.5,"continued clip lost its activation history");
+    publish(b,1,4*tick,true);
+    at(3*tick+tick/2,136.5,"forced clock paused before its authored event");
+    at(4*tick,141,"forced clock pause lost its source pose");
+    publish(b,2,5*tick,true);
+    at(4*tick+tick/2,146,"forced clock resumed before its authored event");
+    at(5*tick,152,"forced clock resume lost its source pose");
+    publish(b,8,6*tick);
+    at(5*tick+tick/2,157.5,"seek rewrote the preceding animation interval");
+    at(6*tick,168,"seek activation did not select the new cursor");
+    publish(c,0,6*tick+tick/4);
+    publish(d,0,6*tick+tick/2);
+    publish(e,0,6*tick+tick/2); // final author at the same timestamp wins
+    at(6*tick+3*tick/8,263.875,"multiple clip events in one EE interval lost their order");
+    at(6*tick+tick/2,465,"same-time author values were not coalesced");
+    publish(e,9,12*tick);
+    if(old_a.expired())throw std::runtime_error("source compaction mutated an in-flight animation publication");
+    retained->sample(tick+tick/2,0,world,normal);
+    near(world[3][0],16.5,"retained animation changed after source event compaction");
+    retained.reset();
+    if(!old_a.expired())throw std::runtime_error("animation events retained data outside the supported history");
+    publish(c,0,0,false,8);
+    at(0,200,"new timeline reused a previous epoch's animation event");
+}
 }
 int main() {
-    curves();arbitrary_rates();source_order();hierarchy();
+    curves();arbitrary_rates();source_order();hierarchy();clip_events();
     std::cout<<checks<<" authored fractional animation checks passed\n";
 }
