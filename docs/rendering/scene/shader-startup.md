@@ -83,14 +83,13 @@ Canvas, UV compute, field composition, capture и surface resample также
 Три владельца компилируются параллельно; каждый WGSL-модуль и descriptor layout
 создаётся один раз. После восстановления surface выбирается готовая программа,
 а сохранённые HUD и blit descriptors продолжают использовать тот же layout.
-[Связанный HUD-тест](../../../tests/run_native_hud_window_vulkan.py) запрещает
-компиляцию после инициализации и проверяет сохранённые пиксели после переключения
+[Связанный HUD-тест](../../../tests/run_native_hud_window_vulkan.py) сравнивает пиксели QHD с эталоном для семи кадров, включая переключение
 RGBA8 → BGRA8 → RGBA8.
 
 [Vulkan-проверки](../../../tests/rendering/presentation/run_native_motion_prefix_vulkan.py)
 `native-program-closure` и `native-program-immutable-color` после старта запрещают
-драйверу создавать новые программы, перебирают значения игровых материалов и
-проверяют RGBA/D32 реальной записью Screen. `native-program-init-failure` проверяет,
+драйверу создавать новые программы и сравнивают считанные пиксели при смешивании,
+проверке глубины и применении масок записи кадра. `native-program-init-failure` проверяет,
 что отказ обязательной программы не допускает рендеринг с неполным набором.
 [Материалы сцены](../../../tests/rendering/materials/test_engine_scene_material_vulkan.py) проверяются
 по считанным пикселям и результату проверки глубины при разных настройках материала.

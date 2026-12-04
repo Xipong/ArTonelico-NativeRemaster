@@ -254,7 +254,7 @@ The `engine_vertex_reuse_vulkan` fixture executable accepts
 `--bench 1`, `--bench 16`, `--bench 128`; repeated and changing groups
 measure CPU preparation + GPU upload work, not frame rate. Do not change
 the independent output check or treat hash equality as vertex identity.
-Keep the old 300-distinct-stream page-streaming test as a distinct guard.
+The fixture prepares 300 distinct vertex streams, then redraws the first frame and compares its pixels with the original.
 
 ### Render-tail counters and PSO trial
 

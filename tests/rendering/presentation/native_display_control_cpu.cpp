@@ -1,5 +1,7 @@
 #include "at1_display_resources.hpp"
 #include "at1_geometry.hpp"
+#include "at1_widescreen.hpp"
+#include "ps2/memory.hpp"
 #include "at1_hud_source.hpp"
 #include "at1_surface_source.hpp"
 #include "at1_tim2_transfer.hpp"
@@ -13,6 +15,8 @@
 #include <cstdlib>
 #include <memory>
 #include <limits>
+#include <fstream>
+#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <vector>
@@ -21,6 +25,9 @@
 // supplies the EE clock and observes callbacks at the GPU boundary.
 namespace ps2 {
 Options g_options{};
+alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
+std::uint32_t slow_ld32(std::uint32_t) {std::abort();}
+
 std::uint64_t fixture_frame=1;
 std::uint64_t frame_count(){return fixture_frame;}
 std::uint64_t now(){return fixture_frame*(kEeClock/60);}
@@ -177,6 +184,36 @@ void draw(unsigned context) {
 
 void retire(std::uint64_t object) {
     at1_tim2_transfer::retire.load()(ee,object);
+}
+
+void source_frames(const char *path) {
+    std::ifstream input(path,std::ios::binary);
+    const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
+    constexpr unsigned file_offset=0x1000, ram_base=0x100000, segment_size=9938616;
+    assert(elf.size()>=file_offset+segment_size);
+    std::memcpy(g_ram+ram_base,elf.data()+file_offset,segment_size);
+    auto &wide=at1_widescreen::session();
+    std::string error;
+    assert(wide.bind_cold_boot(elf,error));
+    g_options.widescreen=true;
+    ++fixture_frame;
+    const auto epoch=reset_source_timeline(fixture_frame);
+    wide.movie_packet();
+    assert(ps2::renderer::present());
+    assert(gpu::scanned.movie_observed && present_aspect()==0);
+    assert(gpu::presented_source.token==fixture_frame && gpu::presented_source.epoch==epoch);
+    ++fixture_frame;
+    assert(ps2::renderer::present());
+    assert(!gpu::scanned.movie_observed && present_aspect()==0);
+    ++fixture_frame;
+    wide.observe_projection_3d(ee);
+    assert(ps2::renderer::present());
+    assert(!gpu::scanned.movie_observed && present_aspect()==1);
+    fixture_frame=1;
+    const auto restarted=reset_source_timeline(fixture_frame);
+    assert(ps2::renderer::present());
+    assert(gpu::presented_source.epoch!=epoch && gpu::presented_source.epoch==restarted);
+    assert(gpu::presented_source.token==fixture_frame && !gpu::scanned.movie_observed);
 }
 
 void display_control() {
@@ -406,8 +443,9 @@ void saved_state() {
     assert(!source_texture(0).image && !source_texture_mips(0)[2]);
 }
 }
-int main() {
+int main(int argc,char **argv) {
+    assert(argc==2);
     ps2::renderer::init();
-    display_control();offscreen();materials();actor_placements();saved_state();
+    display_control();offscreen();materials();actor_placements();source_frames(argv[1]);saved_state();
     std::puts("native display: immutable scanout IDs, EE pacing, material inheritance, source-only selection and native resource restore passed");
 }

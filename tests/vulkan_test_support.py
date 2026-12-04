@@ -33,22 +33,10 @@ def winpath(path):
     return _winpath(path).replace('\\', '/')
 
 
-def function(source, signature):
-    """Verbatim complete host setup functions, not a translated shader/predicate."""
-    start = source.index(signature)
-    brace = source.index('{', start)
-    depth = 1
-    end = brace + 1
-    while depth:
-        depth += (source[end] == '{') - (source[end] == '}')
-        end += 1
-    return source[start:end] + '\n'
-
-
 def painter_sources(obj):
     bounds = obj/'boundaries.cpp'
     existing = (ROOT/'tests/native_vulkan_boundaries.cpp').read_text()
-    bounds.write_text(existing + 'namespace ps2::renderer {std::uint32_t g_setup_generation=0;}\nnamespace ps2 { unsigned video_options(){return 0;} namespace hitch { double thread_cpu_ms(){return 0;} } }\n')
+    bounds.write_text(existing + 'namespace ps2::renderer {std::uint32_t g_setup_generation=0;}\n')
     shaders = obj/'shaders.cpp'
     symbols = [('kHwShader','hwdraw.wgsl'), ('kNativeCanvasShader','native_canvas.wgsl'),
                ('kBlitShader','blit.wgsl'), ('kWindowUiShader','window_ui.wgsl')]

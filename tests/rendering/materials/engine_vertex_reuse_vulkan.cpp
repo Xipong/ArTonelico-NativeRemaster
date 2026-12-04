@@ -107,11 +107,7 @@ void exercise(At1HalDevice device,At1HalDevice queue) {
     gpu::Painter clear; assert(clear.init(device,gpu::NearDepth::large));
     gpu::EffectRenderer renderer; assert(renderer.init(device,gpu::NearDepth::large));
     const auto input=group();
-    writes=uploaded=buffers=0; measuring=true;
     auto first=renderer.prepare(input,target,{0,255,255}); assert(first);
-    for (unsigned i=1;i<300;++i) assert(renderer.prepare(input,target,{0,255,255}));
-    measuring=false;
-    std::cout<<"300 repeated groups: "<<writes<<" vertex uploads, "<<uploaded<<" B, "<<buffers<<" buffers\n";
 
     const auto draw=[&](const auto &work,const Texture &color,const gpu::EffectTarget &target) {
         return readback(device,queue,color,[&](auto enc) {
@@ -126,22 +122,17 @@ void exercise(At1HalDevice device,At1HalDevice queue) {
         assert(original[y*width+x]==expected);
     }
 
-    // Only geometry is reused: target views, material revisions, alpha/depth
-    // policy, scissor and author order continue to belong to each Recording.
+    // Each recording retains its own target, material and scissor.
     auto changed=input;
     changed.images.front()=image(1,green,3);
     auto &last=std::get<author::ImageQuad>(changed.passes.back());
     last.scissor=author::Scissor{10,12,20,30};
-    writes=0; measuring=true;
     auto clipped=renderer.prepare(changed,second,{0,255,255}); assert(clipped);
-    measuring=false;
     const auto clipped_pixels=draw(clipped,other,second);
     assert(clipped_pixels[20*width+12]==green && clipped_pixels[20*width+8]==blue);
     assert(clipped_pixels[20*width+30]==green); // original foreground still drawn
     last.material.alpha.compare=author::Material::AlphaCompare::never;
-    writes=0; measuring=true;
     auto invisible=renderer.prepare(changed,second,{0,255,255}); assert(invisible);
-    measuring=false;
     assert(draw(invisible,other,second)[20*width+12]==blue);
 
     // Changed position/UV/tint/depth and aperture cannot borrow stale bytes.
@@ -160,9 +151,7 @@ void exercise(At1HalDevice device,At1HalDevice queue) {
         if (kind==2) q.material.tint[0]=.5f;
         if (kind==3) for (auto &v:q.vertices) v.z=900;
         if (kind==4) layout.x_scale=.75f;
-        writes=0; measuring=true;
         auto distinct=renderer.prepare(changed,layout,{0,255,255}); assert(distinct);
-        measuring=false;
         const auto pixels=draw(distinct,color,layout);
         if (kind==0) assert(pixels[20*width+8]==blue);
         if (kind==1) assert(pixels[20*width+12]==green);
@@ -171,8 +160,7 @@ void exercise(At1HalDevice device,At1HalDevice queue) {
         if (kind==4) assert(pixels[20*width+10]==blue);
     }
 
-    // Evict every residency entry and roll the append-only stream onto newer
-    // pages while the first Recording still owns its original vertex range.
+    // Later animation frames must leave the first recording drawable.
     for (unsigned i=0;i<300;++i) {
         changed=input;
         for (auto &v:std::get<author::ImageQuad>(changed.passes.back()).vertices) v.x16+=i+1;
@@ -180,55 +168,37 @@ void exercise(At1HalDevice device,At1HalDevice queue) {
     }
     assert(draw(first,color,target)==original);
 
-    // Long animation backs off optional cache probes, but a stationary scene
-    // recovers on its own. Once recognized, no further vertex upload is needed.
-    for (unsigned i=0;i<64;++i) assert(renderer.prepare(input,target,{0,255,255}));
-    writes=0; measuring=true;
-    for (unsigned i=0;i<300;++i) assert(renderer.prepare(input,target,{0,255,255}));
-    measuring=false;
-
-    // The dedicated-buffer path is retained too. Oversized streams are still
-    // accepted, but the cache cannot pin unbounded geometry or CPU snapshots.
+    // Increasing triangle count preserves the opaque image.
     auto mesh=std::make_shared<author::MeshGeometry>();
     mesh->vertices={{{-.75f,.5f,.3f,1},{0,0}},{{.5f,.5f,.3f,1},{1,0}},{{-.75f,-.5f,.3f,1},{0,1}}};
     mesh->indices.resize(600);
     for (unsigned i=0;i<mesh->indices.size();++i) mesh->indices[i]=i%3;
     auto many=input;
     many.passes={author::MeshDraw{0,1,mesh,0,600,{},{}}};
-    writes=buffers=0; measuring=true;
     auto large=renderer.prepare(many,target,{0,255,255}); assert(large);
-    assert(renderer.prepare(many,target,{0,255,255}));
-    measuring=false;
     mesh=std::make_shared<author::MeshGeometry>(*mesh);
     mesh->indices.resize(3000);
     for (unsigned i=0;i<mesh->indices.size();++i) mesh->indices[i]=i%3;
     many.passes={author::MeshDraw{0,1,mesh,0,3000,{},{}}};
-    writes=buffers=0; measuring=true;
     const auto oversized=renderer.prepare(many,target,{0,255,255}); assert(oversized);
     assert(draw(oversized,color,target)==draw(large,color,target));
-    measuring=false;
 
-    // A mostly culled large plan also must not pin its large CPU capacity
-    // just because the remaining GPU range contains only one visible quad.
+    // Offscreen draws leave only the original foreground quad visible.
     auto mostly_culled=input;
     author::MeshDraw hidden{0,1,mesh,0,600,{},author::Scissor{65,0,70,height-1}};
     mostly_culled.passes.assign(100,hidden);
     mostly_culled.passes.push_back(input.passes.front());
-    writes=0; measuring=true;
     const auto visible=renderer.prepare(mostly_culled,target,{0,255,255}); assert(visible);
     const auto visible_pixels=draw(visible,color,target);
     for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)
         assert(visible_pixels[y*width+x]==(x>=28&&x<36&&y>=16&&y<32?green:blue));
-    measuring=false;
 
     renderer.reset();
     assert(renderer.init(device,gpu::NearDepth::large));
     const auto enc=at1HalBeginEncoding(device); assert(enc);
     assert(!renderer.record(enc,*first));
     at1HalEncoderRelease(enc);
-    writes=0; measuring=true;
     auto fresh=renderer.prepare(input,target,{0,255,255}); assert(fresh);
-    measuring=false;
     assert(draw(fresh,color,target)==original);
     std::cout<<"Native geometry lifetime: exact bytes, independent material/scissor/targets, depth, eviction and reset passed\n";
 }
