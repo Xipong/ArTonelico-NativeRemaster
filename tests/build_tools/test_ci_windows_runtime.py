@@ -152,14 +152,11 @@ class CIWorkspaceIntegration(unittest.TestCase):
                 args=[str(value) for value in args];commands.append(args)
                 if args[0]==str(sdk['cmake']):
                     if '-B' in args:
-                        build=Path(args[args.index('-B')+1]);runtime=Path(args[args.index('-S')+1])
+                        build=Path(args[args.index('-B')+1])
                         generated=next((arg.split('=',1)[1] for arg in args
                                         if arg.startswith('-DPS2_GENERATED=')), '')
                         configured[build]=Path(generated) if generated else None
                         write(build/'build.ninja','retained graph')
-                        write(build/'compile_commands.json',json.dumps([{
-                            'file':str(runtime/'host/main.cpp'),
-                            'command':'clang++ -DAT1_EMBEDDED_PLAYER'}]))
                     else:
                         build=Path(args[args.index('--build')+1]);target=args[args.index('--target')+1]
                         # The compiler double consumes the source selected by

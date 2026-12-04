@@ -74,15 +74,20 @@ with pathlib.Path('observed.jsonl').open('a') as out:
             runner.inventory(self.root)
 
     def test_compile_receipt_reconciles_units_and_fresh_objects(self):
-        native, runtime, generated = [self.root / n for n in ('build', 'runtime', 'generated')]
-        for path in (native, runtime, generated):
-            path.mkdir()
+        native = self.root / 'build'
+        runtime = self.root / 'source/upstream/runtime'
+        project_native = self.root / 'source/native'
+        generated = self.root / 'generated'
+        for path in (native, runtime, project_native, generated):
+            path.mkdir(parents=True)
+        (project_native / 'at1_native_controller.cpp').write_text('int controller;')
         (generated / 'table.cpp').write_bytes(b'// generated fake')
         (native / 'CMakeCache.txt').write_text('CMAKE_CACHEFILE_DIR:INTERNAL=Z:/mapped build\n')
         (native / 'hw_wgsl.cpp').write_bytes(b'// actual CMake-generated shader unit')
         commands = [{'file': 'C:/generated/table.cpp'},
                     {'file': 'C:/runtime/runtime/src/memory.cpp'},
                     {'file': 'C:/runtime/host/window.cpp', 'command': '-DAT1_EMBEDDED_PLAYER'},
+                    {'file': 'C:/at1_native_controller.cpp'},
                     {'file': 'C:/port_launcher.cpp', 'command': '-DAT1_EMBEDDED_PLAYER'},
                     {'file': 'Z:/mapped build/hw_wgsl.cpp'}]
         (native / 'compile_commands.json').write_text(json.dumps(commands))
