@@ -23,15 +23,16 @@ struct VertexRange {
     size: u64,
 }
 struct RenderState {
-    colors: Vec<Option<ColorAttachment>>,
+    colors: [Option<ColorAttachment>; 8],
+    color_count: usize,
     pad_colorless: bool,
     depth: Option<DepthAttachment>,
     extent: vk::Extent2D,
     samples: u32,
     timestamps: Option<Timestamps>,
     pipeline: Option<Arc<RenderPipeline>>,
-    groups: Vec<Option<BoundGroup>>,
-    vertices: Vec<Option<VertexRange>>,
+    groups: [Option<BoundGroup>; MAX_BIND_GROUPS as usize],
+    vertices: [Option<VertexRange>; MAX_VERTEX_BUFFERS as usize],
     indirect: [Option<Arc<Buffer>>; 2],
     viewport: vk::Viewport,
     scissor: vk::Rect2D,
@@ -101,9 +102,8 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
         );
         return ptr::null_mut();
     }
-    let colors: Vec<_> = slice(desc.colorAttachments, desc.colorAttachmentCount)
-        .iter()
-        .map(|a| {
+    let attachments = slice(desc.colorAttachments, desc.colorAttachmentCount);
+    let colors = std::array::from_fn(|i| attachments.get(i).and_then(|a| {
             (!a.view.is_null()).then(|| ColorAttachment {
                 view: clone_handle::<TextureView, _>(a.view),
                 resolve: (!a.resolveTarget.is_null())
@@ -112,8 +112,7 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
                 store: a.storeOp,
                 clear: a.clearValue,
             })
-        })
-        .collect();
+        }));
     let depth = desc.depthStencilAttachment.as_ref().and_then(|a| {
         (!a.view.is_null()).then(|| DepthAttachment {
             view: clone_handle::<TextureView, _>(a.view),
@@ -141,17 +140,16 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
             stencil_readonly: a.stencilReadOnly != 0,
         })
     });
-    let views: Vec<_> = colors
+    let views = colors
         .iter()
         .flatten()
         .flat_map(|a| std::iter::once(&a.view).chain(a.resolve.iter()))
-        .chain(depth.iter().map(|a| &a.view))
-        .collect();
-    for (i, view) in views.iter().enumerate() {
+        .chain(depth.iter().map(|a| &a.view));
+    for (i, view) in views.clone().enumerate() {
         if !same_device(&encoder.device, &view.texture.device)
             || view.range.level_count != 1
             || view.range.layer_count != 1
-            || views[i + 1..].iter().any(|b| overlap(view, b))
+            || views.clone().skip(i + 1).any(|b| overlap(view, b))
         {
             render_error(
                 &encoder.device,
@@ -161,13 +159,12 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
             return ptr::null_mut();
         }
     }
-    let targets: Vec<_> = colors
+    let targets = colors
         .iter()
         .flatten()
         .map(|a| &a.view)
-        .chain(depth.iter().map(|a| &a.view))
-        .collect();
-    let Some(first) = targets.first() else {
+        .chain(depth.iter().map(|a| &a.view));
+    let Some(first) = targets.clone().next() else {
         render_error(
             &encoder.device,
             locked,
@@ -180,7 +177,7 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
         height: u32::MAX,
     };
     let samples = first.texture.sample_count;
-    for view in &targets {
+    for view in targets {
         if view.texture.sample_count != samples {
             render_error(
                 &encoder.device,
@@ -220,14 +217,15 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
         encoder,
         state: UnsafeCell::new(RenderState {
             colors,
+            color_count: desc.colorAttachmentCount,
             pad_colorless,
             depth,
             extent,
             samples,
             timestamps: Timestamps::read(desc.timestampWrites),
             pipeline: None,
-            groups: vec![None; MAX_BIND_GROUPS as usize],
-            vertices: (0..MAX_VERTEX_BUFFERS).map(|_| None).collect(),
+            groups: std::array::from_fn(|_| None),
+            vertices: std::array::from_fn(|_| None),
             indirect: [None, None],
             viewport: vk::Viewport {
                 x: 0.,
@@ -295,7 +293,7 @@ unsafe fn set_pipeline(
         return;
     }
     if pipeline.sample_count != state.samples
-        || pipeline.color_formats.len() != state.colors.len()
+        || pipeline.color_formats.len() != state.color_count
         || pipeline
             .color_formats
             .iter()
@@ -594,10 +592,9 @@ impl RenderState {
         if encoder.failed {
             return false;
         }
-        let mut colors: Vec<_> = self
-            .colors
-            .iter()
-            .map(|color| match color {
+        let mut colors = [vk::RenderingAttachmentInfo::default(); 8];
+        for (native, color) in colors.iter_mut().zip(&self.colors[..self.color_count]) {
+            *native = match color {
                 None => vk::RenderingAttachmentInfo::default(),
                 Some(color) => {
                     let clear = if matches!(
@@ -657,13 +654,12 @@ impl RenderState {
                     }
                     info
                 }
-            })
-            .collect();
+            };
+        }
         // Match the unused native slot in pipeline.rs without adding a logical
         // attachment or a resource dependency to the depth-only pass.
-        if colors.is_empty() && self.pad_colorless {
-            colors.push(vk::RenderingAttachmentInfo::default());
-        }
+        let native_colors = if self.color_count == 0 && self.pad_colorless { 1 }
+            else { self.color_count };
         let depth_info;
         let stencil_info;
         let mut info = vk::RenderingInfo::default()
@@ -672,7 +668,7 @@ impl RenderState {
                 extent: self.extent,
             })
             .layer_count(1)
-            .color_attachments(&colors);
+            .color_attachments(&colors[..native_colors]);
         if let Some(depth) = &self.depth {
             let readonly = depth.depth_readonly
                 && (!depth
