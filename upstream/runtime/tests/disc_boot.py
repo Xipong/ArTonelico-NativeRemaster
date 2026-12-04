@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import struct
 import subprocess
-import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,8 +39,6 @@ def main():
         struct.pack_into('<8I', data, 52, 1, 0x100, 0x100000, 0, 4 * len(code), 4 * len(code), 5, 4)
         struct.pack_into('<2I', data, 0x100, *code)
         guest_elf.write_bytes(data)
-        iso = work / 'disc image.iso'
-        run([sys.executable, ROOT / 'scripts/mkiso.py', iso, guest_elf])
         payload = work / 'game data ü'
         payload.mkdir()
         layout = payload / 'disc.at1layout'
@@ -75,14 +72,13 @@ def main():
 
         mounted = run([exe, payload, '--user-data', cwd], expected=2, cwd=cwd, env=env)
         assert '[at1-pointer] actual boot ELF binding failed' in mounted, mounted
-        card = work / 'should not be created.ps2'
         bad = work / 'corrupt'
         bad.mkdir()
-        (bad / 'disc.at1layout').write_bytes(iso.read_bytes())
-        for unsupported in [iso, bad, work / 'missing']:
-            refused = run([exe, unsupported, '--memcard', card], expected=1, cwd=cwd, env=env)
+        (bad / 'disc.at1layout').write_bytes(b'invalid layout')
+        for unsupported in [guest_elf, bad, work / 'missing']:
+            refused = run([exe, unsupported, '--user-data', cwd], expected=1, cwd=cwd, env=env)
             assert '[game-data] cannot mount' in refused and '[at1-pointer]' not in refused, refused
-        assert not card.exists() and not list(cwd.iterdir()), 'refusal wrote guest state'
+        assert not list(cwd.iterdir()), 'refusal wrote guest state'
     print('Installed boot: held ELF identity and malformed installation refusal passed')
 
 

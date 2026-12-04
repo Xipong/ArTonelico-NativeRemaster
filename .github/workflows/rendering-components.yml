@@ -441,7 +441,7 @@ jobs:
           fail-on-cache-miss: true
       - name: Revalidate Vulkan SDK
         run: python -B .github/scripts/ci_renderer_fixture.py "$RUNNER_TEMP/at1-vulkan"
-      - name: Exercise native save publication and offline disc import
+      - name: Exercise native save publication
         run: |
           cmake -S upstream/runtime -B "$RUNNER_TEMP/at1-save-build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++-22 \
@@ -449,7 +449,6 @@ jobs:
           cmake --build "$RUNNER_TEMP/at1-save-build" --target ps2savetest --parallel 4
           "$RUNNER_TEMP/at1-save-build/ps2savetest" "$RUNNER_TEMP/at1-save-cases"
           python -B upstream/runtime/tests/pc_card_oracle.py "$RUNNER_TEMP/at1-save-build/ps2savetest"
-          python -B upstream/runtime/tests/disc_layer1_cases.py
 
   native-gpu-shards:
     needs: [ui-source-xrefs, native-prepare-renderer, native-prepare-aot]

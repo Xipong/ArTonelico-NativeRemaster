@@ -6,19 +6,19 @@ ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
 from test_adx_original_coefficients import original_coefficients
 from at1_iso_root import ELF_SHA256
-from test_native_adx_real_disc import original_stream_member
+from retail_tracks import retail_tracks
 
 class RealEndPipeline(unittest.TestCase):
  def test_real_partial_loop_end_pcm_and_seam(self):
   required=['AT1_GENERATED','AT1_ELF']
-  if any(not os.environ.get(k) for k in required) or not (os.environ.get('AT1_STREAM_AFS') or os.environ.get('AT1_SOURCE_ISO')):
-   self.skipTest('private generated/ELF and installed STREAM.AFS or disc inputs required')
+  if any(not os.environ.get(k) for k in required) or not os.environ.get('AT1_INSTALLED_TEST_DATA'):
+   self.skipTest('private generated/ELF and installed game data required')
   elf=Path(os.environ['AT1_ELF']);boot=elf.read_bytes();self.assertEqual(hashlib.sha256(boot).hexdigest(),ELF_SHA256)
   source=(Path(os.environ['AT1_GENERATED'])/'unit_00B0.cpp').read_text();start=source.index('L_003C0418:\n');end=source.index('    set32(c.r[6], ld32((c.r[29].w[0] + 20u)));',start);body=source[start:end]
   self.assertEqual(hashlib.sha256(body.encode()).hexdigest(),'aa974f52f226d916d449080ff4caa483b248ba1feffd96b941fdefceaabe711f')
   self.assertEqual(hashlib.sha256(boot[0x3c0418-0xff000:0x3c0674-0xff000]).hexdigest(),'eae380a0a21f55f5e3e6269566d7ea928d612cc6e1dd31355ae60f7c5069c947')
   coefficients=original_coefficients(os.environ["AT1_GENERATED"],elf);self.assertEqual(coefficients,(7400,-3342))
-  data=original_stream_member(boot,17);h=data[:60];self.assertEqual(h[4:8],bytes([3,18,4,2]));self.assertEqual(h[18:20],b'\x04\x00')
+  data=retail_tracks(os.environ['AT1_INSTALLED_TEST_DATA'])[17].read_bytes();h=data[:60];self.assertEqual(h[4:8],bytes([3,18,4,2]));self.assertEqual(h[18:20],b'\x04\x00')
   self.assertEqual(int.from_bytes(h[8:12],'big'),48000);self.assertEqual(int.from_bytes(h[16:18],'big'),500)
   header_bytes=int.from_bytes(h[2:4],'big')+4;frames=int.from_bytes(h[12:16],'big')
   self.assertEqual(int.from_bytes(h[34:36],'big'),1)

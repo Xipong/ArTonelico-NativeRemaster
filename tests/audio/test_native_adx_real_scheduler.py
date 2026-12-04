@@ -5,27 +5,23 @@ ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_audio_units as hooks
 from test_adx_original_coefficients import original_coefficients
-from test_native_adx_real_disc import subdirectory
-from at1_iso_root import IsoReader,root_files,ELF_SHA256,ISO_BYTES,ISO_SHA256
+from retail_tracks import retail_tracks
+from at1_iso_root import ELF_SHA256
 
 class RealScheduler(unittest.TestCase):
  def test_actual_scheduler(self):
-  if any(not os.environ.get(k) for k in ('AT1_GENERATED','AT1_ELF','AT1_SOURCE_ISO')):self.skipTest('private original source/ELF/disc required')
+  if any(not os.environ.get(k) for k in ('AT1_GENERATED','AT1_ELF','AT1_INSTALLED_TEST_DATA')):self.skipTest('private original source/ELF/disc required')
   raw=Path(os.environ['AT1_GENERATED']);elf=Path(os.environ['AT1_ELF']);boot=elf.read_bytes();self.assertEqual(hashlib.sha256(boot).hexdigest(),ELF_SHA256)
   coefficients=original_coefficients(raw,elf);self.assertEqual(coefficients,(7400,-3342))
-  reader=IsoReader(Path(os.environ['AT1_SOURCE_ISO']));records=[]
-  try:
-   self.assertEqual(reader.logical_bytes,ISO_BYTES)
-   files=root_files(reader);off,size,isdir=files['SLPS_256.04'];self.assertFalse(isdir);self.assertEqual(reader.read(off,size),boot)
-   sound=subdirectory(reader,files['SOUND']);stream=subdirectory(reader,sound['STREAM']);base,size,isdir=stream['STREAM.AFS'];self.assertFalse(isdir)
-   self.assertEqual(reader.read(base,8),b'AFS\0'+struct.pack('<I',121))
-   for member,(off,length) in enumerate(struct.iter_unpack('<II',reader.read(base+8,121*8))):
-    self.assertLessEqual(off+length,size);h=reader.read(base+off,40)
+  records=[]
+  for member, track in enumerate(retail_tracks(os.environ['AT1_INSTALLED_TEST_DATA'])):
+   with track.open('rb') as stream:
+    h=stream.read(40);length=track.stat().st_size
     self.assertEqual(h[:2],b'\x80\0');self.assertEqual(h[4:8],bytes([3,18,4,2]));self.assertEqual(h[18:20],b'\x04\0')
     self.assertEqual(int.from_bytes(h[8:12],'big'),48000);self.assertEqual(int.from_bytes(h[16:18],'big'),500)
     n=int.from_bytes(h[2:4],'big')+4;self.assertLessEqual(n+8*36,length);self.assertGreaterEqual(int.from_bytes(h[12:16],'big'),256)
-    records.append(' '.join(map(str,[member,*struct.unpack('>hhhh',h[24:32]),*coefficients]))+' '+reader.read(base+off+n,8*36).hex())
-  finally:reader.close()
+    stream.seek(n)
+    records.append(' '.join(map(str,[member,*struct.unpack('>hhhh',h[24:32]),*coefficients]))+' '+stream.read(8*36).hex())
   def section(folder,unit,start,end):
    t=(folder/(unit+'.cpp')).read_text();return t[t.index(start):t.index(end,t.index(start))]
   ranges=[('unit_00AB','L_003AC170:\n','L_003AC2E8:\n','416c34fd13840f2e8bda1252e15f358726bc6b9900e1fcbea68ac20cbd292ac4'),('unit_00AF','L_003BFDE8:\n','L_003BFFC8:\n','b853a982ecabcb523ac0b6f258a682c79680a988b1e2ef2be89ec451abe9ff97'),('unit_00B0','L_003C0390:\n','L_003C0748:\n','91f0ec674c18c713ee239de931108250728eabe74cc8aa06f49c4e2cd73fcd4d')]
