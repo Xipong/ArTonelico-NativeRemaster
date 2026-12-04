@@ -7,7 +7,6 @@ isolated runs; each invocation still publishes its own source-bound output.
 """
 from __future__ import annotations
 import argparse
-import ast
 from contextlib import ExitStack
 
 import errno
@@ -147,28 +146,6 @@ TEXTURE_LABEL_TOOLS = ('tools/instrument_texture_label_units.py', 'tools/build_n
                        'localization/ru-opening/menu-labels.json',
                        'localization/ru-opening/typeface/DaysOne-Regular.ttf',
                        'localization/ru-opening/typeface/OFL.txt')
-# Known composition helpers only. Read the bundled consumer bytes: historical
-# self-contained producers must not acquire today's lazy-import dependencies.
-COMPOSITION_IMPORTS = {
-    'instrument_fmv_units': ('instrument_widescreen_units',),
-    'instrument_movie_file_units': ('instrument_fastboot_units',),
-    'instrument_controller_units': ('instrument_fastboot_units',),
-    'instrument_card_units': ('instrument_controller_units', 'instrument_fastboot_units'),
-    'instrument_scene_units': ('instrument_widescreen_units',),
-    'instrument_texture_label_units': ('instrument_ui_text_units', 'instrument_name_text_units', 'instrument_widescreen_units'),
-    'instrument_name_text_units': ('compile_native_text_overlay', 'compile_native_ui_text', 'instrument_text_units',
-                                 'instrument_recipe_pointer_units', 'instrument_widescreen_units', 'instrument_ui_text_units'),
-    'instrument_ui_text_units': ('compile_native_text_overlay', 'instrument_text_units', 'game_source_bindings',
-                               'instrument_battle_pointer_units', 'instrument_pointer_units', 'instrument_recipe_pointer_units', 'instrument_widescreen_units'),
-    'instrument_recipe_pointer_units': ('instrument_fastboot_units', 'instrument_pointer_units', 'instrument_dialogue_pointer_units', 'instrument_widescreen_units'),
-    'instrument_pointer_units': ('instrument_dialogue_pointer_units',),
-    'instrument_dialogue_pointer_units': ('instrument_fastboot_units',),
-    'instrument_battle_pointer_units': ('instrument_fastboot_units', 'instrument_widescreen_units'),
-    'instrument_text_units': ('compile_native_text_overlay',),
-    'compile_native_ui_text': ('compile_native_text_overlay',),
-    'compile_native_text_overlay': ('artonelico_resources',),
-    'artonelico_resources': (),
-}
 TEXTURE_LABEL_DEPENDENCIES = (
     'tools/instrument_input_identity.py',
     'tools/at1_lzr.py', 'tools/compile_native_text_overlay.py', 'tools/compile_native_ui_text.py',
@@ -179,45 +156,6 @@ TEXTURE_LABEL_DEPENDENCIES = (
     'tools/instrument_fastboot_units.py', 'tools/input_source_profiles.py',
 )
 
-
-def composition_source_tools(roots, read):
-    """Exact known import closure; read may return b'' for an absent ZIP member."""
-    result = dict.fromkeys(roots)
-    pending = list(result)
-    for name in pending:
-        stem = Path(name).stem
-        if name != 'tools/' + stem + '.py' or stem not in COMPOSITION_IMPORTS:
-            continue
-        try:
-            tree = ast.parse(read(name))
-        except (SyntaxError, ValueError):
-            continue
-        imports = set()
-        siblings = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom):
-                imports.add(node.module)
-            elif isinstance(node, ast.Import):
-                imports.update(alias.name for alias in node.names)
-            elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                  and node.func.attr == 'with_name' and len(node.args) == 1
-                  and isinstance(node.args[0], ast.Constant)):
-                siblings.add(node.args[0].value)
-        dependencies = ['tools/' + module + '.py' for module in COMPOSITION_IMPORTS[stem] if module in imports]
-        if stem in ('instrument_pointer_units', 'instrument_recipe_pointer_units', 'instrument_battle_pointer_units') and (
-                'input_source_profiles' in imports or 'input_source_profiles.py' in siblings):
-            dependencies.append('tools/input_source_profiles.py')
-        if stem == 'artonelico_resources' and 'at1_lzr.py' in siblings:
-            dependencies.append('tools/at1_lzr.py')
-        if stem in ('instrument_ui_text_units', 'instrument_name_text_units', 'instrument_texture_label_units') and 'instrument_input_identity.py' in siblings:
-            dependencies.append('tools/instrument_input_identity.py')
-        if stem == 'instrument_ui_text_units' and 'game_source_bindings' in imports:
-            dependencies.append('config/game-bindings/slps-25604-ui.json')
-        for dependency in dependencies:
-            if dependency not in result:
-                result[dependency] = None
-                pending.append(dependency)
-    return tuple(result)
 
 SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}
 SLICE_FORMATS = {'resource': 'at1-resource-aot-output-v1', 'audio': 'at1-audio-native-block-v8'}

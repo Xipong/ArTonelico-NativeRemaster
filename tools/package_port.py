@@ -146,13 +146,6 @@ RESOURCE_BLOB = {'size': 159008, 'sha256': 'b743513dafc1b53a23cd0bc374d7ff2d274b
 TEXTURE_LOCALE_MANIFEST = 'localization/ru-opening/texture-localization.json'
 HD_NATIVE_SOURCES = _NATIVE_SOURCES.HD_NATIVE_SOURCES
 HD_SAMPLING_SOURCE = _NATIVE_SOURCES.HD_SAMPLING_SOURCE
-NAME_SOURCE_TOOLS = ('tools/instrument_name_text_units.py', 'tools/instrument_text_units.py',
-                     'tools/compile_native_text_overlay.py', 'tools/compile_native_ui_text.py',
-                     'tools/artonelico_resources.py')
-
-
-def name_source_tools(read):
-    return build_helper().composition_source_tools(NAME_SOURCE_TOOLS, read)
 # Match the runtime readers' bounds. Package semantics/source bytes are checked
 # by the compiler/runtime, not reinterpreted or blessed by this ZIP writer.
 RU_PACKAGES = (
@@ -704,7 +697,7 @@ def validate_name_hooks(args, native: dict, runtime: dict, canonical: dict) -> d
         fail('invalid name_text_hooks producer metadata')
     if not {'text_hooks', 'ui_text_hooks'} <= set(native):
         fail('name_text_hooks requires text_hooks and ui_text_hooks producer metadata')
-    script = NAME_SOURCE_TOOLS[0]
+    script = 'tools/instrument_name_text_units.py'
     validate_project_binding(args.project, hooks.get('script'), script)
     staged = hooks.get('staged_module_sources')
     if not isinstance(staged, dict) or set(staged) != {runtime_native_path(n) for n in NAME_NATIVE_FILES}:
@@ -748,8 +741,6 @@ def add_source_tree(payload: Payload, root: Path, identity: dict, prefix: str):
 
 
 def campaign_source_files(present, read):
-    if not any(present(name) for name in (*CAMPAIGN_TARGETS, CAMPAIGN_COMPILER)):
-        return ()  # historical SOURCE packages predate authored campaign targets
     if not all(present(name) for name in CAMPAIGN_SOURCE_FILES):
         fail('campaign SOURCE requires both authored targets and their compiler and README')
     # Always use the verifier's local trusted compiler, never code from the ZIP.
@@ -1331,9 +1322,6 @@ def prepare(args):
             provenance['ru_battle_text'] = payload.inventory[RU_BATTLE_TEXT]
         dependencies = inventory_dependencies(payload)
     else:
-        if any('native/' + n in canonical_sources for n in NAME_NATIVE_FILES):
-            for name in name_source_tools(lambda name: contained(args.project, name).read_bytes()):
-                contained(args.project, name)
         for name in campaign_source_files(
                 lambda n: (args.project / n).exists() or (args.project / n).is_symlink(),
                 lambda n: contained(args.project, n).read_bytes()):
@@ -1984,13 +1972,11 @@ def verify_archive(path: Path) -> dict:
             if 'texture_label_source_files' in manifest['provenance']:
                 authored_catalogs.update(n for n in build_helper().texture_label_tools() if n.startswith('localization/'))
             campaign = campaign_source_files(names.__contains__, archive.read)
-            if campaign:
-                authored_catalogs.update(CAMPAIGN_TARGETS)
-                required.update(campaign)
+            authored_catalogs.update(CAMPAIGN_TARGETS)
+            required.update(campaign)
             if any(non_source_member(n) or (n.casefold().startswith('localization/') and Path(n).suffix != '.md'
                                             and n not in authored_catalogs) for n in names):
                 fail('non-source archive member')
-            required.update(name_source_tools(lambda name: archive.read(name) if name in names else b''))
             required.update(('tools/instrument_battle_pointer_units.py', *COMPONENT_TOOLS))
             for name in COMPONENT_CONSUMERS:
                 member = 'upstream/runtime/' + name

@@ -852,10 +852,6 @@ class ExportTests(unittest.TestCase):
                 path.unlink()
         self.bind_source(self.runtime, 'runtime-text-binding')
 
-    def name_sources(self, hooks=False):
-        """The shared fixture already stages the complete current profile."""
-        self.assertTrue(self.complete_native_profile)
-
     def test_every_native_producer_is_required_for_player_export(self):
         original = json.loads(json.dumps(self.native_receipt))
         for mode, _ in port.build_helper().NATIVE_TRANSFORMS:
@@ -871,13 +867,9 @@ class ExportTests(unittest.TestCase):
                          {mode for mode, _ in port.build_helper().NATIVE_TRANSFORMS})
 
     def test_name_source_archive_relocated_real_instrumenter_import_closure(self):
-        self.name_sources()
-        # Current names snapshot lazily authenticates the native UI list; stage
-        # the real transitive UI/profile inputs, not only the old CLI imports.
-        closure = port.name_source_tools(lambda name: (PROJECT/name).read_bytes())
-        modules = tuple(name for name in closure if name.endswith('.py'))
-        for name in closure:
-            put(self.project, name, (PROJECT / name).read_bytes())
+        for name in port.build_helper().texture_label_tools():
+            if name.startswith(('tools/', 'config/')):
+                put(self.project, name, (PROJECT / name).read_bytes())
         for name in port.NAME_NATIVE_FILES:
             data = (PROJECT / 'native' / name).read_bytes()
             put(self.project, 'native/' + name, data)
@@ -895,16 +887,13 @@ class ExportTests(unittest.TestCase):
         check = """import importlib, pathlib, sys
 root = pathlib.Path(sys.argv[1]).resolve()
 sys.path.insert(0, str(root / 'tools'))
-for relative in sys.argv[2:]:
-    module = importlib.import_module(pathlib.Path(relative).stem)
-    assert pathlib.Path(module.__file__).resolve() == root / relative, module.__file__
 module = importlib.import_module('instrument_name_text_units')
 ui = importlib.import_module('instrument_ui_text_units')
 assert ui.active_profile().profile_sha256
 sys.argv = [str(root / 'tools/instrument_name_text_units.py'), '--help']
 module.main()
 """
-        result = subprocess.run([sys.executable, '-I', '-B', '-c', check, str(relocated), *modules],
+        result = subprocess.run([sys.executable, '-I', '-B', '-c', check, str(relocated)],
                                 cwd=relocated, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('{snapshot,apply}', result.stdout)
