@@ -97,13 +97,15 @@ int main(int argc, char **argv) {
     buffer_desc.size = words * 4;
     buffer_desc.usage = At1HalBufferUsage_Storage | At1HalBufferUsage_CopyDst | At1HalBufferUsage_CopySrc;
     std::array buffers{at1HalDeviceCreateBuffer(device, &buffer_desc), at1HalDeviceCreateBuffer(device, &buffer_desc)};
-    buffer_desc.usage = At1HalBufferUsage_CopyDst | At1HalBufferUsage_MapRead;
+    buffer_desc.usage = At1HalBufferUsage_CopyDst;
+    buffer_desc.memory = At1HalMemory_Readback;
     buffer_desc.size = grouped ? 2 * data_bytes : data_bytes;
     auto readback = at1HalDeviceCreateBuffer(device, &buffer_desc);
     const auto readback_bytes = buffer_desc.size;
     At1HalBuffer params{};
     if (grouped) {
         buffer_desc.usage = At1HalBufferUsage_Uniform | At1HalBufferUsage_CopyDst;
+        buffer_desc.memory = At1HalMemory_Device;
         buffer_desc.size = 2 * stride;
         params = at1HalDeviceCreateBuffer(device, &buffer_desc);
         const std::uint32_t one = 1, three = 3;
@@ -164,18 +166,11 @@ int main(int argc, char **argv) {
         const auto finish_start = Clock::now();
         auto cmd = at1HalEncoderFinish(enc, nullptr);
         const auto submit_start = Clock::now();
-        at1HalSubmit(queue, 1, &cmd);
+        const auto submitted = at1HalSubmit(queue, 1, &cmd);
         const auto submit_end = Clock::now();
-        bool mapped = false;
-        auto map_cb = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-        map_cb.userdata1 = &mapped;
-        map_cb.callback = [](At1HalMapAsyncStatus status, At1HalStringView, void *out) {
-            *static_cast<bool *>(out) = status == At1HalMapAsyncStatus_Success;
-        };
-        at1HalBufferMapAsync(readback, At1HalMapMode_Read, 0, readback_bytes, map_cb);
-        at1HalDevicePoll(device, true, nullptr);
-        if (!mapped) return 6;
-        const auto *pixels = static_cast<const unsigned *>(at1HalBufferGetConstMappedRange(readback, 0, readback_bytes));
+        at1HalDevicePoll(device, true, &submitted);
+        if (!at1HalBufferInvalidate(readback, 0, readback_bytes)) return 6;
+        const auto *pixels = static_cast<const unsigned *>(at1HalBufferHostPointer(readback));
         if (!pixels) return 7;
         for (unsigned i = 0; i < readback_bytes / sizeof(unsigned); ++i) {
             const unsigned want = grouped && i < words ? expected_checkpoint : expected;
@@ -184,7 +179,6 @@ int main(int argc, char **argv) {
                 return 8;
             }
         }
-        at1HalBufferUnmap(readback);
         at1HalCommandBufferRelease(cmd);
         at1HalEncoderRelease(enc);
         const auto ns = [](Clock::duration duration) {

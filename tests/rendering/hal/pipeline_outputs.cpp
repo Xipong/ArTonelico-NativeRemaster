@@ -16,13 +16,14 @@ using Pixel=std::array<std::uint8_t,4>;
 At1HalStringView text(const char *value){return {value,std::strlen(value)};}
 At1HalDevice device{};
 At1HalDevice queue{};
+At1HalSubmissionIndex last_submission{};
 unsigned errors{};
 
-At1HalBuffer buffer(std::uint64_t size,At1HalBufferUsage usage,const void *data=nullptr){
+At1HalBuffer buffer(std::uint64_t size,At1HalBufferUsage usage,const void *data=nullptr,At1HalMemory memory=At1HalMemory_Device){
     auto d=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
-    d.size=size;d.usage=usage;d.mappedAtCreation=data!=nullptr;
+    d.size=size;d.usage=usage;d.memory=data ? At1HalMemory_Upload : memory;
     auto result=at1HalDeviceCreateBuffer(device,&d);assert(result);
-    if(data){auto out=at1HalBufferGetMappedRange(result,0,size);assert(out);std::memcpy(out,data,size);at1HalBufferUnmap(result);}
+    if(data){auto out=at1HalBufferHostPointer(result);assert(out);std::memcpy(out,data,size);assert(at1HalBufferFlush(result,0,size));}
     return result;
 }
 At1HalTexture texture(At1HalTextureFormat format,At1HalTextureUsage usage){
@@ -86,23 +87,25 @@ At1HalBindGroup binding(At1HalRenderPipeline pipeline,const std::array<float,4>&
     auto result=at1HalDeviceCreateBindGroup(device,&d);assert(result);
     at1HalBufferRelease(data);at1HalBindGroupLayoutRelease(layout);return result;
 }
+const std::uint8_t *read_host(At1HalBuffer buffer,std::uint64_t bytes) {
+    assert(last_submission);
+    at1HalDevicePoll(device,true,&last_submission);
+    assert(at1HalBufferInvalidate(buffer,0,bytes));
+    const auto *data=static_cast<const std::uint8_t *>(at1HalBufferHostPointer(buffer));
+    assert(data);return data;
+}
 std::array<Pixel,width*height> readback(At1HalEncoder encoder,At1HalTexture target){
-    auto read=buffer(pitch*height,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst);
+    auto read=buffer(pitch*height,At1HalBufferUsage_CopyDst,nullptr,At1HalMemory_Readback);
     auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=target;
     auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=read;dst.layout.bytesPerRow=pitch;dst.layout.rowsPerImage=height;
     const At1HalExtent3D extent{width,height,1};at1HalEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
     auto commands=at1HalEncoderFinish(encoder,nullptr);assert(commands);
     at1HalEncoderRelease(encoder);at1HalTextureRelease(target);
-    at1HalSubmit(queue,1,&commands);at1HalCommandBufferRelease(commands);
-    int mapped{};auto callback=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;callback.userdata1=&mapped;
-    callback.callback=[](At1HalMapAsyncStatus status,At1HalStringView,void*out){*static_cast<int*>(out)=status==At1HalMapAsyncStatus_Success?1:-1;};
-    at1HalBufferMapAsync(read,At1HalMapMode_Read,0,pitch*height,callback);
-    while(!mapped)at1HalDevicePoll(device,true,nullptr);
-    assert(mapped==1);
-    const auto *data=static_cast<const std::uint8_t*>(at1HalBufferGetConstMappedRange(read,0,pitch*height));assert(data);
+    last_submission=at1HalSubmit(queue,1,&commands);at1HalCommandBufferRelease(commands);
+    const auto *data=read_host(read,pitch*height);
     std::array<Pixel,width*height> pixels{};
     for(unsigned y=0;y<height;++y)std::memcpy(pixels.data()+y*width,data+y*pitch,width*4);
-    at1HalBufferUnmap(read);at1HalBufferRelease(read);return pixels;
+    at1HalBufferRelease(read);return pixels;
 }
 void whole_mip_chain(){
     auto desc=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
@@ -132,7 +135,7 @@ void whole_mip_chain(){
 
     const auto encoder=at1HalBeginEncoding(device,nullptr);assert(encoder);
     constexpr std::size_t stride=2048, bytes=stride*3;
-    const auto read=buffer(bytes,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst);
+    const auto read=buffer(bytes,At1HalBufferUsage_CopyDst,nullptr,At1HalMemory_Readback);
     auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=read;
     for(unsigned level=0;level<mips.size();++level) {
         const At1HalExtent3D size{9u>>level,5u>>level,1};
@@ -143,30 +146,21 @@ void whole_mip_chain(){
     const auto commands=at1HalEncoderFinish(encoder,nullptr);assert(commands);
     at1HalEncoderRelease(encoder);
     at1HalTextureRelease(target);
-    assert(at1HalSubmit(queue,1,&commands)!=0);
+    last_submission=at1HalSubmit(queue,1,&commands);assert(last_submission);
     at1HalCommandBufferRelease(commands);
-    int mapped{};
-    auto callback=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;callback.userdata1=&mapped;
-    callback.callback=[](At1HalMapAsyncStatus s,At1HalStringView,void *out){
-        *static_cast<int *>(out)=s==At1HalMapAsyncStatus_Success?1:-1;
-    };
-    at1HalBufferMapAsync(read,At1HalMapMode_Read,0,bytes,callback);
-    while(!mapped)at1HalDevicePoll(device,true,nullptr);
-    assert(mapped==1);
-    const auto *pixels=static_cast<const std::uint8_t *>(at1HalBufferGetConstMappedRange(read,0,bytes));
-    assert(pixels);
+    const auto *pixels=read_host(read,bytes);
     for(unsigned level=0;level<mips.size();++level) {
         const auto w=9u>>level,h=5u>>level;
         for(unsigned y=0;y<h;++y)
             assert(std::memcmp(pixels+stride*level+pitch*y,spans[level].data()+w*y,4*w)==0);
     }
-    at1HalBufferUnmap(read);
+
     at1HalBufferRelease(read);
     std::puts("PASS queued full mip chain preserves each mip and write order");
 }
 At1HalBuffer vertices(){
     // firstVertex=3 skips deliberately degenerate vertices. No COPY_DST usage:
-    // mappedAtCreation must still deliver the vertex bytes before submission.
+    // Persistently mapped vertex data must be visible to the submitted draw.
     constexpr std::array<float,12> values{0,0,0,0,0,0,-1,-1,3,-1,-1,3};
     return buffer(sizeof(values),At1HalBufferUsage_Vertex,values.data());
 }
@@ -410,7 +404,7 @@ void submit(At1HalEncoder encoder) {
     auto commands = at1HalEncoderFinish(encoder, nullptr);
     assert(commands);
     at1HalEncoderRelease(encoder);
-    at1HalSubmit(queue, 1, &commands);
+    last_submission=at1HalSubmit(queue, 1, &commands);
     at1HalCommandBufferRelease(commands);
 }
 
@@ -438,7 +432,7 @@ void integer_clear_output(At1HalTextureFormat format, unsigned channels) {
     constexpr std::array<std::uint32_t, 4> expected{17, 29, 43, 61};
     color_pass(encoder, view, At1HalLoadOp_Clear, At1HalStoreOp_Store, {17, 29, 43, 61});
     at1HalTextureViewRelease(view);
-    auto read = buffer(pitch * height, At1HalBufferUsage_MapRead | At1HalBufferUsage_CopyDst);
+    auto read = buffer(pitch * height, At1HalBufferUsage_CopyDst,nullptr,At1HalMemory_Readback);
     auto src = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
     src.texture = target;
     auto dst = AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
@@ -449,18 +443,7 @@ void integer_clear_output(At1HalTextureFormat format, unsigned channels) {
     at1HalEncoderCopyTextureToBuffer(encoder, &src, &dst, &extent);
     submit(encoder);
     at1HalTextureRelease(target);
-    int mapped{};
-    auto callback = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-    callback.userdata1 = &mapped;
-    callback.callback = [](At1HalMapAsyncStatus status, At1HalStringView, void *out) {
-        *static_cast<int *>(out) = status == At1HalMapAsyncStatus_Success ? 1 : -1;
-    };
-    at1HalBufferMapAsync(read, At1HalMapMode_Read, 0, pitch * height, callback);
-    while (!mapped) at1HalDevicePoll(device, true, nullptr);
-    assert(mapped == 1);
-    const auto *pixels = static_cast<const std::uint8_t *>(
-        at1HalBufferGetConstMappedRange(read, 0, pitch * height));
-    assert(pixels);
+    const auto *pixels=read_host(read,pitch*height);
     for (unsigned y = 0; y < height; ++y) {
         for (unsigned x = 0; x < width; ++x) {
             for (unsigned channel = 0; channel < channels; ++channel) {
@@ -474,7 +457,7 @@ void integer_clear_output(At1HalTextureFormat format, unsigned channels) {
             }
         }
     }
-    at1HalBufferUnmap(read);
+
     at1HalBufferRelease(read);
     std::printf("PASS %u-channel integer attachment clear preserves integer values\n", channels);
 }
@@ -487,7 +470,7 @@ void partial_depth_clear(bool separate_encoders) {
     auto ds = AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
     ds.view = depth_view;
     ds.depthLoadOp = At1HalLoadOp_Clear;
-    ds.depthStoreOp = At1HalStoreOp_Discard;
+    ds.depthStoreOp = At1HalStoreOp_Store;
     ds.depthClearValue = .75f;
     auto desc = AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
     desc.depthStencilAttachment = &ds;
@@ -502,7 +485,7 @@ void partial_depth_clear(bool separate_encoders) {
     }
 
     // The smaller color attachment restricts the render area. A depth clear
-    // now overwrites only this rectangle; discarded texels outside it are zero.
+    // now overwrites only this rectangle; stored texels outside it remain unchanged.
     auto small_desc = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
     small_desc.size = {width / 2, height / 2, 1};
     small_desc.format = At1HalTextureFormat_RGBA8Unorm;
@@ -531,7 +514,7 @@ void partial_depth_clear(bool separate_encoders) {
         for (unsigned x = 0; x < width; ++x) {
             float value{};
             std::memcpy(&value, pixels[y * width + x].data(), sizeof(value));
-            const float expected = x < width / 2 && y < height / 2 ? .25f : 0.f;
+            const float expected = x < width / 2 && y < height / 2 ? .25f : .75f;
             if (value != expected) {
                 std::fprintf(stderr, "partial depth clear separate=%u (%u,%u): got %g, expected %g\n",
                              separate_encoders, x, y, value, expected);
@@ -539,7 +522,7 @@ void partial_depth_clear(bool separate_encoders) {
             }
         }
     }
-    std::printf("PASS partial depth clear initializes discarded texels outside render area (separate=%u)\n",
+    std::printf("PASS partial depth clear preserves stored texels outside render area (separate=%u)\n",
                 separate_encoders);
 }
 
@@ -549,7 +532,7 @@ void partial_resolve_output() {
     auto view = at1HalTextureCreateView(target, nullptr);
     assert(view);
     auto encoder = at1HalBeginEncoding(device, nullptr);
-    color_pass(encoder, view, At1HalLoadOp_Clear, At1HalStoreOp_Discard, {1, 0, 0, 1});
+    color_pass(encoder, view, At1HalLoadOp_Clear, At1HalStoreOp_Store, {1, 0, 0, 1});
 
     auto small_desc = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
     small_desc.size = {width / 2, height / 2, 1};
@@ -579,11 +562,11 @@ void partial_resolve_output() {
     const auto pixels = readback(encoder, target);
     for (unsigned y = 0; y < height; ++y) {
         for (unsigned x = 0; x < width; ++x) {
-            const Pixel expected = x < width / 2 && y < height / 2 ? Pixel{0, 255, 0, 255} : Pixel{};
+            const Pixel expected = x < width / 2 && y < height / 2 ? Pixel{0, 255, 0, 255} : Pixel{255,0,0,255};
             assert(pixels[y * width + x] == expected);
         }
     }
-    std::puts("PASS partial MSAA resolve initializes discarded texels outside render area");
+    std::puts("PASS partial MSAA resolve preserves stored texels outside render area");
 }
 
 void discard_output(bool separate_encoders) {
@@ -596,12 +579,12 @@ void discard_output(bool separate_encoders) {
         submit(encoder);
         encoder = at1HalBeginEncoding(device, nullptr);
     }
-    color_pass(encoder, view, At1HalLoadOp_Load, At1HalStoreOp_Store);
+    color_pass(encoder, view, At1HalLoadOp_Clear, At1HalStoreOp_Store, {0,1,0,1});
     at1HalTextureViewRelease(view);
-    const Pixel discarded{};
-    for (auto pixel : readback(encoder, target)) assert(pixel == discarded);
-    std::puts(separate_encoders ? "PASS discarded color after queue submission"
-                                : "PASS discarded color within one encoder");
+    const Pixel reinitialized{0,255,0,255};
+    for (auto pixel : readback(encoder, target)) assert(pixel == reinitialized);
+    std::puts(separate_encoders ? "PASS explicit clear after discarded color after queue submission"
+                                : "PASS explicit clear after discarded color within one encoder");
 }
 
 void aliased_attachments() {
