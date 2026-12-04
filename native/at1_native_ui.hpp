@@ -83,7 +83,7 @@ struct ColorRect {
     std::uint32_t rgba{};
 };
 enum class VisualProducer : std::uint8_t { none, dialogue, menu_label, inventory_label, system_menu,
-    texture_label, battle_numbers, party };
+    texture_label, battle_numbers, party, speaker_name };
 // Stable identity comes from the native author. It never contains image
 // content, screen coordinates, a source frame number or a renderer ordinal.
 struct VisualOwner {

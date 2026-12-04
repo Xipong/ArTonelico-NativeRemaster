@@ -440,10 +440,14 @@ int main(int argc,char **argv) { try {
         auto active=caller;
         check(speaker::draw_high(active)==2 && active.pc==0x1163f4 && submitted==before+1,
               "speaker author did not wait for its native receipt");
+        check(captured.visual_owner==ui::VisualOwner{ui::VisualProducer::speaker_name,slot,speaker::record},
+              "speaker name did not publish its native slot identity");
         const auto *warm=last_pixels;
         active=caller;
         check(speaker::draw_high(active)==2 && submitted==before+2 && last_pixels==warm,
               "same authored speaker did not share ink and submit again");
+        check(captured.visual_owner==ui::VisualOwner{ui::VisualProducer::speaker_name,slot,speaker::record},
+              "cached speaker ink changed its native visual owner");
         ui::install(refuse,nullptr);
         active=caller;
         bool rejected=false;
