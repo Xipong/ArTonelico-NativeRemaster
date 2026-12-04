@@ -255,8 +255,13 @@ private:
         PointerResult result{true,0,surface_.generation};
         if(!fresh(frame) || !direction || x<0 || y<0 || x>=65536 || y>=65536 || size_==commands_.size())return result;
         const auto action=direction>0 ? PointerAction::increment : PointerAction::decrement;
-        if (uses_scene_picture(action)) emit_scene_pick(action,frame,x,y);
-        else emit({action,surface_.generation,frame,x,y,surface_.frame});
+        // A single SDL event can carry several detents. Admit each as
+        // an ordinary ordered scroll command, within the existing mailbox budget.
+        for (std::size_t n=0; direction && n<commands_.size() && size_<commands_.size();
+             ++n, direction += direction>0 ? -1 : 1) {
+            if (uses_scene_picture(action)) emit_scene_pick(action,frame,x,y);
+            else emit({action,surface_.generation,frame,x,y,surface_.frame});
+        }
         return result;
     }
 public:

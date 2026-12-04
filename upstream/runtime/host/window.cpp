@@ -1984,7 +1984,8 @@ bool menu_event(const SDL_Event &e) {
         else if(e.button.button==SDL_BUTTON_RIGHT)queue(A::cancel,E::release);
         return true;
     case SDL_MOUSEWHEEL:
-        if (const int direction=desktop_input::wheel_vertical(e.wheel)) move(-direction);
+        for (int n=0, remaining=desktop_input::wheel_vertical(e.wheel); remaining && n<16;
+             ++n, remaining += remaining>0 ? -1 : 1) move(remaining>0 ? -1 : 1);
         return true;
     default: return false;
     }

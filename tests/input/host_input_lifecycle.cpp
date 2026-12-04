@@ -22,8 +22,8 @@ int main() {
     assert(!select.poll(true,false,0));
     assert(!select.poll(true,false,299));
     assert(select.poll(true,false,300));
-    assert(select.poll(false,false,301));
-    assert(select.poll(false,false,380));
+    assert(!select.poll(false,false,301));
+    assert(!select.poll(false,false,380));
     assert(!select.poll(false,false,381));
     assert(!select.poll(true,false,400));
     assert(!select.poll(true,true,450));
