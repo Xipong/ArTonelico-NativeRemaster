@@ -73,20 +73,12 @@ void native_source_sprite_pixels() {
             auto vertices=gpu::make_sprite({double(1728+ordinal*32),1824,size,size,
                 u,transform==2?31.5:.5,du,transform==2?-16.:16.},0x80808080u);
 
-            source::Pair pair{};
-            for(unsigned i=0;i<2;++i) {
-                auto &p=i?pair.second:pair.first;const auto &v=vertices[i];
-                p.owner=0x500000;p.family=source::Family::source_sprite;
-                p.frame=1;p.epoch=source::epoch.load();p.display={640,448,640,448,1};
-                p.original=p.actual=std::uint64_t(v.x)|(std::uint64_t(v.y)<<16)|(std::uint64_t(v.z)<<32);
-                p.texture.tex0=context.tex0;p.texture.image={object,0,0};
-                if(indexed)p.texture.palette={{palette_id,1,bank},0,256,0,0,scene_source::PaletteSource::Order::index8};
-            }
-            const source::Scope scope(&pair);
+            source::TextureSource sample{context.tex0,{object,0,0},{}};
+            if(indexed)sample.palette={{palette_id,1,bank},0,256,0,0,scene_source::PaletteSource::Order::index8};
             const auto period=mirror ? texture_size : 0u;
             // Keep the last sprite unbounded to check that the edge policy
             // lives with its draw and that this fixture exposes outside taps.
-            gpu::draw(state,vertices.data(),2,atlas_edges && ordinal<3 ? (period+3)|((period+7)<<16) : 0);
+            gpu::draw(state,vertices.data(),2,sample,atlas_edges && ordinal<3 ? (period+3)|((period+7)<<16) : 0);
 
         };
         publish(image_a,1,0);publish(image_b,2,1);

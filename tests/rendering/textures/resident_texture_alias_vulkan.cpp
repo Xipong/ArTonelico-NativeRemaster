@@ -38,11 +38,10 @@ void resident_material_pixels() {
     const auto stamp = [&](unsigned x,unsigned color,const std::shared_ptr<const at1::hd::Image> &image) {
         ++g_setup_generation;
         const auto vertices = make_sprite({double(x), 2, stamp_size, stamp_size, .5, .5, 1, 1}, 0x808080u);
-        draw(textured, vertices.data(), int(vertices.size()));
+        draw(textured, vertices.data(), int(vertices.size()), {textured.ctx[0].tex0, {source_id,0,0}, {}});
         auto &batch = g_batch;
         need(batch.prims.size() == kPrimWords && batch.materials.size() == 1, "admit an HD sprite");
         auto &material = batch.materials.front();
-        material.image = bind_native_image(material.raster.data(), nullptr, {source_id, 0, 0});
         material.replacement = hd_replacement(image,0,0,2,2);
         need(bool(material.image) && bool(material.replacement), "bind native image and HD payload");
         hw::scene_position(static_cast<unsigned>(g_commands.size()));

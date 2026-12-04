@@ -103,7 +103,7 @@ bool draw(const State &s,const std::array<Vertex,2> &v,const Pair &p) {
         owned.first.texture=owned.second.texture={s.ctx[0].tex0,{image_object,0,0},indexed?palette_source:ps2::scene_source::PaletteSource{}};
     }
     provenance::Scope owner(&owned);
-    return draw_original_hud(s,v.data(),int(v.size()));
+    return draw_original_hud(s,v.data(),int(v.size()),owned.first.texture);
 }
 bool caption(const State &s,const at1::native_ui::Canvas &canvas,const Pair &p,const char **reason=nullptr) {
     const char *local=nullptr;
@@ -254,7 +254,7 @@ void encounter_fallback() {
 }
 void gate_refusals() {
     begin("production GS state and claim gates");reset();upload_original();const auto p=pair(),good=p;const auto v=vertices(p);const auto s=state();
-    check(!draw_original_hud(s,v.data(),2) && boundary::accepted.images.empty(),"unproven sprite became HUD");
+    check(!draw_original_hud(s,v.data(),2,{}) && boundary::accepted.images.empty(),"unproven sprite became HUD");
     const auto refuses=[&](State changed,std::array<Vertex,2> changed_v,const Pair &proof,const char *what) {
         const auto count=boundary::accepted.images.size();
         check(!draw(changed,changed_v,proof),what);check(boundary::accepted.images.size()==count,"failed source gate submitted candidate");
@@ -298,8 +298,8 @@ void gate_refusals() {
         if(which==4)changed.first.family=changed.second.family=provenance::Family(100);
         refuses(s,v,changed,"invalid ownership metadata admitted");
     }
-    {provenance::Scope owner(&p);check(!draw_original_hud(s,v.data(),1),"wrong vertex count admitted");
-        check(!draw_original_hud(s,nullptr,2),"null vertex span admitted");}
+    {provenance::Scope owner(&p);check(!draw_original_hud(s,v.data(),1,{}),"wrong vertex count admitted");
+        check(!draw_original_hud(s,nullptr,2,{}),"null vertex span admitted");}
     for(unsigned unavailable=0;unavailable<3;++unavailable){
         if(unavailable==0)g_mode=Mode::off;
         if(unavailable==1)g_device=false;

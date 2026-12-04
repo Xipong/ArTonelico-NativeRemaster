@@ -25,9 +25,9 @@ extern unsigned cancelled_dialogues;
 std::vector<std::uint32_t> canvas_pixels;
 bool allow_canvas=true;
 bool fail_draw=false;
-void draw(const State &material,const Vertex *vertices,int count,std::uint32_t) {
+void draw(const State &material,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image,std::uint32_t) {
     if(fail_draw)throw std::runtime_error("test refusal");
-    rendered.push_back({material,{vertices,vertices+count},false,source_texture((material.prim>>9)&1).image});
+    rendered.push_back({material,{vertices,vertices+count},false,image.image});
 }
 bool draw_native_ui(const at1::native_ui::CanvasTarget &,const at1::native_ui::Canvas &canvas,const char **reason) {
     if(!allow_canvas){if(reason)*reason="missing native target";return false;}

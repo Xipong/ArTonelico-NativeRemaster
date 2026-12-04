@@ -1011,8 +1011,7 @@ void consume_native_ui(const queue::Header &header,const std::uint8_t *payload) 
     if(status==Delivery::stale)gpu::dialogue_scope(at1::dialogue_scene::Edge::cancel,{});
 }
 
-void load_world_palette(std::uint64_t tex0,const scene_source::PaletteSource &source) {
-    (void)tex0;
+void load_world_palette(const scene_source::PaletteSource &source) {
     if(!source)return;
     if(gpu_on() && !gpu::select_palette(source))
         throw std::logic_error("native palette source is unavailable");
@@ -1073,31 +1072,17 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
     const auto emit=[&](const Vertex *v,unsigned count) {
         const auto [first_u,past_u]=draw.sample_u;
         if(draw.raster_band) gpu::draw_raster_band(state,v,draw.raster_band);
-        else gpu::draw(state,v,int(count),std::uint32_t(first_u)|(std::uint32_t(past_u)<<16));
+        else gpu::draw(state,v,int(count),draw.paint ? draw.paint->texture : draw.texture,
+                       std::uint32_t(first_u)|(std::uint32_t(past_u)<<16));
         ++g_primitives;
     };
     if(draw.paint) {
         const auto &paint=*draw.paint;
         auto &context=state.ctx[draw.context];
-        auto &source_tex0=g_state.ctx[draw.context].tex0;
-        auto &binding=g_world_material_bindings[draw.context];
-        struct RestorePaint {
-            std::uint64_t &tex0;
-            std::uint64_t original_tex0;
-            WorldMaterialBinding &binding;
-            WorldMaterialBinding original_binding;
-            ~RestorePaint() {
-                tex0=original_tex0;
-                binding=std::move(original_binding);
-                ++g_setup_generation;
-            }
-        } restore{source_tex0,source_tex0,binding,binding};
-        context.tex0=source_tex0=paint.texture.tex0;
-        binding={paint.texture.image,{},{},0,{}};
+        context.tex0=paint.texture.tex0;
         context.clamp=5; // clamp to the authored level-zero image
         const auto linear=context.tex1&(1u<<5);
         context.tex1=linear|(linear<<1);
-        ++g_setup_generation;
         if (paint.projective_uv) {
             const auto &uv=*paint.projective_uv;
             // Apply the crop in homogeneous coordinates so a tilted strip
@@ -1153,7 +1138,7 @@ void bind_field_placement_texture(const scene_source::WorldDraw &instance,bool l
         g_state.ctx[context].tex0=*instance.tex0;
         g_world_material_bindings[context]={instance.image_source,instance.palette_source,instance.mip_sources,0,{}};
         ++g_setup_generation;
-        if (load_palette) load_world_palette(*instance.tex0,instance.palette_source);
+        if (load_palette) load_world_palette(instance.palette_source);
     }
 }
 
@@ -1186,7 +1171,7 @@ void draw_world(const scene_source::WorldDraw &draw,bool raster,const scene_sour
         g_state.ctx[context].tex0=*draw.tex0;
         binding={image,palette,mips,0,{}};
         ++g_setup_generation;
-        if (!raster) load_world_palette(*draw.tex0,palette);
+        if (!raster) load_world_palette(palette);
     } else {
         if(image) {binding.image=image;binding.mips=mips;binding.surface=0;binding.surface_lease.reset();}
         else if(std::any_of(mips.begin(),mips.end(),[](const auto &mip){return bool(mip);}))binding.mips=mips;
@@ -1237,7 +1222,7 @@ void apply_world_material(const scene_source::WorldMaterial &material) {
                 binding.image={};binding.palette={};binding.mips={};
                 binding.surface=material.surface_source;binding.surface_lease=material.surface_lease;
             }
-            to.tex0=texture;load_world_palette(texture,material.palette_source);
+            to.tex0=texture;load_world_palette(material.palette_source);
         }
         if(from.fields&C::clamp)to.clamp=from.clamp_value;
         if(from.fields&C::filter)to.tex1=from.filter_value;
@@ -1370,16 +1355,6 @@ std::array<scene_source::ImageSource,6> source_texture_mips(unsigned context) {
     if(context>=2)throw std::logic_error("invalid source material context");
     return g_world_material_bindings[context].mips;
 }
-void select_source_texture(unsigned context,const at1::hud_source::TextureSource &source) {
-    if(context>=2 || !at1::hud_source::valid(source))
-        throw std::logic_error("invalid authored texture selection");
-    ++g_setup_generation;
-    g_state.ctx[context].tex0=source.tex0;
-    g_world_material_bindings[context]={source.image,source.palette,{},source.surface,{}};
-    load_world_palette(source.tex0,source.palette);
-}
-
-
 namespace {
 void retire_battle_numbers(const at1::battle_numbers::Draw &draw) {
     // Other screen authors can inherit the glyph atlas and source-over blend.

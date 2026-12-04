@@ -12,10 +12,7 @@
 
 namespace ps2::renderer {
 std::uint32_t g_setup_generation{};
-at1::hud_source::TextureSource benchmark_texture;
 std::uint64_t input_source_frame() noexcept { return frame_count(); }
-at1::hud_source::TextureSource source_texture(unsigned) {return benchmark_texture;}
-std::array<scene_source::ImageSource,6> source_texture_mips(unsigned) {return {};}
 }
 
 namespace {
@@ -60,9 +57,9 @@ void primitive(U kind, const std::array<std::array<int, 2>, N> &positions, U col
         v.u = i == 1 ? tex_w * 16 - 8 : 8;
         v.v = i == N - 1 ? tex_h * 16 - 8 : 8;
     }
-    benchmark_texture={c.tex0,texture?scene_source::ImageSource{at1_tim2_transfer::kNativeSourceBit|texture,0,0}:scene_source::ImageSource{}, {}};
+    const at1::hud_source::TextureSource sample{c.tex0,texture?scene_source::ImageSource{at1_tim2_transfer::kNativeSourceBit|texture,0,0}:scene_source::ImageSource{}, {}};
     ++g_setup_generation;
-    draw(state, vertices.data(), vertices.size());
+    draw(state, vertices.data(), vertices.size(), sample);
 }
 
 void rect(int x, int y, int w, int h, U color, U texture = 0, bool blend = false) {

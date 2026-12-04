@@ -89,10 +89,7 @@ extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice dev,const At
 }
 
 namespace ps2::renderer {
-namespace { at1::hud_source::TextureSource fixture_source; }
 std::uint64_t input_source_frame() noexcept { return 1; }
-at1::hud_source::TextureSource source_texture(unsigned) { return fixture_source; }
-std::array<scene_source::ImageSource,6> source_texture_mips(unsigned) { return {}; }
 }
 namespace ps2::renderer::gpu {
 namespace {
@@ -121,10 +118,8 @@ void apron_draw(const State &s,const Vertex *vertices,int count,
                 scene_source::ImageSource image={},scene_source::PaletteSource palette={},
                 std::uint64_t surface=0) {
     initialize_fixture_target(s);
-    fixture_source={s.ctx[(s.prim>>9)&1u].tex0,image,palette,surface};
     ++g_setup_generation;
-    draw(s,vertices,count);
-    fixture_source={};
+    draw(s,vertices,count,{s.ctx[(s.prim>>9)&1u].tex0,image,palette,surface});
 }
 void apron_solid(State s,unsigned x,unsigned y,unsigned w,unsigned h,unsigned z,unsigned rgb,bool clear=false) {
     auto &c=s.ctx[0]; c.test=clear?0x30000:0x50000;

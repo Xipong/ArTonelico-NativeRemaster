@@ -447,7 +447,7 @@ void native_mixed_party_attachment_blend() {
         const auto texture=seal_texture_source(0xf40317u,0x803c2864u);
         const auto append=[&](unsigned i,const State &s,std::span<const Vertex> vertices) {
             ++g_setup_generation;
-            draw(s,vertices.data(),int(vertices.size()));
+            draw(s,vertices.data(),int(vertices.size()),{});
             auto &b=g_batch;
             need(b.prims.size()==kPrimWords && b.materials.size()==1,"one primitive for the mixed scene batch");
             auto *record=primitives.data()+i*kPrimWords;

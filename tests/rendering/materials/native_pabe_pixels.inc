@@ -25,7 +25,7 @@ void pabe_material_pixels() {
         vertices[0].x=x*16;vertices[1].x=(x+2)*16;
         vertices[0].y=y*16;vertices[1].y=(y+1)*16;
         ++g_setup_generation;
-        draw(state,vertices.data(),vertices.size());
+        draw(state,vertices.data(),vertices.size(),{});
         U result=source&0xff000000u;
         for(unsigned shift=0;shift<24;shift+=8) {
             const int cs=(source>>shift)&255,cd=(seed>>shift)&255;

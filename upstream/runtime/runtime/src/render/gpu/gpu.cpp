@@ -2519,9 +2519,10 @@ static std::optional<hw::ScenePartySprite> scene_party_sprite(const Vertex *v,un
         source.reserved,packets::scene_party_card(source.family)}};
 }
 
-static bool draw_impl(const State &st, const Vertex *v, int count, std::uint32_t sample_u,
+static bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_source::TextureSource &image,
+                      std::uint32_t sample_u,
                       const ::at1::display_resources::RasterBand &band={}) {
-    if (draw_original_hud(st,v,count))return true;
+    if (draw_original_hud(st,v,count,image))return true;
     std::uint64_t attr = st.prim;
     const std::uint32_t prim = static_cast<std::uint32_t>(st.prim) & 7u;
     const Context &c = st.ctx[(attr >> 9) & 1u];
@@ -2540,7 +2541,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count, std::uint32_t
     }
     const std::uint32_t *setup = cache.setup;
     const std::uint32_t flags = cache.flags;
-    auto source_image=band ? SpriteImageMaterial{} : scene_sprite_image(st,v,count,setup,cache.mip);
+    auto source_image=band ? SpriteImageMaterial{} : scene_sprite_image(image,setup,cache.mip);
     source_image.sample_u=sample_u;source_image.raster_band=band;
     const bool fst = flags & 16u, iip = flags & 1u;
     const int ofx = static_cast<int>(c.xyoffset & 0xFFFFu), ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
@@ -2717,12 +2718,12 @@ static bool draw_impl(const State &st, const Vertex *v, int count, std::uint32_t
     return true; // the ordered batch owns this primitive
 }
 
-void draw(const State &st, const Vertex *v, int count, std::uint32_t sample_u) {
-    draw_impl(st,v,count,sample_u);
+void draw(const State &st, const Vertex *v, int count, const at1::hud_source::TextureSource &image, std::uint32_t sample_u) {
+    draw_impl(st,v,count,image,sample_u);
 }
 void draw_raster_band(const State &state,const Vertex *vertices,
                       const ::at1::display_resources::RasterBand &band) {
-    draw_impl(state,vertices,2,0,band);
+    draw_impl(state,vertices,2,{},0,band);
 }
 
 std::optional<scene_source::RoomViewport> room_viewport(const Context &context) {

@@ -51,7 +51,7 @@ void native_backdrop_no_copies() {
             auto sprite=make_sprite(clear,backdrop_rgba);
             for (auto &v:sprite) {v.a=backdrop_rgba>>24;v.z=base_z;}
             ++g_setup_generation;
-            draw(fill,sprite.data(),sprite.size());
+            draw(fill,sprite.data(),sprite.size(),{});
             auto &b=g_batch;
             need(!b.prims.empty()&&!b.materials.empty(),"rollback input must contain a real backdrop");
             std::array<unsigned,2*kPrimWords> primitives;

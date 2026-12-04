@@ -66,7 +66,7 @@ void battle_party_pixels() {
             const auto owner=proof(v,family);
             const hud::Scope scope(member ? &owner : nullptr);
             ++g_setup_generation;
-            gpu::draw(paint,v.data(),v.size());
+            gpu::draw(paint,v.data(),v.size(),{});
             if(member)++ordinal;
         };
         if (alternate) {
@@ -75,7 +75,7 @@ void battle_party_pixels() {
             initialize_fixture_target(front);
             const auto v=source_vertices({0,0,640,448},scanout_background,128);
             ++g_setup_generation;
-            gpu::draw(front,v.data(),v.size());
+            gpu::draw(front,v.data(),v.size(),{});
             gpu::flush_all();
         }
         initialize_fixture_target(s);
@@ -347,7 +347,7 @@ void qhd_portrait_dialogue_pixels() {
         {
             const hud::Scope proof(&source);
             ++g_setup_generation;
-            gpu::draw(pal,tip.data(),tip.size());
+            gpu::draw(pal,tip.data(),tip.size(),source.first.texture);
             gpu::emit_all();
         }
         if (body_visible && !draw_native_ui(ps2::renderer::gpu::canvas_target(text.ctx[0]),text_body,&reason))

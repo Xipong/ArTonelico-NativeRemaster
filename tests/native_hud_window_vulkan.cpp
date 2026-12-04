@@ -49,7 +49,7 @@ void reference(const char *directory) {
 bool draw(const ps2::renderer::State &state,const std::array<ps2::renderer::Vertex,2> &vertices,
           const fixture::Pair &pair) {
     at1::hud_source::Scope owner(&pair);
-    return draw_original_hud(state,vertices.data(),vertices.size());
+    return draw_original_hud(state,vertices.data(),vertices.size(),pair.first.texture);
 }
 
 bool caption(const ps2::renderer::State &state,const at1::native_ui::Canvas &canvas,const fixture::Pair &pair) {

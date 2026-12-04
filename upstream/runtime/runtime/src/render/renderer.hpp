@@ -50,7 +50,6 @@ void init();
 // Render-owner admission for ordered, GIF-free field side metadata.
 void state(ps2::state::Stream &s);
 void reset();
-void select_source_texture(unsigned context,const at1::hud_source::TextureSource &source);
 at1::hud_source::TextureSource source_texture(unsigned context);
 std::array<scene_source::ImageSource,6> source_texture_mips(unsigned context);
 void render_reset();

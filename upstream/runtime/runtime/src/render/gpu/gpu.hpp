@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_dialogue_scene.hpp"
+#include "at1_hud_source.hpp"
 #include "at1_native_capture.hpp"
 
 #include "../renderer.hpp"
@@ -55,7 +56,7 @@ inline Mode mode() { return g_current_mode; }
 bool init(Mode m, const SurfaceTarget *target = nullptr);
 // Render owner after producers stop; also registered after Vulkan startup.
 void shutdown() noexcept;
-void draw(const State &s, const Vertex *v, int count, std::uint32_t sample_u=0);
+void draw(const State &s, const Vertex *v, int count, const at1::hud_source::TextureSource &image, std::uint32_t sample_u=0);
 void draw_raster_band(const State &,const Vertex *,const ::at1::display_resources::RasterBand &);
 std::optional<scene_source::RoomViewport> room_viewport(const Context &);
 // Direct, ordered source object: transforms/camera never rebuild local vertices.

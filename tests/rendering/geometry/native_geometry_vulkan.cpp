@@ -5,9 +5,6 @@
 #include <iostream>
 #include <stdexcept>
 namespace ps2::renderer {
-std::array<at1::hud_source::TextureSource,2> fixture_materials;
-at1::hud_source::TextureSource source_texture(unsigned context) {return fixture_materials.at(context);}
-std::array<scene_source::ImageSource,6> source_texture_mips(unsigned) {return {};}
 std::uint64_t input_source_frame() noexcept {return 1;}
 }
 namespace ps2::renderer::gpu {namespace {
@@ -65,7 +62,7 @@ void stock_clear(const State &s,unsigned width,unsigned height) {
         v.x=(1728+i*width)*16;v.y=(1824+i*height)*16;
         v.a=128;v.q=1;v.f=255;
     }
-    draw(s,corners.data(),int(corners.size()));
+    draw(s,corners.data(),int(corners.size()),{});
 }
 scene_source::WorldDraw world_shape(unsigned id,scene_source::WorldTopology topology,
                                   std::initializer_list<std::array<float,2>> points,U rgba) {
@@ -116,7 +113,7 @@ void indexed_atlas_kicks() {
             (1ull<<34)|(std::uint64_t(version?palette_b:palette_a)<<37);
         c.tex1=(1u<<5)|(1u<<6);c.alpha=0x44u;c.test=0x30000u;
         scene_source::PaletteSource palette{{0x600100u,1,version},0,256,0,0,scene_source::PaletteSource::Order::index8};
-        fixture_materials[ctx]={c.tex0,image_source,palette};
+        const at1::hud_source::TextureSource sample{c.tex0,image_source,palette};
         need(select_palette(palette),"owned source palette selection");
         for(unsigned kind=0;kind<3;++kind)for(bool resident:{false,true}) {
             const bool rectangle=kind==2,apron=kind==0;
@@ -153,11 +150,11 @@ void indexed_atlas_kicks() {
                 local.uv={float(v.u)/16.f,float(v.v)/16.f};local.rgba=0x80808080u;
             }
             if(resident) {draw_world_geometry(s,object);continue;}
-            if(rectangle)draw(s,stock,2);
+            if(rectangle)draw(s,stock,2,sample);
             else for(unsigned i=0;i<2;++i) {
                 auto reference=s;
                 if(apron)reference.ctx[ctx].clamp=2u|(1ull<<4)|(2ull<<14);
-                ++g_setup_generation;draw(reference,stock+i,3);++g_setup_generation;
+                ++g_setup_generation;draw(reference,stock+i,3,sample);++g_setup_generation;
             }
         }
     }

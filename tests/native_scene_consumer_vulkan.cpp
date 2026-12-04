@@ -71,7 +71,7 @@ void initialize_fixture_target(const State &state) {
 void queue_vertices(const State &s,std::span<const Vertex> vertices,unsigned at,
                     owned_image::TextureLease image={},std::uint64_t surface=0) {
     initialize_fixture_target(s);
-    ++g_setup_generation;draw(s,vertices.data(),int(vertices.size()));
+    ++g_setup_generation;draw(s,vertices.data(),int(vertices.size()),{});
     auto &b=g_batch;
     need(b.prims.size()==kPrimWords && b.materials.size()==1,"expected one native sprite setup");
     if (image || surface) { b.materials.front().image=std::move(image); b.materials.front().surface=surface; }

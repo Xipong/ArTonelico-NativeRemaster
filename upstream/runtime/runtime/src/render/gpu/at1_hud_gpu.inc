@@ -6,33 +6,17 @@ at1::ui_canvas::Hud g_hud_builder;
 // owns admission. They do not order any render data.
 std::atomic<std::uint64_t> g_hud_accepted{0},g_hud_refused{0};
 
-SpriteImageMaterial scene_sprite_image(const State &state,const Vertex *vertices,int count,
+SpriteImageMaterial scene_sprite_image(const at1::hud_source::TextureSource &source,
                                       const std::uint32_t *setup,const std::uint32_t *mip) {
-    const auto attr=state.prim;
-    const auto context=(attr>>9)&1u;
-    const auto selected=renderer::source_texture(context);
-    if((setup[0]&2u) && selected && selected.tex0==state.ctx[context].tex0) {
-        if(selected.surface)return {{},{},{},selected.surface};
-        return {selected.image,selected.palette,bind_native_image(setup,mip,selected.image,selected.palette,
-            renderer::source_texture_mips(context)),0};
-    }
-    const auto *proof=at1::hud_source::active_source;
-    if(!proof || count!=2 || !vertices || !(setup[0]&2u) ||
-       !at1::hud_source::current(*proof) || !proof->first.texture)return {};
-    const auto xyz=[](const Vertex &v) {
-        return std::uint64_t(v.x)|(std::uint64_t(v.y)<<16)|(std::uint64_t(v.z)<<32);
-    };
-    const auto &source=proof->first.texture;
-    if((attr&7u)!=6u || xyz(vertices[0])!=proof->first.actual || xyz(vertices[1])!=proof->second.actual ||
-       source.tex0!=state.ctx[(attr>>9)&1u].tex0)return {};
-    if(source.surface)return {{},{},{},source.surface};
+    if (!(setup[0]&2u) || !source) return {};
+    if (source.surface) return {{},{},{},source.surface};
     return {source.image,source.palette,bind_native_image(setup,mip,source.image,source.palette),0};
 }
 
 bool stage_hud_canvas(const at1::window_ui::Canvas &canvas) {
     return draw_window_ui(canvas);
 }
-bool draw_original_hud(const State &state,const Vertex *vertices,int count) {
+bool draw_original_hud(const State &state,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image_source) {
     const auto *proof=at1::hud_source::active;
     if(!proof)return false;
     const auto &pair=*proof;
@@ -54,7 +38,7 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count) {
             const auto request=hd_request(state,state.prim);
             std::uint32_t setup[kSetupWords]{},mip[kMipWords]{};
             make_setup(state,state.prim,setup);make_mip(state,state.prim,mip);
-            const auto source_image=scene_sprite_image(state,vertices,count,setup,mip);
+            const auto source_image=scene_sprite_image(image_source,setup,mip);
             if(!source_image.texture)return refused();
             const auto clamp_axis=[](unsigned mode,unsigned lo,unsigned hi,double a,double b) {
                 if(mode==3)return false; // region-repeat needs a different sampler

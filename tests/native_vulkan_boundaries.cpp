@@ -13,10 +13,6 @@ namespace ps2::hw {void intc_raise(unsigned){throw std::runtime_error("unexpecte
 namespace ps2::renderer::queue {bool active(){return false;}}
 #ifndef AT1_NATIVE_VULKAN_WITH_RENDERER
 namespace ps2::renderer {std::uint64_t input_source_frame() noexcept {return 1;}}
-namespace ps2::renderer {
-at1::hud_source::TextureSource source_texture(unsigned) {return {};}
-std::array<scene_source::ImageSource,6> source_texture_mips(unsigned) {return {};}
-}
 #endif
 namespace ps2 {Options g_options;}
 #include "render/queue.hpp"
