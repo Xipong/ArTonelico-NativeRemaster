@@ -60,6 +60,8 @@ Pixel draw(const pc::Material &m,Pixel target,Color source,unsigned depth) {
                 const double weight=m.source_weight ? weight_alpha/128. : m.fixed/128.;
                 if (m.premultiply==pc::Premultiply::weight) rgb*=weight;
                 if (m.premultiply==pc::Premultiply::inverse_weight) rgb*=1.-weight;
+                if (m.premultiply==pc::Premultiply::floor_product) rgb=std::floor(rgb*255.*weight)/255.;
+                if (m.premultiply==pc::Premultiply::ceil_product) rgb=std::ceil(rgb*255.*weight)/255.;
                 const double a=std::clamp(rgb,0.,1.)*factor(m.source);
                 const double b=target.color[channel]/255.*factor(m.destination);
                 const auto color=m.operation==pc::Operation::add ? a+b :
@@ -200,9 +202,9 @@ void blend_arithmetic() {
         require(m.hardware(),"subtractive source gain unnecessarily requires destination sampling");
         const auto difference=draw(m,initial,{200,40,80,alpha},8);
         for (unsigned channel=0;channel<3;++channel) {
-            const double source=Color{200,40,80,alpha}[channel]*double(alpha)/128.;
-            const auto add=unsigned(std::lround(std::clamp(initial.color[channel]+source,0.,255.)));
-            const auto sub=unsigned(std::lround(std::clamp(initial.color[channel]-source,0.,255.)));
+            const int product=int(Color{200,40,80,alpha}[channel]*alpha);
+            const auto add=unsigned(std::min(255,int(initial.color[channel])+product/128));
+            const auto sub=unsigned(std::max(0,int(initial.color[channel])-(product+127)/128));
             require(sum.color[channel]==add && difference.color[channel]==sub,
                     "source gain was clamped before its authored additive/subtractive effect");
         }

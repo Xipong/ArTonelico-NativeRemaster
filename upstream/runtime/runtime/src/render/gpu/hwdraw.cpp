@@ -1004,10 +1004,10 @@ std::uint64_t pc_pipeline_key(const pc_material::Material &material,
         (std::uint64_t(operation)<<6) | (std::uint64_t(material.depth)<<8) |
         (std::uint64_t(pass.gate)<<10) | (std::uint64_t(pass.color_mask)<<13) |
         (std::uint64_t(pass.depth_write)<<17) | (std::uint64_t(pass.alpha_only)<<18) |
-        (std::uint64_t(pass.dual_source)<<19) | (std::uint64_t(premultiply)<<20) |
+        (std::uint64_t(pass.dual_source)<<19) |
         (std::uint64_t(factor_alpha)<<22) | (std::uint64_t(replacement)<<23) |
         (std::uint64_t(path)<<24) | (std::uint64_t(material.exact_texel_filter)<<28) |
-        (std::uint64_t(raster_depth)<<29);
+        (std::uint64_t(raster_depth)<<29) | (std::uint64_t(premultiply)<<30);
 }
 
 void prepare_pc_dual_program() {
