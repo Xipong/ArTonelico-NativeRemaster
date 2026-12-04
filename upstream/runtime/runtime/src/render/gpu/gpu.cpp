@@ -422,7 +422,7 @@ struct HitchWork {
     std::uint64_t arena_bytes = 0;
     std::uint32_t submits = 0;
 };
-HitchWork g_hitch_now, g_hitch_before[3];
+HitchWork g_hitch_now;
 
 // PS2_BATCH_LOG=1: once per frame, why the drawing batches ended (docs/speed.md, "The arena dip")
 enum Why { kWhyKey, kWhySize, kWhyFlush, kWhys };
@@ -2211,7 +2211,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         hc.startup_canvas_module=trusted ? nullptr : module.get();
         g_pc_scene = hw::scene_init(hc);
         if (!g_pc_scene) throw std::runtime_error("native PC scene initialization failed");
-        hw::scene_visual_capture(true);
+        hw::scene_visual_reset();
         const auto authored_ready=hw::authored_scene_init(g_device,g_queue);
         if (!authored_ready)
             throw std::runtime_error("native scene material pipeline initialization failed");
@@ -4044,7 +4044,7 @@ void set_scheduled_presentation(bool enabled,void (*wake_render)()) {
     if (g_scheduled_presentation==enabled) return;
     reset_presentation();
     g_scheduled_presentation=enabled;
-    hw::scene_visual_capture(true);
+    hw::scene_visual_reset();
     if (!enabled) g_present_capture.discard_all("presentation stopped");
 }
 void set_scheduled_surface_visible(bool visible) { g_scheduled_window_visible=visible; }
@@ -4164,10 +4164,18 @@ PictureAdmission present_visual(bool exact_time) {
     if (recording) visual::output->consumed(recording.target,{g_live_submissions.epoch,index});
     at1HalCommandBufferRelease(cmd);
     image_encoder.reset();
+    const auto submitted_at=PresentationClock::now();
     ++visual::rendered;
     ++g_submits;
+    session_timing::session.rendered(visual::rendered,sample.epoch,encode_begin,submitted_at);
     session_timing::session.phase({"visual-record-submit","window",g_picture.frame,
-        sample.epoch,std::uint64_t(std::max<std::int64_t>(0,sample.time_ns)),encode_begin,PresentationClock::now()});
+        sample.epoch,std::uint64_t(std::max<std::int64_t>(0,sample.time_ns)),encode_begin,submitted_at});
+    static const bool queue_timing=[] {
+        const auto *v=std::getenv("AT1_HAL_QUEUE_TIMING");return v && std::strcmp(v,"1")==0;
+    }();
+    if(queue_timing)std::fprintf(stderr,"[visual-gpu-submit] output=%llu submit=%llu game_ns=%lld epoch=%llu\n",
+        static_cast<unsigned long long>(visual::rendered),static_cast<unsigned long long>(index),
+        static_cast<long long>(sample.time_ns),static_cast<unsigned long long>(sample.epoch));
     At1HalStatus result;
     {
         const LiveStep step{LiveStep::present,"visual",g_picture.frame,0,g_live_submissions.size};
@@ -4177,7 +4185,11 @@ PictureAdmission present_visual(bool exact_time) {
     const bool shown=require_presented(result,"visual",g_picture.frame);
     acknowledge_present(frame,shown,g_encoded_window_receipts,g_picture.source_viewport_matches,
         g_picture.side_balloon,g_picture.pointer_geometry);
-    if (shown) ++visual::shown;
+    if (shown) {
+        ++visual::shown;
+        session_timing::session.visual_presented(visual::rendered,sample.epoch,
+            recording ? recording.scene->content_key() : 0,submitted_at,PresentationClock::now());
+    }
     if (g_present_capture.pending()) g_present_capture.complete(g_device,shown);
     at1HalTextureViewRelease(view);
     at1HalTextureRelease(drawable.texture);

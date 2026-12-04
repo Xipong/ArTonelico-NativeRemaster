@@ -19,11 +19,13 @@ using namespace std::chrono_literals;
 enum class Metric : unsigned {
     ee_gap, source_ready_gap, source_publish_gap, source_handoff,
     source_to_present, source_present_gap, present_gap,
-    image_publish_gap, image_to_present, new_image_present_gap, count
+    image_publish_gap, image_to_present, new_image_present_gap,
+    render_cpu, visual_state_present_gap, render_submit_to_present, count
 };
 inline constexpr const char *names[]{"ee-gap", "source-ready-gap", "source-publish-gap", "source-handoff",
     "source-to-present", "source-present-gap", "present-gap",
-    "image-publish-gap", "image-to-present", "new-image-present-gap"};
+    "image-publish-gap", "image-to-present", "display-bank-present-gap",
+    "render-cpu-wall", "changed-visual-state-present-gap", "render-submit-to-present-return"};
 inline constexpr std::size_t metric_count = static_cast<unsigned>(Metric::count);
 inline constexpr std::size_t worst_capacity = 16, reason_capacity = 4;
 
@@ -55,6 +57,7 @@ struct Interval {
 };
 struct Series {
     std::uint64_t samples{}, over_20ms{}, over_50ms{}, over_100ms{};
+    Clock::duration total{};
     std::array<Interval, worst_capacity> worst{};
     std::size_t retained{};
 };
@@ -104,6 +107,7 @@ class Session {
     std::array<Source, 64> sources_{};
     std::size_t recent_next_{}, recent_size_{};
     std::uint64_t failed_sources_{}, missing_sources_{}, deliberate_pauses_{};
+    std::uint64_t visual_presents_{}, visual_changes_{}, unknown_visuals_{};
     bool paused_{};
     Time pause_started_{}, resumed_at_{};
     Image current_image_{}, shown_image_{};
@@ -129,6 +133,7 @@ class Session {
         auto &series = series_[index];
         const auto duration = end - begin;
         ++series.samples;
+        series.total += duration;
         series.over_20ms += duration > 20ms;
         series.over_50ms += duration > 50ms;
         series.over_100ms += duration > 100ms;
@@ -210,7 +215,7 @@ public:
         interval(Metric::source_handoff, frame, epoch, entry->ready, now);
     }
     void acknowledged(std::uint64_t frame, std::uint64_t epoch, bool success, Time now = Clock::now()) {
-        if (!frame) return; // repeats/generated poses do not advance this clock
+        if (!frame) return; // visual-only updates do not advance the EE clock
         std::lock_guard lock(mutex_);
         if (!success) { ++failed_sources_; return; }
         auto *entry = source(frame, epoch);
@@ -222,12 +227,34 @@ public:
         } else ++missing_sources_;
         observe_locked(Metric::source_present_gap, frame, epoch, now);
     }
-    // A successful retry of retained original pixels can show an image after
-    // its source ACK failed. Count visibility without reviving that ACK/credit.
+    // Discrete display-bank visibility is distinct from continuously sampled
+    // world state. A later successful output does not revive a failed ACK.
     void image_visible(std::uint64_t frame, std::uint64_t epoch, Time now = Clock::now()) {
         if (!frame) return;
         std::lock_guard lock(mutex_);
         if (const auto *entry = source(frame, epoch)) image_visible_locked(*entry, frame, epoch, now);
+    }
+    // CPU wall time covers evaluation, command recording and queue submission;
+    // drawable acquisition and physical display latency are separate quantities.
+    void rendered(std::uint64_t output,std::uint64_t epoch,Time begin,Time submitted) {
+        std::lock_guard lock(mutex_);
+        interval(Metric::render_cpu,output,epoch,begin,submitted);
+    }
+    // The fingerprint covers the values actually sent to the visual renderer.
+    // It excludes source tokens and timestamps. This is a changed-state metric,
+    // not proof of distinct pixels or display scanout. Unknown keys never count
+    // as movement merely because another Present returned successfully.
+    void visual_presented(std::uint64_t output,std::uint64_t epoch,std::uint64_t content,
+                          Time submitted,Time returned) {
+        std::lock_guard lock(mutex_);
+        ++visual_presents_;
+        interval(Metric::render_submit_to_present,output,epoch,submitted,returned);
+        auto &previous=previous_[static_cast<unsigned>(Metric::visual_state_present_gap)];
+        if(!content) {++unknown_visuals_;previous.valid=false;return;}
+        const Image image{content,epoch,epoch,0,submitted};
+        if(previous.valid && previous.image.same(image))return;
+        ++visual_changes_;
+        observe_locked(Metric::visual_state_present_gap,output,epoch,returned,&image);
     }
     void phase(const Span &span) {
         if (!span.phase || span.end - span.begin < 1ms) return;
@@ -293,13 +320,17 @@ public:
         std::fprintf(out, "[session-timing] failed_sources=%llu unmatched_sources=%llu deliberate_pauses=%llu retained_per_metric=%zu\n",
             static_cast<unsigned long long>(failed_sources_), static_cast<unsigned long long>(missing_sources_),
             static_cast<unsigned long long>(deliberate_pauses_), worst_capacity);
+        std::fprintf(out,"[visual-state-timing] presents=%llu changed_states=%llu unknown_states=%llu physical_display_latency=unmeasured\n",
+            static_cast<unsigned long long>(visual_presents_),static_cast<unsigned long long>(visual_changes_),
+            static_cast<unsigned long long>(unknown_visuals_));
         for (std::size_t i = 0; i != metric_count; ++i) {
             const auto &series = series_[i];
             const auto ms = [](auto duration) { return std::chrono::duration<double, std::milli>(duration).count(); };
-            std::fprintf(out, "[session-timing-series] metric=%s samples=%llu over_20ms=%llu over_50ms=%llu over_100ms=%llu max_ms=%.3f retained=%zu\n",
+            std::fprintf(out, "[session-timing-series] metric=%s samples=%llu over_20ms=%llu over_50ms=%llu over_100ms=%llu max_ms=%.3f retained=%zu mean_ms=%.3f\n",
                 names[i], static_cast<unsigned long long>(series.samples), static_cast<unsigned long long>(series.over_20ms),
                 static_cast<unsigned long long>(series.over_50ms), static_cast<unsigned long long>(series.over_100ms),
-                series.retained ? ms(series.worst[0].duration()) : 0.0, series.retained);
+                series.retained ? ms(series.worst[0].duration()) : 0.0, series.retained,
+                series.samples ? ms(series.total)/double(series.samples) : 0.0);
             for (std::size_t n = 0; n != series.retained; ++n) {
                 const auto &entry = series.worst[n];
                 std::fprintf(out, "[session-timing-worst] metric=%s rank=%zu frame=%llu epoch=%llu previous_frame=%llu previous_epoch=%llu image_serial=%llu image_lifetime=%llu image_epoch=%llu image_counter=%u begin=%lld end=%lld ms=%.3f\n",
