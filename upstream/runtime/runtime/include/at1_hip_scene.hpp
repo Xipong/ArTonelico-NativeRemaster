@@ -1461,6 +1461,26 @@ inline unsigned program_index(unsigned address) {
     throw std::runtime_error("HiP model uses an unauthenticated source program");
 }
 struct UvOutput { scene_source::WorldUvExpression vertex; };
+class UvLiteralAnimation final : public scene_source::WorldUvAnimation {
+public:
+    struct Key {scene_source::VisualTime time;UvWord value;};
+    std::vector<Key> keys;
+    std::array<std::uint32_t,2> sample(std::int64_t time_ns) const override {
+        const auto next=std::upper_bound(keys.begin(),keys.end(),time_ns,
+            [](auto time,const Key &key){return time<key.time.time_ns;});
+        if(next==keys.begin())return keys.front().value;
+        const auto &prior=*std::prev(next);
+        if(next==keys.end() || time_ns==prior.time.time_ns)return prior.value;
+        const auto fraction=double(time_ns-prior.time.time_ns)/double(next->time.time_ns-prior.time.time_ns);
+        UvWord value;
+        for(unsigned i=0;i<value.size();++i) {
+            const auto from=std::bit_cast<float>(prior.value[i]),to=std::bit_cast<float>(next->value[i]);
+            value[i]=std::isfinite(from) && std::isfinite(to) ?
+                std::bit_cast<std::uint32_t>(std::lerp(from,to,float(fraction))) : prior.value[i];
+        }
+        return value;
+    }
+};
 // Values carried across Shape invocations. Each Part supplies its already
 // resolved transfers. Reads within a Part use its producer references.
 class UvBoundary {
@@ -1478,6 +1498,7 @@ class UvBoundary {
         bool interpolate{};
         std::uint64_t identity{};
         std::shared_ptr<scene_source::WorldUvValue> value;
+        std::shared_ptr<const UvLiteralAnimation> animation;
     };
     mutable std::array<Literal,uv_slots> literals_{};
     bool initial_zero_{};
@@ -1606,10 +1627,27 @@ public:
     std::shared_ptr<scene_source::WorldUvValue> literal_value(unsigned at,UvWord words,
             bool interpolate=false,std::uint64_t identity=0) const {
         auto &literal=literals_[at&uv_slot_mask];
+        const scene_source::VisualTime time{scene_source::visual_epoch,
+            scene_source::source_time_ns(ps2::now(),ps2::kEeClock)};
         if(literal.value && literal.words==words && literal.interpolate==interpolate &&
-           literal.identity==identity)return literal.value;
+           literal.identity==identity && (!interpolate || (literal.animation &&
+           literal.animation->keys.back().time==time)))return literal.value;
         auto source=std::make_shared<scene_source::WorldUvExpression>();source->literal=words;
         source->interpolate_literal=interpolate;source->resource=identity;
+        if(interpolate) {
+            auto animation=std::make_shared<UvLiteralAnimation>();
+            if(literal.animation && literal.identity==identity && !literal.animation->keys.empty() &&
+               literal.animation->keys.back().time.epoch==time.epoch &&
+               literal.animation->keys.back().time.time_ns<=time.time_ns)
+                animation->keys=literal.animation->keys;
+            if(!animation->keys.empty() && animation->keys.back().time==time)animation->keys.pop_back();
+            animation->keys.push_back({time,words});
+            const auto end=std::lower_bound(animation->keys.begin(),animation->keys.end(),
+                time.time_ns-scene_source::visual_history_ns,
+                [](const auto &key,auto time){return key.time.time_ns<time;});
+            if(end>animation->keys.begin())animation->keys.erase(animation->keys.begin(),std::prev(end));
+            source->literal_animation=animation;literal.animation=std::move(animation);
+        } else literal.animation.reset();
         auto value=std::make_shared<scene_source::WorldUvValue>();
         literal.words=words;literal.interpolate=interpolate;literal.identity=identity;
         value->source=std::move(source);literal.value=value;
@@ -1947,7 +1985,8 @@ public:
     }
     void retain(std::size_t index,std::uint64_t resource,std::uint64_t instance,
                 const scene_source::Matrix &model,const scene_source::Camera &camera,
-                const ModelStateLease &program) {
+                const ModelStateLease &program,
+                std::shared_ptr<const scene_source::WorldAnimation> animation={},unsigned joint=0) {
         const auto &mesh=part_.meshes[index];
         auto output=std::make_shared<UvOutput>();
         auto &vertex=output->vertex;
@@ -1955,6 +1994,9 @@ public:
             (std::uint64_t(0xc0000000u|mesh.batch)<<32)|mesh.address;
         vertex.frame=camera.sample;vertex.lifetime=part_.lifetime;vertex.instance=instance;
         vertex.geometry=mesh.source_geometry;vertex.model=model;vertex.program=program;vertex.camera=camera;
+        auto visual=std::make_shared<scene_source::VisualWorldState>();
+        visual->time=camera.time;visual->camera=field_camera::visual_lease(camera);
+        vertex.visual=std::move(visual);vertex.animation=std::move(animation);vertex.animation_joint=joint;
         captures_[plan_.meshes[index].capture]=std::move(output);
     }
     void commit() const {
@@ -2070,7 +2112,7 @@ inline void draw(Cpu &c,unsigned state) {
                 ModelStateLease program;
                 const bool capture=animation.needs_capture(m);
                 if(mesh.geometry || capture)program=parameters.get(uv,previous);
-                if(capture)animation.retain(m,resource,instance,model,camera,program);
+                if(capture)animation.retain(m,resource,instance,model,camera,program,transforms->animation,index);
                 if(!mesh.geometry && !material) {
                     if(roster && roster->row(m))roster->replace(m,{});
                     continue;

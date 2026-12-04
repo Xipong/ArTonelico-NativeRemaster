@@ -1722,6 +1722,8 @@ struct WorldUvResident final : scene_source::WorldUvLease {
     WorldParameters value;
     std::shared_ptr<const WorldUvNumber> number;
     std::shared_ptr<const scene_source::WorldUvExpression> sampled_source;
+    mutable std::uint64_t visual_recording{};
+    mutable std::shared_ptr<const WorldUvResident> evaluated;
 };
 struct WorldUvCalculation {
     std::shared_ptr<const scene_source::WorldGeometry> geometry;
@@ -2293,6 +2295,7 @@ struct SceneWork {
     };
     std::map<at1::native_ui::VisualOwner,CanvasRosterEntry> canvas_roster;
     std::uint64_t visual_roster_revision{},visual_roster_layout{};
+    std::uint64_t visual_uv_recording{};
     std::uint64_t motion_epoch{1}, motion_audit{};
     std::optional<VisualPublication> sealed_motion;
     struct ReplayScratch {
@@ -7855,8 +7858,45 @@ std::shared_ptr<const WorldUvResident> retained_world_uv_value(
     std::lock_guard lock(value->mutex);
     const auto resident=std::dynamic_pointer_cast<const WorldUvResident>(value->resident);
     if(!resident || resident->device!=LV.ctx.device)
-        throw std::runtime_error("Optional motion UV endpoint not resident");
+        throw std::runtime_error("Authored UV value has no resident resource lease");
     return resident;
+}
+
+std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1HalEncoder encoder,
+        const std::shared_ptr<scene_source::WorldUvValue> &value,std::int64_t time_ns,
+        std::uint64_t recording,const std::function<void()> &before_compute,WorldUvComputeBatch &batch) {
+    const auto source=resolve_world_uv_value(encoder,value,before_compute,&batch);
+    if(!source || !source->sampled_source)return source;
+    if(source->visual_recording==recording && source->evaluated)return source->evaluated;
+    const auto &expression=*source->sampled_source;
+    std::shared_ptr<const WorldUvResident> sampled=source;
+    if(expression.kind==scene_source::WorldUvExpression::Kind::constant) {
+        if(expression.literal_animation) {
+            const auto literal=expression.literal_animation->sample(time_ns);
+            if(literal!=expression.literal) {
+                auto current=expression;current.literal=literal;
+                sampled=materialize_world_uv(encoder,current,{},current.model,{},before_compute,batch);
+            }
+        }
+    } else {
+        scene_source::WorldDraw object;
+        object.model=expression.model;object.source.camera=expression.camera;object.program=expression.program;
+        object.visual=expression.visual;object.animation=expression.animation;object.animation_joint=expression.animation_joint;
+        visual_state::evaluate_into(object,{0,time_ns});
+        const auto program=world_model_uniform(object);
+        const auto dependency=expression.program ? sample_world_uv_value(encoder,expression.program->uv,
+            time_ns,recording,before_compute,batch) : nullptr;
+        scene_source::WorldDraw original;
+        original.program=expression.program;original.source.camera=expression.camera;original.visual=expression.visual;
+        const auto original_dependency=expression.program ? retained_world_uv_value(expression.program->uv) : nullptr;
+        if(object.model!=expression.model || program!=world_model_uniform(original) || dependency!=original_dependency)
+            sampled=materialize_world_uv(encoder,expression,program,object.model,dependency,before_compute,batch);
+    }
+    source->visual_recording=recording;
+    // A computed result belongs to this encoder only. A discarded recording
+    // cannot publish an unwritten numeric value into a later output.
+    source->evaluated=sampled==source ? nullptr : sampled;
+    return sampled;
 }
 
 // One raster contract for ordinary sources and sampled poses. Variants
@@ -8517,11 +8557,13 @@ struct ReplayWorldUploads {
     const OwnedScene::Geometry &geometry;
     PipelineUse pipeline_use;
     unsigned prepared_worlds{};
+    std::int64_t time_ns{};
+    std::uint64_t recording{};
 
     ReplayWorldUploads(At1HalDevice device,At1HalEncoder encoder,const OwnedScene::Geometry &plan,
-                       PipelineUse use)
+                       PipelineUse use,std::int64_t game_time_ns=0)
         : poses(device,encoder,At1HalBufferUsage_Uniform|At1HalBufferUsage_Storage,2ull<<20,"replay world uniform"),
-          geometry(plan),pipeline_use(use) {}
+          geometry(plan),pipeline_use(use),time_ns(game_time_ns),recording(++LV.visual_uv_recording) {}
 
     bool start_poses() {
         return poses.start(geometry.world_actions,{sizeof(WorldUniform),sizeof(WorldModelUniform)},LV.world_sample_pose_pages);
@@ -9323,7 +9365,8 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     const auto uv=[&] {
         if (sampled_uv || !sample.object.program || !sample.object.program->uv) return sampled_uv;
         const auto &value=sample.object.program->uv;
-        if (replay) return retained_world_uv_value(value);
+        if (replay) return sample_world_uv_value(encoder,value,replay->time_ns,replay->recording,
+            [&] {world_pass.interrupt_for_uv_compute();},*world_pass.uv_dependencies());
         return resolve_world_uv_value(encoder,value,[&] { world_pass.interrupt_for_uv_compute(); },
             world_pass.uv_dependencies());
     }();
@@ -10108,7 +10151,7 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1HalEncoder encoder,
     std::optional<::at1::wgpu_scene::VisualCamera> camera;
     bool camera_consistent=true;
     const auto &plan=geometry->plan;
-    ReplayWorldUploads uploads(device,encoder,*geometry,PipelineUse::Draw);
+    ReplayWorldUploads uploads(device,encoder,*geometry,PipelineUse::Draw,game_time_ns);
     const auto sampled=std::span(geometry->bounds);
     const auto &waves=geometry->fields;
     const auto &initial=seed;

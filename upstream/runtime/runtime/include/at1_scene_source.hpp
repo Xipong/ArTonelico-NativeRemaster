@@ -301,6 +301,11 @@ struct WorldModelState {
 // Keep its authored operands until the render owner resolves that one value;
 // the resulting immutable lease replaces those operands and bounds history.
 // Neither the expression nor its lease exposes a graphics instruction stream.
+class WorldUvAnimation {
+public:
+    virtual ~WorldUvAnimation()=default;
+    virtual std::array<std::uint32_t,2> sample(std::int64_t game_time_ns) const=0;
+};
 struct WorldUvExpression {
     enum class Kind : std::uint32_t { constant, stq, color, position, anchor };
     Kind kind{};
@@ -312,6 +317,10 @@ struct WorldUvExpression {
     Matrix model{};
     Camera camera{};
     std::shared_ptr<const WorldModelState> program;
+    std::shared_ptr<const VisualWorldState> visual;
+    std::shared_ptr<const WorldAnimation> animation;
+    unsigned animation_joint{};
+    std::shared_ptr<const WorldUvAnimation> literal_animation;
 };
 struct WorldUvLease {
     virtual ~WorldUvLease()=default;
