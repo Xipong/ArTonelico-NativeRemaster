@@ -55,11 +55,13 @@ inline std::uint64_t pending_epoch{}, observation_epoch{1};
 inline bool active{}, have_retained{}, have_previous{};
 inline std::mutex report_mutex;
 inline void reset_actor_scene() noexcept;
+inline void actor_membership(unsigned,at1_scene_registry::ActorRegistration,at1_scene_registry::ActorRegistration);
 inline void configure(bool on, std::uint64_t (*number)() = nullptr) {
     // Host startup/shutdown only: never reconfigure beneath a running EE.
     enabled.store(on);
     ++observation_epoch;
     frame_number = number;
+    at1_scene_registry::source_membership=number ? actor_membership : nullptr;
     reset_actor_scene();
     active = have_retained = have_previous = false;
     pending = {}; retained = {}; previous = {}; stats = {};
@@ -139,10 +141,11 @@ struct WarmPose {
 struct ActorState {
     unsigned address{};
     std::uint64_t registration{};
+    scene_source::VisualTime birth_time{};
     std::array<Part,max_parts> parts{};
     WarmPose warm;
     void reset() noexcept {
-        address=0;registration={};warm={};
+        address=0;registration={};birth_time={};warm={};
         for(auto &part:parts)part={};
     }
 };
@@ -254,6 +257,7 @@ inline Part *prepare_part(ActorState &actor,unsigned ordinal,const at1_actor_pro
         // geometry remains shared across these actor allocation aliases.
         updated.resource=(std::uint64_t{0x41435452u+(updated.geometry->count==2 ? 1u : 0u)}<<32)|actor.address;
         updated.actor_opacity=::at1::hse_source::part_alpha(128,part.flags);
+        updated.birth_time=actor.birth_time;
         draw=std::move(updated);
         const scene_source::VisualTime time{scene_source::visual_epoch,
             scene_source::source_time_ns(ps2::now(),kEeClock)};
@@ -451,6 +455,20 @@ inline void submit(Cpu &c) {
     set32(c.r[14],owner.ordinal);
 }
 } // namespace actor_scene
+
+inline void actor_membership(unsigned slot,at1_scene_registry::ActorRegistration previous,
+                             at1_scene_registry::ActorRegistration current) {
+    if(slot>=actor_scene::actors.size())throw std::runtime_error("invalid actor visual membership slot");
+    // Unregister/reuse is observable even when the actor is culled or never
+    // enters another draw. Retire the prior identity at this exact EE time.
+    if(previous.address)
+        if(const auto retire=at1_geometry::world_retire.load(std::memory_order_acquire))
+            retire(previous.address,kActorBytes);
+    auto &actor=actor_scene::actors[slot];
+    actor.reset();actor.address=current.address;actor.registration=current.generation;
+    if(current.address)actor.birth_time={scene_source::visual_epoch,
+        scene_source::source_time_ns(ps2::now(),kEeClock)};
+}
 
 // The normal battle body supplies a view-space model before the part loop.
 // The body writers share this source allocation and keep their material

@@ -392,6 +392,9 @@ struct WorldDraw {
     // material/program resource. This avoids a heap copy for every output Hz.
     std::optional<Matrix> visual_normal;
     std::optional<std::array<Matrix,4>> visual_blend;
+    // Explicit simulation membership event. An unset value means the owner
+    // predates this observation, such as a world restored from a checkpoint.
+    VisualTime birth_time{};
 };
 inline void apply_actor_pose(WorldDraw &draw,const WorldActorPose &pose) noexcept {
     draw.source.anchor=pose.anchor;

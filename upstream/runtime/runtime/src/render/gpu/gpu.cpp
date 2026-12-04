@@ -2961,11 +2961,11 @@ void draw_world_geometry(const State &state,const scene_source::WorldDraw &sourc
 
 }
 
-void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes) {
+void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired) {
     // Finish prior ordered source-value preparation before removing its live
     // resource key. Retained frame leases continue to own the encoded buffers.
     flush_all();
-    hw::scene_world_retire_range(begin,bytes);
+    hw::scene_world_retire_range(begin,bytes,retired);
 }
 
 void prepare_world_geometry(const scene_source::WorldMeshResource &source) {

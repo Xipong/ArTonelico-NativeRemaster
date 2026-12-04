@@ -53,7 +53,7 @@ std::optional<scene_source::RoomViewport> room_viewport(const Context &);
 void draw_world_geometry(const State &,const scene_source::WorldDraw &,const scene_source::Camera *camera=nullptr,
                          std::optional<std::uint64_t> frame=std::nullopt,const scene_source::WorldActorPose *actor=nullptr,
                          const scene_source::WorldRoomView *room=nullptr);
-void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes);
+void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired={});
 void prepare_world_geometry(const scene_source::WorldMeshResource &);
 void prepare_world_geometry_batch(std::span<const scene_source::WorldMeshResource>);
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &);

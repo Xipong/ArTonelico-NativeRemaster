@@ -232,6 +232,7 @@ unsigned bits(float value) { return std::bit_cast<unsigned>(value); }
 std::vector<std::uint8_t> initial;
 std::uint64_t frame{};
 std::uint64_t motion_frame{};
+std::uint64_t now() {return motion_frame*(kEeClock/60);}
 std::uint64_t motion_number() { return motion_frame; }
 
 void start_test_projection(const Cpu &c,bool authored=true) {

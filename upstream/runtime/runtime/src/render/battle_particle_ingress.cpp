@@ -167,7 +167,9 @@ Lifetime &prepared(Cpu &c) {
 void spawn(const Cpu &cpu) {
     current_lifetimes();const auto slot=binding::spawning_slot(cpu);
     if(!slot)throw std::runtime_error("Particle birth source ABI changed");
-    retire(slot->record);(void)lifetime(*slot);
+    retire(slot->record);
+    auto &life=lifetime(*slot);
+    life.draw.birth_time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
     // The previous occupant's retained pose is never a new particle's source.
     st32(slot->record+172,0);
 }

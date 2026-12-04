@@ -289,7 +289,6 @@ using WorldPreparation=std::variant<std::shared_ptr<scene_source::WorldUvValue>,
 authored_scene::transport::WorkStream<512,WorldWork> g_world_draws{queue::notify};
 authored_scene::transport::WorkStream<1024,WorldPreparation> g_world_preparations{queue::notify};
 void apply_world_material(const scene_source::WorldMaterial &);
-void bind_field_placement_texture(const scene_source::WorldDraw &,bool load_palette);
 void draw_world(const scene_source::WorldDraw &,bool raster=true,const scene_source::Camera *camera=nullptr,
                 std::optional<std::uint64_t> frame={},std::shared_ptr<const scene_source::VisualWorldState> visual={});
 void draw_field_placement(const scene_source::WorldDraw &,const scene_source::Camera &,
@@ -891,8 +890,9 @@ void retire_world_geometry(std::uint32_t begin,unsigned bytes) {
     finish_field_placements();
     g_field_schedules.retire(begin,bytes);
     g_visual_owners.retire(begin,bytes);
-    if (queue::active()) queue::post(queue::kWorldRetire,begin,bytes,nullptr,0);
-    else gpu::retire_world_geometry(begin,bytes);
+    const auto retired=visual_time();
+    if (queue::active()) queue::post(queue::kWorldRetire,begin,bytes,&retired,sizeof retired);
+    else gpu::retire_world_geometry(begin,bytes,retired);
 }
 
 using NativeUiWork=std::variant<at1::native_ui::Canvas,at1::window_ui::Canvas,at1::battle_numbers::Draw>;
@@ -1712,9 +1712,13 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
             consume_native_capture(h,payload);
             break;
 
-        case queue::kWorldRetire:
-            gpu::retire_world_geometry(h.arg0,h.arg1);
+        case queue::kWorldRetire: {
+            scene_source::VisualTime retired;
+            if(h.bytes!=sizeof retired)throw std::runtime_error("invalid world retirement event");
+            std::memcpy(&retired,payload,sizeof retired);
+            gpu::retire_world_geometry(h.arg0,h.arg1,retired);
             break;
+        }
         case queue::kAuthoredScene: {
             authored_scene::Command command{};
             {
