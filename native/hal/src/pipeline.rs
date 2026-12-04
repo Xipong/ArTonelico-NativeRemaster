@@ -76,22 +76,14 @@ pub(crate) struct BindGroup {
     pub raw: vk::DescriptorSet,
     pub layout: Arc<BindGroupLayout>,
     pool: vk::DescriptorPool,
-    buffers: Vec<(Arc<Buffer>, vk::PipelineStageFlags2, vk::AccessFlags2)>,
-    textures: Vec<(
-        Arc<TextureView>,
-        vk::PipelineStageFlags2,
-        vk::AccessFlags2,
-        vk::ImageLayout,
-    )>,
-    samplers: Vec<Arc<Sampler>>,
     resources: Vec<BindingResource>,
     /// Dynamic buffer bounds in ascending binding-number order.
     pub dynamic: Vec<(u64, u64, u64, u64)>,
 }
 enum BindingResource {
-    Buffer(usize),
-    Texture(usize),
-    Sampler,
+    Buffer(Arc<Buffer>, vk::PipelineStageFlags2, vk::AccessFlags2),
+    Texture(Arc<TextureView>, vk::PipelineStageFlags2, vk::AccessFlags2, vk::ImageLayout),
+    Sampler(Arc<Sampler>),
 }
 pub(crate) enum BindingResourceRef<'a> {
     Buffer(&'a Arc<Buffer>, vk::PipelineStageFlags2, vk::AccessFlags2),
@@ -109,16 +101,14 @@ impl BindGroup {
     ) -> impl Iterator<Item = BindingResourceRef<'a>> + 'a {
         positions
             .iter()
-            .filter_map(|&position| match self.resources[position] {
-                BindingResource::Buffer(index) => {
-                    let (buffer, stage, access) = &self.buffers[index];
+            .filter_map(|&position| match &self.resources[position] {
+                BindingResource::Buffer(buffer, stage, access) => {
                     Some(BindingResourceRef::Buffer(buffer, *stage, *access))
                 }
-                BindingResource::Texture(index) => {
-                    let (view, stage, access, layout) = &self.textures[index];
+                BindingResource::Texture(view, stage, access, layout) => {
                     Some(BindingResourceRef::Texture(view, *stage, *access, *layout))
                 }
-                BindingResource::Sampler => None,
+                BindingResource::Sampler(_) => None,
             })
     }
 }
@@ -433,15 +423,6 @@ pub unsafe extern "C" fn at1HalCompileOrderedFragmentShader(
 }
 
 impl BindGroupLayout {
-    /// Vulkan set compatibility includes stages, types and binding numbers.
-    pub fn compatible(&self, other: &Self) -> bool {
-        self.entries.len() == other.entries.len()
-            && self.entries.iter().zip(&other.entries).all(|(a, b)| {
-                a.binding == b.binding
-                    && a.visibility == b.visibility
-                    && convert::descriptor_type(a).ok() == convert::descriptor_type(b).ok()
-            })
-    }
     unsafe fn allocate(&self) -> Result<(vk::DescriptorPool, vk::DescriptorSet), String> {
         const SETS: u32 = 64;
         let layouts = [self.raw];
@@ -700,8 +681,8 @@ pub unsafe extern "C" fn at1HalDeviceCreateBindGroup(
             if source.len() != layout.entries.len() {
                 return Err("descriptor count differs from layout".into());
             }
-            let (mut buffers, mut textures, mut samplers, mut resources, mut dynamic) =
-                (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            let mut resources = Vec::with_capacity(source.len());
+            let mut dynamic = Vec::new();
             let mut buffer_infos = Vec::new();
             let mut image_infos = Vec::new();
             // Values are stored first so pointers in VkWriteDescriptorSet stay
@@ -783,8 +764,6 @@ pub unsafe extern "C" fn at1HalDeviceCreateBindGroup(
                             vk::AccessFlags2::SHADER_STORAGE_READ
                                 | vk::AccessFlags2::SHADER_STORAGE_WRITE
                         };
-                        resources.push(BindingResource::Buffer(buffers.len()));
-                        buffers.push((buffer.clone(), stage, access));
                         let index = buffer_infos.len();
                         buffer_infos.push(
                             vk::DescriptorBufferInfo::default()
@@ -792,6 +771,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateBindGroup(
                                 .offset(input.offset)
                                 .range(size),
                         );
+                        resources.push(BindingResource::Buffer(buffer, stage, access));
                         (true, index)
                     }
                     vk::DescriptorType::SAMPLER => {
@@ -800,10 +780,9 @@ pub unsafe extern "C" fn at1HalDeviceCreateBindGroup(
                         }
                         let sampler = clone_handle::<Sampler, _>(input.sampler);
                         same_device(&device, &sampler.device)?;
-                        resources.push(BindingResource::Sampler);
                         let index = image_infos.len();
                         image_infos.push(vk::DescriptorImageInfo::default().sampler(sampler.raw));
-                        samplers.push(sampler);
+                        resources.push(BindingResource::Sampler(sampler));
                         (false, index)
                     }
                     vk::DescriptorType::SAMPLED_IMAGE | vk::DescriptorType::STORAGE_IMAGE => {
@@ -873,14 +852,13 @@ pub unsafe extern "C" fn at1HalDeviceCreateBindGroup(
                         if view.dimension != dimension {
                             return Err("image view dimension differs from layout".into());
                         }
-                        resources.push(BindingResource::Texture(textures.len()));
                         let index = image_infos.len();
                         image_infos.push(
                             vk::DescriptorImageInfo::default()
                                 .image_view(view.raw)
                                 .image_layout(image_layout),
                         );
-                        textures.push((view, stage, access, image_layout));
+                        resources.push(BindingResource::Texture(view, stage, access, image_layout));
                         (false, index)
                     }
                     _ => return Err("unsupported native descriptor type".into()),
@@ -909,9 +887,6 @@ pub unsafe extern "C" fn at1HalDeviceCreateBindGroup(
                 raw,
                 layout,
                 pool,
-                buffers,
-                textures,
-                samplers,
                 resources,
                 dynamic,
             }))
@@ -1179,21 +1154,6 @@ unsafe fn pipeline_layout(
     Ok((layout, used))
 }
 
-pub(crate) fn compatible_layouts(a: &BindGroupLayout, b: &BindGroupLayout) -> bool {
-    a.compatible(b)
-        && a.entries.iter().zip(&b.entries).all(|(a, b)| {
-            a.buffer.type_ == b.buffer.type_
-                && a.buffer.hasDynamicOffset == b.buffer.hasDynamicOffset
-                && a.buffer.minBindingSize == b.buffer.minBindingSize
-                && a.sampler.type_ == b.sampler.type_
-                && a.texture.sampleType == b.texture.sampleType
-                && a.texture.viewDimension == b.texture.viewDimension
-                && a.texture.multisampled == b.texture.multisampled
-                && a.storageTexture.access == b.storageTexture.access
-                && a.storageTexture.format == b.storageTexture.format
-                && a.storageTexture.viewDimension == b.storageTexture.viewDimension
-        })
-}
 unsafe fn constants(
     values: *const At1HalConstantEntry,
     count: usize,

@@ -327,7 +327,7 @@ pub(super) fn validate_group(
         return false;
     };
     if !same_device(device, &bound.group.device)
-        || !pipeline::compatible_layouts(expected, &bound.group.layout)
+        || !Arc::ptr_eq(expected, &bound.group.layout)
     {
         fail(device, "Bind group does not match pipeline layout/device");
         return false;
