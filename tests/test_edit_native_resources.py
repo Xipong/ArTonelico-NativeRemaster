@@ -105,16 +105,15 @@ def test_player_producer_distinction(baseline):
     assert set(package_port.edited_resource_tools(edited))==set(profile.EDIT_INPUTS)
 
 
-@pytest.mark.parametrize('directory_input',[False,True,'recovered-default'])
-def test_producer_generated_header_actual_session(baseline,tmp_path,directory_input):
+@pytest.mark.parametrize('recover_retail',[False, True])
+def test_producer_generated_header_actual_session(baseline,tmp_path,recover_retail):
     import os,shlex,shutil,subprocess
-    import resource_directory
     blob,receipt,p=baseline
     source=tmp_path/'baseline.at1res'
     rec=tmp_path/'baseline.json'
     prof=tmp_path/'profile.json';prof.write_bytes(edit.json_bytes(p))
     replacement=tmp_path/'new.tm2'
-    if directory_input=='recovered-default':
+    if recover_retail:
         blob=(ROOT/'game-data/fonts.at1res').read_bytes()
         source.write_bytes(blob)
         prof.write_bytes((ROOT/'config/native-resource-profile.json').read_bytes())
@@ -132,15 +131,8 @@ def test_producer_generated_header_actual_session(baseline,tmp_path,directory_in
         replacement.write_bytes(resized())
     ordinal=receipt['asset_count']-1
     produced=tmp_path/'produced'
-    if directory_input:
-        workspace=tmp_path/'editable'
-        resource_directory.export(source,workspace,edit.digest(blob))
-        (workspace/f'{ordinal:08d}.bin').write_bytes(replacement.read_bytes())
-        evidence=edit.produce(source,rec,prof,[],produced,from_directory=workspace)
-        assert (workspace/f'{ordinal:08d}.bin').read_bytes()==replacement.read_bytes()
-        assert source.read_bytes()==blob
-    else:
-        evidence=edit.produce(source,rec,prof,[(ordinal,replacement)],produced)
+    evidence=edit.produce(source,rec,prof,[(ordinal,replacement)],produced)
+    assert source.read_bytes()==blob
     native=tmp_path/'native';shutil.copytree(ROOT/'native',native)
     shutil.copyfile(produced/'at1_resource_manifest.hpp',native/'at1_resource_manifest.hpp')
     # Compile the real generated header, not a separately reconstructed new binding.
@@ -150,8 +142,6 @@ def test_producer_generated_header_actual_session(baseline,tmp_path,directory_in
     (tmp_path/'two.at1res').write_bytes(blob)
     (tmp_path/'edited-rebound.at1res').write_bytes(current)
     (tmp_path/'old-binding-refusal.at1res').write_bytes(current)
-    for name,data in (('one',one),('two',blob),('edited-rebound',current)):
-        resource_directory.export(tmp_path/(name+'.at1res'),tmp_path/(name+'.at1res.directory'),edit.digest(data))
     strings=','.join(json.dumps(receipt[k]) for k in ('elf_sha256','blob_sha256','pack_sha256'))
     ints=','.join(str(receipt[k])+'u' for k in ('blob_bytes','asset_count','root_ordinal','root_sector','root_size','inner_elf_offset'))
     old='{'+strings+','+ints+'}'
@@ -167,7 +157,7 @@ def test_producer_generated_header_actual_session(baseline,tmp_path,directory_in
     if os.environ.get('AT1_RESOURCE_SANITIZE')=='1':flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer','-no-pie']
     exe=tmp_path/'session'
     subprocess.run([*compiler,*flags,'-I'+str(tmp_path),'-I'+str(native),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/native_resource_manifest_cpu.cpp'),str(native/'at1_native_resources.cpp'), str(native/'at1_resource_package.cpp'), str(native/'at1_resource_file.cpp'),'-o',str(exe)],check=True,capture_output=True,text=True,timeout=180)
-    for mode in ('packages','sessions','directories'):
+    for mode in ('packages','sessions'):
         result=subprocess.run([str(exe),mode,str(tmp_path)],check=True,capture_output=True,text=True,timeout=60)
         assert 'NATIVE_RESOURCE_MANIFEST PASS mode='+mode in result.stdout
     assert evidence['edit_provenance']['changes'][0]['after_bytes']==len(replacement.read_bytes())
@@ -237,91 +227,6 @@ def test_profile_provenance_and_original_format_stay_distinct(baseline):
         else:receipt['edit_provenance']['changes'][0]['after_bytes']+=1
         with pytest.raises(ValueError):profile.package_binding(receipt,p)
     assert profile.package_binding(original,p)==2
-
-
-@pytest.fixture
-def editable_directory(baseline,tmp_path):
-    import resource_directory
-    blob,receipt,p=baseline
-    source=tmp_path/'baseline.at1res';source.write_bytes(blob)
-    record=tmp_path/'receipt.json';record.write_bytes(edit.json_bytes(receipt))
-    prof=tmp_path/'profile.json';prof.write_bytes(edit.json_bytes(p))
-    directory=tmp_path/'editable'
-    resource_directory.export(source,directory,edit.digest(blob))
-    return source,record,prof,directory
-
-
-@pytest.mark.parametrize('failure',['unchanged','missing-index','index-drift','index-extra','missing-payload',
-    'short-payload','invalid-payload','symlink-payload','symlink-root'])
-def test_directory_input_refuses_before_publication(editable_directory,tmp_path,failure):
-    source,record,prof,directory=editable_directory
-    original=source.read_bytes()
-    if failure=='missing-index':(directory/'index.at1res').unlink()
-    elif failure=='index-drift':
-        data=bytearray((directory/'index.at1res').read_bytes());data[128]^=1
-        (directory/'index.at1res').write_bytes(data)
-    elif failure=='index-extra':
-        with (directory/'index.at1res').open('ab') as stream:stream.write(b'x')
-    elif failure=='missing-payload':(directory/'00000001.bin').unlink()
-    elif failure=='short-payload':(directory/'00000001.bin').write_bytes(b'TIM2')
-    elif failure=='invalid-payload':(directory/'00000001.bin').write_bytes(b'?'*72)
-    elif failure=='symlink-payload':
-        (directory/'00000001.bin').unlink();(directory/'00000001.bin').symlink_to(directory/'00000000.bin')
-    elif failure=='symlink-root':
-        alias=tmp_path/'alias';alias.symlink_to(directory,target_is_directory=True);directory=alias
-    with pytest.raises((ValueError,OSError)):
-        edit.produce(source,record,prof,[],tmp_path/'output',from_directory=directory)
-    assert not (tmp_path/'output').exists() and not list(tmp_path.glob('.at1-edit-*'))
-    assert source.read_bytes()==original
-
-
-def test_directory_cli_and_existing_api_capture_same_changes(editable_directory,tmp_path):
-    source,record,prof,directory=editable_directory
-    replacement=directory/'00000001.bin';replacement.write_bytes(resized())
-    # Unknown entries are ignored without opening, like the runtime directory reader.
-    (directory/'unrelated-note').symlink_to(tmp_path/'missing')
-    result=edit.main(['--blob',str(source),'--receipt',str(record),'--profile',str(prof),
-                     '--from-directory',str(directory),'--output',str(tmp_path/'directory-output')])
-    assert result==0
-    edit.produce(source,record,prof,[(1,replacement)],tmp_path/'explicit-output')
-    for name in ('fonts.at1res','native-resource-package.json','at1_resource_manifest.hpp'):
-        assert (tmp_path/'directory-output'/name).read_bytes()==(tmp_path/'explicit-output'/name).read_bytes()
-    with pytest.raises(FileExistsError):
-        edit.produce(source,record,prof,[],tmp_path/'directory-output',from_directory=directory)
-    with pytest.raises(ValueError,match='not both'):
-        edit.produce(source,record,prof,[(1,replacement)],tmp_path/'bad',from_directory=directory)
-    with pytest.raises(SystemExit):
-        edit.main(['--blob',str(source),'--receipt',str(record),'--profile',str(prof),
-                   '--from-directory',str(directory),'--replace','1='+str(replacement),'--output',str(tmp_path/'bad')])
-    assert not (tmp_path/'bad').exists()
-
-
-def test_directory_capture_pins_root_and_returns_owned_bytes(editable_directory,tmp_path,monkeypatch):
-    source,record,prof,directory=editable_directory
-    receipt=json.loads(record.read_bytes());blob=source.read_bytes()
-    (directory/'00000001.bin').write_bytes(resized())
-    original=edit.regular_at; moved=tmp_path/'moved'; switched=False
-    def replace_root(fd,name):
-        nonlocal switched
-        if name=='index.at1res' and not switched:
-            directory.rename(moved);directory.mkdir();switched=True
-        return original(fd,name)
-    monkeypatch.setattr(edit,'regular_at',replace_root)
-    pairs=edit.directory_replacements(directory,blob,receipt)
-    assert pairs==[(1,resized())]
-    (moved/'00000001.bin').write_bytes(b'changed after capture')
-    assert pairs==[(1,resized())]
-
-
-@pytest.mark.parametrize('bound',['asset','package'])
-def test_directory_payload_and_aggregate_bounds(editable_directory,tmp_path,monkeypatch,bound):
-    source,record,prof,directory=editable_directory
-    (directory/'00000001.bin').write_bytes(resized())
-    if bound=='asset':monkeypatch.setattr(profile,'MAX_ASSET_BYTES',71)
-    else:monkeypatch.setattr(profile,'MAX_PACKAGE_BYTES',len(source.read_bytes())+3)
-    with pytest.raises(ValueError):
-        edit.produce(source,record,prof,[],tmp_path/'output',from_directory=directory)
-    assert not (tmp_path/'output').exists()
 
 
 @pytest.fixture

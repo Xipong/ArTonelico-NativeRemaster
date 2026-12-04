@@ -106,7 +106,6 @@ def export_data(case, data, *extra, **kwargs):
 def test_player_exports_exact_component_inventory_and_native_defaults(component, monkeypatch):
     case, data, files = component
     base.put(data, 'fonts.at1res', b'separately gated, must not leak into this PLAYER')
-    base.put(data, 'fonts.at1res.d/private.bin', b'not implicitly exported')
     bind = port.binding
     def no_second_input_hash(path):
         assert not path.is_relative_to(data), f'importer already hashed {path}'

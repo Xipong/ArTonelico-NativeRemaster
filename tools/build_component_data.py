@@ -328,10 +328,9 @@ def _verify_roster(root, tree):
                     if not stat.S_ISDIR(kind):
                         report(f'loose resource adjunct must be a real directory: {path!r}')
                     continue  # separate installed resource inventory
-                if not parent and entry.name in ('fonts.at1res', 'fonts.at1res.d'):
-                    # Do not traverse or accept a symlink for either adjunct.
-                    if not (stat.S_ISDIR(kind) or (entry.name == 'fonts.at1res' and stat.S_ISREG(kind))):
-                        report(f'font adjunct must be a regular file or real directory as named: {path!r}')
+                if not parent and entry.name == 'fonts.at1res':
+                    if not stat.S_ISREG(kind):
+                        report(f'font adjunct must be a regular file: {path!r}')
                     continue
                 key = entry.name.lower()
                 expected = expected_tree.get(key)

@@ -255,7 +255,6 @@ def test_streamed_build_is_deterministic_exact_and_offline(disc, tmp_path, monke
     assert set(p['path'] for p in result['files']) == {*sources, *gaps, 'disc.at1layout', 'manifest.json'}
     assert not (out / 'disc.at1pak').exists() and not (out / 'disc.iso').exists()
     assert str(tmp_path).encode() not in (out / 'manifest.json').read_bytes()
-    (out / 'fonts.at1res.d').mkdir()
     loose = out / 'assets/loose-resources'
     loose.mkdir()
     (loose / 'index.at1res').write_bytes(b'not disc contents')
@@ -267,13 +266,15 @@ def test_streamed_build_is_deterministic_exact_and_offline(disc, tmp_path, monke
         cd.validate_component_data_dir(out)
     loose.unlink()
     fonts = out / 'fonts.at1res'
-    fonts.mkdir()  # --native-resources-layout directory in an installed PLAYER
-    (fonts / 'index.at1res').write_bytes(b'separately bound by resource exporter')
+    fonts.write_bytes(b'separately bound by resource exporter')
     assert cd.validate_component_data_dir(out) == result
-    (fonts / 'index.at1res').unlink()
+    fonts.unlink()
+    fonts.mkdir()
+    with pytest.raises(ValueError, match='font adjunct'):
+        cd.validate_component_data_dir(out)
     fonts.rmdir()
     try:
-        fonts.symlink_to(out / 'fonts.at1res.d', target_is_directory=True)
+        fonts.symlink_to(out / 'boot.elf')
     except (NotImplementedError, OSError):
         return  # Windows without symlink privileges: positive path still ran
     with pytest.raises(ValueError, match='font adjunct'):

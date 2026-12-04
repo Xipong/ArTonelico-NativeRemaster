@@ -24,7 +24,6 @@ import artonelico_resources as ar
 import asset_registry as registry
 import build_native_resources as producer
 import resource_profile as profile
-import resource_directory
 
 
 def tim2(seed):
@@ -85,9 +84,6 @@ class NativeResourceManifest(unittest.TestCase):
             if rebind:
                 binding.update(blob_bytes=len(data), blob_sha256=ar.digest(data))
             (cls.out / (name + '.at1res')).write_bytes(data)
-            if accepted:
-                resource_directory.export(cls.out/(name+'.at1res'), cls.out/(name+'.at1res.directory'),
-                                          binding['blob_sha256'])
             cls.cases.append((name, binding, accepted))
 
         case('one', *cls.one[:2], True)
@@ -212,9 +208,6 @@ class NativeResourceManifest(unittest.TestCase):
 
     def test_cpp_session_fallback_heap_handoff_state_and_boot_binding(self):
         self.native('sessions')
-
-    def test_cpp_directory_session_updated_binding_and_partial_fallback(self):
-        self.native('directories')
 
     def test_default_manifest_and_source_binding(self):
         self.assertEqual(ar.digest((ROOT / 'game-data/fonts.at1res').read_bytes()), producer.BLOB_SHA256)
