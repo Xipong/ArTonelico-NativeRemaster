@@ -314,7 +314,8 @@ jobs:
               tests/rendering/textures/test_native_hip_textures.py
               tests/rendering/effects/test_effect_surface_source.py
               tests/rendering/textures/test_native_glyph_cache.py
-              tests/test_native_item_effects.py
+              tests/test_items_original_effects.py
+              tests/test_items_mouse_effects.py
               tests/rendering/effects/test_effect_plain_plan.py
               tests/ui/test_native_system_menu.py
               tests/rendering/effects/test_effect_graph_state.py

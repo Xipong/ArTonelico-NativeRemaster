@@ -191,62 +191,6 @@ def instrument_field_collision(source, image):
     return '#include "at1_field_collision_source.hpp"\n#include <stdexcept>\n' + source
 
 
-ITEM_EFFECT_HOOKS = {
-    'unit_0021.cpp': (0x184FF4, 116, 'apply_vital_delta(c, depth)'),
-    'unit_0086.cpp': (0x31ABE0, 307, 'consume_inventory_delta(c)'),
-    'unit_0089.cpp': (0x327DA0, 318, 'healing_range(c)'),
-}
-# The replaced endpoints, their inlined calls and the actual Items callers.
-ITEM_EFFECT_BODIES = (
-    ('unit_0021.cpp', 0x184FC4, 0x185120,
-     'd09c371ca611d17d1dd1673d56d0ec978e236e4b8fb0a64e77dc357d6f7ff6fc',
-     'b7d3d2e76a96819c35327ff6b69d788497c6af868bb74fbbbfac07d7b43d5d3b'),
-    ('unit_0021.cpp', 0x18496C, 0x184A64,
-     '55a093ed2754db35dcb42ab50501f9abb19f95a5777cb01da4a4a1c9f66599e4',
-     '114c952dca39f5b4e9badb704916113be8a7e61ae12af02f31a9bd0a149f9533'),
-    ('unit_0021.cpp', 0x184E40, 0x184E70,
-     '73e03d75be58a033fcbca2abf885c90de4b603f1cc15e4d38653909f7687525d',
-     '7228727ba535e62ea3326b7509cfb0437073ddf0531916d9b54384c9ab925b62'),
-    ('unit_0021.cpp', 0x185CF0, 0x185D18,
-     '764e5d1f4a677050ed508d2faf7a69a175831a05c7855fdce74e8d8ba49ebce1',
-     '3395a364642996964da7e357e87a22c59fc429566062edc67ee98690aaf0bfe5'),
-    ('unit_0086.cpp', 0x31ABA0, 0x31ACA0,
-     '4285d7d6df7dab5d3887e1818ea37058879ee0b5c7d3c5996aefc75d77d0b5b6',
-     'd05dcdec771fbc5a97dd510086697e98757063aaecd6bb0f7417e424f40bb44c'),
-    ('unit_0089.cpp', 0x327D80, 0x327DFC,
-     'bd95eb4175aee0767a585e1b5e7c73951b2de8349a03539e3554c1971d3bb0af',
-     'edf1716a73e96b58f3c5960f4efee74bef56620946b41a70e6a48ae37e5d05fb'),
-    ('unit_0089.cpp', 0x327DFC, 0x327F84,
-     'edd67c3ccad6a099d29061d9f40e0b475ae299903df32ad53fa1d885565d5e78',
-     'b722c3bee838ec8515677cc6527fc285b173deb35586c94a144a876d31fc1762'),
-    ('unit_008A.cpp', 0x32818C, 0x328370,
-     'ad596dfb016f0f204b5b982f8278f1cc234dde3b3fb221d593ede54740676f8e',
-     'bf91f27e749dc5c2d9fbf61506d7d3bb7b665e1e40d29ce295e574bed26d6037'),
-)
-
-
-def validate_item_effects(files, image):
-    for name, lo, hi, source_sha, code_sha in ITEM_EFFECT_BODIES:
-        if (sha(block(files[name].decode(), lo, hi).encode()) != source_sha or
-                sha(image.read(lo, hi - lo)) != code_sha):
-            raise ValueError(f'native item effects body drift at {lo:08X}')
-    for name, (pc, entry, _) in ITEM_EFFECT_HOOKS.items():
-        label = f'L_{pc:08X}:\n'.encode()
-        if sum(data.count(label) for name_, data in files.items() if name_.endswith('.cpp')) != 1:
-            raise ValueError(f'duplicate or missing native item effects label in {name}')
-        if files[name].count(f'case {entry}u: goto L_{pc:08X};'.encode()) != 1:
-            raise ValueError(f'native item effects direct entry drift in {name}')
-
-
-def instrument_item_effects(text, name):
-    pc, _, call = ITEM_EFFECT_HOOKS[name]
-    label = f'L_{pc:08X}:\n'
-    if text.count(label) != 1 or 'at1_item_effects' in text:
-        raise ValueError(f'native item effects transform drift in {name}')
-    hook = f'    if (ps2::at1_item_effects::{call}) return;\n'
-    return '#include "at1_item_effects.hpp"\n' + text.replace(label, label + hook, 1)
-
-
 EVENT_VM_OWNER = 'unit_0025.cpp'
 EVENT_VM_BODIES = (
     (0x194FD0, 0x195040, 165, 'substitute_variables',
@@ -506,10 +450,9 @@ def validate(files, elf):
     for pc, word in WORDS.items():
         if image.u32(pc)!=word:
             raise ValueError('resource ELF instruction binding')
-    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_item_effects', b'at1_event_vm', b'at1_scene_registry', b'at1_scene_capture'))
+    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_event_vm', b'at1_scene_registry', b'at1_scene_capture'))
                               for n,b in files.items() if n.endswith(('.cpp','.hpp'))):
         raise ValueError('already resource-instrumented')
-    validate_item_effects(files, image)
     validate_event_vm(files, image)
     event_waits.validate(files, image)
     validate_archive(files[OWNER].decode(), image)
@@ -629,8 +572,6 @@ def validate(files, elf):
         event_vm={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code}
                   for lo, _, _, _, aot, code in EVENT_VM_BODIES + EVENT_EXECUTION_BODIES},
         archive={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code} for lo, _, aot, code in ARCHIVE_SPANS},
-        item_effects={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code}
-                      for _, lo, _, aot, code in ITEM_EFFECT_BODIES},
         resource_profile_sha256=sha(profiles.DEFAULT_PROFILE.read_bytes()))
 
 
@@ -707,7 +648,6 @@ RESOURCE_HOOKS = {f"{LOADER['loader_start']:08X}":'handled pre-prologue or uncha
     '0018C110': 'retire guest EVD wait dispatch and move its latch into the event context',
     '0018B828': 'apply native event overlay phases at authored world update positions',
     '001988BC': 'retire guest mode polling with native author notifications',
-    **{f'{pc:08X}': 'native campaign item effects: '+call for pc, _, call in ITEM_EFFECT_HOOKS.values()},
     **{f'{pc:08X}':'native memset owner, including tails and serialized '+name+' continuation'
        for pc, (_, name) in MEMSET_CONTINUATIONS.items()},
     **{f'{pc:08X}':'complete native strlen, terminal scan and serialized '+name+' continuation'
@@ -801,8 +741,6 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         transformed[owner]=instrument_sprite_capture(files[owner].decode(),owner).encode()
     event_source = instrument_event_loader(transformed[EVENT_VM_OWNER].decode())
     transformed[EVENT_VM_OWNER] = instrument_event_vm(event_source).encode()
-    for name in ITEM_EFFECT_HOOKS:
-        transformed[name] = instrument_item_effects(transformed[name].decode(), name).encode()
     collision_image = profiles.validate_elf(resources.bound_elf(elf), PROFILE)
     transformed[COLLISION_OWNER] = instrument_field_collision(
         transformed[COLLISION_OWNER].decode(), collision_image).encode()

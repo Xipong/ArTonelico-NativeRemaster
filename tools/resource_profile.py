@@ -55,7 +55,7 @@ RESOURCE_PROJECT_ADAPTERS = (
     'native/at1_room_tick.hpp', 'native/at1_room_tick_source.hpp', 'tools/instrument_room_tick.py',
     'native/at1_field_movement.hpp', 'native/at1_field_movement_source.hpp', 'native/at1_field_volumes.hpp',
     'tools/instrument_field_movement.py',
-    'native/at1_item_effects.hpp', 'native/at1_event_vm.hpp', 'native/at1_display_resources.hpp', 'native/at1_native_capture.hpp',
+    'native/at1_event_vm.hpp', 'native/at1_display_resources.hpp', 'native/at1_native_capture.hpp',
     'native/at1_scene_registry.hpp', 'native/at1_scene_capture.hpp', 'native/at1_actor_projection.hpp',
     'native/at1_field_interaction.hpp', 'native/at1_scene_lists.hpp',
     'native/at1_battle_targets.hpp', 'native/at1_battle_targets_source.hpp',

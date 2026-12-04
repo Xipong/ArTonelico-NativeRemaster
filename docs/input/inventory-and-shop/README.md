@@ -23,9 +23,9 @@ For selection, the [checked setters in `kernel.cpp`](../../../upstream/runtime/r
 
 ### Item effects and inventory mutation
 
-If the right actor was selected but HP or quantity is wrong, leave the pointer adapter. Follow the original single-/all-target callers to [native item effects](../../../native/at1_item_effects.hpp): `healing_range` at `327DA0` reads the two source effect records; `apply_vital_delta` at `184FF4` applies HP/MP changes bounded by the retail form and live maximum; `consume_inventory_delta` at `31ABE0` bounds nonpositive inventory changes. [Resource instrumentation](../../../tools/instrument_resource_units.py) installs the continuations. Original code chooses targets, RNG, whether the effect took place and audiovisual feedback; grants and fallback paths remain original. No new save fields.
+The compiled game chooses the target and the random healing amount, applies HP and MP limits, decrements inventory, and plays the effect. The healing-range lookup starts at `327DA0`, the stat update at `184FF4`, and the inventory change at `31ABE0`.
 
-Use [original effects](../../../tests/test_items_original_effects.py) and [native/original equivalence](../../../tests/test_native_item_effects.py) for healing, including full HP (no use) and all-party healing (one item per successful use, not per actor). [Mouse effects](../../../tests/test_items_mouse_effects.py) joins the single-target selector to the actual effect in isolated RAM; set `AT1_NATIVE_ITEM_EFFECTS=1` for native hooks. All-party input and all-party effects have separate tests, not a combined live-use receipt.
+The campaign checks cover a full-HP target, an entire party, quantity after a successful use, and the actor selected by a mouse click. [Item effects](../../../tests/test_items_original_effects.py) · [Mouse use](../../../tests/test_items_mouse_effects.py)
 
 ## Crafting and the Recipe list
 
