@@ -134,13 +134,17 @@ struct ObjectValues {
     scene_source::WorldParticleState particle{};
     std::uint32_t tint{};
     float fog{};
+    Vector uv_transform{};
+    std::array<Vector,scene_source::floor_clip_capacity> floor_planes{};
+    unsigned floor_plane_count{};
     bool operator==(const ObjectValues &) const=default;
     explicit ObjectValues(const WorldDraw &draw) noexcept
         :model(draw.model),anchor(draw.source.anchor),billboard(draw.source.billboard),
-         particle(draw.particle),tint(draw.tint),fog(draw.fog) {}
+         particle(draw.particle),tint(draw.tint),fog(draw.fog),uv_transform(draw.uv_transform),
+         floor_planes(draw.floor_planes),floor_plane_count(draw.floor_plane_count) {}
 };
 struct ObjectCurve {
-    enum Field :unsigned {model=1,placement=2,particle=4,appearance=8,all=15};
+    enum Field :unsigned {model=1,placement=2,particle=4,appearance=8,clipping=16,all=31};
     VisualTime begin,end;
     ObjectValues from,to;
     TransformKey from_model,to_model,from_basis,to_basis,from_attachment,to_attachment;
@@ -181,6 +185,16 @@ struct ObjectCurve {
             draw.tint|=std::uint32_t(std::clamp(channel,0l,255l))<<shift;
         }
         draw.fog=std::lerp(from.fog,to.fog,t);
+        draw.uv_transform=mix(from.uv_transform,to.uv_transform,t);
+        }
+        if(fields&clipping) {
+            // A clipping topology change is an owner event. Only coefficients
+            // of the same plane roster describe a continuous authored motion.
+            draw.floor_plane_count=to.floor_plane_count;
+            draw.floor_planes=to.floor_planes;
+            if(from.floor_plane_count==to.floor_plane_count)
+                for(unsigned plane=0;plane<draw.floor_plane_count;++plane)
+                    draw.floor_planes[plane]=mix(from.floor_planes[plane],to.floor_planes[plane],t);
         }
     }
 };

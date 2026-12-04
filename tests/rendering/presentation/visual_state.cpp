@@ -85,6 +85,23 @@ int main() {
     close(visual_state::evaluate(far,INT64_MAX).model[3][0],1000); // no extrapolation
     close(visual_state::evaluate(b,VisualTime{2,8'333'333}).model[3][0],b.model[3][0]);
 
+    // Floor clipping and authored UV scroll belong to the geometry owner,
+    // including the exact source anchors. Neither is frozen to output Hz.
+    visual_state::ObjectOwner floor_owner;
+    auto floor_from=object(0),floor_to=object(16'666'666);
+    floor_from.floor_plane_count=floor_to.floor_plane_count=1;
+    floor_from.floor_planes[0]={1,0,0,31.5f};
+    floor_to.floor_planes[0]={1,0,0,-80.f};
+    floor_from.uv_transform={1,2,3,4};floor_to.uv_transform={3,4,9,10};
+    floor_owner.publish(floor_from,{1,0});
+    floor_to.visual=std::make_shared<const VisualWorldState>(VisualWorldState{
+        {1,16'666'666},floor_owner.publish(floor_to,{1,16'666'666}),{}, {}});
+    const auto floor_mid=visual_state::evaluate(floor_to,8'333'333);
+    close(floor_mid.floor_planes[0][3],-24.25);
+    assert((floor_mid.uv_transform==Vector{2,3,6,7}));
+    assert(visual_state::evaluate(floor_to,0).floor_planes==floor_from.floor_planes);
+    assert(visual_state::evaluate(floor_to,16'666'666).floor_planes==floor_to.floor_planes);
+
     // A real rotation remains orthonormal, including a +/-pi wrap. The
     // expected angle is independent of the quaternion implementation.
     auto turn=[](double degrees) {
