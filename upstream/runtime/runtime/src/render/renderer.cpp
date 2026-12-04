@@ -1150,7 +1150,8 @@ void draw_field_placement(const scene_source::WorldDraw &instance,const scene_so
     if (raster) {
         auto publication=instance;
         publication.placement_visual=std::move(visual);
-        gpu::draw_world_geometry(g_state,publication,&camera,frame,actor,room);
+        const auto &binding=g_world_material_bindings[(instance.prim>>9)&1u];
+        gpu::draw_world_geometry(g_state,publication,&camera,frame,actor,room,binding.surface);
     }
 }
 
@@ -1187,7 +1188,7 @@ void draw_world(const scene_source::WorldDraw &draw,bool raster,const scene_sour
     auto resolved=draw;
     if(visual)resolved.placement_visual=std::move(visual);
     resolved.image_source=binding.image;resolved.palette_source=binding.palette;resolved.mip_sources=binding.mips;
-    gpu::draw_world_geometry(g_state,resolved,camera,frame);
+    gpu::draw_world_geometry(g_state,resolved,camera,frame,nullptr,nullptr,binding.surface);
 }
 
 // Decoded once from the authored material record, separately from local

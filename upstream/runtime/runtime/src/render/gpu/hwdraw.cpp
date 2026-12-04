@@ -1570,6 +1570,7 @@ struct WorldMaterial {
     std::uint32_t setup_words{};
     std::shared_ptr<DecodedTexture> texture;
     native_image::TextureLease native_image;
+    SceneColorRead sampled_surface;
     std::shared_ptr<const WorldImage> replacement;
     // Keep the source and sampled pass layouts resident when a fade crosses
     // a threshold. A changed proof within the same layout keeps its PSOs.
@@ -5245,6 +5246,10 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     if (admission.skip) {skipped("material_skip");return;}
     const auto access=scene_attachment_writes(setup);
     if (!access.any()) {skipped("no_attachment_write");return;}
+    // Acquire the ordered source before binding or writing the target. A draw
+    // sampling its own surface must keep the previous color generation.
+    const auto surface=scene_read_color(draw.texture_surface);
+    if (draw.texture_surface && !surface) throw std::runtime_error("World source surface is unavailable");
     SceneBatch target{};
     target.width=draw.width;target.height=draw.height;
     target.color_format=setup[3];target.depth_format=setup[6];
@@ -5254,7 +5259,7 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     // A depth-only motion recipe can become a new source endpoint.
     // Explicit native surface readers retain the color through their last use.
     const auto fork_reason=access.color ? SceneForkReason::world_color : SceneForkReason::world_motion_depth;
-    if ((access.color) && !writable_scene(SC.gen.get(),fork_reason))
+    if ((access.color || (surface && surface.color==SC.gen->color)) && !writable_scene(SC.gen.get(),fork_reason))
         throw std::runtime_error("World target lease allocation failed");
     SC.gen->requires_visual_scene=true;
     SC.gen->surface_layout.color=access.color; SC.gen->surface_layout.depth=access.depth;
@@ -5270,7 +5275,9 @@ void scene_world_draw(const SceneWorldDraw &draw) {
             image->exact_alpha==(draw.replacement.image->format==3 && source_texture_has_alpha_test(setup)) : !image;
     }();
     const auto projection=scene_x_projection(SC.x_scale);
-    const bool same_material=known_setup && same_image && parameters.material->native_image==draw.native_image &&
+    const bool same_surface=parameters.material && parameters.material->sampled_surface.resource==surface.resource &&
+        parameters.material->sampled_surface.generation==surface.generation;
+    const bool same_material=known_setup && same_image && same_surface && parameters.material->native_image==draw.native_image &&
         parameters.material_projection==projection && parameters.material_mips==draw.mipmaps &&
         parameters.material_geometry==object.geometry && parameters.material_atlas_cell==object.atlas_cell &&
         parameters.static_texture==draw.static_texture;
@@ -5325,14 +5332,19 @@ void scene_world_draw(const SceneWorldDraw &draw) {
         look.direct_color=look.native_compose && words[51]!=0;
         words[50]=projection;
         std::ranges::copy(draw.mipmaps,words.begin()+52);
-        if(object.atlas_cell && !draw.mipmaps[0]) {
+        if(surface) {
+            words[41]|=4096u;
+            words[44]=surface.logical_w;words[45]=surface.logical_h;
+            words[46]=scene_x_projection(surface.x_scale);words[47]=surface.color_format;
+            words[52]=0; // Rendered surfaces own level zero.
+        } else if(object.atlas_cell && !draw.mipmaps[0]) {
             const auto &cell=*object.atlas_cell;
             std::uint32_t bounds{};
             // Only the author-certified U cell is bounded; V keeps its sampler.
             if(native_sprite_sampling::atlas_u_bounds(words.data(),{cell[0],cell[1],cell[2],cell[3]},bounds))
                 native_sprite_sampling::apply_atlas_u(words.data(),bounds);
         }
-        if (object.geometry->topology==scene_source::WorldTopology::rectangle && (setup[0]&(2u|16u))==(2u|16u)) {
+        if (!surface && object.geometry->topology==scene_source::WorldTopology::rectangle && (setup[0]&(2u|16u))==(2u|16u)) {
             const auto &a=object.geometry->vertices[0].uv,&b=object.geometry->vertices[1].uv;
             const native_sprite_sampling::Footprint footprint{
                 {native_sprite_sampling::continuous_span(a[0],b[0]),native_sprite_sampling::continuous_span(a[1],b[1])},
@@ -5380,7 +5392,7 @@ void scene_world_draw(const SceneWorldDraw &draw) {
         // The UV chart belongs to the decoded image revision. The mapped XY
         // footprint also depends on this particular source geometry lease.
         const auto qmap_geometry=qmap_chart ? object.geometry : nullptr;
-        if (!parameters.material || parameters.material->setup!=words || !same_image ||
+        if (!parameters.material || parameters.material->setup!=words || !same_image || !same_surface ||
             parameters.material->native_image!=draw.native_image || parameters.material->atlas_taps!=atlas_taps ||
             parameters.material->qmap_geometry!=qmap_geometry) {
             auto material=std::make_shared<WorldMaterial>();
@@ -5392,6 +5404,7 @@ void scene_world_draw(const SceneWorldDraw &draw) {
             if (!material->authored.pose_dependent())
                 material->pc_plans[0].material=pc_material::compile(material->authored);
             material->native_image=draw.native_image;
+            material->sampled_surface=surface;
             std::tie(material->buffer,material->setup_words)=resident_world_material(words);
             material->replacement=same_image ? parameters.material->replacement : resident_world_image(draw);
             parameters.material=std::move(material);
@@ -6546,7 +6559,7 @@ SceneColorRead scene_read_color(std::uint64_t resource) {
     push_op(LOp::VisualResolve,selected);
     return {selected->color,color_lease(*selected),resource,selected->id,
         std::uint32_t(selected->w),std::uint32_t(selected->h),selected->logical_w,selected->logical_h,
-        selected->scale,selected->x_scale};
+        selected->scale,selected->x_scale,selected->surface_layout.color_format};
 }
 
 SceneSurfaceRead scene_read_surface(std::uint64_t resource) {
@@ -9029,7 +9042,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     SceneBindingKey key{node.material->buffer.get(),node.mesh->storage.get(),uniform.buffer,
         node.material->replacement ? node.material->replacement->texture->texture :
             node.texture ? node.texture->texture : LV.dummy_tex,
-        native_texture_decoder.sampler((node.material->replacement || node.texture) ? node.material->setup.data() : nullptr),LV.dummy_tex,
+        native_texture_decoder.sampler((node.material->replacement || node.texture) ? node.material->setup.data() : nullptr),
+        node.material->sampled_surface ? node.material->sampled_surface.color : LV.dummy_tex,
         snapshot_color ? shadow->texture : LV.dummy_tex,
         snapshot_depth ? target.depth_owner->snapshot : LV.dummy_depth,true,program_uniform.buffer,
         uv ? uv->value.slice.buffer : LV.dummy_buf,
@@ -9918,6 +9932,7 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto &object=pose.object;
             content.add(action.index());content.add(object.resource);content.add(object.lifetime);content.add(object.instance);
             content.add(object.geometry->revision);content.add(object.geometry->variant);
+            if(node.material->sampled_surface)content.add(node.material->sampled_surface.generation);
             content.add(object.source.local);content.add(object.source.anchor);content.add(object.source.billboard);
             content.add(object.source.camera.view);content.add(object.source.camera.projection);
             content.add(object.model);content.add(object.tint);content.add(object.fog);content.add(object.particle);

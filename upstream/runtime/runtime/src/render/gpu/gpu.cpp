@@ -2732,7 +2732,7 @@ std::optional<scene_source::RoomViewport> room_viewport(const Context &context) 
 
 void draw_world_geometry(const MaterialState &state,const scene_source::WorldDraw &source,const scene_source::Camera *camera,
                          std::optional<std::uint64_t> frame,const scene_source::WorldActorPose *actor,
-                         const scene_source::WorldRoomView *room) {
+                         const scene_source::WorldRoomView *room,std::uint64_t texture_surface) {
     if (!g_pc_scene || !scene_source::valid(source,camera))
         throw std::logic_error("invalid persistent scene submission");
     // Bind the current native target and immutable source material before drawing.
@@ -2758,7 +2758,9 @@ void draw_world_geometry(const MaterialState &state,const scene_source::WorldDra
     make_mip(state,attr,draw.mipmaps.data(),&material);
     draw.color_resource=material.native_color;draw.depth_resource=material.native_depth;
     draw.width=material.native_width;draw.height=material.native_height;
-    {
+    if (texture_surface && (attr&16u)) {
+        draw.texture_surface=texture_surface;
+    } else {
         const auto *s=draw.setup.data();
         const auto image=source.image_source ? source.image_source :
             source.material ? source.material->image_source : scene_source::ImageSource{};
@@ -2780,7 +2782,7 @@ void draw_world_geometry(const MaterialState &state,const scene_source::WorldDra
         ((draw.setup[7]>>8)&2u) && (draw.setup[14]<=2 || draw.setup[14]==0x0au)) {
         draw.static_texture=bool(draw.native_image);
     }
-    if ((attr&16u) && g_hd.may_replace(material.tex0)) try {
+    if (draw.native_image && g_hd.may_replace(material.tex0)) try {
         if (g_hd.source_keys()) g_hd.bind_sources(std::atomic_load(&at1::resources::source_catalog));
         const at1::hd::Request request{material.tex0,state.texa,material.clamp,
             ((material.tex1>>2)&7u)!=0 && ((material.tex1>>6)&7u)>=2};

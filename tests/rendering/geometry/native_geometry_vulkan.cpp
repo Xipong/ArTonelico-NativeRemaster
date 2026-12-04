@@ -87,6 +87,46 @@ scene_source::WorldDraw world_shape(unsigned id,scene_source::WorldTopology topo
     object.source.anchor={0,0,0,1};
     return object;
 }
+void world_surface_pixels(unsigned scale) {
+    constexpr unsigned width=64,height=32;
+    native_scene_extent(width*scale,height*scale,width,height,false);
+    ::at1::camera::publish_x_scale(1.f);
+    ++color_owner;++depth_owner;
+    auto s=target(width,height);
+    s.ctx[0].tex0=(1ull<<14)|(6ull<<26)|(5ull<<30)|(1ull<<34)|(1ull<<35);
+    publish_target(s);
+    stock_clear(s,width,height);
+    const auto rect=[](unsigned id,unsigned x,U color) {
+        return world_shape(id,scene_source::WorldTopology::rectangle,
+            {{float(x),4},{float(x+12),24}},color);
+    };
+    const auto copy=[&](unsigned id,unsigned x,unsigned sample_x) {
+        auto object=rect(id,x,0x80808080u);
+        object.prim|=16u|256u;
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*object.geometry);
+        for(unsigned i=0;i<mesh->count;++i) mesh->vertices[i].uv={sample_x+0.5f,8.5f};
+        object.geometry=mesh;
+        return object;
+    };
+    const auto middle=copy(0xa10002,24,8),right=copy(0xa10003,44,28);
+    const auto sample=[&](const auto &object) {
+        draw_world_geometry(s,object,nullptr,{},nullptr,nullptr,color_owner);
+    };
+    constexpr U red=0x80452ca3u,green=0x8067b439u;
+    draw_world_geometry(s,rect(0xa10001,4,red));
+    sample(middle);
+    sample(right);
+    draw_world_geometry(s,rect(0xa10004,4,green));
+    sample(middle);
+    flush_all();
+    const auto picture=hw::scene_picture({color_owner,width,height,1});
+    need(picture.width==width*scale && picture.height==height*scale,"world surface extent");
+    const auto pixels=color_pixels(picture.width*4);
+    const auto pixel=[&](unsigned x) {return pixels[12*scale*picture.width+x*scale];};
+    need(pixel(8)==green && pixel(28)==green && pixel(48)==red,
+        "world materials must sample the ordered native surface generation");
+    std::cout<<"PASS World self-sampling at "<<scale<<"x retains each ordered color generation\n";
+}
 void indexed_atlas_kicks() {
     constexpr unsigned width=640,height=448,palette_a=0x3000,palette_b=0x3040,texture=0x3100,depth=0x1200;
     constexpr U z=0x5500;
@@ -361,6 +401,7 @@ int run(const char *folder) {
         std::ofstream f(path,std::ios::binary);for(U row=0;row<height;++row)f.write(reinterpret_cast<const char*>(pixels.data()+row*(pitch/4)),width*4);need(bool(f),"pixel evidence output");
         std::cout<<"PASS resident-world-pixels "<<width<<'x'<<height<<" projection="<<scale<<" recorded="<<picture.triangles<<'\n';
     }
+    for(unsigned scale:{1u,2u})world_surface_pixels(scale);
     indexed_atlas_kicks();
     world_z32_compare_ceiling();
     world_attachment_materials();

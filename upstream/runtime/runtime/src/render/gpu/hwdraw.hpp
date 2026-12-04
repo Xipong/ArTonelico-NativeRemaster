@@ -176,7 +176,7 @@ struct SceneWorldDraw {
     SceneReplacement replacement;
     bool static_texture{};
     std::shared_ptr<const native_image::Texture> native_image;
-    std::uint64_t color_resource{},depth_resource{};
+    std::uint64_t color_resource{},depth_resource{},texture_surface{};
     std::uint32_t width{},height{};
     std::shared_ptr<const scene_source::RoomVisibility> room_visibility{};
     unsigned room_member{};
@@ -249,6 +249,7 @@ struct SceneColorRead {
     std::uint64_t resource{},generation{};
     std::uint32_t width{},height{},logical_w{},logical_h{},scale{};
     float x_scale{1};
+    std::uint32_t color_format{};
     explicit operator bool() const { return color && owner && resource && generation; }
 };
 SceneColorRead scene_read_color(std::uint64_t resource);
