@@ -181,8 +181,42 @@ void clip_events() {
     publish(c,0,0,false,8);
     at(0,200,"new timeline reused a previous epoch's animation event");
 }
+
+void early_publication() {
+    constexpr auto tick=ps2::scene_source::nominal_tick_ns;
+    const auto clip=std::make_shared<AnimationClip>(); // procedural local channel, no authored track
+    const auto order=std::make_shared<const std::vector<HierarchyJoint>>(
+        std::initializer_list<HierarchyJoint>{{0,~0u,{}}});
+    SkeletonEvents events;AnimationClock clock;
+    auto old_root=identity;
+    auto old_local=initial();old_local.translation={0,0,0,1};
+    ps2::scene_source::VisualTime previous{11,0};
+    for(unsigned source=0;source<24;++source) {
+        const ps2::scene_source::VisualTime time{11,source*tick};
+        auto root=identity;root[3][0]=float(double(time.time_ns)*100./1.e9);
+        auto local=old_local;local.translation[0]=float(double(time.time_ns)*30./1.e9);
+        auto exact=identity;exact[3][0]=root[3][0]+local.translation[0];
+        const ParentMotion motion{previous,time,ps2::visual_state::TransformKey(old_root),
+                                  ps2::visual_state::TransformKey(root)};
+        clock.publish(clip,source,time,false);
+        auto pose=std::make_shared<VisualSkeletonPose>(order,std::vector{local},
+            std::vector<JointTransform>{{exact,identity}},root,0,clock,time,motion,
+            std::vector{old_local},previous);
+        const auto publication=events.publish(std::move(pose),clock,time,motion,false);
+        if(source>=2)for(double fraction:{0.,.125,.4,.75,1.,1.5,2.}) {
+            // A producer may post before its paced deadline. VisualClock can
+            // request up to two known EE periods behind the newest key.
+            const auto ns=time.time_ns-std::int64_t(fraction*tick);
+            Matrix world{},normal{};
+            if(!publication->sample(ns,0,world,normal))throw std::runtime_error("early visual key unavailable");
+            near(world[3][0],double(ns)*130./1.e9,
+                 "early publication clamped a root/procedural channel to the newest segment");
+        }
+        old_root=root;old_local=local;previous=time;
+    }
+}
 }
 int main() {
-    curves();arbitrary_rates();source_order();hierarchy();clip_events();
+    curves();arbitrary_rates();source_order();hierarchy();clip_events();early_publication();
     std::cout<<checks<<" authored fractional animation checks passed\n";
 }

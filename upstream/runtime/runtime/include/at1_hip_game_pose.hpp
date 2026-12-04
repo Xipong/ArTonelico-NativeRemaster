@@ -599,28 +599,32 @@ public:
 struct SkeletonEvent {
     scene_source::VisualTime activation;
     std::shared_ptr<const VisualSkeletonPose> pose;
+    ParentMotion parent;
+    bool discrete{};
 };
 
 // Only animation-owner events are retained: decoded clips, hierarchy and
 // local parameters. No completed source scene/image enters this timeline.
 class VisualSkeletonTimeline final : public scene_source::WorldAnimation {
     std::vector<SkeletonEvent> events_;
-    ParentMotion parent_;
     mutable std::optional<std::int64_t> parent_time_;
     mutable Matrix parent_matrix_{};
 public:
-    VisualSkeletonTimeline(std::vector<SkeletonEvent> events,ParentMotion parent)
-        :events_(std::move(events)),parent_(std::move(parent)) {}
+    explicit VisualSkeletonTimeline(std::vector<SkeletonEvent> events):events_(std::move(events)) {}
     bool sample(std::int64_t game_time_ns,unsigned joint,Matrix &world,Matrix &normal) const override {
         if(events_.empty())return false;
-        auto event=std::upper_bound(events_.begin(),events_.end(),game_time_ns,
-            [](auto time,const auto &entry){return time<entry.activation.time_ns;});
-        if(event!=events_.begin())--event;
+        // The right numeric key owns this interval, including early-paced
+        // publications whose output time is older than the newest segment.
+        auto numeric=std::lower_bound(events_.begin(),events_.end(),game_time_ns,
+            [](const auto &entry,auto time){return entry.activation.time_ns<time;});
+        if(numeric==events_.end())--numeric;
+        auto event=numeric;
+        if(event!=events_.begin() && event->discrete && game_time_ns<event->activation.time_ns)--event;
         if(!event->pose)return false;
-        if(!visual_state::ordered(parent_.begin,parent_.end))
+        if(!visual_state::ordered(numeric->parent.begin,numeric->parent.end))
             return event->pose->sample(game_time_ns,joint,world,normal);
         if(parent_time_!=game_time_ns) {
-            parent_matrix_=parent_.sample(game_time_ns);parent_time_=game_time_ns;
+            parent_matrix_=numeric->parent.sample(game_time_ns);parent_time_=game_time_ns;
         }
         return event->pose->sample_under_parent(game_time_ns,joint,world,normal,&parent_matrix_);
     }
@@ -641,16 +645,19 @@ public:
         // value replaces this key, not the preceding distinct root key.
         parent_=same_time ? ParentMotion{parent_.begin,time,parent_.from,parent.to} : parent;
         const bool event=cut || clock_.clip!=clock.clip || clock_.start_ns!=clock.start_ns || clock_.rate!=clock.rate;
-        if(events_.empty() || (event && time.time_ns>events_.back().activation.time_ns))
-            events_.push_back({time,std::move(pose)});
-        else events_.back().pose=std::move(pose); // same timestamp coalesces the final authored value
+        if(events_.empty() || time.time_ns>events_.back().activation.time_ns)
+            events_.push_back({time,std::move(pose),parent_,event});
+        else {
+            auto &key=events_.back(); // same timestamp coalesces the final authored value
+            key.pose=std::move(pose);key.parent=parent_;key.discrete|=event;
+        }
         clock_=clock;time_=time;
         const auto oldest=time.time_ns-scene_source::visual_history_ns;
         auto keep=std::upper_bound(events_.begin(),events_.end(),oldest,
             [](auto value,const auto &entry){return value<entry.activation.time_ns;});
         if(keep!=events_.begin())events_.erase(events_.begin(),keep-1); // retain the active predecessor
         if(events_.size()==1 && !same_time)return events_.front().pose;
-        return std::make_shared<VisualSkeletonTimeline>(events_,parent_);
+        return std::make_shared<VisualSkeletonTimeline>(events_);
     }
 };
 
