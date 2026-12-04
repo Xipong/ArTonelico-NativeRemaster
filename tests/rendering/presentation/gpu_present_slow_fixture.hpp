@@ -419,7 +419,7 @@ void verify_retained_visibility(const ps2::renderer::gpu::DisplaySource &src) {
         check(present_scheduled_picture(true,false)==PictureAdmission::no_work,
               "a deferred repeat immediately retried without yielding to source work");
     };
-    if (post::enabled()) {
+    {
         // Occupy the real render handoff with native work that has no
         // drawable. Its worker cannot finish while the optional turn runs.
         auto &worker=fake::native_finish;
@@ -480,11 +480,11 @@ void verify_retained_visibility(const ps2::renderer::gpu::DisplaySource &src) {
     advance(16ms);
     fake::poll_completed_index=oldest;
 
-    fake::PresentGate gate(post::enabled());
+    fake::PresentGate gate;
     const auto presents=fake::presents;
     const auto waits=fake::waited.size();
     const auto result=present_scheduled_picture(true,false);
-    check(result==(post::enabled()?PictureAdmission::pending:PictureAdmission::completed),
+    check(result==PictureAdmission::pending,
           "idle repeat did not resume after the oldest GPU work completed");
     gate.inspect_and_release("admitted repeat did not reach native present",[&] {
         check(present_scheduled_picture(true,false)==PictureAdmission::pending && fake::acquisitions==acquired+4,
@@ -564,7 +564,6 @@ void verify_clocked_originals(const ps2::renderer::gpu::DisplaySource &src,bool 
     at1::window_ui::publish_display({1280,720,1280,720,5});
     static std::atomic<unsigned> acquire_wakes{};
     if (win32_fifo) {
-        check(!post::enabled(),"fixture requires native Vulkan queue ownership");
         g_present_mode=At1HalPresentMode_Fifo;
         g_surface_target.kind=SurfaceTarget::Win32;
     }
@@ -1063,8 +1062,9 @@ void verify_runtime_motion(const ps2::renderer::gpu::DisplaySource &src, std::st
         const auto until=std::chrono::high_resolution_clock::now()+3s;
         while ((!acquire_wakes.load() || !scheduled_picture_available()) &&
                std::chrono::high_resolution_clock::now()<until) std::this_thread::yield();
-        check(acquire_wakes==1 && present_scheduled_picture(false,false)==PictureAdmission::completed,
+        check(acquire_wakes==1 && present_scheduled_picture(false,false)==PictureAdmission::pending,
               "independent acquire did not release its own source turn");
+        post::drain();
         fake::expect_ack(3,ps2::native_pointer_source(right_epoch,untracked_frame),true);
         check(fake::presents==4 && fake::acquisitions==4 && fake::texture_releases==4 && !fake::outstanding_image,
               "independent acquire consumed an extra drawable");

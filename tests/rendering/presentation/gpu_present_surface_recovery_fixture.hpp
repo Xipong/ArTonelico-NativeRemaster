@@ -1,14 +1,13 @@
 // Real presentation ownership and recovery with controlled native WSI results.
 // Included after gpu_present_slow_fixture.hpp and the fake C ABI.
 void verify_surface_recovery(const ps2::renderer::gpu::DisplaySource &src,
-                             At1HalStatus failure,int mode) {
+                             At1HalStatus failure) {
     using namespace ps2::renderer::gpu;
     using fake::check;
     namespace hp=host_presentation;
     namespace ui=at1::window_ui;
     check(failure==At1HalStatus_Outdated || failure==At1HalStatus_SurfaceLost,
           "fixture requires a recoverable native present status");
-    check(bool(mode)==post::enabled(),"fixture submission mode mismatch");
     fake::surface_owner=std::this_thread::get_id();
     fake::time_ns=0;
     hp::set_interpolation_hz(0);
@@ -80,10 +79,10 @@ void verify_surface_recovery(const ps2::renderer::gpu::DisplaySource &src,
                   "scene submission acknowledged or acquired its source early");
         }
         {
-            fake::PresentGate gate(post::enabled());
+            fake::PresentGate gate;
             if (scheduled) {
                 const auto result=present_scheduled_picture(false,false);
-                check(result==(post::enabled() ? PictureAdmission::pending : PictureAdmission::rejected),
+                check(result==PictureAdmission::pending,
                       "recoverable retained present returned a successful receipt");
             } else {
                 check(present(src,published_frame(frame)),"recoverable source failure changed handled contract");
@@ -146,6 +145,6 @@ void verify_surface_recovery(const ps2::renderer::gpu::DisplaySource &src,
     fake::expected_window_frame=0;
     set_scheduled_presentation(false);
     post::drain();
-    std::printf("Vulkan surface recovery: PASS (status=%u mode=%d routes=%u; negative ACK, retained retry, owner-only recovery)\n",
-                unsigned(failure),mode,routes);
+    std::printf("Vulkan surface recovery: PASS (status=%u routes=%u; negative ACK, retained retry, owner-only recovery)\n",
+                unsigned(failure),routes);
 }

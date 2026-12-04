@@ -1,5 +1,5 @@
 // CPU fake C API; draw recording alone is stubbed by test_gpu_present_ack.py.
-// Real present(), post job/worker/drain and async capture block are compiled.
+// Real present(), post job/worker/drain and exact capture ownership are compiled.
 #include "hwdraw.hpp"
 #include <map>
 namespace fake {
@@ -47,8 +47,7 @@ bool inside_present{};
 std::thread::id present_gate_owner;
 class PresentGate {
 public:
-    explicit PresentGate(bool enabled=true):armed_(enabled) {
-        if (!armed_) return;
+    PresentGate() {
         std::lock_guard lock(mutex);
         present_gate_owner=std::this_thread::get_id();
     }
@@ -77,7 +76,7 @@ private:
         armed_=false;
         cv.notify_all();
     }
-    bool armed_;
+    bool armed_=true;
 };
 int presents = 0, texture_releases = 0, view_releases = 0, acquisitions = 0, submissions = 0;
 unsigned surface_configures = 0, surface_creates = 0, surface_releases = 0, discarded_images = 0;
@@ -150,10 +149,9 @@ std::uint64_t frame_count() { return fake::latest_ee_frame; }
 }
 namespace ps2::renderer::gpu::hw {
 bool g_memlog = false;
-// Retained redraws query the hardware owner even with the PC scene off.
-// The fixture only supplies sealed pictures; it queues no native scene work.
+// Pending source recording is distinct from the retained picture being shown.
 std::size_t pending_world_draws() {return fake::world_pending_draws;}
-bool scene_pending() { return false; }
+bool scene_pending() { return fake::world_pending_draws!=0; }
 void scene_reset(bool) {} // no native scene state in this presentation-only fixture
 // Hardware allocation is a controlled boundary here. Execute each requested
 // create/bind callback and preserve its refusal instead of inventing success.
@@ -447,7 +445,7 @@ int main(int argc, char **argv) {
         if (argc > 1) {
             if (std::string_view(argv[1])=="surface-outdated" || std::string_view(argv[1])=="surface-lost") {
                 verify_surface_recovery(src,std::string_view(argv[1])=="surface-lost" ?
-                    At1HalStatus_SurfaceLost : At1HalStatus_Outdated,int(post::enabled()));
+                    At1HalStatus_SurfaceLost : At1HalStatus_Outdated);
                 return 0;
             }
             if (std::string_view(argv[1]) == "submission-index") {
@@ -466,6 +464,38 @@ int main(int argc, char **argv) {
             if (std::string_view(argv[1]) == "retained-visibility") {
                 check(argc==2,"unexpected retained visibility arguments");
                 verify_retained_visibility(src); return 0;
+            }
+            if (std::string_view(argv[1]) == "retained-pending-source") {
+                constexpr std::uint64_t frame=150;
+                set_scheduled_presentation(true);
+                set_scheduled_surface_visible(true);
+                host_presentation::boundary.configure(0);
+                auto &edge=host_presentation::source_edge;
+                edge.defer(frame);
+                check(present(src,published_frame(frame)),"source was not retained");
+                post::drain();
+                check(edge.release(frame),"retained source turn was not eligible");
+                const auto seals=fake::seal_calls;
+                const auto submissions=fake::submissions;
+                fake::world_pending_draws=3; // the next source is still being recorded
+                {
+                    fake::PresentGate gate;
+                    check(present_scheduled_picture(false,false)==PictureAdmission::pending,
+                          "pending next-source recording changed the retained submit owner");
+                    gate.inspect_and_release("retained picture did not reach the submit worker",[&] {
+                        check(fake::events().empty() && fake::world_pending_draws==3,
+                              "retained handoff acknowledged early or consumed next-source work");
+                    });
+                }
+                post::drain();
+                fake::expect_ack(1,frame,true);
+                check(fake::world_pending_draws==3 && fake::seal_calls==seals &&
+                      fake::submissions==submissions+1 && !fake::outstanding_image,
+                      "retained presentation rerendered, consumed pending work, or leaked its drawable");
+                fake::world_pending_draws=0;
+                set_scheduled_presentation(false);
+                std::puts("retained pending source: worker handoff, exact ACK and next-source ownership PASS");
+                return 0;
             }
             if (std::string_view(argv[1]) == "source-history") { verify_source_history(src); return 0; }
             if (std::string_view(argv[1]) == "clocked-originals") { verify_clocked_originals(src); return 0; }
@@ -486,7 +516,6 @@ int main(int argc, char **argv) {
 
                 g_present_mode=At1HalPresentMode_Fifo;
                 g_surface_target.kind=SurfaceTarget::Win32;
-                check(!post::enabled(),"fixture must exercise the independent acquire owner");
                 set_scheduled_presentation(true,+[] { ++wakes; });
                 set_scheduled_surface_visible(true);
                 host_presentation::boundary.configure(older ? 60 : 0);
@@ -499,6 +528,7 @@ int main(int argc, char **argv) {
                     edge.defer(source);
                     if (older) edge.time_motion_source(edge.timing_epoch(),source,at,period);
                     check(present(src,published_frame(source)),"source was not sealed");
+                    post::drain();
                     check(edge.release(source),"source turn was not eligible");
                 };
                 stamp(frame,first);
@@ -525,6 +555,7 @@ int main(int argc, char **argv) {
                       "pending acquire did not preserve the exact original for its drawable");
                 const auto before=fake::submissions;
                 submit(); // same queue remains available to non-surface native work
+                post::drain();
                 check(fake::submissions==before+1 && fake::events().empty(),
                       "queue credit or ACK crossed the unresolved surface call");
                 {
@@ -561,8 +592,9 @@ int main(int argc, char **argv) {
                 while ((!scheduled_picture_available() || wakes<wake_count) &&
                        std::chrono::high_resolution_clock::now()<until) std::this_thread::yield();
                 check(wakes>=wake_count &&
-                          present_scheduled_picture(false,false)==PictureAdmission::completed,
-                      "ready drawable did not wake and complete its exact presentation");
+                          present_scheduled_picture(false,false)==PictureAdmission::pending,
+                      "ready drawable did not wake and transfer its exact presentation");
+                post::drain();
                 fake::expect_ack(1+unsigned(reset),frame+unsigned(reset),true);
                 if (older) {
                     fake::time_ns=(first+period*5).time_since_epoch().count();
@@ -571,8 +603,9 @@ int main(int argc, char **argv) {
                           "old acquire did not leave the successor its own turn");
                     while ((!scheduled_picture_available() || wakes<2) &&
                            std::chrono::high_resolution_clock::now()<until) std::this_thread::yield();
-                    check(present_scheduled_picture(false,false)==PictureAdmission::completed,
+                    check(present_scheduled_picture(false,false)==PictureAdmission::pending,
                           "successor needed a second surface turn");
+                    post::drain();
                     fake::expect_ack(2,frame+1,true);
                 }
                 check(fake::presents==1+int(older) && fake::acquisitions==1+int(resized || older || reset) &&
@@ -585,7 +618,6 @@ int main(int argc, char **argv) {
             if (std::string_view(argv[1]) == "canonical-worker-turn") {
                 constexpr std::uint64_t frame = 140;
                 auto &edge = host_presentation::source_edge;
-                check(post::enabled(), "canonical worker turn needs Vulkan submit mode");
                 set_scheduled_presentation(true);
                 set_scheduled_surface_visible(true);
                 host_presentation::boundary.configure(0);
@@ -640,7 +672,6 @@ int main(int argc, char **argv) {
             const bool clocked_source=std::string_view(argv[1])=="clocked-source";
             if (clocked_source || std::string_view(argv[1])=="motion-no-candidate") {
                 constexpr std::uint64_t frame=41;
-                check(post::enabled(),"expected finish/submit/present worker");
 
                 set_scheduled_presentation(true);
                 set_scheduled_surface_visible(true);
@@ -731,11 +762,23 @@ int main(int argc, char **argv) {
             if (retained) set_scheduled_presentation(true);
             present(src, published_frame(99));
             post::drain();
-            if (retained) present_again();
+            if (retained) {
+                present_again();
+                post::drain();
+            }
             throw std::runtime_error("native device loss did not terminate");
         }
+        // Production startup prepares the finite surface program set before
+        // presentation. The controlled API supplies those handles here too,
+        // so recovery selects an initialized owner rather than compiling one.
+        g_surface_format=At1HalTextureFormat_BGRA8Unorm;
+        g_surface_programs.push_back({g_surface_format,
+            fake::overlay_resource<At1HalRenderPipeline>(),
+            fake::overlay_resource<At1HalRenderPipeline>(),
+            fake::overlay_resource<At1HalRenderPipeline>()});
+        check(select_surface_programs(),"fixture startup did not select its prepared surface programs");
         std::size_t expected = 0;
-        if (post::enabled()) {
+        {
             // Surface present is blocked after handover, while the EE advances.
             constexpr std::uint64_t frame_a = (std::uint64_t{1} << 40) + 100;
             constexpr std::uint64_t frame_b = frame_a + 1;
@@ -792,7 +835,7 @@ int main(int argc, char **argv) {
         check(fake::events().size() == expected, "zero/untracked frame produced an acknowledgement");
         const auto redraw_count = fake::presents;
         const bool redraw_completed = present_again();
-        check(redraw_completed == !post::enabled(), "an idle retained redraw must enqueue in async modes, not report completion");
+        check(!redraw_completed, "an idle retained redraw must enqueue in the submit worker, not report completion");
         post::drain();
         check(fake::presents == redraw_count + 1, "untracked overlay redraw stopped working");
         check(fake::events().size() == expected, "overlay redraw acknowledged a fresh snapshot");
@@ -830,7 +873,7 @@ int main(int argc, char **argv) {
         host_presentation::boundary.configure(1);
         const auto menu_presents = fake::presents;
         const bool menu_completed = present_again();
-        check(menu_completed == !post::g_presented_async, "async menu enqueue reported completion");
+        check(!menu_completed, "async menu enqueue reported completion");
         post::drain();
         check(fake::presents == menu_presents + 1, "admitted menu redraw did not complete");
         const int acquire_after_menu = fake::acquisitions;
@@ -876,7 +919,7 @@ int main(int argc, char **argv) {
             fake::scene_wide=promoted;
             fake::expected_window_frame=frame;fake::expected_window_receipt=true;
             const auto display_count = fake::seal_calls;
-            fake::PresentGate gate(post::enabled());
+            fake::PresentGate gate;
             check(present(src, published_frame(frame),1),"wide-source native presentation not handled");
             check(fake::seal_calls == display_count + 1,
                   "native picture must seal exactly once");
@@ -1058,7 +1101,7 @@ int main(int argc, char **argv) {
         post::drain();
         const auto scheduled = [&](bool repeat) {
             const auto result = present_scheduled_picture(repeat,false);
-            check(result==(post::enabled() ? PictureAdmission::pending : PictureAdmission::completed),
+            check(result==PictureAdmission::pending,
                   "scheduled picture did not reach the original present lane");
         };
         scheduled(false);
@@ -1081,7 +1124,7 @@ int main(int argc, char **argv) {
         };
         const auto geometry_a=pointer_receipt(1080),geometry_b=pointer_receipt(1081),foreign_geometry=pointer_receipt(1090);
         const auto complete_pointer=[&](const desktop_input::GeometryReceipt &geometry) {
-            fake::PresentGate gate(post::enabled());
+            fake::PresentGate gate;
             scheduled(false);
             gate.inspect_and_release("retained pointer job did not reach delayed native present",[&] {
                 g_picture.pointer_geometry=foreign_geometry;
@@ -1136,7 +1179,7 @@ int main(int argc, char **argv) {
         const auto enc=reinterpret_cast<At1HalEncoder>(11);
         const auto interior=reinterpret_cast<At1HalDescriptorSet>(86);
         const auto original=g_delayed_sources[g_delayed_head].texture.group;
-        const auto tickets=encode_picture(enc,fake::target,left,left.blit,interior,false);
+        const auto tickets=encode_picture(enc,nullptr,fake::target,left,left.blit,interior,false);
         check(tickets==WindowReceipts{},"motion blit invented a window receipt");
         const auto test_motion_blit=[&](At1HalDescriptorSet available,bool fresh) {
             check(encode_motion_picture(enc,fake::target,left,right,original,available)==fresh,
@@ -1224,7 +1267,7 @@ int main(int argc, char **argv) {
         check(present(src, published_frame(source)), "scheduled source not staged");
         post::drain();
         const auto admission=present_scheduled_picture(false,false);
-        check(admission==(post::enabled()?PictureAdmission::pending:PictureAdmission::completed),
+        check(admission==PictureAdmission::pending,
               "native admission confused pending and completion");
         post::drain();
         fake::expect_ack(++expected,source,true);
@@ -1246,11 +1289,11 @@ int main(int argc, char **argv) {
         set_overlay(panel.data(),16,16,0,0);
         const auto legacy_presents_before=fake::presents;
         const bool settled=present_overlay_change();
-        check(settled==!post::enabled(),"legacy menu confused async handoff with overlay completion");
+        check(!settled,"legacy menu confused async handoff with overlay completion");
         post::drain();
         check(present_overlay_change() && fake::presents==legacy_presents_before+1,
               "legacy menu submitted the same overlay again after completion");
-        if (post::enabled()) {
+        {
             // Back-to-back work survives both immediate and delayed worker
             // scheduling. Every command reaches the GPU exactly once.
             const auto before=fake::submitted_commands.size();
@@ -1264,7 +1307,7 @@ int main(int argc, char **argv) {
             check(fake::submitted_commands.size()==before+turns,"lost or repeated GPU command");
         }
         check(fake::texture_releases >= fake::view_releases, "surface texture ownership mismatch");
-        std::printf("GPU presentation acknowledgement CPU: PASS (mode=%d; %d assertions; %zu acks)\n", int(post::enabled()), fake::checks.load(std::memory_order_relaxed), expected);
+        std::printf("GPU presentation acknowledgement CPU: PASS (%d assertions; %zu acks)\n", fake::checks.load(std::memory_order_relaxed), expected);
         return 0;
     } catch (const std::exception &e) {
         std::fprintf(stderr, "GPU presentation acknowledgement CPU: FAIL: %s\n", e.what());

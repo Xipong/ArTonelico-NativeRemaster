@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 from test_gpu_present_ack import (
-    OLDER_SOURCE_CASES, PROJECT, RUNTIME, RETAINED_VISIBILITY_ROUTES, RUNTIME_MOTION_CASES, compile_presentation_fixture,
+    OLDER_SOURCE_CASES, PROJECT, RUNTIME, RUNTIME_MOTION_CASES, compile_presentation_fixture,
     presentation_scopes, run_presentation_case,
 )
 
@@ -66,22 +66,19 @@ def main():
     }
     try:
         binary = compile_presentation_fixture(selected, out, 'gpu-presentation')
-        cases = [(mode, arguments) for mode in (0, 1, 2)
-                 for arguments in [(), ('slow-motion',), ('field-history',),
-                     *(('slow-motion', case) for case in OLDER_SOURCE_CASES),
-                     *(('runtime-motion', case) for case in RUNTIME_MOTION_CASES)]]
-        cases += [(2, ('motion-no-candidate',)), (2, ('clocked-source',))]
-        cases += [(mode, ('retained-visibility',)) for mode in RETAINED_VISIBILITY_ROUTES]
-        cases += [(mode, (status,)) for mode in (0, 1, 2) for status in ('surface-outdated', 'surface-lost')]
-        for mode, arguments in cases:
+        cases = [(), ('slow-motion',), ('source-history',),
+                 *(('slow-motion', case) for case in OLDER_SOURCE_CASES),
+                 *(('runtime-motion', case) for case in RUNTIME_MOTION_CASES),
+                 ('motion-no-candidate',), ('clocked-source',), ('retained-visibility',),
+                 ('retained-pending-source',), ('surface-outdated',), ('surface-lost',)]
+        for arguments in cases:
             name = '-'.join(arguments) or 'acknowledgement'
-            result = run_presentation_case(binary, mode, *arguments)
-            log = f'gpu-present-{mode}-{name}.txt'
+            result = run_presentation_case(binary, *arguments)
+            log = f'gpu-present-{name}.txt'
             (out / log).write_text(result.stdout + result.stderr)
-            report['cases'].append({'case': name, 'submit_thread': mode,
-                                    'returncode': result.returncode, 'log': log})
+            report['cases'].append({'case': name, 'returncode': result.returncode, 'log': log})
             if result.returncode:
-                raise RuntimeError(f'{name} mode {mode}: ' + result.stdout + result.stderr)
+                raise RuntimeError(f'{name}: ' + result.stdout + result.stderr)
         if args.linux_only:
             report['windows_gpu_syntax'] = 'not run (--linux-only)'
         else:

@@ -17,9 +17,8 @@ def runtime_motion(tmp_path_factory):
     return presentation.compile_presentation_fixture(scoped, out, 'runtime-motion')
 
 
-@pytest.mark.parametrize('mode', (0, 1, 2))
 @pytest.mark.parametrize('case', presentation.RUNTIME_MOTION_CASES)
-def test_runtime_scene_motion(runtime_motion, mode, case):
-    result = presentation.run_presentation_case(runtime_motion, mode, 'runtime-motion', case)
+def test_runtime_scene_motion(runtime_motion, case):
+    result = presentation.run_presentation_case(runtime_motion, 'runtime-motion', case)
     assert result.returncode == 0, result.stdout + result.stderr
     assert f'native runtime motion {case}: PASS' in result.stdout

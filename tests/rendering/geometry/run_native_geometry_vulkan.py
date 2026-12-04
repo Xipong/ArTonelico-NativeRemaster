@@ -33,7 +33,7 @@ def main():
     binary=obj/'native-geometry'
     subprocess.run([*cxx,*objects,'-Wl,--gc-sections','-pthread',str(lib),'-Wl,-rpath,'+str(resources),'-o',str(binary)],check=True,timeout=120)
     env={k:v for k,v in os.environ.items() if not k.startswith(('PS2_','AT1_'))}
-    env.update(PS2_SCALE='1',AT1_TEST_SOFTWARE_ADAPTER='1',PS2_GPU_SUBMIT_THREAD='0',PS2_TILE_THREAD='0',
+    env.update(PS2_SCALE='1',AT1_TEST_SOFTWARE_ADAPTER='1',PS2_TILE_THREAD='0',
         LIBGL_ALWAYS_SOFTWARE='1',EGL_PLATFORM='surfaceless',XDG_RUNTIME_DIR=str(obj),XDG_CACHE_HOME=str(obj/'cache'))
     if a.backend=='vulkan':env['PS2_GPU_BACKEND']='vulkan'
     run=subprocess.run([str(binary),str(obj)],capture_output=True,text=True,env=env,timeout=180)

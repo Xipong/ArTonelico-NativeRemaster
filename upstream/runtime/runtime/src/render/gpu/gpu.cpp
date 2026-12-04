@@ -877,8 +877,7 @@ static constexpr const char *g_shader_backend = "vulkan";
 // frame. The handoff carries the command list and its exact surface receipt.
 // Exactness: the queue sees the same operations in the same order. Only one hand-over is in flight, and every other queue or surface
 // operation (a buffer write, a read-back, the next acquire, a resize) waits for it first (drain()), so nothing can slip in between.
-// PS2_GPU_SUBMIT_THREAD=1 turns it on (see platform defaults in enabled()).
-// Diagnostics that time the owning thread still use synchronous submission.
+// Diagnostics observe these owners without changing their scheduling.
 namespace post {
 struct Job {
     At1HalEncoder enc = nullptr;
@@ -906,28 +905,10 @@ struct State {
 State *g_state = nullptr;  // made at the first hand-over and never freed (a detached thread may still wait on it at exit)
 void (*render_wake)(){}; // render owner only; copied into each native job
 void drain();
-At1HalTexture g_present_texture = nullptr;  // present() sets it around submit(view): the texture the job presents and releases
-bool g_presented_async = false;           // the last submit() handed its picture over: the job presents it
 std::uint32_t g_blit[8] = {};             // present()'s picture parameters for the present pass, written by the next submit
 bool g_blit_pending = false;
 std::uint32_t g_blit_written[8] = {};
 bool g_blit_valid = false;
-// One worker policy: finish, submit and present an already prepared command list.
-bool enabled() {
-    static const bool enabled = [] {
-        const char *v = std::getenv("PS2_GPU_SUBMIT_THREAD");
-        if (std::getenv("PS2_PRESENT_LOG")) return false;
-#ifdef __linux__
-        constexpr bool default_enabled = true;
-#else
-        constexpr bool default_enabled = false;
-#endif
-        const bool selected = v ? std::strcmp(v,"0")!=0 : default_enabled;
-        if (selected && !v) std::fprintf(stderr, "[gpu] submit worker enabled (PS2_GPU_SUBMIT_THREAD=0 turns it off)\n");
-        return selected;
-    }();
-    return enabled;
-}
 }  // namespace post
 
 struct SpriteImageMaterial {
@@ -1202,7 +1183,7 @@ void emit_all() {
     flush_batch();
 }
 
-void submit(At1HalTextureView present_view = nullptr, std::uint64_t present_frame = 0);
+void submit(At1HalTextureView present_view = nullptr, std::uint64_t present_frame = 0, At1HalTexture present_texture = nullptr);
 
 void flush_all() {
     emit_all();
@@ -1227,8 +1208,7 @@ void wait_until(const bool &flag) {
     while (!flag) pump();
 }
 
-// Independent of PS2_HITCH_LOG/PS2_PRESENT_LOG: observe the shipping sync or
-// worker route without opting into their synchronous diagnostic submission mode.
+// Observe native owners without changing submission or presentation scheduling.
 struct LiveStep {
     using Clock = std::chrono::steady_clock;
     enum Phase { drain, fence, finish, queue, acquire, present, count };
@@ -2016,7 +1996,7 @@ bool motion_window_pair(const RetainedPicture &left,const RetainedPicture &right
     return a && b ? a->packet.owner_epoch==b->packet.owner_epoch : !a && !b;
 }
 
-WindowReceipts encode_picture(At1HalEncoder enc,At1HalTextureView present_view,const RetainedPicture &picture,
+WindowReceipts encode_picture(At1HalEncoder enc,At1HalTexture present_texture,At1HalTextureView present_view,const RetainedPicture &picture,
                               const std::uint32_t (&words)[8],At1HalDescriptorSet retained_group = nullptr,bool canonical = true) {
     wt::Scope s(wt::kRenderPass);
     At1HalRenderPassColorAttachment color = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
@@ -2051,7 +2031,7 @@ WindowReceipts encode_picture(At1HalEncoder enc,At1HalTextureView present_view,c
     at1HalRenderPassEnd(rp);
     at1HalRenderPassRelease(rp);
     if (canonical && &picture==&g_picture && g_present_capture.armed())
-        g_present_capture.encode(g_device,enc,post::g_present_texture,picture.capture_frame,words,g_video_limits.maxBufferSize);
+        g_present_capture.encode(g_device,enc,present_texture,picture.capture_frame,words,g_video_limits.maxBufferSize);
     return receipts;
 }
 
@@ -2068,18 +2048,16 @@ bool encode_motion_picture(At1HalEncoder enc,At1HalTextureView view,
     const bool fresh=interior_group && motion_window_pair(left,right,display) &&
         (!middle || motion_window_aperture(left,*middle,display));
     const auto &picture=fresh ? (middle ? *middle : left) : (last ? last->picture : left);
-    auto tickets=encode_picture(enc,view,picture,left.blit,fresh ? interior_group : (last ? last->binding() : left_group),
+    auto tickets=encode_picture(enc,nullptr,view,picture,left.blit,fresh ? interior_group : (last ? last->binding() : left_group),
         fresh && middle && receipts);
     if (receipts) *receipts=tickets;
     return fresh;
 }
 
-bool can_post() {
-    return post::enabled() && !ps2::hitch::on() && !hw::g_memlog;
-}
 
-void fill_post_picture(post::Job &j, At1HalTextureView view, std::uint64_t frame) {
-    if (view) j.view = view, j.texture = post::g_present_texture;
+void fill_post_picture(post::Job &j, At1HalTexture texture, At1HalTextureView view, std::uint64_t frame) {
+    j.view = view;
+    j.texture = texture;
     j.present_frame = view ? frame : 0;
     j.window_receipts = g_encoded_window_receipts;
     j.source_viewport_matches = !view || g_picture.source_viewport_matches;
@@ -2097,55 +2075,31 @@ void write_blit() {
 // the same queue; pending native recording belongs
 // to the next source. Do not stage it or make it share the swapchain command
 // buffer, or retire its source and image leases here.
-void submit_retained_picture(At1HalTextureView view,std::uint64_t frame,const RetainedPicture &picture,
-                             At1HalDescriptorSet retained_group) {
-    // The caller owns the last handoff and admitted this slot before
-    // acquire. Never wait on a GPU submission while holding its surface image.
+void submit_retained_picture(At1HalTexture texture,At1HalTextureView view,std::uint64_t frame,
+                             const RetainedPicture &picture,At1HalDescriptorSet retained_group) {
+    // The caller admitted this surface before acquire and owns the idle handoff.
     require_live_device();
-    // This job writes the swapchain/UI and optionally the host capture.
-    // Presenting retains the source surface and its readback leases.
-    const bool async = can_post() && !hw::scene_pending();
+    hw::memlog_tick(g_device,g_live_submissions.last,frame_count());
     write_blit();
     At1HalEncoder enc;
     {
         wt::Scope s(wt::kEncoder);
         enc = at1HalBeginEncoding(g_device);
     }
-    g_encoded_window_receipts=encode_picture(enc,view,picture,post::g_blit,retained_group);
+    g_encoded_window_receipts=encode_picture(enc,texture,view,picture,post::g_blit,retained_group);
     if (wt::g_on) ++wt::g_submits;
     ++g_submits;
-    post::g_presented_async = async;
-    if (async) {
-        auto &j = post::slot();
-        j.enc = enc;
-
-        j.motion_seal = 0;
-        j.trace_route = "retained-post";
-        j.trace_frame = picture.frame;
-        j.trace_commands = 0;
-        fill_post_picture(j, view, frame);
-        if (&picture!=&g_picture) {
-            j.source_viewport_matches=picture.source_viewport_matches;
-            j.side_balloon=picture.side_balloon;
-            j.pointer_geometry=picture.pointer_geometry;
-        }
-        post::go();
-        return;
-    }
-    At1HalCommandBuffer cmd;
-    {
-        const LiveStep step{LiveStep::finish, "retained", picture.frame, 0, g_live_submissions.size};
-        wt::Scope s(wt::kFinish);
-        cmd = at1HalEncoderFinish(enc);
-    }
-    {
-        wt::Scope s(wt::kSubmit);
-        g_live_submissions.submit(cmd, "retained", picture.frame);
-        at1HalCommandBufferRelease(cmd);
-        at1HalEncoderRelease(enc);
-    }
-    hw::memlog_tick(g_device, g_live_submissions.last, frame_count());
-    // The inline caller polls after completing the acquired surface image.
+    auto &j = post::slot();
+    j.enc = enc;
+    j.motion_seal = 0;
+    j.trace_route = "retained-post";
+    j.trace_frame = picture.frame;
+    j.trace_commands = 0;
+    fill_post_picture(j,texture,view,frame);
+    j.source_viewport_matches=picture.source_viewport_matches;
+    j.side_balloon=picture.side_balloon;
+    j.pointer_geometry=picture.pointer_geometry;
+    post::go();
 }
 
 // Opt-in CPU wall-clock census for at most three adjacent native source markers.
@@ -2223,7 +2177,7 @@ struct EncodeFrontierTrace {
     }
 };
 
-void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
+void submit(At1HalTextureView present_view, std::uint64_t present_frame, At1HalTexture present_texture) {
     require_live_device();
     if (g_commands.empty() && !present_view
         && !hw::scene_pending()
@@ -2239,13 +2193,11 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
     const tail_trace::Scope source_submit("host-submit",trace_frame,g_commands.size(),present_view != nullptr);
 
     post::drain(); // reuse shared GPU command and surface state only after handoff
-    const bool late_admission = !present_view && !can_post() &&
-        g_scheduled_presentation && hw::scene_pending() && !motion::enabled() &&
-        !g_present_capture.armed();
-    // Uploads stage copies. The HAL keeps their reservations and
-    // command buffer resources live until their own fence, and the next
-    // submit orders these copies after all older reads.
-    if (!late_admission) g_live_submissions.admit("source", trace_frame);
+    hw::memlog_tick(g_device,g_live_submissions.last,frame_count());
+    // Surface submissions already reserved a credit before acquiring their
+    // drawable. Exact capture reserves before allocating its readback.
+    const bool capture = g_present_capture.armed();
+    if (!present_view && capture) g_live_submissions.admit("source",trace_frame);
     cache_flush_writes();
     g_layered_ink.flush();
     if (!present_view) post::g_blit_pending = false; // the sealed tuple lives in g_picture, not in the GPU uniform
@@ -2264,10 +2216,6 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
         ++g_hitch_now.submits;
 
     }
-    // The worker receives only prepared commands and their acquired surface.
-    const bool async = can_post() && (!present_view || post::g_present_texture);
-
-    post::g_presented_async = false;
     std::optional<EncodeFrontierTrace> frontier;
     const auto source = tail_trace::source_frame;
     if (EncodeFrontierTrace::admit(source)) frontier.emplace(source,g_serial);
@@ -2282,7 +2230,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
         enc = at1HalBeginEncoding(g_device);
     }
     const auto tail_encode_from = tail_trace::includes(trace_frame) ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
-    if (trace) { trace->async=async; trace->begin=EncodeFrontierTrace::Clock::now(); }
+    if (trace) { trace->async=true; trace->begin=EncodeFrontierTrace::Clock::now(); }
     ++g_submits;
     const auto scene_begin=trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
     if(card_work) {
@@ -2300,7 +2248,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
         if(motion::recipe)motion_seal=requested;
         else {++motion::refused;++motion::seal_refused;}
     }
-    g_encoded_window_receipts=present_view ? encode_picture(enc,present_view,g_picture,post::g_blit) : WindowReceipts{};
+    g_encoded_window_receipts=present_view ? encode_picture(enc,present_texture,present_view,g_picture,post::g_blit) : WindowReceipts{};
     if (trace)
         trace->phases[EncodeFrontierTrace::suffix].wall=EncodeFrontierTrace::Clock::now()-suffix_begin
 ;
@@ -2309,52 +2257,20 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
         const auto end=tail_trace::Clock::now();
         tail_trace::event("host-encode",trace_frame,g_commands.size(),card_work,tail_encode_from,end);
     }
-    if (async) {
-        // All native passes have ended. Their command list owns the GPU resources;
-        // clear only the recording owner's book-keeping and user refs here.
-        // The next submit drains this job before writing shared GPU buffers.
-        if (card_work) hw::scene_submitted();
-        post::Job &j = post::slot();
-        j.enc = enc;
-        j.trace_route = card_work ? "source-scene-post" : "source-post";
-        j.trace_frame = trace_frame;
-        j.trace_commands = g_commands.size();
-        j.frontier_frame = trace ? trace->frame : 0;
-        j.frontier_serial = trace ? trace->serial : 0;
-        j.motion_seal=motion_seal;
-
-        fill_post_picture(j, present_view, present_frame);
-        post::go();
-        post::g_presented_async = present_view != nullptr;
-    } else {
-
-    At1HalCommandBuffer cmd;
-    {
-        const LiveStep step{LiveStep::finish, "source", trace_frame, g_commands.size(), g_live_submissions.size};
-        wt::Scope s(wt::kFinish);
-        cmd = draw_trace::finish(enc);
-    }
-    {
-        if (late_admission) g_live_submissions.admit("source", trace_frame);
-        wt::Scope s(wt::kSubmit);
-        require_live_device();
-        g_live_submissions.submit(cmd, "source", trace_frame, g_commands.size(), motion_seal);
-
-    }
-    {
-        wt::Scope s(wt::kSubmit);  // caller handles retire here; GPU resources remain owned by the submission
-        at1HalCommandBufferRelease(cmd);
-        at1HalEncoderRelease(enc);
-    }
-
-    if (wt::g_on) --wt::g_calls[wt::kSubmit];
+    // Recording is independent of older submissions. Admission still precedes
+    // the single handoff, so recording never adds another queued source.
+    if (!present_view && !capture) g_live_submissions.admit("source",trace_frame);
     if (card_work) hw::scene_submitted();
-    hw::memlog_tick(g_device, g_live_submissions.last, frame_count());  // PS2_GPU_MEMLOG=<n>
-    if (!present_view) {
-        wt::Scope s(wt::kPoll);
-        g_live_submissions.poll();
-    }
-    }
+    post::Job &j = post::slot();
+    j.enc = enc;
+    j.trace_route = card_work ? "source-scene-post" : "source-post";
+    j.trace_frame = trace_frame;
+    j.trace_commands = g_commands.size();
+    j.frontier_frame = trace ? trace->frame : 0;
+    j.frontier_serial = trace ? trace->serial : 0;
+    j.motion_seal=motion_seal;
+    fill_post_picture(j,present_texture,present_view,present_frame);
+    post::go();
     g_commands.clear();
     ++g_serial;
     g_param_records.clear();
@@ -3897,11 +3813,11 @@ RetainedAcquire::Key retained_acquire_key(const RetainedPicture &picture,bool or
 }
 
 bool can_start_retained_acquire(const RetainedAcquire::Key &key) {
-    static const bool plain_acquire=!std::getenv("PS2_PRESENT_FAKE") && !std::getenv("PS2_PRESENT_LOG");
+    static const bool plain_acquire=!std::getenv("PS2_PRESENT_FAKE");
     return g_scheduled_presentation && g_scheduled_window_visible && post::render_wake && key.token &&
         native_pointer_source_frame(key.token)==key.frame &&
         g_surface_target.kind==SurfaceTarget::Win32 && g_present_mode==At1HalPresentMode_Fifo &&
-        !g_present_capture.armed() && !g_overlay.on && !ps2::hitch::on() && plain_acquire;
+        !g_present_capture.armed() && !g_overlay.on && plain_acquire;
 }
 
 
@@ -4600,35 +4516,9 @@ bool present(const DisplaySource &src, scene_source::Frame publication, int aspe
         acknowledge_present(token, false);
         return true;  // still handled by GPU; never fall back to the CPU renderer
     }
-    const auto submit_from = PresentLog::Clock::now();
     ps2::hitch::enter_present_stage("submitting the picture (submit)");
-    post::g_present_texture = st.texture;
-    submit(target, token);
-    post::g_present_texture = nullptr;
+    submit(target,token,st.texture);
     if (log.on) log.lap(log.submit);
-    if (!post::g_presented_async) {  // else the submit thread presents it and releases the texture (post)
-        At1HalStatus status;
-        ps2::hitch::enter_present_stage("presenting the picture (at1HalSurfacePresent)");
-        {
-            wt::Scope s(wt::kPresent);
-            require_live_device();
-            const LiveStep step{LiveStep::present, "source-surface", frame, 0, g_live_submissions.size};
-            status = at1HalSurfacePresent(g_surface);
-        }
-        const bool shown=require_presented(status, "source-surface", frame);
-        acknowledge_present(token,shown,g_encoded_window_receipts,g_picture.source_viewport_matches,g_picture.side_balloon,g_picture.pointer_geometry);
-        if (g_present_capture.pending()) g_present_capture.complete(g_device, g_live_submissions.last, shown);
-        ps2::hitch::enter_present_stage(nullptr);
-        if (log.on) log.lap(log.present);
-        if (const double ms = std::chrono::duration<double, std::milli>(PresentLog::Clock::now() - submit_from).count(); ms > kSlowMs) {
-            static unsigned slow = 0;
-            if (slow < 20 || slow % 100 == 0) std::fprintf(stderr, "[present] submitting and presenting a picture took %.0f ms (slow %u)\n", ms, slow + 1);
-            ++slow;
-        }
-        at1HalTextureViewRelease(target);
-        at1HalTextureRelease(st.texture);
-        poll_finished_present<true>();
-    }
     ps2::hitch::enter_present_stage(nullptr);
     if (ps2::hitch::on()) {  // PS2_HITCH_LOG=<ms>: a picture whose hand-over took long, with the steps of it (docs/hitches.md)
         const double f = log.flush - flush0, a = log.acquire - acquire0, s = log.submit - submit0, p = log.present - present0;
@@ -5170,28 +5060,11 @@ PictureAdmission present_retained(bool handoff_idle, const AcquiredDrawable *acq
         acknowledge_present(frame, false);
         return PictureAdmission::rejected;
     }
-    // The existing async job carries the exact token, words and surface handles;
+    // The submit job carries the exact token, words and surface handles;
     // enqueue is not completion. drain() precedes replacement/reset/next acquire.
     post::g_blit_pending = true;
-    post::g_present_texture = st.texture;
-    submit_retained_picture(target,frame,picture,older ? g_delayed_sources[g_delayed_head].texture.group : nullptr);
-    post::g_present_texture = nullptr;
-    if (post::g_presented_async) return PictureAdmission::pending;
-    source_ledger.record("surface-inline",frame,0,picture.motion_deadline);
-    At1HalStatus status;
-    require_live_device();
-    {
-        const LiveStep step{LiveStep::present, "retained", picture.frame, 0, g_live_submissions.size};
-        wt::Scope s(wt::kPresent);
-        status = at1HalSurfacePresent(g_surface);
-    }
-    const bool shown=require_presented(status, "retained", picture.frame);
-    acknowledge_present(frame,shown,g_encoded_window_receipts,picture.source_viewport_matches,picture.side_balloon,picture.pointer_geometry);
-    if (g_present_capture.pending()) g_present_capture.complete(g_device, g_live_submissions.last, shown);
-    at1HalTextureViewRelease(target);
-    at1HalTextureRelease(st.texture);
-    poll_finished_present<true>();
-    return shown ? PictureAdmission::completed : PictureAdmission::rejected;
+    submit_retained_picture(st.texture,target,frame,picture,older ? g_delayed_sources[g_delayed_head].texture.group : nullptr);
+    return PictureAdmission::pending;
 }
 
 SceneMotionWitness &motion_witness() {

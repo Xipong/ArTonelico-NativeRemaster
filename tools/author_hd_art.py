@@ -308,7 +308,6 @@ def generate_witness(args):
     includes = (gpu, runtime / "src", runtime / "include", runtime.parent / "engine/include", PROJECT / "native",
                 PROJECT / "tests", args.hal_include)
     env = {key: value for key, value in os.environ.items() if not key.startswith("PS2_")}
-    env["PS2_GPU_SUBMIT_THREAD"] = "0"
     output = args.output.resolve()
     if output.is_relative_to(directory) or output.exists():
         raise ValueError("witness must be a fresh file outside the source catalog")

@@ -102,6 +102,13 @@ SDK и все потребители собираются из одной рев
 
 ## Native jobs и граница EE
 
+Готовый native encoder переходит от владельца записи к submit worker вместе
+с конкретными texture/view поверхности и квитанцией картинки. Единственная
+передача заканчивается после finish, submit, Present и release. Следующая
+операция с общей очередью или swapchain получает CPU-владение обратно перед
+использованием. Завершение этой передачи и завершение GPU submission — разные
+события; время жизни GPU-ресурсов определяется их timeline receipt.
+
 Source authors публикуют собственные `ScreenDraw`, `WorldDraw`, материалы,
 изображения и запросы capture. Очередь удерживает значения или immutable leases;
 у неё нет payload GIF, deferred scratch lanes, claim trailer или режима replay.
