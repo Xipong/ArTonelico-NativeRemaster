@@ -164,7 +164,7 @@ void check_queued_battle_draws() {
     queue::render().flush();
     drain();
     assert(primitives_drawn()==1 && gpu::rendered.size()==1 && gpu::rendered[0].canvas);
-    assert(gpu::rendered[0].material.ctx[0].tex0==(1u<<20));
+    assert(source_texture(0).tex0==(1u<<20));
     assert(gpu::canvas_pixels==std::vector<std::uint32_t>{0x80444444});
 
     const std::vector<std::string> expected{"numbers","canvas","window"};
