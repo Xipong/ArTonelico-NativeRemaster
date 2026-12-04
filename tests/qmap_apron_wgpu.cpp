@@ -69,11 +69,11 @@ extern "C" At1HalBool __wrap_at1HalEncoderSealBufferPrefix(At1HalEncoder encoder
     }
     return sealed;
 }
-extern "C" At1HalComputePass __real_at1HalEncoderBeginComputePass(At1HalEncoder,const At1HalComputePassDescriptor *);
-extern "C" At1HalComputePass __wrap_at1HalEncoderBeginComputePass(At1HalEncoder encoder,const At1HalComputePassDescriptor *descriptor) {
-    if(descriptor && descriptor->label.data && std::string_view(descriptor->label.data,
-       descriptor->label.length==AT1_HAL_STRLEN ? std::strlen(descriptor->label.data) : descriptor->label.length)=="native UV dependency")++world_uv_dispatches;
-    return __real_at1HalEncoderBeginComputePass(encoder,descriptor);
+extern "C" void __real_at1HalEncoderDispatch(At1HalEncoder,const At1HalComputeDispatch *,std::size_t);
+extern "C" void __wrap_at1HalEncoderDispatch(At1HalEncoder encoder,const At1HalComputeDispatch *dispatches,std::size_t count) {
+    for(std::size_t i=0;i<count;++i)
+        world_uv_dispatches+=dispatches[i].pipeline==ps2::renderer::gpu::hw::live::g_gpu.world_uv_pipeline;
+    __real_at1HalEncoderDispatch(encoder,dispatches,count);
 }
 extern "C" At1HalTexture __real_at1HalDeviceCreateTexture(At1HalDevice,const At1HalTextureDescriptor *);
 extern "C" At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice dev,const At1HalTextureDescriptor *d) {
@@ -207,11 +207,14 @@ struct ApronDepthProbe {
         auto desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;desc.layout=layout;desc.entries=entries;desc.entryCount=2;
         const auto group=at1HalDeviceCreateBindGroup(g_device,&desc);
         const auto encoder=at1HalBeginEncoding(g_device,nullptr);
-        const auto pass=at1HalEncoderBeginComputePass(encoder,nullptr);
-        at1HalComputePassSetPipeline(pass,pipeline);
-        at1HalComputePassSetBindGroup(pass,0,group,0,nullptr);
-        at1HalComputePassDispatchWorkgroups(pass,(w+7)/8,(h+7)/8,1);
-        at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
+        At1HalComputeDispatch dispatch{};
+        dispatch.pipeline=pipeline;
+        dispatch.sets[0]={group,0,nullptr};
+        dispatch.workgroups[0]=(w+7)/8;
+        dispatch.workgroups[1]=(h+7)/8;
+        dispatch.workgroups[2]=1;
+        at1HalEncoderDispatch(encoder,&dispatch,1);
+
         const auto commands=at1HalEncoderFinish(encoder,nullptr);
         at1HalSubmit(g_device,1,&commands);
         at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);at1HalBindGroupRelease(group);

@@ -92,10 +92,10 @@ struct Tally {
 };
 struct State {
     std::mutex m;  // pipelines are made on a worker thread
-    Tally tex, buf, grp, rpipe, enc, rp, cp;
+    Tally tex, buf, grp, rpipe, enc, rp;
     std::uint64_t upload_bytes = 0;                  // bytes the card path wrote with at1HalQueueWriteBuffer (vertices, setups, parameters) since the last line
     std::uint64_t max_inflight = 0;                  // the most submits waiting for the card at the end of any submit since the last line
-    std::uint64_t sub_passes = 0, max_passes = 0;    // the card path's render and compute passes in this submit, and the most in any one submit since the last line
+    std::uint64_t sub_passes = 0, max_passes = 0;    // the card path's render passes in this submit, and the most in any one submit since the last line
     std::uint64_t sub_upload = 0, max_upload = 0;    // the same for the bytes uploaded
     std::unordered_map<const void *, std::uint64_t> size;  // bytes of every live texture and buffer made through the wrappers
 } S;
@@ -164,10 +164,6 @@ inline At1HalEncoder new_encoder(At1HalDevice d, const At1HalCommandEncoderDescr
 inline At1HalRenderPass begin_render(At1HalEncoder e, const At1HalRenderPassDescriptor *rd) {
     if (g_memlog) note(S.rp, nullptr, 0), ++S.sub_passes;
     return at1HalEncoderBeginRenderPass(e, rd);
-}
-inline At1HalComputePass begin_compute(At1HalEncoder e, const At1HalComputePassDescriptor *cd) {
-    if (g_memlog) note(S.cp, nullptr, 0), ++S.sub_passes;
-    return at1HalEncoderBeginComputePass(e, cd);
 }
 
 // The process's resident memory in MB (the title bar's number, host/window.cpp resident_mb) and the memory it has committed (Windows: the private bytes, Linux: VmData).
@@ -1685,42 +1681,11 @@ struct WorldUvCalculation {
 };
 std::map<std::array<std::uint32_t,2>,std::weak_ptr<const WorldUvNumber>> world_uv_literals;
 std::array<std::uint32_t,2> world_uv_literal_cursor{};
-// UV producers only access immutable geometry/poses and fresh storage
-// slices. Keep their ordered dispatches together; HAL tracks dependencies
-// between dispatches, including a previous UV value used by the next one.
-class WorldUvComputeBatch {
-    At1HalEncoder encoder_{};
-    At1HalComputePass pass_{};
-public:
-    WorldUvComputeBatch()=default;
-    WorldUvComputeBatch(const WorldUvComputeBatch &)=delete;
-    ~WorldUvComputeBatch() { close(); }
-    void close() {
-        if (!pass_) return;
-        at1HalComputePassEnd(pass_);
-        at1HalComputePassRelease(std::exchange(pass_,nullptr));
-        encoder_=nullptr;
-    }
-    At1HalComputePass begin(At1HalEncoder encoder) {
-        if (encoder_!=encoder) close();
-        if (!pass_) {
-            auto desc=AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT;
-            desc.label=sv("native UV dependency");
-            pass_=memlog::begin_compute(encoder,&desc);
-            if (!pass_) throw std::runtime_error("Cannot begin native UV dependency pass");
-            encoder_=encoder;
-            at1HalComputePassSetPipeline(pass_,g_gpu.world_uv_pipeline);
-        }
-        return pass_;
-    }
-};
 std::shared_ptr<const WorldUvResident> resolve_world_uv_value(At1HalEncoder,
-    const std::shared_ptr<scene_source::WorldUvValue> &,const std::function<void()> &before_compute={},
-    WorldUvComputeBatch *batch=nullptr);
+    const std::shared_ptr<scene_source::WorldUvValue> &,const std::function<void()> &before_compute={});
 std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1HalEncoder,
     const std::shared_ptr<scene_source::WorldUvValue> &,
-    const std::shared_ptr<scene_source::WorldUvValue> &,double,const std::function<void()> &before_compute,
-    WorldUvComputeBatch *batch=nullptr);
+    const std::shared_ptr<scene_source::WorldUvValue> &,double,const std::function<void()> &before_compute);
 WorldParameters field_model_parameters;
 struct WorldPreparedNative;
 struct WorldInstance {
@@ -7387,15 +7352,14 @@ void record_ordered_field(At1HalEncoder enc,At1HalRenderPassDescriptor rd,const 
 
     const auto box=field.bounds;
     if (field.direct) {
-        auto compute=AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT;
-        compute.label=sv("native field direct resolve");
-        auto resolver=memlog::begin_compute(enc,&compute);
-        at1HalComputePassSetPipeline(resolver,g_gpu.field_resolve);
-        at1HalComputePassSetBindGroup(resolver,0,field.live_inputs,0,nullptr);
-        at1HalComputePassSetBindGroup(resolver,1,field.metadata.group,offsets,offset);
-        at1HalComputePassDispatchWorkgroups(resolver,(box.w+7)/8,(box.h+7)/8,1);
-        at1HalComputePassEnd(resolver);
-        at1HalComputePassRelease(resolver);
+        At1HalComputeDispatch dispatch{};
+        dispatch.pipeline=g_gpu.field_resolve;
+        dispatch.sets[0]={field.live_inputs,0,nullptr};
+        dispatch.sets[1]={field.metadata.group,offsets,offset};
+        dispatch.workgroups[0]=(box.w+7)/8;
+        dispatch.workgroups[1]=(box.h+7)/8;
+        dispatch.workgroups[2]=1;
+        at1HalEncoderDispatch(enc,&dispatch,1);
     }
 
     rd.label=sv("native ordered field resolve");
@@ -7614,7 +7578,7 @@ WorldParameters own_world_uv_slice(NativeBufferSlice slice) {
 std::shared_ptr<WorldUvResident> materialize_world_uv(At1HalEncoder encoder,
         const scene_source::WorldUvExpression &expression,WorldModelUniform program,
         const scene_source::Matrix &model,const std::shared_ptr<const WorldUvResident> &dependency,
-        const std::function<void()> &before_compute,WorldUvComputeBatch &batch,bool source_value=false) {
+        const std::function<void()> &before_compute,bool source_value=false) {
     auto result=std::make_shared<WorldUvResident>();result->device=LV.ctx.device;
     if(expression.kind==scene_source::WorldUvExpression::Kind::constant) {
         auto &entry=world_uv_literals[expression.literal];
@@ -7705,12 +7669,16 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1HalEncoder encoder,
         descriptor.entryCount=2;descriptor.entries=entries;
         return memlog::new_group(LV.ctx.device,&descriptor);
     },hit);
-    const auto pass=batch.begin(encoder);
+    At1HalComputeDispatch dispatch{};
+    dispatch.pipeline=g_gpu.world_uv_pipeline;
     const std::array offsets{unsigned(pose.slice.offset),unsigned(parameters.slice.offset)};
     const auto operation_offset=unsigned(operation.offset);
-    at1HalComputePassSetBindGroup(pass,0,inputs,offsets.size(),offsets.data());
-    at1HalComputePassSetBindGroup(pass,1,outputs,1,&operation_offset);
-    at1HalComputePassDispatchWorkgroups(pass,1,1,1);
+    dispatch.sets[0]={inputs,offsets.size(),offsets.data()};
+    dispatch.sets[1]={outputs,1,&operation_offset};
+    dispatch.workgroups[0]=1;
+    dispatch.workgroups[1]=1;
+    dispatch.workgroups[2]=1;
+    at1HalEncoderDispatch(encoder,&dispatch,1);
     auto number=std::make_shared<WorldUvNumber>();number->value=result->value;number->arena=result->arena;
     result->number=number;
     if(calculation) {
@@ -7721,8 +7689,7 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1HalEncoder encoder,
 }
 
 std::shared_ptr<const WorldUvResident> resolve_world_uv_value(At1HalEncoder encoder,
-        const std::shared_ptr<scene_source::WorldUvValue> &value,const std::function<void()> &before_compute,
-        WorldUvComputeBatch *batch) {
+        const std::shared_ptr<scene_source::WorldUvValue> &value,const std::function<void()> &before_compute) {
     if(!value)return {};
     std::shared_ptr<const scene_source::WorldUvExpression> expression;
     {
@@ -7734,12 +7701,10 @@ std::shared_ptr<const WorldUvResident> resolve_world_uv_value(At1HalEncoder enco
         expression=value->source;
     }
     if(!expression)throw std::runtime_error("Native UV value has no source or resident lease");
-    WorldUvComputeBatch local;
-    if (!batch) batch=&local;
-    const auto dependency=expression->program ? resolve_world_uv_value(encoder,expression->program->uv,before_compute,batch) : nullptr;
+    const auto dependency=expression->program ? resolve_world_uv_value(encoder,expression->program->uv,before_compute) : nullptr;
     scene_source::WorldDraw object;object.program=expression->program;
     auto result=materialize_world_uv(encoder,*expression,world_model_uniform(object),expression->model,
-        dependency,before_compute,*batch,true);
+        dependency,before_compute,true);
     // Only a producer within this source frame can move with its camera.
     // Older untouched history is a captured numeric value, not another scene.
     if(expression->frame==value->frame)result->sampled_source=expression;
@@ -7763,7 +7728,7 @@ std::shared_ptr<const WorldUvResident> retained_world_uv_value(
 std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1HalEncoder encoder,
         const std::shared_ptr<scene_source::WorldUvValue> &left,
         const std::shared_ptr<scene_source::WorldUvValue> &right,double alpha,
-        const std::function<void()> &before_compute,WorldUvComputeBatch *batch) {
+        const std::function<void()> &before_compute) {
     const auto a=retained_world_uv_value(left);
     if(!a || alpha<=0 || !right)return a;
     const auto b=retained_world_uv_value(right);
@@ -7773,8 +7738,6 @@ std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1HalEncoder encod
     const auto &x=a->sampled_source,&y=b->sampled_source;
     if(!x || !y || x->kind!=y->kind || x->lifetime!=y->lifetime || x->instance!=y->instance ||
        x->geometry!=y->geometry || x->vertex!=y->vertex)return a;
-    WorldUvComputeBatch local;
-    if (!batch) batch=&local;
     std::shared_ptr<WorldUvResident> result;
     if(x->kind==scene_source::WorldUvExpression::Kind::constant) {
         if(!x->interpolate_literal || !y->interpolate_literal || x->resource!=y->resource)return a;
@@ -7784,7 +7747,7 @@ std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1HalEncoder encod
             return std::bit_cast<float>((word&0x80000000u)|(magnitude>=0x00800000u ? magnitude : 0u));
         };
         for(unsigned i=0;i<2;++i)value.literal[i]=std::bit_cast<std::uint32_t>(std::lerp(number(x->literal[i]),number(y->literal[i]),float(alpha)));
-        result=materialize_world_uv(encoder,value,{},value.model,{},before_compute,*batch);
+        result=materialize_world_uv(encoder,value,{},value.model,{},before_compute);
     } else {
         if(!x->program || !y->program || x->program->program!=y->program->program ||
            x->camera.identity!=y->camera.identity || x->camera.generation!=y->camera.generation)return a;
@@ -7793,8 +7756,8 @@ std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1HalEncoder encod
         last.source.camera=y->camera;last.model=y->model;last.program=y->program;
         const auto model=scene_camera::evaluate_transform(x->model,y->model,alpha);
         if(!model)return a;
-        const auto dependency=sample_world_uv_value(encoder,x->program->uv,y->program->uv,alpha,before_compute,batch);
-        result=materialize_world_uv(encoder,*x,sample_world_model(first,last,alpha),*model,dependency,before_compute,*batch);
+        const auto dependency=sample_world_uv_value(encoder,x->program->uv,y->program->uv,alpha,before_compute);
+        result=materialize_world_uv(encoder,*x,sample_world_model(first,last,alpha),*model,dependency,before_compute);
     }
     // A compute result belongs to this optional encoder until submission.
     // Publishing it on the endpoint would let a cancelled recording poison
@@ -8532,7 +8495,6 @@ class SceneRenderPass {
     At1HalEncoder pass_encoder_{};
     At1HalBindGroup ordered_targets_{};
     NativePassCommands commands_;
-    WorldUvComputeBatch uv_dependencies_;
     std::array<At1HalTextureView,3> views_{};
     bool contains_world_{},contains_effects_{},traced_visible_on_cpu_{};
     scene_snapshot_batch::AttachmentSnapshot<At1HalEncoder,At1HalTexture> color_snapshot_,exact_snapshot_;
@@ -8634,7 +8596,6 @@ class SceneRenderPass {
         }
     }
     bool begin(At1HalEncoder encoder,const WorldAttachments &target) {
-        uv_dependencies_.close();
         const std::array views{target.color_view,target.exact_view,target.depth_view};
         if (ordered_targets_ || pass_encoder_!=encoder || views_!=views)
             end_pass(world_split_order | (views_[1]!=views[1] || views_[2]!=views[2] ? world_split_depth : 0u));
@@ -8708,21 +8669,22 @@ class SceneRenderPass {
             if (!prepare_indirect(encoder,i,prepared[i])) return false;
         if (blocks) {
             end_pass(world_split_block);
-            uv_dependencies_.close();
-            auto desc=AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT;
-            desc.label=sv("native world indirect generation");
-            const auto compute=memlog::begin_compute(encoder,&desc);
-            if (!compute) return false;
-            at1HalComputePassSetPipeline(compute,g_gpu.world_indirect_compute);
-            at1HalComputePassSetBindGroup(compute,0,g_gpu.world_indirect_output_group,0,nullptr);
+
+            // Every block owns a disjoint output window. The encoder records
+            // their shared input/output dependency once before this batch.
+            std::array<At1HalComputeDispatch,world_indirect_block_limit> dispatches{};
             for (unsigned i=0;i<blocks;++i) {
                 const auto &batch=prepared[i];
-                at1HalComputePassSetBindGroup(compute,1,batch.input,1,&batch.offset);
-                at1HalComputePassDispatchWorkgroups(compute,(batch.buckets+63)/64,1,1);
+                auto &dispatch=dispatches[i];
+                dispatch.pipeline=g_gpu.world_indirect_compute;
+                dispatch.sets[0]={g_gpu.world_indirect_output_group,0,nullptr};
+                dispatch.sets[1]={batch.input,1,&batch.offset};
+                dispatch.workgroups[0]=(batch.buckets+63)/64;
+                dispatch.workgroups[1]=dispatch.workgroups[2]=1;
                 indirect_candidates+=batch.candidates;
                 indirect_buckets+=batch.buckets;++indirect_dispatches;
             }
-            at1HalComputePassEnd(compute);at1HalComputePassRelease(compute);
+            at1HalEncoderDispatch(encoder,dispatches.data(),blocks);
             if (draw_trace::current) [[unlikely]] {
                 std::array<draw_trace::Readback::BucketRange,world_indirect_block_limit> ranges;
                 for (unsigned i=0;i<blocks;++i)
@@ -8847,7 +8809,6 @@ public:
     SceneRenderPass(const SceneRenderPass &) = delete;
     ~SceneRenderPass() { discard_pending();end_pass(); }
     void begin_object() { traced_visible_on_cpu_=false; }
-    WorldUvComputeBatch *uv_dependencies() { return &uv_dependencies_; }
     void interrupt_for_uv_compute() {
         // The UV dependency can only write its own storage buffer. Any
         // attachment snapshots already taken are still valid after it, and
@@ -8858,7 +8819,6 @@ public:
     }
     bool close(unsigned reasons=world_split_order) {
         const bool ok=flush_pending();
-        uv_dependencies_.close();
         end_pass(reasons);
         // External attachment users are outside this recorder's write proof.
         color_snapshot_.invalidate();
@@ -8931,7 +8891,6 @@ public:
             if (!enqueue_native(encoder,target,run)) return false;
         } else {
             if (!flush_pending()) return false;
-            uv_dependencies_.close();
             copies(encoder,target,run);
             if (!begin(encoder,target)) return false;
             if (!contains_world_) {
@@ -9337,8 +9296,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
         if (sampled_uv || !sample.object.program || !sample.object.program->uv) return sampled_uv;
         const auto &value=sample.object.program->uv;
         if (replay) return retained_world_uv_value(value);
-        return resolve_world_uv_value(encoder,value,[&] { world_pass.interrupt_for_uv_compute(); },
-            world_pass.uv_dependencies());
+        return resolve_world_uv_value(encoder,value,[&] { world_pass.interrupt_for_uv_compute(); });
     }();
     if(uv) {
         auto &bound=bound_program.emplace(base_program);
@@ -10019,12 +9977,13 @@ static bool replay_held_canvas(At1HalEncoder encoder,At1HalTexture color,At1HalT
     desc.layout=g_gpu.canvas_replay_layout;desc.entryCount=std::size(entries);desc.entries=entries;
     const auto group=memlog::new_group(LV.ctx.device,&desc);
     if (!group) return false;
-    const auto pass=memlog::begin_compute(encoder,nullptr);
-    at1HalComputePassSetPipeline(pass,g_gpu.canvas_replay);
-    at1HalComputePassSetBindGroup(pass,0,group,0,nullptr);
-    at1HalComputePassDispatchWorkgroups(pass,(r.w+7)/8,(r.h+7)/8,1);
-    at1HalComputePassEnd(pass);
-    at1HalComputePassRelease(pass);
+    At1HalComputeDispatch dispatch{};
+    dispatch.pipeline=g_gpu.canvas_replay;
+    dispatch.sets[0]={group,0,nullptr};
+    dispatch.workgroups[0]=(r.w+7)/8;
+    dispatch.workgroups[1]=(r.h+7)/8;
+    dispatch.workgroups[2]=1;
+    at1HalEncoderDispatch(encoder,&dispatch,1);
     memlog::del_group(group);
     auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT,to=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
     from.texture=SC.canvas_scratch;to.texture=color;to.origin={r.x,r.y,0};
@@ -10458,7 +10417,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
                 program=sample_world_model(node.source.object,end,alpha,&cameras);
                 if (end.program && (node.source.object.program->uv || end.program->uv))
                     sampled_uv=sample_world_uv_value(encoder,node.source.object.program->uv,end.program->uv,alpha,
-                        [&] { world_pass.interrupt_for_uv_compute(); },world_pass.uv_dependencies());
+                        [&] { world_pass.interrupt_for_uv_compute(); });
             }
             if (!record_world_instance(encoder,world_pass,*geometry->bindings,node,pose,target,
                     output.color(),actual.color,actual.depth,attachment_compare,program ? &*program : nullptr,sampled_uv,&uploads))
@@ -10738,25 +10697,13 @@ public:
 };
 } // namespace
 
-At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComputePass pass,
-                                       At1HalBindGroup scene_data) {
+void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalBindGroup scene_data) {
     using namespace live;
-    At1HalComputePass cp = pass;
     SceneRenderPass world_pass;
     bool world_ok=true;
     const auto close_world=[&] { world_ok=world_pass.close() && world_ok; };
     const auto check_world=[&] {
         if (!world_ok) throw std::runtime_error("Resident world snapshot frontier failed");
-    };
-    const auto open = [&] {
-        if (!cp) cp = memlog::begin_compute(enc, nullptr);
-    };
-    const auto close = [&] {
-        if (cp) {
-            at1HalComputePassEnd(cp);
-            at1HalComputePassRelease(cp);
-            cp = nullptr;
-        }
     };
     if (scene_before(upto)) scene_portrait_close(false); // direct encode cannot admit an unprepared edit
     if (scene_before(upto)) scene_commit_party(false);
@@ -10867,11 +10814,9 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
         switch (op.kind) {
         case LOp::Absorbed: break;
         case LOp::WorldUv:
-            resolve_world_uv_value(enc,op.world_uv,[&] { close(); world_pass.interrupt_for_uv_compute(); },
-                world_pass.uv_dependencies());
+            resolve_world_uv_value(enc,op.world_uv,[&] { world_pass.interrupt_for_uv_compute(); });
             break;
         case LOp::Authored: {
-            close();
             const auto &work=LV.authored[op.param];
             const auto record=work.record;
             using Recording=::at1::wgpu_scene::EffectRenderer::Recording;
@@ -10927,7 +10872,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
         case LOp::SourceCopy:
         case LOp::Copy: {  // source and destination reads own independent ordered snapshots
             if (!op.rect[2] || !op.rect[3]) break;
-            close();
+
             if (LV.motion_capture && op.kind==LOp::SourceCopy && op.g->motion && op.g->motion->native) try {
                 auto &t=*op.g->motion->native;
                 if (t.actions.size()>=2048) op.g->motion.reset();
@@ -11236,15 +11181,18 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             break;
         }
         case LOp::SceneCanvas: {
-            close();
             const auto capture=retain_motion_canvas(op,true);
-            open();
-            at1HalComputePassSetPipeline(cp, capture ? g_gpu.canvas_capture : g_gpu.scene_canvas);
-            at1HalComputePassSetBindGroup(cp, 0, scene_data, 1, &op.param);
-            at1HalComputePassSetBindGroup(cp, 1, op.canvas_group, 0, nullptr);
-            if (capture) at1HalComputePassSetBindGroup(cp, 2, capture, 0, nullptr);
-            at1HalComputePassDispatchWorkgroups(cp, (op.rect[2] + 7) / 8, (op.rect[3] + 7) / 8, 1);
-            close();
+
+            At1HalComputeDispatch dispatch{};
+            dispatch.pipeline=capture ? g_gpu.canvas_capture : g_gpu.scene_canvas;
+            dispatch.sets[0]={scene_data,1,&op.param};
+            dispatch.sets[1]={op.canvas_group,0,nullptr};
+            if (capture) dispatch.sets[2]={capture,0,nullptr};
+            dispatch.workgroups[0]=(op.rect[2]+7)/8;
+            dispatch.workgroups[1]=(op.rect[3]+7)/8;
+            dispatch.workgroups[2]=1;
+            at1HalEncoderDispatch(enc,&dispatch,1);
+
             auto from = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
             auto to = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
             from.texture = op.canvas_scratch;
@@ -11255,7 +11203,6 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             break;
         }
         case LOp::SurfaceResize: {
-            close();
             surface_resampler.draw(LV.ctx.device,enc,
                 {op.src->color_view,op.src->depth_owner->integer_view,op.src->depth_view},
                 {std::uint32_t(op.src->w),std::uint32_t(op.src->h),op.src->x_scale},
@@ -11269,7 +11216,6 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             break;
         }
         case LOp::SurfaceRgb24: {
-            close();
             const SurfaceResampler::Chart target{std::uint32_t(op.g->w),std::uint32_t(op.g->h),op.g->x_scale};
             if(const auto &raster=op.rgb24_raster) {
                 if(raster->color==op.g->color)throw std::logic_error("Captured color aliases the menu target");
@@ -11283,7 +11229,6 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             break;
         }
         case LOp::SurfaceRestore: {
-            close();
             const auto &value=*op.surface;
             surface_resampler.restore(LV.ctx.device,enc,
                 {op.g->color_view,op.g->depth_owner->integer_view,op.g->depth_view},
@@ -11297,7 +11242,6 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             break;
         }
         case LOp::SceneFork: {
-            close();
             auto [initialize,barrier,inherit_alpha]=fork_replacement(std::span(LV.ops).subspan(LV.cursor),upto,*op.g);
             if (inherit_alpha) {
                 const auto look=fork_alpha_look();
@@ -11335,12 +11279,10 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             break;
         }
         case LOp::SceneSeal: {
-            close();
             if (LV.motion_capture) seal_motion(enc,op);
             break;
         }
         case LOp::World: {
-            close();
             auto &g=*op.g;
             auto &node=*op.world;
             auto &material=*node.material;
@@ -11384,7 +11326,6 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             break;
         }
         case LOp::Draw: {
-            close();
             Gen &g = *op.g;
             // Plan a bounded group of adjacent draws before beginning the
             // render pass. Copies, restores, clears and resource boundaries
@@ -11812,7 +11753,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
     if (snapshot_census && upto==~0u) snapshot_census->finish();
     field_params.flush();
     flush_world_parameters();
-    return cp;
+    return;
 }
 
 void scene_submitted() {
@@ -11999,16 +11940,16 @@ void memlog_report(At1HalDevice device, At1HalSubmissionIndex submitted, std::ui
     }
     static std::uint64_t next = 0;
     static const auto t0 = std::chrono::steady_clock::now();
-    static memlog::Tally p_tex, p_buf, p_grp, p_rpipe, p_enc, p_rp, p_cp;
+    static memlog::Tally p_tex, p_buf, p_grp, p_rpipe, p_enc, p_rp;
     if (frame < next) return;
     next = frame + g_memlog_every;
     const auto ull = [](std::uint64_t v) { return static_cast<unsigned long long>(v); };
     const auto mb = [](std::uint64_t v) { return static_cast<double>(v) / 1048576.0; };
-    memlog::Tally tex, buf, grp, rpipe, enc, rp, cp;
+    memlog::Tally tex, buf, grp, rpipe, enc, rp;
     std::uint64_t tex_live = 0, buf_live = 0;
     {
         std::lock_guard<std::mutex> lock(memlog::S.m);
-        tex = memlog::S.tex, buf = memlog::S.buf, grp = memlog::S.grp, rpipe = memlog::S.rpipe, enc = memlog::S.enc, rp = memlog::S.rp, cp = memlog::S.cp;
+        tex = memlog::S.tex, buf = memlog::S.buf, grp = memlog::S.grp, rpipe = memlog::S.rpipe, enc = memlog::S.enc, rp = memlog::S.rp;
     }
     tex_live = tex.made_bytes - tex.freed_bytes, buf_live = buf.made_bytes - buf.freed_bytes;
     const memlog::Split sp = memlog::split_mb();
@@ -12016,16 +11957,16 @@ void memlog_report(At1HalDevice device, At1HalSubmissionIndex submitted, std::ui
     if (device) at1HalGetResourceCounts(static_cast<At1HalDevice>(device), &counts);
     std::fprintf(stderr,
                  "[memlog] frame=%llu t=%.1f rss=%.1f card_tex=%llu card_tex_mb=%.1f card_buf=%llu card_buf_mb=%.1f card_bg=%llu card_rpipe=%llu"
-                 " made_tex=%llu made_buf=%llu made_bg=%llu made_rpipe=%llu made_enc=%llu made_rp=%llu made_cp=%llu"
+                 " made_tex=%llu made_buf=%llu made_bg=%llu made_rpipe=%llu made_enc=%llu made_rp=%llu"
                  " rss_anon=%.1f rss_file=%.1f rss_shmem=%.1f commit=%.1f upload_mb=%.1f threads=%ld submits=%llu inflight=%llu max_inflight=%llu w_buf=%llu w_tex=%llu w_view=%llu w_bg=%llu w_rpipe=%llu w_cpipe=%llu w_enc=%llu w_shader=%llu w_layout=%llu w_playout=%llu w_query=%llu",
                  ull(frame), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), memlog::resident_mb(), ull(tex.made - tex.freed), mb(tex_live), ull(buf.made - buf.freed), mb(buf_live),
                  ull(grp.made - grp.freed), ull(rpipe.made - rpipe.freed), ull(tex.made - p_tex.made), ull(buf.made - p_buf.made), ull(grp.made - p_grp.made), ull(rpipe.made - p_rpipe.made),
-                 ull(enc.made - p_enc.made), ull(rp.made - p_rp.made), ull(cp.made - p_cp.made), sp.anon, sp.file, sp.shmem, sp.commit, mb(memlog::S.upload_bytes), sp.threads, ull(submitted), ull(inflight), ull(memlog::S.max_inflight), ull(counts.buffers), ull(counts.textures),
+                 ull(enc.made - p_enc.made), ull(rp.made - p_rp.made), sp.anon, sp.file, sp.shmem, sp.commit, mb(memlog::S.upload_bytes), sp.threads, ull(submitted), ull(inflight), ull(memlog::S.max_inflight), ull(counts.buffers), ull(counts.textures),
                  ull(counts.textureViews), ull(counts.bindGroups), ull(counts.renderPipelines), ull(counts.computePipelines),
                  ull(counts.encoders), ull(counts.shaderModules), ull(counts.bindGroupLayouts), ull(counts.pipelineLayouts), ull(counts.querySets));
     std::fprintf(stderr, " scene_retired=%zu scene_pipes=%zu scene_shadow_mb=%.1f max_passes=%llu max_upload_mb=%.1f\n",
                  LV.retired.size(), g_gpu.pipelines.size(), mb(g_scene_shadow_bytes), ull(memlog::S.max_passes), mb(memlog::S.max_upload));
-    p_tex = tex, p_buf = buf, p_grp = grp, p_rpipe = rpipe, p_enc = enc, p_rp = rp, p_cp = cp;
+    p_tex = tex, p_buf = buf, p_grp = grp, p_rpipe = rpipe, p_enc = enc, p_rp = rp;
     memlog::S.max_passes = memlog::S.max_upload = 0;
     memlog::S.max_inflight = 0;
     memlog::S.upload_bytes = 0;

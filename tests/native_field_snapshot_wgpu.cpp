@@ -105,8 +105,8 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
     hw::scene_prepare();
     ps2::tail_trace::source_frame=1;
     auto enc=at1HalBeginEncoding(g_device,nullptr);
-    need(!hw::scene_encode(enc,1,nullptr,nullptr),"unexpected seed compute pass");
-    need(!hw::scene_encode(enc,~0u,nullptr,nullptr),"unexpected field compute pass");
+    hw::scene_encode(enc,1,nullptr);
+    hw::scene_encode(enc,~0u,nullptr);
     constexpr std::size_t bytes=w*h*sizeof(unsigned);
     auto buf=make_buffer(bytes*plane_count,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
     copy_native_planes(enc,buf);

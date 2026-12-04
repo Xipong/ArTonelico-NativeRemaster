@@ -50,7 +50,7 @@ def main():
     with ThreadPoolExecutor(3) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'qmap-apron'
-    subprocess.run([cxx, *objects, '-Wl,--gc-sections,--wrap=at1HalEncoderBeginRenderPass,--wrap=at1HalEncoderBeginComputePass',
+    subprocess.run([cxx, *objects, '-Wl,--gc-sections,--wrap=at1HalEncoderBeginRenderPass,--wrap=at1HalEncoderDispatch',
                     '-Wl,--wrap=at1HalSubmit',
                     '-Wl,--wrap=at1HalDeviceCreateBuffer,--wrap=at1HalQueueWriteBuffer,--wrap=at1HalEncoderSealBufferPrefix',
                     '-Wl,--wrap=at1HalDeviceCreateTexture',

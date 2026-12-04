@@ -147,7 +147,7 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
         const auto enc=at1HalBeginEncoding(g_device,nullptr);
         std::array<unsigned,plane_count*w*h> pixels{};
         auto buf=make_buffer(sizeof pixels,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
-        need(!hw::scene_encode(enc,~0u,nullptr,nullptr),"unexpected cold World compute");
+        hw::scene_encode(enc,~0u,nullptr);
         copy_native_planes(enc,buf,0);
         const auto commands=at1HalEncoderFinish(enc,nullptr);
         at1HalSubmit(g_device,1,&commands);hw::scene_submitted();
@@ -205,11 +205,11 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
     const auto enc=at1HalBeginEncoding(g_device,nullptr);
     constexpr std::size_t bytes=w*h*sizeof(unsigned);
     auto buf=make_buffer(3*bytes*plane_count,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
-    need(!hw::scene_encode(enc,2,nullptr,nullptr),"unexpected authored compute");
+    hw::scene_encode(enc,2,nullptr);
     copy_native_planes(enc,buf,0);
-    need(!hw::scene_encode(enc,3,nullptr,nullptr),"unexpected probe compute");
+    hw::scene_encode(enc,3,nullptr);
     copy_native_planes(enc,buf,bytes*plane_count);
-    need(!hw::scene_encode(enc,5,nullptr,nullptr),"unexpected whole-plane overwrite compute");
+    hw::scene_encode(enc,5,nullptr);
     copy_native_planes(enc,buf,2*bytes*plane_count);
     const auto commands=at1HalEncoderFinish(enc,nullptr);
     at1HalSubmit(g_device,1,&commands);hw::scene_submitted();
@@ -293,10 +293,7 @@ void run_z(const char *output,bool control,bool z16,bool authored_snapshot) {
     };
     for (unsigned i=0;i<sequence.size();++i) {
         if (i==authored_at) snapshot(0);
-        if (auto compute=hw::scene_encode(enc,i,nullptr,nullptr)) {
-            at1HalComputePassEnd(compute);
-            at1HalComputePassRelease(compute);
-        }
+        hw::scene_encode(enc,i,nullptr);
     }
     snapshot(1);
     auto commands=at1HalEncoderFinish(enc,nullptr);

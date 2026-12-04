@@ -131,12 +131,13 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
                 cache->before=before;cache->target=target;cache->group=group;
             }
         }
-        auto desc=AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT;desc.label=derive?At1HalStringView{"native depth export",AT1_HAL_STRLEN}:direct?At1HalStringView{"native authored depth in-place",AT1_HAL_STRLEN}:
-                                                                    At1HalStringView{"native authored depth snapshot",AT1_HAL_STRLEN};
-        const auto pass=at1HalEncoderBeginComputePass(encoder,&desc);
-        at1HalComputePassSetPipeline(pass,depth_sync_pipeline_[mode]);at1HalComputePassSetBindGroup(pass,0,group,0,nullptr);
-        at1HalComputePassDispatchWorkgroups(pass,(width+7)/8,(height+7)/8,1);
-        at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
+        At1HalComputeDispatch dispatch{};
+        dispatch.pipeline=depth_sync_pipeline_[mode];dispatch.sets[0]={group,0,nullptr};
+        dispatch.workgroups[0]=(width+7)/8;
+        dispatch.workgroups[1]=(height+7)/8;
+        dispatch.workgroups[2]=1;
+        at1HalEncoderDispatch(encoder,&dispatch,1);
+
         if(!cache)at1HalBindGroupRelease(group);
     }
 };

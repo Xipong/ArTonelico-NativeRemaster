@@ -147,12 +147,14 @@ public:
         descriptor.layout=layout_;descriptor.entryCount=entries.size();descriptor.entries=entries.data();
         const auto group=at1HalDeviceCreateBindGroup(device_,&descriptor);
         if(!group)throw std::runtime_error("Cannot bind native capture source");
-        const auto pass=at1HalEncoderBeginComputePass(encoder,nullptr);
-        if(!pass) {at1HalBindGroupRelease(group);throw std::runtime_error("Cannot begin native capture");}
-        at1HalComputePassSetPipeline(pass,pipeline_);
-        at1HalComputePassSetBindGroup(pass,0,group,0,nullptr);
-        at1HalComputePassDispatchWorkgroups(pass,(width*height+255u)/256u,1,1);
-        at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);at1HalBindGroupRelease(group);
+        At1HalComputeDispatch dispatch{};
+        dispatch.pipeline=pipeline_;
+        dispatch.sets[0]={group,0,nullptr};
+        dispatch.workgroups[0]=(width*height+255u)/256u;
+        dispatch.workgroups[1]=1;
+        dispatch.workgroups[2]=1;
+        at1HalEncoderDispatch(encoder,&dispatch,1);
+        at1HalBindGroupRelease(group);
         at1HalEncoderCopyBufferToBuffer(encoder,pixels_,0,staging_,0,bytes);
     }
 

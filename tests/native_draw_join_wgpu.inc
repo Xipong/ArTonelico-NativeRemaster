@@ -95,9 +95,9 @@ void native_draw_join_order() {
         Result out{};
         out.dense.split_for_control=out.mixed.split_for_control=control;
         draw_call_census=&out.dense;
-        if(auto pass=hw::scene_encode(enc,1,nullptr,nullptr)){at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
+        hw::scene_encode(enc,1,nullptr);
         draw_call_census=&out.mixed;
-        if(auto pass=hw::scene_encode(enc,~0u,nullptr,nullptr)){at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
+        hw::scene_encode(enc,~0u,nullptr);
         draw_call_census=nullptr;
 
         const auto commands=at1HalEncoderFinish(enc,nullptr);

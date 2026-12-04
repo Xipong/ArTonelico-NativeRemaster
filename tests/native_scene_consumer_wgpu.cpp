@@ -120,7 +120,7 @@ int cold_states() {
     const auto sealed=hw::scene_seal_texture();need(bool(sealed),"seal native color texture");
     hw::scene_prepare();
     const auto enc=at1HalBeginEncoding(g_device,nullptr);
-    hw::scene_encode(enc,0,nullptr,nullptr);
+    hw::scene_encode(enc,0,nullptr);
     hw::scene_submitted();
     copy_scene_color(enc,output,pitch);
     const auto buf=at1HalEncoderFinish(enc,nullptr);
@@ -177,13 +177,13 @@ int authored_batch() {
     hw::scene_prepare();
     const auto encoder=at1HalBeginEncoding(g_device,nullptr);
 
-    hw::scene_encode(encoder,0,nullptr,nullptr);
+    hw::scene_encode(encoder,0,nullptr);
 
 
-    hw::scene_encode(encoder,1,nullptr,nullptr);
+    hw::scene_encode(encoder,1,nullptr);
 
 
-    hw::scene_encode(encoder,4,nullptr,nullptr);
+    hw::scene_encode(encoder,4,nullptr);
 
 
     copy_scene_color(encoder,output,pitch);
@@ -272,9 +272,9 @@ int authored_capacity(unsigned limit) {
     const auto sealed=hw::scene_seal_texture();need(bool(sealed),"seal native color texture");
     hw::scene_prepare();
     const auto encoder=at1HalBeginEncoding(g_device,nullptr);
-    hw::scene_encode(encoder,0,nullptr,nullptr);
+    hw::scene_encode(encoder,0,nullptr);
 
-    hw::scene_encode(encoder,1,nullptr,nullptr);
+    hw::scene_encode(encoder,1,nullptr);
     need(!calls,"work moved past the observer");
 
     // Canonical observer overwrites color, not depth. A later draw that
@@ -287,10 +287,10 @@ int authored_capacity(unsigned limit) {
     const auto observer=at1HalEncoderBeginRenderPass(encoder,&desc);
     at1HalRenderPassEnd(observer); at1HalRenderPassRelease(observer);
 
-    hw::scene_encode(encoder,2,nullptr,nullptr);
+    hw::scene_encode(encoder,2,nullptr);
     need(calls==unsigned(expanded),"lost callback at the requested boundary");
     need(!hw::scene_before(3),"refusal modified the scene tape");
-    hw::scene_encode(encoder,4,nullptr,nullptr);
+    hw::scene_encode(encoder,4,nullptr);
     need(!hw::scene_pending() && queue_submits==submits,"scene recording submitted work early");
     copy_scene_color(encoder,output,pitch);
     const auto commands=at1HalEncoderFinish(encoder,nullptr);

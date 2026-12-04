@@ -94,9 +94,7 @@ void initialize(unsigned format,unsigned physical_w=width,unsigned physical_h=he
     // fixture clears the known background for the measured source recipe.
     hw::scene_prepare();
     const auto encoder=at1HalBeginEncoding(g_device,nullptr);
-    if(const auto compute=hw::scene_encode(encoder,~0u,nullptr,nullptr)) {
-        at1HalComputePassEnd(compute);at1HalComputePassRelease(compute);
-    }
+    hw::scene_encode(encoder,~0u,nullptr);
     submit(encoder);
 }
 void publish(const Layer &layer) {
@@ -150,9 +148,7 @@ At1HalEncoder encode(bool clear_target=true,unsigned clear_color=background) {
     hw::scene_prepare();
     auto encoder=at1HalBeginEncoding(g_device,nullptr);
     if(clear_target)clear(encoder,*SC.gen,clear_color);
-    if(const auto compute=hw::scene_encode(encoder,~0u,nullptr,nullptr)) {
-        at1HalComputePassEnd(compute);at1HalComputePassRelease(compute);
-    }
+    hw::scene_encode(encoder,~0u,nullptr);
     return encoder;
 }
 Pixels render(const std::vector<Recipe> &recipes) {
@@ -961,9 +957,7 @@ void map_ordered_feedback() {
             SC.gen->depth_owner->exact_float_view=false;
             world_color_copies=world_depth_copies=world_map_passes=0;
             measure_world=true;
-            if (const auto compute=hw::scene_encode(enc,~0u,nullptr,nullptr)) {
-                at1HalComputePassEnd(compute);at1HalComputePassRelease(compute);
-            }
+            hw::scene_encode(enc,~0u,nullptr);
             measure_world=false;
             if (ordered) {
                 need(!world_color_copies && !world_depth_copies,

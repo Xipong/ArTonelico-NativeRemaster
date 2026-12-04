@@ -114,8 +114,7 @@ hw::SceneTexture seal_selected(unsigned frame) {
 void seal_submit() {
     hw::scene_prepare();
     auto encoder=at1HalBeginEncoding(g_device,nullptr);
-    auto pass=hw::scene_encode(encoder,UINT32_MAX,nullptr,nullptr);
-    need(!pass,"unexpected open compute pass");
+    hw::scene_encode(encoder,UINT32_MAX,nullptr);
     auto commands=at1HalEncoderFinish(encoder,nullptr);
     at1HalSubmit(g_device,1,&commands);
     at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder);
@@ -221,13 +220,11 @@ void dense_scene_order() {
         };
         auto encoder=at1HalBeginEncoding(g_device,nullptr);
         if(multiple_frontiers) {
-            need(!hw::scene_encode(encoder,0,nullptr,nullptr),
-                 "first ordered frontier left a compute pass open");
-            need(!hw::scene_encode(encoder,1,nullptr,nullptr),
-                 "second ordered frontier left a compute pass open");
-            need(!hw::scene_encode(encoder,~0u,nullptr,nullptr),"final frontier left a compute pass open");
+            hw::scene_encode(encoder,0,nullptr);
+            hw::scene_encode(encoder,1,nullptr);
+            hw::scene_encode(encoder,~0u,nullptr);
         } else {
-            need(!hw::scene_encode(encoder,~0u,nullptr,nullptr),"reference scene left a compute pass open");
+            hw::scene_encode(encoder,~0u,nullptr);
         }
         finish(encoder);hw::scene_submitted();
         return seal_read(output);
@@ -259,7 +256,7 @@ void cached_texture_pixels() {
         at1HalCommandBufferRelease(cmd);at1HalEncoderRelease(enc);
     };
     auto enc=at1HalBeginEncoding(g_device,nullptr);
-    need(!hw::scene_encode(enc,~0u,nullptr,nullptr),"texture reuse left a pass open");
+    hw::scene_encode(enc,~0u,nullptr);
     finish(enc);hw::scene_submitted();
     const auto pixels=seal_read(output);
     constexpr auto stride=(pw+63)&~63u;

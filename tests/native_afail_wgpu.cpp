@@ -92,10 +92,7 @@ void run_afail(const char *output) {
     hw::scene_prepare();
     auto encoder = at1HalBeginEncoding(g_device, nullptr);
     for (unsigned i = 0; i < stamps.size(); ++i)
-        if (auto compute = hw::scene_encode(encoder, i, nullptr, nullptr)) {
-            at1HalComputePassEnd(compute);
-            at1HalComputePassRelease(compute);
-        }
+        hw::scene_encode(encoder, i, nullptr);
 
     constexpr std::size_t plane_bytes = w * h * sizeof(unsigned);
     const auto buf = make_buffer(plane_bytes * plane_count, At1HalBufferUsage_CopySrc | At1HalBufferUsage_CopyDst);

@@ -531,9 +531,9 @@ static void completion(Context &c) {
         const auto bytes=qd.count*sizeof(std::uint64_t);
         auto query=at1HalDeviceCreateQuerySet(c.device,&qd);require(query,"timestamp query");
         auto mapped=c.buffer(bytes,At1HalBufferUsage_CopyDst,At1HalMemory_Readback);
-        auto writes=AT1_HAL_PASS_TIMESTAMP_WRITES_INIT;writes.querySet=query;writes.beginningOfPassWriteIndex=0;writes.endOfPassWriteIndex=1;
-        auto pd=AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT;pd.timestampWrites=&writes;
-        auto e=c.encoder();auto pass=at1HalEncoderBeginComputePass(e,&pd);at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
+        auto e=c.encoder();
+        at1HalEncoderWriteTimestamp(e,query,0);
+        at1HalEncoderWriteTimestamp(e,query,1);
         if (c.encoder_timestamps) {
             at1HalEncoderWriteTimestamp(e,query,2);
             at1HalEncoderWriteTimestamp(e,query,3);
@@ -730,11 +730,14 @@ static void reader_publication(Context &c) {
             gd.layout = group_layout; gd.entryCount = entries.size(); gd.entries = entries.begin();
             const auto group = at1HalDeviceCreateBindGroup(device, &gd);
             require(group, "publication regression descriptors");
-            const auto pass = at1HalEncoderBeginComputePass(encoder, nullptr);
-            at1HalComputePassSetPipeline(pass, pipeline);
-            at1HalComputePassSetBindGroup(pass, 0, group, 0, nullptr);
-            at1HalComputePassDispatchWorkgroups(pass, 1, 1, 1);
-            at1HalComputePassEnd(pass); at1HalComputePassRelease(pass); at1HalBindGroupRelease(group);
+            At1HalComputeDispatch dispatch{};
+            dispatch.pipeline=pipeline;
+            dispatch.sets[0]={group,0,nullptr};
+            dispatch.workgroups[0]=1;
+            dispatch.workgroups[1]=1;
+            dispatch.workgroups[2]=1;
+            at1HalEncoderDispatch(encoder,&dispatch,1);
+              at1HalBindGroupRelease(group);
         }
     };
     const auto buffer_layout = [](unsigned binding, At1HalBufferBindingType type) {

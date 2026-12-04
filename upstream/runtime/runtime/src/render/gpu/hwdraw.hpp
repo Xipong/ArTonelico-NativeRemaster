@@ -331,10 +331,8 @@ bool scene_before(std::uint32_t command);
 // Borrow mutable native party parameters only during synchronous preparation.
 void scene_prepare(std::span<ScenePartyParam> params={});
 
-// Encode scene work before the specified canonical command; return the open
-// compute pass, if any, so submission keeps both operations in source order.
-At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto,
-                                    At1HalComputePass pass, At1HalBindGroup scene_data);
+// Encode scene work directly into the caller's ordered native command list.
+void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalBindGroup scene_data);
 void scene_submitted();
 
 extern bool g_memlog;

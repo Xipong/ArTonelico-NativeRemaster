@@ -89,7 +89,7 @@ void native_z_only_snapshot_order() {
         const auto before_copies=seal_copy_planes;
         const auto before_bytes=seal_copy_plane_bytes;
         count_seal_work=true;
-        if(auto pass=hw::scene_encode(encoder,~0u,nullptr,nullptr)){at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
+        hw::scene_encode(encoder,~0u,nullptr);
         count_seal_work=false;
 
         const auto commands=at1HalEncoderFinish(encoder,nullptr);
@@ -115,7 +115,7 @@ void native_z_only_snapshot_order() {
         const auto depth_encoder=at1HalBeginEncoding(g_device,nullptr);
         const auto color_copies=seal_copy_planes[0];
         count_seal_work=true;
-        if(auto pass=hw::scene_encode(depth_encoder,~0u,nullptr,nullptr)){at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
+        hw::scene_encode(depth_encoder,~0u,nullptr);
         count_seal_work=false;
         need(seal_copy_planes[0]==color_copies,"depth-only write must not snapshot destination RGBA");
 
@@ -561,7 +561,7 @@ void native_compose_without_snapshot_order() {
         const auto before_passes=render_passes;
         const auto before_copies=seal_copy_planes;
         count_seal_work=true;
-        if(auto pass=hw::scene_encode(encoder,~0u,nullptr,nullptr)){at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
+        hw::scene_encode(encoder,~0u,nullptr);
         count_seal_work=false;
 
         const auto commands=at1HalEncoderFinish(encoder,nullptr);

@@ -77,12 +77,12 @@ def main():
         print(resource_log.read_text(errors='replace'), file=sys.stderr)
         raise
     samples = {}
-    for case in ('split', 'grouped', 'debug'):
+    for case in ('dependent', 'grouped', 'debug'):
         times = {phase: [] for phase in ('record', 'finish', 'submit', 'total')}
         for round_index in range(args.rounds):
             label = f'{args.backend}-{case}-{round_index + 1}'
             argv = [str(binary), args.backend]
-            if case != 'split':
+            if case != 'dependent':
                 argv.append(case)
             with (out / f'{label}.csv').open('w') as data, (out / f'{label}.log').open('w') as log:
                 subprocess.run(argv, cwd=work, stdout=data, stderr=log, check=True)

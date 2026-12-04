@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[3]
 SOURCE = ROOT / 'tests/rendering/materials/native_pc_recording_bench.cpp'
 WRAPS = ('at1HalEncoderBeginRenderPass', 'at1HalSubmit', 'at1HalDeviceCreateTexture',
          'at1HalEncoderCopyTextureToTexture', 'at1HalQueueWriteRgba8MipChain',
-         'at1HalComputePassDispatchWorkgroups', 'at1HalRenderPassDrawWithState',
+         'at1HalEncoderDispatch', 'at1HalRenderPassDrawWithState',
          'at1HalRenderPassDrawIndirectWithState', 'at1HalRenderPassDrawIndirectCountWithState',
          'at1HalDeviceCreateRenderPipeline')
 

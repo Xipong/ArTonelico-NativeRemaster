@@ -134,25 +134,19 @@ int main(int argc, char **argv) {
         const auto record_start = Clock::now();
         auto enc = at1HalBeginEncoding(device, nullptr);
         at1HalEncoderClearBuffer(enc, buffers[0], 0, data_bytes);
-        At1HalComputePass pass{};
+        At1HalComputeDispatch dispatch{};
+        if (debug) at1HalEncoderInsertDebugMarker(enc,text("native compute sequence"));
         unsigned expected = 0, expected_checkpoint = 0;
         for (unsigned i = 0; i < steps; ++i) {
-            if (!pass) {
-                pass = at1HalEncoderBeginComputePass(enc, nullptr);
-                if (debug) at1HalComputePassInsertDebugMarker(pass, text("general encoder"));
-            }
             const bool double_delta = grouped && ((i / 7) & 1);
             const std::uint32_t offset = ((i / 2) & 1) * stride;
-            at1HalComputePassSetPipeline(pass, double_delta ? twice : pipeline);
-            at1HalComputePassSetBindGroup(pass, 0, groups[i & 1],
-                                              grouped ? 1 : 0, grouped ? &offset : nullptr);
-            at1HalComputePassDispatchWorkgroups(pass, words / 64, 1, 1);
+            dispatch.pipeline=double_delta ? twice : pipeline;
+            dispatch.sets[0]={groups[i & 1],grouped ? 1u : 0u,grouped ? &offset : nullptr};
+            dispatch.workgroups[0]=words / 64;
+            dispatch.workgroups[1]=1;
+            dispatch.workgroups[2]=1;
+            at1HalEncoderDispatch(enc,&dispatch,1);
             expected += grouped ? (offset ? 3 : 1) * (double_delta ? 2 : 1) : 1;
-            if (!grouped || i + 1 == checkpoint || i + 1 == steps) {
-                at1HalComputePassEnd(pass);
-                at1HalComputePassRelease(pass);
-                pass = nullptr;
-            }
             if (grouped && i + 1 == checkpoint) {
                 expected_checkpoint = expected;
                 at1HalEncoderCopyBufferToBuffer(enc, buffers[0], 0, readback, 0, data_bytes);

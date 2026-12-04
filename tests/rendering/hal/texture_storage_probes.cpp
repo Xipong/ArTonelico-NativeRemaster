@@ -93,14 +93,15 @@ int main(int argc, char **argv) try {
         const auto results = group(gpu, output_layout.get(), &result_entry, 1);
         const Owned<At1HalEncoder, at1HalEncoderRelease> encoder(at1HalBeginEncoding(gpu.device.get(), nullptr));
         require(bool(encoder), "begin texture fixture encoder");
-        const Owned<At1HalComputePass, at1HalComputePassRelease> pass(
-            at1HalEncoderBeginComputePass(encoder.get(), nullptr));
-        require(bool(pass), "begin texture fixture compute pass");
-        at1HalComputePassSetPipeline(pass.get(), pipeline.get());
-        at1HalComputePassSetBindGroup(pass.get(), 0, inputs.get(), 0, nullptr);
-        at1HalComputePassSetBindGroup(pass.get(), 1, results.get(), 0, nullptr);
-        at1HalComputePassDispatchWorkgroups(pass.get(), workgroups, 1, 1);
-        at1HalComputePassEnd(pass.get());
+        At1HalComputeDispatch dispatch{};
+        dispatch.pipeline=pipeline.get();
+        dispatch.sets[0]={inputs.get(),0,nullptr};
+        dispatch.sets[1]={results.get(),0,nullptr};
+        dispatch.workgroups[0]=workgroups;
+        dispatch.workgroups[1]=1;
+        dispatch.workgroups[2]=1;
+        at1HalEncoderDispatch(encoder.get(),&dispatch,1);
+
         at1HalEncoderCopyBufferToBuffer(encoder.get(), storage.get(), 0, readback.get(), 0, bytes);
         const auto producing = gpu.submit(encoder.get());
         gpu.read_buffer(readback.get(), bytes, result.data(), producing);

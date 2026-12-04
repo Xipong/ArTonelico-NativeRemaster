@@ -2303,8 +2303,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
     ++g_submits;
     const auto scene_begin=trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
     if(card_work) {
-        auto pass=hw::scene_encode(enc,~0u,nullptr,g_group);
-        if(pass) {at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
+        hw::scene_encode(enc,~0u,g_group);
     }
     for(const auto &command:g_commands) {
         ++g_dispatches[command.pipeline];

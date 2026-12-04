@@ -174,7 +174,7 @@ def main():
              'at1HalDeviceGetLimits', 'at1HalDeviceHasFeature',
              'at1HalDeviceCreateBuffer', 'at1HalEncoderCopyBufferToBuffer', 'at1HalEncoderCopyTextureToBuffer',
              'at1HalQueueWriteRgba8MipChain',
-             'at1HalComputePassDispatchWorkgroups', 'at1HalRenderPassDrawWithState',
+             'at1HalEncoderDispatch', 'at1HalRenderPassDrawWithState',
              'at1HalRenderPassDrawIndirectWithState', 'at1HalRenderPassDrawIndirectCountWithState',
              'at1HalDeviceCreateRenderPipeline','at1HalCreateRasterMaterial')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],

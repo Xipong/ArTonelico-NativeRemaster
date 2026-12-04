@@ -188,12 +188,10 @@ extern "C" At1HalRenderPipeline __wrap_at1HalCreateRasterMaterial(At1HalRenderPi
     else pc_qmap_raster_pipelines.erase(material);
     return material;
 }
-extern "C" void __real_at1HalComputePassDispatchWorkgroups(At1HalComputePass,
-        std::uint32_t,std::uint32_t,std::uint32_t);
-extern "C" void __wrap_at1HalComputePassDispatchWorkgroups(At1HalComputePass pass,
-        std::uint32_t x,std::uint32_t y,std::uint32_t z) {
-    world_compute_dispatches+=measure_world;
-    __real_at1HalComputePassDispatchWorkgroups(pass,x,y,z);
+extern "C" void __real_at1HalEncoderDispatch(At1HalEncoder,const At1HalComputeDispatch *,std::size_t);
+extern "C" void __wrap_at1HalEncoderDispatch(At1HalEncoder encoder,const At1HalComputeDispatch *dispatches,std::size_t count) {
+    if(measure_world)world_compute_dispatches+=count;
+    __real_at1HalEncoderDispatch(encoder,dispatches,count);
 }
 extern "C" At1HalBool __real_at1HalQueueWriteRgba8MipChain(At1HalDevice,At1HalTexture,std::uint32_t,const At1HalRgba8MipData *);
 extern "C" At1HalBool __wrap_at1HalQueueWriteRgba8MipChain(At1HalDevice queue,At1HalTexture texture,
@@ -393,9 +391,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
     const auto submitted=[&] {
         hw::scene_prepare();
         const auto encoder=at1HalBeginEncoding(g_device,nullptr);
-        if(const auto compute=hw::scene_encode(encoder,~0u,nullptr,nullptr)) {
-            at1HalComputePassEnd(compute);at1HalComputePassRelease(compute);
-        }
+        hw::scene_encode(encoder,~0u,nullptr);
         return read(encoder,*SC.gen);
     };
     const auto replayed=[&](const WorldInstance &node) {
@@ -658,11 +654,14 @@ void partial_replay_snapshot_pixels() {
         };
         copy(source->color,shadow.texture);
         copy(source->depth_owner->integer,scratch->depth_owner->snapshot);
-        const auto pass=at1HalEncoderBeginComputePass(encoder,nullptr);
-        at1HalComputePassSetPipeline(pass,pipeline);
-        at1HalComputePassSetBindGroup(pass,0,group,0,nullptr);
-        at1HalComputePassDispatchWorkgroups(pass,1,1,1);
-        at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
+        At1HalComputeDispatch dispatch{};
+        dispatch.pipeline=pipeline;
+        dispatch.sets[0]={group,0,nullptr};
+        dispatch.workgroups[0]=1;
+        dispatch.workgroups[1]=1;
+        dispatch.workgroups[2]=1;
+        at1HalEncoderDispatch(encoder,&dispatch,1);
+
         const auto commands=at1HalEncoderFinish(encoder,nullptr);
         need(commands && at1HalSubmit(g_device,1,&commands),"submit partial replay and readback");
         at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
@@ -736,9 +735,7 @@ fn pack(x: vec4f) -> u32 {
     const auto record=[&](At1HalEncoder encoder,Gen &target,At1HalTextureView frozen) {
         auto &copy=push_op(LOp::Copy,&target);
         copy.rect[2]=2;copy.rect[3]=1;
-        if (const auto pass=scene_encode(encoder,~0u,nullptr,nullptr)) {
-            at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
-        }
+        scene_encode(encoder,~0u,nullptr);
         const auto *shadow=scene_shadow(target,false);
         need(shadow,"destination copied by scene recording");
         const auto read=gpu::make_buffer(3*sizeof(unsigned),At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc);
@@ -751,11 +748,14 @@ fn pack(x: vec4f) -> u32 {
         auto group_desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
         group_desc.layout=layout;group_desc.entryCount=4;group_desc.entries=entries;
         const auto group=at1HalDeviceCreateBindGroup(g_device,&group_desc);
-        const auto pass=at1HalEncoderBeginComputePass(encoder,nullptr);
-        at1HalComputePassSetPipeline(pass,pipeline);
-        at1HalComputePassSetBindGroup(pass,0,group,0,nullptr);
-        at1HalComputePassDispatchWorkgroups(pass,1,1,1);
-        at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
+        At1HalComputeDispatch dispatch{};
+        dispatch.pipeline=pipeline;
+        dispatch.sets[0]={group,0,nullptr};
+        dispatch.workgroups[0]=1;
+        dispatch.workgroups[1]=1;
+        dispatch.workgroups[2]=1;
+        at1HalEncoderDispatch(encoder,&dispatch,1);
+
         at1HalBindGroupRelease(group);
         return read;
     };
@@ -1116,9 +1116,7 @@ void scene_fork_liveness_fixture() {
         scene_submitted();
     };
     const auto encode=[](At1HalEncoder encoder,unsigned upto=~0u) {
-        if(auto pass=scene_encode(encoder,upto,nullptr,nullptr)) {
-            at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
-        }
+        scene_encode(encoder,upto,nullptr);
     };
     const auto select=[](unsigned picture) {
         need(scene_picture({fixture_color,width,height,picture},true).width==width,"select fork source");
@@ -1393,10 +1391,7 @@ void scene_fork_recycled_color_fixture() {
     const auto finish=[&] {
         scene_prepare({});
         const auto encoder=at1HalBeginEncoding(g_device,nullptr);
-        if (const auto pass=scene_encode(encoder,~0u,nullptr,nullptr)) {
-            at1HalComputePassEnd(pass);
-            at1HalComputePassRelease(pass);
-        }
+        scene_encode(encoder,~0u,nullptr);
         submit(encoder);
     };
 

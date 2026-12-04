@@ -383,9 +383,7 @@ At1HalQuerySet at1HalDeviceCreateQuerySet(At1HalDevice, const At1HalQuerySetDesc
     return nullptr;
 }
 void at1HalQueueWriteBuffer(At1HalDevice, At1HalBuffer, std::uint64_t, const void *, std::size_t) {}
-void at1HalBufferMapAsync(At1HalBuffer, At1HalMapMode, std::size_t, std::size_t, At1HalBufferMapCallbackInfo) { std::abort(); }
-void at1HalBufferUnmap(At1HalBuffer) { std::abort(); }
-const void *at1HalBufferGetConstMappedRange(At1HalBuffer, std::size_t, std::size_t) { std::abort(); }
+At1HalBool at1HalBufferInvalidate(At1HalBuffer, std::uint64_t, std::uint64_t) { std::abort(); }
 At1HalBool at1HalDevicePoll(At1HalDevice, At1HalBool, const At1HalSubmissionIndex *) { return true; }
 float at1HalQueueGetTimestampPeriod(At1HalDevice) { return 1.0f; }
 }
