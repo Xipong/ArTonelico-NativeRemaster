@@ -83,7 +83,7 @@ def build(ref, data, args, work, bench, boundary):
     sdk = args.sdk
     compiler = shlex.split(args.cxx)
     lib = sdk / ('lib/libat1_vulkan_hal.dll.a' if windows else 'lib/libat1_vulkan_hal.so')
-    flags = ['-std=c++20', '-DPS2_GPU', '-O2', '-DNDEBUG', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections',
+    flags = ['-std=c++20', '-DPS2_GPU', '-DAT1_NATIVE_VULKAN_WITH_RENDERER', '-O2', '-DNDEBUG', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections',
              *['-I' + path(p) for p in (runtime / 'src', runtime / 'include', engine / 'include',
                                        bound / 'native', sdk / 'include')]]
     env = clean_env()
@@ -206,10 +206,6 @@ def main():
 
     bench = PROGRAM.read_bytes()
     boundary = (ROOT / 'tests/native_vulkan_boundaries.cpp').read_bytes()
-    assert boundary.count(b'frame_count(){return 0;}') == 1
-    boundary = (b'#define AT1_NATIVE_VULKAN_WITH_RENDERER\n#include <cstdint>\nextern std::uint64_t benchmark_source_id;\n' +
-                boundary.replace(b'frame_count(){return 0;}', b'frame_count(){return benchmark_source_id;}') +
-                b'\nnamespace ps2 { unsigned video_options(){return 0;} namespace hitch { double thread_cpu_ms(){return 0;} } }\n')
     report: dict[str, Any] = dict(revisions=revisions, platform=args.platform, backend=args.backend, settings=SETTINGS,
                   software_requested=args.software_vulkan, warmup_batches=args.warmup, timed_batches=args.samples,
                   benchmark_sha256=sha(bench), runner_sha256=sha(Path(__file__).read_bytes()),

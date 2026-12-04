@@ -195,7 +195,7 @@ void prove_adapter(std::string_view backend) {
 } // namespace
 
 // Fixture host boundaries use this without running the scheduler.
-std::uint64_t benchmark_source_id = 0;
+namespace fixture { extern std::uint64_t source_frame; }
 
 int main(int argc, char **argv) try {
     need(argc == 5, "expected backend workload warmup_batches timed_batches");
@@ -218,7 +218,7 @@ int main(int argc, char **argv) try {
     for (U i = 0; i < texture_count; ++i) upload(first_texture + 2 * i, textures[i]);
     wait_idle();
     hw::SceneTexture seal;
-    const auto render = [&](U phase) { seal = frame(phase, stream, ++benchmark_source_id); };
+    const auto render = [&](U phase) { seal = frame(phase, stream, ++fixture::source_frame); };
     // Preflight boundary/texture oracle; then warm all eight input phases.
     render(0);
     fence();

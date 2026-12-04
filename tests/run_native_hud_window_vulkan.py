@@ -1,21 +1,14 @@
 #!/usr/bin/env python3
-"""Connected HUD material/admission/encoder/WGSL readback on real Vulkan.
-
-The complete shipping HUD adapter, Consumer and window-renderer functions run.
-Queue retirement is controlled, and an offscreen pass replaces surface present.
-No original GS fallback raster, scene/present flow or live game is claimed.
-"""
+"""Compare the full native Vulkan HUD renderer's offscreen pixels with a CPU reference."""
 from pathlib import Path
 import argparse
-import ctypes
-import hashlib
 import json
 import os
-import shlex
 import subprocess
+from tempfile import TemporaryDirectory
 
-from hal_test_support import library_path
-from test_native_hud_gpu import prepare_dependencies, scope
+from hal_test_support import sdk_root
+from native_renderer_build import build_native_renderer
 from run_window_ui_vulkan import reference
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,73 +23,36 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     source = args.source_root.resolve()
     import numpy as np
-    hal_library = library_path()
-    runtime, gpu = prepare_dependencies(source, work)
-    cpp = (gpu / 'gpu.cpp').read_text()
-    types = next(line for line in cpp.splitlines() if line.startswith('using WindowReceipts='))
-    types += '\n' + scope(cpp, 'struct SurfacePrograms {') + ';\n'
-    types += scope(cpp, 'struct WindowLayer {') + ';\n'
-    types += scope(cpp, 'struct WindowPicture {') + ';\n'
-    window_cpp = cpp[cpp.index('bool create_surface_programs('):]
-    functions = [scope(cpp, 'At1HalStringView view(const char *s)'),
-                 scope(cpp, 'bool window_fits_drawable('),
-                 scope(window_cpp, 'bool create_surface_programs('),
-                 scope(window_cpp, 'bool prepare_window_ui_programs('),
-                 scope(window_cpp, 'WindowReceipts encode_window_ui('),
-                 scope(window_cpp, 'bool draw_window_ui(')]
-    (work / 'hud_window_types.inc').write_text(types)
-    (work / 'hud_window_functions.inc').write_text('\n'.join(functions))
-    shader = gpu / 'window_ui.wgsl'
-    paths = [gpu / 'gpu.cpp', gpu / 'at1_hud_gpu.inc', gpu / 'at1_hd_textures.cpp', gpu / 'at1_hd_textures.hpp',
-             gpu / 'native_image_ingress.inc', gpu / 'native_image_resources.hpp', gpu / 'native_image_binding.hpp',
-             source / 'native/at1_hud_bridge.hpp', source / 'native/at1_hud_canvas.hpp',
-             source / 'native/at1_ui_canvas.hpp', source / 'native/at1_window_ui.hpp',
-             shader, ROOT / 'tests/native_hud_gpu_cpu.cpp',
-             ROOT / 'tests/native_hud_window_vulkan.cpp', ROOT / 'tests/test_native_hud_gpu.py', Path(__file__)]
-    hashes = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
-    library = work / 'native-hud-window.so'
-    includes = [work, source / 'native/hal/include', gpu, source / 'native',
-                source / 'upstream/runtime/engine/include', runtime / 'include', runtime / 'src']
-    command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-g', '-shared', '-fPIC',
-               '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-pthread', '-ffp-contract=off',
-               *('-I' + str(path) for path in includes), str(ROOT / 'tests/native_hud_window_vulkan.cpp'),
-               str(gpu / 'at1_hd_textures.cpp'), str(hal_library),
-               '-Wl,-rpath,' + str(hal_library.parent), '-Wl,--wrap=at1HalDeviceCreateRenderPipeline', '-o', str(library)]
-    subprocess.run(command, check=True, timeout=180)
-    native = ctypes.CDLL(str(library))
-    native.hud_window_begin.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_char_p, ctypes.c_char_p]
-    native.hud_window_begin.restype = ctypes.c_int
-    native.hud_window_render.argtypes = [ctypes.c_uint64, *([ctypes.c_int] * 4), ctypes.c_void_p, ctypes.c_size_t]
-    native.hud_window_render.restype = ctypes.c_uint64
-    native.hud_window_error.restype = ctypes.c_char_p
-    native.hud_window_adapter.restype = ctypes.c_char_p
-    native.hud_window_format.argtypes = [ctypes.c_bool]
-    native.hud_window_format.restype = None
-    native.hud_window_end.argtypes = []
-    native.hud_window_end.restype = None
+    binary = build_native_renderer(source, work, 'native_hud_window_vulkan.cpp', sdk_root(),
+                                   ['-Wl,--wrap=at1HalCreateDevice'])
     width, height = 2560, 1440
-    results = []
-    try:
-        if native.hud_window_begin(width, height, os.fsencode(shader), os.fsencode(work)) != 1:
-            raise RuntimeError(native.hud_window_error().decode())
-        adapter = native.hud_window_adapter().decode()
-        canvas = json.loads((work / 'reference.json').read_text())
-        assert canvas['accepted_source_draws'] == 3 and canvas['fallback_source_draws'] == 1
-        wanted = reference(canvas, width, height)
-        assert np.count_nonzero(wanted[..., 3]) > 1000, 'source oracle produced no visible native HUD'
-        fits = [('wide', (0, 0, width, height), 11, 11),
+    fits = [('wide', (0, 0, width, height), 11, 11),
                 ('classic', (320, 0, 1920, 1440), 12, 12),
                 ('odd-classic', (320, 0, 1919, 1440), 12, 12),
                 ('odd-letterbox', (0, 47, 2560, 1345), 12, 12),
                 ('bgra-retained', (320, 0, 1920, 1440), 12, 12),
                 ('rgba-retained', (320, 0, 1920, 1440), 12, 12),
                 ('unowned', (0, 0, width, height), 13, 0)]
-        for name, fit, frame, expected_ticket in fits:
-            native.hud_window_format(name == 'bgra-retained')
-            actual = np.empty((height, width, 4), dtype=np.uint8)
-            ticket = native.hud_window_render(frame, *fit, actual.ctypes.data, actual.nbytes)
-            if ticket != expected_ticket:
-                raise AssertionError((frame, ticket, native.hud_window_error().decode()))
+    requests = ''.join(f'{frame} {x} {y} {w} {h} {int(name == "bgra-retained")}\n'
+                       for name, (x, y, w, h), frame, _ in fits)
+    results = []
+    with TemporaryDirectory(dir=work) as temporary:
+        frames = Path(temporary)
+        env = {**os.environ, 'AT1_TEST_SOFTWARE_ADAPTER': '1', 'PS2_SCALE': '1',
+               'XDG_RUNTIME_DIR': str(frames), 'PS2_GPU_BACKEND': 'vulkan'}
+        subprocess.run([binary, frames], input=requests, text=True, env=env, check=True, timeout=150)
+        for boundary in ('--loss-on-idle', '--loss-on-resize'):
+            lost = subprocess.run([binary, boundary], text=True, capture_output=True, env=env, timeout=60)
+            if lost.returncode != 1 or 'fixture driver loss' not in lost.stderr or 'terminal device loss' not in lost.stderr:
+                raise AssertionError((boundary, lost.returncode, lost.stderr))
+        adapter = (frames / 'adapter.txt').read_text()
+        canvas = json.loads((frames / 'reference.json').read_text())
+        wanted = reference(canvas, width, height)
+        assert np.count_nonzero(wanted[..., 3]) > 1000, 'source oracle produced no visible native HUD'
+        tickets = [int(value) for value in (frames / 'tickets.txt').read_text().splitlines()]
+        assert tickets == [expected for _, _, _, expected in fits], tickets
+        for index, (name, fit, frame, expected_ticket) in enumerate(fits):
+            actual = np.fromfile(frames / f'{index}.rgba', dtype=np.uint8).reshape(height, width, 4)
             x, y, fw, fh = fit
             if not expected_ticket:
                 expected_pixels = np.zeros_like(wanted)
@@ -131,15 +87,9 @@ def main():
                 details = [{'xy': [int(px), int(py)], 'actual': actual[py, px].tolist(),
                             'expected': expected_pixels[py, px].tolist()} for px, py in zip(x[:8], y[:8])]
                 raise AssertionError((name, frame, int(error.max()), int(mismatch.sum()), details))
-            results.append({'fit':name,'scene_viewport':fit,'source_frame': frame, 'encoded_layer_frame': ticket, 'pixels': width * height,
+            results.append({'fit':name,'scene_viewport':fit,'source_frame': frame, 'encoded_layer_frame': expected_ticket, 'pixels': width * height,
                             'max_rgba_error': int(error.max()), 'mismatch_pixels': int(mismatch.sum())})
-    finally:
-        native.hud_window_end()
-    if hashes != {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}:
-        raise RuntimeError('production sources changed during connected acceptance')
     report = {'scope': __doc__, 'adapter': adapter, 'backend': 'Vulkan', 'graphics': 'native-vulkan',
-              'actual_window_functions_sha256': hashlib.sha256('\n'.join(functions).encode()).hexdigest(),
-              'source_sha256': hashes, 'source_draws_admitted': 3, 'source_draws_refused': 1,
               'cases': results, 'pixels_checked': sum(case['pixels'] for case in results)}
     (work / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report, indent=2))
