@@ -83,6 +83,36 @@ int main() {
     assert(restored_text == text && restored_numbers == numbers && restored_queue == queue);
     assert(restored_packets == packets);
 
+    // Old checkpoints encode string keys as a 32-bit length followed by bytes.
+    // A bad second record must leave the live IOP library table intact.
+    const std::vector<std::uint8_t> library_bytes{
+        2,0,0,0, 1,0,0,0,'a',17,0,0,0, 1,0,0,0,'b',23,0,0,0};
+    std::map<std::string, std::uint32_t> libraries{{"a",17}, {"b",23}};
+    Writer library_writer;
+    library_writer.map(libraries);
+    assert(library_writer.out == library_bytes);
+    libraries.clear();
+    Reader library_reader(library_bytes.data(), library_bytes.size());
+    library_reader.map(libraries);
+    assert(libraries.at("a") == 17 && libraries.at("b") == 23);
+    libraries = {{"live", 42}};
+    const auto live_libraries = libraries;
+    Reader short_library(library_bytes.data(), library_bytes.size() - 1);
+    truncated([&] { short_library.map(libraries); });
+    assert(libraries == live_libraries);
+    auto duplicate = library_bytes;
+    duplicate[17] = 'a';
+    Reader duplicate_library(duplicate.data(), duplicate.size());
+    try { duplicate_library.map(libraries); assert(false); } catch (const std::runtime_error &) {}
+    assert(libraries == live_libraries);
+
+    // Duplicate heap addresses in a checkpoint cannot replace a live allocation set.
+    std::set<std::uint32_t> allocations{99};
+    const std::vector<std::uint8_t> duplicate_addresses{2,0,0,0, 8,0,0,0, 8,0,0,0};
+    Reader duplicate_heap(duplicate_addresses.data(), duplicate_addresses.size());
+    try { duplicate_heap.set(allocations); assert(false); } catch (const std::runtime_error &) {}
+    assert(allocations == std::set<std::uint32_t>{99});
+
     Reader empty(nullptr, 0);
     empty.bytes(nullptr, 0);
     std::uint8_t byte{};

@@ -26,6 +26,7 @@ struct File {
     bool in_memory = false;
 };
 
+constexpr int kFirstFile = 3, kFileLimit = 64;
 std::map<int, File> g_files;
 
 // The drivers that games' modules add with AddDrv (ioman 1.4, the iomanX layout: an iop_device_t with the name at +0 and the ops table
@@ -75,7 +76,7 @@ char disc_region() {
 }
 
 int allocate() {
-    for (int fd = 3; fd < 64; ++fd)
+    for (int fd = kFirstFile; fd < kFileLimit; ++fd)
         if (!g_files.count(fd)) return fd;
     return kTooMany;
 }
@@ -345,50 +346,18 @@ namespace ps2::iop::io {
 
 void state(ps2::state::Stream &s) {
     s.tag("iopio");
-    if (s.saving()) {
-        s.map(g_files, [&s](File &f) {
-            s.pod(f.entry.sector);
-            s.pod(f.entry.size);
-            s.pod(f.position);
-            s.vec(f.memory);
-            s.pod(f.in_memory);
-        });
-        return;
-    }
-
-    // Preserve the existing on-disk layout, but never publish a partially read
-    // descriptor table. ROM reads trust size/position when indexing memory.
-    // Read the bool as a byte so malformed representations cannot cause UB.
-    static_assert(sizeof(bool) == sizeof(std::uint8_t));
-    std::map<int, File> restored;
-    const auto count = s.count(0);
-    if (count > 61) throw std::runtime_error("invalid iopio descriptor count");
-    for (std::uint32_t i = 0; i < count; ++i) {
-        int fd = 0;
-        s.pod(fd);
-        if (fd < 3 || fd >= 64 || restored.count(fd))
-            throw std::runtime_error("invalid iopio descriptor");
-        File f;
+    s.keyed_map(g_files, [&s](int fd, File &f) {
+        if (fd < kFirstFile || fd >= kFileLimit) throw std::runtime_error("invalid iopio descriptor");
         s.pod(f.entry.sector);
         s.pod(f.entry.size);
         s.pod(f.position);
-        const auto memory_size = s.count(0);
-        // Only ROMVER is currently memory-backed (15 bytes, including '\n').
-        // Leave room for other small ROM files without allowing corrupt states to allocate GB.
-        if (memory_size > 65536 || memory_size > f.entry.size)
-            throw std::runtime_error("invalid iopio memory size");
-        f.memory.resize(memory_size);
-        s.bytes(f.memory.data(), memory_size);
-        std::uint8_t in_memory = 0;
-        s.pod(in_memory);
-        if (in_memory > 1 || f.position > f.entry.size ||
-            (in_memory ? memory_size != f.entry.size : memory_size != 0))
+        // ROMVER is memory-backed. Bound the payload before allocating it.
+        s.bounded_vec(f.memory, std::min<std::uint32_t>(65536, f.entry.size));
+        s.pod(f.in_memory);
+        if (f.position > f.entry.size || f.memory.size() != (f.in_memory ? f.entry.size : 0))
             throw std::runtime_error("invalid iopio file bounds");
-        f.in_memory = in_memory != 0;
-        if (!f.in_memory) f.entry = disc::restore_file(f.entry);
-        restored.emplace(fd, std::move(f));
-    }
-    g_files.swap(restored);
+        if (s.loading() && !f.in_memory) f.entry = disc::restore_file(f.entry);
+    }, kFileLimit - kFirstFile);
 }
 
 }
