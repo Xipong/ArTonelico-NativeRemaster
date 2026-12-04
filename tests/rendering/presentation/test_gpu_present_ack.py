@@ -64,7 +64,7 @@ def presentation_scopes(source: str) -> str:
     At1HalEncoder enc = reinterpret_cast<At1HalEncoder>(11);
     g_encoded_window_receipts=present_view ? encode_picture(enc,present_view,g_picture,post::g_blit) : WindowReceipts{};
     ''' + handover + ''' else {
-        At1HalCommandBuffer cmd = at1HalEncoderFinish(enc, nullptr);
+        At1HalCommandBuffer cmd = at1HalEncoderFinish(enc);
         g_live_submissions.submit(cmd,"source",present_frame,0,motion_seal);
         at1HalCommandBufferRelease(cmd);
         at1HalEncoderRelease(enc);
