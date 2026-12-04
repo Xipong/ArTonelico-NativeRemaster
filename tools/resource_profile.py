@@ -21,7 +21,7 @@ MAX_ASSETS = 65536
 RAM_BYTES = 32 << 20
 BUILD_INPUTS = (
     'native/at1_resource_manifest.hpp', 'tools/build_native_resources.py',
-    'native/at1_resource_identity.hpp', 'native/at1_resource_provider.hpp', 'native/at1_resource_package.hpp', 'native/at1_resource_package.cpp', 'native/at1_resource_file.hpp', 'native/at1_resource_file.cpp',
+    'native/at1_resource_identity.hpp', 'native/at1_resource_package.hpp', 'native/at1_resource_package.cpp', 'native/at1_resource_file.hpp', 'native/at1_resource_file.cpp',
     'tools/artonelico_resources.py', 'tools/at1_lzr.py', 'tools/asset_registry.py', 'tools/at1_tim2.py',
     'tools/resource_profile.py', 'tools/game_source_bindings.py',
     'tools/instrument_scene_units.py', 'tools/instrument_field_rooms.py', 'tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py',

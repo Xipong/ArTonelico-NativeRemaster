@@ -2,7 +2,6 @@
 #include "ps2/cpu.hpp"
 #include "at1_resource_manifest.hpp"
 #include "at1_resource_identity.hpp"
-#include "at1_resource_provider.hpp"
 #include "at1_resource_package.hpp"
 #include <array>
 #include <cstdint>

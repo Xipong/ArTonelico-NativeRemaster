@@ -49,7 +49,7 @@ int main(int argc,char**argv) {
    std::vector<std::uint8_t> bytes;bool read=false;
    try{bytes=read_package_file(root/c.name,binding);read=true;}catch(const std::exception&){}
    assert(read==c.readable);
-   if(read) {Package p;std::string error;assert(p.load_owned(std::move(bytes),error,binding)==c.admitted);}
+   if(read) {Package p;std::string error;assert(p.load(std::move(bytes),error,binding)==c.admitted);}
  }
  for(auto size:{0u,127u,kMaximumResourceBytes+1}) {
    auto invalid=binding;invalid.blob_bytes=size;bool refused=false;
@@ -58,7 +58,7 @@ int main(int argc,char**argv) {
  }
  auto snapshot=read_package_file(root/"good.at1res",binding);
  {std::ofstream out(root/"good.at1res",std::ios::binary|std::ios::trunc);out<<"changed";}
- Package p;std::string error;assert(p.load_owned(std::move(snapshot),error,binding));
+ Package p;std::string error;assert(p.load(std::move(snapshot),error,binding));
 }
 '''.replace('BINDING',binding).replace('CASES',cases)
     # Explicit array avoids initializer-list deduction from aggregate literals.

@@ -153,7 +153,7 @@ SLICE_NATIVE_SOURCES = {
     'at1_field_movement.hpp', 'at1_field_movement_source.hpp', 'at1_field_volumes.hpp',
     'at1_resource_manifest.hpp', 'at1_event_script.hpp', 'at1_event_script.cpp', 'at1_event_executor.cpp', 'at1_event_state.hpp',
     'at1_archive_io.hpp', 'at1_archive_io.cpp',
-    'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp',
+    'at1_resource_identity.hpp', 'at1_resource_package.hpp',
     'at1_resource_package.cpp', 'at1_resource_file.hpp', 'at1_resource_file.cpp', 'at1_event_vm.hpp',
     'at1_item_effects.hpp', 'at1_scene_registry.hpp', 'at1_scene_capture.hpp', 'at1_display_resources.hpp', 'at1_surface_resources.hpp', 'at1_native_capture.hpp', 'at1_backdrop_layout.hpp',
     'at1_hse_owner_epoch.hpp', 'at1_hse_timeline.hpp', 'at1_actor_projection.hpp', 'at1_model_sha256.hpp',

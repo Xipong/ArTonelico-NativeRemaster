@@ -122,7 +122,7 @@ void published_source_key(const std::filesystem::path &directory) {
 }
 void direct_color(const std::filesystem::path &directory) {
     const auto &test=source_cases[0];Package package;Session session;std::string error;
-    check(package.load_owned(read(directory/test.file),error,test.binding),"owned package load failed");
+    check(package.load(read(directory/test.file),error,test.binding),"owned package load failed");
     const auto catalog=package.source_catalog();
     check(catalog && catalog->assets.size()==package.assets().size(),"admitted catalog lost assets");
     check(session.configure(directory/test.file,kElfSha256,error,test.binding),"direct color session failed");bind();
@@ -167,7 +167,7 @@ void direct_color(const std::filesystem::path &directory) {
         std::cout<<"DIRECT_COLOR psm="<<format<<" source_key=exact public_filename="<<(format==0?"supported":"unsupported")<<'\n';
     }
     auto bad=read(directory/test.file);bad.back()^=1;
-    check(!package.load_owned(std::move(bad),error,test.binding) && !package.ready() && !package.source_catalog(),
+    check(!package.load(std::move(bad),error,test.binding) && !package.ready() && !package.source_catalog(),
           "failed package admission retained a catalog");
     check(catalog->assets[0].tim2.size()>64,"retained package snapshot was mutated by reload");
     std::cout<<"DIRECT_COLOR_SOURCE PASS checks="<<checks<<" gpu=NOT_RUN\n";

@@ -426,7 +426,7 @@ class ExportTests(unittest.TestCase):
         # SOURCE/PLAYER admission, including self-consistently removed hints.
         owners = {'at1_audio_codec.hpp': 'audio', 'at1_surface_resources.hpp': 'resource',
                   'at1_resource_package.cpp': 'resource', 'at1_resource_file.hpp': 'resource',
-                  'at1_resource_file.cpp': 'resource', 'at1_resource_provider.hpp': 'resource'}
+                  'at1_resource_file.cpp': 'resource'}
         for source in (False, True):
             self.call(source=source)
             for name, mode in owners.items():
