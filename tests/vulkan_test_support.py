@@ -55,5 +55,5 @@ def painter_sources(obj):
     shaders.write_text('\n'.join(f'extern const char {sym}[]=R"PCSCENE({(G/name).read_text()})PCSCENE";' for sym,name in symbols))
     sources = [bounds, shaders]
     sources += [G/(name+'.cpp') for name in ('hwdraw','at1_hd_textures')]
-    sources += [R.parent/'engine'/name for name in ('scene_motion.cpp', 'wgpu_scene_playback.cpp', 'motion_presenter.cpp')]
+    sources += [R.parent/'engine'/name for name in ('visual_scene.cpp',)]
     return sources

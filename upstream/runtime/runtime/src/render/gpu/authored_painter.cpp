@@ -11,9 +11,9 @@ bool authored_scene_init(At1HalDevice device,At1HalQueue queue) {
     return authored_renderer.init(device,queue,::at1::wgpu_scene::NearDepth::large,
         ::at1::wgpu_scene::Interpolation::enabled);
 }
-::at1::wgpu_scene::EffectRenderer &scene_motion_renderer() noexcept { return authored_renderer; }
+::at1::wgpu_scene::EffectRenderer &visual_effect_renderer() noexcept { return authored_renderer; }
 void authored_scene_device_reset() {
-    scene_motion_capture(false);
+    scene_visual_capture(false);
     authored_renderer.reset();
 }
 

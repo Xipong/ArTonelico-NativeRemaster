@@ -12,7 +12,7 @@
 #include <span>
 #include <type_traits>
 #include <vector>
-#include "at1/motion_presenter.hpp"
+#include "at1/visual_scene.hpp"
 #include "at1_hud_source.hpp"
 #include "at1_native_capture.hpp"
 #include "at1_scene_source.hpp"
@@ -297,21 +297,18 @@ SceneAttachment scene_attachment_for_color(std::uint64_t color_resource);
 bool authored_scene_init(At1HalDevice device,At1HalQueue queue);
 void authored_scene_device_reset();
 bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_author::Group &group);
-::at1::wgpu_scene::EffectRenderer &scene_motion_renderer() noexcept;
-struct SceneMotionFrame {
+::at1::wgpu_scene::EffectRenderer &visual_effect_renderer() noexcept;
+struct VisualPublication {
     std::uint64_t picture{}, layout{}, continuity{};
-    ::at1::wgpu_scene::HeldSceneTarget::Lease target;
-    ::at1::effect_author::Group group;
-    std::vector<::at1::wgpu_scene::AuthoredPart> parts;
-    ::at1::wgpu_scene::MotionScene::Lease scene;
-    std::uint64_t held_world_source{}; // last tick in the contiguous confirmed hold of the previous world's color
+    ::at1::wgpu_scene::VisualTarget::Lease target;
+    ::at1::wgpu_scene::VisualScene::Lease scene;
 };
 // Render owner only. Capture never changes canonical draw admission, and
 // defaults to off. A seal is consumable once, after its command is recorded.
-void scene_motion_capture(bool enabled) noexcept;
-bool scene_motion_capturing() noexcept;
-void scene_motion_audit(std::uint64_t picture) noexcept;
-[[nodiscard]] std::optional<SceneMotionFrame> take_scene_motion(std::uint64_t picture,std::uint64_t layout) noexcept;
+void scene_visual_capture(bool enabled) noexcept;
+bool scene_visual_capturing() noexcept;
+void scene_visual_audit(std::uint64_t picture) noexcept;
+[[nodiscard]] std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout) noexcept;
 // This is the encoder callback width, not the per-submit admission limit.
 // The consumer hands over only a contiguous run with the same callback,
 // target generation and canonical command position. The callback owns pass
