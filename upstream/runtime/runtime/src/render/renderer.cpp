@@ -324,10 +324,10 @@ bool submit_world_work(authored_scene::transport::WorkStream<Capacity,Work> &str
             try {
                 auto &out=queue::render();
                 if(deferred) {
-                    deferred->receipt=out.defer_post(queue::kWorldScene,0,kind,&ticket,sizeof ticket);
+                    deferred->receipt=out.defer_post({queue::kWorldScene, 0, kind, ticket});
                     return deferred->receipt!=0;
                 }
-                out.post(queue::kWorldScene,0,kind,&ticket,sizeof ticket);
+                out.post({queue::kWorldScene, 0, kind, ticket});
                 return true;
             } catch (...) { return false; }
         },deferred ? &deferred->item : nullptr);
@@ -730,7 +730,7 @@ bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue
     auto request=std::make_shared<WorldUvReadback>();
     request->values=values;request->result=result;
     const auto pointer=reinterpret_cast<std::uintptr_t>(request.get());
-    queue::post_boundary(queue::kWorldUvResolve,0,0,&pointer,sizeof pointer);
+    queue::render().post_boundary({queue::kWorldUvResolve, 0, 0, pointer});
     for (auto done=request->done.load(std::memory_order_acquire);!done;done=request->done.load(std::memory_order_acquire))
         queue::wait(request->done,done);
     if (request->error) std::rethrow_exception(request->error);
@@ -762,7 +762,7 @@ struct NativeCaptureRequest : std::enable_shared_from_this<NativeCaptureRequest>
     auto request=std::make_shared<NativeCaptureRequest>();request->source=source;
     const hitch_history::Scope capture("capture-source-wait","ee",frame_count(),source.first_tile,source.count);
     const auto pointer=reinterpret_cast<std::uintptr_t>(request.get());
-    queue::post_boundary(queue::kNativeCapture,0,0,&pointer,sizeof pointer);
+    queue::render().post_boundary({queue::kNativeCapture, 0, 0, pointer});
     for(auto done=request->done.load(std::memory_order_acquire);!done;done=request->done.load(std::memory_order_acquire))
         queue::wait(request->done,done);
     if(request->error)std::rethrow_exception(request->error);
@@ -894,7 +894,7 @@ void retire_world_geometry(std::uint32_t begin,unsigned bytes) {
     g_field_schedules.retire(begin,bytes);
     g_visual_owners.retire(begin,bytes);
     const auto retired=visual_time();
-    if (queue::active()) queue::post(queue::kWorldRetire,begin,bytes,&retired,sizeof retired);
+    if (queue::active()) queue::render().post({queue::kWorldRetire, begin, bytes, retired});
     else gpu::retire_world_geometry(begin,bytes,retired);
 }
 
@@ -913,7 +913,7 @@ bool publish_native_ui(NativeUiWork &&work) {
     for (;;) {
         const auto status=g_native_ui.try_publish(stamp,std::move(work),[](const auto &ticket) noexcept {
             try {
-                queue::render().post(queue::kNativeUi,0,0,&ticket,sizeof ticket);
+                queue::render().post({queue::kNativeUi, 0, 0, ticket});
                 return true;
             } catch (...) {return false;}
         });
@@ -959,7 +959,7 @@ bool render_dialogue(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::T
 bool submit_dialogue(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &ticket) {
     if (!queue::active())return render_dialogue(edge,ticket,false);
     if (queue::role()!=queue::Role::Emulation)return false;
-    return queue::render().try_post(queue::kNativeDialogue,0,std::uint32_t(edge),&ticket,sizeof ticket);
+    return queue::render().try_post({queue::kNativeDialogue, 0, std::uint32_t(edge), ticket});
 }
 
 bool submit_native_ui(at1::native_ui::Canvas canvas) {
@@ -1343,7 +1343,7 @@ void reset() {
     g_native_display_control.reset();
     ::at1::surface_resources::reset();
     at1_surface_source::clear();
-    if (queue::active()) queue::post_boundary(queue::kReset, 0, 0, nullptr, 0);
+    if (queue::active()) queue::render().post_boundary({queue::kReset, 0, 0});
     else render_reset();
 }
 
@@ -1411,7 +1411,7 @@ void retire_battle_numbers(const at1::battle_numbers::Draw &draw) {
 void reset_source_surfaces() {
     session_timing::session.clear_image();
     g_native_display_control.reset();
-    if(queue::active())queue::post_boundary(queue::kSoftReset,0,0,nullptr,0);
+    if(queue::active())queue::render().post_boundary({queue::kSoftReset, 0, 0});
     else soft_reset();
 }
 
@@ -1419,7 +1419,7 @@ void vblank(bool start) {
     if (start) {
         const auto frame=frame_count();
         motion_ingress::ee.turn(motion_ingress::range(),frame,"ee");
-        if (queue::active()) queue::post_boundary(queue::kVblank, static_cast<std::uint32_t>(frame), 0, nullptr, 0);
+        if (queue::active()) queue::render().post_boundary({queue::kVblank, static_cast<std::uint32_t>(frame), 0});
         else {
             motion_ingress::render.turn(motion_ingress::range(),frame,"render");
             g_render_frame=frame_count();
@@ -1501,8 +1501,8 @@ bool display(const DisplayPicture &picture, std::vector<std::uint32_t> &rgba,
 static std::atomic<std::uint32_t> g_received_sources{0};
 static std::uint32_t g_published_sources = 0;
 
-static void receive_source_marker(const queue::Header &h) {
-    queue::render().pop(h);
+static void receive_source_marker() {
+    queue::render().pop();
     g_received_sources.fetch_add(1, std::memory_order_release);
     queue::notify(g_received_sources);
 }
@@ -1535,17 +1535,13 @@ void flush_and_wait() {
     const auto seen = g_flush_done.load(std::memory_order_acquire);
     const tail_trace::Scope span("ee-render-flush", frame_count(), seen);
     const hitch_history::Scope wait("render-flush", "ee", frame_count(), seen);
-    queue::post_boundary(queue::kFlush, 0, 0, nullptr, 0);
+    queue::render().post_boundary({queue::kFlush, 0, 0});
     while (g_flush_done.load(std::memory_order_acquire) == seen) queue::wait(g_flush_done, seen);
     if (g_flush_error) std::rethrow_exception(g_flush_error);
 }
 
-// The native drawing thread owns an 8 MiB message ring. Messages larger
-// than its inline limit retain a heap copy until consumed. The optional
-// PS2_NATIVE_RING_MB setting selects a power-of-two capacity.
 void start_thread() {
-    const char *mb = std::getenv("PS2_NATIVE_RING_MB");
-    queue::render().start((mb && std::atoi(mb) > 0 ? static_cast<std::size_t>(std::atoi(mb)) : 8u) << 20);
+    queue::render().start();
 }
 
 int g_present_aspect = -1;
@@ -1657,7 +1653,7 @@ void post_present() {
     {
         const tail_trace::Scope enqueue("ee-present-enqueue", frame);
         const hitch_history::Scope publish("source-enqueue", "ee", frame, source.token, queued_aspect);
-        queue::post_boundary(queue::kPresent, source.token, queued_aspect | (movie ? 4u : 0u), &picture, sizeof picture);
+        queue::render().post_boundary({queue::kPresent, source.token, queued_aspect | (movie ? 4u : 0u), picture});
     }
     session_timing::session.published(source.token, source.epoch);
     hitch_history::observe(hitch_history::Counter::source_publish, source.token);
@@ -1754,7 +1750,7 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
                 const tail_trace::Scope prepare("render-seal-prepare",h.arg0);
                 std::memcpy(&picture, payload, sizeof picture);
                 session_timing::session.received(picture.source.token, picture.source.epoch);
-                receive_source_marker(h);
+                receive_source_marker();
                 motion_ingress::render.seal(picture.source.token);
                 g_source_frame = picture.source;
                 g_next_scene_aspect = picture.next_scene_aspect;
@@ -1822,7 +1818,7 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
                 }
                 if (total > hitch::threshold_ms()) {
                     std::fprintf(stderr, "[hitch] window thread, picture after frame %u: %.1f ms busy (CPU %.1f ms):", last_frame, total, hitch::thread_cpu_ms() - cpu_at_start);
-                    static const char *const names[] = {"wrap", "reset", "soft-reset", "vblank", "present", "state", "flush", "native-ui", "authored-scene", "world-scene", "world-retire", "world-uv", "dialogue", "capture", "reserved", "other"};
+                    static const char *const names[] = {"reset", "soft-reset", "vblank", "present", "state", "flush", "native-ui", "authored-scene", "world-scene", "world-retire", "world-uv", "dialogue", "capture", "reserved", "other"};
                     for (unsigned k = 0; k < 16; ++k)
                         if (messages[k]) std::fprintf(stderr, " %s %u msgs %.1f ms;", k < sizeof names / sizeof *names ? names[k] : "other", messages[k], busy[k]);
                     std::fprintf(stderr, "\n");
@@ -1832,7 +1828,7 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
             }
         }
         if (presented) return Rendered::presented;
-        queue::render().pop(h);
+        queue::render().pop();
     }
     return Rendered::idle;
 }
@@ -1984,7 +1980,7 @@ void state(ps2::state::Stream &s) {
     g_state_error = {};
     const auto seen = g_state_done.load(std::memory_order_acquire);
     const std::uintptr_t target = reinterpret_cast<std::uintptr_t>(&s);
-    queue::post_boundary(queue::kState, 0, 0, &target, sizeof target);
+    queue::render().post_boundary({queue::kState, 0, 0, target});
     while (g_state_done.load(std::memory_order_acquire) == seen) queue::wait(g_state_done, seen);
     if (g_state_error) std::rethrow_exception(g_state_error);
 }

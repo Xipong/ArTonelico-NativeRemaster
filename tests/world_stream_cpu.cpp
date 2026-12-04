@@ -91,7 +91,7 @@ void ordered_threads() {
             auto owned = std::make_unique<unsigned>(id);
             for (;;) {
                 const auto status = stream.try_publish(initial, std::move(owned), [&](Ticket t) noexcept {
-                    return render.try_post(marker, id, 0, &t, sizeof t);
+                    return render.try_post({marker, id, 0, t});
                 });
                 if (status == Publish::queued) break;
                 assert(status == Publish::full || status == Publish::bus_refused);
@@ -120,7 +120,7 @@ void ordered_threads() {
             assert(work.group && *work.group == id);
         }) == Delivery::delivered);
         ++id;
-        render.pop(header);
+        render.pop();
     }
     author.join();
     assert(render.empty() && blocked > 0);

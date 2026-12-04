@@ -1,4 +1,6 @@
 #include "queue.hpp"
+#include <bit>
+#include <stdexcept>
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/at1_hitch_history.hpp"
 
@@ -40,7 +42,6 @@ Ring::~Ring() = default;
 
 namespace {
 
-constexpr std::uint64_t align16(std::uint64_t n) { return (n + 15) & ~15ull; }
 
 Ring g_render;
 thread_local Role g_role = Role::Emulation;
@@ -52,14 +53,6 @@ struct QStats {
 };
 QStats g_qs;
 bool qs_on() { static const bool on = std::getenv("PS2_QUEUE_STATS") != nullptr; return on; }
-// PS2_QUEUE_MAX=1 prints each new largest message over 4 KiB.
-bool qmax_on() { static const bool on = std::getenv("PS2_QUEUE_MAX") != nullptr; return on; }
-std::atomic<std::uint32_t> g_qmax{};
-void note_size(std::uint32_t type, std::uint32_t bytes) {
-    std::uint32_t old = g_qmax.load(std::memory_order_relaxed);
-    while (bytes > old && !g_qmax.compare_exchange_weak(old, bytes)) {}
-    if (bytes > old && bytes > 4096) std::fprintf(stderr, "[queue render] largest message so far: %u bytes (type %u)\n", bytes, type);
-}
 std::uint64_t now_us() { return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 #if defined(__linux__)
@@ -116,154 +109,50 @@ Role &role() { return g_role; }
 
 bool active() { return g_render.active(); }
 
-void post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes) { g_render.post(type, arg0, arg1, data, bytes); }
-
-void post_boundary(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes) {
-    g_render.post(type, arg0, arg1, data, bytes);
-    g_render.flush();
+void Ring::start(std::size_t slots) {
+    if (!std::has_single_bit(slots) || active())
+        throw std::logic_error("render queue requires a fresh power-of-two slot allocation");
+    buffer_ = std::make_unique_for_overwrite<Slot[]>(slots);
+    capacity_ = slots;
+    mask_ = slots - 1;
 }
 
-void Ring::start(std::size_t capacity) {
-    while (capacity & (capacity - 1)) capacity &= capacity - 1;   // a power of two so a position is a mask away
-    // Readers only see a published header and its copied bytes. Leaving
-    // unwritten capacity alone avoids touching the entire ring at startup.
-    buffer_ = std::make_unique_for_overwrite<std::uint8_t[]>(capacity);
-    capacity_ = capacity;
-    mask_ = capacity - 1;
-    spill_above_ = capacity / 4;
-}
-
-void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes) {
-    if (sizeof(Header) + align16(bytes) > spill_above_) [[unlikely]] post_spilled(type, arg0, arg1, data, bytes);
-    else put(Header{type, bytes, arg0, arg1}, data, bytes);
-    note_post(type,bytes);
-}
-
-std::uint64_t Ring::defer_post(Type type, std::uint32_t arg0, std::uint32_t arg1,
-                               const void *data, std::uint32_t bytes) {
-    if (!active() || type == kWrap || (type & kSpilled) ||
-        (bytes && !data) || sizeof(Header) + align16(bytes) > spill_above_) return 0;
-    put<1, true, true>(Header{type, bytes, arg0, arg1}, data, bytes);
-    note_post(type, bytes);
-    return write_;
-}
-
-bool Ring::post_split(Type type, std::uint32_t arg0, std::uint32_t arg1,
-                      const void *first, std::uint32_t first_bytes,
-                      const void *second, std::uint32_t second_bytes) {
-    const auto total = std::uint64_t(first_bytes) + second_bytes;
-    if (!active() || type == kWrap || (type & kSpilled) ||
-        !first || !second || !first_bytes || !second_bytes || total > UINT32_MAX)
-        return false;
-    const auto bytes = static_cast<std::uint32_t>(total);
-    if (sizeof(Header) + align16(bytes) > spill_above_) [[unlikely]]
-        post_spilled(type, arg0, arg1, first, first_bytes, second, second_bytes);
-    else
-        put<2>(Header{type, bytes, arg0, arg1}, first, first_bytes, second, second_bytes);
-    note_post(type, bytes);
-    return true;
-}
-
-bool Ring::try_post(Type type, std::uint32_t arg0, std::uint32_t arg1,
-                    const void *data, std::uint32_t bytes) noexcept {
-    if (type == kWrap || (type & kSpilled) || (bytes && !data) ||
-        sizeof(Header) + align16(bytes) > spill_above_) return false;
-    if (!put<1, false>(Header{type, bytes, arg0, arg1}, data, bytes)) return false;
-    note_post(type, bytes);
-    return true;
-}
-
-bool Ring::try_post_split(Type type, std::uint32_t arg0, std::uint32_t arg1,
-                         const void *first, std::uint32_t first_bytes,
-                         const void *second, std::uint32_t second_bytes) noexcept {
-    const auto total = std::uint64_t(first_bytes) + second_bytes;
-    if (type == kWrap || (type & kSpilled) ||
-        !first || !second || !first_bytes || !second_bytes || total > UINT32_MAX ||
-        sizeof(Header) + align16(total) > spill_above_) return false;
-    const auto bytes = static_cast<std::uint32_t>(total);
-    if (!put<2, false>(Header{type, bytes, arg0, arg1}, first, first_bytes, second, second_bytes))
-        return false;
-    note_post(type, bytes);
-    return true;
-}
-
-void Ring::post_with_trailer(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes,
-                             const void *trailer, std::uint32_t trailer_bytes,
-                             const void *records, std::uint32_t records_bytes) {
-    const auto total=std::uint64_t(bytes)+trailer_bytes+records_bytes;
-    if (!trailer || !trailer_bytes || (records_bytes && !records) ||
-        total>UINT32_MAX || sizeof(Header)+align16(total)>spill_above_) {
-        post(type,arg0,arg1,data,bytes);
-        return;
-    }
-    const Header h{type,static_cast<std::uint32_t>(total),arg0,arg1};
-    if (records_bytes) put<3>(h,data,bytes,trailer,trailer_bytes,records,records_bytes);
-    else put<2>(h,data,bytes,trailer,trailer_bytes);
-    note_post(type,h.bytes);
-}
-
-void Ring::note_post(Type type, std::uint32_t bytes) {
-    if (this == &g_render && qs_on()) {
-        g_qs.posts.fetch_add(1, std::memory_order_relaxed);
-        g_qs.bytes.fetch_add(sizeof(Header) + align16(bytes), std::memory_order_relaxed);
-    }
-    if (this == &g_render && qmax_on()) [[unlikely]] note_size(type, bytes);
-}
-
-// Writes and publishes one message. The payload and optional trailer are
-// copied before advancing the head; the existing one-quarter limit still holds.
-template<unsigned Segments, bool WaitForSpace, bool Defer>
-bool Ring::put(const Header &header, const void *data, std::uint32_t ring_bytes,
-               const void *trailer, std::uint32_t trailer_bytes,
-               const void *records, std::uint32_t records_bytes) {
-    static_assert(Segments>=1 && Segments<=3);
-    const std::uint64_t need = sizeof(Header) + align16(Segments>1 ? header.bytes : ring_bytes);
-    std::uint64_t head = write_;
-    const std::uint64_t pos = head & mask_;
-    const std::uint64_t pad = pos + need > capacity_ ? capacity_ - pos : 0;
-    // Room up to the tail read last time; only when that is not enough is the consumer's tail read again (a line the other core writes).
-    // need <= capacity / 4, so the tail waited for is never past the head: with a wrap pos > capacity - need >= need.
-    if (head + pad + need - tail_seen_ > capacity_) [[unlikely]] {
+template<bool WaitForSpace, bool Defer>
+bool Ring::put(Message message) {
+    if (!active()) return false;
+    if (write_ - tail_seen_ == capacity_) [[unlikely]] {
         tail_seen_ = tail_.load(std::memory_order_acquire);
-        if (head + pad + need - tail_seen_ > capacity_) {
+        if (write_ - tail_seen_ == capacity_) {
             if constexpr (!WaitForSpace) return false;
-            else wait_for_space(head + pad + need - capacity_);
+            wait_for_space(write_ - capacity_ + 1);
         }
     }
-    if (pad) {
-        const Header wrap{kWrap, 0, 0, 0};
-        std::memcpy(buffer_.get() + pos, &wrap, sizeof wrap);
-        head += pad;
+    auto &slot = buffer_[write_ & mask_];
+    slot.header = message.header;
+    if (message.header.bytes) std::memcpy(slot.payload.data(), message.data, message.header.bytes);
+    ++write_;
+    if (this == &g_render && qs_on()) {
+        g_qs.posts.fetch_add(1, std::memory_order_relaxed);
+        g_qs.bytes.fetch_add(sizeof(Header) + message.header.bytes, std::memory_order_relaxed);
     }
-    std::uint8_t *at = buffer_.get() + (head & mask_);
-    std::memcpy(at, &header, sizeof header);
-    if (ring_bytes) std::memcpy(at + sizeof header, data, ring_bytes);
-    if constexpr (Segments>1) std::memcpy(at + sizeof header + ring_bytes, trailer, trailer_bytes);
-    if constexpr (Segments>2) std::memcpy(at + sizeof header + ring_bytes + trailer_bytes, records, records_bytes);
-    write_ = head + need;
-    if constexpr (!Defer) if (!holding_ || write_ - published_ >= kBatchBytes) publish();
+    if constexpr (!Defer) {
+        if (!holding_ || write_ - published_ >= kBatchMessages) publish();
+    }
     return true;
 }
 
-// A message too big for the ring: its data goes to a heap copy, the ring carries the header (type marked kSpilled, the real size) and the
-// pointer. Never seen in the games measured; it is here so no size can hang or overwrite the ring.
-void Ring::post_spilled(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes,
-                        const void *second, std::uint32_t second_bytes) {
-    const std::uint32_t total = bytes + second_bytes;
-    auto *copy = static_cast<std::uint8_t *>(std::malloc(total));
-    if (!copy) {
-        std::fprintf(stderr, "[queue] out of memory for a message of %u bytes\n", total);
-        std::abort();
-    }
-    std::memcpy(copy, data, bytes);
-    if (second_bytes) std::memcpy(copy + bytes, second, second_bytes);
-    put(Header{static_cast<std::uint32_t>(type) | kSpilled, total, arg0, arg1}, &copy, sizeof copy);
+void Ring::post(Message message) {
+    if (!put<true>(message)) throw std::logic_error("render queue has not started");
 }
 
-// Makes everything written visible to the consumer and wakes it if it sleeps. The head store and the flag load are seq_cst, and so are
-// the consumer's flag store and head load before it sleeps (wait_for_work): of two such pairs one always sees the other's store, so
-// either this sees the flag or the consumer sees the new head and does not sleep. On x86 that is one locked instruction (the store);
-// the load is a plain read of a line the consumer writes only when it goes to sleep.
+bool Ring::try_post(Message message) noexcept {
+    return put<false>(message);
+}
+
+std::uint64_t Ring::defer_post(Message message) {
+    return put<true, true>(message) ? write_ : 0;
+}
+
 void Ring::publish() {
     if (this == &g_render && qs_on()) g_qs.publishes.fetch_add(1, std::memory_order_relaxed);
     published_ = write_;
@@ -324,41 +213,21 @@ void Ring::wake_producer() {
 }
 
 bool Ring::peek(Header &header, const std::uint8_t *&payload) {
-    for (;;) {
-        // The producer's head is read again only when every message up to the one read last time is done.
+    if (read_ == head_seen_) {
+        head_seen_ = head_.load(std::memory_order_acquire);
         if (read_ == head_seen_) {
-            head_seen_ = head_.load(std::memory_order_acquire);
-            if (read_ == head_seen_) {
-                if (producer_waiting_.load(std::memory_order_relaxed)) [[unlikely]] wake_producer();
-                return false;
-            }
+            if (producer_waiting_.load(std::memory_order_relaxed)) [[unlikely]] wake_producer();
+            return false;
         }
-        const std::uint64_t pos = read_ & mask_;
-        std::memcpy(&header, buffer_.get() + pos, sizeof header);
-        if (header.type != kWrap) {
-            payload = buffer_.get() + pos + sizeof header;
-            spilled_ = nullptr;
-            if (header.type & kSpilled) [[unlikely]] {
-                header.type &= ~kSpilled;
-                std::memcpy(&spilled_, payload, sizeof spilled_);
-                payload = spilled_;
-            }
-            return true;
-        }
-        read_ += capacity_ - pos;
-        tail_.store(read_, std::memory_order_release);
     }
+    const auto &slot = buffer_[read_ & mask_];
+    header = slot.header;
+    payload = slot.payload.data();
+    return true;
 }
 
-// The space goes back with a plain store (release); the producer reads the tail only when its own copy says the ring is full.
-void Ring::pop(const Header &header) {
-    if (spilled_) [[unlikely]] {   // a heap copy: the ring held only its pointer
-        read_ += sizeof(Header) + align16(sizeof spilled_);
-        std::free(spilled_);
-        spilled_ = nullptr;
-    } else {
-        read_ += sizeof(Header) + align16(header.bytes);
-    }
+void Ring::pop() {
+    ++read_;
     tail_.store(read_, std::memory_order_release);
     if (producer_waiting_.load(std::memory_order_relaxed)) [[unlikely]] wake_producer();
 }

@@ -1,19 +1,37 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <type_traits>
 
 namespace ps2::renderer::queue {
 
-enum Type : std::uint32_t { kWrap, kReset, kSoftReset, kVblank, kPresent, kState, kFlush, kNativeUi, kAuthoredScene, kWorldScene, kWorldRetire, kWorldUvResolve, kNativeDialogue, kNativeCapture };
+enum Type : std::uint32_t { kReset, kSoftReset, kVblank, kPresent, kState, kFlush, kNativeUi, kAuthoredScene, kWorldScene, kWorldRetire, kWorldUvResolve, kNativeDialogue, kNativeCapture };
 
 enum class Role { Emulation, Render };
 
 struct Header {
     std::uint32_t type, bytes, arg0, arg1;
+};
+
+// Large scene resources travel in owner-held work streams. The ring carries
+// their tickets, requests, or the source timing and display picture for Present.
+struct Message {
+    static constexpr std::size_t max_payload = 96; // dialogue ticket including the presented geometry
+    Header header;
+    const void *data{};
+
+    Message(Type type, std::uint32_t arg0, std::uint32_t arg1)
+        : header{type, 0, arg0, arg1} {}
+    template<class T>
+    Message(Type type, std::uint32_t arg0, std::uint32_t arg1, const T &payload)
+        : header{type, sizeof(T), arg0, arg1}, data(&payload) {
+        static_assert(std::is_trivially_copyable_v<T> && sizeof(T) <= max_payload);
+    }
 };
 
 // A ring of messages from one producer thread to one consumer thread. The producer writes a message and
@@ -28,39 +46,23 @@ public:
     Ring();
     ~Ring();
 #endif
-    void start(std::size_t capacity);
+    void start(std::size_t slots = 4096);
     bool active() const { return capacity_ != 0; }
     bool empty() const { return head_.load(std::memory_order_acquire) == tail_.load(std::memory_order_acquire); }  // everything published is done (a message is popped after its work)
-    void post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes);
+    void post(Message message);
     // Reserve the ordered marker for a producer-owned run. Its payload can
     // be extended only while the marker remains the newest unpublished write.
-    [[nodiscard]] std::uint64_t defer_post(Type type, std::uint32_t arg0, std::uint32_t arg1,
-                                          const void *data, std::uint32_t bytes);
+    [[nodiscard]] std::uint64_t defer_post(Message message);
     bool can_extend(std::uint64_t receipt) const noexcept {
         return receipt && receipt==write_ && receipt!=published_;
     }
     void finish_deferred(std::uint64_t receipt) {
-        if (can_extend(receipt) && (!holding_ || write_ - published_ >= kBatchBytes)) publish();
+        if (can_extend(receipt) && (!holding_ || write_ - published_ >= kBatchMessages)) publish();
     }
-    // Two required ranges become one owned payload, including on the spill
-    // path. Unlike a diagnostic trailer the second range cannot be dropped.
-    [[nodiscard]] bool post_split(Type type, std::uint32_t arg0, std::uint32_t arg1,
-                                  const void *first, std::uint32_t first_bytes,
-                                  const void *second, std::uint32_t second_bytes);
-    // Optional inline work: never spill or wait for space. Refusal leaves the
-    // current batch unpublished and does not reserve a message.
-    [[nodiscard]] bool try_post(Type type, std::uint32_t arg0, std::uint32_t arg1,
-                                const void *data, std::uint32_t bytes) noexcept;
-    // A single nonblocking reservation for two required source ranges.
-    [[nodiscard]] bool try_post_split(Type type, std::uint32_t arg0, std::uint32_t arg1,
-                                      const void *first, std::uint32_t first_bytes,
-                                      const void *second, std::uint32_t second_bytes) noexcept;
-    // One item, with an optional bounded trailer (up to two borrowed ranges).
-    // If adding it would spill, post only the original payload.
-    void post_with_trailer(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes,
-                           const void *trailer, std::uint32_t trailer_bytes,
-                           const void *records=nullptr, std::uint32_t records_bytes=0);
-    // A batch on the producer side: posts after hold() are written at once but published together, at flush() (or when kBatchBytes
+    // A refused reservation leaves the current batch unpublished.
+    [[nodiscard]] bool try_post(Message message) noexcept;
+    void post_boundary(Message message) { post(message); flush(); }
+    // A batch on the producer side: posts after hold() are written at once but published together, at flush() (or when kBatchMessages
     // have gathered, or before the producer waits for space). Only the producer calls these; a ring nobody holds publishes every post.
     void hold() { holding_ = true; }
     void flush() {
@@ -68,7 +70,7 @@ public:
         if (write_ != published_) publish();
     }
     bool peek(Header &header, const std::uint8_t *&payload);
-    void pop(const Header &header);
+    void pop();
     // Take before checking external work. Unlike ring publication, wake()
     // does not change head_; the ticket carries it through to the wait.
     std::uint32_t wake_ticket() const { return posted_.load(std::memory_order_acquire); }
@@ -82,20 +84,14 @@ public:
                            std::uint32_t observed_wake, bool held_marker, bool passive);
     void wake();
 
-    static constexpr std::uint64_t kBatchBytes = 16u << 10;
-    // A message whose data is more than a quarter of the ring goes through the heap: the ring carries only its header and a pointer to a
-    // copy, which pop() frees. So every message in the ring takes at most a quarter of it, and the
-    // producer's wait for space always ends (a message over half the ring could wait for a tail that never comes).
-    static constexpr std::uint32_t kSpilled = 0x80000000u;
-
 private:
-    template<unsigned Segments=1, bool WaitForSpace=true, bool Defer=false>
-    bool put(const Header &header, const void *data, std::uint32_t ring_bytes,
-             const void *trailer=nullptr, std::uint32_t trailer_bytes=0,
-             const void *records=nullptr, std::uint32_t records_bytes=0);
-    void note_post(Type type, std::uint32_t bytes);
-    void post_spilled(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes,
-                      const void *second = nullptr, std::uint32_t second_bytes = 0);
+    static constexpr std::uint64_t kBatchMessages = 512;
+    struct Slot {
+        Header header;
+        std::array<std::uint8_t, Message::max_payload> payload;
+    };
+    template<bool WaitForSpace, bool Defer = false>
+    bool put(Message message);
     void publish();
     void wait_for_space(std::uint64_t until_tail);
     void wake_producer();
@@ -105,14 +101,13 @@ private:
     std::unique_ptr<DeadlineWait> deadline_wait_;
 #endif
 
-    std::unique_ptr<std::uint8_t[]> buffer_;
-    std::uint64_t capacity_ = 0, mask_ = 0, spill_above_ = 0;
+    std::unique_ptr<Slot[]> buffer_;
+    std::uint64_t capacity_ = 0, mask_ = 0;
     // the producer's own line: where it writes next, what it last published, the tail it last read
     alignas(64) std::uint64_t write_ = 0, published_ = 0, tail_seen_ = 0;
     bool holding_ = false;
     // the consumer's own line: where it reads next, the head it last read
     alignas(64) std::uint64_t read_ = 0, head_seen_ = 0;
-    std::uint8_t *spilled_ = nullptr;   // the heap copy of the message peek() returned last, freed by pop()
     alignas(64) std::atomic<std::uint64_t> head_{0};
     alignas(64) std::atomic<std::uint64_t> tail_{0};
     // The consumer's sleep: 1 selects the ordinary ticket wait, 2 a precise
@@ -125,11 +120,6 @@ private:
 Ring &render();
 Role &role();
 bool active();
-void post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes);
-
-// Publish the command and every preceding write before a control boundary or wait.
-void post_boundary(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes);
-
 void wait(std::atomic<std::uint32_t> &value, std::uint32_t seen);
 void notify(std::atomic<std::uint32_t> &value);
 

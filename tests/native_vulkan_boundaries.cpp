@@ -25,8 +25,7 @@ namespace ps2 {Options g_options;}
 namespace ps2::renderer::queue {
 void Ring::publish(){throw std::runtime_error("unexpected queue publish");}
 Role& role(){throw std::runtime_error("unexpected queue role");}
-void post(Type,unsigned,unsigned,const void*,unsigned){throw std::runtime_error("unexpected queue post");}
-void post_boundary(Type,unsigned,unsigned,const void*,unsigned){throw std::runtime_error("unexpected queue boundary");}
+void Ring::post(Message){throw std::runtime_error("unexpected queue post");}
 Ring& render(){throw std::runtime_error("unexpected render queue");}
 void wait(std::atomic<unsigned>&,unsigned){throw std::runtime_error("unexpected queue wait");}
 void notify(std::atomic<unsigned>&){throw std::runtime_error("unexpected queue notify");}
