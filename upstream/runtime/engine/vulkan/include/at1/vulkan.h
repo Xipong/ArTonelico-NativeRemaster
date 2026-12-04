@@ -818,25 +818,12 @@ typedef struct At1VkInstanceDescriptor {
 typedef struct At1VkLimits {
     uint64_t nonCoherentAtomSize;
     uint32_t maxTextureDimension2D;
-    uint32_t maxTextureArrayLayers;
-    uint32_t maxDescriptorSets;
-    uint32_t maxBindingsPerDescriptorSet;
     uint32_t maxDynamicStorageBuffersPerPipelineLayout;
     uint32_t maxStorageBuffersPerShaderStage;
-    uint64_t maxUniformBufferBindingSize;
     uint64_t maxStorageBufferBindingSize;
     uint32_t minUniformBufferOffsetAlignment;
     uint32_t minStorageBufferOffsetAlignment;
-    uint32_t maxVertexBuffers;
     uint64_t maxBufferSize;
-    uint32_t maxVertexAttributes;
-    uint32_t maxVertexBufferArrayStride;
-    uint32_t maxColorAttachments;
-    uint32_t maxComputeInvocationsPerWorkgroup;
-    uint32_t maxComputeWorkgroupSizeX;
-    uint32_t maxComputeWorkgroupSizeY;
-    uint32_t maxComputeWorkgroupSizeZ;
-    uint32_t maxComputeWorkgroupsPerDimension;
 } At1VkLimits;
 
 #define AT1_VK_LIMITS_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkLimits, AT1_VK_STRUCT_ZERO_INIT)
@@ -1182,8 +1169,8 @@ void at1VkCommandBufferRelease(At1VkCommandBuffer commandBuffer);
 void at1VkEncoderDispatch(At1VkEncoder encoder, At1VkComputeDispatch const * dispatches, size_t count,
                          At1VkComputeUse const * resources, size_t resourceCount);
 void at1VkEncoderInsertDebugMarker(At1VkEncoder encoder, At1VkStringView label);
-/* One scope maps to one Vulkan dynamic rendering instance. Prepare producer
- * outputs before opening it. Storage writes within a scope must be independent
+/* Each scope publishes earlier writes and opens one Vulkan dynamic rendering
+ * instance. Storage writes within a scope must be independent
  * or explicitly ordered by the shader's native interlock; dependencies between
  * separate draws belong at an explicit scope boundary. */
 /* The pass borrows its encoder until End. Releasing the encoder cancels unfinished recording. */

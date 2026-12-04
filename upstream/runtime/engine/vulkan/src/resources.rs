@@ -376,11 +376,11 @@ pub(crate) fn create_buffer_named(
     if device.lost.load(Ordering::Acquire) {
         return Err("buffer creation on a lost device".into());
     }
-    if size > device.limits.maxBufferSize || size > isize::MAX as u64 {
+    if size > device.adapter.max_buffer_size || size > isize::MAX as u64 {
         return Err("buffer exceeds device/host address limit".into());
     }
     let actual_size = size.max(4).checked_add(3).ok_or("buffer size overflow")? & !3;
-    if actual_size > device.limits.maxBufferSize {
+    if actual_size > device.adapter.max_buffer_size {
         return Err("aligned buffer exceeds device limit".into());
     }
     if !matches!(
@@ -590,9 +590,9 @@ unsafe fn create_texture(
     if size.width == 0 || size.height == 0 || size.depth == 0 || d.mipLevelCount == 0 {
         return Err("empty texture extent or mip count".into());
     }
-    if size.width > device.limits.maxTextureDimension2D
-        || size.height > device.limits.maxTextureDimension2D
-        || size.depth > device.limits.maxTextureArrayLayers
+    if size.width > device.adapter.properties.limits.max_image_dimension2_d
+        || size.height > device.adapter.properties.limits.max_image_dimension2_d
+        || size.depth > device.adapter.properties.limits.max_image_array_layers
         || d.mipLevelCount > 32 - size.width.max(size.height).leading_zeros()
     {
         return Err("texture dimensions/mip levels exceed limits".into());

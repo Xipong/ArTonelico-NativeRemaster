@@ -452,9 +452,6 @@ unsafe fn make_bgl(
     if entries.windows(2).any(|p| p[0].binding == p[1].binding) {
         return Err("duplicate descriptor binding".into());
     }
-    if entries.len() > device.limits.maxBindingsPerDescriptorSet as usize {
-        return Err("descriptor layout exceeds device limit".into());
-    }
     let bindings = entries
         .iter()
         .map(|e| {
@@ -465,12 +462,13 @@ unsafe fn make_bgl(
                 .stage_flags(vk::ShaderStageFlags::from_raw(e.visibility))
         })
         .collect::<Vec<_>>();
-    let raw = device
-        .raw
-        .create_descriptor_set_layout(
-            &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
-            None,
-        )
+    let info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
+    let mut support = vk::DescriptorSetLayoutSupport::default();
+    device.raw.get_descriptor_set_layout_support(&info, &mut support);
+    if support.supported == vk::FALSE {
+        return Err("Vulkan device cannot support this descriptor set layout".into());
+    }
+    let raw = device.raw.create_descriptor_set_layout(&info, None)
         .map_err(|e| format!("Vulkan descriptor layout: {e}"))?;
     device
         .counters
@@ -510,7 +508,7 @@ unsafe fn make_layout(
     sets: Vec<Arc<DescriptorSetLayout>>,
     push_constant_bytes: u32,
 ) -> Result<Arc<PipelineLayout>, String> {
-    if sets.len() > device.limits.maxDescriptorSets.min(64) as usize {
+    if sets.len() > device.adapter.properties.limits.max_bound_descriptor_sets.min(MAX_DESCRIPTOR_SETS) as usize {
         return Err("pipeline layout exceeds descriptor-set limit".into());
     }
     for group in &sets {
@@ -651,17 +649,17 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
                         } else {
                             At1VkBufferUsage_Storage
                         };
-                        let alignment = u64::from(if uniform {
-                            device.limits.minUniformBufferOffsetAlignment
+                        let alignment = (if uniform {
+                            device.adapter.properties.limits.min_uniform_buffer_offset_alignment
                         } else {
-                            device.limits.minStorageBufferOffsetAlignment
+                            device.adapter.properties.limits.min_storage_buffer_offset_alignment
                         })
                         .max(1);
-                        let limit = if uniform {
-                            device.limits.maxUniformBufferBindingSize
+                        let limit = u64::from(if uniform {
+                            device.adapter.properties.limits.max_uniform_buffer_range
                         } else {
-                            device.limits.maxStorageBufferBindingSize
-                        };
+                            device.adapter.properties.limits.max_storage_buffer_range
+                        });
                         if buffer.usage & required == 0
                             || input.offset % alignment != 0
                             || size > limit
@@ -918,13 +916,12 @@ fn compile_stage(
                 .find(|e| e.stage == entry.stage && e.name == entry.name)
                 .ok_or("specialized compute entry missing")?;
             let size = selected.workgroup_size;
-            let limits = &shader.device.limits;
+            let limits = &shader.device.adapter.properties.limits;
             let invocations = u64::from(size[0]) * u64::from(size[1]) * u64::from(size[2]);
-            if size[0] > limits.maxComputeWorkgroupSizeX
-                || size[1] > limits.maxComputeWorkgroupSizeY
-                || size[2] > limits.maxComputeWorkgroupSizeZ
+            if size.iter().zip(limits.max_compute_work_group_size)
+                .any(|(&count, max)| count > max)
                 || invocations == 0
-                || invocations > u64::from(limits.maxComputeInvocationsPerWorkgroup)
+                || invocations > u64::from(limits.max_compute_work_group_invocations)
             {
                 return Err("specialized workgroup exceeds device limits".into());
             }
@@ -1174,7 +1171,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                 ));
             }
             let source_buffers = slice(desc.vertex.buffers, desc.vertex.bufferCount);
-            if source_buffers.len() > device.limits.maxVertexBuffers.min(32) as usize {
+            if source_buffers.len() > device.adapter.properties.limits.max_vertex_input_bindings.min(MAX_VERTEX_BUFFERS) as usize {
                 return Err("vertex buffer layout exceeds slot limit".into());
             }
             let (mut vertex_bindings, mut attributes, mut used_vertex_slots) =
@@ -1185,7 +1182,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                 }
                 let stride =
                     u32::try_from(source.arrayStride).map_err(|_| "vertex stride overflow")?;
-                if stride > device.limits.maxVertexBufferArrayStride {
+                if stride > device.adapter.properties.limits.max_vertex_input_binding_stride {
                     return Err("vertex stride exceeds device limit".into());
                 }
                 vertex_bindings.push(vk::VertexInputBindingDescription {
@@ -1225,7 +1222,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                     });
                 }
             }
-            if attributes.len() > device.limits.maxVertexAttributes as usize {
+            if attributes.len() > device.adapter.properties.limits.max_vertex_input_attributes as usize {
                 return Err("vertex attributes exceed device limit".into());
             }
             let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
@@ -1254,7 +1251,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                 .rasterization_samples(vk::SampleCountFlags::TYPE_1);
             let (mut color_formats, mut blend_attachments) = (Vec::new(), Vec::new());
             if let Some((f, _, _)) = fragment {
-                if f.targetCount > device.limits.maxColorAttachments as usize {
+                if f.targetCount > COLOR_PLANES {
                     return Err("color attachment count exceeds device limit".into());
                 }
                 for target in slice(f.targets, f.targetCount) {

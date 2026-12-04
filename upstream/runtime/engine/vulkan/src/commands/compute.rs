@@ -108,7 +108,8 @@ pub unsafe extern "C" fn at1VkEncoderDispatch(h: At1VkEncoder,
     if !state.failed {
         for dispatch in dispatches {
             if dispatch.pipeline.is_null() || dispatch.workgroups.iter()
-                .any(|&v| v > encoder.device.limits.maxComputeWorkgroupsPerDimension) {
+                .zip(encoder.device.adapter.properties.limits.max_compute_work_group_count)
+                .any(|(&count, max)| count > max) {
                 state.failed = true;
                 fail(&encoder.device, "Invalid native compute dispatch"); break;
             }

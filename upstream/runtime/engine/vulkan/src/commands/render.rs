@@ -21,8 +21,6 @@ struct VertexRange {
     offset: u64,
     size: u64,
 }
-// Main color and the optional integer plane are the game's two color outputs.
-const COLOR_PLANES: usize = 2;
 pub(super) struct RenderTargets<'a> {
     colors: [Option<ColorAttachment<'a>>; COLOR_PLANES],
     depth: Option<DepthAttachment<'a>>,

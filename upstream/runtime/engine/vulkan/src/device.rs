@@ -17,6 +17,8 @@ use std::{
 // Match the bounded state tables used by the game's command recorder.
 pub(crate) const MAX_DESCRIPTOR_SETS: u32 = 8;
 pub(crate) const MAX_VERTEX_BUFFERS: u32 = 16;
+// Main color and the optional integer plane are the game's two color outputs.
+pub(crate) const COLOR_PLANES: usize = 2;
 
 fn require_api_version(version: u32, owner: &str) -> Result<(), String> {
     if vk::api_version_variant(version) != 0 || version < vk::API_VERSION_1_3 {
@@ -120,7 +122,7 @@ pub(crate) struct Adapter {
     pub swapchain_maintenance1_khr: bool,
     pub maintenance5: bool,
     maintenance5_khr: bool,
-    pub limits: At1VkLimits,
+    pub max_buffer_size: u64,
     driver_name: String,
     driver_info: String,
     subgroup_min: u32,
@@ -157,7 +159,6 @@ pub(crate) struct Device {
     // Vulkan device, including empty cached blocks, in Device::drop.
     pub allocator: Mutex<ManuallyDrop<Allocator>>,
     pub image_allocator: Mutex<ManuallyDrop<Allocator>>,
-    pub limits: At1VkLimits,
     description: String,
     pub vk_features: vk::PhysicalDeviceFeatures,
     pub ordered_fragment_interlock: bool,
@@ -579,7 +580,6 @@ unsafe fn inspect_adapter(
     }
     let ordered_fragment_interlock = interlock.fragment_shader_pixel_interlock != 0
         && properties.limits.max_per_stage_descriptor_storage_images >= 2;
-    let limits = physical_limits(&properties.limits, v13props.max_buffer_size);
     Ok(Arc::new(Adapter {
         instance: instance.clone(),
         raw: physical,
@@ -597,7 +597,7 @@ unsafe fn inspect_adapter(
         swapchain_maintenance1_khr: maintenance_khr,
         maintenance5: maintenance5.maintenance5 != 0,
         maintenance5_khr,
-        limits,
+        max_buffer_size: v13props.max_buffer_size,
         driver_name: CStr::from_ptr(driver.driver_name.as_ptr())
             .to_string_lossy()
             .into_owned(),
@@ -854,7 +854,6 @@ unsafe fn open_device(
         state: Mutex::new(commands::QueueState::new(timing)),
         allocator: Mutex::new(ManuallyDrop::new(allocator)),
         image_allocator: Mutex::new(ManuallyDrop::new(image_allocator)),
-        limits: adapter.limits,
         description: format!(
             "{} {} (Vulkan {}.{}; maintenance5={}; swapchainMaintenance1={}; pixelInterlock={})",
             adapter.driver_name,
@@ -961,7 +960,18 @@ pub unsafe extern "C" fn at1VkDeviceGetLimits(
     if h.is_null() || out.is_null() {
         return At1VkStatus_Error;
     }
-    *out = ref_handle::<Device, _>(h).limits;
+    let adapter = &ref_handle::<Device, _>(h).adapter;
+    let l = &adapter.properties.limits;
+    *out = At1VkLimits {
+        nonCoherentAtomSize: l.non_coherent_atom_size,
+        maxTextureDimension2D: l.max_image_dimension2_d,
+        maxDynamicStorageBuffersPerPipelineLayout: l.max_descriptor_set_storage_buffers_dynamic,
+        maxStorageBuffersPerShaderStage: l.max_per_stage_descriptor_storage_buffers,
+        maxStorageBufferBindingSize: u64::from(l.max_storage_buffer_range),
+        minUniformBufferOffsetAlignment: l.min_uniform_buffer_offset_alignment as u32,
+        minStorageBufferOffsetAlignment: l.min_storage_buffer_offset_alignment as u32,
+        maxBufferSize: adapter.max_buffer_size,
+    };
     At1VkStatus_Success
 }
 
@@ -1009,32 +1019,6 @@ pub unsafe extern "C" fn at1VkGetResourceCounts(
         shaderModules: c.shader_modules.load(Ordering::Relaxed),
         encoders: c.encoders.load(Ordering::Relaxed),
     };
-}
-
-fn physical_limits(l: &vk::PhysicalDeviceLimits, max_buffer_size: u64) -> At1VkLimits {
-    At1VkLimits {
-        nonCoherentAtomSize: l.non_coherent_atom_size,
-        maxTextureDimension2D: l.max_image_dimension2_d,
-        maxTextureArrayLayers: l.max_image_array_layers,
-        maxDescriptorSets: l.max_bound_descriptor_sets.min(MAX_DESCRIPTOR_SETS),
-        maxBindingsPerDescriptorSet: l.max_per_stage_resources,
-        maxDynamicStorageBuffersPerPipelineLayout: l.max_descriptor_set_storage_buffers_dynamic,
-        maxStorageBuffersPerShaderStage: l.max_per_stage_descriptor_storage_buffers,
-        maxUniformBufferBindingSize: u64::from(l.max_uniform_buffer_range),
-        maxStorageBufferBindingSize: u64::from(l.max_storage_buffer_range),
-        minUniformBufferOffsetAlignment: l.min_uniform_buffer_offset_alignment as u32,
-        minStorageBufferOffsetAlignment: l.min_storage_buffer_offset_alignment as u32,
-        maxVertexBuffers: l.max_vertex_input_bindings.min(MAX_VERTEX_BUFFERS),
-        maxBufferSize: max_buffer_size,
-        maxVertexAttributes: l.max_vertex_input_attributes,
-        maxVertexBufferArrayStride: l.max_vertex_input_binding_stride,
-        maxColorAttachments: l.max_color_attachments,
-        maxComputeInvocationsPerWorkgroup: l.max_compute_work_group_invocations,
-        maxComputeWorkgroupSizeX: l.max_compute_work_group_size[0],
-        maxComputeWorkgroupSizeY: l.max_compute_work_group_size[1],
-        maxComputeWorkgroupSizeZ: l.max_compute_work_group_size[2],
-        maxComputeWorkgroupsPerDimension: *l.max_compute_work_group_count.iter().min().unwrap(),
-    }
 }
 
 static LOG: Mutex<(At1VkLogCallback, usize)> = Mutex::new((None, 0));
