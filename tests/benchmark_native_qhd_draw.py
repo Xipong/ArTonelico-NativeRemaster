@@ -138,7 +138,11 @@ def run(binary, args, workload):
         if args.vulkan_icd:
             env['VK_ICD_FILENAMES'] = args.vulkan_icd
         command = [binary, *argv]
-    res = subprocess.run(command, cwd=runtime, env=env, capture_output=True, timeout=180)
+    # A software adapter rasterizes eight full QHD frames in each batch.
+    # Allow for startup and the two additional frames used for pixel checks.
+    seconds_per_batch = 120 if args.software_vulkan else 10
+    deadline = max(180, 60 + seconds_per_batch * (args.warmup + args.samples))
+    res = subprocess.run(command, cwd=runtime, env=env, capture_output=True, timeout=deadline)
     stdout = res.stdout.decode(errors='replace')
     stderr = res.stderr.decode(errors='replace')
     if res.returncode or 'Validation Error' in stderr:
