@@ -610,13 +610,6 @@ bool snapshot_census_enabled() {
     return on;
 }
 
-bool qmap_raster_depth_qa() {
-    static const bool enabled=[] {
-        const auto *v=std::getenv("AT1_QMAP_RASTER_DEPTH_QA");
-        return v && std::string_view(v)=="1";
-    }();
-    return enabled;
-}
 
 void corner(std::vector<Vtx> &out, float x, float y, double z, std::uint32_t colour, float s, float t, float q, float fog, std::uint32_t si) {
     Vtx v;
@@ -9494,7 +9487,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     bool observe_rgb=false;
 #endif
     if(native) {
-        const bool raster_depth=qmap_raster_depth_qa() && !replay && !LV.motion_capture &&
+        const bool raster_depth=!replay && !LV.motion_capture &&
             path==WorldPath::field && !clipped && state.parameters[2]==0.f && pc.pass_count==2 &&
             qmap_rectangle_in_front(sample.object);
         if(!world_pc_pipelines(node,pc_plan,path,paint.pipelines,raster_depth))return false;

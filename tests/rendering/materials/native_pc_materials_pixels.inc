@@ -1382,14 +1382,12 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
          baseline.color[blocked]==without_sprite.color[blocked],
          "fixture exercises both color outcomes and an occluded overlap");
 
-    const auto *enabled=std::getenv("AT1_QMAP_RASTER_DEPTH_QA");
-    const unsigned expected=enabled && std::string_view(enabled)=="1" ? 2 : 0;
     for (const unsigned kind:{0u,2u,4u}) {
         sprite.source.instance+=1;
         sprite.source.resource=scene_source::field_qmap_resource|(std::uint64_t(kind)<<48)|100u;
         const auto count=pc_qmap_raster_draws;
         need(compare(draw(&sprite),baseline),"Qmap raster and exported depth must match RGBA8 and D32 bitwise");
-        need(pc_qmap_raster_draws-count==expected,"verified both Qmap coverage draws use the selected route");
+        need(pc_qmap_raster_draws-count==2,"both certified Qmap coverage draws use native raster depth");
     }
 
     auto &projection=sprite.source.source.camera.projection;
@@ -1401,8 +1399,8 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
     need(pc_qmap_raster_draws==count,"a rectangle crossing W=0 retains fragment depth");
     g_gpu.world_indirect=indirect;
     pc_track_materials=tracking;
-    std::cout<<"PASS Qmap kinds 0/2/4, two coverage draws per sprite, bitwise RGBA8/D32, near-plane exclusion; raster="
-             <<expected<<" dual="<<(format==PSMCT32)<<" extent="<<physical_w<<"x"<<physical_h<<'\n';
+    std::cout<<"PASS Qmap kinds 0/2/4, two coverage draws per sprite, bitwise RGBA8/D32, near-plane exclusion; dual="
+             <<(format==PSMCT32)<<" extent="<<physical_w<<"x"<<physical_h<<'\n';
 }
 
 void qmap_raster_depth() {
