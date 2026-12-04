@@ -10,6 +10,7 @@
 #include "hwdraw.hpp"
 #include "visual_scene_output.hpp"
 #include "../../../../host/visual_clock.hpp"
+#include "../../../../host/visual_timing.hpp"
 #include "native_image_binding.hpp"
 #include "at1_tim2_transfer.hpp"
 #include "at1_display_resources.hpp"
@@ -1486,7 +1487,7 @@ void reset() {
 }
 void publish() {
     if (const auto frame=std::exchange(request,0)) {
-        if (auto publication=hw::take_visual_scene(frame,layout)) {
+        if (auto publication=hw::take_visual_scene(frame,layout,g_picture.publication.time_ns)) {
             if (!output) output=std::make_unique<VisualSceneOutput>(g_device,std::max(3u,LiveSubmissions::limit()));
             source_target=publication->target;
             if (!output->publish(std::move(publication->scene),publication->target))
@@ -4184,12 +4185,19 @@ PictureAdmission present_visual(bool exact_time) {
         result=at1HalSurfacePresent(g_surface);
     }
     const bool shown=require_presented(result,"visual",g_picture.frame);
+    const auto returned_at=PresentationClock::now();
+    const auto content=recording.scene ? recording.scene->content_key() : 0;
+    if(auto *journal=host_presentation::visual_journal()) {
+        const auto ns=[](auto value) {return std::chrono::duration_cast<std::chrono::nanoseconds>(value.time_since_epoch()).count();};
+        journal->push({visual::rendered,g_picture.frame,sample.epoch,content,index,sample.time_ns,
+            ns(encode_begin),ns(submitted_at),ns(returned_at),shown});
+    }
     acknowledge_present(frame,shown,g_encoded_window_receipts,g_picture.source_viewport_matches,
         g_picture.side_balloon,g_picture.pointer_geometry);
     if (shown) {
         ++visual::shown;
         session_timing::session.visual_presented(visual::rendered,sample.epoch,
-            recording.scene ? recording.scene->content_key() : 0,submitted_at,PresentationClock::now());
+            content,submitted_at,returned_at);
     }
     if (g_present_capture.pending()) g_present_capture.complete(g_device,shown);
     at1HalTextureViewRelease(view);
@@ -4208,6 +4216,7 @@ void save_vulkan_pipeline_cache() {
 
 void finish_visual_output() {
     at1HalFinishQueueTiming(g_device);
+    host_presentation::finish_visual_journal();
     std::fprintf(stderr,"[visual-output] evaluated=%llu presented=%llu owner_history_ns=%lld\n",
         static_cast<unsigned long long>(visual::rendered),static_cast<unsigned long long>(visual::shown),
         static_cast<long long>(visual::clock.history_ns()));

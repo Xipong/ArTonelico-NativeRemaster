@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Compare visual rendering and Present cadence independently of EE and scanout.
+
+Input is a native log or public-probe ZIP recorded with AT1_VISUAL_TIMING=1.
+AT1_HAL_QUEUE_TIMING=1 supplies separate GPU timestamp measurements, joined by
+submission index. Evaluated-state fingerprints do not prove pixel uniqueness.
+"""
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager
+from itertools import pairwise
+import json
+import math
+from pathlib import Path
+import re
+import statistics
+import zipfile
+
+FIELDS = ('output', 'source', 'epoch', 'game_ns', 'content', 'submit',
+          'begin_ns', 'submitted_ns', 'returned_ns', 'success')
+SAMPLE = re.compile(r'\[visual-sample\] ' + ' '.join(name + r'=([0-9]+)' for name in FIELDS))
+END = re.compile(r'\[visual-timing\] end records=([0-9]+) overflow=([01])')
+GPU = re.compile(r'\[at1-gpu-queue\] submit=([0-9]+) elapsed_ns=([0-9]+)')
+
+
+@contextmanager
+def native_log(path: Path):
+    if path.suffix.lower() == '.zip':
+        with zipfile.ZipFile(path) as archive:
+            matches = [name for name in archive.namelist() if Path(name).name == 'native.log']
+            if len(matches) != 1:
+                raise ValueError('one native.log required')
+            with archive.open(matches[0]) as stream:
+                yield (line.decode('utf-8') for line in stream)
+    else:
+        with path.open(encoding='utf-8') as stream:
+            yield stream
+
+
+def load(path: Path) -> tuple[list[dict], dict[int, int]]:
+    rows, gpu = [], {}
+    state, overflow = 'absent', False
+    with native_log(path) as lines:
+        for line in lines:
+            line = line.rstrip('\r\n')
+            if line == '[visual-timing] begin version=1':
+                if state != 'absent':
+                    raise ValueError('duplicate visual timing journal')
+                state = 'open'
+            elif line.startswith('[visual-sample]'):
+                match = SAMPLE.fullmatch(line)
+                if state != 'open' or not match:
+                    raise ValueError('malformed or out-of-journal visual sample')
+                row = dict(zip(FIELDS, map(int, match.groups()), strict=True))
+                if (not row['output'] or not row['submit'] or row['success'] not in (0, 1) or
+                        not 0 < row['begin_ns'] <= row['submitted_ns'] <= row['returned_ns']):
+                    raise ValueError('invalid visual timestamp order')
+                if rows:
+                    prior = rows[-1]
+                    if (row['output'] != prior['output'] + 1 or row['submit'] <= prior['submit'] or
+                            row['begin_ns'] < prior['returned_ns'] or
+                            (row['epoch'] == prior['epoch'] and row['game_ns'] < prior['game_ns'])):
+                        raise ValueError('visual output, queue or game clock rewound')
+                rows.append(row)
+            elif line.startswith('[visual-timing] end'):
+                match = END.fullmatch(line)
+                if state != 'open' or not match or int(match[1]) != len(rows):
+                    raise ValueError('incomplete visual timing journal')
+                state, overflow = 'closed', bool(int(match[2]))
+            elif line.startswith('[at1-gpu-queue] submit='):
+                match = GPU.fullmatch(line)
+                if not match:
+                    raise ValueError('malformed GPU timestamp interval')
+                index, duration = map(int, match.groups())
+                if index in gpu and gpu[index] != duration:
+                    raise ValueError('conflicting GPU submission timestamps')
+                gpu[index] = duration
+    if state != 'closed' or overflow or not rows:
+        raise ValueError('missing, empty or overflowed visual timing journal')
+    return rows, gpu
+
+
+def distribution(values: list[float]) -> dict:
+    values = sorted(values)
+    n = len(values)
+    return {'samples': n, 'mean_ms': statistics.mean(values) if n else None,
+            'p50_ms': values[math.ceil(n*.50)-1] if n else None,
+            'p95_ms': values[math.ceil(n*.95)-1] if n else None,
+            'p99_ms': values[math.ceil(n*.99)-1] if n else None,
+            'max_ms': values[-1] if n else None}
+
+
+def summarize(rows: list[dict], gpu: dict[int, int]) -> dict:
+    shown = [r for r in rows if r['success']]
+    intervals, previous, known, changes = [], None, 0, 0
+    for row in shown:
+        if not row['content']:
+            previous = None  # do not manufacture a bridge across unknown pixels
+            continue
+        known += 1
+        identity = row['epoch'], row['content']
+        if previous is not None and identity == (previous['epoch'], previous['content']):
+            continue
+        changes += 1
+        if previous is not None:
+            intervals.append((row['returned_ns']-previous['returned_ns'])/1e6)
+        previous = row
+    gaps = [(b['returned_ns']-a['returned_ns'])/1e6 for a, b in pairwise(shown)]
+    span = shown[-1]['returned_ns']-shown[0]['returned_ns'] if len(shown) > 1 else 0
+    gpu_values = [gpu[r['submit']]/1e6 for r in rows if r['submit'] in gpu]
+    return {
+        'outputs': len(rows), 'successful_presents': len(shown),
+        'failed_presents': len(rows)-len(shown),
+        'render_cpu_wall': distribution([(r['submitted_ns']-r['begin_ns'])/1e6 for r in rows]),
+        'gpu_render': distribution(gpu_values) if gpu_values else None,
+        'gpu_coverage': len(gpu_values)/len(rows),
+        'present_gaps': distribution(gaps),
+        'present_hz': (len(shown)-1)*1e9/span if span else None,
+        'submit_to_present_return': distribution([(r['returned_ns']-r['submitted_ns'])/1e6 for r in shown]),
+        'known_visual_states': known, 'changed_visual_states': changes,
+        'unchanged_visual_states': known-changes, 'unknown_visual_states': len(shown)-known,
+        'changed_visual_state_gaps': distribution(intervals),
+        'physical_display_latency': None,
+        'scope': 'render CPU wall, GPU timestamps and application Present; changed inputs are not pixel or scanout proof',
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--before', type=Path, required=True)
+    parser.add_argument('--after', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--range', dest='source_range', metavar='FIRST:LAST',
+                        help='select outputs whose latest EE source token is in the inclusive range')
+    args = parser.parse_args()
+    bounds = None
+    if args.source_range:
+        if not re.fullmatch(r'[0-9]+:[0-9]+', args.source_range):
+            parser.error('--range must be FIRST:LAST')
+        bounds = tuple(map(int, args.source_range.split(':')))
+        if not 1 <= bounds[0] <= bounds[1]:
+            parser.error('--range must be ordered positive source tokens')
+    report = {}
+    for name in ('before', 'after'):
+        path = getattr(args, name)
+        rows, gpu = load(path)
+        if bounds:
+            rows = [r for r in rows if bounds[0] <= r['source'] <= bounds[1]]
+        if not rows:
+            raise ValueError('no visual outputs in requested range: ' + name)
+        report[name] = summarize(rows, gpu)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(report, ensure_ascii=False, indent=2)+'\n'
+    args.output.write_text(text, encoding='utf-8')
+    print(text, end='')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
