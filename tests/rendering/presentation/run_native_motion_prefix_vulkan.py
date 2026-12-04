@@ -197,8 +197,6 @@ def main():
             selected = env | {'AT1_RENDER_TAIL_TRACE': f'{source}:{source}', 'AT1_WORLD_DRAW_SPLIT_TRACE': '1'}
         submit_modes = ('0', '1') if fixture == 'resident-materials' else ('0',)
         configs = [(mode, {}) for mode in submit_modes]
-        if fixture == 'native-map-interlock':
-            configs.append(('0', {'AT1_VULKAN_MAP_PASS_COALESCE_QA': '1'}))
         for submit_mode, diagnostic_env in configs:
             run_env = selected | {'PS2_GPU_SUBMIT_THREAD': submit_mode} | diagnostic_env
             run = subprocess.run(args, env=run_env, capture_output=True, text=True, timeout=120)

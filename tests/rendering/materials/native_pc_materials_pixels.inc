@@ -889,7 +889,6 @@ void map_ordered_feedback() {
         {0xd304d020u,425}, // later primitive at equal Z
     };
     const auto interlock=g_gpu.map_ordered_pipeline;
-    const bool coalesce=ps2::os::env("AT1_VULKAN_MAP_PASS_COALESCE_QA")=="1";
     need(at1HalDeviceHasOrderedFragmentInterlock(g_device) && interlock,
          "map feedback fixture requires Vulkan ordered fragment support");
     for (const bool paletted:{false,true})
@@ -962,7 +961,7 @@ void map_ordered_feedback() {
             if (ordered) {
                 need(!world_color_copies && !world_depth_copies,
                      "modeled ordered feedback requires no pre-draw snapshots");
-                need(world_map_passes==(series && coalesce ? 2u : meshes),
+                need(world_map_passes==(series ? 2u : meshes),
                      "only consecutive interlock meshes share the ordered pass");
             }
             else need(world_color_copies && world_depth_copies,

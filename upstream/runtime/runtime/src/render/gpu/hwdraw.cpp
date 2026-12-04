@@ -8858,8 +8858,7 @@ public:
     }
     bool record_map_ordered(At1HalEncoder encoder,At1HalTextureView depth_view,At1HalDescriptorSet targets,
                             const WorldPaint &run) {
-        static const bool coalesce=os::env("AT1_VULKAN_MAP_PASS_COALESCE_QA")=="1";
-        if (!coalesce || ordered_targets_!=targets || pass_encoder_!=encoder || views_[2]!=depth_view ||
+        if (ordered_targets_!=targets || pass_encoder_!=encoder || views_[2]!=depth_view ||
             !pending_.empty()) {
             // The adjacent ordered draws share the same two storage images.
             // Close before a native attachment user or a different owner;
@@ -8887,7 +8886,6 @@ public:
         commands_.vertices(0,run.vertices);
         commands_.scissor(run.scissor.data());
         commands_.draw(run.count,run.first);
-        if (!coalesce) end_pass();
         ++draw_count;
         ++effect_draws;
         if (auto *frame=draw_trace::current) ++frame->visible_on_cpu;
