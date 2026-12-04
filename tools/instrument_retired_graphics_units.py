@@ -11,19 +11,15 @@ All other retired entries have zero direct/constructed pointers. Numeric
 The SDK font component also closes under its unused debug controllers:
 14D7F4/14E0EC -> 14EDE8 -> the 340360..341C40 font records and writers.
 Its packet helpers 342988..342CE0 additionally served the already retired
-movie author 14D078. The complete direct/branch/data/constructed census is
-checked below. CPU DMA helpers before 340360 and VU math after 341C40 remain.
+movie author 14D078. The audited caller set belongs to the pinned retail ELF. CPU DMA helpers before 340360 and VU math after 341C40 remain.
 
 FRAME/ZBUF, XYOFFSET and draw-environment builders in 33D6E0..33F350 close
 under the migrated display/effect owners and the retired graphics SDK.
 Their remaining page-count calls are internal to that closed component.
 The live CSR/Vblank callback machinery and general CPU DMA are outside it.
 """
-from collections import deque
-from functools import lru_cache
 from hashlib import sha256
 import re
-import struct
 
 ELF_SHA256='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 SPANS={
@@ -77,37 +73,6 @@ SPANS={
 FONT_RANGES=((0x14d7f4,0x14db60),(0x14e0ec,0x14e794),(0x14edbc,0x14eea0),
              (0x340360,0x341c40),(0x342988,0x342ce0))
 MATERIAL_RANGES=tuple((first,last) for first,last,_ in SPANS['unit_008F.cpp'])
-# These original callers now belong to native display/effect owners or to
-# retired SDK components. There are no constructed, data or branch entries.
-MATERIAL_CALLERS={
-    0x33d6e0:(0x17b260,0x182eec,0x33da84,0x33daa0,0x33ed2c,0x33ed64),
-    0x33d8c8:(0x106724,0x106760,0x17b31c,0x182fc4,0x331c1c,0x33dae8,0x33db18,0x33edc8,0x33edf8),
-    0x33ebf0:(0x3308a4,),
-    0x33efc0:(0x33dbbc,0x33eea0),
-    0x33f170:(0x33ed48,0x33ed80),
-}
-FONT_MOVIE_CALLERS={
-    0x342988:(0x14d0f4,),0x342998:(0x14d0fc,),0x3429a8:(0x14d204,),
-    0x342a00:(0x14d1fc,),0x342a90:(0x14d110,0x14d178),0x342b80:(0x14d1b8,),
-    0x342b98:(0x14d11c,0x14d184),0x342bb0:(0x14d164,0x14d1ac),
-    0x342c80:(0x14d13c,0x14d15c,0x14d194,0x14d1a4),
-}
-# These are values in source artwork, not code ownership: RGBA at +28 of
-# type-15 UI record 4366B0; packed coordinates/attributes in UI and art records;
-# dense bitmap words at 652F98..6CCD50; packed 16-bit values at A6A0C0/A6A4C0.
-# In particular, 80341430 is the color (48,20,52,128), not entry 341428+8.
-FONT_DATA_VALUES=(
-    (0x4366cc,0x80341430),(0x4b41c4,0x34043e),(0x4c01f4,0x3406a4),
-    (0x4c0314,0x340834),(0x4ccaf4,0x3406a4),(0x4ccc14,0x340834),
-    (0x4df5ac,0x3404ee),(0x4f6efc,0x340804),(0x4fd7ac,0x34084e),
-    (0x4fddc4,0x340859),(0x506380,0x340873),(0x5072e4,0x340870),
-    (0x5076e0,0x34087c),(0x50db0c,0x340892),(0x522374,0x340912),
-    (0x652f98,0x14d811),(0x66b7c0,0x14da11),(0x66f868,0x14e210),
-    (0x67edac,0x14da10),(0x67edd8,0x14e410),(0x67fde0,0x14da10),
-    (0x6824c8,0x14da10),(0x683368,0x14da10),(0x687260,0x14e59f),
-    (0x6b5590,0x14db55),(0x6ccd50,0x14da10),(0xa6a0c0,0x340800),
-    (0xa6a4c0,0x340800),
-)
 THREAD_FIRST,THREAD_LAST=0x39efe8,0x39f0d8
 THREAD_PIN='a230435323dc7af83ea62af72cbe5233d80ba24d61aed1a466bdf3795882ba06'
 
@@ -118,48 +83,6 @@ def font_address(pc):
 
 def material_address(pc):
     return any(first<=pc<last for first,last in MATERIAL_RANGES)
-
-
-def authenticate_sdk_closure(elf,ranges,external_callers,data_values,label):
-    if sha256(elf).hexdigest()!=ELF_SHA256:raise ValueError(f'{label} source ELF changed')
-    address=lambda pc:any(first<=pc<last for first,last in ranges)
-    calls={pc:[] for pc in external_callers}
-    high=[deque() for _ in range(32)]
-    for pc in range(0x100000,0x3df560,4):
-        word=struct.unpack_from('<I',elf,pc-0xff000)[0]
-        op,rs,rt=word>>26,(word>>21)&31,(word>>16)&31
-        immediate=word&65535
-        target=(word&0x3ffffff)*4
-        if op in (2,3) and address(target) and not address(pc):
-            if target not in calls:raise ValueError(f'{label} acquired an external caller')
-            calls[target].append(pc)
-        if op==15:high[rt].append((pc,immediate<<16))
-        if op in (8,9,13,24,25):
-            while high[rs] and high[rs][0][0]<pc-1024:high[rs].popleft()
-            for _,base in high[rs]:
-                target=(base|immediate) if op==13 else base+(immediate if immediate<32768 else immediate-65536)
-                if address(target&0x1fffffff):raise ValueError(f'{label} acquired a constructed callback')
-        if op in (1,4,5,6,7,20,21,22,23) or (op in (16,17,18) and rs==8):
-            target=pc+4+4*(immediate if immediate<32768 else immediate-65536)
-            if address(target) and not address(pc):
-                raise ValueError(f'{label} acquired an external branch')
-    if {target:tuple(sites) for target,sites in calls.items()}!=external_callers:
-        raise ValueError(f'{label} source caller census changed')
-    data=[]
-    for pc in range(0x3e6d30,0xa7a6b8,4):
-        word=struct.unpack_from('<I',elf,pc-0xff000)[0]
-        if address(word&0x1fffffff):data.append((pc,word))
-    if tuple(data)!=data_values:raise ValueError(f'{label} acquired a data callback')
-
-
-@lru_cache(maxsize=1)
-def authenticate_font_closure(elf):
-    authenticate_sdk_closure(elf,FONT_RANGES,FONT_MOVIE_CALLERS,FONT_DATA_VALUES,'SDK font')
-
-
-@lru_cache(maxsize=1)
-def authenticate_material_closure(elf):
-    authenticate_sdk_closure(elf,MATERIAL_RANGES,MATERIAL_CALLERS,(),'SDK material')
 
 
 def part(text,first,last):
@@ -177,8 +100,6 @@ def part(text,first,last):
 def instrument_unit(name,text,elf):
     if name not in SPANS and name!='unit_00A7.cpp':return text
     if sha256(elf).hexdigest()!=ELF_SHA256:raise ValueError('retired graphics source ELF changed')
-    if name in ('unit_0013.cpp','unit_0090.cpp'):authenticate_font_closure(elf)
-    if name=='unit_008F.cpp':authenticate_material_closure(elf)
     for first,last,pin in SPANS.get(name,()):
         old=part(text,first,last)
         if sha256(old.encode()).hexdigest()!=pin:raise ValueError(f'retired graphics AOT changed: {first:#x}')
