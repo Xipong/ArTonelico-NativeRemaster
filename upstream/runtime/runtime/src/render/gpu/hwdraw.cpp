@@ -8647,14 +8647,13 @@ class SceneRenderPass {
         std::array<PreparedIndirect,world_indirect_block_limit> prepared;
         const auto blocks=pending_block_count_;
         [[maybe_unused]] const auto draw_flush=draw_trace::current ? ++draw_trace::current->indirect_flushes : 0;
+        if (blocks) end_pass(world_split_block);
         // Upload and prepare all immutable inputs before opening either GPU
         // pass. Each dispatch owns a separate output window, so none can
         // overwrite commands that an earlier raster bucket still needs.
         for (unsigned i=0;i<blocks;++i)
             if (!prepare_indirect(encoder,i,prepared[i])) return false;
         if (blocks) {
-            end_pass(world_split_block);
-
             // Every block owns a disjoint output window. The encoder records
             // their shared input/output dependency once before this batch.
             std::array<At1HalComputeDispatch,world_indirect_block_limit> dispatches{};
