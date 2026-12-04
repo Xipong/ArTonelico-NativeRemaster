@@ -208,7 +208,7 @@ def main():
         for submit_mode, diagnostic_env in configs:
             run_env = selected | {'PS2_GPU_SUBMIT_THREAD': submit_mode} | diagnostic_env
             run = subprocess.run(args, env=run_env, capture_output=True, text=True, timeout=120)
-            if run.returncode or 'Validation Error' in run.stderr or 'on Vulkan' not in run.stdout + run.stderr:
+            if run.returncode or 'Validation Error' in run.stderr or '[gpu] graphics API: Vulkan' not in run.stdout + run.stderr:
                 raise RuntimeError(f'prefix ({fixture or "all"}, submit={submit_mode}) '
                                    f'exit {run.returncode}\n{run.stdout}{run.stderr}')
             if fixture in ('native-draw-frame', 'native-draw-sample'):

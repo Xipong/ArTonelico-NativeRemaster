@@ -60,7 +60,7 @@ def main():
             (output / f'{pair + 1}-{side}.log').write_text(log)
             measured = re.findall(r'BENCH_RECORD index=(\d+) quarter=(\d+) record_us=([\d.]+) finish_submit_us=([\d.]+)', run.stdout)
             accepted = re.search(r'BENCH_ACCEPT samples=(\d+) warmup=(\d+) original_oracles=2 sampled_oracles=6', run.stdout)
-            if (run.returncode or 'Validation Error' in log or 'on Vulkan' not in log or
+            if (run.returncode or 'Validation Error' in log or '[gpu] graphics API: Vulkan' not in log or
                     not accepted or int(accepted[1]) != args.samples or len(measured) != args.samples):
                 raise RuntimeError(f'{side} pair {pair + 1} failed: exit={run.returncode}\n{log[-12000:]}')
             samples = [dict(pair=pair + 1, side=side, index=int(index), quarter=int(quarter),
