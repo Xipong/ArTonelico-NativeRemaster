@@ -38,7 +38,7 @@ int main() {
     fits(view);
     view.packs_available=true;
     expect(view,{Cmd::display,Cmd::audio,Cmd::controls,Cmd::advanced,Cmd::packs,Cmd::cancel});
-    view.advanced=view.audio=true;
+    view.section=ps2::at1_system_menu::Section::display;
     expect(view,{Cmd::resolution,Cmd::fullscreen,Cmd::render_percent,Cmd::fps,Cmd::basic});
     std::u32string ru;
     view.unchanged=false;view.fps=117;
@@ -52,11 +52,11 @@ int main() {
     view.render_percent=150;assert(model::build(view,2).note=="Larger image, scaled down");
     view.render_percent=75;assert(model::build(view,2).note=="Smaller image, scaled up");
     view.render_percent=100;assert(model::build(view,2).note=="Matches the game view");
-    view.audio=false;view.next_widescreen=true;view.language_managed=view.next_russian=view.language_pending=true;
+    view.section=ps2::at1_system_menu::Section::game;view.next_widescreen=true;view.language_managed=view.next_russian=view.language_pending=true;
     expect(view,{Cmd::aspect,Cmd::language,Cmd::cursor,Cmd::apply,Cmd::basic});
     page=model::build(view,1);
     assert(page.rows[1]=="> Language: Russian opening *"&&model::russian_line(2,page.rows[1],ru)&&ru==U"> Язык: русский пролог *");
-    view.advanced=false;view.audio=true;
+    view.section=ps2::at1_system_menu::Section::main;view.section=ps2::at1_system_menu::Section::audio;
     view.soundtrack_available=true;view.next_installed_soundtrack=view.soundtrack_pending=true;
     expect(view,{Cmd::audio_output,Cmd::background_audio,Cmd::soundtrack,Cmd::apply,Cmd::basic});
     page=model::build(view,2);
@@ -64,7 +64,7 @@ int main() {
     view.audio_output_default=false;
     std::snprintf(view.audio_output_name.data(),view.audio_output_name.size(),"USB headphones");
     assert(model::build(view,0).note=="USB headphones");
-    view.audio=false;view.packs=true;view.walls_available=view.next_installed_walls=view.walls_pending=true;
+    view.section=ps2::at1_system_menu::Section::main;view.section=ps2::at1_system_menu::Section::packs;view.walls_available=view.next_installed_walls=view.walls_pending=true;
     page=model::build(view,4);assert(page.rows[4]=="> Wall textures: Installed *");
     assert(model::russian_line(5,page.rows[4],ru)&&ru==U"> Стены: установленные *");
     view.save_for_restart=true;
@@ -91,7 +91,6 @@ int main() {
     assert(model::russian_line(0,"PC SETTINGS",text) && text==U"Настройки ПК");
     assert(model::russian_line(3,"> Present cap: 60 FPS",text) && text==U"> Лимит FPS: 60");
     assert(model::russian_line(3,"> Present cap: Unlimited",text) && text==U"> Лимит FPS: выкл.");
-    assert(model::russian_line(4,"> Queue: 8 frames",text) && text==U"> Очередь: 8 кадр.");
     assert(model::russian_line(6,"> Retry restore",text) && text==U"> Повторить восстановление");
     assert(model::russian_line(8,"REVERT FAILED: error",text) && text==U"REVERT FAILED: error");
     assert(!model::russian_line(8,"Revert in 16 s: keep / cancel",text));
@@ -99,24 +98,20 @@ int main() {
     // Every newly authored setting value/help/action fits both source and
     // native glyph budgets; no clipped suffix is needed to interpret a row.
     view={};view.width=3840;view.height=2160;
-    view.advanced=view.audio=true;
+    view.section=ps2::at1_system_menu::Section::display;
     for(const auto fps:{0,60,70,117,165,239,INT_MAX}) {view.fps=fps;fits(view);}
-    view.advanced=view.audio=false;
+    view.section=ps2::at1_system_menu::Section::main;
     view.fullscreen=true;fits(view);
-    view.advanced=true;
-    for(int mode=0;mode<5;++mode)for(int queue=0;queue<=8;++queue) {
-        view.present_mode=mode;view.frame_latency=queue;fits(view);
-    }
+    view.section=ps2::at1_system_menu::Section::game;
     for(const auto cursor:{0,100,150,200}) {view.cursor=cursor;fits(view);}
-    view.audio=true;
+    view.section=ps2::at1_system_menu::Section::display;
     for(bool wide:{false,true})for(bool pending:{false,true})for(const int percent:{50,75,100,125,150,200}){
         view.next_widescreen=wide;view.aspect_pending=pending;view.render_percent=percent;fits(view);
     }
-    view.advanced=false;
-    for(int audio=0;audio<=1;++audio)for(int background=0;background<=1;++background) {
-        view.audio_mode=audio;view.audio_background=background;
+    view.section=ps2::at1_system_menu::Section::audio;
+    for(int background=0;background<=1;++background) {
+        view.audio_background=background;
         fits(view);
-        view.audio_levels=true;fits(view);view.audio_levels=false;
     }
     view.preview=true;fits(view);view.recovery=true;fits(view);
     for(unsigned seconds=0;seconds<=15;++seconds) {

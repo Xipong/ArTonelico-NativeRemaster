@@ -154,7 +154,7 @@ void window_stage(const char *name) {
 // a menu that reads both moved two entries for one press.
 keymap::Config g_keys = keymap::defaults();
 // Only the window thread owns capture and file writes. No debug-menu state.
-bool g_system_controls=false,g_controls_wait_release=false;
+bool g_controls_wait_release=false;
 unsigned g_controls_page=0;
 int g_controls_capture=-1;
 std::string g_controls_note;
@@ -1092,7 +1092,9 @@ void load_pc_settings_text(const std::filesystem::path &settings_path) {
 }
 
 std::string audio_output_label(const std::string&);
-bool g_system_settings = false, g_system_advanced = false, g_system_audio = false, g_system_audio_levels = false, g_system_packs = false;
+using ps2::at1_system_menu::Section;
+Section g_settings_section = Section::main;
+bool g_system_settings = false;
 // Begin with the field actions players need to discover. Both drawing and
 // capture use this same order while keys.ini keeps its controller action IDs.
 constexpr std::array<keymap::Action, keymap::kChangeableCount> system_control_actions{
@@ -1202,9 +1204,9 @@ ps2::at1_system_menu::HostView system_settings_view() {
     result.recovery = g_settings.recovery;
     result.save_for_restart = g_system_settings && g_settings.restart_only();
     result.unchanged = !g_system_settings || g_settings.draft == g_settings.current;
-    result.advanced = g_system_settings && g_system_advanced;result.audio=g_system_settings&&g_system_audio;result.audio_levels=result.audio&&g_system_audio_levels;
+    result.section = g_settings_section;
     result.widescreen = ps2::g_options.widescreen;
-    result.packs=g_system_settings&&g_system_packs;result.packs_available=content_packs_available();
+    result.packs_available=content_packs_available();
     const auto &video = g_system_settings ? g_settings.draft : g_settings.current;
     result.next_widescreen=video.widescreen;
     result.texture_pack_set=video.texture_pack&&!video.texture_pack->empty();
@@ -1234,18 +1236,17 @@ ps2::at1_system_menu::HostView system_settings_view() {
     // Before applying a fullscreen draft there is no fullscreen drawable to
     // report. Auto is more honest than the windowed restore size or a guessed
     // conversion from desktop logical units to high-DPI pixels.
-    if (g_system_settings && result.available && result.fullscreen && result.advanced && result.audio &&
+    if (g_system_settings && result.available && result.fullscreen && result.section == Section::display &&
         (SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN))
         SDL_GetWindowSizeInPixels(g_window, &result.desktop_width, &result.desktop_height);
-    result.fps=video.fps; result.cursor=video.cursor;result.audio_mode=video.audio_mode;result.audio_background=video.audio_background;result.audio_buffer=video.audio_buffer;
+    result.fps=video.fps; result.cursor=video.cursor;result.audio_background=video.audio_background;
     result.audio_output_default=video.audio_device.empty();
     // Keep exact UTF-8 identity in settings; the source widget gets a numbered,
     // bounded ASCII preview. Enumerate only while displaying the Audio page.
-    if(result.audio&&!result.advanced) {
+    if(result.section == Section::audio) {
         const auto label=audio_output_label(video.audio_device);
         std::snprintf(result.audio_output_name.data(),result.audio_output_name.size(),"%s",label.c_str());
     }
-    result.present_mode=std::max(0,video.present_mode);result.frame_latency=std::max(0,video.frame_latency);
     // Keep the auto-revert deadline visible inside the original 30-glyph page,
     // not only in the debug overlay. Preserve errors (especially failed revert).
     if (g_settings.preview && (g_settings.note == "Preview: keep changes or cancel within 15 seconds." ||
@@ -1260,9 +1261,8 @@ ps2::at1_system_menu::HostView system_settings_view() {
         const auto ch=static_cast<unsigned char>(g_settings.note[i]);
         result.note[i]=ch>=32 && ch<127 ? char(ch) : '?';
     }
-    result.controls=g_system_settings&&g_system_controls;
     result.controls_page=g_controls_page;result.key_capture=g_controls_capture>=0;
-    if(result.controls) {
+    if(result.section == Section::controls) {
         constexpr const char* names[]{"Up","Down","Left","Right","LS Up","LS Down","LS Left","LS Right","RS Up","RS Down","RS Left","RS Right","Jump/Back","Talk/OK","Square","Game menu","L1","R1","L2","Area map","L3","R3","Start","Select"};
         static_assert(std::size(names)==keymap::kChangeableCount);
         for (unsigned i=0; i<system_control_rows; ++i) {
@@ -1278,8 +1278,8 @@ ps2::at1_system_menu::HostView system_settings_view() {
 }
 bool reset_system_settings() {
     if (g_system_settings && !g_settings.cancel(set_player_video)) return false;
-    g_system_controls=false;g_controls_capture=-1;g_controls_note.clear();
-    g_system_settings = false;g_system_advanced=false;g_system_audio=false;g_system_audio_levels=false;g_system_packs=false;
+    g_controls_capture=-1;g_controls_note.clear();
+    g_system_settings = false;g_settings_section=Section::main;
     ps2::at1_system_menu::host_reset();
     return true;
 }
@@ -1294,14 +1294,14 @@ void service_system_settings() {
     page::HostRequest request;
     if (page::host_take(request)) {
         bool accepted = false;
-        if (system_settings_view().available) {
+        if (g_window && !g_menu.is_open()) {
             const bool control_command=page::command_route(request.command)==page::CommandRoute::controls;
             if(control_command) {
                 if(g_system_settings&&!g_settings.preview&&!g_settings.recovery) {
-                    if(request.command==page::Command::controls&&!g_system_controls&&!g_system_advanced&&!g_system_audio) {
-                        g_system_controls=true;g_controls_page=0;g_controls_note.clear();accepted=true;
-                    } else if(g_system_controls&&g_controls_capture<0) {
-                        if(request.command==page::Command::controls_back) {g_system_controls=false;g_controls_note.clear();accepted=true;}
+                    if(request.command==page::Command::controls && g_settings_section==Section::main) {
+                        g_settings_section=Section::controls;g_controls_page=0;g_controls_note.clear();accepted=true;
+                    } else if(g_settings_section==Section::controls && g_controls_capture<0) {
+                        if(request.command==page::Command::controls_back) {g_settings_section=Section::main;g_controls_note.clear();accepted=true;}
                         else if (request.command==page::Command::key_page) {
                             const unsigned offset = request.step<0 ? system_control_pages-1 : 1;
                             g_controls_page = (g_controls_page + offset) % system_control_pages;
@@ -1321,43 +1321,39 @@ void service_system_settings() {
                 page::host_complete(request,system_settings_view(),accepted);
                 return;
             }
-            if(g_system_controls) {page::host_complete(request,system_settings_view(),false);return;}
+            if(g_settings_section==Section::controls) {page::host_complete(request,system_settings_view(),false);return;}
             const bool pack_command=page::command_route(request.command)==page::CommandRoute::packs;
             if(pack_command) {
                 if(g_system_settings&&content_packs_available()&&!g_settings.preview&&!g_settings.recovery) {
-                    if(!g_system_advanced&&!g_system_audio&&request.command==page::Command::packs&&!g_system_packs) {
-                        g_system_packs=true;g_settings.note.clear();accepted=true;
-                    } else if(g_system_packs) {
-                        if(request.command==page::Command::packs_back) {g_system_packs=false;g_settings.note.clear();accepted=true;}
+                    if(request.command==page::Command::packs && g_settings_section==Section::main) {
+                        g_settings_section=Section::packs;g_settings.note.clear();accepted=true;
+                    } else if(g_settings_section==Section::packs) {
+                        if(request.command==page::Command::packs_back) {g_settings_section=Section::main;g_settings.note.clear();accepted=true;}
                         else if(request.command!=page::Command::packs) accepted=edit_content_pack(request.command);
                     }
                 }
                 page::host_complete(request,system_settings_view(),accepted);
                 return;
             }
-            if(g_system_packs&&request.command!=page::Command::apply&&request.command!=page::Command::cancel&&
+            if(g_settings_section==Section::packs && request.command!=page::Command::apply&&request.command!=page::Command::cancel&&
                request.command!=page::Command::finish&&request.command!=page::Command::wall_textures) {
                 page::host_complete(request,system_settings_view(),false);return;
             }
             const bool page_request=page::navigation_command(request.command);
             const auto route=page::command_route(request.command);
-            const bool advanced_field=route==page::CommandRoute::advanced;
             const bool audio_field=route==page::CommandRoute::audio;
             const bool language_field=route==page::CommandRoute::language;
             const bool walls_field=route==page::CommandRoute::walls;
             const bool soundtrack_field=route==page::CommandRoute::soundtrack;
-            if((page_request||advanced_field||audio_field||language_field||walls_field||soundtrack_field)&&g_system_settings) {
+            if((page_request||audio_field||language_field||walls_field||soundtrack_field)&&g_system_settings) {
                 if(g_settings.preview){if(!g_settings.recovery)g_settings.note="Keep or cancel the preview before editing.";}
                 else if(page_request) {
-                    const auto target=page::command_descriptor(request.command)->target;
-                    g_system_advanced=target.advanced;
-                    g_system_audio=target.audio;
-                    g_system_audio_levels=target.audio_levels;
+                    g_settings_section=page::command_descriptor(request.command)->target;
                     accepted=true;g_settings.note.clear();
                 } else if (soundtrack_field) {
                     using Soundtrack = at1_player_settings::Soundtrack;
                     auto &soundtrack = g_settings.draft.soundtrack;
-                    if (!g_system_audio || g_system_advanced) g_settings.note = "Open Audio settings first.";
+                    if (g_settings_section!=Section::audio) g_settings.note = "Open Audio settings first.";
                     else if (g_settings.path.empty() || soundtrack == Soundtrack::unavailable)
                         g_settings.note = "Soundtrack pack unavailable";
                     else {
@@ -1368,7 +1364,7 @@ void service_system_settings() {
                 } else if (walls_field) {
                     using WallTextures = at1_player_settings::WallTextures;
                     auto &walls = g_settings.draft.wall_textures;
-                    if (!g_system_packs) g_settings.note = "Open Content packs first.";
+                    if (g_settings_section!=Section::packs) g_settings.note = "Open Content packs first.";
                     else if (g_settings.path.empty() || walls == WallTextures::unavailable ||
                              (g_settings.draft.texture_pack && !g_settings.draft.texture_pack->empty()))
                         g_settings.note = "Wall textures unavailable";
@@ -1378,55 +1374,36 @@ void service_system_settings() {
                         g_settings.note.clear();
                     }
                 } else if(language_field) {
-                    if(!g_system_advanced||g_system_audio)g_settings.note="Open game settings first.";
+                    if(g_settings_section!=Section::game)g_settings.note="Open game settings first.";
                     else if(g_settings.path.empty() || g_settings.draft.language==at1_player_settings::Language::unspecified)
                         g_settings.note="Language unavailable";
                     else if(!(accepted=host_settings::step_language(g_settings.draft,g_settings.russian_available)))
                         g_settings.note="Russian package unavailable";
                     else g_settings.note.clear();
-                } else if(advanced_field&&(!g_system_advanced || g_system_audio))g_settings.note="Open Advanced display first.";
-                else if(audio_field&&(!g_system_audio||g_system_advanced))g_settings.note="Open Audio settings first.";
-                else {
-                    // Homogeneous draft edits share one member/choice dispatch;
-                    // device selection and transactions keep their own owners.
-                    struct Adjustment {
-                        page::Command command;
-                        int host_settings::Video::*field;
-                        std::span<const int> choices;
-                        bool clamp_nonnegative=false;
-                    };
-                    static constexpr int modes[]{0,1,2,3,4},latencies[]{0,1,2,3,4,5,6,7,8},binary[]{0,1};
-                    static const std::array adjustments{
-                        Adjustment{page::Command::present_mode,&host_settings::Video::present_mode,modes,true},
-                        Adjustment{page::Command::frame_latency,&host_settings::Video::frame_latency,latencies,true},
-                        Adjustment{page::Command::audio_mode,&host_settings::Video::audio_mode,binary},
-                        Adjustment{page::Command::background_audio,&host_settings::Video::audio_background,binary},
-                        Adjustment{page::Command::audio_buffer,&host_settings::Video::audio_buffer,at1_player_settings::audio_buffers},
-                    };
-                    const auto adjustment=std::find_if(adjustments.begin(),adjustments.end(),
-                        [&](const auto &entry){return entry.command==request.command;});
-                    if(adjustment!=adjustments.end()) {
-                        auto &value=g_settings.draft.*adjustment->field;
-                        value=host_settings::cycle(adjustment->clamp_nonnegative?std::max(0,value):value,request.step,adjustment->choices);
-                        accepted=true;g_settings.note.clear();
-                    }
-                    if(request.command==page::Command::audio_output)accepted=select_audio_output(g_settings.draft,request.step,g_settings.note);
+                } else if(g_settings_section!=Section::audio) g_settings.note="Open Audio settings first.";
+                else if(request.command==page::Command::background_audio) {
+                    g_settings.draft.audio_background = g_settings.draft.audio_background == 1 ? 0 : 1;
+                    accepted=true;
+                    g_settings.note.clear();
+                } else if(request.command==page::Command::audio_output) {
+                    accepted=select_audio_output(g_settings.draft,request.step,g_settings.note);
                 }
-            } else if ((request.command==page::Command::aspect && (!g_system_advanced || g_system_audio)) ||
-                       (request.command==page::Command::render_percent && !(g_system_advanced&&g_system_audio)))g_settings.note="Open Display settings first.";
+            } else if ((request.command==page::Command::aspect && g_settings_section!=Section::game) ||
+                       (request.command==page::Command::render_percent && g_settings_section!=Section::display))g_settings.note="Open Display settings first.";
             else if (request.command == page::Command::begin || request.command == page::Command::cancel || g_system_settings) {
                 accepted=edit_player_setting(request.command, request.step);
-                if (request.command==page::Command::begin) {g_system_settings=accepted;g_system_advanced=false;g_system_audio=false;g_system_audio_levels=false;g_system_packs=false;}
+                if (request.command==page::Command::begin) {g_system_settings=accepted;g_settings_section=Section::main;}
                 if (accepted && (request.command==page::Command::cancel || request.command==page::Command::finish)) {
-                    g_system_settings=false;g_system_advanced=false;g_system_audio=false;g_system_audio_levels=false;g_system_packs=false;
+                    g_system_settings=false;g_settings_section=Section::main;
                 }
             }
         }
         page::host_complete(request, system_settings_view(), accepted);
         std::fprintf(stderr,"[system-settings] request=%llu command=%u accepted=%d preview=%d present_cap=%d\n",
             static_cast<unsigned long long>(request.id), unsigned(request.command), int(accepted), int(g_settings.preview), g_live_video.fps);
+    } else {
+        page::host_publish(system_settings_view());
     }
-    page::host_publish(system_settings_view());
 }
 
 void toggle_fullscreen() {
@@ -1640,7 +1617,7 @@ int mouse_input(Uint8 button) {
 // Native System capture consumes input before debug hotkeys/game dispatch.
 bool system_controls_event(const SDL_Event &e) {
     if(g_controls_capture<0)return false;
-    if(!g_system_controls||!g_system_settings||!g_desktop.focused()) {
+    if(g_settings_section!=Section::controls||!g_system_settings||!g_desktop.focused()) {
         g_controls_capture=-1;g_controls_note="Binding cancelled";g_desktop.suppress();return false;
     }
     const bool input=desktop_input::desktop_event(e)||e.type==SDL_CONTROLLERBUTTONDOWN||

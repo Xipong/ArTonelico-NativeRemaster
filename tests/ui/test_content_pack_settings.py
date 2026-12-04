@@ -31,7 +31,7 @@ int main(int argc, char **argv) {
     view.packs_available=true;
     const auto with_packs=ui::layout(view);
     assert(with_packs.count==6 && with_packs.actions[4]==C::packs);
-    view.packs=true;view.texture_pack_pending=true;
+    view.section=ps2::at1_system_menu::Section::packs;view.texture_pack_pending=true;
     const auto commands=ui::layout(view);
     assert(commands.count==5 && commands.actions[0]==C::choose_textures && commands.actions[1]==C::clear_textures);
     assert(commands.actions[2]==C::choose_music && commands.actions[3]==C::clear_music && commands.actions[4]==C::packs_back);

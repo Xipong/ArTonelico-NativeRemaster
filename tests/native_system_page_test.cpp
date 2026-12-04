@@ -191,12 +191,11 @@ menu::HostView host_view() {
     menu::HostView v;
     v.available = true; v.preview = settings.preview; v.widescreen = widescreen;
     v.japanese = japanese;
-    v.advanced=v.audio=display_in_transaction;
+    v.section = display_in_transaction ? ps2::at1_system_menu::Section::display : ps2::at1_system_menu::Section::main;
     if(japanese && japanese_subpage) {
-        v.advanced = japanese_pages==1 || japanese_pages==2;
-        v.audio = japanese_pages==1 || japanese_pages==3;
-        v.packs = japanese_pages==4;
-        v.controls = japanese_pages==5;
+        using enum ps2::at1_system_menu::Section;
+        const std::array sections{main, display, game, audio, packs, controls};
+        v.section = sections.at(japanese_pages);
         v.packs_available=v.walls_available=v.soundtrack_available=v.language_managed=true;
         for (auto &row:v.key_rows) std::snprintf(row.data(),row.size(),"Up: Page Down");
     }

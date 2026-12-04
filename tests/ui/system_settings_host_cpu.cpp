@@ -118,10 +118,10 @@ void settings_scenario(int argc,char **argv){
     // Navigate between sibling pages just as Esc, controller Back or
     // the footer would. Only Back at the root may discard the draft.
     const auto back=[] { return send(at1::pc_settings::back_action(page::snapshot).command); };
-    assert(back() && !page::snapshot.audio && !page::snapshot.advanced);
+    assert(back() && page::snapshot.section==Section::main);
     assert(!page::snapshot.audio_output_default);
-    assert(send(page::Command::display) && page::snapshot.advanced && page::snapshot.audio);
-    assert(back() && !page::snapshot.advanced && !page::snapshot.audio);
+    assert(send(page::Command::display) && page::snapshot.section==Section::display);
+    assert(back() && page::snapshot.section==Section::main);
     assert(back() && page::snapshot.audio_output_default && !send(page::Command::fps));
     assert(send(page::Command::begin));
     assert(page::snapshot.unchanged && !page::snapshot.save_for_restart);
@@ -254,15 +254,14 @@ void settings_scenario(int argc,char **argv){
     assert(send(page::Command::cancel));g_menu.open();service_system_settings();
     assert(!page::snapshot.available && !send(page::Command::begin));g_menu.close();
     auto *window=std::exchange(g_window,nullptr);service_system_settings();assert(!page::snapshot.available);g_window=window;
-    // A restored retired command or a damaged transport ID must not acquire a
-    // new meaning through table indexing, on any ordinary settings page.
+    // An invalid request must leave both the displayed menu and saved preferences intact.
     assert(send(page::Command::begin));
     for(const auto destination:{page::Command::basic,page::Command::display,page::Command::advanced,
-                               page::Command::audio,page::Command::audio_levels}) {
+                               page::Command::audio}) {
         assert(send(destination));
         const auto visible=at1::pc_settings::build(page::snapshot,0);
         const auto saved=at1_player_settings::read_player(g_settings.path);
-        for(const std::uint32_t id:{34u,37u,0xffffffffu}) {
+        for(const std::uint32_t id:{0xffffffffu}) {
             assert(!send(static_cast<page::Command>(id)));
             const auto after=at1::pc_settings::build(page::snapshot,0);
             assert(after.rows==visible.rows && after.note==visible.note);
@@ -477,10 +476,10 @@ void recovery_scenario(const std::filesystem::path &directory) {
     g_settings.boot=g_live_video=g_settings.current;
     at1_player_settings::atomic_ini(g_settings.path,at1_player_settings::video_patch(g_settings.current));
     const auto before=at1_player_settings::read_player(g_settings.path);
-    assert(send(C::begin) && !send(C::frame_latency));
-    assert(send(C::advanced) && send(C::present_mode) && send(C::frame_latency));
+    assert(send(C::begin) && !send(C::render_percent));
+    assert(send(C::display) && send(C::render_percent));
     assert(send(C::apply) && page::snapshot.preview);
-    assert(applied_frame_latency==1 && at1_player_settings::read_player(g_settings.path)==before);
+    assert(applied_render_percent==125 && at1_player_settings::read_player(g_settings.path)==before);
     refuse_set=true;
     assert(!send(C::cancel) && page::snapshot.recovery);
     now+=5000;service_system_settings();
@@ -488,32 +487,32 @@ void recovery_scenario(const std::filesystem::path &directory) {
     assert(!send(C::apply) && at1_player_settings::read_player(g_settings.path)==before);
     refuse_set=false;
     assert(!send(C::apply) && !page::snapshot.preview && !page::snapshot.recovery);
-    assert(applied_frame_latency==0 && at1_player_settings::read_player(g_settings.path)==before);
-    assert(send(C::cancel) && send(C::begin) && send(C::advanced));
-    assert(send(C::present_mode) && send(C::frame_latency) && send(C::apply) && send(C::apply));
+    assert(applied_render_percent==100 && at1_player_settings::read_player(g_settings.path)==before);
+    assert(send(C::cancel) && send(C::begin) && send(C::display));
+    assert(send(C::render_percent) && send(C::apply) && send(C::apply));
     auto kept=at1_player_settings::read_player(g_settings.path);
-    assert(kept.at("present_mode")=="fifo" && kept.at("frame_latency")=="1");
+    assert(kept.at("render_percent")=="125");
 
     ps2sound::SoundPipe pipe;g_pipe=&pipe;
     assert(send(C::cancel) && send(C::begin) && send(C::audio));
-    assert(send(C::audio_mode) && send(C::background_audio) && send(C::audio_buffer));
+    assert(send(C::background_audio));
     g_desktop.set_focus(false);
     assert(send(C::apply) && page::snapshot.preview);
-    assert(!pipe.adaptive_requested() && pipe.muted_requested());
+    assert(pipe.adaptive_requested() && pipe.muted_requested());
     assert(at1_player_settings::read_player(g_settings.path)==kept);
     assert(send(C::cancel) && pipe.adaptive_requested() && !pipe.muted_requested());
     assert(at1_player_settings::read_player(g_settings.path)==kept);
-    assert(send(C::begin) && send(C::audio) && send(C::audio_mode) && send(C::background_audio));
-    assert(send(C::audio_buffer) && send(C::apply) && send(C::apply));
+    assert(send(C::begin) && send(C::audio) && send(C::background_audio));
+    assert(send(C::apply) && send(C::apply));
     const auto audio=at1_player_settings::read_player(g_settings.path);
-    assert(audio.at("audio_mode")=="direct" && audio.at("background_audio")=="mute" && audio.at("audio_buffer")=="1024");
+    assert(audio.at("audio_mode")=="adaptive" && audio.at("background_audio")=="mute" && audio.at("audio_buffer")=="512");
     assert(send(C::cancel) && send(C::begin) && send(C::audio));
     assert(send(C::audio_output,-1) && send(C::apply) && !page::snapshot.preview);
     assert(at1_player_settings::read_player(g_settings.path).at("audio_device")=="Наушники 音楽");
     auto edited=at1_player_settings::read_player(g_settings.path);
     edited["master_volume"]="65";at1_player_settings::atomic_ini(g_settings.path,edited);
     pipe.request_volume(25);
-    assert(send(C::cancel) && send(C::begin) && send(C::audio) && send(C::audio_mode));
+    assert(send(C::cancel) && send(C::begin) && send(C::audio) && send(C::background_audio));
     assert(send(C::apply) && send(C::apply) && pipe.volume_requested()==25);
     assert(at1_player_settings::read_player(g_settings.path).at("master_volume")=="65");
     assert(send(C::cancel));
