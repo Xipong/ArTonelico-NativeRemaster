@@ -36,7 +36,7 @@ int main(int argc, char **argv) try {
     const Gpu gpu(argv[1],&device_desc);
     require(at1HalDeviceHasFeature(gpu.device.get(),At1HalFeatureName_TextureCompressionBC), "BC texture support");
     TextureDecoder decoded;
-    require(decoded.init(gpu.device.get(),gpu.device.get()),"initialize native sampled texture cache");
+    require(decoded.init(gpu.device.get()),"initialize native sampled texture cache");
     std::ifstream shader(argv[2], std::ios::binary);
     require(bool(shader), "open production shader");
     const std::string source{std::istreambuf_iterator<char>(shader), {}};

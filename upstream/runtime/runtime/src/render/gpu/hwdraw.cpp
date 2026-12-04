@@ -1461,7 +1461,6 @@ using SceneBuffer=std::shared_ptr<std::remove_pointer_t<At1HalBuffer>>;
 // can consume many distinct meshes without rebinding either geometry stream.
 class WorldGeometryPages {
     At1HalDevice device_{};
-    At1HalDevice queue_{};
     SceneBuffer page_;
     std::unique_ptr<std::uint32_t[]> words_;
     std::size_t used_{},published_{},capacity_{},cpu_capacity_{};
@@ -1473,11 +1472,11 @@ public:
     };
     void reset() {
         page_.reset();words_.reset();used_=published_=capacity_=cpu_capacity_=0;
-        device_=nullptr;queue_=nullptr;
+        device_=nullptr;
     }
     void flush() {
         if(published_==used_)return;
-        at1HalQueueWriteBuffer(queue_,page_.get(),published_*sizeof(std::uint32_t),
+        at1HalQueueWriteBuffer(device_,page_.get(),published_*sizeof(std::uint32_t),
             words_.get()+published_,(used_-published_)*sizeof(std::uint32_t));
         published_=used_;
     }
@@ -1487,9 +1486,9 @@ public:
             throw std::runtime_error("Cannot query resident world geometry limits");
         return std::min(limits.maxBufferSize,limits.maxStorageBufferBindingSize)/sizeof(std::uint32_t);
     }
-    void make_room(At1HalDevice device,At1HalDevice queue,std::size_t count,
+    void make_room(At1HalDevice device,std::size_t count,
                    std::size_t preferred=1u<<18) {
-        if(device_!=device || queue_!=queue) {reset();device_=device;queue_=queue;}
+        if(device_!=device) {reset();device_=device;}
         if(!page_ || count>capacity_-used_) {
             flush();
             const auto maximum=word_limit(device);
@@ -2171,7 +2170,6 @@ struct SceneWork {
     std::uint64_t motion_held_source{};
     struct ReplayScratch {
         At1HalDevice device{};
-        At1HalDevice queue{};
         std::uint32_t width{},height{};
         std::unique_ptr<Gen> planes;
         std::unique_ptr<SceneShadow> shadow;
@@ -3351,13 +3349,13 @@ void make_source_snapshot(Gen &g,bool canonical_budget=true) {
 Gen *native_replay_scratch(std::uint32_t width,std::uint32_t height) {
     auto &pool=LV.replay_scratch;
     const auto &ctx=LV.ctx;
-    if (pool.device==ctx.device && pool.queue==ctx.queue && pool.width==width && pool.height==height)
+    if (pool.device==ctx.device && pool.width==width && pool.height==height)
         return pool.planes.get();
     // One exact-extent slot. The render owner submits or drops the previous
     // optional encoder before recording another, on this same queue. A
     // submitted command retains its resources and queue order precedes the
     // next overwrite. None of these planes is in an output/source lease.
-    pool={ctx.device,ctx.queue,width,height,{},{}};
+    pool={ctx.device,width,height,{},{}};
     constexpr std::uint64_t limit=96ull<<20;
     const auto pixels=std::uint64_t(width)*height;
     if (!pixels || pixels>limit/16) return nullptr;
@@ -3932,7 +3930,7 @@ static bool init_scene(Context &ctx) {
         return false;
     }
     if (!native_depth_sync.build_depth_sync(true,true)) return false;
-    if (!native_texture_decoder.init(ctx.device,ctx.queue,ctx.discrete_adapter)) return false;
+    if (!native_texture_decoder.init(ctx.device,ctx.discrete_adapter)) return false;
     make_scene_canvas_pipeline(ctx);
     if (!g_gpu.scene_canvas_layout || !g_gpu.scene_canvas) return false;
     LV.dummy_buf = make_buffer(ctx, 256, At1HalBufferUsage_Storage);
@@ -5287,7 +5285,7 @@ std::shared_ptr<const live::WorldMesh> resident_mesh(
     using namespace live;
     const tail_trace::Scope prepare("world-mesh-prepare",tail_trace::source_frame+1,geometry->count);
     WorldMeshPack packed(*geometry);
-    world_geometry_pages.make_room(LV.ctx.device,LV.ctx.queue,packed.size());
+    world_geometry_pages.make_room(LV.ctx.device,packed.size());
     const auto reservation=world_geometry_pages.reserve(packed.size());
     packed.assign(reservation.words);
     packed.pack();
@@ -5390,7 +5388,7 @@ void scene_world_prepare_batch(std::span<const scene_source::WorldMeshResource> 
     // Keep a large model's independent new meshes in one contiguous page.
     // The small-mesh page remains available for other ordered resources.
     WorldGeometryPages page;
-    page.make_room(LV.ctx.device,LV.ctx.queue,word_count,word_count);
+    page.make_room(LV.ctx.device,word_count,word_count);
     const auto reservation=page.reserve(word_count);
     {
         const tail_trace::Scope pack("world-mesh-pack-batch",tail_trace::source_frame+1,
@@ -7190,8 +7188,8 @@ void scene_prepare(std::span<ScenePartyParam> params) {
     changed|=grow(LV.sbuf,LV.scap,sb,At1HalBufferUsage_Storage | At1HalBufferUsage_Uniform | At1HalBufferUsage_CopyDst);
     if (changed) ++LV.render_gen;
     if (g_memlog) memlog::S.upload_bytes += vb + sb, memlog::S.sub_upload += vb + sb;
-    if (vb) at1HalQueueWriteBuffer(c.queue,LV.vbuf,0,LV.vertices.data(),vb);
-    if (sb) at1HalQueueWriteBuffer(c.queue,LV.sbuf,0,LV.setups.data(),sb);
+    if (vb) at1HalQueueWriteBuffer(c.device,LV.vbuf,0,LV.vertices.data(),vb);
+    if (sb) at1HalQueueWriteBuffer(c.device,LV.sbuf,0,LV.setups.data(),sb);
 }
 
 namespace {

@@ -683,10 +683,10 @@ void frame() {
     std::fprintf(stderr, "\n");
     restart();
 }
-inline void write(At1HalDevice queue, At1HalBuffer buffer, std::uint64_t offset, const void *data, std::size_t size) {
+inline void write(At1HalDevice device, At1HalBuffer buffer, std::uint64_t offset, const void *data, std::size_t size) {
     Scope s(kWrite);
     if (g_on) g_bytes += size;
-    at1HalQueueWriteBuffer(queue, buffer, offset, data, size);
+    at1HalQueueWriteBuffer(device, buffer, offset, data, size);
 }
 }  // namespace wt
 
@@ -2761,7 +2761,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     ensure_capacity();
 
     if (window_scene) {
-        hw::Context hc{g_device, g_device, g_layout, g_scale, kNativeCanvasShader, post::drain, g_discrete_adapter};
+        hw::Context hc{g_device, g_layout, g_scale, kNativeCanvasShader, post::drain, g_discrete_adapter};
         hc.startup_canvas_module=module.get();
         g_pc_scene = hw::scene_init(hc);
         if (!g_pc_scene) throw std::runtime_error("native PC scene initialization failed");

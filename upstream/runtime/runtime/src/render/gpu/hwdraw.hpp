@@ -28,7 +28,6 @@ namespace ps2::renderer::gpu::hw {
 namespace native_image { struct Texture; }
 struct Context {
     At1HalDevice device;
-    At1HalDevice queue;
     At1HalBindGroupLayout layout;
     std::uint32_t scale;
     const char *canvas_shader;

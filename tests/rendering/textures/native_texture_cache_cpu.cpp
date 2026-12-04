@@ -7,7 +7,6 @@
 #include <string_view>
 
 struct At1HalDeviceImpl {};
-struct At1HalQueueImpl {};
 struct At1HalSamplerImpl {};
 struct At1HalTextureImpl {
     At1HalTextureDescriptor desc;
@@ -89,10 +88,9 @@ namespace hw=ps2::renderer::gpu::hw;
 namespace source=hw::native_image;
 struct Fixture {
     At1HalDeviceImpl device;
-    At1HalQueueImpl queue;
     source::Registry images;
     hw::TextureDecoder decoder;
-    Fixture() {require(decoder.init(&device,&queue),"initialize decoder");}
+    Fixture() {require(decoder.init(&device),"initialize decoder");}
     source::Texture native(std::uint64_t object,unsigned width,unsigned height,std::uint32_t color) {
         const std::vector<std::uint32_t> pixels(std::size_t(width)*height,color);
         source::Texture texture;
