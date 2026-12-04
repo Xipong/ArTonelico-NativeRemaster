@@ -172,7 +172,6 @@ def main():
     binary = obj / 'native-motion-prefix'
     wraps = ('at1HalEncoderBeginRenderPass', 'at1HalSubmit', 'at1HalEncoderCopyTextureToTexture',
              'at1HalDeviceGetLimits', 'at1HalDeviceHasFeature',
-             'at1HalDeviceCreateBuffer', 'at1HalEncoderCopyBufferToBuffer', 'at1HalEncoderCopyTextureToBuffer',
              'at1HalEncoderDispatch', 'at1HalRenderPassDrawWithState',
              'at1HalRenderPassDrawIndirectWithState', 'at1HalRenderPassDrawIndirectCountWithState',
              'at1HalDeviceCreateRenderPipeline','at1HalCreateRasterMaterial')
