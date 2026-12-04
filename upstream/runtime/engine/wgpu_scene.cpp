@@ -161,7 +161,6 @@ bool Painter::encode_recordings(At1HalEncoder encoder,std::span<const RecordingV
     At1HalRenderPass render=scene_pass;
     DrawState state;
     Pass previous{};
-    bool previous_samples=false;
     const auto close=[&] {
         if (!render || scene_pass) return;
         at1HalRenderPassEnd(render);
@@ -175,7 +174,7 @@ bool Painter::encode_recordings(At1HalEncoder encoder,std::span<const RecordingV
         const auto exact=target.depth==scene_depth ? exact_depth : nullptr;
         // Exact view identity fixes subresource, dimensions and usages.
         // Scissor changes have their own dynamic commands inside the pass.
-        const bool shares=scene_pass || (render && !previous_samples && entry.sampled_views.empty() &&
+        const bool shares=scene_pass || (render && entry.sampled_views.empty() &&
             target.load==At1HalLoadOp_Load && previous.color==target.color && previous.depth==target.depth);
         if (!shares) {
             close();
@@ -198,7 +197,6 @@ bool Painter::encode_recordings(At1HalEncoder encoder,std::span<const RecordingV
         record_draws(render,r.streams,std::uint64_t{r.vertex_count}*sizeof(Vertex),entry.draws,state,{},
                      exact!=nullptr,r.substitutions);
         previous=target;
-        previous_samples=!entry.sampled_views.empty();
     }
     close();
     return true;
