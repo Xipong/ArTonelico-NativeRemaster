@@ -12,6 +12,9 @@
 
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
+// These source calls share one EE instant; camera publication must use the
+// game's clock without advancing time while the native and retail paths run.
+std::uint64_t now() {return kEeClock;}
 
 bool pause_roster{};
 unsigned roster_preemptions{};
