@@ -1,4 +1,4 @@
-// Production submission policy against real headless Vulkan/Vulkan. No surface,
+// Production submission policy against real headless Vulkan. No surface,
 // scanout, game, or timing threshold; changing backlog does not change payload.
 #include <at1/hal.h>
 #include <algorithm>
@@ -27,7 +27,7 @@ template<class... Args> void event(Args...) {}
 }
 namespace draw_trace {
 struct SubmissionAudit {
-    void submit(std::span<const At1HalCommandBuffer>) {}
+    void submit(At1HalDevice, At1HalSubmissionIndex, std::span<const At1HalCommandBuffer>) {}
 };
 SubmissionAudit pending() { return {}; }
 }
@@ -101,7 +101,8 @@ int main() {
     auto pattern = [](unsigned frame, unsigned word) { return (frame*65537u) ^ (word*2246822519u); };
     std::array<std::uint32_t, bytes/4> data;
     bd.size = frames*bytes;
-    bd.usage = At1HalBufferUsage_CopyDst | At1HalBufferUsage_MapRead;
+    bd.usage = At1HalBufferUsage_CopyDst;
+    bd.memory = At1HalMemory_Readback;
     auto dst = at1HalDeviceCreateBuffer(g_device, &bd);
     auto submit = [&](unsigned frame, unsigned copies, bool admit_after_encode = false) {
         auto enc = at1HalBeginEncoding(g_device, nullptr);
@@ -141,7 +142,7 @@ int main() {
         if (capture) {
             require(!g_live_submissions.try_spare(), "optional work admitted during capture");
             // Complete the captured source's exact physical submission, not
-            // a later credit. The actual MapAsync readback uses the same queue.
+            // a later credit. The native readback consumes this exact receipt.
             const auto fence = g_live_submissions.last;
             at1HalDevicePoll(g_device, true, &fence);
             require_live_device();
@@ -149,18 +150,12 @@ int main() {
             require(g_live_submissions.completed == fence, "capture fence not retired exactly");
         }
     }
-    bool mapped = false;
-    auto mc = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-    mc.userdata1 = &mapped;
-    mc.callback = [](At1HalMapAsyncStatus status, At1HalStringView, void *p) {
-        require(status == At1HalMapAsyncStatus_Success, "readback mapping");
-        *static_cast<bool *>(p) = true;
-    };
-    at1HalBufferMapAsync(dst, At1HalMapMode_Read, 0, bd.size, mc);
-    while (!mapped) at1HalDevicePoll(g_device, true, nullptr);
+    const auto producing = g_live_submissions.last;
+    at1HalDevicePoll(g_device, true, &producing);
+    require(at1HalBufferInvalidate(dst, 0, bd.size), "invalidate native readback");
     g_live_submissions.poll();
     require(!g_live_submissions.size && spare == frames/8, "no spare observed, or queue not drained");
-    auto actual = static_cast<const std::uint32_t *>(at1HalBufferGetConstMappedRange(dst, 0, bd.size));
+    auto actual = static_cast<const std::uint32_t *>(at1HalBufferHostPointer(dst));
     require(actual, "missing mapped readback");
     std::uint64_t digest = 14695981039346656037ull;
     for (unsigned frame=0; frame<frames; ++frame) {
@@ -170,7 +165,6 @@ int main() {
             digest = (digest ^ value) * 1099511628211ull;
         }
     }
-    at1HalBufferUnmap(dst);
     at1HalBufferRelease(dst);
     at1HalBufferRelease(src);
 

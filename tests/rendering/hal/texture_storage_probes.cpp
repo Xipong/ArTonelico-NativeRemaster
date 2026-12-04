@@ -81,7 +81,7 @@ int main(int argc, char **argv) try {
         std::vector<std::uint32_t> result(pixels);
         const auto bytes = result.size() * sizeof(result[0]);
         const auto storage = gpu.buffer(bytes, At1HalBufferUsage_Storage | At1HalBufferUsage_CopySrc);
-        const auto readback = gpu.buffer(bytes, At1HalBufferUsage_CopyDst | At1HalBufferUsage_MapRead);
+        const auto readback = gpu.buffer(bytes, At1HalBufferUsage_CopyDst, nullptr, At1HalMemory_Readback);
         auto result_entry = AT1_HAL_BIND_GROUP_ENTRY_INIT;
         result_entry.binding = 3;
         result_entry.buffer = storage.get();
@@ -97,8 +97,8 @@ int main(int argc, char **argv) try {
         at1HalComputePassDispatchWorkgroups(pass.get(), workgroups, 1, 1);
         at1HalComputePassEnd(pass.get());
         at1HalEncoderCopyBufferToBuffer(encoder.get(), storage.get(), 0, readback.get(), 0, bytes);
-        gpu.submit(encoder.get());
-        gpu.read_buffer(readback.get(), bytes, result.data());
+        const auto producing = gpu.submit(encoder.get());
+        gpu.read_buffer(readback.get(), bytes, result.data(), producing);
         require(bool(output.write(reinterpret_cast<const char *>(result.data()), bytes)), "write texture readback");
     }
     std::cout << gpu.name << '\n';

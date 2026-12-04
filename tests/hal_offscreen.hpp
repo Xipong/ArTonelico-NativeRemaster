@@ -46,18 +46,18 @@ struct Gpu {
     }
 
     Owned<At1HalBuffer, at1HalBufferRelease> buffer(std::size_t size, At1HalBufferUsage usage,
-                                                    const void *data = nullptr) const {
+                                                    const void *data = nullptr, At1HalMemory memory = At1HalMemory_Device) const {
         auto desc = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
         desc.size = size;
         desc.usage = usage;
-        desc.mappedAtCreation = data != nullptr;
+        desc.memory = data ? At1HalMemory_Upload : memory;
         Owned<At1HalBuffer, at1HalBufferRelease> handle(at1HalDeviceCreateBuffer(device.get(), &desc));
         require(bool(handle), "allocate HAL buffer");
         if (data) {
-            auto *mapped = at1HalBufferGetMappedRange(handle.get(), 0, size);
-            require(mapped, "map HAL buffer at creation");
+            auto *mapped = at1HalBufferHostPointer(handle.get());
+            require(mapped, "host upload buffer address");
             std::memcpy(mapped, data, size);
-            at1HalBufferUnmap(handle.get());
+            require(at1HalBufferFlush(handle.get(), 0, size), "publish HAL buffer contents");
         }
         return handle;
     }
@@ -82,10 +82,9 @@ struct Gpu {
         return index;
     }
 
-    void read_buffer(At1HalBuffer source, std::size_t bytes, void *out) const {
-        const auto *data = map_readback(source, bytes);
+    void read_buffer(At1HalBuffer source, std::size_t bytes, void *out, At1HalSubmissionIndex producing) const {
+        const auto *data = readback_data(source, bytes, producing);
         std::memcpy(out, data, bytes);
-        at1HalBufferUnmap(source);
     }
 
     void read_texture(At1HalEncoder encoder, At1HalTexture source, unsigned width, unsigned height,
@@ -93,7 +92,7 @@ struct Gpu {
         const std::uint32_t row = width * 4;
         const std::uint32_t pitch = (row + 255) & ~255u;
         const std::size_t bytes = std::size_t(pitch) * height;
-        auto readback = buffer(bytes, At1HalBufferUsage_MapRead | At1HalBufferUsage_CopyDst);
+        auto readback = buffer(bytes, At1HalBufferUsage_CopyDst, nullptr, At1HalMemory_Readback);
         auto from = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
         from.texture = source;
         auto to = AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
@@ -101,25 +100,18 @@ struct Gpu {
         to.layout = {0, pitch, height};
         const At1HalExtent3D extent{width, height, 1};
         at1HalEncoderCopyTextureToBuffer(encoder, &from, &to, &extent);
-        submit(encoder);
-        const auto *data = map_readback(readback.get(), bytes);
+        const auto producing = submit(encoder);
+        const auto *data = readback_data(readback.get(), bytes, producing);
         for (unsigned y = 0; y < height; ++y)
             std::memcpy(out + std::size_t(row) * y, data + std::size_t(pitch) * y, row);
-        at1HalBufferUnmap(readback.get());
     }
 
 private:
-    const std::uint8_t *map_readback(At1HalBuffer source, std::size_t bytes) const {
-        auto status = At1HalMapAsyncStatus_Force32;
-        auto callback = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-        callback.userdata1 = &status;
-        callback.callback = [](At1HalMapAsyncStatus value, At1HalStringView, void *result) {
-            *static_cast<At1HalMapAsyncStatus *>(result) = value;
-        };
-        at1HalBufferMapAsync(source, At1HalMapMode_Read, 0, bytes, callback);
-        while (status == At1HalMapAsyncStatus_Force32) at1HalDevicePoll(device.get(), true, nullptr);
-        require(status == At1HalMapAsyncStatus_Success, "map HAL readback");
-        const auto *data = static_cast<const std::uint8_t *>(at1HalBufferGetConstMappedRange(source, 0, bytes));
+    const std::uint8_t *readback_data(At1HalBuffer source, std::size_t bytes, At1HalSubmissionIndex producing) const {
+        require(producing, "readback requires a producing submission");
+        at1HalDevicePoll(device.get(), true, &producing);
+        require(at1HalBufferInvalidate(source, 0, bytes), "invalidate completed readback");
+        const auto *data = static_cast<const std::uint8_t *>(at1HalBufferHostPointer(source));
         require(data, "access HAL readback");
         return data;
     }

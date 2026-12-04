@@ -186,7 +186,7 @@ std::uint64_t hud_window_render(std::uint64_t frame,int x,int y,int w,int h,
         }
         auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
         bd.size=pitch*height;
-        bd.usage=At1HalBufferUsage_CopyDst|At1HalBufferUsage_MapRead;
+        bd.usage=At1HalBufferUsage_CopyDst;bd.memory=At1HalMemory_Readback;
         auto readback=own<at1HalBufferRelease>(at1HalDeviceCreateBuffer(g_device,&bd));
         fixture::check(bool(readback),"offscreen readback buffer");
         auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
@@ -202,19 +202,11 @@ std::uint64_t hud_window_render(std::uint64_t frame,int x,int y,int w,int h,
         const auto fence=at1HalSubmit(g_device,1,&recorded);
         fixture::check(fence!=0,"submit HUD frame");
         g_window_payload_pool.submitted(fence);
-        auto mapped=At1HalMapAsyncStatus_Force32;
-        auto callback=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-        callback.userdata1=&mapped;
-        callback.callback=[](At1HalMapAsyncStatus state,At1HalStringView,void *result) {
-            *static_cast<At1HalMapAsyncStatus *>(result)=state;
-        };
-        at1HalBufferMapAsync(readback.get(),At1HalMapMode_Read,0,bd.size,callback);
-        while(mapped==At1HalMapAsyncStatus_Force32)at1HalDevicePoll(g_device,true,nullptr);
-        fixture::check(mapped==At1HalMapAsyncStatus_Success,"map HUD pixels");
-        const auto *data=static_cast<const std::uint8_t *>(at1HalBufferGetConstMappedRange(readback.get(),0,bd.size));
+        at1HalDevicePoll(g_device,true,&fence);
+        fixture::check(at1HalBufferInvalidate(readback.get(),0,bd.size),"invalidate HUD pixels");
+        const auto *data=static_cast<const std::uint8_t *>(at1HalBufferHostPointer(readback.get()));
         fixture::check(data,"read mapped HUD pixels");
         for(unsigned y=0;y<height;++y)std::memcpy(pixels+y*row,data+y*pitch,row);
-        at1HalBufferUnmap(readback.get());
         return frame;
     }catch(const std::exception &error){failure=error.what();return UINT64_MAX;}
 }

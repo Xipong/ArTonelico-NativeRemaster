@@ -142,7 +142,8 @@ hw::SceneTexture frame(U phase, bool stream, std::uint64_t id) {
 std::uint64_t verify(const hw::SceneTexture &seal, U phase) {
     auto bd = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
     bd.size = std::uint64_t(qhd_w) * qhd_h * 4;
-    bd.usage = At1HalBufferUsage_CopyDst | At1HalBufferUsage_MapRead;
+    bd.usage = At1HalBufferUsage_CopyDst;
+    bd.memory = At1HalMemory_Readback;
     auto buf = at1HalDeviceCreateBuffer(g_device, &bd);
     auto enc = at1HalBeginEncoding(g_device, nullptr);
     auto src = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
@@ -154,18 +155,13 @@ std::uint64_t verify(const hw::SceneTexture &seal, U phase) {
     const At1HalExtent3D size{qhd_w, qhd_h, 1};
     at1HalEncoderCopyTextureToBuffer(enc, &src, &dst, &size);
     auto cmd = at1HalEncoderFinish(enc, nullptr);
-    at1HalSubmit(g_device, 1, &cmd);
+    const auto producing = at1HalSubmit(g_device, 1, &cmd);
+    need(producing, "submit texture readback");
     at1HalCommandBufferRelease(cmd);
     at1HalEncoderRelease(enc);
-    At1HalMapAsyncStatus status{};
-    auto info = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-    info.userdata1 = &status;
-    info.callback = [](At1HalMapAsyncStatus s, At1HalStringView, void *out) { *static_cast<At1HalMapAsyncStatus *>(out) = s; };
-    at1HalBufferMapAsync(buf, At1HalMapMode_Read, 0, bd.size, info);
-    at1HalDevicePoll(g_device, true, nullptr);
-    while (!status) at1HalDevicePoll(g_device, true, nullptr);
-    need(status == At1HalMapAsyncStatus_Success, "texture map failed");
-    const auto *bytes = static_cast<const std::uint8_t *>(at1HalBufferGetConstMappedRange(buf, 0, bd.size));
+    at1HalDevicePoll(g_device, true, &producing);
+    need(at1HalBufferInvalidate(buf, 0, bd.size), "invalidate texture readback");
+    const auto *bytes = static_cast<const std::uint8_t *>(at1HalBufferHostPointer(buf));
     need(bytes != nullptr, "missing texture map");
     const auto check = [&](U x, U y, U want) {
         const auto *p = bytes + (y * qhd_w + x) * 4;
@@ -180,7 +176,6 @@ std::uint64_t verify(const hw::SceneTexture &seal, U phase) {
     check(qhd_w / 2, 64, background);
     std::uint64_t hash = 14695981039346656037ull;
     for (std::size_t i = 0; i < bd.size; ++i) hash = (hash ^ bytes[i]) * 1099511628211ull;
-    at1HalBufferUnmap(buf);
     at1HalBufferRelease(buf);
     return hash;
 }
