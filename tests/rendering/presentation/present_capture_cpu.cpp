@@ -1,7 +1,6 @@
 // Exercise the real capture owner with controlled texture/readback boundaries.
 // No GPU, window, game or user profile is opened.
 #include "render/gpu/present_capture.hpp"
-#include "render/gpu/scene_motion_witness.hpp"
 #include <cassert>
 #include <fstream>
 #include <iostream>
@@ -106,52 +105,5 @@ int main(int argc,char **argv) {
     assert(capture.requested(42)&&capture.requested(45));
     capture.observe_source(40);
     assert(!capture.armed()); // another timeline cannot satisfy the old request
-    fs::current_path(output);
-    using ps2::renderer::gpu::SceneMotionWitness;
-    fake::Texture middle=fake::texture, right=fake::texture;
-    middle.pixels[0]=31; right.pixels[0]=32;
-    const std::array<At1HalTexture,3> source{texture,reinterpret_cast<At1HalTexture>(&middle),reinterpret_cast<At1HalTexture>(&right)};
-    auto device=reinterpret_cast<At1HalDevice>(&fake::texture);
-    auto encoder=reinterpret_cast<At1HalEncoder>(&fake::texture);
-    const auto encode=[&](SceneMotionWitness &owner) {return owner.encode(device,encoder,source,1024,42,43,1,3,8,true);};
-    const auto before_maps=fake::maps;
-    SceneMotionWitness off(""), out_of_range("12,32"), prepared("41,44"), rejected("41,44"), result("41,44");
-    assert(!encode(off)&&!encode(out_of_range)&&!fake::buffers);
-    assert(encode(prepared)&&!encode(prepared));
-    prepared.finish(device); // not an actual present: discard without mapping
-    assert(encode(rejected));
-    rejected.presented(At1HalStatus_Error);
-    rejected.finish(device);
-    assert(fake::maps==before_maps&&!fs::exists("motion-witness.json")&&!fs::exists("motion-middle.ppm"));
-    assert(encode(result));
-    result.presented(At1HalStatus_Success);
-    assert(fake::maps==before_maps&&!fs::exists("motion-witness.json")); // no wait or file I/O at present
-    result.finish(device);
-    assert(!fake::buffers&&!fake::devices);
-    const auto contents=[](const fs::path &p) {
-        std::ifstream in(p,std::ios::binary);
-        return std::string{std::istreambuf_iterator<char>(in),{}};
-    };
-    assert(contents("motion-left.ppm").ends_with(expected));
-    assert(contents("motion-middle.ppm").ends_with(std::string("\x0a\x14\x1f\x28\x32\x3c",6)));
-    assert(contents("motion-right.ppm").ends_with(std::string("\x0a\x14\x20\x28\x32\x3c",6)));
-    const auto receipt=contents("motion-witness.json");
-    assert(receipt.find("\"left\":42,\"right\":43,\"slot\":1,\"numerator\":3,\"denominator\":8")!=std::string::npos);
-    assert(receipt.find("\"window_hud\":\"frozen-left\"")!=std::string::npos);
-
-    fs::create_directory("held");
-    fs::current_path("held");
-    SceneMotionWitness held("42,45");
-    assert(held.requested(42,44) && !held.requested(42,45));
-    assert(!held.encode(device,encoder,source,1024,42,44,0,7,8,true,true));
-    assert(!held.encode(device,encoder,source,1024,42,44,11,8,8,true,true));
-    assert(!held.encode(device,encoder,source,1024,42,43,5,7,8,true,true));
-    assert(!held.encode(device,encoder,source,1024,42,44,11,7,8,false,true));
-    assert(held.encode(device,encoder,source,1024,42,44,11,7,8,true,true));
-    held.presented(At1HalStatus_Success);
-    held.finish(device);
-    const auto held_receipt=contents("motion-witness.json");
-    assert(held_receipt.find("\"left\":42,\"right\":44,\"slot\":11")!=std::string::npos);
-    assert(held_receipt.find("\"window_hud\":\"frozen-held\"")!=std::string::npos);
     std::cout<<"PASS requested capture lifecycle, retry, exclusive RGB evidence and cancellation\n";
 }

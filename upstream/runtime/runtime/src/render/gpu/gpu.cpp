@@ -3642,17 +3642,6 @@ bool note_acquire(unsigned status, double ms) {
     return reconfigure;
 }
 
-// PS2_PRESENT_FAKE=<status>:<n> (a test aid) makes every n-th picture answer with that status number (3 Timeout, 4 Outdated, 5 Lost,
-// 6 Error) without asking the driver, to check the handling above. Status 0 stands still for 12 s inside the wait instead (a stuck
-// driver: the watchdog must say where the window thread is) and then asks the driver as usual.
-struct FakeStatus {
-    unsigned status = 0, every = 0, count = 0;
-    FakeStatus() {
-        if (const char *t = std::getenv("PS2_PRESENT_FAKE")) std::sscanf(t, "%u:%u", &status, &every);
-    }
-    bool hit() { return every && ++count % every == 0; }
-};
-
 // Small, deterministic source-frame trace for retail effect QA. It records
 // the final source choice, not the candidate gate or a successful swap.
 struct SceneAudit {
