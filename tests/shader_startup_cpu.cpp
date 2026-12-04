@@ -134,10 +134,6 @@ void native_pointer_presented(std::uint64_t frame, bool success, bool viewport,
 const char kBlitShader[] = "fake blit WGSL";
 const char kNativeCanvasShader[] = "fake native canvas WGSL";
 const char kWindowUiShader[] = "fake window UI WGSL";
-namespace at1::vulkan_scene {
-ScenePlayback::~ScenePlayback() = default;
-void MotionPresenter::reset() noexcept { std::abort(); } // no presenter can be live during this test
-}
 namespace ps2::renderer::gpu::hw {
 bool scene_init(Context &ctx) {
     fake::check(ctx.canvas_shader==kNativeCanvasShader,"scene startup did not receive native canvas program");
