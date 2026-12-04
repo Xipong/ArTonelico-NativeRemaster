@@ -1,4 +1,4 @@
-"""CPU execution of the production native-present capture lifecycle."""
+"""Offscreen Vulkan execution of the production native-present capture lifecycle."""
 from pathlib import Path
 import os
 import shlex
@@ -15,10 +15,14 @@ class PresentCapture(unittest.TestCase):
             output=Path(directory)
             binary=output/'present-capture'
             runtime=ROOT/'upstream/runtime/runtime'
+            sdk = Path(os.environ.get('AT1_LINUX_VULKAN_ROOT', ROOT/'build/vulkan-sdk'))
+            lib = sdk/'lib/libat1_vulkan.so'
+            if not lib.is_file():
+                self.skipTest('requires the native Vulkan fixture SDK')
             command=[*shlex.split(os.environ.get('CXX','c++')),'-std=c++20','-Wall','-Wextra','-Werror',
                      '-I'+str(runtime/'src'),'-I'+str(runtime/'include'),'-I'+str(runtime.parent/'engine/include'),
                      '-I'+str(ROOT/'upstream/runtime/engine/vulkan/include'),
-                     str(ROOT/'tests/rendering/presentation/present_capture_cpu.cpp'),str(runtime/'src/os.cpp'),'-o',str(binary)]
+                     str(ROOT/'tests/rendering/presentation/present_capture_offscreen.cpp'),str(runtime/'src/os.cpp'),str(lib),f'-Wl,-rpath,{lib.parent}', '-o',str(binary)]
             compile_result=subprocess.run(command,capture_output=True,text=True,timeout=90)
             self.assertEqual(compile_result.returncode,0,compile_result.stdout+compile_result.stderr)
             run=subprocess.run([str(binary),str(output)],capture_output=True,text=True,timeout=20)

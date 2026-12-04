@@ -27,3 +27,4 @@ else
 fi
 python tests/rendering/vulkan/run_vulkan_pipeline.py --library "$AT1_LINUX_VULKAN_ROOT/lib/libat1_vulkan.so" --work-dir "$RUNNER_TEMP/vulkan-pipelines"
 python tests/run_native_hud_window_vulkan.py --work-dir "$RUNNER_TEMP/vulkan-hud"
+python -m pytest -q tests/rendering/materials/test_native_parameter_arena.py tests/rendering/presentation/test_present_capture.py
