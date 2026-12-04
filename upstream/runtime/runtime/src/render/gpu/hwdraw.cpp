@@ -1766,13 +1766,8 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     // UI raster is held at its source pose. Persistent world
     // meshes and authored effect states never enter this vertex allocation.
     struct Geometry {
-        struct ActionPlan {
-            std::uint64_t prefix_work{};
-            bool source_copy_read{};
-        };
         Buffer vertices,setups,view,metadata;
-        std::vector<ActionPlan> plan;
-        std::uint64_t total_work{};
+        std::vector<std::size_t> sampled_source_copies;
         std::vector<std::uint32_t> topology;
         std::vector<Vtx> source_vertices;
         std::vector<std::array<std::uint32_t,kHwSetup>> source_setups;
@@ -9564,29 +9559,23 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
     std::vector<std::uint8_t> field;
     field.reserve(held_setups.size());
     candidate->bounds.reserve(held_setups.size());
-    candidate->plan.resize(actions.size());
+    // Only the most recent source snapshot can supply a self-sampling draw.
     std::size_t source_copy=actions.size();
-    // Read each immutable action once. A self-source draw only consumes
-    // the most recent source copy; the last exact-Z reader is sufficient
-    // for the conservative "any reader after this action" test.
     for (std::size_t i=0;i<actions.size();++i) {
-        candidate->plan[i].prefix_work=candidate->total_work;
         const auto &action=actions[i];
-        if (const auto *world=std::get_if<World>(&action)) {
-            const auto &mesh=*(*world)->mesh;
-            const auto runs=mesh.count/std::max(1u,mesh.arity);
-            candidate->total_work+=std::max(1u,runs);
+        if (std::holds_alternative<World>(action)) {
             ++candidate->world_actions;
             continue;
         }
         const auto *draw=std::get_if<Draw>(&action);
         if (!draw) {
             if (const auto *copy=std::get_if<Copy>(&action); copy && *copy==Copy::source) source_copy=i;
-            ++candidate->total_work;
             continue;
         }
-        candidate->total_work+=std::max(1u,draw->run.shapes);
-        if (draw->self_source && source_copy<actions.size()) candidate->plan[source_copy].source_copy_read=true;
+        if (draw->self_source && source_copy<actions.size()) {
+            candidate->sampled_source_copies.push_back(source_copy);
+            source_copy=actions.size();
+        }
         const bool snapshots=draw->destination || scene_copy_exact_depth(draw->run.look);
         const auto vertices=std::span(held_vertices).subspan(draw->run.first_vertex,draw->run.vertices);
         const auto *sc=draw->run.scissor;
@@ -9881,7 +9870,7 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
         }
         return source.room_member<sample->visible.size() && !sample->visible[source.room_member];
     };
-    const auto &plan=geometry->plan;
+    auto source_copies=std::span(geometry->sampled_source_copies);
     VisualWorldUploads uploads(device,encoder,*geometry,game_time_ns);
     const auto sampled=std::span(geometry->bounds);
     const auto &waves=geometry->fields;
@@ -10068,6 +10057,8 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
     };
     for (std::size_t i=0;i<actions.size();++i) {
         const auto &action=actions[i];
+        if (const auto *c=std::get_if<Copy>(&action); c && *c==Copy::source &&
+            (source_copies.empty() || source_copies.front()!=i)) continue;
         if (!std::holds_alternative<World>(action) && !std::holds_alternative<Authored>(action) &&
             !world_pass.close()) return false;
 
@@ -10085,7 +10076,7 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (const auto c=std::get_if<Copy>(&action)) {
             finish_pass();
             if (*c==Copy::source) {
-                if (!plan[i].source_copy_read) continue;
+                source_copies=source_copies.subspan(1);
                 make_source_snapshot(target);
                 if (!target.source_snapshot) return false;
                 copy(output.color(),target.source_snapshot);
