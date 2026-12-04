@@ -1,6 +1,6 @@
 """Category actual packet chain plus production coordinator and native selector."""
 from pathlib import Path
-from items_kernel_sources import ITEMS_KERNEL_SOURCES, controlled_geometry
+from items_kernel_sources import WIDE_LIST_KERNEL_SOURCES, controlled_geometry, wide_list_producers
 import os,shlex,tempfile,subprocess,sys
 import test_items_categories as source
 ROOT=Path(__file__).resolve().parents[1]
@@ -28,12 +28,7 @@ def main():
  bodies,endpoints=items_empty_source_support.attach(bodies,endpoints,raw)
  # Exercise category captures alongside the real widescreen list producer.
  sys.path.insert(0,str(ROOT/"tools"))
- import instrument_widescreen_units as wide
- wide_raw=Path(os.environ.get('AT1_WIDE_GENERATED',str(raw)))
- files={n:(wide_raw/n).read_bytes() for n in wide.COMPOSITION_UNITS}
- rendered,_=wide.composition_transform(files,True)
- for name,text,a,b in [('caps',rendered['unit_0005.cpp'].decode(),0x1147e8,0x114a28),('fill',rendered['unit_0005.cpp'].decode(),0x114ccc,0x114f44),('strip',files['unit_0008.cpp'].decode(),0x123bd8,0x123f40)]:
-  bodies+=f'void {name}(Cpu &c,unsigned depth){{\n'+old.part(text,a,b)+'}\n'
+ bodies += wide_list_producers(Path(os.environ.get('AT1_WIDE_GENERATED') or raw), Path(os.environ['AT1_ELF']))
  prefix='bool packet_mode=false;unsigned omit_record=0; void caps(ps2::Cpu&,unsigned); void fill(ps2::Cpu&,unsigned); void strip(ps2::Cpu&,unsigned);\n'+prefix
  endpoints=endpoints.replace('void unit_0005(Cpu &c,unsigned e,unsigned d) {','void unit_0005(Cpu &c,unsigned e,unsigned d) {if(e==24){if(packet_mode)caps(c,d);else c.pc=c.r[31].w[0];return;}if(e==39){if(packet_mode)fill(c,d);else c.pc=c.r[31].w[0];return;}')
  endpoints=endpoints.replace('if(e==270) {c.pc=c.r[31].w[0];return;}','if(e==270) {if(packet_mode&&c.r[21].w[0]!=omit_record)strip(c,d);else c.pc=c.r[31].w[0];return;}')
@@ -126,7 +121,7 @@ int main(int argc,char **argv){try{
   d=Path(d);p=d/'category-desktop.cpp';exe=d/'tabs'
   p.write_text(controlled_geometry('#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+fixture[0]+prefix+endpoints+bodies+support+end, wide_geometry='true'))
 
-  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O0','-g','-Wno-attributes','-ffunction-sections','-fdata-sections',*(['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie'] if os.environ.get('AT1_SYSTEM_MENU_SANITIZE')=='1' else []),'-pthread','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(p),*ITEMS_KERNEL_SOURCES,'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=180)
+  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O0','-g','-Wno-attributes','-ffunction-sections','-fdata-sections',*(['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie'] if os.environ.get('AT1_SYSTEM_MENU_SANITIZE')=='1' else []),'-pthread','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/engine/include'),'-I'+str(ROOT/'upstream/runtime/host'),'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(p),*WIDE_LIST_KERNEL_SOURCES,'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=180)
   subprocess.run([str(exe),os.environ['AT1_ELF']],check=True,timeout=30)
 
 def test_items_empty_cancel(raw_aot, wide_stage):
