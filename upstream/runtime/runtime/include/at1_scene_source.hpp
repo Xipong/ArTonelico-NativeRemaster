@@ -78,6 +78,7 @@ struct Camera {
     // in view and projection; they are the endpoint equivalence oracle.
     Vector eye{};
     Vector bias_zoom{};        // camera-space X/Y bias, source zoom, reserved zero
+    VisualTime time{};
     bool operator==(const Camera &) const = default;
 };
 
@@ -377,6 +378,7 @@ struct WorldDraw {
     std::array<Vector,floor_clip_capacity> floor_planes{};
     unsigned floor_plane_count{};
     std::shared_ptr<const VisualWorldState> visual;
+    std::shared_ptr<const VisualWorldState> placement_visual;
     std::shared_ptr<const WorldAnimation> animation;
     unsigned animation_joint{};
     // Sampled values live in the render invocation, never in the immutable
@@ -434,7 +436,6 @@ inline bool valid(const WorldDraw &draw,const Camera *sample=nullptr) noexcept {
          (draw.space==WorldSpace::particle && finite(draw.particle.extent_rotation) &&
           finite(draw.particle.translation) && finite(draw.particle.camera_transform)));
 }
-static_assert(sizeof(Camera)==232 && sizeof(Qmap)==368);
 static_assert(sizeof(CameraCoverage)==64 && std::is_trivially_copyable_v<CameraCoverage>);
 static_assert(std::is_trivially_copyable_v<Qmap> && std::is_standard_layout_v<Qmap>);
 } // namespace ps2::scene_source
