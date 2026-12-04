@@ -940,6 +940,7 @@ struct ApronWorldOwner {
 void resolve_apron_pixels() {
     need(bool(hw::scene_read_surface(fixture_color)),"request the sealed apron color/depth");
     submit();
+    post::drain(); // The direct HAL readback must follow the async producer submit.
 }
 
 void complete_motion_regression() {
@@ -1100,7 +1101,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         c.identity=c.generation=1;c.sample=t==0 ? 1 : 2;
         // Independent one-axis solution of the shortest-path quaternion
         // interpolation, not scene_camera::evaluate or the GPU formula.
-        const auto yaw=2*std::atan2(t*std::sin(-0.19),1-t+t*std::cos(-0.19));
+        const auto yaw=-.38*t;
         const auto x=float(std::cos(yaw)), z=float(std::sin(yaw));
         c.axes={Vector{x,0,-z,0},Vector{0,1,0,0},Vector{z,0,x,0}};
         c.eye={float(t*9.5),float(t*3.125),float(t*7.25),1};
@@ -2144,14 +2145,14 @@ void world_pass_join_regression(unsigned draws=34,unsigned w=3200,unsigned h=180
             if(separate)submit();
         }
         submit();
-        result.passes=render_passes-before;
-        result.writes=native_parameter_queue_writes-writes;
-        result.bytes=native_parameter_queue_bytes-bytes;
-        result.materials=world_material_allocations-materials;
-        const auto depth=hw::scene_attachment().depth;
-        need(depth!=nullptr,"joined world fixture has no authoritative depth");
         const auto pic=hw::scene_picture({fixture_color,width,height,object.frame},true);
         need(pic.width==w && pic.height==h,"joined world fixture lost its QHD target");
+        // Sealing publishes the visual scene; requesting the named surface
+        // records the resolve before either attachment is read back.
+        const auto surface=hw::scene_read_surface(fixture_color);
+        need(bool(surface),"joined world fixture has no named color/depth surface");
+        const auto depth=at1HalTextureCreateView(surface.depth,nullptr);
+        need(depth!=nullptr,"joined world fixture has no readable depth view");
         auto buffer=make_buffer(std::uint64_t(w)*h*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
         hw::scene_position(static_cast<unsigned>(g_commands.size()));seal_scene_pixels(buffer,w*4);
         result.rgba.resize(w*h);
@@ -2159,6 +2160,11 @@ void world_pass_join_regression(unsigned draws=34,unsigned w=3200,unsigned h=180
         at1HalBufferRelease(buffer);
         ApronDepthProbe probe;
         result.depth=probe.read(depth,w,h);
+        at1HalTextureViewRelease(depth);
+        result.passes=render_passes-before;
+        result.writes=native_parameter_queue_writes-writes;
+        result.bytes=native_parameter_queue_bytes-bytes;
+        result.materials=world_material_allocations-materials;
         return result;
     };
     const auto serial=run(true), batched=run(false);
