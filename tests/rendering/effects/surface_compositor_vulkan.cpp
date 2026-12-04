@@ -28,6 +28,7 @@ struct Context {
     At1VkDevice device{};
     At1VkDevice queue{};
     std::atomic_uint errors{};
+    gpu::Painter clear;
     Context() {
         assert(instance);
 
@@ -39,8 +40,10 @@ struct Context {
         device = at1VkCreateDevice(instance,&desc);
         assert(device);
         queue=device; assert(queue);
+        assert(clear.init(device,gpu::NearDepth::large));
     }
     ~Context() {
+        clear.reset();
         at1VkDevicePoll(device,true,nullptr); assert(!errors);
          at1VkDeviceRelease(device);
          at1VkInstanceRelease(instance);
@@ -127,9 +130,8 @@ Pixel blended(Pixel destination,Pixel source,unsigned alpha) {
 Pixels run(Context &c,gpu::EffectRenderer &renderer,const author::Group &g,Pixel base,
            unsigned repeats=1,bool refuse_snapshot=false,float aperture=1.f,bool replace_cached=false) {
     const Target target(c.device);
-    gpu::Painter clear; assert(clear.init(c.device,gpu::NearDepth::large));
     const auto initialize=[&](At1VkEncoder encoder) {
-        assert(clear.encode(encoder,{target.cv,target.dv,At1VkLoadOp_Clear,
+        assert(c.clear.encode(encoder,{target.cv,target.dv,At1VkLoadOp_Clear,
             {base[0]/255.,base[1]/255.,base[2]/255.,base[3]/255.}},nullptr,0,{}));
     };
     if (refuse_snapshot) {
@@ -259,7 +261,7 @@ void exercise_part_alpha(Context &c) {
         // order and low flag bits are deliberately independent of image ID.
         for (unsigned x=0;x<width;++x) {
             const unsigned flags=x<2?0u:x<4?512u:x<6?1016u:1023u;
-            pose->parts.push_back({.flags=flags,.image=1,.width=1,.height=height,
+            pose->parts.push_back({.offset=28*(x+1),.flags=flags,.image=1,.width=1,.height=height,
                 .x=static_cast<std::int16_t>(128+x),.y=128,.x_scale=4096,.y_scale=4096});
         }
         g.passes.emplace_back(draw);
@@ -275,9 +277,7 @@ void exercise_part_alpha(Context &c) {
 }
 void exercise_held_hse_pose(Context &c) {
     gpu::EffectRenderer renderer;
-    gpu::Painter clear;
     assert(renderer.init(c.device,gpu::NearDepth::large));
-    assert(clear.init(c.device,gpu::NearDepth::large));
     const Target target(c.device);
     auto atlas=std::make_shared<at1::hse_source::IndexedImage>();
     atlas->palette[1]=0x801f;
@@ -292,10 +292,10 @@ void exercise_held_hse_pose(Context &c) {
     auto pose=std::make_shared<at1::hse_source::Pose>();
     pose->x=1;
     pose->y=-1;
-    pose->parts={{.flags=241,.image=1,.u=2,.v=2,.width=5,.height=6,.x=128,.y=128,.x_scale=4096,.y_scale=4150},
-                 {.flags=514,.image=1,.u=10,.v=28,.width=5,.height=7,.rotation=769,.x=127,.y=129,
+    pose->parts={{.offset=28,.flags=241,.image=1,.u=2,.v=2,.width=5,.height=6,.x=128,.y=128,.x_scale=4096,.y_scale=4150},
+                 {.offset=56,.flags=514,.image=1,.u=10,.v=28,.width=5,.height=7,.rotation=769,.x=127,.y=129,
                   .x_scale=3089,.y_scale=4128},
-                 {.flags=2,.image=1,.u=251,.v=250,.width=5,.height=6,.rotation=4095,.x=131,.y=128,
+                 {.offset=84,.flags=2,.image=1,.u=251,.v=250,.width=5,.height=6,.rotation=4095,.x=131,.y=128,
                   .x_scale=-4096,.y_scale=4079}};
     author::HseDraw source{0,pose,{{32,28}},90,{},0,{}};
     source.material.depth_write=true;
@@ -309,7 +309,7 @@ void exercise_held_hse_pose(Context &c) {
     };
     const auto record=[&](const gpu::EffectRenderer::Recording &work,bool batch) {
         const auto encoder=at1VkBeginEncoding(c.device);
-        assert(encoder && clear.encode(encoder,{target.cv,target.dv,At1VkLoadOp_Clear,{.1,.2,.4,1}},nullptr,0,{}));
+        assert(encoder && c.clear.encode(encoder,{target.cv,target.dv,At1VkLoadOp_Clear,{.1,.2,.4,1}},nullptr,0,{}));
         const auto *one=&work;
         assert(batch ? renderer.record_batch(encoder,std::span(&one,1)) : renderer.record(encoder,work));
         auto pixels=read(c,target,encoder);
