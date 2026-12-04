@@ -1,7 +1,7 @@
 #pragma once
 
 #include "at1/hal.h"
-#include "at1/wgpu_draw_calls.hpp"
+#include "at1/vulkan_draw_calls.hpp"
 #include "ps2/at1_tail_trace.hpp"
 
 #include <algorithm>
@@ -82,11 +82,11 @@ class Current {
 public:
     explicit Current(const std::shared_ptr<Frame> &frame)
         : previous_(std::exchange(current,frame.get())),
-          previous_counter_(std::exchange(::at1::wgpu_draw_calls::current,frame ? &frame->direct_calls : nullptr)) {}
+          previous_counter_(std::exchange(::at1::vulkan_draw_calls::current,frame ? &frame->direct_calls : nullptr)) {}
     Current(const Current &)=delete;
     ~Current() {
         current=previous_;
-        ::at1::wgpu_draw_calls::current=previous_counter_;
+        ::at1::vulkan_draw_calls::current=previous_counter_;
     }
 };
 
@@ -103,7 +103,7 @@ inline void seal_source(std::uint64_t id) {
 }
 
 inline void direct_draw() {
-    ::at1::wgpu_draw_calls::record();
+    ::at1::vulkan_draw_calls::record();
 }
 
 inline void indirect_call(unsigned candidates,unsigned max_draws,bool count_command) {
@@ -147,14 +147,14 @@ class Pending {
     std::unordered_map<At1HalEncoder,EncoderWork> encoders_;
     std::unordered_map<At1HalCommandBuffer,EncoderWork> commands_;
 
-    static void map_result(At1HalMapAsyncStatus status, At1HalStringView, void *data) {
+    static void readback_complete(At1HalSubmissionStatus status, At1HalStringView, void *data) {
         std::unique_ptr<Readback> item(static_cast<Readback *>(data));
         auto &frame=*item->frame;
-        if (status!=At1HalMapAsyncStatus_Success) {
+        if (status!=At1HalSubmissionStatus_Success || !at1HalBufferInvalidate(item->buffer,0,item->bytes)) {
             frame.incomplete=true;
             return;
         }
-        const auto *values=static_cast<const std::uint32_t *>(at1HalBufferGetConstMappedRange(item->buffer,0,item->bytes));
+        const auto *values=static_cast<const std::uint32_t *>(at1HalBufferHostPointer(item->buffer));
         if (values) {
             const auto &id=frame.id();
             for (unsigned block=0;block<item->ranges.size();++block) {
@@ -194,7 +194,6 @@ class Pending {
                 if (item->detail) values+=range.candidates;
             }
         } else frame.incomplete=true;
-        at1HalBufferUnmap(item->buffer);
     }
 public:
     void watch(At1HalEncoder encoder) {
@@ -212,7 +211,7 @@ public:
         for (const auto range:ranges) item->bytes+=16ull*range.count+(item->detail ? 4ull*range.candidates : 0);
         auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
         desc.size=item->bytes;
-        desc.usage=At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst;
+        desc.usage=At1HalBufferUsage_CopyDst;desc.memory=At1HalMemory_Readback;
         item->buffer=at1HalDeviceCreateBuffer(device,&desc);
         if (!item->buffer) {
             current->incomplete=true;
@@ -246,7 +245,7 @@ public:
         commands_.emplace(commands,std::move(item.mapped()));
     }
 
-    void submit(std::span<const At1HalCommandBuffer> commands) {
+    void submit(At1HalDevice device,At1HalSubmissionIndex submission,std::span<const At1HalCommandBuffer> commands) {
         for (const auto command:commands) {
             EncoderWork item;
             {
@@ -258,10 +257,10 @@ public:
             for (const auto &frame:item.frames) ++frame->submissions;
             for (auto &readback:item.readbacks) {
                 auto *data=readback.release();
-                auto cb=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-                cb.callback=map_result;
+                auto cb=AT1_HAL_SUBMISSION_CALLBACK_INFO_INIT;
+                cb.callback=readback_complete;
                 cb.userdata1=data;
-                at1HalBufferMapAsync(data->buffer,At1HalMapMode_Read,0,data->bytes,cb);
+                at1HalOnSubmissionComplete(device,submission,cb);
             }
         }
     }
@@ -285,7 +284,7 @@ inline void watch(At1HalEncoder encoder) {
     if (current) [[unlikely]] pending().watch(encoder);
 }
 inline At1HalCommandBuffer finish(At1HalEncoder encoder) {
-    const auto commands=at1HalEncoderFinish(encoder,nullptr);
+    const auto commands=at1HalEncoderFinish(encoder);
     if (tail_trace::range().first) [[unlikely]] pending().finished(encoder,commands);
     return commands;
 }

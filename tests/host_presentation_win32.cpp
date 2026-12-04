@@ -1,5 +1,5 @@
 // NO GAME. Run the exact host scheduling functions on an owned SDL window.
-// The WGPU endpoints are controlled here. Production submit/ACK and real
+// The Vulkan endpoints are controlled here. Production submit/ACK and real
 // GPU pixels are checked separately by the GPU fixture and Windows PLAYER.
 #define wmain old_input_wmain
 #include "desktop_input_win32.cpp"
@@ -76,7 +76,7 @@ void presentation_cases() {
     for(int i=0;i<10;++i)timing.completed(true,zero+milliseconds(i*20));
     const auto times=timing.snapshot();
     check(times.intervals==9&&times.p95_ms==20&&times.max_ms==20&&times.interval_ms==180,"bounded_successful_present_interval_mean_p95_max");
-    // Real SDL visibility selects the production WGPU scheduling branch.
+    // Real SDL visibility selects the production Vulkan scheduling branch.
     Harness h;
     g_window=h.window;
     SDL_ShowWindow(h.window);
@@ -142,7 +142,7 @@ void presentation_cases() {
 int presentation_worker(const wchar_t *report) {
     std::string failure;try{presentation_cases();}catch(const std::exception &e){failure=e.what();}
     auto *f=_wfopen(report,L"wb");if(!f)return 7;
-    std::fprintf(f,"{\"status\":\"%s\",\"game_launched\":false,\"boundary\":\"production WGPU host pump with controlled surface outcomes\",\"checks\":%zu,\"cases\":[",failure.empty()?"passed":"failed",passed.size());
+    std::fprintf(f,"{\"status\":\"%s\",\"game_launched\":false,\"boundary\":\"production Vulkan host pump with controlled surface outcomes\",\"checks\":%zu,\"cases\":[",failure.empty()?"passed":"failed",passed.size());
     for(std::size_t i=0;i<passed.size();++i) std::fprintf(f,"%s\"%s\"",i?",":"",passed[i].c_str());
     std::fprintf(f,"],\"failure\":\"%s\"}\n",failure.c_str());std::fclose(f);return failure.empty()?0:1;
 }

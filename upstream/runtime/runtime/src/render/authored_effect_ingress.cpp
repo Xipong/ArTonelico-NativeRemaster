@@ -3,6 +3,7 @@
 #include "at1_effect_recipe_binding.hpp"
 #include "authored_scene.hpp"
 #include "ps2/system.hpp"
+#include "at1_scene_source.hpp"
 #include "../kernel.hpp"
 
 namespace ps2::at1_authored_effect_ingress {
@@ -31,6 +32,8 @@ template<Author SourceAuthor> bool stage(const Cpu &cpu) noexcept {
         else return bind_wave(cpu,chart,assets::session(),&hse_motion_actors);
     }();
     if (!bound.value) return false;
+    bound.value->group.time_ns=scene_source::source_time_ns(ps2::now(),ps2::kEeClock);
+    bound.value->group.visual_epoch=scene_source::visual_epoch;
     if (!renderer::authored_scene::stage_for_cutover(stamp,std::move(bound.value->group))) return false;
     at1_effect_graph_cut::stage_guest(guest,frame);
     return true;

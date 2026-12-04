@@ -85,20 +85,9 @@ const auto textures = [] {
 }();
 
 void fence() {
-    At1HalQueueWorkDoneStatus status{};
-    bool done = false;
-    struct Wait { At1HalQueueWorkDoneStatus &status; bool &done; } wait{status, done};
-    auto info = AT1_HAL_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
-    info.userdata1 = &wait;
-    info.callback = [](At1HalQueueWorkDoneStatus s, At1HalStringView, void *opaque) {
-        auto &state = *static_cast<Wait *>(opaque);
-        state.status = s;
-        state.done = true;
-    };
-    at1HalQueueOnSubmittedWorkDone(g_queue, info);
-    at1HalDevicePoll(g_device, true, nullptr);
-    wait_until(done);
-    need(status == At1HalQueueWorkDoneStatus_Success, "queue completion failed");
+    post::drain();
+    const auto producing=g_live_submissions.last;
+    if(producing)need(at1HalDevicePoll(g_device,true,&producing),"submission completion failed");
 }
 
 hw::SceneTexture frame(U phase, bool stream, std::uint64_t id) {
@@ -142,9 +131,10 @@ hw::SceneTexture frame(U phase, bool stream, std::uint64_t id) {
 std::uint64_t verify(const hw::SceneTexture &seal, U phase) {
     auto bd = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
     bd.size = std::uint64_t(qhd_w) * qhd_h * 4;
-    bd.usage = At1HalBufferUsage_CopyDst | At1HalBufferUsage_MapRead;
+    bd.usage = At1HalBufferUsage_CopyDst;
+    bd.memory = At1HalMemory_Readback;
     auto buf = at1HalDeviceCreateBuffer(g_device, &bd);
-    auto enc = at1HalBeginEncoding(g_device, nullptr);
+    auto enc = at1HalBeginEncoding(g_device);
     auto src = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
     src.texture = seal.color;
     auto dst = AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
@@ -153,19 +143,14 @@ std::uint64_t verify(const hw::SceneTexture &seal, U phase) {
     dst.layout.rowsPerImage = qhd_h;
     const At1HalExtent3D size{qhd_w, qhd_h, 1};
     at1HalEncoderCopyTextureToBuffer(enc, &src, &dst, &size);
-    auto cmd = at1HalEncoderFinish(enc, nullptr);
-    at1HalSubmit(g_queue, 1, &cmd);
+    auto cmd = at1HalEncoderFinish(enc);
+    const auto producing = at1HalSubmit(g_device, 1, &cmd);
+    need(producing, "submit texture readback");
     at1HalCommandBufferRelease(cmd);
     at1HalEncoderRelease(enc);
-    At1HalMapAsyncStatus status{};
-    auto info = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-    info.userdata1 = &status;
-    info.callback = [](At1HalMapAsyncStatus s, At1HalStringView, void *out) { *static_cast<At1HalMapAsyncStatus *>(out) = s; };
-    at1HalBufferMapAsync(buf, At1HalMapMode_Read, 0, bd.size, info);
-    at1HalDevicePoll(g_device, true, nullptr);
-    while (!status) at1HalDevicePoll(g_device, true, nullptr);
-    need(status == At1HalMapAsyncStatus_Success, "texture map failed");
-    const auto *bytes = static_cast<const std::uint8_t *>(at1HalBufferGetConstMappedRange(buf, 0, bd.size));
+    at1HalDevicePoll(g_device, true, &producing);
+    need(at1HalBufferInvalidate(buf, 0, bd.size), "invalidate texture readback");
+    const auto *bytes = static_cast<const std::uint8_t *>(at1HalBufferHostPointer(buf));
     need(bytes != nullptr, "missing texture map");
     const auto check = [&](U x, U y, U want) {
         const auto *p = bytes + (y * qhd_w + x) * 4;
@@ -180,7 +165,6 @@ std::uint64_t verify(const hw::SceneTexture &seal, U phase) {
     check(qhd_w / 2, 64, background);
     std::uint64_t hash = 14695981039346656037ull;
     for (std::size_t i = 0; i < bd.size; ++i) hash = (hash ^ bytes[i]) * 1099511628211ull;
-    at1HalBufferUnmap(buf);
     at1HalBufferRelease(buf);
     return hash;
 }
@@ -194,21 +178,18 @@ U count(const char *arg) {
 }
 
 void prove_adapter(std::string_view backend) {
-    auto info = AT1_HAL_ADAPTER_INFO_INIT;
-    need(at1HalAdapterGetInfo(g_adapter, &info) == At1HalStatus_Success, "adapter query failed");
+    auto info = AT1_HAL_DEVICE_INFO_INIT;
+    need(at1HalDeviceGetInfo(g_device, &info) == At1HalStatus_Success, "adapter query failed");
     const auto sv = [](At1HalStringView s) { return s.data ? std::string_view(s.data, s.length) : std::string_view(""); };
-    std::printf("ADAPTER vendor=%04x device=%04x type=%d backend=%d hal_abi=%u name=%.*s driver=%.*s\n",
-                info.vendorID, info.deviceID, info.adapterType, info.backendType, at1HalAbiVersion(),
+    std::printf("ADAPTER vendor=%04x device=%04x type=%d vulkan_api=%u name=%.*s driver=%.*s\n",
+                info.vendorID, info.deviceID, info.deviceType, info.apiVersion,
                 int(sv(info.device).size()), sv(info.device).data(), int(sv(info.description).size()), sv(info.description).data());
     std::fflush(stdout);
-    need(at1HalAbiVersion() == 2, "expected project direct HAL implementation");
-    need(info.backendType == (backend == "dx12" ? At1HalBackendType_D3D12 : At1HalBackendType_Vulkan),
-         "wrong adapter backend");
 #ifdef _WIN32
-    need(info.vendorID == 0x1002 && info.deviceID == 0x73bf && info.adapterType == At1HalAdapterType_DiscreteGPU &&
+    need(info.vendorID == 0x1002 && info.deviceID == 0x73bf && info.deviceType == At1HalDeviceType_DiscreteGPU &&
          sv(info.device).find("RX 6800 XT") != std::string_view::npos, "expected physical RX 6800 XT");
 #endif
-    at1HalAdapterInfoFreeMembers(info);
+
     need(!g_surface && g_scale == 1, "surface or noncanonical GS scale");
 }
 } // namespace
@@ -219,7 +200,7 @@ std::uint64_t benchmark_source_id = 0;
 int main(int argc, char **argv) try {
     need(argc == 5, "expected backend workload warmup_batches timed_batches");
     const std::string_view backend(argv[1]), workload(argv[2]);
-    need(backend == "vulkan" || backend == "dx12", "invalid backend");
+    need(backend == "vulkan", "invalid backend");
     need(workload == "resident" || workload == "stream", "invalid workload");
     const auto warmup = count(argv[3]), samples = count(argv[4]);
     const bool stream = workload == "stream";

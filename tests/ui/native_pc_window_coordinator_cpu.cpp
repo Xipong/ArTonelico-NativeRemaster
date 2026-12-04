@@ -124,14 +124,15 @@ int main() {
         {1440,1080,1440,1080,2},{2560,1440,2560,1440,3},{1280,720,2560,1440,4},
         {1280,720,1600,900,5}}};
     constexpr std::array commands{page::Command::resolution,page::Command::fullscreen,page::Command::render_percent,
-                                  page::Command::fps,page::Command::interpolation_hz};
+                                  page::Command::fps};
     for(unsigned i=0;i<displays.size();++i)for(bool wide:{false,true}) {
         CoordinatedPage h(displays[i],wide);
         const auto p=h.submit();assert(!p.root&&p.wide==wide);
         assert(h.coordinator.owner()==ps2::at1_desktop_pointer::Owner::pc_page);
         h.blocked();assert(h.ack(p));h.blocked(); // render only queues an ACK
         h.drain();assert(page::pointer_surface&&h.keys());
-        h.activate(p,i,commands[i]);
+        const auto row=i%commands.size();
+        h.activate(p,row,commands[row]);
     }
 
     // Escape waits for a preceding mouse edit and then for the save result.

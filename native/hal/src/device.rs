@@ -1,515 +1,982 @@
+//! Vulkan device ownership with a 1.3 baseline and checked optional capabilities.
+use crate::wsi::Surface;
 use crate::*;
+use ash::vk::TaggedStructure;
 use ffi::*;
-use raw_window_handle as rwh;
-use std::ptr;
+use gpu_allocator::{
+    vulkan::{Allocator, AllocatorCreateDesc},
+    AllocationSizes,
+};
+use std::{
+    ffi::{CStr, CString},
+    mem::ManuallyDrop,
+    ptr,
+    sync::atomic::AtomicUsize,
+};
+
+// Match the bounded state tables used by the game's command recorder.
+pub(crate) const MAX_DESCRIPTOR_SETS: u32 = 8;
+pub(crate) const MAX_VERTEX_BUFFERS: u32 = 16;
+
+fn require_api_version(version: u32, owner: &str) -> Result<(), String> {
+    if vk::api_version_variant(version) != 0 || version < vk::API_VERSION_1_3 {
+        return Err(format!("Vulkan 1.3 or newer {owner} is required"));
+    }
+    Ok(())
+}
+
+// fs_map_ordered crashes inside vkCreateGraphicsPipelines on Windows AMD
+// with both inline SPIR-V and VkShaderModule. The ordinary native material
+// path does not require the optional interlock optimization. Keep it
+// available for explicit driver verification, never on an unsupported ICD.
+fn select_pixel_interlock(
+    supported: bool,
+    driver_id: vk::DriverId,
+    windows: bool,
+    requested: Option<bool>,
+) -> bool {
+    supported && requested.unwrap_or(!windows || driver_id != vk::DriverId::AMD_PROPRIETARY)
+}
+
+fn optional_feature_override(name: &str) -> Option<bool> {
+    match std::env::var(name).as_deref() {
+        Ok("0") => Some(false),
+        Ok("1") => Some(true),
+        _ => None,
+    }
+}
 
 pub(crate) struct Instance {
-    pub backends: Vec<(wgt::Backend, Box<dyn hal::DynInstance>)>,
+    pub entry: ash::Entry,
+    pub raw: ash::Instance,
+    pub api_version: u32,
+    pub surface_loader: ash::khr::surface::Instance,
+    pub enabled_extensions: Vec<&'static CStr>,
+    pub debug: Option<ash::ext::debug_utils::Instance>,
+    messenger: vk::DebugUtilsMessengerEXT,
     gpu_profile: bool,
 }
+impl Instance {
+    pub fn has_extension(&self, name: &CStr) -> bool {
+        self.enabled_extensions.contains(&name)
+    }
+
+    /// Unit tests can supply a headless native surface without exposing a
+    /// synthetic window kind or test switches in the production C interface.
+    #[cfg(test)]
+    pub(crate) unsafe fn test_from_raw(
+        entry: ash::Entry,
+        raw: ash::Instance,
+        enabled_extensions: Vec<&'static CStr>,
+    ) -> Arc<Self> {
+        Self::test_from_raw_with_api(entry, raw, enabled_extensions, vk::API_VERSION_1_4)
+    }
+
+    #[cfg(test)]
+    pub(crate) unsafe fn test_from_raw_with_api(
+        entry: ash::Entry,
+        raw: ash::Instance,
+        enabled_extensions: Vec<&'static CStr>,
+        api_version: u32,
+    ) -> Arc<Self> {
+        let surface_loader = ash::khr::surface::Instance::load(&entry, &raw);
+        Arc::new(Self {
+            entry,
+            raw,
+            api_version,
+            surface_loader,
+            enabled_extensions,
+            debug: None,
+            messenger: vk::DebugUtilsMessengerEXT::null(),
+            gpu_profile: false,
+        })
+    }
+}
+impl Drop for Instance {
+    fn drop(&mut self) {
+        unsafe {
+            if let Some(debug) = &self.debug {
+                debug.destroy_debug_utils_messenger(self.messenger, None);
+            }
+            self.raw.destroy_instance(None);
+        }
+    }
+}
+
 pub(crate) struct Adapter {
     pub instance: Arc<Instance>,
-    pub raw: Box<dyn hal::DynAdapter>,
-    pub info: wgt::AdapterInfo,
-    pub features: wgt::Features,
-    pub capabilities: hal::Capabilities,
-}
-pub(crate) struct Device {
-    pub encoder_pool: commands::EncoderPool,
-    pub raw: Box<dyn hal::DynDevice>,
-    pub queue: Box<dyn hal::DynQueue>,
-    // HAL 30 synchronizes fence access internally. Keep its lifetime with the
-    // device so polling/acquiring can wait without holding the queue-state lock.
-    fence: Option<Box<dyn hal::DynFence>>,
-    pub state: Mutex<commands::QueueState>,
-    pub adapter: Arc<Adapter>,
-    pub features: wgt::Features,
+    pub raw: vk::PhysicalDevice,
+    pub properties: vk::PhysicalDeviceProperties,
+    pub driver_id: vk::DriverId,
+    pub memory_properties: vk::PhysicalDeviceMemoryProperties,
+    pub queue_family: u32,
+    pub timestamp_valid_bits: u32,
+    pub features: Vec<u32>,
+    pub vk_features: vk::PhysicalDeviceFeatures,
     pub ordered_fragment_interlock: bool,
-    pub limits: wgt::Limits,
-    pub ordered_buffers: wgt::BufferUses,
-    pub ordered_textures: wgt::TextureUses,
-    pub pipeline_cache: std::sync::OnceLock<Option<pipeline_cache::PipelineCache>>,
+    pub dynamic_color_state: bool,
+    pub swapchain_enabled: bool,
+    pub swapchain_maintenance1: bool,
+    pub swapchain_maintenance1_khr: bool,
+    pub maintenance5: bool,
+    maintenance5_khr: bool,
+    pub limits: At1HalLimits,
+    driver_name: String,
+    driver_info: String,
+    subgroup_min: u32,
+    subgroup_max: u32,
+}
+impl Adapter {
+    pub fn has_feature(&self, name: u32) -> bool {
+        self.features.contains(&name)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ResourceCounters {
+    pub buffers: AtomicUsize,
+    pub textures: AtomicUsize,
+    pub texture_views: AtomicUsize,
+    pub descriptor_sets: AtomicUsize,
+    pub descriptor_set_layouts: AtomicUsize,
+    pub render_pipelines: AtomicUsize,
+    pub compute_pipelines: AtomicUsize,
+    pub pipeline_layouts: AtomicUsize,
+    pub shader_modules: AtomicUsize,
+    pub timestamp_pools: AtomicUsize,
+    pub encoders: AtomicUsize,
+}
+
+pub(crate) struct Device {
+    pub raw: ash::Device,
+    pub queue: vk::Queue,
+    pub adapter: Arc<Adapter>,
+    pub timeline: vk::Semaphore,
+    pub state: Mutex<commands::QueueState>,
+    pub encoder_pool: commands::EncoderPool,
+    // The allocator's ash::Device is non-owning. Free its blocks before the
+    // Vulkan device, including empty cached blocks, in Device::drop.
+    pub allocator: Mutex<ManuallyDrop<Allocator>>,
+    pub image_allocator: Mutex<ManuallyDrop<Allocator>>,
+    pub limits: At1HalLimits,
+    description: String,
+    pub vk_features: vk::PhysicalDeviceFeatures,
+    pub ordered_fragment_interlock: bool,
+    pub dynamic_color: Option<ash::ext::extended_dynamic_state3::Device>,
+    pub swapchain_enabled: bool,
+    pub swapchain_maintenance1: bool,
+    pub swapchain_maintenance1_khr: bool,
+    pub maintenance5: bool,
+    pub pipeline_cache: Mutex<Option<pipeline_cache::PipelineCache>>,
+    pub counters: ResourceCounters,
+    pub debug: Option<ash::ext::debug_utils::Device>,
     error_callback: At1HalUncapturedErrorCallbackInfo,
     lost_callback: At1HalDeviceLostCallbackInfo,
     pub lost: AtomicBool,
 }
-// Callback user data is an opaque C pointer. As with the native C interface,
-// callers must keep it live and safe on the polling/submission thread.
+// Callback userdata follows the C ABI contract: it is live on callback threads.
 unsafe impl Send for Device {}
 unsafe impl Sync for Device {}
 impl Device {
-    pub fn raw(&self) -> &dyn hal::DynDevice {
-        &*self.raw
+    pub fn raw(&self) -> &ash::Device {
+        &self.raw
     }
-    pub fn fence(&self) -> &dyn hal::DynFence {
-        self.fence.as_deref().unwrap()
-    }
-    pub fn pipeline_cache(&self) -> Option<&dyn hal::DynPipelineCache> {
-        self.pipeline_cache.get()?.as_ref().map(|cache| cache.raw.as_ref())
+    pub fn has_feature(&self, name: u32) -> bool {
+        self.adapter.has_feature(name)
     }
     pub fn report_error(&self, kind: u32, message: &str) {
         if let Some(callback) = self.error_callback.callback {
             let handle = self as *const Self as At1HalDevice;
             unsafe {
                 callback(
-                    &handle,
+                    handle,
                     kind,
                     message_view(message),
                     self.error_callback.userdata1,
-                );
+                )
             }
         } else {
-            eprintln!("[at1-hal] {message}");
+            eprintln!("[at1-vulkan] {message}");
         }
     }
     pub fn device_lost(&self, message: &str) {
-        if !self.lost.swap(true, Ordering::AcqRel) {
-            if let Some(callback) = self.lost_callback.callback {
-                let handle = self as *const Self as At1HalDevice;
-                unsafe {
-                    callback(
-                        &handle,
-                        At1HalDeviceLostReason_Unknown,
-                        message_view(message),
-                        self.lost_callback.userdata1,
-                    );
-                }
+        if self.mark_lost() {
+            self.notify_lost(message);
+        }
+    }
+    /// Mark loss while an internal operation is still serialized. The caller
+    /// winning this transition must notify only after releasing its locks.
+    pub(crate) fn mark_lost(&self) -> bool {
+        !self.lost.swap(true, Ordering::AcqRel)
+    }
+    pub(crate) fn notify_lost(&self, message: &str) {
+        if let Some(callback) = self.lost_callback.callback {
+            let handle = self as *const Self as At1HalDevice;
+            unsafe { callback(handle, message_view(message), self.lost_callback.userdata1) }
+        }
+    }
+    pub fn command_label(&self, command: vk::CommandBuffer, label: &str) {
+        if let (Some(debug), Ok(name)) = (&self.debug, CString::new(label)) {
+            let info = vk::DebugUtilsLabelEXT::default().label_name(&name);
+            unsafe {
+                debug.cmd_insert_debug_utils_label(command, &info);
+            }
+        }
+    }
+    pub fn debug_name<T: vk::Handle>(&self, object: T, label: &str) {
+        if let (Some(debug), Ok(name)) = (&self.debug, CString::new(label)) {
+            let info = vk::DebugUtilsObjectNameInfoEXT::default()
+                .object_handle(object)
+                .object_name(&name);
+            unsafe {
+                let _ = debug.set_debug_utils_object_name(&info);
             }
         }
     }
 }
 impl Drop for Device {
     fn drop(&mut self) {
-        if let Some(cache) = self.pipeline_cache.take().flatten() {
-            unsafe { self.raw.destroy_pipeline_cache(cache.raw) };
-        }
-        self.state.get_mut().destroy(&*self.raw);
-        if let Some(fence) = self.fence.take() {
-            unsafe { self.raw.destroy_fence(fence) };
-        }
-    }
-}
-
-pub(crate) struct Surface {
-    raw: Option<Box<dyn hal::DynSurface>>,
-    pub instance: Arc<Instance>,
-    pub backend: wgt::Backend,
-    pub state: Mutex<SurfaceState>,
-}
-pub(crate) struct SurfaceState {
-    pub device: Option<Arc<Device>>,
-    pub config: Option<hal::SurfaceConfiguration>,
-    pub texture: Option<Arc<Texture>>,
-    pub usage: u64,
-    needs_reconfigure: bool,
-    // A successful DXGI wait belongs to the configured swapchain until
-    // Present. Releasing an unused image must not wait for another signal.
-    #[cfg(windows)]
-    dxgi_frame_ready: bool,
-}
-impl Surface {
-    fn raw(&self) -> &dyn hal::DynSurface {
-        self.raw.as_deref().unwrap()
-    }
-    pub(crate) unsafe fn discard_if_current(&self, texture: &Arc<Texture>) {
-        let mut state = self.state.lock();
-        if state.texture.as_ref().is_some_and(|current| Arc::ptr_eq(current, texture)) {
-            discard_acquired(self.raw(), &mut state);
-            // Vulkan HAL cannot return an abandoned image to its swapchain.
-            state.needs_reconfigure |= self.backend == wgt::Backend::Vulkan;
-        }
-    }
-}
-
-unsafe fn discard_acquired(surface: &dyn hal::DynSurface, state: &mut SurfaceState) {
-    if let Some(texture) = state.texture.take() {
-        let _queue = texture.device.state.lock();
-        if let TextureStorage::Surface(frame) = &texture.storage {
-            if let Some(raw) = frame.take() {
-                #[cfg(windows)]
-                if state.dxgi_frame_ready
-                    && (&*texture.states.get())[0].usage != wgt::TextureUses::UNINITIALIZED
-                {
-                    // This image already entered queue submission. Retire
-                    // the swapchain before granting another image from it.
-                    state.dxgi_frame_ready = false;
-                    state.needs_reconfigure = true;
-                }
-                surface.discard_texture(raw);
-            }
-        }
-    }
-}
-
-impl Drop for Surface {
-    fn drop(&mut self) {
-        let state = self.state.get_mut();
-        if let Some(device) = state.device.as_ref() {
-            if !commands::wait_idle(device) {
-                // A failed wait on a still-live GPU gives no permission to
-                // destroy its swapchain. Preserve the native owner and device
-                // on this terminal error instead of freeing in-use resources.
-                std::mem::forget(self.raw.take());
-                std::mem::forget(state.texture.take());
-                std::mem::forget(state.device.take());
-                return;
-            }
-        }
         unsafe {
-            let raw = self.raw.as_deref().unwrap();
-            discard_acquired(raw, state);
-            if let Some(device) = state.device.take() {
-                raw.unconfigure(&*device.raw);
+            // All GPU-referenced Arc resources have already been retired by
+            // release/drain. This final idle is teardown only, never per frame.
+            let _ = self.raw.device_wait_idle();
+            self.state.get_mut().destroy(&self.raw);
+            commands::destroy_pool(&self.encoder_pool, self);
+            if let Some(cache) = self.pipeline_cache.get_mut().take() {
+                self.raw.destroy_pipeline_cache(cache.raw, None);
             }
+            self.raw.destroy_semaphore(self.timeline, None);
+            ManuallyDrop::drop(self.image_allocator.get_mut());
+            ManuallyDrop::drop(self.allocator.get_mut());
+            self.raw.destroy_device(None);
         }
     }
 }
 
-fn backend_c(backend: wgt::Backend) -> u32 {
-    match backend {
-        wgt::Backend::Vulkan => At1HalBackendType_Vulkan,
-        wgt::Backend::Dx12 => At1HalBackendType_D3D12,
-        wgt::Backend::Metal => At1HalBackendType_Metal,
-        _ => At1HalBackendType_Undefined,
-    }
-}
-fn backend_mask(backend: wgt::Backend) -> u64 {
-    match backend {
-        wgt::Backend::Vulkan => At1HalInstanceBackend_Vulkan,
-        wgt::Backend::Dx12 => At1HalInstanceBackend_DX12,
-        wgt::Backend::Metal => At1HalInstanceBackend_Metal,
-        _ => 0,
-    }
-}
-fn feature(name: u32) -> Option<wgt::Features> {
-    Some(match name {
-        At1HalFeatureName_Depth32FloatStencil8 => wgt::Features::DEPTH32FLOAT_STENCIL8,
-        At1HalFeatureName_TimestampQuery => wgt::Features::TIMESTAMP_QUERY,
-        At1HalFeatureName_TextureCompressionBC => wgt::Features::TEXTURE_COMPRESSION_BC,
-        At1HalFeatureName_DualSourceBlending => wgt::Features::DUAL_SOURCE_BLENDING,
-        At1HalFeatureName_PrimitiveIndex => wgt::Features::PRIMITIVE_INDEX,
-        At1HalFeatureName_IndirectFirstInstance => wgt::Features::INDIRECT_FIRST_INSTANCE,
-        At1HalFeatureName_MultiDrawIndirectCount => wgt::Features::MULTI_DRAW_INDIRECT_COUNT,
-        At1HalFeatureName_TimestampQueryInsideEncoders => {
-            wgt::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+unsafe extern "system" fn debug_callback(
+    severity: vk::DebugUtilsMessageSeverityFlagsEXT,
+    _kind: vk::DebugUtilsMessageTypeFlagsEXT,
+    data: *const vk::DebugUtilsMessengerCallbackDataEXT<'_>,
+    _userdata: *mut std::ffi::c_void,
+) -> vk::Bool32 {
+    if let Some(data) = data.as_ref() {
+        if !data.p_message.is_null() {
+            let message = CStr::from_ptr(data.p_message).to_string_lossy();
+            // Validation must remain observable even before the application
+            // installs its optional log callback or leaves logging disabled.
+            eprintln!("[at1-vulkan-validation] {severity:?}: {message}");
         }
-        _ => return None,
-    })
+    }
+    vk::FALSE
 }
+
+unsafe fn create_instance(
+    desc: &At1HalInstanceDescriptor,
+    api_limit: u32,
+) -> Result<Arc<Instance>, String> {
+    let entry = ash::Entry::load().map_err(|e| format!("Vulkan loader: {e}"))?;
+    let loader_version = entry
+        .try_enumerate_instance_version()
+        .map_err(|e| format!("query Vulkan loader version: {e}"))?
+        .unwrap_or(vk::API_VERSION_1_0);
+    require_api_version(loader_version, "loader")?;
+    let api_version = loader_version.min(api_limit);
+    require_api_version(api_version, "application API")?;
+    let available = entry
+        .enumerate_instance_extension_properties(None)
+        .map_err(|e| format!("enumerate Vulkan instance extensions: {e}"))?;
+    let has = |name: &CStr| {
+        available
+            .iter()
+            .any(|e| CStr::from_ptr(e.extension_name.as_ptr()) == name)
+    };
+    let gpu_profile = std::env::var_os("AT1_HAL_GPU_PROFILE").is_some_and(|v| v == "1");
+    let validation = desc.flags & At1HalInstanceFlag_Validation != 0
+        || std::env::var_os("AT1_HAL_VALIDATION").is_some_and(|v| v != "0");
+    let debug_requested = validation || gpu_profile || desc.flags & At1HalInstanceFlag_Debug != 0;
+    let mut enabled_extensions = Vec::new();
+    for name in [
+        ash::khr::surface::NAME,
+        ash::khr::win32_surface::NAME,
+        ash::khr::xlib_surface::NAME,
+        ash::khr::xcb_surface::NAME,
+        ash::khr::wayland_surface::NAME,
+        ash::khr::surface_maintenance1::NAME,
+        ash::ext::surface_maintenance1::NAME,
+        ash::khr::get_surface_capabilities2::NAME,
+    ] {
+        if has(name) {
+            enabled_extensions.push(name);
+        }
+    }
+    if debug_requested && has(ash::ext::debug_utils::NAME) {
+        enabled_extensions.push(ash::ext::debug_utils::NAME);
+    }
+    let layer = c"VK_LAYER_KHRONOS_validation";
+    let layers = if validation {
+        if !entry
+            .enumerate_instance_layer_properties()
+            .map_err(|e| e.to_string())?
+            .iter()
+            .any(|p| CStr::from_ptr(p.layer_name.as_ptr()) == layer)
+        {
+            return Err(
+                "Vulkan validation requested but VK_LAYER_KHRONOS_validation is unavailable".into(),
+            );
+        }
+        vec![layer.as_ptr()]
+    } else {
+        Vec::new()
+    };
+    let extension_ptrs: Vec<_> = enabled_extensions
+        .iter()
+        .map(|name| name.as_ptr())
+        .collect();
+    let app = vk::ApplicationInfo::default()
+        .application_name(c"Ar tonelico Native Remaster")
+        .engine_name(c"AT1 native Vulkan")
+        .api_version(api_version);
+    let mut debug_info = vk::DebugUtilsMessengerCreateInfoEXT::default()
+        .message_severity(
+            vk::DebugUtilsMessageSeverityFlagsEXT::WARNING
+                | vk::DebugUtilsMessageSeverityFlagsEXT::ERROR,
+        )
+        .message_type(
+            vk::DebugUtilsMessageTypeFlagsEXT::GENERAL
+                | vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION
+                | vk::DebugUtilsMessageTypeFlagsEXT::PERFORMANCE,
+        )
+        .pfn_user_callback(Some(debug_callback));
+    let mut info = vk::InstanceCreateInfo::default()
+        .application_info(&app)
+        .enabled_extension_names(&extension_ptrs)
+        .enabled_layer_names(&layers);
+    let debug_enabled = enabled_extensions.contains(&ash::ext::debug_utils::NAME);
+    if debug_enabled {
+        info = info.push(&mut debug_info);
+    }
+    trace_vulkan(format_args!("begin vkCreateInstance api={api_version:#x}"));
+    let result = entry.create_instance(&info, None);
+    trace_vulkan(format_args!(
+        "end vkCreateInstance result={:?}",
+        result.as_ref().map(|_| ())
+    ));
+    let raw = result.map_err(|e| format!("create Vulkan instance: {e}"))?;
+    let surface_loader = ash::khr::surface::Instance::load(&entry, &raw);
+    let debug = debug_enabled.then(|| ash::ext::debug_utils::Instance::load(&entry, &raw));
+    let messenger = if let Some(debug) = &debug {
+        match debug.create_debug_utils_messenger(&debug_info, None) {
+            Ok(messenger) => messenger,
+            Err(e) => {
+                raw.destroy_instance(None);
+                return Err(format!("create validation messenger: {e}"));
+            }
+        }
+    } else {
+        vk::DebugUtilsMessengerEXT::null()
+    };
+    Ok(Arc::new(Instance {
+        entry,
+        raw,
+        api_version,
+        surface_loader,
+        enabled_extensions,
+        debug,
+        messenger,
+        gpu_profile,
+    }))
+}
+
 #[no_mangle]
-pub unsafe extern "C" fn at1HalCreateContext(desc: *const At1HalContextDescriptor) -> At1HalContext {
-    let default = At1HalContextDescriptor::default();
-    let desc = desc.as_ref().unwrap_or(&default);
-    let mask = desc.backends;
-    let gpu_profile = std::env::var_os("AT1_HAL_GPU_PROFILE").is_some_and(|value| value == "1");
-    let mut flags = wgt::InstanceFlags::empty();
-    for (requested, flag) in [
-        (At1HalInstanceFlag_Debug, wgt::InstanceFlags::DEBUG),
-        (At1HalInstanceFlag_Validation, wgt::InstanceFlags::VALIDATION),
+pub unsafe extern "C" fn at1HalCreateInstance(
+    desc: *const At1HalInstanceDescriptor,
+) -> At1HalInstance {
+    let default = At1HalInstanceDescriptor::default();
+    match create_instance(desc.as_ref().unwrap_or(&default), vk::API_VERSION_1_4) {
+        Ok(instance) => arc_handle(instance),
+        Err(e) => {
+            eprintln!("[at1-vulkan] {e}");
+            ptr::null_mut()
+        }
+    }
+}
+
+unsafe fn inspect_adapter(
+    instance: &Arc<Instance>,
+    physical: vk::PhysicalDevice,
+    surface: Option<&Surface>,
+) -> Result<Arc<Adapter>, String> {
+    let properties = instance.raw.get_physical_device_properties(physical);
+    require_api_version(properties.api_version, "device")?;
+    let mut driver = vk::PhysicalDeviceDriverProperties::default();
+    let mut v13props = vk::PhysicalDeviceVulkan13Properties::default();
+    let mut properties2 = vk::PhysicalDeviceProperties2::default()
+        .push(&mut driver)
+        .push(&mut v13props);
+    instance
+        .raw
+        .get_physical_device_properties2(physical, &mut properties2);
+    let extensions = instance
+        .raw
+        .enumerate_device_extension_properties(physical)
+        .map_err(|e| e.to_string())?;
+    let has = |name: &CStr| {
+        extensions
+            .iter()
+            .any(|e| CStr::from_ptr(e.extension_name.as_ptr()) == name)
+    };
+    let swapchain_enabled =
+        has(ash::khr::swapchain::NAME) && instance.has_extension(ash::khr::surface::NAME);
+    if surface.is_some() && !swapchain_enabled {
+        return Err("VK_KHR_swapchain is required for this surface".into());
+    }
+    let mut v12 = vk::PhysicalDeviceVulkan12Features::default();
+    let mut v13 = vk::PhysicalDeviceVulkan13Features::default();
+    // maintenance5 is an optimization, available in core 1.4 or as a KHR
+    // extension on 1.3. Never query/enable a Vulkan 1.4 feature struct on an
+    // adapter that only implements the baseline.
+    let maintenance5_core = properties.api_version.min(instance.api_version) >= vk::API_VERSION_1_4;
+    let maintenance5_khr = !maintenance5_core && has(ash::khr::maintenance5::NAME);
+    let mut maintenance5 = vk::PhysicalDeviceMaintenance5FeaturesKHR::default();
+    let mut interlock = vk::PhysicalDeviceFragmentShaderInterlockFeaturesEXT::default();
+    let mut maintenance = vk::PhysicalDeviceSwapchainMaintenance1FeaturesKHR::default();
+    let interlock_ext = has(ash::ext::fragment_shader_interlock::NAME);
+    let dynamic_color_ext = has(ash::ext::extended_dynamic_state3::NAME);
+    let mut dynamic_color = vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT::default();
+    let maintenance_khr = swapchain_enabled
+        && has(ash::khr::swapchain_maintenance1::NAME)
+        && instance.has_extension(ash::khr::surface_maintenance1::NAME)
+        && instance.has_extension(ash::khr::get_surface_capabilities2::NAME);
+    let maintenance_ext = swapchain_enabled
+        && has(ash::ext::swapchain_maintenance1::NAME)
+        && instance.has_extension(ash::ext::surface_maintenance1::NAME)
+        && instance.has_extension(ash::khr::get_surface_capabilities2::NAME);
+    let maintenance_supported = maintenance_khr || maintenance_ext;
+    let mut features2 = vk::PhysicalDeviceFeatures2::default()
+        .push(&mut v12)
+        .push(&mut v13);
+    if maintenance5_core || maintenance5_khr {
+        features2 = features2.push(&mut maintenance5);
+    }
+    if interlock_ext {
+        features2 = features2.push(&mut interlock);
+    }
+    if dynamic_color_ext {
+        features2 = features2.push(&mut dynamic_color);
+    }
+    if maintenance_supported {
+        features2 = features2.push(&mut maintenance);
+    }
+    instance
+        .raw
+        .get_physical_device_features2(physical, &mut features2);
+    let base = features2.features;
+    let dynamic_color_state = dynamic_color_ext
+        && dynamic_color.extended_dynamic_state3_color_blend_enable != 0
+        && dynamic_color.extended_dynamic_state3_color_blend_equation != 0
+        && dynamic_color.extended_dynamic_state3_color_write_mask != 0;
+    if v12.timeline_semaphore == vk::FALSE
+        || v13.synchronization2 == vk::FALSE
+        || v13.dynamic_rendering == vk::FALSE
+        || v13.maintenance4 == vk::FALSE
+    {
+        return Err(
+            "timelineSemaphore, synchronization2, dynamicRendering and maintenance4 must be supported".into(),
+        );
+    }
+    if base.fragment_stores_and_atomics == vk::FALSE {
+        return Err("fragment storage writes are required by native materials".into());
+    }
+    // These are the canonical render/storage planes used by the game. Other
+    // formats are checked with their actual requested usages at creation.
+    for (format, required) in [
         (
-            At1HalInstanceFlag_AllowUnderlyingNoncompliantAdapter,
-            wgt::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER,
+            vk::Format::R8G8B8A8_UNORM,
+            vk::FormatFeatureFlags::SAMPLED_IMAGE
+                | vk::FormatFeatureFlags::STORAGE_IMAGE
+                | vk::FormatFeatureFlags::COLOR_ATTACHMENT
+                | vk::FormatFeatureFlags::COLOR_ATTACHMENT_BLEND
+                | vk::FormatFeatureFlags::TRANSFER_SRC
+                | vk::FormatFeatureFlags::TRANSFER_DST,
+        ),
+        (
+            vk::Format::R32_UINT,
+            vk::FormatFeatureFlags::SAMPLED_IMAGE
+                | vk::FormatFeatureFlags::STORAGE_IMAGE
+                | vk::FormatFeatureFlags::COLOR_ATTACHMENT
+                | vk::FormatFeatureFlags::TRANSFER_SRC
+                | vk::FormatFeatureFlags::TRANSFER_DST,
+        ),
+        (
+            vk::Format::D32_SFLOAT,
+            vk::FormatFeatureFlags::SAMPLED_IMAGE
+                | vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT
+                | vk::FormatFeatureFlags::TRANSFER_SRC
+                | vk::FormatFeatureFlags::TRANSFER_DST,
         ),
     ] {
-        if desc.flags & requested != 0 {
-            flags |= flag;
+        if !instance
+            .raw
+            .get_physical_device_format_properties(physical, format)
+            .optimal_tiling_features
+            .contains(required)
+        {
+            return Err(format!(
+                "required native format {format:?} lacks {required:?}"
+            ));
         }
     }
-    let mut options = wgt::BackendOptions::default();
-    options.dx12.latency_waitable_object = wgt::Dx12UseFrameLatencyWaitableObject::DontWait;
-    options.dx12.shader_compiler = match desc.dx12ShaderCompiler {
-        At1HalDx12Compiler_Fxc => wgt::Dx12Compiler::Fxc,
-        At1HalDx12Compiler_Dxc => {
-            let path = str_view(desc.dxcPath);
-            wgt::Dx12Compiler::DynamicDxc {
-                dxc_path: if path.is_empty() { "dxcompiler.dll".into() } else { path },
+    let queues = instance
+        .raw
+        .get_physical_device_queue_family_properties(physical);
+    let queue_family = queues
+        .iter()
+        .enumerate()
+        .find_map(|(i, q)| {
+            if q.queue_count == 0
+                || !q
+                    .queue_flags
+                    .contains(vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE)
+            {
+                return None;
             }
+            if let Some(surface) = surface {
+                if !instance
+                    .surface_loader
+                    .get_physical_device_surface_support(physical, i as u32, surface.raw)
+                    .unwrap_or(false)
+                {
+                    return None;
+                }
+            }
+            Some(i as u32)
+        })
+        .ok_or("no graphics+compute queue can present to this surface")?;
+    let timestamp_valid_bits = queues[queue_family as usize].timestamp_valid_bits;
+    let mut features = Vec::new();
+    for (supported, name) in [
+        (dynamic_color_state, At1HalFeatureName_DynamicColorState),
+        (
+            base.texture_compression_bc != 0,
+            At1HalFeatureName_TextureCompressionBC,
+        ),
+        (
+            base.dual_src_blend != 0,
+            At1HalFeatureName_DualSourceBlending,
+        ),
+        (base.geometry_shader != 0, At1HalFeatureName_PrimitiveIndex),
+        (
+            base.draw_indirect_first_instance != 0,
+            At1HalFeatureName_IndirectFirstInstance,
+        ),
+        (
+            v12.draw_indirect_count != 0 && base.multi_draw_indirect != 0,
+            At1HalFeatureName_MultiDrawIndirectCount,
+        ),
+        (timestamp_valid_bits != 0, At1HalFeatureName_TimestampQuery),
+        (
+            instance
+                .raw
+                .get_physical_device_format_properties(physical, vk::Format::D32_SFLOAT_S8_UINT)
+                .optimal_tiling_features
+                .contains(vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT),
+            At1HalFeatureName_Depth32FloatStencil8,
+        ),
+    ] {
+        if supported {
+            features.push(name);
         }
-        _ => wgt::Dx12Compiler::Auto,
-    };
-    if std::env::var_os("AT1_HAL_VALIDATION").is_some() {
-        flags |= wgt::InstanceFlags::VALIDATION;
     }
-    let descriptor = |profile_vulkan: bool| hal::InstanceDescriptor {
-        name: "Ar tonelico direct HAL",
-        // Vulkan DEBUG emits pass labels for captures. Do not request it on
-        // D3D12, where the same flag also changes shader optimization.
-        flags: if profile_vulkan { flags | wgt::InstanceFlags::DEBUG } else { flags },
-        memory_budget_thresholds: Default::default(),
-        backend_options: options.clone(),
-        telemetry: None,
-        display: None,
-    };
-    let mut backends: Vec<(wgt::Backend, Box<dyn hal::DynInstance>)> = Vec::new();
-    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "android"))]
-    if mask == 0 || mask & At1HalInstanceBackend_Vulkan != 0 {
-        match <hal::vulkan::Instance as hal::Instance>::init(&descriptor(gpu_profile)) {
-            Ok(raw) => backends.push((wgt::Backend::Vulkan, Box::new(raw))),
-            Err(e) => eprintln!("[at1-hal] Vulkan instance: {e}"),
-        }
-    }
-    #[cfg(windows)]
-    if mask == 0 || mask & At1HalInstanceBackend_DX12 != 0 {
-        match <hal::dx12::Instance as hal::Instance>::init(&descriptor(false)) {
-            Ok(raw) => backends.push((wgt::Backend::Dx12, Box::new(raw))),
-            Err(e) => eprintln!("[at1-hal] DX12 instance: {e}"),
-        }
-    }
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    if mask == 0 || mask & At1HalInstanceBackend_Metal != 0 {
-        match <hal::metal::Instance as hal::Instance>::init(&descriptor(false)) {
-            Ok(raw) => backends.push((wgt::Backend::Metal, Box::new(raw))),
-            Err(e) => eprintln!("[at1-hal] Metal instance: {e}"),
-        }
-    }
-    if backends.is_empty() {
-        return ptr::null_mut();
-    }
-    arc_handle(Arc::new(Instance { backends, gpu_profile }))
+    let ordered_fragment_interlock = interlock.fragment_shader_pixel_interlock != 0
+        && properties.limits.max_per_stage_descriptor_storage_images >= 2;
+    let limits = physical_limits(&properties.limits, v13props.max_buffer_size);
+    Ok(Arc::new(Adapter {
+        instance: instance.clone(),
+        raw: physical,
+        properties,
+        driver_id: driver.driver_id,
+        memory_properties: instance.raw.get_physical_device_memory_properties(physical),
+        queue_family,
+        timestamp_valid_bits,
+        features,
+        vk_features: base,
+        ordered_fragment_interlock,
+        dynamic_color_state,
+        swapchain_enabled,
+        swapchain_maintenance1: maintenance.swapchain_maintenance1 != 0,
+        swapchain_maintenance1_khr: maintenance_khr,
+        maintenance5: maintenance5.maintenance5 != 0,
+        maintenance5_khr,
+        limits,
+        driver_name: CStr::from_ptr(driver.driver_name.as_ptr())
+            .to_string_lossy()
+            .into_owned(),
+        driver_info: CStr::from_ptr(driver.driver_info.as_ptr())
+            .to_string_lossy()
+            .into_owned(),
+        subgroup_min: v13props.min_subgroup_size,
+        subgroup_max: v13props.max_subgroup_size,
+    }))
 }
 
-unsafe fn adapters(
+unsafe fn select_adapter(
     instance: &Arc<Instance>,
-    surface: Option<&Surface>,
-    mask: u64,
-) -> Vec<Arc<Adapter>> {
-    let mut result = Vec::new();
-    for (backend, raw) in &instance.backends {
-        if mask != 0 && mask & backend_mask(*backend) == 0 {
-            continue;
+    desc: &At1HalDeviceDescriptor,
+) -> Result<Arc<Adapter>, String> {
+    let surface = (!desc.surface.is_null()).then(|| ref_handle::<Surface, _>(desc.surface));
+    if surface.is_some_and(|s| !Arc::ptr_eq(&s.instance, instance)) {
+        return Err("surface belongs to another Vulkan instance".into());
+    }
+    let physical = match instance.raw.enumerate_physical_devices() {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("[at1-vulkan] enumerate physical devices: {e}");
+            return Err(format!("enumerate physical devices: {e}"));
         }
-        if surface.is_some_and(|s| s.backend != *backend) {
-            continue;
-        }
-        for exposed in raw.enumerate_adapters(surface.map(Surface::raw)) {
-            if surface.is_some_and(|s| exposed.adapter.surface_capabilities(s.raw()).is_none()) {
-                continue;
+    };
+    let mut candidates = Vec::new();
+    for physical in physical {
+        match inspect_adapter(&instance, physical, surface) {
+            Ok(adapter)
+                if desc.preference != At1HalDevicePreference_Software
+                    || adapter.properties.device_type == vk::PhysicalDeviceType::CPU =>
+            {
+                candidates.push(adapter)
             }
-            result.push(Arc::new(Adapter {
-                instance: instance.clone(),
-                raw: exposed.adapter,
-                info: exposed.info,
-                features: exposed.features,
-                capabilities: exposed.capabilities,
-            }));
+            Ok(_) => (),
+            Err(e) => eprintln!("[at1-vulkan] skipped adapter: {e}"),
         }
     }
-    result
-}
-#[no_mangle]
-pub unsafe extern "C" fn at1HalSelectAdapter(
-    instance: At1HalContext,
-    options: *const At1HalAdapterOptions,
-) -> At1HalAdapter {
-    let instance = clone_handle::<Instance, _>(instance);
-    let default = At1HalAdapterOptions::default();
-    let options = options.as_ref().unwrap_or(&default);
-    let surface = if options.compatibleSurface.is_null() {
-        None
-    } else {
-        Some(ref_handle::<Surface, _>(options.compatibleSurface))
-    };
-    let mut candidates = adapters(&instance, surface, 0);
-    candidates.retain(|a| {
-        (options.backendType == At1HalBackendType_Undefined
-            || options.backendType == backend_c(a.info.backend))
-            && (options.forceFallbackAdapter == 0 || a.info.device_type == wgt::DeviceType::Cpu)
-    });
     candidates.sort_by_key(|a| {
         match (
-            options.powerPreference == At1HalPowerPreference_LowPower,
-            a.info.device_type,
+            desc.preference == At1HalDevicePreference_LowPower,
+            a.properties.device_type,
         ) {
-            (false, wgt::DeviceType::DiscreteGpu) | (true, wgt::DeviceType::IntegratedGpu) => 0,
-            (_, wgt::DeviceType::IntegratedGpu) | (_, wgt::DeviceType::DiscreteGpu) => 1,
-            (_, wgt::DeviceType::VirtualGpu) => 2,
-            (_, wgt::DeviceType::Cpu) => 4,
+            (false, vk::PhysicalDeviceType::DISCRETE_GPU)
+            | (true, vk::PhysicalDeviceType::INTEGRATED_GPU) => 0,
+            (_, vk::PhysicalDeviceType::DISCRETE_GPU | vk::PhysicalDeviceType::INTEGRATED_GPU) => 1,
+            (_, vk::PhysicalDeviceType::VIRTUAL_GPU) => 2,
+            (_, vk::PhysicalDeviceType::CPU) => 4,
             _ => 3,
         }
     });
-    candidates.into_iter().next().map_or(ptr::null_mut(), |adapter| {
-        if adapter.instance.gpu_profile {
+    let mut a = candidates
+        .into_iter()
+        .next()
+        .ok_or("no compatible Vulkan physical device")?;
+    {
+        // No other owner has been handed this candidate yet.
+        let capabilities = Arc::get_mut(&mut a).unwrap();
+        let interlock = select_pixel_interlock(
+            capabilities.ordered_fragment_interlock,
+            capabilities.driver_id,
+            cfg!(windows),
+            optional_feature_override("AT1_HAL_PIXEL_INTERLOCK"),
+        );
+        if capabilities.ordered_fragment_interlock && !interlock {
+            eprintln!("[at1-vulkan] ordered pixel interlock disabled by driver/diagnostic policy; using ordinary native material passes");
+        }
+        capabilities.ordered_fragment_interlock = interlock;
+        // The hardware A/B isolated interlock, not maintenance5.
+        // Restore the normal negotiated shader path, with an independent
+        // opt-out for future diagnostics.
+        if optional_feature_override("AT1_HAL_INLINE_SPIRV") == Some(false) {
+            capabilities.maintenance5 = false;
+        }
+        if a.instance.gpu_profile {
             eprintln!(
-                "[at1-gpu-profile] adapter={:?} backend={:?} driver={:?} driver_info={:?}",
-                adapter.info.name, adapter.info.backend, adapter.info.driver, adapter.info.driver_info,
+                "[at1-vulkan] adapter={:?} driver={} {} api={}.{}.{}",
+                CStr::from_ptr(a.properties.device_name.as_ptr()),
+                a.driver_name,
+                a.driver_info,
+                vk::api_version_major(a.properties.api_version),
+                vk::api_version_minor(a.properties.api_version),
+                vk::api_version_patch(a.properties.api_version)
             );
         }
-        arc_handle(adapter)
-    })
-}
-fn device_memory_hints(backend: wgt::Backend) -> wgt::MemoryHints {
-    if cfg!(target_os = "windows") && backend == wgt::Backend::Vulkan {
-        const MIB: u64 = 1024 * 1024;
-        let selected = std::env::var("AT1_VULKAN_MEMORY_HINT_QA");
-        let hint = match selected.as_deref() {
-            Ok("usage") | Ok("") | Err(_) => wgt::MemoryHints::MemoryUsage,
-            Ok("small") => wgt::MemoryHints::Manual {
-                suballocated_device_memory_block_size: 32 * MIB..128 * MIB,
-            },
-            Ok("performance") => wgt::MemoryHints::Performance,
-            Ok(other) => {
-                eprintln!("[at1-vulkan-memory] unknown QA hint={other:?}; using memory usage");
-                wgt::MemoryHints::MemoryUsage
-            }
-        };
-        eprintln!("[at1-vulkan-memory] hint={hint:?}");
-        return hint;
     }
-    wgt::MemoryHints::Performance
+    Ok(a)
+}
+
+unsafe fn open_device(
+    adapter: Arc<Adapter>,
+    desc: &At1HalDeviceDescriptor,
+) -> Result<Arc<Device>, String> {
+    let timing = queue_timing::requested();
+    if timing && !adapter.has_feature(At1HalFeatureName_TimestampQuery) {
+        return Err("AT1_HAL_QUEUE_TIMING requires a timestamp-capable queue".into());
+    }
+    let mut extensions = Vec::new();
+    if adapter.swapchain_enabled {
+        extensions.push(ash::khr::swapchain::NAME.as_ptr());
+    }
+    if adapter.swapchain_maintenance1 {
+        extensions.push(if adapter.swapchain_maintenance1_khr {
+            ash::khr::swapchain_maintenance1::NAME.as_ptr()
+        } else {
+            ash::ext::swapchain_maintenance1::NAME.as_ptr()
+        });
+    }
+    if adapter.maintenance5 && adapter.maintenance5_khr {
+        extensions.push(ash::khr::maintenance5::NAME.as_ptr());
+    }
+    if adapter.dynamic_color_state {
+        extensions.push(ash::ext::extended_dynamic_state3::NAME.as_ptr());
+    }
+    if adapter.ordered_fragment_interlock {
+        extensions.push(ash::ext::fragment_shader_interlock::NAME.as_ptr());
+    }
+    let priorities = [1.0];
+    let queues = [vk::DeviceQueueCreateInfo::default()
+        .queue_family_index(adapter.queue_family)
+        .queue_priorities(&priorities)];
+    let supported = adapter.vk_features;
+    let vk_features = vk::PhysicalDeviceFeatures::default()
+        .independent_blend(supported.independent_blend != 0)
+        .geometry_shader(supported.geometry_shader != 0)
+        .dual_src_blend(supported.dual_src_blend != 0)
+        .multi_draw_indirect(supported.multi_draw_indirect != 0)
+        .draw_indirect_first_instance(supported.draw_indirect_first_instance != 0)
+        .depth_clamp(supported.depth_clamp != 0)
+        .depth_bias_clamp(supported.depth_bias_clamp != 0)
+        .sampler_anisotropy(supported.sampler_anisotropy != 0)
+        .texture_compression_bc(supported.texture_compression_bc != 0)
+        .fragment_stores_and_atomics(true)
+        .vertex_pipeline_stores_and_atomics(supported.vertex_pipeline_stores_and_atomics != 0)
+        .shader_storage_image_extended_formats(
+            supported.shader_storage_image_extended_formats != 0,
+        );
+    let mut v12 = vk::PhysicalDeviceVulkan12Features::default()
+        .timeline_semaphore(true)
+        .draw_indirect_count(adapter.has_feature(At1HalFeatureName_MultiDrawIndirectCount));
+    let mut v13 = vk::PhysicalDeviceVulkan13Features::default()
+        .synchronization2(true)
+        .dynamic_rendering(true)
+        .maintenance4(true);
+    let mut maintenance5 = vk::PhysicalDeviceMaintenance5FeaturesKHR::default().maintenance5(true);
+    let mut interlock = vk::PhysicalDeviceFragmentShaderInterlockFeaturesEXT::default()
+        .fragment_shader_pixel_interlock(true);
+    let mut maintenance =
+        vk::PhysicalDeviceSwapchainMaintenance1FeaturesKHR::default().swapchain_maintenance1(true);
+    let mut dynamic_color = vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT::default()
+        .extended_dynamic_state3_color_blend_enable(true)
+        .extended_dynamic_state3_color_blend_equation(true)
+        .extended_dynamic_state3_color_write_mask(true);
+    let mut info = vk::DeviceCreateInfo::default()
+        .queue_create_infos(&queues)
+        .enabled_extension_names(&extensions)
+        .enabled_features(&vk_features)
+        .push(&mut v12)
+        .push(&mut v13);
+    if adapter.dynamic_color_state {
+        info = info.push(&mut dynamic_color);
+    }
+    if adapter.maintenance5 {
+        info = info.push(&mut maintenance5);
+    }
+    if adapter.ordered_fragment_interlock {
+        info = info.push(&mut interlock);
+    }
+    if adapter.swapchain_maintenance1 {
+        info = info.push(&mut maintenance);
+    }
+    trace_vulkan(format_args!(
+        "begin vkCreateDevice driver={:?} maintenance5={} swapchainMaintenance1={} interlock={}",
+        adapter.driver_id,
+        adapter.maintenance5,
+        adapter.swapchain_maintenance1,
+        adapter.ordered_fragment_interlock
+    ));
+    let result = adapter.instance.raw.create_device(adapter.raw, &info, None);
+    trace_vulkan(format_args!(
+        "end vkCreateDevice result={:?}",
+        result.as_ref().map(|_| ())
+    ));
+    let raw = result.map_err(|e| format!("vkCreateDevice: {e}"))?;
+    let mut timeline_type = vk::SemaphoreTypeCreateInfo::default()
+        .semaphore_type(vk::SemaphoreType::TIMELINE)
+        .initial_value(0);
+    let timeline = match raw.create_semaphore(
+        &vk::SemaphoreCreateInfo::default().push(&mut timeline_type),
+        None,
+    ) {
+        Ok(value) => value,
+        Err(e) => {
+            raw.destroy_device(None);
+            return Err(format!("create submission timeline: {e}"));
+        }
+    };
+    const MIB: u64 = 1024 * 1024;
+    // No implicit 256 MiB first block on the first frame (#244). Separate host
+    // and device ranges grow only when needed; oversized resources dedicate.
+    let allocator = match Allocator::new(&AllocatorCreateDesc {
+        instance: adapter.instance.raw.clone(),
+        device: raw.clone(),
+        physical_device: adapter.raw,
+        debug_settings: Default::default(),
+        buffer_device_address: false,
+        allocation_sizes: AllocationSizes::new(16 * MIB, 4 * MIB)
+            .with_max_device_memblock_size(64 * MIB)
+            .with_max_host_memblock_size(16 * MIB),
+    }) {
+        Ok(allocator) => allocator,
+        Err(e) => {
+            raw.destroy_semaphore(timeline, None);
+            raw.destroy_device(None);
+            return Err(format!("create Vulkan allocator: {e}"));
+        }
+    };
+    // Linear buffers and optimal images have independent suballocation pools.
+    // Keeping their VkDeviceMemory objects separate avoids mixed-granularity
+    // fragmentation and makes transfer source/destination ownership explicit.
+    // Image blocks are still pooled and grow lazily; they are not per-image
+    // dedicated allocations or an unconditional large startup reservation.
+    let image_allocator = match Allocator::new(&AllocatorCreateDesc {
+        instance: adapter.instance.raw.clone(),
+        device: raw.clone(),
+        physical_device: adapter.raw,
+        debug_settings: Default::default(),
+        buffer_device_address: false,
+        allocation_sizes: AllocationSizes::new(32 * MIB, 4 * MIB)
+            .with_max_device_memblock_size(64 * MIB)
+            .with_max_host_memblock_size(16 * MIB),
+    }) {
+        Ok(allocator) => allocator,
+        Err(e) => {
+            drop(allocator);
+            raw.destroy_semaphore(timeline, None);
+            raw.destroy_device(None);
+            return Err(format!("create Vulkan image allocator: {e}"));
+        }
+    };
+    let queue = raw.get_device_queue(adapter.queue_family, 0);
+    let debug = adapter
+        .instance
+        .debug
+        .as_ref()
+        .map(|_| ash::ext::debug_utils::Device::load(&adapter.instance.raw, &raw));
+    let dynamic_color = adapter
+        .dynamic_color_state
+        .then(|| ash::ext::extended_dynamic_state3::Device::load(&adapter.instance.raw, &raw));
+    Ok(Arc::new(Device {
+        raw,
+        queue,
+        timeline,
+        encoder_pool: Default::default(),
+        state: Mutex::new(commands::QueueState::new(timing)),
+        allocator: Mutex::new(ManuallyDrop::new(allocator)),
+        image_allocator: Mutex::new(ManuallyDrop::new(image_allocator)),
+        limits: adapter.limits,
+        description: format!(
+            "{} {} (Vulkan {}.{}; maintenance5={}; swapchainMaintenance1={}; pixelInterlock={})",
+            adapter.driver_name,
+            adapter.driver_info,
+            vk::api_version_major(
+                adapter
+                    .properties
+                    .api_version
+                    .min(adapter.instance.api_version)
+            ),
+            vk::api_version_minor(
+                adapter
+                    .properties
+                    .api_version
+                    .min(adapter.instance.api_version)
+            ),
+            adapter.maintenance5,
+            adapter.swapchain_maintenance1,
+            adapter.ordered_fragment_interlock,
+        ),
+        vk_features,
+        ordered_fragment_interlock: adapter.ordered_fragment_interlock,
+        dynamic_color,
+        swapchain_enabled: adapter.swapchain_enabled,
+        swapchain_maintenance1: adapter.swapchain_maintenance1,
+        swapchain_maintenance1_khr: adapter.swapchain_maintenance1_khr,
+        maintenance5: adapter.maintenance5,
+        pipeline_cache: Mutex::new(None),
+        counters: Default::default(),
+        debug,
+        adapter,
+        error_callback: desc.uncapturedErrorCallbackInfo,
+        lost_callback: desc.deviceLostCallbackInfo,
+        lost: AtomicBool::new(false),
+    }))
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalOpenDevice(
-    adapter: At1HalAdapter,
+pub unsafe extern "C" fn at1HalCreateDevice(
+    instance: At1HalInstance,
     desc: *const At1HalDeviceDescriptor,
 ) -> At1HalDevice {
-    let adapter = clone_handle::<Adapter, _>(adapter);
+    if instance.is_null() {
+        return ptr::null_mut();
+    }
+    let instance = clone_handle::<Instance, _>(instance);
     let default = At1HalDeviceDescriptor::default();
-    let d = desc.as_ref().unwrap_or(&default);
-    let mut required = wgt::Features::empty();
-    let mut err = None;
-    for &f in slice(d.requiredFeatures, d.requiredFeatureCount) {
-        match feature(f) {
-            Some(flag) if adapter.features.contains(flag) => required |= flag,
-            _ => err = Some(format!("unsupported required feature {f}")),
-        }
-    }
-    // Native scene command generation uses these capabilities on hardware
-    // that exposes them. The public C ABI still validates explicit requests.
-    required |= adapter.features & (wgt::Features::INDIRECT_FIRST_INSTANCE |
-        wgt::Features::MULTI_DRAW_INDIRECT_COUNT);
-    let timing = queue_timing::requested();
-    if timing {
-        if adapter.features.contains(queue_timing::FEATURES) {
-            required |= queue_timing::FEATURES;
-        } else {
-            err = Some("AT1_HAL_QUEUE_TIMING requires GPU timestamp support".into());
-        }
-    }
-    let limits = adapter.capabilities.limits.clone();
-    if let Some(requested) = d.requiredLimits.as_ref() {
-        if !validate_limits(requested, &limits) {
-            err = Some("requested limits exceed adapter capabilities".into());
-        }
-    }
-    let result = if let Some(message) = err {
-        Err(message)
-    } else {
-        let memory_hints = device_memory_hints(adapter.info.backend);
-        interlock::open_device(&adapter, required, &limits, &memory_hints)
-            .map_err(|e| e.to_string())
-            .and_then(|(opened, ordered_fragment_interlock)| {
-                let fence = opened.device.create_fence().map_err(|e| e.to_string())?;
-                Ok(Arc::new(Device {
-                    encoder_pool: Arc::new(Mutex::new(Vec::new())),
-                    raw: opened.device,
-                    queue: opened.queue,
-                    fence: Some(fence),
-                    state: Mutex::new(commands::QueueState::new(timing)),
-                    adapter: adapter.clone(),
-                    features: required,
-                    ordered_fragment_interlock,
-                    limits,
-                    ordered_buffers: adapter.raw.get_ordered_buffer_usages(),
-                    ordered_textures: adapter.raw.get_ordered_texture_usages(),
-                    pipeline_cache: std::sync::OnceLock::new(),
-                    error_callback: d.uncapturedErrorCallbackInfo,
-                    lost_callback: d.deviceLostCallbackInfo,
-                    lost: AtomicBool::new(false),
-                }))
-            })
-    };
+    let desc = desc.as_ref().unwrap_or(&default);
+    let result = select_adapter(&instance, desc).and_then(|adapter| open_device(adapter, desc));
     match result {
         Ok(device) => arc_handle(device),
-        Err(message) => {
-            eprintln!("[at1-hal] opening device: {message}");
+        Err(e) => {
+            eprintln!("[at1-vulkan] creating device: {e}");
             ptr::null_mut()
         }
     }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceHasOrderedFragmentInterlock(device: At1HalDevice) -> At1HalBool {
+pub unsafe extern "C" fn at1HalDeviceHasOrderedFragmentInterlock(
+    device: At1HalDevice,
+) -> At1HalBool {
     (!device.is_null() && ref_handle::<Device, _>(device).ordered_fragment_interlock) as At1HalBool
 }
 
-fn output_string(s: String) -> At1HalStringView {
-    let bytes = s.into_bytes().into_boxed_slice();
-    let len = bytes.len();
-    let data = Box::into_raw(bytes) as *mut u8;
-    At1HalStringView {
-        data: data.cast(),
-        length: len,
-    }
-}
-unsafe fn free_string(s: At1HalStringView) {
-    if !s.data.is_null() {
-        drop(Box::from_raw(ptr::slice_from_raw_parts_mut(
-            s.data.cast_mut().cast::<u8>(),
-            s.length,
-        )));
-    }
-}
 #[no_mangle]
-pub unsafe extern "C" fn at1HalAdapterGetInfo(
-    adapter: At1HalAdapter,
-    out: *mut At1HalAdapterInfo,
+pub unsafe extern "C" fn at1HalDeviceGetInfo(
+    device: At1HalDevice,
+    out: *mut At1HalDeviceInfo,
 ) -> At1HalStatus {
-    if adapter.is_null() || out.is_null() {
+    if device.is_null() || out.is_null() {
         return At1HalStatus_Error;
     }
-    let a = ref_handle::<Adapter, _>(adapter);
-    let out = &mut *out;
-    out.vendor = output_string(format!("{:04x}", a.info.vendor));
-    out.architecture = output_string(String::new());
-    out.device = output_string(a.info.name.clone());
-    out.description = output_string(format!(
-        "{} {} (direct wgpu-hal)",
-        a.info.driver, a.info.driver_info
-    ));
-    out.backendType = backend_c(a.info.backend);
-    out.adapterType = match a.info.device_type {
-        wgt::DeviceType::DiscreteGpu => At1HalAdapterType_DiscreteGPU,
-        wgt::DeviceType::IntegratedGpu => At1HalAdapterType_IntegratedGPU,
-        wgt::DeviceType::Cpu => At1HalAdapterType_CPU,
-        _ => At1HalAdapterType_Unknown,
+    let device = ref_handle::<Device, _>(device);
+    let a = &device.adapter;
+    let name = CStr::from_ptr(a.properties.device_name.as_ptr()).to_bytes();
+    *out = At1HalDeviceInfo {
+        device: At1HalStringView {
+            data: name.as_ptr().cast(),
+            length: name.len(),
+        },
+        description: message_view(&device.description),
+        deviceType: match a.properties.device_type {
+            vk::PhysicalDeviceType::DISCRETE_GPU => At1HalDeviceType_DiscreteGPU,
+            vk::PhysicalDeviceType::INTEGRATED_GPU => At1HalDeviceType_IntegratedGPU,
+            vk::PhysicalDeviceType::CPU => At1HalDeviceType_CPU,
+            _ => At1HalDeviceType_Unknown,
+        },
+        vendorID: a.properties.vendor_id,
+        deviceID: a.properties.device_id,
+        apiVersion: a.properties.api_version.min(a.instance.api_version),
     };
-    out.vendorID = a.info.vendor;
-    out.deviceID = a.info.device;
-    out.subgroupMinSize = 0;
-    out.subgroupMaxSize = 0;
-    At1HalStatus_Success
-}
-#[no_mangle]
-pub unsafe extern "C" fn at1HalAdapterInfoFreeMembers(info: At1HalAdapterInfo) {
-    free_string(info.vendor);
-    free_string(info.architecture);
-    free_string(info.device);
-    free_string(info.description);
-}
-#[no_mangle]
-pub unsafe extern "C" fn at1HalAdapterHasFeature(h: At1HalAdapter, f: u32) -> At1HalBool {
-    feature(f).is_some_and(|f| ref_handle::<Adapter, _>(h).features.contains(f)) as At1HalBool
-}
-#[no_mangle]
-pub unsafe extern "C" fn at1HalAdapterGetLimits(h: At1HalAdapter, out: *mut At1HalLimits) -> At1HalStatus {
-    fill_limits(&ref_handle::<Adapter, _>(h).capabilities.limits, &mut *out);
     At1HalStatus_Success
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1HalDeviceHasFeature(h: At1HalDevice, f: u32) -> At1HalBool {
-    feature(f).is_some_and(|f| ref_handle::<Device, _>(h).features.contains(f)) as At1HalBool
+    (!h.is_null() && ref_handle::<Device, _>(h).has_feature(f)) as At1HalBool
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceGetLimits(h: At1HalDevice, out: *mut At1HalLimits) -> At1HalStatus {
-    fill_limits(&ref_handle::<Device, _>(h).limits, &mut *out);
+pub unsafe extern "C" fn at1HalDeviceGetLimits(
+    h: At1HalDevice,
+    out: *mut At1HalLimits,
+) -> At1HalStatus {
+    if h.is_null() || out.is_null() {
+        return At1HalStatus_Error;
+    }
+    *out = ref_handle::<Device, _>(h).limits;
     At1HalStatus_Success
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceGetQueue(h: At1HalDevice) -> At1HalQueue {
-    arc_handle(clone_handle::<Device, _>(h))
-}
 #[no_mangle]
 pub unsafe extern "C" fn at1HalDeviceAddRef(h: At1HalDevice) {
     add_ref::<Device, _>(h)
@@ -522,7 +989,6 @@ pub unsafe extern "C" fn at1HalFinishQueueTiming(h: At1HalDevice) {
         commands::finish_timing(&device);
     }
 }
-
 #[no_mangle]
 pub unsafe extern "C" fn at1HalDeviceRelease(h: At1HalDevice) {
     if !h.is_null() {
@@ -532,489 +998,59 @@ pub unsafe extern "C" fn at1HalDeviceRelease(h: At1HalDevice) {
         release::<Device, _>(h);
     }
 }
+
 #[no_mangle]
-pub unsafe extern "C" fn at1HalQueueRelease(h: At1HalQueue) {
-    if !h.is_null() {
-        commands::drain(&clone_handle::<Device, _>(h));
-        release::<Device, _>(h);
-    }
-}
-#[no_mangle]
-pub unsafe extern "C" fn at1HalAdapterRelease(h: At1HalAdapter) {
-    release::<Adapter, _>(h)
-}
-#[no_mangle]
-pub unsafe extern "C" fn at1HalContextRelease(h: At1HalContext) {
+pub unsafe extern "C" fn at1HalInstanceRelease(h: At1HalInstance) {
     release::<Instance, _>(h)
 }
-#[no_mangle]
-pub unsafe extern "C" fn at1HalSurfaceRelease(h: At1HalSurface) {
-    release::<Surface, _>(h)
-}
-#[no_mangle]
-pub unsafe extern "C" fn at1HalDeviceDestroy(h: At1HalDevice) {
-    let d = ref_handle::<Device, _>(h);
-    if commands::wait_idle(d) {
-        d.device_lost("device explicitly destroyed");
-    }
-}
 
 #[no_mangle]
-pub unsafe extern "C" fn at1HalCreateSurface(
-    instance: At1HalContext,
-    desc: *const At1HalSurfaceDescriptor,
-) -> At1HalSurface {
-    let instance = clone_handle::<Instance, _>(instance);
-    let Some(desc) = desc.as_ref() else {
-        return ptr::null_mut();
-    };
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    if desc.kind == At1HalNativeSurfaceKind_Metal {
-        if desc.surface.is_null() {
-            return ptr::null_mut();
-        }
-        for (backend, raw) in &instance.backends {
-            if let Some(metal) = raw.as_any().downcast_ref::<hal::metal::Instance>() {
-                let raw = metal.create_surface_from_layer(&*desc.surface.cast());
-                return arc_handle(Arc::new(Surface {
-                    raw: Some(Box::new(raw)),
-                    instance: instance.clone(),
-                    backend: *backend,
-                    state: Mutex::new(SurfaceState {
-                        device: None,
-                        config: None,
-                        texture: None,
-                        usage: 0,
-                        needs_reconfigure: false,
-                        #[cfg(windows)]
-                        dxgi_frame_ready: false,
-                    }),
-                }));
-            }
-        }
-        return ptr::null_mut();
-    }
-    let handles = match desc.kind {
-        At1HalNativeSurfaceKind_Win32 => std::num::NonZeroIsize::new(desc.surface as isize).map(|hwnd| {
-            let mut window = rwh::Win32WindowHandle::new(hwnd);
-            window.hinstance = std::num::NonZeroIsize::new(desc.display as isize);
-            (
-                rwh::RawDisplayHandle::Windows(rwh::WindowsDisplayHandle::new()),
-                rwh::RawWindowHandle::Win32(window),
-            )
-        }),
-        At1HalNativeSurfaceKind_Xlib => Some((
-            rwh::RawDisplayHandle::Xlib(rwh::XlibDisplayHandle::new(
-                std::ptr::NonNull::new(desc.display),
-                0,
-            )),
-            rwh::RawWindowHandle::Xlib(rwh::XlibWindowHandle::new(desc.window as _)),
-        )),
-        At1HalNativeSurfaceKind_Wayland => std::ptr::NonNull::new(desc.display)
-            .zip(std::ptr::NonNull::new(desc.surface))
-            .map(|(d, w)| {
-                (
-                    rwh::RawDisplayHandle::Wayland(rwh::WaylandDisplayHandle::new(d)),
-                    rwh::RawWindowHandle::Wayland(rwh::WaylandWindowHandle::new(w)),
-                )
-            }),
-        _ => None,
-    };
-    let Some((display, window)) = handles else {
-        eprintln!("[at1-hal] unsupported native surface handle");
-        return ptr::null_mut();
-    };
-    for (backend, raw) in &instance.backends {
-        match raw.create_surface(display, window) {
-            Ok(raw) => {
-                return arc_handle(Arc::new(Surface {
-                    raw: Some(raw),
-                    instance: instance.clone(),
-                    backend: *backend,
-                    state: Mutex::new(SurfaceState {
-                        device: None,
-                        config: None,
-                        texture: None,
-                        usage: 0,
-                        needs_reconfigure: false,
-                        #[cfg(windows)]
-                        dxgi_frame_ready: false,
-                    }),
-                }))
-            }
-            Err(e) => eprintln!("[at1-hal] surface: {e}"),
-        }
-    }
-    ptr::null_mut()
-}
-fn present_mode(value: u32) -> wgt::PresentMode {
-    match value {
-        At1HalPresentMode_Immediate => wgt::PresentMode::Immediate,
-        At1HalPresentMode_Mailbox => wgt::PresentMode::Mailbox,
-        At1HalPresentMode_FifoRelaxed => wgt::PresentMode::FifoRelaxed,
-        _ => wgt::PresentMode::Fifo,
-    }
-}
-fn present_c(value: wgt::PresentMode) -> u32 {
-    match value {
-        wgt::PresentMode::Immediate => At1HalPresentMode_Immediate,
-        wgt::PresentMode::Mailbox => At1HalPresentMode_Mailbox,
-        wgt::PresentMode::FifoRelaxed => At1HalPresentMode_FifoRelaxed,
-        _ => At1HalPresentMode_Fifo,
-    }
-}
-fn alpha_mode(value: u32) -> wgt::CompositeAlphaMode {
-    match value {
-        At1HalCompositeAlphaMode_Opaque => wgt::CompositeAlphaMode::Opaque,
-        At1HalCompositeAlphaMode_Premultiplied => wgt::CompositeAlphaMode::PreMultiplied,
-        At1HalCompositeAlphaMode_Unpremultiplied => wgt::CompositeAlphaMode::PostMultiplied,
-        At1HalCompositeAlphaMode_Inherit => wgt::CompositeAlphaMode::Inherit,
-        _ => wgt::CompositeAlphaMode::Auto,
-    }
-}
-fn alpha_c(value: wgt::CompositeAlphaMode) -> u32 {
-    match value {
-        wgt::CompositeAlphaMode::Opaque => At1HalCompositeAlphaMode_Opaque,
-        wgt::CompositeAlphaMode::PreMultiplied => At1HalCompositeAlphaMode_Premultiplied,
-        wgt::CompositeAlphaMode::PostMultiplied => At1HalCompositeAlphaMode_Unpremultiplied,
-        wgt::CompositeAlphaMode::Inherit => At1HalCompositeAlphaMode_Inherit,
-        _ => At1HalCompositeAlphaMode_Auto,
-    }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn at1HalSurfaceGetCapabilities(
-    surface: At1HalSurface,
-    adapter: At1HalAdapter,
-    out: *mut At1HalSurfaceCapabilities,
-) -> At1HalStatus {
-    let surface = ref_handle::<Surface, _>(surface);
-    let adapter = ref_handle::<Adapter, _>(adapter);
-    if surface.backend != adapter.info.backend {
-        return At1HalStatus_Error;
-    }
-    let Some(caps) = adapter.raw.surface_capabilities(surface.raw()) else {
-        return At1HalStatus_Error;
-    };
-    let out = &mut *out;
-    let formats = caps
-        .formats
-        .iter()
-        // The game's surface contract is SDR. Do not advertise a format that
-        // can only be presented in a color space the C boundary cannot select.
-        .filter(|entry| entry.color_spaces.contains(wgt::SurfaceColorSpaces::SRGB))
-        .map(|entry| convert::format_to_c(entry.format))
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
-    if formats.is_empty() {
-        return At1HalStatus_Error;
-    }
-    out.formatCount = formats.len();
-    out.formats = Box::into_raw(formats) as *mut u32;
-    let modes = caps
-        .present_modes
-        .into_iter()
-        .map(present_c)
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
-    out.presentModeCount = modes.len();
-    out.presentModes = Box::into_raw(modes) as *mut u32;
-    let alphas = caps
-        .composite_alpha_modes
-        .into_iter()
-        .map(alpha_c)
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
-    out.alphaModeCount = alphas.len();
-    out.alphaModes = Box::into_raw(alphas) as *mut u32;
-    out.usages = At1HalTextureUsage_RenderAttachment;
-    if caps.usage.contains(wgt::TextureUses::COPY_SRC) {
-        out.usages |= At1HalTextureUsage_CopySrc;
-    }
-    if caps.usage.contains(wgt::TextureUses::COPY_DST) {
-        out.usages |= At1HalTextureUsage_CopyDst;
-    }
-    if caps.usage.contains(wgt::TextureUses::RESOURCE) {
-        out.usages |= At1HalTextureUsage_TextureBinding;
-    }
-    At1HalStatus_Success
-}
-#[no_mangle]
-pub unsafe extern "C" fn at1HalSurfaceCapabilitiesFreeMembers(caps: At1HalSurfaceCapabilities) {
-    if !caps.formats.is_null() {
-        drop(Box::from_raw(ptr::slice_from_raw_parts_mut(
-            caps.formats.cast_mut(),
-            caps.formatCount,
-        )));
-    }
-    if !caps.presentModes.is_null() {
-        drop(Box::from_raw(ptr::slice_from_raw_parts_mut(
-            caps.presentModes.cast_mut(),
-            caps.presentModeCount,
-        )));
-    }
-    if !caps.alphaModes.is_null() {
-        drop(Box::from_raw(ptr::slice_from_raw_parts_mut(
-            caps.alphaModes.cast_mut(),
-            caps.alphaModeCount,
-        )));
-    }
-}
-#[no_mangle]
-pub unsafe extern "C" fn at1HalSurfaceConfigure(
-    surface: At1HalSurface,
-    config: *const At1HalSurfaceConfiguration,
+pub unsafe extern "C" fn at1HalGetResourceCounts(
+    device: At1HalDevice,
+    out: *mut At1HalResourceCounts,
 ) {
-    let surface = ref_handle::<Surface, _>(surface);
-    let c = &*config;
-    let device = clone_handle::<Device, _>(c.device);
-    if surface.backend != device.adapter.info.backend {
-        device.report_error(At1HalErrorType_Validation, "surface/backend mismatch");
+    if device.is_null() || out.is_null() {
         return;
     }
-    let Some(format) = convert::format(c.format) else {
-        device.report_error(At1HalErrorType_Validation, "surface format");
-        return;
+    let c = &ref_handle::<Device, _>(device).counters;
+    *out = At1HalResourceCounts {
+        buffers: c.buffers.load(Ordering::Relaxed),
+        textures: c.textures.load(Ordering::Relaxed),
+        textureViews: c.texture_views.load(Ordering::Relaxed),
+        descriptorSets: c.descriptor_sets.load(Ordering::Relaxed),
+        descriptorSetLayouts: c.descriptor_set_layouts.load(Ordering::Relaxed),
+        renderPipelines: c.render_pipelines.load(Ordering::Relaxed),
+        computePipelines: c.compute_pipelines.load(Ordering::Relaxed),
+        pipelineLayouts: c.pipeline_layouts.load(Ordering::Relaxed),
+        shaderModules: c.shader_modules.load(Ordering::Relaxed),
+        timestampPools: c.timestamp_pools.load(Ordering::Relaxed),
+        encoders: c.encoders.load(Ordering::Relaxed),
     };
-    let Some(caps) = device.adapter.raw.surface_capabilities(surface.raw()) else {
-        device.report_error(At1HalErrorType_Validation, "surface not supported");
-        return;
-    };
-    if !caps.formats.iter().any(|entry| {
-        entry.format == format && entry.color_spaces.contains(wgt::SurfaceColorSpaces::SRGB)
-    }) {
-        device.report_error(At1HalErrorType_Validation, "surface format does not support sRGB presentation");
-        return;
-    }
-    let mut alpha = alpha_mode(c.alphaMode);
-    if alpha == wgt::CompositeAlphaMode::Auto {
-        alpha = caps
-            .composite_alpha_modes
-            .first()
-            .copied()
-            .unwrap_or(wgt::CompositeAlphaMode::Opaque);
-    }
-    let config = hal::SurfaceConfiguration {
-        maximum_frame_latency: c.maximumFrameLatency.clamp(
-            *caps.maximum_frame_latency.start(),
-            *caps.maximum_frame_latency.end(),
-        ),
-        present_mode: present_mode(c.presentMode),
-        composite_alpha_mode: alpha,
-        format,
-        color_space: wgt::SurfaceColorSpace::Srgb,
-        extent: wgt::Extent3d {
-            width: c.width,
-            height: c.height,
-            depth_or_array_layers: 1,
-        },
-        usage: convert::texture_uses(c.usage, format),
-        view_formats: slice(c.viewFormats, c.viewFormatCount)
-            .iter()
-            .filter_map(|v| convert::format(*v))
-            .collect(),
-    };
-    // Reconfiguration can replace the logical device. Retire the queue that
-    // actually owns the old swapchain before releasing any acquired image.
-    let old_device = surface.state.lock().device.clone();
-    if let Some(old) = old_device.as_ref() {
-        if !commands::wait_idle(old) {
-            return;
-        }
-    }
-    if old_device.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &device)) {
-        if !commands::wait_idle(&device) {
-            return;
-        }
-    }
-    if device.lost.load(Ordering::Acquire) {
-        return;
-    }
-    let mut state = surface.state.lock();
-    discard_acquired(surface.raw(), &mut state);
-    #[cfg(windows)]
-    {
-        state.dxgi_frame_ready = false;
-    }
-    if let Some(old) = old_device.as_ref().filter(|old| !Arc::ptr_eq(old, &device)) {
-        surface.raw().unconfigure(&*old.raw);
-        state.device = None;
-        state.config = None;
-    }
-    match surface.raw().configure(&*device.raw, &config) {
-        Ok(()) => {
-            state.config = Some(config);
-            state.device = Some(device);
-            state.usage = c.usage;
-            state.needs_reconfigure = false;
-        }
-        Err(e) => {
-            state.config = None;
-            device.report_error(At1HalErrorType_Internal, &format!("configure surface: {e}"));
-        }
-    }
-}
-#[no_mangle]
-pub unsafe extern "C" fn at1HalSurfaceUnconfigure(h: At1HalSurface) {
-    let surface = ref_handle::<Surface, _>(h);
-    let previous = surface.state.lock().device.clone();
-    if let Some(device) = previous {
-        if !commands::wait_idle(&device) {
-            return;
-        }
-    }
-    let mut state = surface.state.lock();
-    if let Some(device) = state.device.take() {
-        discard_acquired(surface.raw(), &mut state);
-        surface.raw().unconfigure(&*device.raw);
-    }
-    state.config = None;
-    #[cfg(windows)]
-    {
-        state.dxgi_frame_ready = false;
-    }
 }
 
-#[cfg(windows)]
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn WaitForSingleObject(handle: *mut std::ffi::c_void, timeout_ms: u32) -> u32;
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn at1HalSurfaceGetCurrentTexture(
-    surface: At1HalSurface,
-    wait_for_dx12: At1HalBool,
-    out: *mut At1HalSurfaceTexture,
-) {
-    let surface = clone_handle::<Surface, _>(surface);
-    let out = &mut *out;
-    out.texture = ptr::null_mut();
-    let mut guard = if cfg!(windows) && surface.backend == wgt::Backend::Dx12 && wait_for_dx12 == 0 {
-        let Some(guard) = surface.state.try_lock() else {
-            out.status = At1HalSurfaceGetCurrentTextureStatus_Timeout;
-            return;
-        };
-        guard
-    } else {
-        surface.state.lock()
-    };
-    let state = &mut *guard;
-    let Some(device) = state.device.clone() else {
-        out.status = At1HalSurfaceGetCurrentTextureStatus_Error;
-        return;
-    };
-    if state.needs_reconfigure {
-        out.status = At1HalSurfaceGetCurrentTextureStatus_Outdated;
-        return;
-    }
-    if state.texture.is_some() {
-        device.report_error(At1HalErrorType_Validation, "surface texture already acquired");
-        out.status = At1HalSurfaceGetCurrentTextureStatus_Error;
-        return;
-    }
-    let Some(config) = state.config.as_ref() else {
-        out.status = At1HalSurfaceGetCurrentTextureStatus_Error;
-        return;
-    };
-    #[cfg(windows)]
-    if surface.backend == wgt::Backend::Dx12 && !state.dxgi_frame_ready {
-        const WAIT_OBJECT_0: u32 = 0;
-        const WAIT_TIMEOUT: u32 = 0x102;
-        let Some(waitable) = surface
-            .raw()
-            .as_any()
-            .downcast_ref::<hal::dx12::Surface>()
-            .and_then(|surface| surface.waitable_handle())
-            .filter(|handle| !handle.0.is_null())
-        else {
-            out.status = At1HalSurfaceGetCurrentTextureStatus_Lost;
-            return;
-        };
-        let timeout_ms = if wait_for_dx12 == 0 { 0 } else { 1000 };
-        match WaitForSingleObject(waitable.0, timeout_ms) {
-            WAIT_OBJECT_0 => state.dxgi_frame_ready = true,
-            WAIT_TIMEOUT => {
-                out.status = At1HalSurfaceGetCurrentTextureStatus_Timeout;
-                return;
-            }
-            _ => {
-                out.status = At1HalSurfaceGetCurrentTextureStatus_Lost;
-                return;
-            }
-        }
-    }
-    match surface
-        .raw()
-        .acquire_texture(Some(std::time::Duration::from_secs(1)), device.fence())
-    {
-        Ok(acquired) => {
-            out.status = if acquired.suboptimal {
-                At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal
-            } else {
-                At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal
-            };
-            let texture = Arc::new(Texture {
-                storage: TextureStorage::Surface(SurfaceFrame::new(acquired.texture, Arc::downgrade(&surface))),
-                device: device.clone(),
-                size: config.extent,
-                mip_count: 1,
-                sample_count: 1,
-                format: config.format,
-                usage: state.usage,
-                states: std::cell::UnsafeCell::new(vec![TextureState::NEW]),
-            });
-            out.texture = arc_handle(texture.clone());
-            state.texture = Some(texture);
-        }
-        Err(e) => {
-            out.status = match e {
-                hal::SurfaceError::Timeout => At1HalSurfaceGetCurrentTextureStatus_Timeout,
-                hal::SurfaceError::Outdated => At1HalSurfaceGetCurrentTextureStatus_Outdated,
-                hal::SurfaceError::Lost => At1HalSurfaceGetCurrentTextureStatus_Lost,
-                hal::SurfaceError::Occluded => At1HalSurfaceGetCurrentTextureStatus_Occluded,
-                hal::SurfaceError::Device(hal::DeviceError::Lost) => {
-                    drop(guard);
-                    device.device_lost("HAL device lost during surface acquisition");
-                    At1HalSurfaceGetCurrentTextureStatus_Error
-                }
-                _ => At1HalSurfaceGetCurrentTextureStatus_Error,
-            };
-        }
-    }
-}
-#[no_mangle]
-pub unsafe extern "C" fn at1HalSurfacePresent(h: At1HalSurface) -> At1HalStatus {
-    let surface = ref_handle::<Surface, _>(h);
-    let mut guard = surface.state.lock();
-    let state = &mut *guard;
-    let Some(texture) = state.texture.take() else {
-        return At1HalStatus_Error;
-    };
-    let Some(device) = state.device.as_ref() else {
-        return At1HalStatus_Error;
-    };
-    let _queue = device.state.lock();
-    let TextureStorage::Surface(frame) = &texture.storage else {
-        return At1HalStatus_Error;
-    };
-    let Some(raw) = frame.take() else {
-        return At1HalStatus_Error;
-    };
-    let result = device.queue.present(surface.raw(), raw);
-    #[cfg(windows)]
-    {
-        // HAL consumes the acquisition on the native Present attempt,
-        // including an error. A later frame needs a new readiness signal.
-        state.dxgi_frame_ready = false;
-    }
-    drop(_queue);
-    match result {
-        Ok(()) => At1HalStatus_Success,
-        Err(e) => {
-            device.report_error(At1HalErrorType_Internal, &format!("present: {e}"));
-            At1HalStatus_Error
-        }
+fn physical_limits(l: &vk::PhysicalDeviceLimits, max_buffer_size: u64) -> At1HalLimits {
+    At1HalLimits {
+        nonCoherentAtomSize: l.non_coherent_atom_size,
+        maxTextureDimension2D: l.max_image_dimension2_d,
+        maxTextureArrayLayers: l.max_image_array_layers,
+        maxDescriptorSets: l.max_bound_descriptor_sets.min(MAX_DESCRIPTOR_SETS),
+        maxBindingsPerDescriptorSet: l.max_per_stage_resources,
+        maxDynamicStorageBuffersPerPipelineLayout: l.max_descriptor_set_storage_buffers_dynamic,
+        maxStorageBuffersPerShaderStage: l.max_per_stage_descriptor_storage_buffers,
+        maxUniformBufferBindingSize: u64::from(l.max_uniform_buffer_range),
+        maxStorageBufferBindingSize: u64::from(l.max_storage_buffer_range),
+        minUniformBufferOffsetAlignment: l.min_uniform_buffer_offset_alignment as u32,
+        minStorageBufferOffsetAlignment: l.min_storage_buffer_offset_alignment as u32,
+        maxVertexBuffers: l.max_vertex_input_bindings.min(MAX_VERTEX_BUFFERS),
+        maxBufferSize: max_buffer_size,
+        maxVertexAttributes: l.max_vertex_input_attributes,
+        maxVertexBufferArrayStride: l.max_vertex_input_binding_stride,
+        maxColorAttachments: l.max_color_attachments,
+        maxComputeInvocationsPerWorkgroup: l.max_compute_work_group_invocations,
+        maxComputeWorkgroupSizeX: l.max_compute_work_group_size[0],
+        maxComputeWorkgroupSizeY: l.max_compute_work_group_size[1],
+        maxComputeWorkgroupSizeZ: l.max_compute_work_group_size[2],
+        maxComputeWorkgroupsPerDimension: *l.max_compute_work_group_count.iter().min().unwrap(),
     }
 }
 
@@ -1053,7 +1089,10 @@ impl log::Log for HalLogger {
     fn flush(&self) {}
 }
 #[no_mangle]
-pub extern "C" fn at1HalSetLogCallback(callback: At1HalLogCallback, userdata: *mut std::ffi::c_void) {
+pub extern "C" fn at1HalSetLogCallback(
+    callback: At1HalLogCallback,
+    userdata: *mut std::ffi::c_void,
+) {
     *LOG.lock() = (callback, userdata as usize);
     let _ = log::set_logger(&HAL_LOGGER);
 }
@@ -1070,218 +1109,610 @@ pub extern "C" fn at1HalSetLogLevel(level: u32) {
     });
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn at1HalGetResourceCounts(
-    device: At1HalDevice,
-    out: *mut At1HalResourceCounts,
-) {
-    let counters = ref_handle::<Device, _>(device).raw.get_internal_counters();
-    *out = At1HalResourceCounts {
-        buffers: counters.buffers.read().max(0) as usize,
-        textures: counters.textures.read().max(0) as usize,
-        textureViews: counters.texture_views.read().max(0) as usize,
-        bindGroups: counters.bind_groups.read().max(0) as usize,
-        bindGroupLayouts: counters.bind_group_layouts.read().max(0) as usize,
-        renderPipelines: counters.render_pipelines.read().max(0) as usize,
-        computePipelines: counters.compute_pipelines.read().max(0) as usize,
-        pipelineLayouts: counters.pipeline_layouts.read().max(0) as usize,
-        shaderModules: counters.shader_modules.read().max(0) as usize,
-        querySets: counters.query_sets.read().max(0) as usize,
-        encoders: counters.command_encoders.read().max(0) as usize,
-    };
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn fill_limits(l: &wgt::Limits, out: &mut At1HalLimits) {
-    out.maxTextureDimension1D = l.max_texture_dimension_1d;
-    out.maxTextureDimension2D = l.max_texture_dimension_2d;
-    out.maxTextureDimension3D = l.max_texture_dimension_3d;
-    out.maxTextureArrayLayers = l.max_texture_array_layers;
-    out.maxBindGroups = l.max_bind_groups;
-    out.maxBindGroupsPlusVertexBuffers = l.max_bind_groups + l.max_vertex_buffers;
-    out.maxBindingsPerBindGroup = l.max_bindings_per_bind_group;
-    out.maxDynamicUniformBuffersPerPipelineLayout =
-        l.max_dynamic_uniform_buffers_per_pipeline_layout;
-    out.maxDynamicStorageBuffersPerPipelineLayout =
-        l.max_dynamic_storage_buffers_per_pipeline_layout;
-    out.maxSampledTexturesPerShaderStage = l.max_sampled_textures_per_shader_stage;
-    out.maxSamplersPerShaderStage = l.max_samplers_per_shader_stage;
-    out.maxStorageBuffersPerShaderStage = l.max_storage_buffers_per_shader_stage;
-    out.maxStorageTexturesPerShaderStage = l.max_storage_textures_per_shader_stage;
-    out.maxUniformBuffersPerShaderStage = l.max_uniform_buffers_per_shader_stage;
-    out.maxUniformBufferBindingSize = l.max_uniform_buffer_binding_size;
-    out.maxStorageBufferBindingSize = l.max_storage_buffer_binding_size;
-    out.minUniformBufferOffsetAlignment = l.min_uniform_buffer_offset_alignment;
-    out.minStorageBufferOffsetAlignment = l.min_storage_buffer_offset_alignment;
-    out.maxVertexBuffers = l.max_vertex_buffers;
-    out.maxBufferSize = l.max_buffer_size;
-    out.maxVertexAttributes = l.max_vertex_attributes;
-    out.maxVertexBufferArrayStride = l.max_vertex_buffer_array_stride;
-    out.maxInterStageShaderVariables = l.max_inter_stage_shader_variables;
-    out.maxColorAttachments = l.max_color_attachments;
-    out.maxColorAttachmentBytesPerSample = l.max_color_attachment_bytes_per_sample;
-    out.maxComputeWorkgroupStorageSize = l.max_compute_workgroup_storage_size;
-    out.maxComputeInvocationsPerWorkgroup = l.max_compute_invocations_per_workgroup;
-    out.maxComputeWorkgroupSizeX = l.max_compute_workgroup_size_x;
-    out.maxComputeWorkgroupSizeY = l.max_compute_workgroup_size_y;
-    out.maxComputeWorkgroupSizeZ = l.max_compute_workgroup_size_z;
-    out.maxComputeWorkgroupsPerDimension = l.max_compute_workgroups_per_dimension;
-    out.maxImmediateSize = l.max_immediate_size;
-}
+    #[test]
+    fn require_vulkan_13_and_accept_newer_core_versions() {
+        for owner in ["loader", "device"] {
+            assert!(require_api_version(vk::make_api_version(1, 1, 4, 0), owner).is_err());
+            assert!(require_api_version(vk::API_VERSION_1_2, owner).is_err());
+            assert!(require_api_version(vk::make_api_version(0, 1, 2, 4095), owner).is_err());
+            assert!(require_api_version(vk::API_VERSION_1_3, owner).is_ok());
+            assert!(require_api_version(vk::make_api_version(0, 1, 3, 1), owner).is_ok());
+            assert!(require_api_version(vk::API_VERSION_1_4, owner).is_ok());
+            assert!(require_api_version(vk::make_api_version(0, 1, 4, 352), owner).is_ok());
+            assert!(require_api_version(vk::make_api_version(0, 1, 5, 0), owner).is_ok());
+        }
+    }
 
-fn validate_limits(request: &At1HalLimits, l: &wgt::Limits) -> bool {
-    if request.maxTextureDimension1D != u32::MAX
-        && request.maxTextureDimension1D > (l.max_texture_dimension_1d)
-    {
-        return false;
+    #[test]
+    fn pixel_interlock_policy_respects_platform_capability_and_override() {
+        let amd = vk::DriverId::AMD_PROPRIETARY;
+        let mesa = vk::DriverId::MESA_LLVMPIPE;
+        assert!(!select_pixel_interlock(true, amd, true, None));
+        assert!(select_pixel_interlock(true, amd, true, Some(true)));
+        assert!(select_pixel_interlock(true, amd, false, None));
+        assert!(select_pixel_interlock(true, mesa, true, None));
+        assert!(!select_pixel_interlock(true, mesa, false, Some(false)));
+        assert!(!select_pixel_interlock(false, amd, true, Some(true)));
+        assert!(!select_pixel_interlock(false, mesa, false, None));
     }
-    if request.maxTextureDimension2D != u32::MAX
-        && request.maxTextureDimension2D > (l.max_texture_dimension_2d)
-    {
-        return false;
+
+    extern "C" {
+        fn at1HalBeginEncoding(
+            device: At1HalDevice) -> At1HalEncoder;
+        fn at1HalEncoderDispatch(encoder: At1HalEncoder, dispatch: *const At1HalComputeDispatch,
+                                 count: usize);
+        fn at1HalEncoderBeginRenderPass(
+            encoder: At1HalEncoder,
+            desc: *const At1HalRenderPassDescriptor,
+        ) -> At1HalRenderPass;
+        fn at1HalRenderPassSetPipeline(pass: At1HalRenderPass, pipeline: At1HalRenderPipeline);
+        fn at1HalRenderPassDraw(
+            pass: At1HalRenderPass,
+            vertex_count: u32,
+            instance_count: u32,
+            first_vertex: u32,
+            first_instance: u32,
+        );
+        fn at1HalRenderPassEnd(pass: At1HalRenderPass);
+        fn at1HalRenderPassRelease(pass: At1HalRenderPass);
+        fn at1HalEncoderCopyBufferToBuffer(
+            encoder: At1HalEncoder,
+            source: At1HalBuffer,
+            source_offset: u64,
+            destination: At1HalBuffer,
+            destination_offset: u64,
+            size: u64,
+        );
+        fn at1HalEncoderCopyTextureToBuffer(
+            encoder: At1HalEncoder,
+            source: *const At1HalTexelCopyTextureInfo,
+            destination: *const At1HalTexelCopyBufferInfo,
+            size: *const At1HalExtent3D,
+        );
+        fn at1HalEncoderFinish(
+            encoder: At1HalEncoder) -> At1HalCommandBuffer;
+        fn at1HalEncoderRelease(encoder: At1HalEncoder);
+        fn at1HalCommandBufferRelease(command: At1HalCommandBuffer);
+        fn at1HalSubmit(
+            queue: At1HalDevice,
+            count: usize,
+            commands: *const At1HalCommandBuffer,
+        ) -> At1HalSubmissionIndex;
+        fn at1HalDevicePoll(
+            device: At1HalDevice,
+            wait: At1HalBool,
+            index: *const At1HalSubmissionIndex,
+        ) -> At1HalBool;
     }
-    if request.maxTextureDimension3D != u32::MAX
-        && request.maxTextureDimension3D > (l.max_texture_dimension_3d)
-    {
-        return false;
+
+    unsafe extern "system" fn count_validation_errors(
+        severity: vk::DebugUtilsMessageSeverityFlagsEXT,
+        _: vk::DebugUtilsMessageTypeFlagsEXT,
+        data: *const vk::DebugUtilsMessengerCallbackDataEXT<'_>,
+        userdata: *mut std::ffi::c_void,
+    ) -> vk::Bool32 {
+        if severity.contains(vk::DebugUtilsMessageSeverityFlagsEXT::ERROR) {
+            (&*userdata.cast::<AtomicUsize>()).fetch_add(1, Ordering::Relaxed);
+            if let Some(data) = data.as_ref() {
+                if !data.p_message.is_null() {
+                    eprintln!(
+                        "[baseline-validation] {}",
+                        CStr::from_ptr(data.p_message).to_string_lossy()
+                    );
+                }
+            }
+        }
+        vk::FALSE
     }
-    if request.maxTextureArrayLayers != u32::MAX
-        && request.maxTextureArrayLayers > (l.max_texture_array_layers)
-    {
-        return false;
+
+    unsafe extern "C" fn count_expected_capability_error(
+        _: At1HalDevice,
+        kind: At1HalErrorType,
+        message: At1HalStringView,
+        userdata: *mut std::ffi::c_void,
+    ) {
+        let message = str_view(message);
+        let expected = kind == At1HalErrorType_Validation && message.contains("independentBlend");
+        (&*userdata.cast::<AtomicUsize>())
+            .fetch_add(if expected { 1 } else { 1000 }, Ordering::Relaxed);
+        if !expected {
+            eprintln!("[baseline-unexpected-error] {message}");
+        }
     }
-    if request.maxBindGroups != u32::MAX && request.maxBindGroups > (l.max_bind_groups) {
-        return false;
+
+    unsafe fn test_readback(device: At1HalDevice, buffer: At1HalBuffer, bytes: usize) -> Vec<u8> {
+        let index = ref_handle::<Device,_>(device).state.lock().last;
+        assert_ne!(index, 0);
+        assert_ne!(at1HalDevicePoll(device, 1, &index), 0);
+        assert_ne!(at1HalBufferInvalidate(buffer, 0, bytes as u64), 0);
+        let data = at1HalBufferHostPointer(buffer).cast::<u8>();
+        assert!(!data.is_null());
+        std::slice::from_raw_parts(data, bytes).to_vec()
     }
-    if request.maxBindGroupsPlusVertexBuffers != u32::MAX
-        && request.maxBindGroupsPlusVertexBuffers > (l.max_bind_groups + l.max_vertex_buffers)
-    {
-        return false;
+
+    unsafe fn submit_test_encoder(device: At1HalDevice, encoder: At1HalEncoder) {
+        let command = at1HalEncoderFinish(encoder);
+        assert!(!command.is_null());
+        let queue = device;
+        assert_ne!(at1HalSubmit(queue, 1, &command), 0);
+        at1HalCommandBufferRelease(command);
+        at1HalEncoderRelease(encoder);
+
     }
-    if request.maxBindingsPerBindGroup != u32::MAX
-        && request.maxBindingsPerBindGroup > (l.max_bindings_per_bind_group)
-    {
-        return false;
+
+    unsafe fn compute_readback(
+        device: At1HalDevice,
+        pipeline: At1HalComputePipeline,
+        layout: At1HalDescriptorSetLayout,
+        bytes: usize,
+    ) -> Vec<u8> {
+        let output = at1HalDeviceCreateBuffer(
+            device,
+            &At1HalBufferDescriptor {
+                size: bytes as u64,
+                usage: At1HalBufferUsage_Storage | At1HalBufferUsage_CopySrc,
+                ..Default::default()
+            },
+        );
+        let readback = at1HalDeviceCreateBuffer(
+            device,
+            &At1HalBufferDescriptor {
+                size: bytes as u64,
+                usage: At1HalBufferUsage_CopyDst,
+                memory: At1HalMemory_Readback,
+                ..Default::default()
+            },
+        );
+        assert!(!output.is_null() && !readback.is_null());
+        let entry = At1HalDescriptorSetEntry {
+            buffer: output,
+            size: bytes as u64,
+            ..Default::default()
+        };
+        let group = at1HalDeviceCreateDescriptorSet(
+            device,
+            &At1HalDescriptorSetDescriptor {
+                layout,
+                entryCount: 1,
+                entries: &entry,
+                ..Default::default()
+            },
+        );
+        assert!(!group.is_null());
+        let encoder = at1HalBeginEncoding(device);
+        let mut dispatch = At1HalComputeDispatch { pipeline, workgroups: [1, 1, 1], ..Default::default() };
+        dispatch.sets[0].set = group;
+        at1HalEncoderDispatch(encoder, &dispatch, 1);
+        at1HalEncoderCopyBufferToBuffer(encoder, output, 0, readback, 0, bytes as u64);
+        submit_test_encoder(device, encoder);
+        let result = test_readback(device, readback, bytes);
+        at1HalDescriptorSetRelease(group);
+        at1HalBufferRelease(output);
+        at1HalBufferRelease(readback);
+        result
     }
-    if request.maxDynamicUniformBuffersPerPipelineLayout != u32::MAX
-        && request.maxDynamicUniformBuffersPerPipelineLayout
-            > (l.max_dynamic_uniform_buffers_per_pipeline_layout)
-    {
-        return false;
+
+    unsafe fn storage_pipeline_layout(device: At1HalDevice) -> (At1HalPipelineLayout, At1HalDescriptorSetLayout) {
+        let entry = At1HalDescriptorSetLayoutEntry {
+            binding: 0, visibility: At1HalShaderStage_Compute,
+            buffer: At1HalBufferBindingLayout {
+                type_: At1HalBufferBindingType_Storage, ..Default::default()
+            }, ..Default::default()
+        };
+        let group = at1HalDeviceCreateDescriptorSetLayout(device, &At1HalDescriptorSetLayoutDescriptor {
+            entryCount: 1, entries: &entry, ..Default::default()
+        });
+        assert!(!group.is_null());
+        let layout = at1HalDeviceCreatePipelineLayout(device, &At1HalPipelineLayoutDescriptor {
+            descriptorSetLayoutCount: 1, descriptorSetLayouts: &group, ..Default::default()
+        });
+        assert!(!layout.is_null());
+        (layout, group)
     }
-    if request.maxDynamicStorageBuffersPerPipelineLayout != u32::MAX
-        && request.maxDynamicStorageBuffersPerPipelineLayout
-            > (l.max_dynamic_storage_buffers_per_pipeline_layout)
-    {
-        return false;
+
+    unsafe fn baseline_shader_outputs(device: At1HalDevice) {
+        let shader = at1HalCompileShader(
+            device,
+            &At1HalShaderModuleDescriptor {
+                code: message_view(
+                    r#"
+                @group(0) @binding(0) var<storage, read_write> output: array<u32>;
+                override value: u32 = 0u;
+                @compute @workgroup_size(1) fn cs() { output[0] = value; }
+                @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+                    let p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+                    return vec4f(p[i], 0.0, 1.0);
+                }
+                @fragment fn fs() -> @location(0) vec4f { return vec4f(1.0, 0.0, 0.0, 1.0); }
+            "#,
+                ),
+                ..Default::default()
+            },
+        );
+        assert!(!shader.is_null());
+        let (compute_layout, compute_group_layout) = storage_pipeline_layout(device);
+        let graphics_layout = at1HalDeviceCreatePipelineLayout(device, &At1HalPipelineLayoutDescriptor::default());
+        assert!(!graphics_layout.is_null());
+        let mut compute = Vec::new();
+        // Include repeated specialization and a different value. Actual
+        // results must survive releasing every source/native shader module.
+        for value in [7.0, 31.0, 7.0] {
+            let constant = At1HalConstantEntry {
+                key: message_view("value"),
+                value,
+            };
+            let pipeline = at1HalDeviceCreateComputePipeline(
+                device,
+                &At1HalComputePipelineDescriptor {
+                    layout: compute_layout,
+                    compute: At1HalComputeState {
+                        module: shader,
+                        entryPoint: message_view("cs"),
+                        constantCount: 1,
+                        constants: &constant,
+                    },
+                    ..Default::default()
+                },
+            );
+            assert!(!pipeline.is_null());
+            compute.push((pipeline, value as u32));
+        }
+        let color = At1HalColorTargetState {
+            format: At1HalTextureFormat_RGBA8Unorm,
+            writeMask: At1HalColorWriteMask_All,
+            ..Default::default()
+        };
+        let fragment = At1HalFragmentState {
+            module: shader,
+            entryPoint: message_view("fs"),
+            targetCount: 1,
+            targets: &color,
+            ..Default::default()
+        };
+        let graphics_desc = At1HalRenderPipelineDescriptor {
+            layout: graphics_layout,
+            vertex: At1HalVertexState {
+                module: shader,
+                entryPoint: message_view("vs"),
+                ..Default::default()
+            },
+            fragment: &fragment,
+            multisample: At1HalMultisampleState {
+                count: 1,
+                mask: u32::MAX,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let graphics = at1HalDeviceCreateRenderPipeline(device, &graphics_desc);
+        assert!(!graphics.is_null());
+        let mut targets = [color, color];
+        let mrt_fragment = At1HalFragmentState {
+            targetCount: targets.len(),
+            targets: targets.as_ptr(),
+            ..fragment
+        };
+        let mrt_desc = At1HalRenderPipelineDescriptor {
+            fragment: &mrt_fragment,
+            ..graphics_desc
+        };
+        // independentBlend is disabled on this real VkDevice. Identical MRT
+        // states are valid; differing write masks must fail before Vulkan.
+        let identical = at1HalDeviceCreateRenderPipeline(device, &mrt_desc);
+        assert!(!identical.is_null());
+        at1HalRenderPipelineRelease(identical);
+        targets[1].writeMask = At1HalColorWriteMask_Red;
+        let different_fragment = At1HalFragmentState {
+            targets: targets.as_ptr(),
+            ..mrt_fragment
+        };
+        let different_desc = At1HalRenderPipelineDescriptor {
+            fragment: &different_fragment,
+            ..graphics_desc
+        };
+        assert!(at1HalDeviceCreateRenderPipeline(device, &different_desc).is_null());
+        // A real native raster material must retain its compiled color mask
+        // when this device does not enable dynamic color state.
+        let native_layout = at1HalDeviceCreatePipelineLayout(device, &At1HalPipelineLayoutDescriptor {
+            pushConstantBytes: AT1_HAL_RASTER_PARAMETER_WORDS * 4,
+            ..Default::default()
+        });
+        assert!(!native_layout.is_null());
+        let fixed_color = At1HalColorTargetState { writeMask: At1HalColorWriteMask_Red, ..color };
+        let fixed_fragment = At1HalFragmentState { targets: &fixed_color, ..fragment };
+        let fixed_program = at1HalDeviceCreateRenderPipeline(device, &At1HalRenderPipelineDescriptor {
+            layout: native_layout,
+            fragment: &fixed_fragment,
+            nativeRaster: 1,
+            ..graphics_desc
+        });
+        assert!(!fixed_program.is_null());
+        let fixed_material = at1HalCreateRasterMaterial(fixed_program, &At1HalRasterMaterialState {
+            depthCompare: At1HalCompareFunction_Always,
+            colorCount: 1,
+            colors: &fixed_color,
+            ..Default::default()
+        });
+        assert!(!fixed_material.is_null());
+        at1HalRenderPipelineRelease(fixed_program);
+        at1HalPipelineLayoutRelease(native_layout);
+        at1HalPipelineLayoutRelease(compute_layout);
+        at1HalPipelineLayoutRelease(graphics_layout);
+        at1HalShaderModuleRelease(shader);
+        for (pipeline, expected) in compute {
+            assert_eq!(
+                u32::from_ne_bytes(compute_readback(device, pipeline, compute_group_layout, 4).try_into().unwrap()),
+                expected
+            );
+            at1HalComputePipelineRelease(pipeline);
+        }
+        at1HalDescriptorSetLayoutRelease(compute_group_layout);
+        let size = At1HalExtent3D {
+            width: 2,
+            height: 2,
+            depthOrArrayLayers: 1,
+        };
+        let texture = at1HalDeviceCreateTexture(
+            device,
+            &At1HalTextureDescriptor {
+                size,
+                format: At1HalTextureFormat_RGBA8Unorm,
+                mipLevelCount: 1,
+                sampleCount: 1,
+                usage: At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc,
+                ..Default::default()
+            },
+        );
+        assert!(!texture.is_null());
+        let view = at1HalTextureCreateView(texture, ptr::null());
+        assert!(!view.is_null());
+        let readback = at1HalDeviceCreateBuffer(
+            device,
+            &At1HalBufferDescriptor {
+                size: 512,
+                usage: At1HalBufferUsage_CopyDst,
+                memory: At1HalMemory_Readback,
+                ..Default::default()
+            },
+        );
+        assert!(!readback.is_null());
+        let render_pixels = |pipeline, clear| {
+            let encoder = at1HalBeginEncoding(device);
+            let attachment = At1HalRenderPassColorAttachment {
+                view,
+                loadOp: At1HalLoadOp_Clear,
+                storeOp: At1HalStoreOp_Store,
+                clearValue: clear,
+                ..Default::default()
+            };
+            let pass = at1HalEncoderBeginRenderPass(
+                encoder,
+                &At1HalRenderPassDescriptor {
+                    colorAttachmentCount: 1,
+                    colorAttachments: &attachment,
+                    ..Default::default()
+                },
+            );
+            assert!(!encoder.is_null() && !pass.is_null());
+            at1HalRenderPassSetPipeline(pass, pipeline);
+            at1HalRenderPassDraw(pass, 3, 1, 0, 0);
+            at1HalRenderPassEnd(pass);
+            at1HalRenderPassRelease(pass);
+            at1HalEncoderCopyTextureToBuffer(
+                encoder,
+                &At1HalTexelCopyTextureInfo {
+                    texture,
+                    ..Default::default()
+                },
+                &At1HalTexelCopyBufferInfo {
+                    buffer: readback,
+                    layout: At1HalTexelCopyBufferLayout {
+                        bytesPerRow: 256,
+                        rowsPerImage: 2,
+                        ..Default::default()
+                    },
+                },
+                &size,
+            );
+            submit_test_encoder(device, encoder);
+            test_readback(device, readback, 512)
+        };
+        let pixels = render_pixels(graphics, At1HalColor::default());
+        for row in [0, 256] {
+            assert_eq!(&pixels[row..row + 8], &[255, 0, 0, 255, 255, 0, 0, 255]);
+        }
+        let pixels = render_pixels(fixed_material, At1HalColor { r: 0.125, g: 0.25, b: 0.5, a: 0.75 });
+        for row in [0, 256] {
+            assert_eq!(&pixels[row..row + 8], &[255, 64, 128, 191, 255, 64, 128, 191],
+                "the native material must preserve the compiled red-only color mask");
+        }
+        at1HalBufferRelease(readback);
+        at1HalTextureViewRelease(view);
+        at1HalTextureRelease(texture);
+        at1HalRenderPipelineRelease(graphics);
+        at1HalRenderPipelineRelease(fixed_material);
     }
-    if request.maxSampledTexturesPerShaderStage != u32::MAX
-        && request.maxSampledTexturesPerShaderStage > (l.max_sampled_textures_per_shader_stage)
-    {
-        return false;
+
+    unsafe fn shared_storage_and_local_layout_readback(device: At1HalDevice) {
+        let shader = at1HalCompileShader(
+            device,
+            &At1HalShaderModuleDescriptor {
+                code: message_view(
+                    r#"
+                struct SharedLayout {
+                    values: array<vec2<u32>, 3>,
+                    matrix: mat2x2<f32>,
+                    stamp: u32,
+                }
+                @group(0) @binding(0) var<storage, read_write> data: SharedLayout;
+                @compute @workgroup_size(1) fn cs() {
+                    var local = SharedLayout(
+                        array<vec2<u32>, 3>(vec2u(11, 13), vec2u(17, 19), vec2u(23, 29)),
+                        mat2x2<f32>(vec2f(2, 3), vec2f(5, 7)),
+                        11u,
+                    );
+                    data = local;
+                    local = data;
+                    local.values[1].y += u32(local.matrix[1].x);
+                    data.values = local.values;
+                    data.matrix = local.matrix;
+                    data.stamp = local.stamp + local.values[1].y;
+                }
+            "#,
+                ),
+                ..Default::default()
+            },
+        );
+        assert!(!shader.is_null());
+        let (layout, group_layout) = storage_pipeline_layout(device);
+        let pipeline = at1HalDeviceCreateComputePipeline(
+            device,
+            &At1HalComputePipelineDescriptor {
+                layout,
+                compute: At1HalComputeState {
+                    module: shader,
+                    entryPoint: message_view("cs"),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        assert!(!pipeline.is_null());
+        at1HalPipelineLayoutRelease(layout);
+        at1HalShaderModuleRelease(shader);
+        let bytes = compute_readback(device, pipeline, group_layout, 48);
+        at1HalDescriptorSetLayoutRelease(group_layout);
+        let words: Vec<_> = bytes
+            .chunks_exact(4)
+            .map(|word| u32::from_ne_bytes(word.try_into().unwrap()))
+            .collect();
+        assert_eq!(
+            &words[..6],
+            &[11, 13, 17, 24, 23, 29],
+            "array stride remains eight bytes"
+        );
+        assert_eq!(
+            &words[6..10],
+            &[
+                2.0f32.to_bits(),
+                3.0f32.to_bits(),
+                5.0f32.to_bits(),
+                7.0f32.to_bits()
+            ],
+            "matrix starts at byte 24 with an eight-byte column stride"
+        );
+        assert_eq!(words[10], 35, "the final struct member remains at byte 40");
+        at1HalComputePipelineRelease(pipeline);
     }
-    if request.maxSamplersPerShaderStage != u32::MAX
-        && request.maxSamplersPerShaderStage > (l.max_samplers_per_shader_stage)
-    {
-        return false;
+
+    unsafe fn shader_layout_validation(api_version: u32, inline_spirv: bool) {
+        let errors = AtomicUsize::new(0);
+        let capability_errors = AtomicUsize::new(0);
+        let entry = ash::Entry::load().expect("Vulkan loader is required");
+        let extensions = [
+            ash::ext::debug_utils::NAME,
+            ash::ext::validation_features::NAME,
+        ];
+        let names: Vec<_> = extensions.iter().map(|name| name.as_ptr()).collect();
+        let layers = [c"VK_LAYER_KHRONOS_validation".as_ptr()];
+        let features = [vk::ValidationFeatureEnableEXT::SYNCHRONIZATION_VALIDATION];
+        let mut validation =
+            vk::ValidationFeaturesEXT::default().enabled_validation_features(&features);
+        let mut debug = vk::DebugUtilsMessengerCreateInfoEXT::default()
+            .message_severity(vk::DebugUtilsMessageSeverityFlagsEXT::ERROR)
+            .message_type(
+                vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION
+                    | vk::DebugUtilsMessageTypeFlagsEXT::GENERAL,
+            )
+            .pfn_user_callback(Some(count_validation_errors))
+            .user_data((&errors as *const AtomicUsize).cast_mut().cast());
+        let app = vk::ApplicationInfo::default().api_version(api_version);
+        let raw = entry
+            .create_instance(
+                &vk::InstanceCreateInfo::default()
+                    .application_info(&app)
+                    .enabled_extension_names(&names)
+                    .enabled_layer_names(&layers)
+                    .push(&mut validation)
+                    .push(&mut debug),
+                None,
+            )
+            .expect("Vulkan 1.3 and Khronos validation are required");
+        let debug_loader = ash::ext::debug_utils::Instance::load(&entry, &raw);
+        let messenger = debug_loader
+            .create_debug_utils_messenger(&debug, None)
+            .unwrap();
+        let instance =
+            Instance::test_from_raw_with_api(entry, raw, extensions.to_vec(), api_version);
+        let mut adapter = instance
+            .raw
+            .enumerate_physical_devices()
+            .unwrap()
+            .into_iter()
+            .find_map(|physical| inspect_adapter(&instance, physical, None).ok())
+            .expect("a compatible Vulkan 1.3 adapter is required");
+        // Negotiate the production baseline even on a modern CI ICD.
+        // No extension is falsely advertised and no API version is forged.
+        let capabilities = Arc::get_mut(&mut adapter).unwrap();
+        if inline_spirv {
+            assert!(
+                capabilities.maintenance5,
+                "maintenance5 is required for the inline SPIR-V test"
+            );
+        } else {
+            capabilities.maintenance5 = false;
+            capabilities.dynamic_color_state = false;
+            capabilities.features.retain(|&feature| feature != At1HalFeatureName_DynamicColorState);
+        }
+        capabilities.swapchain_maintenance1 = false;
+        capabilities.vk_features.independent_blend = vk::FALSE;
+        let device = open_device(
+            adapter,
+            &At1HalDeviceDescriptor {
+                uncapturedErrorCallbackInfo: At1HalUncapturedErrorCallbackInfo {
+                    callback: Some(count_expected_capability_error),
+                    userdata1: (&capability_errors as *const AtomicUsize).cast_mut().cast(),
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        if !inline_spirv {
+            assert!(device.dynamic_color.is_none(), "the baseline must not enable dynamic color state");
+            assert!(!device.adapter.has_feature(At1HalFeatureName_DynamicColorState));
+        }
+        let handle = arc_handle(device.clone());
+        baseline_shader_outputs(handle);
+        shared_storage_and_local_layout_readback(handle);
+        at1HalDeviceRelease(handle);
+        drop(device);
+        debug_loader.destroy_debug_utils_messenger(messenger, None);
+        drop(instance);
+        assert_eq!(
+            capability_errors.load(Ordering::Acquire),
+            1,
+            "one named unsupported MRT error"
+        );
+        assert_eq!(
+            errors.load(Ordering::Acquire),
+            0,
+            "baseline Vulkan validation errors"
+        );
     }
-    if request.maxStorageBuffersPerShaderStage != u32::MAX
-        && request.maxStorageBuffersPerShaderStage > (l.max_storage_buffers_per_shader_stage)
-    {
-        return false;
+
+    #[test]
+    #[ignore = "requires Vulkan 1.3 and Khronos validation"]
+    fn baseline_shader_modules_compute_and_graphics_readback() {
+        unsafe { shader_layout_validation(vk::API_VERSION_1_3, false) }
     }
-    if request.maxStorageTexturesPerShaderStage != u32::MAX
-        && request.maxStorageTexturesPerShaderStage > (l.max_storage_textures_per_shader_stage)
-    {
-        return false;
+
+    #[test]
+    #[ignore = "requires Vulkan 1.4 maintenance5 and Khronos validation"]
+    fn inline_spirv_compute_and_graphics_readback() {
+        unsafe { shader_layout_validation(vk::API_VERSION_1_4, true) }
     }
-    if request.maxUniformBuffersPerShaderStage != u32::MAX
-        && request.maxUniformBuffersPerShaderStage > (l.max_uniform_buffers_per_shader_stage)
-    {
-        return false;
-    }
-    if request.maxUniformBufferBindingSize != u64::MAX
-        && request.maxUniformBufferBindingSize > (l.max_uniform_buffer_binding_size)
-    {
-        return false;
-    }
-    if request.maxStorageBufferBindingSize != u64::MAX
-        && request.maxStorageBufferBindingSize > (l.max_storage_buffer_binding_size)
-    {
-        return false;
-    }
-    if request.minUniformBufferOffsetAlignment != u32::MAX
-        && request.minUniformBufferOffsetAlignment < (l.min_uniform_buffer_offset_alignment)
-    {
-        return false;
-    }
-    if request.minStorageBufferOffsetAlignment != u32::MAX
-        && request.minStorageBufferOffsetAlignment < (l.min_storage_buffer_offset_alignment)
-    {
-        return false;
-    }
-    if request.maxVertexBuffers != u32::MAX && request.maxVertexBuffers > (l.max_vertex_buffers) {
-        return false;
-    }
-    if request.maxBufferSize != u64::MAX && request.maxBufferSize > (l.max_buffer_size) {
-        return false;
-    }
-    if request.maxVertexAttributes != u32::MAX
-        && request.maxVertexAttributes > (l.max_vertex_attributes)
-    {
-        return false;
-    }
-    if request.maxVertexBufferArrayStride != u32::MAX
-        && request.maxVertexBufferArrayStride > (l.max_vertex_buffer_array_stride)
-    {
-        return false;
-    }
-    if request.maxInterStageShaderVariables != u32::MAX
-        && request.maxInterStageShaderVariables > (l.max_inter_stage_shader_variables)
-    {
-        return false;
-    }
-    if request.maxColorAttachments != u32::MAX
-        && request.maxColorAttachments > (l.max_color_attachments)
-    {
-        return false;
-    }
-    if request.maxColorAttachmentBytesPerSample != u32::MAX
-        && request.maxColorAttachmentBytesPerSample > (l.max_color_attachment_bytes_per_sample)
-    {
-        return false;
-    }
-    if request.maxComputeWorkgroupStorageSize != u32::MAX
-        && request.maxComputeWorkgroupStorageSize > (l.max_compute_workgroup_storage_size)
-    {
-        return false;
-    }
-    if request.maxComputeInvocationsPerWorkgroup != u32::MAX
-        && request.maxComputeInvocationsPerWorkgroup > (l.max_compute_invocations_per_workgroup)
-    {
-        return false;
-    }
-    if request.maxComputeWorkgroupSizeX != u32::MAX
-        && request.maxComputeWorkgroupSizeX > (l.max_compute_workgroup_size_x)
-    {
-        return false;
-    }
-    if request.maxComputeWorkgroupSizeY != u32::MAX
-        && request.maxComputeWorkgroupSizeY > (l.max_compute_workgroup_size_y)
-    {
-        return false;
-    }
-    if request.maxComputeWorkgroupSizeZ != u32::MAX
-        && request.maxComputeWorkgroupSizeZ > (l.max_compute_workgroup_size_z)
-    {
-        return false;
-    }
-    if request.maxComputeWorkgroupsPerDimension != u32::MAX
-        && request.maxComputeWorkgroupsPerDimension > (l.max_compute_workgroups_per_dimension)
-    {
-        return false;
-    }
-    if request.maxImmediateSize != u32::MAX && request.maxImmediateSize > (l.max_immediate_size) {
-        return false;
-    }
-    true
 }

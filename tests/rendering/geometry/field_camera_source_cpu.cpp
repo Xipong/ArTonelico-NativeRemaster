@@ -16,6 +16,8 @@
 #include <vector>
 
 namespace ps2 {
+std::uint64_t cycles{};
+std::uint64_t now() {return cycles;}
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 bool preempt(Cpu &) {std::abort();}
 std::uint8_t slow_ld8(unsigned){std::abort();}
@@ -247,12 +249,44 @@ void publication_lifetime() {
     field_camera::publish(value.cpu,context,source,world);
     check(field_camera::publication_serial==before,"invalid source camera spent a publication");
 }
+
+void source_switch_event() {
+    cycles=100*(kEeClock/60);
+    const auto first=produce(17);
+    const auto lease=field_camera::visual_lease(first.camera);
+    const auto updates=field_camera::visual_updates(first.camera);
+    scene_source::WorldDraw retained;
+    retained.source.camera=first.camera;
+    retained.visual=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
+        first.camera.time,{},{},lease,updates});
+    cycles+=kEeClock/60;
+    const auto second=produce(23);
+    // The raw retail constructor has already produced exact matrices. Bind
+    // that authored value to a different camera object in the same context.
+    constexpr unsigned alternate=source+0x1000;
+    write(alternate,read<std::array<std::uint8_t,264>>(source));
+    field_camera::publish(second.cpu,context,alternate,world);
+    const auto *current=field_camera::find(context);
+    check(current && current->identity!=first.camera.identity && current->generation!=first.camera.generation,
+          "camera source switch lost its identity event");
+    check(field_camera::visual_updates(*current)==updates,"source switch detached the context's retained owners");
+    const auto curve=field_camera::visual_lease(*current);
+    const auto activation=current->time.time_ns;
+    const auto before=visual_state::evaluate(retained,activation-1).source.camera;
+    check(before.identity==first.camera.identity && same_bits(before.view,first.camera.view) &&
+          same_bits(before.projection,first.camera.projection),"new camera applied before its source-switch event");
+    const auto after=visual_state::evaluate(retained,activation).source.camera;
+    check(after.identity==current->identity && same_bits(after.view,current->view) &&
+          same_bits(after.projection,current->projection),"camera source switch missed its exact activation");
+    check(curve->sample(activation-1).identity==first.camera.identity && lease->sample(activation).identity==first.camera.identity,
+          "source switch discarded or changed retained camera coefficients");
+}
 }
 
 int main(int argc,char **argv) {
     try {
         check(argc==2,"retail ELF argument required");load_elf(argv[1]);
-        camera_math();battle_camera();publication_lifetime();
+        camera_math();battle_camera();publication_lifetime();source_switch_event();
         std::puts("raw field camera: 2048 field and 128 battle source poses, exact publication and lifetime guards PASS");
         return 0;
     } catch(const std::exception &error) {

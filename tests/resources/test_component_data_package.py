@@ -89,7 +89,7 @@ def component_call(case, *extra, source=False, success=True):
     values = {'project': case.project, 'runtime_source': case.runtime,
               'runtime_binding': case.project / 'config/runtime-text-binding.json', 'destination': case.destination}
     if not source:
-        values.update(runtime_build=case.nb, mingw_root=case.mingw, sdl_root=case.sdl, wgpu_notices=case.notices)
+        values.update(runtime_build=case.nb, mingw_root=case.mingw, sdl_root=case.sdl, vulkan_notices=case.notices)
     for key, value in values.items():
         argv.extend(('--' + key.replace('_', '-'), str(value)))
     output = io.StringIO()
@@ -295,7 +295,7 @@ def test_native_player_writes_split_stream_and_verifies_physical_and_logical_byt
     args = ['--player', '--project', case.project, '--runtime-source', case.runtime,
             '--runtime-binding', case.project / 'config/runtime-text-binding.json',
             '--runtime-build', case.nb, '--mingw-root', case.mingw,
-            '--sdl-root', case.sdl, '--wgpu-notices', case.notices, '--game-data', data, '--destination', case.destination]
+            '--sdl-root', case.sdl, '--vulkan-notices', case.notices, '--game-data', data, '--destination', case.destination]
     args = [str(value) for value in args]
     original_binding = case.native_receipt['canonical_native_sources'].pop('native/at1_installed_stream.hpp')
     base.json_put(case.nb, 'build-receipt.json', case.native_receipt)
@@ -370,7 +370,7 @@ def test_player_exports_both_virtual_extents_and_verifies_rpk(component, disc, m
         '--player', '--project', case.project, '--runtime-source', case.runtime,
         '--runtime-binding', case.project / 'config/runtime-text-binding.json',
         '--runtime-build', case.nb, '--mingw-root', case.mingw,
-        '--sdl-root', case.sdl, '--wgpu-notices', case.notices, '--game-data', data, '--destination', case.destination,
+        '--sdl-root', case.sdl, '--vulkan-notices', case.notices, '--game-data', data, '--destination', case.destination,
     ])))
     # A staged/bound header alone does not prove that this build mounts RPK.
     public = 'native/at1_game_data_layout.cpp'

@@ -4,7 +4,6 @@
 #include <at1/hal.h>
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -15,16 +14,15 @@ namespace ps2::renderer::gpu {
 
 // The guest consumes RGB tiles at the authored resolution. Sample those tiles
 // on the GPU before crossing the bus; the retained raster remains full density.
-// One render owner uses this workspace, and completes its map before reusing it.
+// One render owner uses this workspace and completes its producing submission before reuse.
 class CaptureReadback {
     static constexpr unsigned width=at1::backdrop::width,height=at1::backdrop::height;
     static constexpr std::uint64_t bytes=at1::backdrop::rgb_bytes;
     At1HalDevice device_{};
     At1HalComputePipeline pipeline_{};
-    At1HalBindGroupLayout layout_{};
+    At1HalDescriptorSetLayout layout_{};
     At1HalBuffer coordinates_{},pixels_{},staging_{};
-    std::atomic<bool> map_done_{};
-    bool map_ok_{};
+    std::uint32_t *coordinates_host_{};
     static constexpr char shader_[]=R"WGSL(
 @group(0) @binding(0) var source:texture_2d<f32>;
 @group(0) @binding(1) var<storage,read> coordinates:array<u32>;
@@ -51,9 +49,9 @@ fn capture(@builtin(global_invocation_id) id:vec3u) {
 }
 )WGSL";
 
-    At1HalBuffer buffer(std::uint64_t size,At1HalBufferUsage usage) {
+    At1HalBuffer buffer(std::uint64_t size,At1HalBufferUsage usage,At1HalMemory memory=At1HalMemory_Device) {
         auto descriptor=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
-        descriptor.size=size;descriptor.usage=usage;
+        descriptor.size=size;descriptor.usage=usage;descriptor.memory=memory;
         const auto result=at1HalDeviceCreateBuffer(device_,&descriptor);
         if(!result)throw std::runtime_error("Cannot allocate native capture workspace");
         return result;
@@ -68,10 +66,11 @@ public:
         if(staging_)at1HalBufferRelease(staging_);
         if(pixels_)at1HalBufferRelease(pixels_);
         if(coordinates_)at1HalBufferRelease(coordinates_);
-        if(layout_)at1HalBindGroupLayoutRelease(layout_);
+        if(layout_)at1HalDescriptorSetLayoutRelease(layout_);
         if(pipeline_)at1HalComputePipelineRelease(pipeline_);
         device_=nullptr;pipeline_=nullptr;layout_=nullptr;
         coordinates_=pixels_=staging_=nullptr;
+        coordinates_host_=nullptr;
     }
 
     // Called at renderer startup, before a menu can demand its first capture.
@@ -82,71 +81,89 @@ public:
         module_descriptor.code={shader_,sizeof(shader_)-1};
         const auto module=at1HalCompileShader(device_,&module_descriptor);
         if(!module)throw std::runtime_error("Cannot compile native capture program");
-        auto descriptor=AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
-        descriptor.compute.module=module;descriptor.compute.entryPoint={"capture",7};
-        pipeline_=at1HalDeviceCreateComputePipeline(device_,&descriptor);
-        at1HalShaderModuleRelease(module);
-        if(!pipeline_)throw std::runtime_error("Cannot create native capture pipeline");
+        At1HalPipelineLayout pipeline_layout{};
         try {
-            layout_=at1HalComputePipelineGetBindGroupLayout(pipeline_,0);
+            std::array<At1HalDescriptorSetLayoutEntry,3> bindings{};
+            for(unsigned i=0;i<bindings.size();++i) {
+                bindings[i]=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+                bindings[i].binding=i;bindings[i].visibility=At1HalShaderStage_Compute;
+            }
+            bindings[0].texture.sampleType=At1HalTextureSampleType_Float;
+            bindings[0].texture.viewDimension=At1HalTextureViewDimension_2D;
+            bindings[1].buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
+            bindings[2].buffer.type=At1HalBufferBindingType_Storage;
+            auto group_descriptor=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+            group_descriptor.entryCount=bindings.size();group_descriptor.entries=bindings.data();
+            layout_=at1HalDeviceCreateDescriptorSetLayout(device_,&group_descriptor);
             if(!layout_)throw std::runtime_error("Cannot create native capture layout");
+            auto layout_descriptor=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+            layout_descriptor.descriptorSetLayoutCount=1;layout_descriptor.descriptorSetLayouts=&layout_;
+            pipeline_layout=at1HalDeviceCreatePipelineLayout(device_,&layout_descriptor);
+            if(!pipeline_layout)throw std::runtime_error("Cannot create native capture pipeline layout");
+            auto descriptor=AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+            descriptor.layout=pipeline_layout;
+            descriptor.compute.module=module;descriptor.compute.entryPoint={"capture",7};
+            pipeline_=at1HalDeviceCreateComputePipeline(device_,&descriptor);
+            if(!pipeline_)throw std::runtime_error("Cannot create native capture pipeline");
             coordinates_=buffer((width+height)*sizeof(std::uint32_t),
-                At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst);
+                At1HalBufferUsage_Storage,At1HalMemory_Upload);
+            coordinates_host_=static_cast<std::uint32_t *>(at1HalBufferHostPointer(coordinates_));
+            if(!coordinates_host_)throw std::runtime_error("Native capture coordinates are not host visible");
             pixels_=buffer(bytes,At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc);
-            staging_=buffer(bytes,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst);
-        } catch(...) {reset();throw;}
+            staging_=buffer(bytes,At1HalBufferUsage_CopyDst,At1HalMemory_Readback);
+        } catch(...) {
+            if(pipeline_layout)at1HalPipelineLayoutRelease(pipeline_layout);
+            at1HalShaderModuleRelease(module);reset();throw;
+        }
+        at1HalPipelineLayoutRelease(pipeline_layout);
+        at1HalShaderModuleRelease(module);
     }
 
-    void encode(At1HalQueue queue,At1HalEncoder encoder,At1HalTextureView source,
+    void encode(At1HalEncoder encoder,At1HalTextureView source,
                 unsigned physical_width,unsigned physical_height,unsigned scale,float x_scale) {
         if(!pipeline_ || !staging_ || !encoder || !source || !physical_width || !physical_height ||
            !scale || !std::isfinite(x_scale) || x_scale<=0)
             throw std::logic_error("invalid native capture readback");
         // Keep the existing sample-zero arithmetic on the CPU. Integer lookup
         // coordinates make GPU contraction/rounding unable to change a texel.
-        std::array<std::uint32_t,width+height> coordinates;
         for(unsigned x=0;x<width;++x) {
             const float px=(float(x*scale)+.5f)/float(scale);
             const float projected=x_scale*px+.5f*(1.f-x_scale)*float(width);
-            coordinates[x]=std::min(std::uint32_t(projected*float(physical_width)/float(width)),physical_width-1);
+            coordinates_host_[x]=std::min(std::uint32_t(projected*float(physical_width)/float(width)),physical_width-1);
         }
         for(unsigned y=0;y<height;++y) {
             const float py=(float(y*scale)+.5f)/float(scale);
-            coordinates[width+y]=std::min(std::uint32_t(py*float(physical_height)/float(height)),physical_height-1);
+            coordinates_host_[width+y]=std::min(std::uint32_t(py*float(physical_height)/float(height)),physical_height-1);
         }
-        at1HalQueueWriteBuffer(queue,coordinates_,0,coordinates.data(),sizeof coordinates);
-        std::array<At1HalBindGroupEntry,3> entries;
-        for(unsigned i=0;i<entries.size();++i) {entries[i]=AT1_HAL_BIND_GROUP_ENTRY_INIT;entries[i].binding=i;}
+        constexpr auto coordinate_bytes=(width+height)*sizeof(std::uint32_t);
+        if(!at1HalBufferFlush(coordinates_,0,coordinate_bytes))
+            throw std::runtime_error("Cannot publish native capture coordinates");
+        std::array<At1HalDescriptorSetEntry,3> entries;
+        for(unsigned i=0;i<entries.size();++i) {entries[i]=AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;entries[i].binding=i;}
         entries[0].textureView=source;
-        entries[1].buffer=coordinates_;entries[1].size=sizeof coordinates;
+        entries[1].buffer=coordinates_;entries[1].size=coordinate_bytes;
         entries[2].buffer=pixels_;entries[2].size=bytes;
-        auto descriptor=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        auto descriptor=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         descriptor.layout=layout_;descriptor.entryCount=entries.size();descriptor.entries=entries.data();
-        const auto group=at1HalDeviceCreateBindGroup(device_,&descriptor);
+        const auto group=at1HalDeviceCreateDescriptorSet(device_,&descriptor);
         if(!group)throw std::runtime_error("Cannot bind native capture source");
-        const auto pass=at1HalEncoderBeginComputePass(encoder,nullptr);
-        if(!pass) {at1HalBindGroupRelease(group);throw std::runtime_error("Cannot begin native capture");}
-        at1HalComputePassSetPipeline(pass,pipeline_);
-        at1HalComputePassSetBindGroup(pass,0,group,0,nullptr);
-        at1HalComputePassDispatchWorkgroups(pass,(width*height+255u)/256u,1,1);
-        at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);at1HalBindGroupRelease(group);
+        At1HalComputeDispatch dispatch{};
+        dispatch.pipeline=pipeline_;
+        dispatch.sets[0]={group,0,nullptr};
+        dispatch.workgroups[0]=(width*height+255u)/256u;
+        dispatch.workgroups[1]=1;
+        dispatch.workgroups[2]=1;
+        at1HalEncoderDispatch(encoder,&dispatch,1);
+        at1HalDescriptorSetRelease(group);
         at1HalEncoderCopyBufferToBuffer(encoder,pixels_,0,staging_,0,bytes);
     }
 
-    template<class Pump> bool read(std::vector<std::uint8_t> &output,Pump &&pump) {
-        map_ok_=false;map_done_.store(false,std::memory_order_relaxed);
-        auto callback=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-        callback.callback=[](At1HalMapAsyncStatus status,At1HalStringView,void *context) {
-            auto &owner=*static_cast<CaptureReadback *>(context);
-            owner.map_ok_=status==At1HalMapAsyncStatus_Success;
-            owner.map_done_.store(true,std::memory_order_release);
-        };
-        callback.userdata1=this;
-        at1HalBufferMapAsync(staging_,At1HalMapMode_Read,0,bytes,callback);
-        while(!map_done_.load(std::memory_order_acquire))pump();
-        if(!map_ok_)return false;
-        struct Unmap {At1HalBuffer buffer;~Unmap(){at1HalBufferUnmap(buffer);}} unmap{staging_};
-        const auto *pixels=at1HalBufferGetConstMappedRange(staging_,0,bytes);
+    template<class Pump> bool read(At1HalSubmissionIndex producing,
+                                   std::vector<std::uint8_t> &output,Pump &&pump) {
+        if(!producing)throw std::logic_error("native capture has no producing submission");
+        while(at1HalDeviceGetCompletedSubmissionIndex(device_)<producing)pump();
+        if(!at1HalBufferInvalidate(staging_,0,bytes))return false;
+        const auto *pixels=at1HalBufferHostPointer(staging_);
         if(!pixels)return false;
         output.resize(bytes);
         std::memcpy(output.data(),pixels,bytes);

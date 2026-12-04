@@ -10,7 +10,7 @@
 #include <functional>
 #include <string_view>
 
-namespace at1::wgpu_scene {
+namespace at1::vulkan_scene {
 namespace {
 using namespace effect_author;
 constexpr std::uint32_t max_vertices=256*1024;
@@ -21,7 +21,7 @@ constexpr std::uint64_t vertex_page_bytes=64*1024, small_recording_bytes=8*1024;
 // buffer). The eight entries cost at most 512 KiB each of CPU and GPU storage;
 // old Recordings independently retain whatever they still need.
 constexpr std::size_t vertex_cache_entry_bytes=64*1024;
-static_assert(sizeof(Vertex)%4==0); // required for queue writes and vertex binding offsets
+static_assert(sizeof(Vertex)%4==0);
 constexpr unsigned triangles[]{0,1,2,1,3,2};
 using Rect = std::array<std::uint32_t,4>;
 bool valid_scissor(const std::optional<Scissor> &s) noexcept {
@@ -102,14 +102,20 @@ bool append_mesh(EffectPlan &plan,const MeshDraw &draw,const EffectTarget &targe
 }
 } // namespace
 
-SceneRenderer::SceneRenderer(At1HalDevice device,At1HalQueue queue) noexcept : device_(device),queue_(queue) {}
+SceneRenderer::SceneRenderer(At1HalDevice device) noexcept : device_(device) {
+    auto limits=AT1_HAL_LIMITS_INIT;
+    at1HalDeviceGetLimits(device,&limits);
+    upload_alignment_=std::max<std::uint64_t>(4,limits.nonCoherentAtomSize);
+    const auto alignment=std::max<std::uint64_t>(upload_alignment_,limits.minUniformBufferOffsetAlignment);
+    sprite_stride_=static_cast<std::uint32_t>((sizeof(SpriteState)+alignment-1)&~(alignment-1));
+}
 
 SceneRenderer::~SceneRenderer() {
     for (auto &entry:vertex_cache) if (entry.buffer) at1HalBufferRelease(entry.buffer);
     if (vertex_page) at1HalBufferRelease(vertex_page);
     if(unit_quad_)at1HalBufferRelease(unit_quad_);
     if(sprite_page_)at1HalBufferRelease(sprite_page_);
-    if(sprite_group_)at1HalBindGroupRelease(sprite_group_);
+    if(sprite_group_)at1HalDescriptorSetRelease(sprite_group_);
 }
 
 SceneRenderer::SpriteBatch::SpriteBatch(SceneRenderer &owner,const MaterialPipeline &materials)
@@ -122,15 +128,15 @@ std::shared_ptr<const SpriteParameters> SceneRenderer::SpriteBatch::prepare(cons
 }
 
 void SceneRenderer::SpriteBatch::write(std::uint32_t offset,const SpriteState &state) {
-    if (owner_.sprite_upload_.empty()) owner_.sprite_upload_.resize(sprite_page_bytes);
     if (!bytes_) first_=offset;
-    std::memcpy(owner_.sprite_upload_.data()+offset-first_,&state,sizeof state);
+    auto *mapped=static_cast<std::byte *>(at1HalBufferHostPointer(owner_.sprite_page_));
+    std::memcpy(mapped+offset,&state,sizeof state);
     bytes_=offset-first_+sizeof state;
 }
 
 void SceneRenderer::SpriteBatch::flush() {
     if (!bytes_) return;
-    at1HalQueueWriteBuffer(owner_.queue_,owner_.sprite_page_,first_,owner_.sprite_upload_.data(),bytes_);
+    at1HalBufferFlush(owner_.sprite_page_,first_,bytes_);
     bytes_=0;
 }
 
@@ -139,6 +145,7 @@ std::shared_ptr<const SpriteParameters> SceneRenderer::sprite(const MaterialPipe
     if(source.lifetime && source.lifetime!=sprite_epoch_) { sprites_.clear();sprite_epoch_=source.lifetime; }
     const SpriteKey key{source.owner,source.author,source.part};
     if(const auto it=sprites_.find(key);it!=sprites_.end() && it->second.lifetime==source.lifetime &&
+       it->second.incarnation==source.incarnation &&
        it->second.authored_clip==source.authored_clip && it->second.state==source.state)return it->second.parameters;
     auto state=source.state;
     if(!source.authored_clip && state.params[3]>=2 && state.params[3]<10) {
@@ -160,40 +167,38 @@ std::shared_ptr<const SpriteParameters> SceneRenderer::sprite(const MaterialPipe
     }
     if(!unit_quad_) {
         auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;desc.size=6*sizeof(Vertex);
-        desc.usage=At1HalBufferUsage_Vertex;desc.mappedAtCreation=true;
+        desc.usage=At1HalBufferUsage_Vertex;desc.memory=At1HalMemory_Upload;
         unit_quad_=at1HalDeviceCreateBuffer(device_,&desc);if(!unit_quad_)return {};
-        auto *out=static_cast<Vertex *>(at1HalBufferGetMappedRange(unit_quad_,0,desc.size));
-        if(!out) { at1HalBufferRelease(unit_quad_);unit_quad_=nullptr;return {}; }
+        auto *out=static_cast<Vertex *>(at1HalBufferHostPointer(unit_quad_));
         for(unsigned i=0;i<6;++i) {
             const auto n=triangles[i];out[i]={n&1 ? 1.f : -1.f,n&2 ? 1.f : -1.f,0,
                 n&1 ? 1.f : 0.f,n&2 ? 1.f : 0.f,1,1,1,1};
         }
-        at1HalBufferUnmap(unit_quad_);
+        at1HalBufferFlush(unit_quad_,0,desc.size);
     }
     // Each state occupies one immutable aligned range. Old recordings retain
     // the exact lease; advancing animation never overwrites an in-flight pose.
-    static_assert(sizeof(SpriteState)<=sprite_stride);
-    if(!sprite_page_ || sprite_tail_>sprite_page_bytes-sprite_stride) {
+    if(!sprite_page_ || sprite_tail_>sprite_page_bytes-sprite_stride_) {
         auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;desc.size=sprite_page_bytes;
-        desc.usage=At1HalBufferUsage_Uniform|At1HalBufferUsage_CopyDst;
+        desc.usage=At1HalBufferUsage_Uniform;desc.memory=At1HalMemory_Upload;
         const auto page=at1HalDeviceCreateBuffer(device_,&desc);if(!page)return {};
         const auto group=materials.create_sprite(device_,page,sizeof(SpriteState));
         if(!group){at1HalBufferRelease(page);return {};}
         batch.flush();
         if(sprite_page_)at1HalBufferRelease(sprite_page_);
-        if(sprite_group_)at1HalBindGroupRelease(sprite_group_);
+        if(sprite_group_)at1HalDescriptorSetRelease(sprite_group_);
         sprite_page_=page;sprite_group_=group;sprite_tail_=0;
     }
     auto lease=std::make_shared<SpriteParameters>();
     lease->vertices=unit_quad_;at1HalBufferAddRef(unit_quad_);
     lease->buffer=sprite_page_;at1HalBufferAddRef(sprite_page_);
-    lease->group=sprite_group_;at1HalBindGroupAddRef(sprite_group_);
+    lease->group=sprite_group_;at1HalDescriptorSetAddRef(sprite_group_);
     lease->offset=sprite_tail_;
     batch.write(lease->offset,state);
-    sprite_tail_+=sprite_stride;
+    sprite_tail_+=sprite_stride_;
     // A visual sample owns its transient parameters. Preserve the source
     // state's lease so an unchanged next original frame stays zero-write.
-    if(!sampled)sprites_[key]={source.state,source.lifetime,source.authored_clip,lease};
+    if(!sampled)sprites_[key]={source.state,source.lifetime,source.authored_clip,lease,source.incarnation};
     return lease;
 }
 
@@ -275,25 +280,27 @@ At1HalBuffer SceneRenderer::stream(std::span<const Vertex> vertices, std::uint64
                                  std::uint64_t &offset) {
     const auto size=vertices.size_bytes();
     if (size>small_recording_bytes || max_buffer_size<vertex_page_bytes) return {};
-    if (!vertex_page || size>vertex_page_bytes-vertex_tail) {
+    auto next_offset=(vertex_tail+upload_alignment_-1)&~(upload_alignment_-1);
+    if (!vertex_page || size>vertex_page_bytes-next_offset) {
         auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
         desc.size=vertex_page_bytes;
-        desc.usage=At1HalBufferUsage_Vertex|At1HalBufferUsage_CopyDst;
+        desc.usage=At1HalBufferUsage_Vertex;desc.memory=At1HalMemory_Upload;
         const auto next=at1HalDeviceCreateBuffer(device_,&desc);
         if (!next) return {};
         if (vertex_page) at1HalBufferRelease(vertex_page);
         vertex_page=next;
-        vertex_tail=0;
+        next_offset=0;
     }
     // Only the prepare owner appends. Earlier ranges are immutable even
     // after their Recordings die: an encoder/submission may still read
     // them. Never rewind or destroy a page; release our reference when
-    // full, and let Recordings and WGPU retain the exact buffer they use.
-    // A write is enqueued before its Recording is published. A racing
-    // submit may pick it up early, but cannot overlap any earlier range.
-    offset=vertex_tail;
-    vertex_tail+=size;
-    at1HalQueueWriteBuffer(queue_,vertex_page,offset,vertices.data(),size);
+    // full, and let recordings and command buffers retain their exact buffer.
+    // Atom-aligned ranges isolate cache flushes from previous GPU readers.
+    offset=next_offset;
+    vertex_tail=offset+size;
+    auto *mapped=static_cast<std::byte *>(at1HalBufferHostPointer(vertex_page));
+    std::memcpy(mapped+offset,vertices.data(),size);
+    at1HalBufferFlush(vertex_page,offset,size);
     at1HalBufferAddRef(vertex_page);
     return vertex_page;
 }
@@ -310,15 +317,11 @@ At1HalBuffer SceneRenderer::upload(std::vector<Vertex> &vertices,std::uint64_t m
         auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
         desc.size=vertices.size()*sizeof(Vertex);
         desc.usage=At1HalBufferUsage_Vertex;
-        desc.mappedAtCreation=true;
+        desc.memory=At1HalMemory_Upload;
         buffer=at1HalDeviceCreateBuffer(device_,&desc);
         if (!buffer) return {};
-        const auto dst=at1HalBufferGetMappedRange(buffer,0,desc.size);
-        if (dst) std::memcpy(dst,vertices.data(),desc.size);
-        at1HalBufferUnmap(buffer);
-        // Upload owns the provisional buffer until publication, including
-        // the failure to obtain its mapped range.
-        if (!dst) { at1HalBufferRelease(buffer); return {}; }
+        std::memcpy(at1HalBufferHostPointer(buffer),vertices.data(),desc.size);
+        at1HalBufferFlush(buffer,0,desc.size);
     }
     if (probe && !reused) remember(vertices,hash,buffer,offset);
     return buffer;
@@ -328,7 +331,7 @@ bool EffectPlan::record(const Painter &painter, At1HalEncoder encoder, At1HalBuf
     if (batches.empty() || vertices.size()>max_vertices) return false;
     std::vector<ScenePass> passes;
     passes.reserve(batches.size());
-    for (const auto &b:batches) passes.push_back({b.target,b.draws});
+    for (const auto &b:batches) passes.push_back({b.target,b.draws,b.sampled_views});
     return painter.encode_ordered(encoder,buffer,static_cast<std::uint32_t>(vertices.size()),passes);
 }
 
@@ -425,16 +428,20 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
         const auto &dest=targets[index];
         return plan.batches.emplace_back(EffectPlan::Batch{{dest.color,dest.depth,load,clear,rect},{}});
     };
+    const auto sample=[](EffectPlan::Batch &batch,At1HalTextureView view) {
+        if (view && std::ranges::find(batch.sampled_views,view)==batch.sampled_views.end())
+            batch.sampled_views.push_back(view);
+    };
     std::size_t author_index=0, emitted=0;
-    const auto emit=[&](unsigned index,Rect rect,At1HalBindGroup material,Paint paint,unsigned first,MaterialPolicy policy,
-                        bool samples_surface=false,At1HalBindGroup backdrop=nullptr) {
+    const auto emit=[&](unsigned index,Rect rect,At1HalDescriptorSet material,Paint paint,unsigned first,MaterialPolicy policy,
+                        At1HalTextureView source=nullptr,At1HalDescriptorSet backdrop=nullptr,At1HalTextureView backdrop_view=nullptr) {
         const unsigned count=plan.vertices.size()-first;
         if (!count) return;
         if (previous!=index || (plan.batches.back().target.scissor!=rect && !plan.batches.back().draws.empty()))
             push(index,rect,At1HalLoadOp_Load,{});
         auto &b=plan.batches.back();
         if (b.draws.empty()) b.target.scissor=rect;
-        b.samples_surface |= samples_surface;
+        sample(b,source);sample(b,backdrop_view);
         if (!complete_direct && !b.draws.empty() && b.draws.back().sprite_index==UINT32_MAX && b.draws.back().paint==paint && b.draws.back().material==material && b.draws.back().policy==policy &&
             b.draws.back().backdrop==backdrop &&
             b.draws.back().first+b.draws.back().count==first) b.draws.back().count+=count;
@@ -520,8 +527,14 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                     state.clip=*instance.authored_clip;
                 }
                 const auto slot=static_cast<std::uint32_t>(plan.sprites.size());
-                plan.sprites.push_back({state,source.owner,source.lifetime,static_cast<std::uint32_t>(author_index),
-                    static_cast<std::uint32_t>(draw->motion_part),instance.authored_clip.has_value()});
+                // Projected HSE parts already carry an authenticated record
+                // identity. Filtering or reordering preceding parts cannot
+                // change this owner's channels; the complete ID and reset
+                // incarnation stay intact through the renderer boundary.
+                const bool identified=draw->motion_part && draw->motion_lifetime;
+                plan.sprites.push_back({state,source.owner,source.lifetime,
+                    identified ? UINT32_MAX : static_cast<std::uint32_t>(author_index),
+                    draw->motion_part,instance.authored_clip.has_value(),draw->motion_lifetime});
                 if(previous!=index || (plan.batches.back().target.scissor!=*clipped && !plan.batches.back().draws.empty()))
                     push(index,*clipped,At1HalLoadOp_Load,{});
                 auto &batch=plan.batches.back();if(batch.draws.empty())batch.target.scissor=*clipped;
@@ -573,7 +586,8 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             const bool wave=resident.wave[3]>0;
             if(wave && (resident.wave[3]>8192 || std::floor(resident.wave[3])!=resident.wave[3] ||
                 resident.box[2]<=0 || resident.box[3]<=0 || resident.wave[1]<=0 || draw.material.uses_surface_coverage()))return {};
-            At1HalBindGroup backdrop{};
+            At1HalDescriptorSet backdrop{};
+            At1HalTextureView backdrop_view{};
             if(draw.material.uses_surface_coverage()) {
                 if(snapshots.size()!=targets.size())return {};
                 const auto &snapshot=snapshots[index];
@@ -585,8 +599,8 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                 Draw item{snapshot.original,0,6,Paint::solid,{{},DepthWrite::disabled}};item.sprite_index=slot;
                 // The GPU owns the projected extent. Copy the effective
                 // source scissor once before this ordered surface consumer.
-                plan.batches.push_back({{snapshot.color,snapshot.depth,At1HalLoadOp_Clear,{},*clipped},{std::move(item)},true});
-                previous=targets.size();backdrop=snapshot.sampled;
+                plan.batches.push_back({{snapshot.color,snapshot.depth,At1HalLoadOp_Clear,{},*clipped},{std::move(item)},{dest.color}});
+                previous=targets.size();backdrop=snapshot.sampled;backdrop_view=snapshot.color;
             }
             SpriteState state;state.x=instance.x;state.y=instance.y;state.tint=draw.material.tint;
             state.uv={instance.uv16[0]/float(size.width*16),instance.uv16[1]/float(size.height*16),
@@ -604,7 +618,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             if(previous!=index || (plan.batches.back().target.scissor!=*clipped && !plan.batches.back().draws.empty()))
                 push(index,*clipped,At1HalLoadOp_Load,{});
             auto &batch=plan.batches.back();if(batch.draws.empty())batch.target.scissor=*clipped;
-            batch.samples_surface=true;
+            sample(batch,targets[draw.source].color);sample(batch,backdrop_view);
             Draw item{targets[draw.source].sampled,0,6,shading->paint,shading->policy,backdrop};
             item.sprite_index=slot;item.instances=wave ? static_cast<unsigned>(resident.wave[3]) : 0;
             batch.draws.push_back(std::move(item));
@@ -653,10 +667,10 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                 // original binding and execution order are still per snapshot.
                 if (!snapshot_quad) snapshot_quad=start;
                 plan.batches.push_back({{snapshot.color,snapshot.depth,At1HalLoadOp_Clear,{},{l,t,r-l,b-t}},
-                    {{snapshot.original,*snapshot_quad,6,Paint::solid,{{},DepthWrite::disabled}}},true});
+                    {{snapshot.original,*snapshot_quad,6,Paint::solid,{{},DepthWrite::disabled}}},{dest.color}});
                 previous=targets.size();
                 emit(index,*clipped,targets[draw.source].sampled,shading->paint,first,shading->policy,
-                     true,snapshot.sampled);
+                     targets[draw.source].color,snapshot.sampled,snapshot.color);
                 return true;
             };
             for (const auto &sprite:draw.sprites) {
@@ -679,7 +693,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
         }
         for (const auto &quad:draw.quads)
             if (!quad.culled && !append_quad(plan,quad.vertices,clip,size,dest,draw.material.tint,true)) return std::nullopt;
-        emit(index,*clipped,targets[draw.source].sampled,shading->paint,first,shading->policy,true);
+        emit(index,*clipped,targets[draw.source].sampled,shading->paint,first,shading->policy,targets[draw.source].color);
     }
     if (plan.batches.empty() || (plan.vertices.empty() && plan.sprites.empty() && !complete_direct)) return std::nullopt;
     return plan;
@@ -698,4 +712,4 @@ std::optional<EffectPlan> SceneRenderer::compile_direct(const effect_author::Gro
     return compile_scene_impl(source,targets,images,trig,author_indices);
 }
 
-} // namespace at1::wgpu_scene
+} // namespace at1::vulkan_scene

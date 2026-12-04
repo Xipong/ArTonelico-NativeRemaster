@@ -25,25 +25,19 @@ struct Recipe {
     scene_source::WorldDraw source;
 };
 
+At1HalSubmissionIndex last_submission{};
 void submit(At1HalEncoder encoder) {
     flush_world_parameters();
     const auto command=draw_trace::finish(encoder);
     need(command,"finish PC material frame");
-    need(at1HalSubmit(g_queue,1,&command)!=0,"submit PC material frame");
-    if(tail_trace::range().first)draw_trace::pending().submit(std::span(&command,1));
+    last_submission=at1HalSubmit(g_device,1,&command);
+    need(last_submission!=0,"submit PC material frame");
+    if(tail_trace::range().first)draw_trace::pending().submit(g_device,last_submission,std::span(&command,1));
     at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
     hw::scene_submitted();
 }
 void fence() {
-    std::atomic_int done{};
-    auto callback=AT1_HAL_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
-    callback.userdata1=&done;
-    callback.callback=[](At1HalQueueWorkDoneStatus status,At1HalStringView,void *data) {
-        *static_cast<std::atomic_int *>(data)=status==At1HalQueueWorkDoneStatus_Success?1:-1;
-    };
-    at1HalQueueOnSubmittedWorkDone(g_queue,callback);
-    while(!done)at1HalDevicePoll(g_device,true,nullptr);
-    need(done==1,"PC material queue completed");
+    need(last_submission && at1HalDevicePoll(g_device,true,&last_submission),"PC material submission completed");
 }
 void clear(At1HalEncoder encoder,live::Gen &target,unsigned color=background) {
     std::array<At1HalRenderPassColorAttachment,2> colors{
@@ -91,7 +85,7 @@ Pixels read(At1HalEncoder encoder,At1HalTexture color,At1HalTexture depth,
     return pixels;
 }
 void initialize(unsigned format,unsigned physical_w=width,unsigned physical_h=height,unsigned depth_format=0x31u) {
-    gpu::wait_idle();hw::scene_reset(true);hw::scene_motion_capture(false);
+    gpu::wait_idle();hw::scene_reset(true);
     hw::scene_extent(physical_w,physical_h,width,height);
     auto initial=gpu::state(0,format,width,height);
     initial.ctx[0].zbuf=std::uint64_t(depth_format&15u)<<24; // source-authored depth format
@@ -99,10 +93,8 @@ void initialize(unsigned format,unsigned physical_w=width,unsigned physical_h=he
     // Let the surface owner perform its cold initialization before the
     // fixture clears the known background for the measured source recipe.
     hw::scene_prepare();
-    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
-    if(const auto compute=hw::scene_encode(encoder,~0u,nullptr,nullptr)) {
-        at1HalComputePassEnd(compute);at1HalComputePassRelease(compute);
-    }
+    const auto encoder=at1HalBeginEncoding(g_device);
+    hw::scene_encode(encoder,~0u,nullptr);
     submit(encoder);
 }
 void publish(const Layer &layer) {
@@ -152,13 +144,33 @@ std::shared_ptr<const live::WorldInstance> queue(Recipe &recipe) {
     need(!live::LV.ops.empty() && live::LV.ops.back().world,"source receiver published a PC World draw");
     return live::LV.ops.back().world;
 }
-At1HalEncoder encode(bool clear_target=true,unsigned clear_color=background) {
+// Encoding the source now publishes World work, not pixels. An explicit
+// read through the production surface API orders rasterization, even when
+// the fixture observes indirect commands before submitting the encoder.
+void request_pc_readback() {
+    need(bool(hw::scene_read_surface(SC.gen->color_resource)),
+         "request materialization of the authored color/depth surface");
+}
+
+At1HalEncoder encode(bool clear_target=true,unsigned clear_color=background,bool resolve_pixels=true) {
+    if(resolve_pixels)request_pc_readback();
     hw::scene_prepare();
-    auto encoder=at1HalBeginEncoding(g_device,nullptr);
-    if(clear_target)clear(encoder,*SC.gen,clear_color);
-    if(const auto compute=hw::scene_encode(encoder,~0u,nullptr,nullptr)) {
-        at1HalComputePassEnd(compute);at1HalComputePassRelease(compute);
+    auto encoder=at1HalBeginEncoding(g_device);
+    if(clear_target) {
+        clear(encoder,*SC.gen,clear_color);
+        // Match the fixture's explicit attachment clear in the owner's
+        // composition. In particular don't replay the last test's World
+        // objects over this new background on the next read.
+        if(SC.gen->motion && SC.gen->motion->native && !SC.gen->motion->native->actions.empty()) {
+            LOp opening{};opening.picture_layout=SC.gen->motion->layout;
+            opening.motion_clear=std::array<std::uint8_t,4>{
+                std::uint8_t(clear_color),std::uint8_t(clear_color>>8),
+                std::uint8_t(clear_color>>16),std::uint8_t(clear_color>>24)};
+            motion_begin_native(*SC.gen,opening);
+            SC.gen->pending_visual.reset();SC.gen->visual_dirty=false;
+        }
     }
+    hw::scene_encode(encoder,~0u,nullptr);
     return encoder;
 }
 Pixels render(const std::vector<Recipe> &recipes) {
@@ -277,6 +289,31 @@ void run(const std::vector<Layer> &layers,unsigned format,const char *label,unsi
     initialize(format);std::vector<Recipe> recipes;
     for(unsigned i=0;i<layers.size();++i)recipes.push_back(recipe(layers[i],format,i+1));
     oracle(render(recipes),layers,format,label,tolerance);
+}
+
+void limited_device_pixels(bool indirect) {
+    initialize(PSMCT24);
+    Layer layer;layer.x=4;layer.y=4;layer.w=24;layer.h=24;layer.z=100;
+    layer.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5102ull;
+    layer.texels.fill(0x40735129u);layer.blend=Blend::over;
+    const auto shared=recipe(layer,PSMCT24,1);
+    std::vector<Recipe> recipes;
+    std::vector<Layer> expected;
+    for(unsigned i=0;i<4;++i) {
+        auto item=shared;
+        item.source.instance=i+1;
+        item.source.model[3]={float(i*6),0,i==2 ? -20.f : float(i*7),1};
+        auto placed=layer;placed.x+=item.source.model[3][0];placed.z+=item.source.model[3][2];
+        recipes.push_back(std::move(item));expected.push_back(placed);
+    }
+    world_raster_draws=world_indirect_calls=0;
+    measure_world=true;
+    const auto pixels=render(recipes);
+    measure_world=false;
+    oracle(pixels,expected,PSMCT24,"limited device preserves ordered textured color and depth",3);
+    need(world_raster_draws>0 && (world_indirect_calls>0)==indirect,
+         "World must use indirect draw commands only when the advertised capabilities suffice");
+    std::puts("PASS limited World device: startup, supported draw route, textured overlap and D32 depth match the independent oracle.");
 }
 
 #ifndef AT1_NATIVE_PC_ONLY
@@ -405,6 +442,50 @@ void indirect_pixels(bool counted) {
         counted ? "counted" : "fixed-length");
 }
 
+// A fixture authors its interpolation inputs explicitly. Only object/camera
+// coefficients cross these keys; a completed image is never a scene input.
+struct VisualFixturePhase {
+    std::int64_t offset_ns, span_ns; // dimensionless rational chosen by the oracle
+    double alpha() const { return double(offset_ns)/double(span_ns); }
+};
+constexpr std::int64_t visual_fixture_period=16'666'668;
+std::int64_t fixture_time(VisualFixturePhase phase) {
+    return phase.offset_ns*visual_fixture_period/phase.span_ns;
+}
+void fixture_curve(OwnedScene &scene,const OwnedScene &next) {
+    for(auto &action:scene.actions) {
+        auto *world=std::get_if<OwnedScene::World>(&action);
+        if(!world)continue;
+        const auto &a=world->object->source.object;
+        const auto match=std::find_if(next.actions.begin(),next.actions.end(),[&](const auto &candidate) {
+            const auto *other=std::get_if<OwnedScene::World>(&candidate);
+            return other && other->object->source.object.instance==a.instance &&
+                   other->object->source.object.lifetime==a.lifetime;
+        });
+        if(match==next.actions.end())continue;
+        auto node=std::make_shared<WorldInstance>(*world->object);
+        auto &draw=node->source.object;
+        const auto &b=std::get<OwnedScene::World>(*match).object->source.object;
+        constexpr scene_source::VisualTime left{1,0},right{1,visual_fixture_period};
+        visual_state::ObjectOwner object;
+        object.publish(a,left);
+        const auto curve=object.publish(b,right);
+        auto camera0=a.source.camera,camera1=b.source.camera;
+        camera0.time=left;camera1.time=right;
+        draw.visual=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
+            right,curve,{},std::make_shared<const visual_state::CameraCurve>(camera0,camera1,false)});
+        reset_world_preparation(*node);
+        world->object=std::move(node);
+    }
+    scene.geometry_current=false;
+}
+bool fixture_record(const OwnedScene &first,const OwnedScene &last,VisualFixturePhase phase,
+                    At1HalEncoder encoder,const ::at1::vulkan_scene::VisualTarget &target) {
+    auto authored=first;
+    fixture_curve(authored,last);
+    return authored.record_at(fixture_time(phase),encoder,target);
+}
+
 struct DrawSceneWitness {
     std::vector<Layer> layers;
     unsigned visible_objects{};
@@ -421,10 +502,10 @@ struct DrawSceneWitness {
                  <<" visible="<<visible<<'\n';
     }
 
-    void report(const char *route,unsigned frame,unsigned next,::at1::scene_motion::Sample sample,
+    void report(const char *route,unsigned frame,unsigned next,VisualFixturePhase sample,
                 unsigned submissions,const IndirectWork &work) const {
-        need(submissions>1 && work.direct_calls && work.api_calls && work.draws && work.instances,
-             "telemetry fixture needs multiple submissions with direct and executed indirect work");
+        need(submissions && work.direct_calls && work.api_calls && work.draws && work.instances,
+             "telemetry fixture needs a submission with direct and executed indirect work");
         std::cout<<"[draw-frame-witness] route="<<route<<" source="<<frame<<" next="<<next
                  <<" sample_offset="<<sample.offset_ns<<" sample_span="<<sample.span_ns
                  <<" submissions="<<submissions<<" source_objects="<<layers.size()<<" visible_objects="<<visible_objects
@@ -439,48 +520,59 @@ void draw_frame_telemetry(unsigned frame_id) {
     need(g_gpu.world_indirect,"telemetry fixture needs GPU indirect firstInstance");
     g_gpu.world_indirect_count=false;
     need(tail_trace::includes(frame_id),"source telemetry fixture needs a selected trace range");
-    draw_trace::begin_source(frame_id);
     DrawSceneWitness scene;
-    unsigned submissions=0;
-    IndirectWork work;
-    {
-        const draw_trace::Current trace(draw_trace::source_frame);
-        // Keep one authored frame open across separately encoded regions.
-        for(const unsigned origin:{4u,width/2+4u}) {
-            Layer layer;layer.x=origin;layer.y=8;layer.w=24;layer.h=24;
-            auto visible=recipe(layer,PSMCT24,100+origin);
-            visible.source.model=identity;
-            auto hidden=visible;
-            ++hidden.source.instance;
-            hidden.source.model[3][0]=2*width;
-            Layer leaf=layer;leaf.alpha_test=true;leaf.alpha_fail=1;
-            leaf.blend=Blend::over;leaf.compare=3;leaf.z=layer.z+10;
-            leaf.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5700ull;
-            leaf.texels={0x302060a0u,0x602060a0u,0x302060a0u,0x602060a0u};
-            auto coverage=recipe(leaf,PSMCT24,200+origin);
-            for(auto *item:{&visible,&hidden,&coverage}) {
-                item->source.frame=frame_id;
-                scene.add(*item);
-                queue(*item);
-            }
-            const auto part=verify_indirect(scene.layers,submissions==0);
-            work.draws+=part.draws;
-            work.instances+=part.instances;
-            work.direct_calls+=part.direct_calls;
-            work.api_calls+=part.api_calls;
-            work.backend_calls+=part.backend_calls;
-            ++submissions;
+    bool first=true;
+    for(const unsigned origin:{4u,width/2+4u}) {
+        Layer layer;layer.x=origin;layer.y=8;layer.w=24;layer.h=24;
+        auto visible=recipe(layer,PSMCT24,100+origin);
+        visible.source.model=identity;
+        auto hidden=visible;
+        ++hidden.source.instance;
+        hidden.source.model[3][0]=2*width;
+        Layer leaf=layer;leaf.alpha_test=true;leaf.alpha_fail=1;
+        leaf.blend=Blend::over;leaf.compare=3;leaf.z=layer.z+10;
+        leaf.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5700ull;
+        leaf.texels={0x302060a0u,0x602060a0u,0x302060a0u,0x602060a0u};
+        auto coverage=recipe(leaf,PSMCT24,200+origin);
+        for(auto *item:{&visible,&hidden,&coverage}) {
+            item->source.frame=frame_id;
+            scene.add(*item);
+            queue(*item);
         }
+        // Both independently encoded source regions feed a single
+        // visual recording; neither submits a speculative raster pass.
+        submit(encode(first,background,false));
+        first=false;
     }
-    draw_trace::seal_source(frame_id);
+    const auto selected=hw::scene_picture({fixture_color,width,height,frame_id},true);
+    need(selected.width==width && selected.height==height,"select the authored telemetry picture");
+    const auto source=hw::scene_seal_texture();
+    need(bool(source),"seal the authored telemetry picture");
+    submit(encode(false,background,false));
+    const auto layout=authored_scene::layout.load();
+    constexpr std::int64_t time=0;
+    const auto visual=hw::take_visual_scene(frame_id,layout,time);
+    need(visual && visual->scene,"consume the sealed visual telemetry publication");
+    const auto output=make_gen(width,height,width,height);
+    const auto target=::at1::vulkan_scene::VisualTarget::retain({layout,width,height},output->id,
+        output->color,output->depth,0xffffffu);
+    need(bool(target),"retain telemetry output target");
+    const auto encoder=at1HalBeginEncoding(g_device);
+    std::vector<IndirectCall> calls;
+    capture_indirect_calls=&calls;
+    world_raster_draws=0;measure_world=true;
+    const auto recorded=visual->scene->record_at(time,encoder,*target);
+    measure_world=false;capture_indirect_calls=nullptr;
+    need(recorded,"record the published original on the visual renderer");
+    const auto work=verify_indirect_commands(calls,std::span(&encoder,1),target->color(),target->depth(),scene.layers);
     fence();
-    scene.report("source",frame_id,0,{0,0},submissions,work);
+    scene.report("visual",frame_id,0,{time,0},1,work);
 }
 
 void draw_sample_telemetry(unsigned frame_id) {
     initialize(PSMCT24);
     need(g_gpu.world_indirect,"sample telemetry fixture needs GPU indirect firstInstance");
-    hw::scene_motion_capture(true);
+
     Layer tile;tile.x=3;tile.y=4;tile.w=4;tile.h=4;tile.color=0x808a4736u;
     auto base=recipe(tile,PSMCT24,100);
     auto textured_tile=tile;
@@ -492,7 +584,7 @@ void draw_sample_telemetry(unsigned frame_id) {
     leaf.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5701ull;
     leaf.texels={0x302060a0u,0x602060a0u,0x302060a0u,0x602060a0u};
     constexpr unsigned before=0,after=4;
-    constexpr ::at1::scene_motion::Sample phase{1,2};
+    constexpr VisualFixturePhase phase{1,2};
     const auto distance=std::lerp(float(before),float(after),float(phase.offset_ns)/float(phase.span_ns));
     std::vector<Recipe> recipes;
     DrawSceneWitness scene;
@@ -520,40 +612,35 @@ void draw_sample_telemetry(unsigned frame_id) {
     motion_begin_native(*staging,opening);
     auto &left=*staging->motion->native;left.picture=frame_id;
     auto right=left;right.picture=frame_id+1;
-    right.identity=std::make_shared<const unsigned>(0);
     need(tail_trace::includes(left.picture) || tail_trace::includes(right.picture),
          "sample telemetry fixture needs a selected trace range");
-    const auto publish_turn=[&](OrderedSceneFrame &turn,unsigned shift) {
+    const auto publish_turn=[&](OwnedScene &turn,unsigned shift) {
         for(auto item:recipes) {
             item.source.frame=turn.picture;
             item.source.source.camera.sample=turn.picture;
             item.source.model[3][0]+=shift;
             const auto node=queue(item);
-            turn.world_nodes.emplace(OrderedSceneFrame::WorldKey{item.source.lifetime,item.source.instance},node);
+
             turn.actions.emplace_back(node);
         }
         submit(encode());
     };
     publish_turn(left,before);publish_turn(right,after);
 
-    const auto target=::at1::wgpu_scene::HeldSceneTarget::retain({0x504357,width,height},0x504357,
+    const auto target=::at1::vulkan_scene::VisualTarget::retain({0x504357,width,height},0x504357,
         staging->color,staging->depth,0xffffffu);
     need(bool(target),"retain telemetry sample target");
-    const auto preparation=at1HalBeginEncoding(g_device,nullptr);
-    need(left.prepare_pair(right,preparation),"prepare telemetry sample pair");
-    submit(preparation);
-
-    const std::array encoders{at1HalBeginEncoding(g_device,nullptr),at1HalBeginEncoding(g_device,nullptr)};
+    fixture_curve(left,right);
+    const auto encoder=at1HalBeginEncoding(g_device);
     std::vector<IndirectCall> calls;
     capture_indirect_calls=&calls;
     world_raster_draws=0;measure_world=true;
-    const auto chunks=left.record_ordered(right,phase,encoders,*target);
+    const auto recorded=left.record_at(fixture_time(phase),encoder,*target);
     measure_world=false;capture_indirect_calls=nullptr;
-    need(chunks>1 && chunks<=encoders.size(),"telemetry fixture configured multiple submitted sample encoders");
-    const auto submitted=std::span(encoders).first(chunks);
-    const auto work=verify_indirect_commands(calls,submitted,target->color(),target->depth(),scene.layers);
+    need(recorded,"record one authored visual scene");
+    const auto work=verify_indirect_commands(calls,std::span(&encoder,1),target->color(),target->depth(),scene.layers);
     fence();
-    scene.report("sample",left.picture,right.picture,phase,chunks,work);
+    scene.report("visual",left.picture,0,{fixture_time(phase),0},1,work);
 }
 
 // Every publication has its own geometry. Nonzero local/vertex offsets,
@@ -566,7 +653,7 @@ void start_world_capture(unsigned layout) {
     motion_begin_native(*SC.gen,opening);
 }
 
-std::unique_ptr<OrderedSceneFrame> take_world_capture(unsigned picture) {
+std::shared_ptr<OwnedScene> take_world_capture(unsigned picture) {
     need(SC.gen->motion && SC.gen->motion->native,"source encoder retained the original World frame");
     auto frame=std::move(SC.gen->motion->native);
     frame->picture=picture;
@@ -575,7 +662,7 @@ std::unique_ptr<OrderedSceneFrame> take_world_capture(unsigned picture) {
 
 void pooled_geometry_pixels() {
     initialize(PSMCT24);
-    hw::scene_motion_capture(true);
+
     constexpr unsigned picture_layout=0x50434d;
     start_world_capture(picture_layout);
 
@@ -641,7 +728,7 @@ void pooled_geometry_pixels() {
     }
     oracle(read(encode(),SC.gen->color,SC.gen->depth),expected,PSMCT24,"resident World geometry topologies");
     const auto frame=take_world_capture(first.source.frame);
-    hw::scene_motion_capture(false);
+
 
     // Repeated publications put memory pressure on the original asset key
     // while the captured source frame retains its original geometry.
@@ -663,12 +750,11 @@ void pooled_geometry_pixels() {
     hw::scene_world_retire_range(first_resource,topologies.size());
 
     const auto staging=make_gen(width,height,width,height);
-    const auto target=::at1::wgpu_scene::HeldSceneTarget::retain({picture_layout,width,height},picture_layout,
+    const auto target=::at1::vulkan_scene::VisualTarget::retain({picture_layout,width,height},picture_layout,
         staging->color,staging->depth,0xffffffu);
     need(bool(target),"retain World geometry replay target");
-    const auto sample=at1HalBeginEncoding(g_device,nullptr);
-    need(frame->prepare_pair(*frame,sample),"prepare captured World geometry");
-    need(frame->record_sample(*frame,{1,2},sample,*target),"sample captured World geometry");
+    const auto sample=at1HalBeginEncoding(g_device);
+    need(frame->record_at(0,sample,*target),"sample captured World geometry");
     oracle(read(sample,target->color(),target->depth()),expected,PSMCT24,
         "captured World geometry survives source revisions and owner retirement");
     std::puts("PASS World triangle, strip, fan, rectangle, point and line color/depth survive resource retirement.");
@@ -851,13 +937,13 @@ void check_map_feedback_target_changes(Recipe item,const Pixels &original) {
     initialize_fixture_target(item.state);
     submit(encode(false));
     need(SC.gen->depth_owner!=previous_depth,"rebinding a Z resource uses a separate owner");
-    const auto seed=read(at1HalBeginEncoding(g_device,nullptr),SC.gen->color,
+    const auto seed=read(at1HalBeginEncoding(g_device),SC.gen->color,
         SC.gen->depth,width,height,SC.gen->depth_owner->integer);
     const auto new_depth=next_triangle(300);
     need(new_depth.color[at]==blend(seed.color[at]) && new_depth.exact[at]==300 && new_depth.depth[at]==300*depth_unit,
          "feedback uses the replacement integer Z rather than the old plane with depth 500");
 
-    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    const auto encoder=at1HalBeginEncoding(g_device);
     const auto previous=read(encoder,held.color,previous_depth->texture,width,height,previous_depth->integer);
     need(previous.color==original.color && previous.exact==current.exact && previous.depth==current.depth,
          "held color and retired depth retain their last written pixels");
@@ -874,7 +960,6 @@ void map_ordered_feedback() {
         {0xd304d020u,425}, // later primitive at equal Z
     };
     const auto interlock=g_gpu.map_ordered_pipeline;
-    const bool coalesce=ps2::os::env("AT1_VULKAN_MAP_PASS_COALESCE_QA")=="1";
     need(at1HalDeviceHasOrderedFragmentInterlock(g_device) && interlock,
          "map feedback fixture requires Vulkan ordered fragment support");
     for (const bool paletted:{false,true})
@@ -934,22 +1019,21 @@ void map_ordered_feedback() {
                 ++item.source.resource;
                 ++item.source.instance;
             }
+            request_pc_readback();
             hw::scene_prepare();
-            const auto enc=at1HalBeginEncoding(g_device,nullptr);
+            const auto enc=at1HalBeginEncoding(g_device);
             clear(enc,*SC.gen);
             // Model a target whose current integer plane cannot be replaced
             // by a hardware D32 compare in the ordinary effect path.
             SC.gen->depth_owner->exact_float_view=false;
             world_color_copies=world_depth_copies=world_map_passes=0;
             measure_world=true;
-            if (const auto compute=hw::scene_encode(enc,~0u,nullptr,nullptr)) {
-                at1HalComputePassEnd(compute);at1HalComputePassRelease(compute);
-            }
+            hw::scene_encode(enc,~0u,nullptr);
             measure_world=false;
             if (ordered) {
                 need(!world_color_copies && !world_depth_copies,
                      "modeled ordered feedback requires no pre-draw snapshots");
-                need(world_map_passes==(series && coalesce ? 2u : meshes),
+                need(world_map_passes==(series ? 2u : meshes),
                      "only consecutive interlock meshes share the ordered pass");
             }
             else need(world_color_copies && world_depth_copies,
@@ -1253,13 +1337,14 @@ void hip_snapshot_bounds() {
          baseline.color[rejected]!=without_model.color[rejected] && baseline.color[occluded]==without_model.color[occluded],
          "fixture exercises overbright RGB, conditional depth and a nearer occluder");
     constexpr auto bytes=2ull*width*height*4;
-    need(full==std::array<std::uint64_t,2>{bytes,bytes},"fixture baseline copies two full-frame RGB and raw Z frontiers");
+    need(full==std::array<std::uint64_t,2>{bytes,0},
+         "fixture baseline copies two RGB frontiers and compares certified depth in its attachment");
     auto hip=model;
     hip.source.instance=101;hip.source.resource=(1ull<<63)|101;
     const auto [candidate,bounded]=render_model(hip);
     need(depth_equal(candidate,baseline),"HiP snapshot ROI retains exact RGBA8 and D32 at overlap and alpha edges");
-    need(bounded[0]>0 && bounded[0]<full[0]/4 && bounded[1]==bounded[0],
-        "shared-edge triangle pair uses one bounded copy per plane");
+    need(bounded[0]>0 && bounded[0]<full[0]/4 && !bounded[1],
+        "shared-edge triangle pair uses one bounded RGB copy and no redundant raw depth copy");
 
     // Identical screen coverage is not a shared-edge separation proof:
     // the second translucent primitive must see the first primitive's RGB/Z.
@@ -1272,8 +1357,8 @@ void hip_snapshot_bounds() {
     const auto [overlap_baseline,overlap_full]=render_model(overlap_model);
     const auto [overlap_candidate,overlap_copy]=render_model(overlap_hip);
     need(depth_equal(overlap_candidate,overlap_baseline) && overlap_full==full &&
-         overlap_copy[0]==2*bounded[0] && overlap_copy[1]==overlap_copy[0],
-        "overlapping triangles retain separate ordered RGB and raw Z frontiers");
+         overlap_copy[0]==2*bounded[0] && !overlap_copy[1],
+        "overlapping triangles retain separate ordered RGB frontiers and the live depth attachment");
 
     // The packed strip expands to the same two triangles; its shared source
     // indices also exercise the rolling projection cache.
@@ -1315,7 +1400,8 @@ void hip_snapshot_bounds() {
     const auto [pole_candidate,pole_copy]=render_model(hip);
     need(depth_equal(pole_candidate,pole_baseline) && pole_copy==pole_full && pole_full==full,
         "an unproved clip W retains the full snapshots and exact planes");
-    std::cout<<"PASS HiP primitive snapshots exact RGBA8 and D32; bytes per plane "<<full[0]<<" -> "<<bounded[0]<<'\n';
+    std::cout<<"PASS HiP primitive snapshots exact RGBA8 and D32; RGB copy bytes "<<full[0]<<" -> "<<bounded[0]
+        <<", certified depth copy bytes=0\n";
 }
 
 void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physical_h) {
@@ -1369,14 +1455,12 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
          baseline.color[blocked]==without_sprite.color[blocked],
          "fixture exercises both color outcomes and an occluded overlap");
 
-    const auto *enabled=std::getenv("AT1_QMAP_RASTER_DEPTH_QA");
-    const unsigned expected=enabled && std::string_view(enabled)=="1" ? 2 : 0;
     for (const unsigned kind:{0u,2u,4u}) {
         sprite.source.instance+=1;
         sprite.source.resource=scene_source::field_qmap_resource|(std::uint64_t(kind)<<48)|100u;
         const auto count=pc_qmap_raster_draws;
         need(compare(draw(&sprite),baseline),"Qmap raster and exported depth must match RGBA8 and D32 bitwise");
-        need(pc_qmap_raster_draws-count==expected,"verified both Qmap coverage draws use the selected route");
+        need(pc_qmap_raster_draws-count==2,"both certified Qmap coverage draws use native raster depth");
     }
 
     auto &projection=sprite.source.source.camera.projection;
@@ -1388,8 +1472,8 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
     need(pc_qmap_raster_draws==count,"a rectangle crossing W=0 retains fragment depth");
     g_gpu.world_indirect=indirect;
     pc_track_materials=tracking;
-    std::cout<<"PASS Qmap kinds 0/2/4, two coverage draws per sprite, bitwise RGBA8/D32, near-plane exclusion; raster="
-             <<expected<<" dual="<<(format==PSMCT32)<<" extent="<<physical_w<<"x"<<physical_h<<'\n';
+    std::cout<<"PASS Qmap kinds 0/2/4, two coverage draws per sprite, bitwise RGBA8/D32, near-plane exclusion; dual="
+             <<(format==PSMCT32)<<" extent="<<physical_w<<"x"<<physical_h<<'\n';
 }
 
 void qmap_raster_depth() {
@@ -1626,16 +1710,14 @@ void texture_motion() {
         background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
     motion_begin_native(*staging,opening);
     auto &frame=*staging->motion->native;frame.picture=1;
-    const OrderedSceneFrame::WorldKey key{recipe0.source.lifetime,recipe0.source.instance};
-    frame.world_nodes.emplace(key,left);frame.actions.emplace_back(left);
-    auto next=frame;next.identity=std::make_shared<const unsigned>(0);next.picture=2;next.world_nodes.at(key)=right;
-    const auto output=::at1::wgpu_scene::HeldSceneTarget::retain({0x50434d,width,height},0x50434d,
+    frame.actions={OwnedScene::World{left}};
+    auto next=frame;next.picture=2;next.actions={OwnedScene::World{right}};
+    const auto output=::at1::vulkan_scene::VisualTarget::retain({0x50434d,width,height},0x50434d,
         staging->color,staging->depth,0xffffffu);
     need(bool(output),"retain PC material motion target");
-    const auto sample=[&](::at1::scene_motion::Sample phase) {
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
-        need(frame.prepare_pair(next,encoder),"prepare PC material camera pair");
-        need(frame.record_sample(next,phase,encoder,*output),"sample PC material camera pair");
+    const auto sample=[&](VisualFixturePhase phase) {
+        const auto encoder=at1HalBeginEncoding(g_device);
+        need(fixture_record(frame,next,phase,encoder,*output),"sample the authored PC material camera channel");
         return read(encoder,output->color(),output->depth());
     };
     const auto midpoint=sample({1,2});oracle(midpoint,std::span(&layer,1),PSMCT32,"camera midpoint",1,6);
@@ -1699,12 +1781,7 @@ void texture_motion() {
     need(advanced_pixels.color!=original_pixels.color && advanced_pixels.depth==original_pixels.depth,
          "switching a stationary atlas phase changes RGBA and preserves depth");
 
-    const OrderedSceneFrame::WorldKey atlas_key{stationary.source.lifetime,stationary.source.instance};
-    auto before=frame;before.identity=std::make_shared<const unsigned>(0);
-    before.world_nodes={{atlas_key,original}};before.actions={original};
-    auto after=before;after.identity=std::make_shared<const unsigned>(0);++after.picture;
-    after.world_nodes.at(atlas_key)=advanced;after.actions={advanced};
-    need(!before.moves_to(after),"a stationary atlas phase switch requested an interpolated frame");
+    auto after=frame;after.actions={OwnedScene::World{advanced}};
 
     // Translate the instance by four pixels as its UVs return to the original
     // phase. Interior poses keep the advanced UVs while the placement moves.
@@ -1716,9 +1793,7 @@ void texture_motion() {
     ++stationary.source.frame;
     const auto [returned,returned_texture,returned_pixels]=endpoint();
     oracle(returned_pixels,std::span(&atlas,1),PSMCT32,"original atlas phase at the moved endpoint",0,travel);
-    auto moved=after;moved.identity=std::make_shared<const unsigned>(0);++moved.picture;
-    moved.world_nodes.at(atlas_key)=returned;moved.actions={returned};
-    need(after.moves_to(moved),"a moving atlas phase switch lost the instance translation");
+    auto moved=after;++moved.picture;moved.actions={OwnedScene::World{returned}};
 
     auto replacement=atlas;
     replacement.texels.fill(0x80751943u);
@@ -1729,16 +1804,15 @@ void texture_motion() {
     oracle(read(encode(false),SC.gen->color,SC.gen->depth),std::span(&replacement,1),
            PSMCT32,"replacement atlas at the moved endpoint",0,travel);
 
-    for(const auto weight:{::at1::scene_motion::Sample{1,2},{3,4}}) {
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
-        need(after.prepare_pair(moved,encoder),"prepare moving atlas pair");
-        need(after.record_sample(moved,weight,encoder,*output),"record moving atlas sample");
+    for(const auto weight:{VisualFixturePhase{1,2},{3,4}}) {
+        const auto encoder=at1HalBeginEncoding(g_device);
+        need(fixture_record(after,moved,weight,encoder,*output),"record moving atlas sample");
         const auto pixels=read(encoder,output->color(),output->depth());
         oracle(pixels,std::span(&advanced_atlas,1),PSMCT32,"moving sample keeps the left atlas phase",
                0,travel*float(weight.alpha()));
     }
     const auto verify_source=[&](const SceneTexture &texture,const Pixels &expected) {
-        const auto pixels=read(at1HalBeginEncoding(g_device,nullptr),texture.color,output->depth());
+        const auto pixels=read(at1HalBeginEncoding(g_device),texture.color,output->depth());
         need(pixels.color==expected.color,"new atlas publication changed retained original RGBA");
     };
     verify_source(original_texture,original_pixels);

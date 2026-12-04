@@ -17,6 +17,7 @@ void slow_st8(unsigned,std::uint8_t){throw std::runtime_error("unexpected slow w
 void slow_st64(unsigned,std::uint64_t){throw std::runtime_error("unexpected slow write");}
 void slow_st128(unsigned,const Reg128&){throw std::runtime_error("unexpected slow write");}
 unsigned calls=0,pause_at=0;std::uint64_t source_frame=100;
+std::uint64_t now(){return source_frame*(kEeClock/60);}
 std::uint64_t frame_number(){return source_frame;}
 void callee(Cpu &c,unsigned address){
     // Controlled downstream draw: tests the real outer wrapper and read-only

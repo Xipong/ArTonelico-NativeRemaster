@@ -157,12 +157,12 @@ int main() {
         check(page::host_take(request)&&request.command==command&&request.step==step);
     };
     const auto reply=[&]{check(page::host_complete(request,host,true));update();write_page();};
-    for(auto [row,command]:std::array<std::pair<unsigned,C>,4>{{{1,C::fullscreen},{2,C::render_percent},{3,C::fps},{4,C::interpolation_hz}}}){
+    for(auto [row,command]:std::array<std::pair<unsigned,C>,3>{{{1,C::fullscreen},{2,C::render_percent},{3,C::fps}}}){
         request_row(row,command);reply();
     }
     // A semantic page change invalidates the shown surface. Its pending reply
     // must not replay the click or grant the new page keyboard ownership.
-    request_row(6,C::basic);
+    request_row(5,C::basic);
     host.advanced=host.audio=false;host.packs_available=true;
     page::host_publish(host);check(!page::pointer_live());reply();
     check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
@@ -184,16 +184,16 @@ int main() {
     request_row(4,C::basic);host.audio=false;reply();
     request_row(0,C::display);host.advanced=host.audio=true;reply();
     // Real Apply and Back follow the same native host transaction, not raw pad RAM.
-    draw();seal();click(5);update();check(page::host_take(request)&&request.command==page::Command::apply);
+    draw();seal();click(4);update();check(page::host_take(request)&&request.command==page::Command::apply);
     check(page::host_complete(request,host,true));update();
     // Wheel steps use the same displayed settings row, never Apply or Back.
-    for(unsigned row=0;row<7;++row)for(int step:{-1,1}){
+    for(unsigned row=0;row<at1::pc_settings::layout(host).count;++row)for(int step:{-1,1}){
         draw();seal();const auto &r=page::pointer_shown.bounds[row];
         const int x=int(std::int64_t(r[0]+r[2])*65536/(2*pu*640));
         const int y=int(std::int64_t(r[1]+r[3])*65536/(2*pu*448));
         check(transport.wheel(ps2::pc_frame,x,y,step).owned);
         check(transport.wheel(ps2::pc_frame,x,y,step).owned); // queue duplicate, consume one
-        update();const bool changed=page::host_take(request);check(changed==(row<5));
+        update();const bool changed=page::host_take(request);check(changed==(row<4));
         if(changed){check(request.step==step);check(page::host_complete(request,host,true));update();}
         update();check(!page::host_take(request));
     }
@@ -333,7 +333,7 @@ int main() {
     check(page::host_complete(request,host,true));update();
     // Header/note and between-row pixels cannot invent a command.
     draw();seal();transport.click(ps2::pc_frame,30000,9000,false);update();check(!page::host_take(request));
-    click(6,true);update();check(page::host_take(request)&&request.command==page::Command::basic);
+    click(5,true);update();check(page::host_take(request)&&request.command==page::Command::basic);
     host.advanced=host.audio=false;reply();
     draw();seal();click(at1::pc_settings::layout(host).count-1,true);update();
     check(page::host_take(request)&&request.command==page::Command::cancel);

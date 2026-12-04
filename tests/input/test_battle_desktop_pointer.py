@@ -117,7 +117,7 @@ std::uint64_t post_picture(bool source_matches=true,unsigned playout_ticks=0){
 }
 bool present_result(std::uint64_t picture,bool success,bool viewport_matches=true,unsigned playout_ticks=0){
  bool ok=false;std::thread render([&]{
-  if(success)transport.shown_scene(0,picture,false,{},viewport_matches?playout_ticks:0);
+  if(success)transport.shown_scene(0,picture,{},{},viewport_matches?playout_ticks:0);
   ok=co.on_frame_presented(picture,success,viewport_matches);
  });render.join();
  return ok;
@@ -413,16 +413,16 @@ int main(int argc,char **argv){try{
  battle_picture_retirement_proof();
  birth();present();render_sword(130);
  const auto next=post_picture();
- transport.shown_scene(0,next,false,{});
+ transport.shown_scene(0,next,{},{});
  click(440);before=dispatch_count;accept();
  check(dispatch_count==before,"click outran collection's matching ACK");
  check(present_result(next,true),"matching ACK after click");
  co.frame_boundary(ram());accept();
  check(dispatch_count==before+1&&ld16(A+598)==0,"click lost its exact shown source before EE drained the ACK");
  birth();present();
- transport.shown_optional_scene(0,tick,true,{},tick+1);
+ transport.shown_scene(0,tick,{},{},tick+1);
  click();before=dispatch_count;accept();
- check(dispatch_count==before,"a mixed battle image used the old icon hit map");
+ check(dispatch_count==before+1,"a repeated visual output lost its source-owned icon hit map");
  birth();present();click();transport.publish_environment({true,false,false,7});before=dispatch_count;accept();check(dispatch_count==before,"focus loss retained click");
  transport.publish_environment({true,true,false,7});birth();const auto old=co.battle_binding().generation;
  c={};c.r[19].w[0]=B;c.r[18].w[0]=A;c.r[29].w[0]=SP-48;bp::notify(c,bp::Seam::command_ready);
@@ -545,7 +545,7 @@ int main(int argc,char **argv){try{
  desktop_input::PointerCommand command{};check(transport.take(tick,999,command)&&command.frame==tick&&command.presented_frame==tick-1,"transport clocks conflated");
  // The renderer can intentionally display an original three ticks after
  // collection. Credit belongs to that exact shown source, not the mouse event.
- constexpr unsigned delay=::at1::scene_motion::max_motion_playout_ticks;
+ constexpr unsigned delay=1u;
  for(unsigned event_age:{0u,2u,3u}){
   birth();render_sword();submit(true,true,true,delay);
   check(click().generation!=0,"shown delayed original did not publish sword hit");

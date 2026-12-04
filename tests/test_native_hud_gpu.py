@@ -1,7 +1,7 @@
 """Execute the production HUD draw adapter with real GS/material consumers.
 
 Only queue retirement and window Canvas submission are controlled boundaries.
-No original game producer, raster, WGPU presentation or visual acceptance is
+No original game producer, raster, Vulkan presentation or visual acceptance is
 claimed. The separate source/transport and shader/readback fixtures cover those
 boundaries. AT1_HUD_SOURCE_ROOT allows an integration worktree to supply the
 production files while this test itself remains in an isolated checkout.

@@ -33,7 +33,7 @@ struct PointerCommand {
     std::uint64_t presented_frame{}; // immutable clicked image; frame above stays event clock
     std::uint64_t gesture{};
     std::uint32_t target{};
-    std::uint64_t world_left_frame{}; // left original of a mixed picture, if any
+    VisualCamera visual_camera{}; // exact matrix used by the successfully displayed world
 };
 struct PointerResult { bool owned{}; std::uint16_t buttons{}; std::uint64_t generation{}; };
 struct HostEnvironment {
@@ -43,8 +43,8 @@ struct HostEnvironment {
     int client_width{}, client_height{}, drawable_width{}, drawable_height{};
 };
 
-// Host action-queue envelope. PointerCommand remains the unchanged source
-// consumer ABI; the envelope carries the lease needed across deferred dispatch.
+// Host action-queue envelope, including the displayed camera value across
+// deferred dispatch. Source and host consumers are rebuilt together.
 struct PointerDispatch {
     PointerCommand command{};
     std::uint64_t epoch{}, viewport_revision{}, drag_owner{};

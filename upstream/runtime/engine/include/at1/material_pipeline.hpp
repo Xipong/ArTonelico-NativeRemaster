@@ -7,7 +7,7 @@
 #include <optional>
 #include <at1/hal.h>
 
-namespace at1::wgpu_scene {
+namespace at1::vulkan_scene {
 
 enum class Paint : unsigned { solid, source_over, additive, modulated_add_rgb, subtractive_rgb,
     coverage_source_over_rgb, source_over_replace_alpha, nonzero_source_over_rgb,
@@ -22,7 +22,6 @@ constexpr bool samples_surface(Paint paint) noexcept {
     return reads_backdrop(paint) || paint==Paint::surface_source_over || paint==Paint::surface_additive;
 }
 enum class NearDepth { small, large };
-enum class Interpolation { disabled, enabled };
 // Values shared with the Painter's fragment shader.
 enum class AlphaCompare : std::uint8_t {
     always=0, never=1, less=2, less_equal=3, equal=4, greater_equal=5, greater=6, not_equal=7,
@@ -69,13 +68,12 @@ public:
     ~MaterialPipeline();
     MaterialPipeline(const MaterialPipeline &) = delete;
     MaterialPipeline &operator=(const MaterialPipeline &) = delete;
-    bool init(At1HalDevice, NearDepth, Interpolation);
+    bool init(At1HalDevice, NearDepth);
     void reset();
     bool ready() const noexcept { return materials_ != nullptr; }
-    bool supports_interpolation() const noexcept { return interpolated_[0][0] != nullptr; }
-    At1HalBindGroup create_material(At1HalDevice, At1HalTextureView, bool linear) const;
-    At1HalRenderPipeline select(Paint, const MaterialPolicy &, bool interpolated,bool sprite=false,bool paired_depth=false) const noexcept;
-    At1HalBindGroup create_sprite(At1HalDevice,At1HalBuffer,std::uint64_t bytes) const;
+    At1HalDescriptorSet create_material(At1HalDevice, At1HalTextureView, bool linear) const;
+    At1HalRenderPipeline select(Paint, const MaterialPolicy &, bool sprite=false,bool paired_depth=false) const noexcept;
+    At1HalDescriptorSet create_sprite(At1HalDevice,At1HalBuffer,std::uint64_t bytes) const;
     double clear_depth() const noexcept { return depth_ == NearDepth::large ? 0.0 : 1.0; }
     static constexpr std::uint32_t packed_policy(const MaterialPolicy &policy) noexcept {
         return (std::uint32_t(policy.rgb_weight) << 11u) |
@@ -86,11 +84,11 @@ public:
 
 private:
     using Pipelines = std::array<std::array<At1HalRenderPipeline,2>,static_cast<unsigned>(Paint::count)>;
-    At1HalBindGroupLayout materials_{},sprites_{};
+    At1HalDescriptorSetLayout materials_{},sprites_{};
     NearDepth depth_ = NearDepth::small;
     std::array<At1HalSampler,2> samplers_{};
-    Pipelines pipelines_{}, interpolated_{},sprite_pipelines_{};
+    Pipelines pipelines_{},sprite_pipelines_{};
     std::array<std::array<At1HalRenderPipeline,2>,2> paired_source_over_{}; // vertex stream or resident sprite
 };
 
-} // namespace at1::wgpu_scene
+} // namespace at1::vulkan_scene

@@ -156,7 +156,7 @@ void compare(const Cpu &start,bool cached,unsigned depth=0) {
     check(projections-before==unsigned(!cached && depth<kMaxDepth),"incorrect source projection reuse");
 }
 
-void run() {
+void exercise_field_projection() {
     using projection=at1_qmap_atlas::FieldRegistryProjection;
     copy_to_ram(projection::call_pc,caller_code.data(),caller_code.size());
     copy_to_ram(projection::target_pc,projector_code.data(),projector_code.size());
@@ -513,7 +513,7 @@ void check_room_appearance() {
 }
 
 int main() {
-    run();
+    exercise_field_projection();
     check_room_membership();
     check_room_appearance();
     std::puts("retail Qmap field anchor projection: 512 rooms, changing layer/camera, unwind and RAM proof PASS");

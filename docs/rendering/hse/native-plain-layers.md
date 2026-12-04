@@ -6,7 +6,7 @@
 продолжает исполняться. `effect_plain_recipe.hpp` получает собственные
 значения effect/actor, исходную HSE-позу, аренды TIM и матрицу камеры.
 Результат — обычный `effect_author::Group`: поколения поверхностей,
-геометрия, материалы и порядок проходов. WGPU renderer не получает mode ID.
+геометрия, материалы и порядок проходов. Vulkan renderer не получает mode ID.
 
 Принятая группа заменяет свой source graphics участок целиком. Для остальных
 допустимых состояний те же исходные авторы передают явные нативные поверхности
@@ -92,7 +92,7 @@ CPU и не подставляет host `sin/cos`. Проверка всего �
 сопоставляет бинарные значения с исходными retail-функциями.
 
 Неизвестный ресурс, неполная поза, неподдержанное смешивание/окно палитры,
-неподтверждённая камера или отказ WGPU отклоняют группу целиком до cutover.
+неподтверждённая камера или отказ Vulkan отклоняют группу целиком до cutover.
 Проверки материалов находятся у source adapter; backend получает только
 явные операции нативного графа.
 
@@ -100,8 +100,8 @@ CPU и не подставляет host `sin/cos`. Проверка всего �
 
 Три точки direct dispatch и layered author имеют собственные completion
 boundaries. Принятый автор отдаёт локальные quad/strip meshes и параметры
-камеры/позы общему renderer; projection и raster выполняет GPU. Обычная и
-промежуточная выборки используют одну сетку. `WorldMaterial` сохраняет
+камеры/позы общему renderer; projection и raster выполняет GPU. Выборки
+на разных игровых временах используют одну сетку. `WorldMaterial` сохраняет
 унаследованные параметры без повторной записи вершин. Прямые source shapes
 содержат собственные color/UV/fog и стиль рисования; фиктивной записи
 последней вершины в общее состояние нет.
@@ -134,10 +134,10 @@ python -B tests/run_portable.py --compiler clang++ --aot \
   --suite test_effect_surface_source.py --suite test_effect_graph_state.py \
   --output "$results"
 
-# С AT1_ELF, AT1_SYSTEM_MENU_GENERATED, AT1_LINUX_WGPU_ROOT и Vulkan:
-python -m pytest -q tests/rendering/effects/test_effect_plain_family_wgpu.py \
-  tests/rendering/effects/test_surface_compositor_wgpu.py tests/rendering/effects/test_effect_renderer_wgpu.py \
-  tests/rendering/effects/test_effect_wave_family_wgpu.py
+# С AT1_ELF, AT1_SYSTEM_MENU_GENERATED, AT1_LINUX_VULKAN_ROOT и Vulkan:
+python -m pytest -q tests/rendering/effects/test_effect_plain_family_vulkan.py \
+  tests/rendering/effects/test_surface_compositor_vulkan.py tests/rendering/effects/test_effect_renderer_vulkan.py \
+  tests/rendering/effects/test_effect_wave_family_vulkan.py
 ```
 
 CPU differential в `tests/rendering/effects/test_effect_recipe.py` исполняет

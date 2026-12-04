@@ -192,6 +192,34 @@ int main() {
     assert(menu.snapshot(Metric::new_image_present_gap).samples == 2);
     assert(menu.snapshot(Metric::new_image_present_gap).worst[0].duration() == 198ms);
 
+    // Render time, changed visual inputs and Present are independent clocks.
+    // A static scene rendered at 250 Hz is not 250 new visual states per second.
+    Session visual;
+    for(unsigned n=1;n<=50;++n) {
+        const auto now=base+n*4ms;
+        visual.rendered(n,8,now,now+1ms);
+        visual.visual_presented(n,8,100,now+1ms,now+2ms);
+    }
+    assert(visual.snapshot(Metric::render_cpu).samples==50);
+    assert(visual.snapshot(Metric::render_cpu).total==50ms);
+    assert(visual.snapshot(Metric::render_cpu).worst[0].duration()==1ms);
+    assert(visual.snapshot(Metric::visual_state_present_gap).samples==0);
+    assert(visual.snapshot(Metric::render_submit_to_present).samples==50);
+    // A new pose can share the same EE source and display bank. Its identity
+    // comes from the evaluated scene, not either producer counter.
+    visual.visual_presented(51,8,101,base+205ms,base+206ms);
+    visual.visual_presented(52,8,102,base+209ms,base+210ms);
+    assert(visual.snapshot(Metric::visual_state_present_gap).samples==2);
+    assert(visual.snapshot(Metric::visual_state_present_gap).worst[0].duration()==200ms);
+    assert(visual.snapshot(Metric::source_present_gap).samples==0);
+    // An unidentifiable raster does not manufacture evidence about motion.
+    visual.visual_presented(53,8,0,base+213ms,base+214ms);
+    visual.visual_presented(54,8,102,base+217ms,base+218ms);
+    assert(visual.snapshot(Metric::visual_state_present_gap).samples==2);
+    visual.visual_presented(55,9,102,base+221ms,base+222ms);
+    assert(visual.snapshot(Metric::visual_state_present_gap).samples==3);
+    visual.write(stdout);
+
     Session concurrent;
     std::thread producer([&] {
         for (unsigned i = 1; i < 5000; ++i) {

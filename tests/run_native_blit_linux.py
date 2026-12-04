@@ -149,6 +149,6 @@ def main():
         records = check_pixels(render, args)
     finally:
         render.close()
-    report={'adapter':render.adapter,'graphics':'direct-wgpu-hal','shader_sha256':hashlib.sha256(shader.encode()).hexdigest(),'comparison':'production shader with the exact-area branch removed','private_names':bool(args.names),'results':records,'native_texture':'all cases read the independent source texture','scope':'Offscreen production vertex and fragment shaders'}
+    report={'adapter':render.adapter,'graphics':'native-vulkan','shader_sha256':hashlib.sha256(shader.encode()).hexdigest(),'comparison':'production shader with the exact-area branch removed','private_names':bool(args.names),'results':records,'native_texture':'all cases read the independent source texture','scope':'Offscreen production vertex and fragment shaders'}
     (args.out/'report.json').write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2))
 if __name__=='__main__':main()

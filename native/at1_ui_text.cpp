@@ -1544,7 +1544,9 @@ bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> 
             int(ld16(entry+6))-coordinates::gs_origin_y*16,dialogue_scalar(ld16(entry+8),pairs)};
     }
     if(const auto saved=reusable ? dialogue_cache.ink : nullptr; saved && saved->key.matches(key)) {
-        native_canvas=submit(saved->canvas); // ordered native draw, geometry shared
+        auto canvas=saved->canvas;
+        canvas.visual_owner={ui::VisualProducer::dialogue,text-64,0};
+        native_canvas=submit(std::move(canvas)); // ordered native draw, geometry shared
         return native_canvas;
     }
 
@@ -1561,6 +1563,7 @@ bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> 
             immutable_dialogue_face(raster)))return false;
     // Empty ink deliberately draws nothing and needs no output allocation.
     if(!canvas.width)return true;
+    canvas.visual_owner={ui::VisualProducer::dialogue,text-64,0};
     if(!submit(canvas))return false;
     native_canvas=true;
     if(reusable && font_epoch==dialogue_ink_font_epoch) try {
@@ -1631,7 +1634,7 @@ const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int 
     return &scratch;
 }
 
-bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std::uint32_t o,
+bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std::uint32_t o,std::uint32_t owner,
                  ui::LabelRole role,coordinates::Rect clip,std::u32string_view edit={},int wide_dx=0) try {
     const auto submit=ui::submitter.load();
     if (!submit || ld16(o+20) || ld16(o+26) || ld16(o+28) || ld8(o+31)!=255 ||
@@ -1651,6 +1654,7 @@ bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std
     ui::Canvas canvas;
     const auto paint=[&](std::u32string_view value) {
         const auto *prepared=prepare_label(value,role,int(x-ox),int(y-oy),clip,color,opacity,canvas);
+        canvas.visual_owner={ui::VisualProducer::menu_label,owner,0};
         if(prepared && wide_dx) canvas.wide_origin={{canvas.x+wide_dx,canvas.y}};
         return prepared;
     };
@@ -1953,6 +1957,7 @@ int draw_inventory_name(Cpu &c,std::span<const MenuCodepoint> pairs,
     const auto *prepared=prepare_label({text.data(),n},localized?ru_role:stock_role,int(x-ox),int(y-oy),
                                       {left,top,right,bottom},color,ld8(object+19),canvas,localized?0:cell16);
     require(prepared,"owned native Items layout refused");
+    canvas.visual_owner={ui::VisualProducer::inventory_label,w,0};
     require(submit(*prepared),"owned native Items submission refused");
     static bool reported=false;
     if(!reported) {
@@ -2009,7 +2014,7 @@ int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuL
            !ld8(object+19)) return 0;
         require(ui::submitter.load() && label_font_ready(),"owned native actor label renderer is unavailable");
         const int left=int(x/16)-1728,top=int(y/16)-1824;
-        require(menu_canvas(items_names[actor],pairs,object,ui::LabelRole::actor_name,
+        require(menu_canvas(items_names[actor],pairs,object,w,ui::LabelRole::actor_name,
                                        {left,top,left+192,top+94}, actor<label_edits.actor.size()
                                            ? std::u32string_view(label_edits.actor[actor]) : std::u32string_view{}),
                 "owned native actor label draw refused");
@@ -2035,7 +2040,7 @@ int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuL
     const int wide_dx=field && at1_crafting_pointer::field_menu_row(
         ::at1::source_ui::SourceRamView{{g_ram,kRamSize}},sp,w)
         ? ::at1::ui_coordinates::source::left_dock_delta() : 0;
-    require(menu_canvas(*label,pairs,object,field?ui::LabelRole::menu_item:ui::LabelRole::setting_value,
+    require(menu_canvas(*label,pairs,object,w,field?ui::LabelRole::menu_item:ui::LabelRole::setting_value,
                                    {0,0,coordinates::width,coordinates::height},edit,wide_dx),
             "owned native menu draw refused");
     c.r[31].d[0]=caller;c.pc=caller;return 2;

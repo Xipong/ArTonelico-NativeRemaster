@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Prepare official distro packages and verify the actual Vulkan 1.4 CI runtime."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+
+PACKAGES = ('libvulkan1', 'mesa-vulkan-drivers', 'vulkan-tools',
+            'vulkan-validationlayers', 'libx11-6', 'libx11-dev', 'xvfb', 'xauth')
+RECEIPT = 'at1-vulkan-packages.json'
+
+
+def prepare(root: Path, archives: Path) -> None:
+    """Use APT's authenticated repositories, preserving a relocatable package cache."""
+    (archives / 'partial').mkdir(parents=True, exist_ok=True)
+    # Reinstall downloads the explicitly requested runtime even when the runner
+    # already has it. Missing dependency packages are downloaded by APT as usual.
+    command = ['sudo', 'apt-get', '-o', f'Dir::Cache::archives={archives}',
+               '--no-install-recommends', '--download-only', '--reinstall', '-y',
+               'install', *PACKAGES]
+    try:
+        subprocess.run(command, check=True)
+    except subprocess.CalledProcessError:
+        subprocess.run(['sudo', 'apt-get', 'update', '-qq'], check=True)
+        subprocess.run(command, check=True)
+    packages = sorted(archives.glob('*.deb'))
+    if not packages:
+        raise RuntimeError('APT did not provide the requested Vulkan runtime packages')
+    root.mkdir(parents=True, exist_ok=True)
+    versions = {}
+    for package in packages:
+        subprocess.run(['dpkg-deb', '--extract', str(package), str(root)], check=True)
+        fields = subprocess.check_output(
+            ['dpkg-deb', '--show', '--showformat=${Package}\t${Version}', str(package)],
+            text=True).split('\t')
+        versions[fields[0]] = fields[1]
+    missing = set(PACKAGES) - versions.keys()
+    if missing:
+        raise RuntimeError(f'APT cache is missing explicitly requested packages: {sorted(missing)}')
+    (root / RECEIPT).write_text(json.dumps(versions, sort_keys=True, indent=2) + '\n')
+
+
+def runtime_environment(root: Path, runtime: Path, multiarch: str,
+                        inherited: dict[str, str]) -> dict[str, str]:
+    root = root.resolve()
+    runtime = runtime.resolve()
+    if inherited.get('MESA_VK_VERSION_OVERRIDE'):
+        raise RuntimeError('A Vulkan version override cannot qualify the CI device')
+    libdir = root / 'usr/lib' / multiarch
+    drivers = sorted((root / 'usr/share/vulkan/icd.d').glob('lvp_icd*.json'))
+    drivers = [path for path in drivers if 'i686' not in path.name]
+    if len(drivers) != 1:
+        raise RuntimeError(f'Expected one native Lavapipe ICD in {root}, found {drivers}')
+    icd = json.loads(drivers[0].read_text())
+    original = Path(icd['ICD']['library_path'])
+    library = root / original.relative_to('/') if original.is_absolute() else libdir / original
+    layers = root / 'usr/share/vulkan/explicit_layer.d'
+    required = [library, libdir / 'libvulkan.so.1',
+                libdir / 'libVkLayer_khronos_validation.so',
+                layers / 'VkLayer_khronos_validation.json',
+                root / 'usr/include/X11/Xlib.h', libdir / 'libX11.so']
+    required += [root / 'usr/bin' / name for name in ('vulkaninfo', 'Xvfb', 'xvfb-run', 'xauth')]
+    for path in required:
+        if not path.is_file():
+            raise RuntimeError(f'Incomplete Vulkan runtime: {path}')
+    runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
+    runtime.chmod(0o700)
+    icd['ICD']['library_path'] = str(library)
+    driver = runtime / 'lvp.json'
+    driver.write_text(json.dumps(icd) + '\n')
+    validation = json.loads((layers / 'VkLayer_khronos_validation.json').read_text())
+    validation['layer']['library_path'] = str(libdir / 'libVkLayer_khronos_validation.so')
+    relocated_layers = runtime / 'layers'
+    relocated_layers.mkdir(exist_ok=True)
+    (relocated_layers / 'VkLayer_khronos_validation.json').write_text(json.dumps(validation) + '\n')
+    result = inherited.copy()
+    for name, prefix in {
+        'PATH': str(root / 'usr/bin'),
+        'LD_LIBRARY_PATH': str(libdir),
+        'LIBRARY_PATH': str(libdir),
+        'CPATH': f'{root}/usr/include:{root}/usr/include/{multiarch}',
+    }.items():
+        result[name] = prefix + (':' + result[name] if result.get(name) else '')
+    result.update(XDG_RUNTIME_DIR=str(runtime), VK_ICD_FILENAMES=str(driver),
+                  VK_DRIVER_FILES=str(driver), VK_LAYER_PATH=str(relocated_layers))
+    return result
+
+
+def verify_summary(summary: str) -> dict:
+    instance = re.search(r'^Vulkan Instance Version:\s*(\d+)\.(\d+)\.(\d+)', summary, re.M)
+    devices = re.findall(r'^\s*apiVersion\s*=\s*(\d+)\.(\d+)\.(\d+)', summary, re.M)
+    if instance is None or not devices:
+        raise RuntimeError('vulkaninfo did not enumerate a loader and physical device')
+    loader = tuple(map(int, instance.groups()))
+    versions = [tuple(map(int, device)) for device in devices]
+    if loader < (1, 4, 0) or any(version < (1, 4, 0) for version in versions):
+        raise RuntimeError(f'Vulkan 1.4 is required: loader={loader}, devices={versions}')
+    if not re.search(r'^\s*deviceType\s*=\s*PHYSICAL_DEVICE_TYPE_CPU\s*$', summary, re.M):
+        raise RuntimeError('The selected Vulkan ICD did not enumerate a software device')
+    return {'loader_api': loader, 'device_apis': versions}
+
+
+def configure(root: Path, runtime: Path, multiarch: str,
+              inherited: dict[str, str]) -> tuple[dict[str, str], dict]:
+    environment = runtime_environment(root, runtime, multiarch, inherited)
+    probe = subprocess.run([str(root.resolve() / 'usr/bin/vulkaninfo'), '--summary'],
+                           env=environment, text=True, capture_output=True, timeout=30)
+    print(probe.stdout, end='')
+    (runtime / 'vulkan-summary.txt').write_text(probe.stdout + probe.stderr)
+    if probe.returncode:
+        raise RuntimeError(f'Vulkan runtime probe failed ({probe.returncode}): {probe.stderr}')
+    result = verify_summary(probe.stdout)
+    (runtime / 'vulkan-runtime.json').write_text(json.dumps(result, indent=2) + '\n')
+    return environment, result
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('operation', choices=('prepare', 'configure'))
+    parser.add_argument('--root', required=True, type=Path)
+    parser.add_argument('--archives', required=True, type=Path)
+    parser.add_argument('--runtime', type=Path)
+    parser.add_argument('--sdk', type=Path)
+    args = parser.parse_args()
+    if args.operation == 'prepare':
+        prepare(args.root, args.archives)
+        return
+    if args.runtime is None or args.sdk is None:
+        parser.error('configure requires --runtime and --sdk')
+    if not (args.root / RECEIPT).is_file():
+        prepare(args.root, args.archives)
+    multiarch = subprocess.check_output(['gcc', '-print-multiarch'], text=True).strip()
+    environment, _ = configure(args.root, args.runtime, multiarch, dict(os.environ))
+    environment['AT1_LINUX_VULKAN_ROOT'] = str(args.sdk.resolve())
+    with open(os.environ['GITHUB_ENV'], 'a') as output:
+        for name in ('AT1_LINUX_VULKAN_ROOT', 'XDG_RUNTIME_DIR', 'LD_LIBRARY_PATH',
+                     'LIBRARY_PATH', 'CPATH', 'VK_ICD_FILENAMES', 'VK_DRIVER_FILES', 'VK_LAYER_PATH'):
+            output.write(f'{name}={environment[name]}\n')
+    with open(os.environ['GITHUB_PATH'], 'a') as output:
+        output.write(str(args.root.resolve() / 'usr/bin') + '\n')
+
+
+if __name__ == '__main__':
+    main()

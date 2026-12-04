@@ -153,11 +153,18 @@ FIELD_INTERACTION_DATA = (0xa78b6c, 0x28, '936adefbd5361c3e4af336143145ec98c8cda
 
 
 CAPTURE_OWNER = 'unit_002C.cpp'
+ACTOR_UPDATE_OWNER = 'unit_002D.cpp'
+ACTOR_UPDATE_SPAN = (
+    ACTOR_UPDATE_OWNER, 0x1b427c, 0x1b4400,
+    'a81b2992c906ed796fb02e372bbc3af58faea0b991f15725532aca0a1c4ae44f',
+    'c93e71e4c67f5aca55ee2afaea3974a4b449da3913223d218907d84eaa965360',
+)
 CAPTURE_SPANS = (
     ('unit_002C.cpp', 0x1b248c, 0x1b24c0, '5e9b82ab3d67da0705b0fc30b20543fe666be9fe4ccb330d97e8b7b2e0481acb', '62687199a69b1bb2c25ba9016be1266d576552eb9c898c34f711e1d205e47236'),
     ('unit_002B.cpp', 0x1af380, 0x1af3ec, 'a4b5ff1097e3c417a306ada6eddf2b24c3f1cec1d0c52213c814a2024594e26e', '9c8750e5b8e99ee7a38d780fef7f4926562a4f281c86438c104592cf41407191'),
     ('unit_002D.cpp', 0x1b5034, 0x1b52c0, '4cf2651af152dcdcf89058229eb365287a711b6deff7bedeb3d7cd1af942f89d', '8c91f0dee7aabe61ed6ec05e0c6ecbf4c9f849f3aaf616908ad133db15b54afd'),
     ('unit_0009.cpp', 0x127a88, 0x127abc, '84d671a4a6e6333f2f400bbc6aa42b1c28cf5245a338f4100f4885ca3de6bdd0', '14e71b1807329d5f5d85847e4c45b4d44eac06c51ba8c554100da69107f9262d'),
+    ACTOR_UPDATE_SPAN,
 )
 
 
@@ -244,6 +251,17 @@ def inverse_scene_capture(source):
     for call in ('begin','end'):
         source=source.replace(f'    ps2::at1_scene_capture::{call}(c);\n','',1)
     return source
+
+
+def instrument_actor_update(source):
+    _, lo, hi, digest, _ = ACTOR_UPDATE_SPAN
+    if sha(block(source, lo, hi).encode()) != digest:
+        raise ValueError('actor simulation update source drift')
+    label = 'L_001B43EC:\n'
+    if source.count(label) != 1:
+        raise ValueError('actor simulation completion drift')
+    return '#include "at1_scene_capture.hpp"\n' + source.replace(
+        label, label + '    ps2::at1_scene_capture::actor_scene::simulation_updated(c);\n', 1)
 
 
 def validate_actor_membership(files, image):

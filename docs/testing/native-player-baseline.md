@@ -4,7 +4,7 @@ Use matching extracted Windows players from the base and candidate commits.
 Record both exact source commits from the build receipts. Start each run with
 its own copy of the **same** memory card and player settings. Never use a
 personal live card for repeatable scripted input. Keep the window size,
-WGPU backend, present mode, game data, game speed, audio device and input
+Vulkan backend, present mode, game data, game speed, audio device and input
 sequence the same. Use original art with `--no-hd` unless testing a particular
 HD pack; record the language and pack choices separately. A selected resource
 manifest owns its texture choice, so configure original textures in that
@@ -122,7 +122,7 @@ physical display timing from the separate uninstrumented run.
 ### Длительный поиск фризов
 
 Задайте `AT1_HITCH_HISTORY_MS=40` в окружении Windows PLAYER и повторите
-длинный маршрут с обычным pacing, звуком и отключённой интерполяцией. Для
+длинный маршрут с обычным pacing, звуком и фиксированным лимитом вывода. Для
 первого прохода используйте тот же набор входных действий с `--frame-timing`
 и отдельным профилем. Для кампании подходит
 [ввод до первой волны](../../tests/fixtures/opening-wave-inputs.txt).
@@ -143,7 +143,7 @@ physical display timing from the separate uninstrumented run.
 - `submission-index` и `wait-for-submission` связывают отправку с ожиданием
   того же fence по индексу `a` и поколению очереди `b`. `acquire` и
   `present` показывают границы вызова HAL. Событие показа Windows берите из ETW.
-- `render-pipeline-miss` и `world-pipeline-miss` включают создание pipeline.
+- `[native-programs]` измеряет создание конечного набора Vulkan-программ до первого кадра. Материалы кадров используют готовые программы.
   Поля `a` и `b` содержат ключ и путь геометрии. Для разделения работы
   приложения и драйвера используйте CPU stacks из отдельной записи WPR.
 
@@ -166,82 +166,77 @@ image readback, or synthetic replay alone is not an accepted gameplay run.
 
 Для отдельного захвата RGP установите `AT1_HAL_GPU_PROFILE=1` до запуска
 Windows PLAYER. HAL запишет выбранные GPU, backend и драйвер в
-`[at1-gpu-profile]`. На Vulkan он включит debug labels и информацию шейдеров
-для отладчика. На D3D12 и Metal параметры шейдеров не меняются. Режим не
+`[at1-gpu-profile]`. Он включает Vulkan debug labels и имена графических
+объектов для отладчика. Режим не
 включает validation, timestamps или readback.
 
 Подключите [Radeon Developer Panel](https://gpuopen.com/manuals/rdp_manual/)
 до запуска PLAYER и захватите нужный кадр в Виоле на том же сохранении и
 с теми же настройками, что и в A/B. Номер кадра драйвера не равен номеру
-исходного игрового кадра: отличайте обычный кадр от промежуточного по
-журналу показа. В RGP найдите `native resident world` и сравните время
+исходного игрового кадра: сопоставляйте его с номером вывода, игровым
+временем выборки и GPU submission по журналу показа. В RGP найдите
+`native resident world` и сравните время
 прохода, эффекты, копии, барьеры и простои. Не используйте FPS захвата как
 обычный frame timing. Для этого запустите тот же EXE без флага, readback и
 подробной трассировки.
 
 ### Scene continuity and state replacement
 
-Motion endpoints are derived from the live scene, not game saves. ELF
-replacement, the machine state boundary, and DMAC reset retire both
-snapshots and unfinished source transactions. A later run needs two new
-consecutive endpoints; an address or source frame repeated after reload is
-not evidence of object continuity. Ordinary memory cards remain unchanged.
+Visual owner channels and resource events derive from live native state.
+ELF replacement and the machine state boundary create a new epoch, retire
+unfinished publications and rebuild owners from authoritative saved inputs.
+Reusing an address after reload does not establish object continuity. An
+in-flight immutable lease remains valid until its GPU consumers finish.
 
 ### Application frame pacing and FreeSync
 
-For a continuous gameplay interval with moving geometry, record successful
-source acknowledgements and every shown motion sample. `AT1_SOURCE_ACK_ROUTE=1`
-writes both journals on exit. Use `AT1_MOTION_PRESENT_TRACE=FIRST:LAST` when
-inspecting preparation. Compare the same input and frame range with
-`tools/compare_frame_timing.py --source-acks --motion-presents --range FIRST:LAST
---require-motion-budget 360 4` in addition to the required capture and output
-paths. The gate requires complete journals, an original or a verified held HUD
-receipt for each source token, and the requested distinct present rate with
-P99 at or below 4 ms. Repeats and queued GPU work provide no credit.
+Keep EE at 60 Hz and compare the same isolated input route at output caps
+60, 70, 117, 170 and an uncapped setting supported by the test machine.
+Record CPU render time, GPU timestamp intervals and Present gaps separately.
+`AT1_VISUAL_TIMING=1` retains per-output samples in memory; the public probe
+enables it with `--frame-timing`. Use:
 
-For the 60 Hz original-only target, capture the full source ACK journal
-with interpolation off and use `--source-acks --range FIRST:LAST
---require-source-p99 16.75`. The candidate needs one ACK per expected
-source, a complete journal and P99 at or below 16.75 ms.
+```sh
+python tools/compare_visual_timing.py --before BASE.zip --after CANDIDATE.zip \
+  --range FIRST:LAST --output comparison.json
+```
 
-For the combined **60 original sources/s and p99 ≤ 16.75 ms** gate, use
-`--source-acks --range FIRST:LAST --require-stock-60` on the base/candidate
-`public-probe.zip` archives. Select at least 1000 intervals. This additionally
-requires observed 60 Hz settings, interpolation off, normal audio and pacing,
-original resources (`--no-hd`), a matching raster at 100% or higher, matching
-backend/presentation/audio settings and a complete successful probe. Readback
-and scene-audit runs cannot satisfy this timing gate. All original tokens must
-be acknowledged; repeats and interpolated pictures earn no throughput credit.
-The measured source rate is checked separately from its percentile: a smooth
-59.7 Hz run does not pass as 60 Hz. Existing audio steering remains unchanged,
-so a slower source cadence remains a visible failure. A passed timing gate
-does not establish visual equivalence or physical display cadence.
+A stable fingerprint is a repeated evaluated state even when Present runs
+quickly. A changed fingerprint is evidence about renderer inputs; offscreen
+changes do not prove distinct displayed pixels. The tool reports unknown
+fingerprints and incomplete GPU coverage explicitly. Overflowed or truncated
+journals are refused. `AT1_HAL_QUEUE_TIMING=1` supplies GPU timestamps in a
+separate run, joined by ordinary submission index.
 
-On Windows, test FreeSync separately within the monitor's reported range.
-Use DX12 with the Immediate present mode and borderless fullscreen. Verify
-the selected mode and tearing flags in a PresentMon capture, then confirm
-adaptive refresh in the monitor's live display indicator. These checks
-observe different parts of the path. A 240 Hz output cannot scan out a new
-non-overlapping frame every 2.78 ms even if the app can record and present at
-360 Hz.
+`compare_frame_timing.py --source-acks` remains useful for EE/source handoff
+diagnostics. Its complete-source 60 Hz gate measures that specific route;
+it is not a requirement to show every source marker at an arbitrary output
+rate. Output cadence does not acknowledge extra gameplay ticks.
 
-### Motion witness
+Test physical Display Latency separately by correlating accepted input,
+the first image showing its result and actual display events. On Windows,
+record the selected presentation mode and display attribution with PresentMon,
+and verify FreeSync on the monitor within its supported range. Present return,
+GPU completion and a swapchain latency hint are distinct observations.
 
-Use the [presented motion witness](../rendering/scene/native-scene-capture.md#opt-in-window-repeat)
-with the same isolated save, input tape and raster as the timing run, but
-in a separate readback run. A VBlank on another route, a private crop and
-an encoded draw do not prove a distinct intermediate present. The witness
-binds both retained originals and the interpolated fraction to a successful
-`SurfacePresent`. A refused pair must not count as a motion present.
+### Visual sampling evidence
 
-`tests/run_qmap_apron_wgpu.py --world-motion-only` checks world color and
-depth; `--complete-motion-only` checks ordered composition with controlled
-source pairs. Neither observes a physical display. See [motion ownership](../rendering/presentation/presentation-timing.md#ordered-model-motion-admission).
+Use the same isolated save, input tape and raster in a separate readback run.
+`tests/run_qmap_apron_vulkan.py --world-motion-only` checks world color and depth;
+`--complete-motion-only` checks the ordered composition. Exercise fractional
+times, source anchors, occlusion, cel/atlas changes, clip switches, births,
+retirement and pause/resume. Do not modify the source pixel oracle to match
+a premature discrete transition.
+
+`--present-frame` captures an exact source-time drawable for source equivalence.
+It does not prove motion between source timestamps or physical scanout. See
+[visual owner timing](../rendering/presentation/presentation-timing.md) and
+[scene capture](../rendering/scene/native-scene-capture.md).
 
 ## Component and diagnostic routes
 
-Use the pinned game HAL SDK (`AT1_LINUX_WGPU_ROOT`, SDK layout
-`include/at1/hal.h`, `lib/libat1_wgpu_hal.so`) and intended
+Use the pinned game HAL SDK (`AT1_LINUX_VULKAN_ROOT`, SDK layout
+`include/at1/hal.h`, `lib/libat1_vulkan_hal.so`) and intended
 Vulkan ICD. Offscreen tests are source/pixel/lifetime evidence, not
 Windows display acceptance. Preserve assertions and report skipped private
 inputs separately.
@@ -249,13 +244,13 @@ inputs separately.
 | Boundary | Verification from the repository root |
 |---|---|
 | Authored immutable scene color, cache leases and vertices | `python -m pytest -q tests/rendering/textures/test_scene_texture_seal.py tests/rendering/materials/test_engine_vertex_reuse.py tests/rendering/textures/test_resident_texture_alias.py` |
-| Effect vertices, material, surface compositing | `python -m pytest -q tests/rendering/effects/test_effect_renderer_wgpu.py tests/rendering/materials/test_engine_scene_material_wgpu.py tests/rendering/effects/test_surface_compositor_wgpu.py` |
+| Effect vertices, material, surface compositing | `python -m pytest -q tests/rendering/effects/test_effect_renderer_vulkan.py tests/rendering/materials/test_engine_scene_material_vulkan.py tests/rendering/effects/test_surface_compositor_vulkan.py` |
 | CPU recipe / geometry / direct HSE and original source | `python -m pytest -q tests/rendering/effects/test_effect_recipe.py tests/rendering/effects/test_effect_projection.py tests/rendering/effects/test_effect_hse_source.py tests/rendering/effects/test_effect_hse_geometry.py tests/rendering/effects/test_effect_projected_hse.py` |
-| Native resource ownership, ACK credit and worker modes 0/1/2 | `python -m pytest -q tests/rendering/resources/test_native_resource_runtime.py tests/test_live_submission_depth_wgpu.py tests/rendering/presentation/test_gpu_present_ack.py tests/rendering/presentation/test_present_capture.py` |
+| Native resource ownership, ACK credit and worker modes 0/1/2 | `python -m pytest -q tests/rendering/resources/test_native_resource_runtime.py tests/test_live_submission_depth_vulkan.py tests/rendering/presentation/test_gpu_present_ack.py tests/rendering/presentation/test_present_capture.py` |
 | HD resource residency and CPU eviction | `python -m pytest -q tests/test_native_hd.py tests/rendering/textures/test_resident_texture_alias.py` |
 | Native build optimizations and blit | `python -m pytest -q tests/build_tools/test_build_optimization.py`; `python tests/run_native_blit_linux.py --out "$AGENT_OUT_DIR/native-blit"` |
 
-The `engine_vertex_reuse_wgpu` fixture executable accepts
+The `engine_vertex_reuse_vulkan` fixture executable accepts
 `--bench 1`, `--bench 16`, `--bench 128`; repeated and changing groups
 measure CPU preparation + GPU upload work, not frame rate. Do not change
 the independent output check or treat hash equality as vertex identity.
@@ -274,7 +269,6 @@ The trace records EE World lease waits of 50 microseconds or longer.
 | `scene-world-material-direct-draws` | native material direct draws | destination effect direct draws |
 | `scene-world-effect-copy` | ordered effect snapshot copies | bytes |
 | `scene-world-depth-snapshot` | World exact-Z copy commands | World requests covered by an existing exact snapshot |
-| `scene-pipeline-miss` | exact PSO key | success |
 | `scene-native-pipeline-miss` | native blend/coverage/depth PSO key | success |
 | `scene-depth-export` | pure D32 export (1) or preserve-high-bits export (0) | pixels |
 | `scene-pipeline-validation` | same key | blocking poll count |
@@ -285,9 +279,6 @@ The trace records EE World lease waits of 50 microseconds or longer.
 | `scene-masked-import-copy` | ordered partial import copies | bytes |
 | `scene-masked-import-z` | partial hardware depth refreshes | scissored pixels before per-word mask |
 | `scene-alias-reclaim` | retained alias bytes | dirty planes (zero means no GPU export) |
-| `source-cpu-prepare` | command records before packing | palette loads for this source |
-| `native-scene-encoder-count` | physical prefixes plus final encoder | whether final encoder handed to worker |
-| `motion-record`, `motion-finish` | optional slot ordinal | slot expiry in steady-clock nanoseconds |
 | `submission-index` | submitted fence index | queue epoch |
 | `oldest-fence-index` | fence index the render owner waited for | queue epoch |
 
@@ -295,19 +286,24 @@ Join both fields to attribute an oldest-fence wait to the earlier submission's
 source frame. Include preceding source frames in the trace range. Measure frame
 pacing in a separate replay with tracing disabled. `AT1_HAL_QUEUE_TIMING=1`
 measures the whole GPU queue. The window title displays a sampled GPU-time
-estimate. Set `PS2_GPU_WGPU_TIME` to collect CPU timings, including the time
+estimate. Set `AT1_VULKAN_CPU_TRACE_FRAMES` to collect CPU timings, including the time
 spent by the submit worker.
 
-The bounded trace emits one `[draw-frame]` row per sealed source scene and
-per submitted interpolated scene. Source counters span ordered work between
-source seals, including early encode submissions. Sample counters cover all
-submitted command buffers of that sample. Join by `route`, `source`, `next`
-and `serial`. Sample offsets and spans are in nanoseconds. The `submissions`
-field counts contributing command buffers.
+The bounded trace emits `[draw-frame]` rows for source publication work and
+visual recordings. These routes identify work stages, not classes of
+displayed images. Source counters span ordered work between publication
+boundaries, including early encode submissions. Visual counters cover all
+submitted command buffers of one recording. Join by `route`, `source` and
+`serial`. For `route=visual`, the existing `sample_offset` field contains the
+absolute game time in nanoseconds; `next` and `sample_span` are zero.
+The `submissions` field counts contributing command buffers. The
+`visual-record-submit` session event measures CPU recording through submission;
+the visual timing journal joins output, source publication, epoch, game time,
+queue submission and Present without reconstructing scene pairs.
 
 | Field | Unit |
 |---|---|
-| `source_objects` | World source records admitted to the renderer or enumerated by the sample tape, before draw elimination |
+| `source_objects` | World records admitted at publication or enumerated by visual recording, before draw elimination |
 | `visible_objects` | World source records surviving renderer admission and coarse culling, including conservatively admitted records |
 | `direct_draw_calls` | Direct calls for the scene, including World, Screen, authored effects and native surface passes |
 | `indirect_api_calls` | HAL draw-indirect calls |
@@ -341,23 +337,23 @@ request an ordered snapshot. The `scene-destination-copy` and
 `scene-exact-z-copy` counters count Screen copies, and
 `scene-world-effect-copy` counts World copies.
 
-An optional startup `AT1_RENDER_WARM_KEYS` comma-separated list of up to
-32 entries isolates a PSO cold miss from ongoing work. Bare decimal or hex
-keys select the screen cache, also named explicitly with `screen:`. For World, pair the key with its recorded path,
-for example `field:0x30017a03`.
-Keep ordinary cold and warmed traces separate.
+`native-program-closure` and `native-program-immutable-color` verify that
+previously unseen material values never request driver compilation after
+startup. Program creation time is reported by `[native-programs]`; measure it
+separately from source recording and GPU execution.
 
 Set `AT1_GPU_FRONTIER_TRACE=FIRST:LAST` and leave `AT1_RENDER_TAIL_TRACE`
-unset to profile dense CLUT and native draws. The renderer records a source
-in one encoder across its ordered frontiers. Join
-`[at1-gpu-frontier]` and `[at1-gpu-frontier-post]` by frame and serial to
-include recording, queue submission and worker time. The render owner may
-prepare the next source's CPU arena before the worker hands back the queue.
-The `source-cpu-prepare` span is separate from `worker-drain` and GPU
-admission. Use untraced comparisons for cadence and latency percentiles.
+unset to profile source resource work that enters GPU encoding. Join
+`[at1-gpu-frontier]` and `[at1-gpu-frontier-post]` by frame and serial when
+that work is submitted through the worker. Owner updates and composition
+publication can complete on the CPU without submitting a command buffer.
+These spans do not describe the independently scheduled visual output;
+use its timing journal for recording, submission and Present. Use untraced
+comparisons for cadence and latency percentiles.
 
 For retail comparison include 4:3, 16:9 QHD and a 16:10 fitted window,
-DX12 and Vulkan as supported; inspect non-interpolated visual baseline
-before motion. `PresentMon`/physical display attribution and
+the supported Vulkan present modes; compare exact source timestamps with the
+retail baseline, then validate fractional game times through the same render
+path. `PresentMon`/physical display attribution and
 source/app ACK metrics are separate: see
 [presentation timing](../rendering/presentation/presentation-timing.md).

@@ -4,7 +4,7 @@ namespace ps2 {void dispatch(Cpu&c,unsigned,unsigned d){if(dispatch_mode==1){c.p
 // boundary. One controlled completed draw marker represents that endpoint;
 // source actions and hit rectangles always come from Coordinator's actual
 // submitted snapshot. HUD packet authentication and native color retention
-// are exercised separately by the portable transport and WGPU fixtures.
+// are exercised separately by the portable transport and Vulkan fixtures.
 namespace shop_wide {
 namespace pg=at1::presented_geometry;
 float scale{1.f};
@@ -42,7 +42,7 @@ bool acknowledge(std::uint64_t frame,bool success,bool matches) {
  if(fault==5)geometry.reset(); // successful color ACK alone carries no pointer geometry
  if(!fault)check(geometry && geometry->actions==source->actions,"source action owner lost during projection");
  if(success) {
-  desktop_input::pointer_bridge().shown_scene(0,frame,false,geometry);
+  desktop_input::pointer_bridge().shown_scene(0,frame,{},geometry);
   shown=geometry;
  }
  return co.on_frame_presented(frame,success,matches,0,{},geometry);
@@ -109,7 +109,7 @@ int main(int argc,char**argv){try{
   birth(3);show();if(cancelling)transport.click(tick,20000,20000,true);else clickrow(2);
   if(!replacing)tick+=2;g_cpu.r[4].w[0]=g_cpu.r[16].w[0]=O;g_cpu.r[29].w[0]=O-48;g_cpu.r[31].w[0]=0x13cd18;
   co.shop_observe(g_cpu,0x2dc1f0,ram());
-  if(replacing)transport.shown_optional_scene(0,tick,true,{});else ++tick;
+  if(replacing)transport.shown_scene(0,tick,{},{});else ++tick;
   input(3);check(ld16(O)==3,"Shop staged action outlived its event or displayed geometry");
  }
  birth(3);show();clickrow(2);transport.publish_environment({true,true,false,2});input(3);check(ld16(O)==3,"changed viewport confirmed");

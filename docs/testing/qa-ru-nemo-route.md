@@ -76,8 +76,8 @@ labels. Архив QA-карты хранится отдельно от Git и �
 `test_nemo_arrival_marker_follows_real_text_publication_once` проверяет
 публикацию (retail ELF/RPK), не прохождение сюжета.
 
-Задайте `--gpu-backend dx12|vulkan` на конкретный QA-запуск и
-`--frames N`. Fatal device loss/OOM отдельно от missing AOT
+Зафиксируйте Vulkan GPU и драйвер из журнала конкретного QA-запуска и
+задайте `--frames N`. Fatal device loss/OOM отдельно от missing AOT
 entry/softlock, обычного завершающегося frame cap и отсутствующей
 публикации. Время кадра — на отдельном обычном run без capture.
 

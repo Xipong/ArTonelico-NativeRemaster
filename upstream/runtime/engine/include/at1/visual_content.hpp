@@ -1,0 +1,22 @@
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <type_traits>
+
+namespace at1 {
+// Describes evaluated visual inputs, not image delivery or physical scanout.
+// Feed existing packed numeric state/resource identities while recording;
+// source tokens, allocation addresses of scene packets and wall time are absent.
+class VisualContent {
+    std::uint64_t value_=14695981039346656037ull;
+public:
+    void bytes(std::span<const std::byte> data) noexcept {
+        for (auto byte:data) { value_^=std::to_integer<unsigned char>(byte);value_*=1099511628211ull; }
+    }
+    template<class T> void add(const T &value) noexcept requires std::is_trivially_copyable_v<T> {
+        bytes(std::as_bytes(std::span(&value,1)));
+    }
+    std::uint64_t key() const noexcept { return value_ ? value_ : 1; }
+};
+}

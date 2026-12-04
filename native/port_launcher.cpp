@@ -241,7 +241,7 @@ int number(const W &s, int lo, int hi, const char *name) { return int(decimal(s,
 using MusicPackCheck = bool (*)(const fs::path &);
 struct Diagnostics {
     W frames, snapshot, scene_capture, scene_audit, present_dir, frame_timing;
-    W qa_original_music_cue, qa_motion_witness;
+    W qa_original_music_cue;
     uint64_t scene_audit_last = 0;
     int hitch_ms = 0;
     bool qa_clut_observe = false;
@@ -291,19 +291,9 @@ struct Plan {
     bool widescreen = true, skip_opening = false;
     bool show_failure = false;
     int width = 1920, height = 1080, render_percent = 100, fullscreen = 0;
-    int fps_limit = 60, interpolation_hz = 0; W cursor_scale = L"auto"; bool no_limit = false;
+    int fps_limit = 60; W cursor_scale = L"auto"; bool no_limit = false;
 };
-void motion_witness_targets(const Plan &p) {
-    if (!p.environment.count(L"PS2_QA_MOTION_WITNESS")) return;
-    no_reparse(p.data);
-    require(directory(p.data), "--qa-motion-witness requires an existing --user-data directory");
-    for (const auto *name:{L"motion-left.ppm",L"motion-middle.ppm",L"motion-right.ppm",L"motion-witness.json"}) {
-        const auto target=join(p.data,name);
-        const auto attr=GetFileAttributesW(target.c_str());
-        require(attr==INVALID_FILE_ATTRIBUTES && GetLastError()==ERROR_FILE_NOT_FOUND,
-                "refusing to overwrite existing/inaccessible motion witness target");
-    }
-}
+
 void snapshot_target(const Plan &p) {
     if (p.snapshot.empty()) return;
     require(p.snapshot != p.data && within(p.snapshot, p.data), "--snapshot must be inside user-data");
@@ -471,8 +461,6 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     no_reparse(p.boot_elf); no_reparse(p.disc_layout);
     require(file(p.boot_elf) && file(p.disc_layout), "incomplete game-data: boot.elf and disc.at1layout required");
     if (settings.count(L"fps_limit")) p.fps_limit = number(settings[L"fps_limit"], 0, INT32_MAX, "fps_limit");
-    if (const auto setting = settings.find(L"interpolation_hz"); setting != settings.end())
-        p.interpolation_hz = at1_player_settings::parse_interpolation_hz(utf8(setting->second));
     if (settings.count(L"cursor_scale")) p.cursor_scale = settings[L"cursor_scale"];
     require(p.cursor_scale == L"auto" || p.cursor_scale == L"100" || p.cursor_scale == L"150" || p.cursor_scale == L"200", "cursor_scale must be auto, 100, 150 or 200");
     p.no_limit = settings.count(L"no_limit") && number(settings[L"no_limit"], 0, 1, "no_limit") != 0;
@@ -695,11 +683,7 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     if (p.widescreen) p.args.push_back(L"--widescreen");
     if (p.skip_opening) p.args.push_back(L"--skip-title-opening");
     if (!diagnostics.frames.empty()) { p.args.push_back(L"--frames"); p.args.push_back(diagnostics.frames); }
-    if (!diagnostics.qa_motion_witness.empty()) {
-        require(p.interpolation_hz != 0, "--qa-motion-witness requires enabled --interpolation-hz");
-        p.environment[L"PS2_QA_MOTION_WITNESS"]=diagnostics.qa_motion_witness;
-        motion_witness_targets(p);
-    }
+
     for (auto &press : diagnostics.presses) { p.args.push_back(L"--press"); p.args.push_back(press); }
     if (!diagnostics.snapshot.empty()) {
         p.snapshot = join(root, diagnostics.snapshot); snapshot_target(p);
@@ -717,12 +701,6 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
             p.environment[L"PS2_HITCH_LOG"] = std::to_wstring(diagnostics.hitch_ms);
         if (diagnostics.qa_clut_observe)
             p.environment[L"PS2_CLUT_OBSERVE_REUSE"] = L"1";
-    }
-    const auto gpu_backend = settings.find(L"gpu_backend");
-    if (gpu_backend != settings.end()) {
-        const auto &value = gpu_backend->second;
-        require(value == L"auto" || value == L"dx12" || value == L"vulkan", "--gpu-backend must be auto, dx12 or vulkan");
-        if (value != L"auto") p.environment[L"PS2_GPU_BACKEND"] = value;
     }
     if (!diagnostics.qa_original_music_cue.empty()) {
         auto pack = p.environment.find(L"AT1_LOSSLESS_MUSIC");
@@ -776,7 +754,7 @@ std::string plan_json(const Plan &p, const CheckedSource &s) {
         ",\"renderer\":" + json(std::string("native")) + ",\"language\":" + json(p.language) + ",\"aspect\":" + json(std::string(p.widescreen ? "auto (follows drawable)" : "4:3 (bars; original geometry)")) + ",\"cwd\":" + json(p.data) + ",\"user_data\":" + json(p.data) + ",\"command_line\":" + json(p.command) + ",\"argv\":[";
     bool first = true;
     for (auto &a : p.args) { if (!first) out += ','; first = false; out += json(a); }
-    out += "],\"interpolation_hz\":" + std::to_string(p.interpolation_hz) + ",\"environment\":{"; first = true;
+    out += "],\"environment\":{"; first = true;
     for (auto &[key, value] : p.environment) { if (!first) out += ','; first = false; out += json(key) + ':' + json(value); }
     return out + "},\"sanitized_environment\":\"inherited PS2_*, DOD_*, SDL_AUDIODRIVER, SDL_VIDEODRIVER, AT1_LOSSLESS_MUSIC, WSLENV, WSL_INTEROP removed; other environment (including Steam Input) preserved\",\"writes\":\"launch only: user-data/card.ps2, logs, tmp and runtime game-dir files; validation/dry-run create nothing\"}\n";
 }
@@ -870,7 +848,6 @@ DWORD launch_embedded(const Plan &p, GameMain run_game) {
     for (const auto &path : {p.data, p.logs, p.temp}) mkdir_owned(path);
     Handle lock(CreateFileW(join(p.data, L"launcher.lock").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
     require(lock.h != INVALID_HANDLE_VALUE, "user-data already in use or not writable");
-    motion_witness_targets(p);
     const auto logpath = join(p.logs, L"launcher-" + std::to_wstring(GetCurrentProcessId()) +
                               L"-" + std::to_wstring(GetTickCount64()) + L".log");
     Handle log(CreateFileW(logpath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
@@ -918,7 +895,6 @@ DWORD launch_embedded(const Plan &p, GameMain run_game) {
     } registration(completion);
     int result = 0;
     try {
-        host_presentation::set_interpolation_hz(p.interpolation_hz);
         result = invoke_game(p.args, run_game);
     } catch (const std::exception &error) {
         // A synchronous SDL/GPU/data failure must keep the already-created log
@@ -972,15 +948,13 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "--resource-pack FILE : one source manifest for text, DDS and music; omitted sources use original data\n"
     "--music-pack FILE : optional lossless manifest; separate read-only pack directory; unsupported tracks use original audio\n"
     "--cursor-scale auto|100|150|200 --fps-limit 0..2147483647 (maximum output FPS, default 60; 0 unlimited)\n"
-    "--interpolation-hz 0 (off), 120, 144, 165, 200, 240, 360 : one-run PC Settings override.\n"
     "--profile auto|desktop-fhd|desktop-qhd|desktop-4k|steam-deck|custom\n"
     "--no-hd : use original artwork for this run, overriding optional walls and INI textures; Russian bitmap UI stays enabled\n"
-    "--no-limit : remove the overall speed limiter for this run; may accelerate gameplay/audio, NOT visual-only FPS interpolation\n"
+    "--no-limit : remove the overall speed limiter for this run; may accelerate gameplay/audio, independent of the visual FPS cap\n"
     "--widescreen 0|1 (original 4:3 or follow drawable) --skip-opening 0|1 (title opening only)\n"
     "--width 1..2147483647 --height 1..2147483647 (custom only) --fullscreen 0|1\n"
     "--render-percent 50|75|100|125|150|200 (default 100; exact output raster)\n"
     "--present-mode auto|fifo|mailbox|immediate|relaxed --frame-latency 0..8 (0=auto); native only\n"
-    "--gpu-backend auto|dx12|vulkan : select the native graphics API for this run\n"
     "--language japanese|ru-opening (default japanese; ru-opening uses bundled opening + basic UI)\n"
     "--text-edits FILE|off : ru-opening reads localization/ru-opening/opening.at1text by default\n"
     "Advanced native text: --text-package FILE --text-mode present|observe [--ui-text-package FILE]\n"
@@ -989,9 +963,8 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "--battle-text FILE|off : native ru-opening reads localization/ru-opening/battle.at1text by default\n"
     "--native-battle-names 0|1 --native-battle-commands 0|1 : override battle text table defaults\n"
     "Optional diagnostics: --frames 1..18446744073709551615 --press frame:button[+button][:frames] (repeatable)\n"
-    "--scene-capture PATH : opt-in scene evidence .json inside user-data; NO interpolation; no overwrite\n"
+    "--scene-capture PATH : opt-in scene evidence .json inside user-data; exact authored time; no overwrite\n"
     "--scene-audit FIRST,LAST : log sealed native scenes for up to 4096 source frames\n"
-    "--qa-motion-witness FIRST,LAST : one shown native interior + endpoints (before window HUD); --frames, motion and an explicit existing --user-data directory required\n"
     "--qa-original-music-cue MEMBER : attribute original PCM and record controls for one STREAM.AFS cue\n"
     "--qa-require-native-adx MEMBER : require consumed native ADX PCM for one original archive cue\n"
     "--frame-timing PATH : per-refresh timing to a new .txt inside user-data; requires --frames\n"
@@ -1010,8 +983,7 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
     Settings cli; Diagnostics diagnostics; bool validate = false, dry = false, show_help = false, no_hd = false;
     W root = executable_dir(), config;
     std::set<W> seen;
-    const Settings keys{{L"--game-data", L"game_data"}, {L"--cursor-scale", L"cursor_scale"}, {L"--fps-limit", L"fps_limit"}, {L"--interpolation-hz", L"interpolation_hz"}, {L"--present-mode", L"present_mode"}, {L"--frame-latency", L"frame_latency"},
-        {L"--gpu-backend", L"gpu_backend"},
+    const Settings keys{{L"--game-data", L"game_data"}, {L"--cursor-scale", L"cursor_scale"}, {L"--fps-limit", L"fps_limit"}, {L"--present-mode", L"present_mode"}, {L"--frame-latency", L"frame_latency"},
         {L"--textures", L"textures"}, {L"--music-pack", L"music_pack"}, {L"--resource-pack", L"resource_pack"}, {L"--master-volume", L"master_volume"}, {L"--audio-mode", L"audio_mode"}, {L"--audio-device", L"audio_device"}, {L"--background-audio", L"background_audio"}, {L"--audio-buffer", L"audio_buffer"}, {L"--profile", L"profile"},
         {L"--user-data", L"user_data"}, {L"--width", L"width"}, {L"--height", L"height"}, {L"--render-percent", L"render_percent"}, {L"--fullscreen", L"fullscreen"},
         {L"--language", L"language"}, {L"--text-package", L"text_package"}, {L"--ui-text-package", L"ui_text_package"}, {L"--text-edits", L"text_edits"}, {L"--text-mode", L"text_mode"},
@@ -1033,7 +1005,7 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
         else if (arg == L"--no-limit") diagnostics.no_limit = true;
         else if (arg == L"--frames" || arg == L"--press" || arg == L"--snapshot" || arg == L"--scene-capture" || arg == L"--scene-audit" ||
                  arg == L"--present-frame" || arg == L"--present-dir" || arg == L"--frame-timing" || arg == L"--hitch-ms" ||
-                 arg == L"--qa-original-music-cue" || arg == L"--qa-require-native-adx" || arg == L"--qa-motion-witness") {
+                 arg == L"--qa-original-music-cue" || arg == L"--qa-require-native-adx") {
             require(i + 1 < args.size(), "missing value: " + utf8(arg));
             W value = args[++i];
             if (arg == L"--frames") { decimal(value, 1, UINT64_MAX, "--frames"); diagnostics.frames = value; }
@@ -1047,9 +1019,6 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
             } else if (arg == L"--scene-audit") {
                 diagnostics.scene_audit_last = validate_source_range(value,"--scene-audit",1);
                 diagnostics.scene_audit = value;
-            } else if (arg == L"--qa-motion-witness") {
-                require(validate_source_range(value,"--qa-motion-witness",2)>0,"invalid --qa-motion-witness");
-                diagnostics.qa_motion_witness=value;
             } else if (arg == L"--present-frame") {
                 require(diagnostics.present_frames.size() < 64, "--present-frame supports up to 64 distinct frames");
                 require(diagnostics.present_frames.insert(decimal(value, 1, UINT64_MAX, "--present-frame")).second,
@@ -1071,15 +1040,7 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
     }
     require(!(dry && validate), "choose either --validate or --dry-run");
     require(!no_hd || !cli.count(L"textures"), "--no-hd conflicts with --textures");
-    if (!diagnostics.qa_motion_witness.empty()) {
-        require(cli.count(L"user_data") && !cli.at(L"user_data").empty() && !diagnostics.frames.empty(),
-                "--qa-motion-witness requires --frames and explicit existing --user-data");
-        require(validate_source_range(diagnostics.qa_motion_witness,"--qa-motion-witness",2) <=
-                decimal(diagnostics.frames,1,UINT64_MAX,"--frames"),"--qa-motion-witness must be within --frames");
-        require(diagnostics.present_frames.empty() && diagnostics.snapshot.empty() && diagnostics.frame_timing.empty() &&
-                diagnostics.scene_capture.empty(),
-                "--qa-motion-witness is separate from timing and original-frame captures");
-    }
+
     if (!diagnostics.frame_timing.empty()) {
         require(!diagnostics.frames.empty(), "--frame-timing requires --frames");
         require(diagnostics.present_frames.empty() && diagnostics.snapshot.empty() &&

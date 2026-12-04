@@ -11,7 +11,7 @@ spec=importlib.util.spec_from_file_location('probe_portable',TOOLS/'probe_portab
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 
 BASE='[ee] halted: frame limit reached\n[ee] stopped after 1200 frames\n[pace] 1077 new pictures; held 0 times (pace: off)\n'
-NATIVE='[window] presenting through the native HAL renderer\n'
+NATIVE='[gpu] graphics API: Vulkan 1.4\n[window] presenting through the native HAL renderer\n'
 
 
 @pytest.mark.parametrize('stdout,stderr,retried', [
@@ -240,7 +240,7 @@ def test_ru_public_entrypoint_requires_observed_translated_ui(configured,draw,me
 def test_present_capture_requires_matching_source_token_and_drawable(tmp_path):
     target = tmp_path/'present_00120.ppm'
     rgb = bytes(range(18))
-    data = b'P6\n# native-wgpu-drawable source_frame=120 source=640x448 viewport=1,0,2,2 blit_flags=0xC0000004\n3 2\n255\n'+rgb
+    data = b'P6\n# native-vulkan-drawable source_frame=120 source=640x448 viewport=1,0,2,2 blit_flags=0xC0000004\n3 2\n255\n'+rgb
     target.write_bytes(data)
     assert module.present_capture_info(target, 120) == {
         'source_frame':120, 'source_size':[640,448], 'viewport':[1,0,2,2], 'size':[3,2], 'blit_flags':'0xc0000004'}
@@ -424,7 +424,7 @@ def test_campaign_limits_do_not_extend_ordinary_or_unbounded_probes(public_probe
     assert error.value.code == 2
 
 
-@pytest.mark.parametrize('args', [('--non-interactive',), ('--qa-gpu-backend', 'vulkan'),
+@pytest.mark.parametrize('args', [('--gpu-backend', 'vulkan'), ('--non-interactive',), ('--qa-gpu-backend', 'vulkan'),
                                   ('--qa-fmv-whole',), ('--qa-fmv-original',), ('--qa-native-encounter-only',)])
 def test_probe_rejects_removed_flags_before_preparing_launch(public_probe, capsys, args):
     with pytest.raises(SystemExit) as error:
@@ -434,24 +434,24 @@ def test_probe_rejects_removed_flags_before_preparing_launch(public_probe, capsy
     assert not (Path(module.os.environ['AGENT_RUN_DIR'])/'isolated-user-data').exists()
 
 
-@pytest.mark.parametrize('requested,log_backend,actual,frames,expected_code', [
-    ('vulkan', 'Vulkan', 'vulkan', 60000, 0),
-    ('dx12', 'Direct3D 12', 'dx12', 36000, 0),
-    ('dx12', 'Vulkan', 'vulkan', 600, 2),
+@pytest.mark.parametrize('log_backend,actual,frames,expected_code', [
+    ('Vulkan 1.3', 'vulkan', 60000, 0),
+    ('Vulkan 1.4', 'vulkan', 60000, 0),
+    ('Vulkan', 'vulkan', 36000, 0),
+    ('Direct3D 12', None, 600, 2),
+    ('', None, 600, 2),
 ])
-def test_probe_forwards_canonical_flags_and_checks_backend(
-        public_probe, requested, log_backend, actual, frames, expected_code):
+def test_probe_checks_native_vulkan_and_forwards_frame_limit(
+        public_probe, log_backend, actual, frames, expected_code):
     dry_run = []
-    args = ('--route', '--frames', str(frames), '--gpu-backend', requested)
+    args = ('--route', '--frames', str(frames))
     code, report = public_probe(*args, extra_log=f'[gpu] graphics API: {log_backend}\n', dry_run_args=dry_run)
     assert code == expected_code
-    assert report['gpu_backend'] == {'requested':requested, 'actual':actual}
+    assert report['gpu_backend'] == {'requested':'vulkan', 'actual':actual}
     assert report['observed_frames'] == frames
-    ix = dry_run.index('--gpu-backend')
-    assert dry_run[ix+1] == requested
     ix = dry_run.index('--frames')
     assert dry_run[ix+1] == str(frames)
-    assert not {'--non-interactive', '--qa-gpu-backend', '--qa-fmv-whole'} & set(dry_run)
+    assert not {'--gpu-backend', '--non-interactive', '--qa-gpu-backend', '--qa-fmv-whole'} & set(dry_run)
     cfg = Path(module.os.environ['AGENT_OUT_DIR'])/'private-launch.json'
     launch = json.loads(cfg.read_text(encoding='utf-8'))
     assert launch['command_line'].startswith(subprocess.list2cmdline([launch['executable'], *dry_run])+' ')
@@ -482,30 +482,9 @@ def test_public_probe_uses_configured_language_and_checks_explicit_override(
     assert report['language'] == expected_language
 
 
-def test_presentation_settings_keep_request_grid_and_desktop_separate():
-    settings = '[present-settings] requested_cap=360 requested_motion_hz=360 motion_grid_hz=360 desktop_mode_hz=240'
+def test_presentation_settings_keep_output_cap_display_and_history_separate():
+    settings = '[present-settings] requested_cap=170 desktop_mode_hz=240 owner_history_ticks=1'
     assert module.presentation_settings('other log lines\r\n' + settings + '\r\n') == {
-        'requested_cap': 360, 'requested_motion_hz': 360, 'motion_grid_hz': 360, 'desktop_mode_hz': 240}
-    assert module.presentation_settings(settings.replace('motion_grid_hz=360', 'motion_grid_hz=60'))['motion_grid_hz'] == 60
+        'requested_cap': 170, 'desktop_mode_hz': 240, 'owner_history_ticks': 1}
+    assert module.presentation_settings(settings.replace('requested_cap=170', 'requested_cap=70'))['requested_cap'] == 70
     assert module.presentation_settings(settings.replace('desktop_mode_hz=240', '')) == {}
-
-
-def test_held_world_witness_accepts_distinct_slot_eleven(tmp_path):
-    data = tmp_path / 'data'
-    data.mkdir()
-    for index, case in enumerate(('left', 'middle', 'right')):
-        (data / f'motion-{case}.ppm').write_bytes(
-            b'P6\n# native-wgpu-scene-before-window-hud\n1 1\n255\n' + bytes((index, 0, 0)))
-    path = data / 'motion-witness.json'
-    payload = {'format': 'at1-motion-witness-v1', 'presented': True, 'stage': 'native-scene-before-window-hud',
-               'window_hud': 'frozen-held', 'left': 60, 'right': 62, 'slot': 11,
-               'numerator': 30_555_556, 'denominator': 33_333_334, 'width': 1, 'height': 1}
-    path.write_text(json.dumps(payload), encoding='utf-8')
-    out = tmp_path / 'out'
-    out.mkdir()
-    result = module.retain_motion_witness(data, out, (60, 62))
-    assert (result['window_hud'], result['left'], result['right'], result['slot']) == ('frozen-held', 60, 62, 11)
-    for changes in ({'slot': 12}, {'right': 63}, {'right': 61, 'slot': 5}, {'right': 61, 'slot': 6, 'window_hud': 'absent'}):
-        path.write_text(json.dumps(payload | changes), encoding='utf-8')
-        with pytest.raises(ValueError, match='witness tokens'):
-            module.retain_motion_witness(data, out, (60, 63))

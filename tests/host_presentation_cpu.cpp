@@ -97,31 +97,19 @@ void phase_stall_and_live_change() {
     assert(live.snapshot().deadline_samples == 0 && live.snapshot().deadline_resyncs == 0);
 }
 
-void original_deadline_recovers_after_late_admission() {
-    hp::Boundary scheduler;
-    constexpr auto period=16'666'666ns;
-    constexpr std::uint64_t epoch=1;
-    const auto first=zero+100ms;
-    const auto second=first+period;
-    const auto third=second+period;
-
-    scheduler.configure(60);
-    // A previous menu redraw owns an ordinary slot, while the first original
-    // already has its own deadline from the running game clock.
-    assert(scheduler.begin(first-1ms));
-    assert(scheduler.original_deadline(first,period,epoch)==first);
-    assert(!scheduler.begin_original(first,period,epoch,first-1ns));
-    assert(scheduler.begin_original(first,period,epoch,first));
-
-    assert(scheduler.begin_original(second,period,epoch,second+12ms));
-    assert(!scheduler.ready(third));
-    assert(scheduler.original_deadline(third,period,epoch)==third);
-    assert(scheduler.begin_original(third,period,epoch,third));
-
-    scheduler.configure(30);
-    assert(scheduler.begin(first-1ms));
-    assert(scheduler.original_deadline(first,period,epoch)>first);
-    assert(!scheduler.begin_original(first,period,epoch,first));
+void every_output_uses_one_deadline() {
+    for (int rate : {70,73,90,117,144,165,170,237,240}) {
+        hp::Boundary scheduler;
+        scheduler.configure(rate);
+        for (int i=0;i<rate*10;++i) {
+            const auto deadline=zero+nanoseconds(std::int64_t(i)*1'000'000'000/rate);
+            assert(scheduler.begin(deadline));
+            scheduler.completed(true,deadline);
+            assert(!scheduler.begin(deadline));
+        }
+        assert(scheduler.snapshot().presents==std::uint64_t(rate*10));
+        assert(scheduler.snapshot().ee==0);
+    }
 }
 
 void cap_publication_without_completion() {
@@ -136,7 +124,7 @@ void cap_publication_without_completion() {
     assert(!b.begin(time+1ns) && b.deadline()==time+tick);
     b.configure(240); // unchanged user settings may never reopen the cap
     assert(!b.ready(time) && b.deadline()==time+tick);
-    // The async owner publishes physical completion separately, while
+    // The async owner publishes native API completion separately, while
     // the render planner keeps reading the same reservation.
     std::thread complete([&] {
         for(int i=0;i<4096;++i) b.completed(i%2==0,time+microseconds(i));
@@ -306,7 +294,7 @@ int main(int argc, char **argv) {
     }
     rates_and_clock_independence();
     phase_stall_and_live_change();
-    original_deadline_recovers_after_late_admission();
+    every_output_uses_one_deadline();
     cap_publication_without_completion();
     bounded_distribution_and_failure();
     scheduled_ownership_and_deadlines();

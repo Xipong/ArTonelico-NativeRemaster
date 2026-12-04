@@ -20,11 +20,11 @@ def load(name, path):
 def relocated(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, 'path', sys.path.copy())
     project = tmp_path / 'relocated checkout'
-    for name in ('tools/windows_toolchain.py', 'tests/wgpu_test_support.py'):
+    for name in ('tools/windows_toolchain.py', 'tests/vulkan_test_support.py'):
         destination = project / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, destination)
-    for key in ('AT1_WORKSPACE', 'AT1_SDK_ROOT', 'AT1_WINDOWS_CXX', 'AT1_WGPU_ROOT', 'AT1_WINDOWS_POWERSHELL'):
+    for key in ('AT1_WORKSPACE', 'AT1_SDK_ROOT', 'AT1_WINDOWS_CXX', 'AT1_VULKAN_ROOT', 'AT1_WINDOWS_POWERSHELL'):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv('PATH', '')
     return project
@@ -33,7 +33,7 @@ def relocated(tmp_path, monkeypatch):
 def fixture_tools(project, monkeypatch):
     compiler = load('windows_toolchain', project / 'tools/windows_toolchain.py')
     monkeypatch.setitem(sys.modules, 'windows_toolchain', compiler)
-    fixture = load('wgpu_fixture', project / 'tests/wgpu_test_support.py')
+    fixture = load('vulkan_fixture', project / 'tests/vulkan_test_support.py')
     return compiler, fixture
 
 
@@ -41,7 +41,7 @@ def test_relocated_helpers_import_without_windows_sdk(relocated, monkeypatch):
     compiler, fixture = fixture_tools(relocated, monkeypatch)
     assert compiler.SDK_ROOT == relocated / 'toolchains'
     assert compiler.DEFAULT_CXX.is_relative_to(relocated)
-    assert fixture.WGPU.is_relative_to(relocated)
+    assert fixture.VULKAN.is_relative_to(relocated)
     assert fixture.R == relocated / 'upstream/runtime/runtime'
     with pytest.raises(RuntimeError, match='AT1_WINDOWS_CXX or AT1_SDK_ROOT'):
         fixture.require_windows_fixture()
@@ -52,18 +52,18 @@ def test_explicit_sdk_compiler_hal_and_powershell_are_used(relocated, tmp_path, 
     cxx = tmp_path / 'compiler path' / 'clang++.exe'
     shell = tmp_path / 'shell path' / 'powershell.exe'
     hal = tmp_path / 'hal sdk'
-    for path in (cxx, shell, hal / 'include/at1/hal.h', hal / 'lib/at1_wgpu_hal.dll', hal / 'lib/libat1_wgpu_hal.dll.a'):
+    for path in (cxx, shell, hal / 'include/at1/hal.h', hal / 'lib/at1_vulkan_hal.dll', hal / 'lib/libat1_vulkan_hal.dll.a'):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'prerequisite fixture')
-    for key, path in (('AT1_SDK_ROOT', sdk), ('AT1_WINDOWS_CXX', cxx), ('AT1_WGPU_ROOT', hal), ('AT1_WINDOWS_POWERSHELL', shell)):
+    for key, path in (('AT1_SDK_ROOT', sdk), ('AT1_WINDOWS_CXX', cxx), ('AT1_VULKAN_ROOT', hal), ('AT1_WINDOWS_POWERSHELL', shell)):
         monkeypatch.setenv(key, str(path))
     compiler, fixture = fixture_tools(relocated, monkeypatch)
     assert compiler.SDK_ROOT == sdk
     assert fixture.COMPILER == cxx
-    assert fixture.WGPU == hal
+    assert fixture.VULKAN == hal
     assert fixture.require_windows_fixture() == str(shell)
-    (hal / 'lib/at1_wgpu_hal.dll').unlink()
-    with pytest.raises(RuntimeError, match='Windows HAL fixture SDK is missing lib/at1_wgpu_hal.dll'):
+    (hal / 'lib/at1_vulkan_hal.dll').unlink()
+    with pytest.raises(RuntimeError, match='Windows HAL fixture SDK is missing lib/at1_vulkan_hal.dll'):
         fixture.require_windows_fixture()
 
 

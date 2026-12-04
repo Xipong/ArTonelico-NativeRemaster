@@ -1,3 +1,25 @@
+// Immutable material values are native Vulkan push constants. Shader programs
+// are compiled once for their vertex/attachment signature, never for a fade or gate.
+struct RasterParameters {
+    alpha_only:u32,
+    pabe_pass:u32,
+    pc_scene_rgba8:u32,
+    bmode:u32,
+    bfac:u32,
+    binv:u32,
+    rnd:u32,
+    depth_only:u32,
+    fused_afail:u32,
+    hardware_z:u32,
+    pc_material:u32,
+    pc_coverage:u32,
+    pc_exact_texel_filter:u32,
+    pc_premultiply:u32,
+    pc_factor_alpha:u32,
+    world_path:u32,
+}
+var<immediate> raster:RasterParameters;
+
 // Native PC raster: continuous geometry and exact source texture semantics.
 // Depth, alpha tests, blend factors and color masks follow the ordered scene
 // commands. Texture inputs are decoded native images, authenticated DDS
@@ -45,14 +67,12 @@ struct WorldView {
     parameters: vec3f,
     metadata_words: u32,
     floor_info: vec4u,
-    translation_end: vec4f,
 }
 @group(0) @binding(2) var<uniform> world_view_uniform: WorldView;
 var<private> world_view: WorldView;
 struct WorldCamera {
     view: mat4x4f,
     projection: mat4x4f,
-    phase: vec4f,
 }
 @group(1) @binding(2) var<uniform> world_camera_uniform: WorldCamera;
 var<private> world_camera: WorldCamera;
@@ -81,24 +101,8 @@ struct ModelParameters {
 @group(0) @binding(7) var dst_tex: texture_2d<f32>;  // immutable destination at this primitive's ordered frontier
 @group(0) @binding(8) var dst_depth: texture_2d<u32>; // exact integer Z at the same frontier
 
-override ALPHA_ONLY: bool = false;  // the draw that writes only the alpha channel (raw alpha), for shapes that blend with their alpha as the factor
-override PABE_PASS: u32 = 0u; // 0 unchanged, 1 alpha bit7 set, 2 clear
-override PC_SCENE_RGBA8: bool = false; // binding 4 holds the selected immutable replacement
-override BMODE: u32 = 0u;  // 0 fixed function, 1 rounding offset, 2/3 products, 4 source-over, 5 ordered integer composition, 6 direct attachment
-override BFAC: u32 = 0u;  // the chip's factor C: 0 the shape's alpha, 1 FIX (setup word 9); both count 0x80 as 1.0 and may be larger
-override BINV: bool = false;  // BMODE 1: the card's factor for the colour is one minus the blend factor
-override RND: f32 = 0.0;  // BMODE 1: the exact blend rounding offset, in channel levels
-override DEPTH_ONLY: bool = false;  // the second draw of a shape whose depth write depends on its alpha test: depth only, discards what failed
-override STORAGE_DEPTH: bool = false; // ordered read-only depth for authoritative sprite lists
-override FUSED_AFAIL: bool = false; // one native MRT draw, with previous planes at this primitive's frontier
-override HARDWARE_Z: bool = false; // use the ordered attachment compare instead of sampling a previous R32Uint snapshot
 // PC materials consume an authored source image and a coverage policy. Their
 // fragment program never reads the destination color or a second Z plane.
-override PC_MATERIAL: bool = false;
-override PC_COVERAGE: u32 = 0u;
-override PC_EXACT_TEXEL_FILTER: bool = false; // all, accepted, rejected, RGB on acceptance + Z, exact unconditionally
-override PC_PREMULTIPLY: u32 = 0u; // none, weight, inverse weight
-override PC_FACTOR_ALPHA: bool = false;
 
 const STRIDE: u32 = 60u;
 const F_TME: u32 = 2u;
@@ -324,38 +328,25 @@ fn model_vertex(vertex: ModelVertex,model: mat4x4f,p: ModelParameters) -> ModelR
 
 // Unspecified for standalone callers. Production vertex pipelines specialize
 // on the same two flags already known when binding the pose.
-override WORLD_PATH: u32 = 4u;
 fn world_has_model() -> bool {
-    if(WORLD_PATH==4u) {return world_model.info.y!=0u;}
-    return (WORLD_PATH&1u)!=0u;
+    if(raster.world_path==4u) {return world_model.info.y!=0u;}
+    return (raster.world_path&1u)!=0u;
 }
 fn world_is_particle() -> bool {
-    if(WORLD_PATH==4u) {return (u32(world_view.xy_kind.z)&4u)!=0u;}
-    return (WORLD_PATH&2u)!=0u;
-}
-
-fn world_translation(source: vec4f) -> vec4f {
-    let alpha=world_camera.phase.x;
-    let end=world_view.translation_end;
-    if (alpha<=0.0) {return source;}
-    if (alpha>=1.0) {return end;}
-    let position=source.xyz+(end.xyz-source.xyz)*alpha;
-    return vec4f(select(source.xyz,position,source.xyz!=end.xyz),source.w);
+    if(raster.world_path==4u) {return (u32(world_view.xy_kind.z)&4u)!=0u;}
+    return (raster.world_path&2u)!=0u;
 }
 
 fn world_clip(local: vec4f) -> vec4f {
     if(world_is_particle()) {return particle_clip(local);}
-    let translate=WORLD_PATH==0u && world_view.translation_end.w!=0.0;
     if ((u32(world_view.xy_kind.z)&1u)==0u) {
         var anchor=world_view.billboard[3];
-        if (translate) {anchor=world_translation(anchor);}
         let camera_anchor=model_product(world_camera.view,anchor);
         let basis=mat4x4f(world_view.billboard[0],world_view.billboard[1],world_view.billboard[2],camera_anchor);
         let chart=model_compose(world_camera.projection,basis);
         return model_product(chart,model_product(world_view.model,local));
     }
     var model=world_view.model;
-    if (translate) {model[3]=world_translation(model[3]);}
     if (world_view.floor_info.y!=0u) {
         // The source floor transforms by model before clipping/projecting.
         return model_product(model_compose(world_camera.projection,world_camera.view),model_product(model,local));
@@ -727,7 +718,7 @@ fn vs_world_raster_depth(v: WorldIndex,@builtin(vertex_index) vertex_index: u32)
 // The input is an ordered candidate roster, not executable draw arguments.
 // One GPU invocation owns one homogeneous state bucket and writes its
 // visible list in authored order. firstInstance selects the roster ID in
-// the instance-rate vertex stream, including with D3D12 ExecuteIndirect.
+// the instance-rate vertex stream.
 const WORLD_INDIRECT_LIMIT: u32 = 128u;
 struct WorldIndirectCandidate {
     low: vec4f,
@@ -768,22 +759,17 @@ fn indirect_load_pose(candidate: WorldIndirectCandidate) {
     world_view=WorldView(indirect_pose4(i),indirect_pose_matrix(i+4u),indirect_pose_matrix(i+20u),
         indirect_pose4(i+36u),indirect_pose4(i+40u),indirect_pose4(i+44u),
         indirect_pose4(i+48u).xyz,indirect_poses[i+51u],
-        bitcast<vec4u>(indirect_pose4(i+52u)),indirect_pose4(i+56u));
+        bitcast<vec4u>(indirect_pose4(i+52u)));
     let j=candidate.offsets.y;
-    world_camera=WorldCamera(indirect_camera_matrix(j),indirect_camera_matrix(j+16u),indirect_camera4(j+32u));
+    world_camera=WorldCamera(indirect_camera_matrix(j),indirect_camera_matrix(j+16u));
 }
-
-override INDIRECT_LOCAL_VERTEX_INDEX: bool = false;
 
 @vertex
 fn vs_world_indirect(v: WorldIndex,@location(1) candidate_id: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
     let candidate=indirect_input.candidates[candidate_id];
     indirect_load_pose(candidate);
     world_setup_base=candidate.offsets.z;
-    // DX12 uses a draw-local vertex ID for the indirect command signature.
-    // Recover the page index used by the shared primitive metadata lookup.
-    let index=vertex_index+select(0u,candidate.geometry.y,INDIRECT_LOCAL_VERTEX_INDEX);
-    var out=world_vertex_output(v,candidate.geometry.z,index);
+    var out=world_vertex_output(v,candidate.geometry.z,vertex_index);
     out.si|=WORLD_SETUP_WORDS|world_setup_base;
     return out;
 }
@@ -806,15 +792,6 @@ fn indirect_visible(candidate: WorldIndirectCandidate) -> bool {
     var basis=world_view.billboard;
     var magnitude_basis=indirect_abs_matrix(basis);
     let billboard=(u32(world_view.xy_kind.z)&1u)==0u;
-    if (world_view.translation_end.w!=0.0) {
-        if (billboard) {
-            magnitude_basis[3]+=abs(world_view.translation_end);
-            basis[3]=world_translation(basis[3]);
-        } else {
-            magnitude_model[3]+=abs(world_view.translation_end);
-            model[3]=world_translation(model[3]);
-        }
-    }
     let magnitude_view=indirect_abs_matrix(world_camera.view);
     let magnitude_projection=indirect_abs_matrix(world_camera.projection);
     var chart=model_compose(world_camera.projection,world_camera.view);
@@ -1526,7 +1503,7 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
         let linear = (flags & F_BILINEAR) != 0u;
         let direct_color = tex.tpsm == 0u || tex.tpsm == 1u || tex.tpsm == 2u || tex.tpsm == 0x0Au;
         let material = (in.si & MATERIAL_AF) != 0u && (source & ~1048576u) == 0u && linear &&
-                       (flags & F_ZTE) != 0u && ((modes >> 8u) & 2u) != 0u && (PC_SCENE_RGBA8 || direct_color);
+                       (flags & F_ZTE) != 0u && ((modes >> 8u) & 2u) != 0u && ((raster.pc_scene_rgba8!=0u) || direct_color);
         var dx = vec2<f32>(0.0);
         var dy = vec2<f32>(0.0);
         if (material) {
@@ -1549,11 +1526,11 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
         // Leave proven all-pass/all-fail PC draws and RGB-only textures on
         // hardware filtering; retain exact taps for the actual coverage gate.
         let exact_texel_filter=source_texture_has_alpha_test(b) &&
-            (!PC_MATERIAL || ((PC_COVERAGE!=0u || PC_EXACT_TEXEL_FILTER) && (flags&F_TCC)!=0u));
+            (!(raster.pc_material!=0u) || ((raster.pc_coverage!=0u || (raster.pc_exact_texel_filter!=0u)) && (flags&F_TCC)!=0u));
         let mip=native_mip_pick(b,select(in.st.z,1.0,(flags&F_FST)!=0u),linear);
         if ((source & 4194304u) != 0u) {
             t=captured_backdrop_band(tex,b,vec2f(u,vv),mip.linear);
-        } else if (!PC_SCENE_RGBA8 && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
+        } else if (!(raster.pc_scene_rgba8!=0u) && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
             let uv=vec2f(u,vv);
             let size=vec2i(sw,sh);
             let mode=vec2u(mu,mv);
@@ -1600,7 +1577,7 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
             } else {
                 t = pc_round_sample(native_decoded_linear(0u,uv,size,mode,mn,mx,true));
             }
-        } else if (PC_SCENE_RGBA8) {
+        } else if ((raster.pc_scene_rgba8!=0u)) {
             let format=setups[b+59u];
             if (material && (format&256u)==0u) {
                 t = pc_hd_material(b, vec2<f32>(u,vv), dx, dy);
@@ -1756,7 +1733,7 @@ fn native_shaded(in: VOut,b: u32,rgba: vec4i,previous: vec4u,keep_alpha: bool,ke
         // reverse subtract therefore needs ceil of its positive magnitude.
         let bias=select(0,127,native_color_mode==4u);
         rgb=(src*c+vec3i(bias))>>vec3u(7u);
-    } else if (BMODE==5u && native_color_mode!=2u && (flags&F_ABE)!=0u &&
+    } else if (raster.bmode==5u && native_color_mode!=2u && (flags&F_ABE)!=0u &&
                ((flags&F_PABE)==0u || (a&128)!=0)) {
         let source_a=native_rgb_operand((modes>>12u)&3u,src,dst);
         let source_b=native_rgb_operand((modes>>14u)&3u,src,dst);
@@ -1768,14 +1745,14 @@ fn native_shaded(in: VOut,b: u32,rgba: vec4i,previous: vec4u,keep_alpha: bool,ke
         rgb=(((source_a-source_b)*c)>>vec3u(7u))+source_d;
     }
     let frame_format=setups[b+3u]&15u;
-    if (BMODE==5u && (flags&F_DTHE)!=0u && (frame_format==2u || frame_format==10u)) {
+    if (raster.bmode==5u && (flags&F_DTHE)!=0u && (frame_format==2u || frame_format==10u)) {
         rgb+=vec3i(native_dither(in,b));
     }
     if ((flags&F_COLCLAMP)!=0u) { rgb=clamp(rgb,vec3i(0),vec3i(255)); }
     else { rgb=rgb&vec3i(255); }
     let alpha=u32(a&255)|select(0u,128u,(flags&F_FBA)!=0u);
     var output=vec4u(vec3u(rgb),alpha);
-    if (BMODE==5u) {
+    if (raster.bmode==5u) {
         let mask=setups[b+4u]|select(0u,0xff000000u,keep_alpha);
         output=native_frame_merge(output,previous,mask,frame_format);
     }
@@ -1800,12 +1777,12 @@ fn shade(in: VOut) -> Shaded {
     let native_color_mode=native_color&7u;
     let native_alpha_fail_depth=(native_color&8u)!=0u;
     var previous=vec4u(0u);
-    if (BMODE>=5u) {
-        if (BMODE==5u) {
+    if (raster.bmode>=5u) {
+        if (raster.bmode==5u) {
             if (native_color_mode==0u) { previous=native_destination(in); }
             if ((flags&F_DATE)!=0u && (((previous.a&128u)!=0u)!=((flags&F_DATM)!=0u))) { discard; }
         }
-        if (!HARDWARE_Z && (flags&F_ZTE)!=0u) {
+        if (!(raster.hardware_z!=0u) && (flags&F_ZTE)!=0u) {
             let test=(modes>>8u)&3u;
             if (test==0u) { discard; }
             if (test>=2u) {
@@ -1814,10 +1791,6 @@ fn shade(in: VOut) -> Shaded {
                 if ((test==2u && z<old) || (test==3u && z<=old)) { discard; }
             }
         }
-    }
-    if (STORAGE_DEPTH) {
-        let old=textureLoad(dst_depth,vec2i(in.pos.xy),0).r;
-        if (source_depth(in)<old) { discard; }
     }
     let scan_mask=(modes>>28u)&3u;
     if (scan_mask>=2u) {
@@ -1829,8 +1802,8 @@ fn shade(in: VOut) -> Shaded {
     // Test the shaded alpha, AFTER texture function and BEFORE FBA writes
     // its forced bit. For split AFAIL draws, only the colour passes use
     // this gate; the depth pass must also see samples from the plain gate.
-    if (!DEPTH_ONLY && ((PABE_PASS == 1u && (a & 128) == 0) ||
-                        (PABE_PASS == 2u && (a & 128) != 0))) { discard; }
+    if (!(raster.depth_only!=0u) && ((raster.pabe_pass == 1u && (a & 128) == 0) ||
+                        (raster.pabe_pass == 2u && (a & 128) != 0))) { discard; }
     var keep_alpha = false;
     var keep_depth = false;
     if ((flags & F_ATE) != 0u) {
@@ -1870,7 +1843,7 @@ fn shade(in: VOut) -> Shaded {
             keep_alpha = true;
         }
         if (!ok) {
-            if (FUSED_AFAIL && fail == 2u) {
+            if ((raster.fused_afail!=0u) && fail == 2u) {
                 // Return the raw previous RGBA8; do not re-pack it under
                 // the current frame format, apply FBMSK, blend, dither or FBA.
                 return Shaded(vec3f(previous.rgb)/255.0,f32(previous.a)/255.0,0.0,1.0,false);
@@ -1879,13 +1852,13 @@ fn shade(in: VOut) -> Shaded {
                 // reverse-subtract blending; zero alpha also keeps RGB
                 // when the material normally replaces the attachment.
                 return Shaded(vec3f(0.0),0.0,0.0,1.0,false);
-            } else if (FUSED_AFAIL && (fail == 1u || fail == 3u)) {
+            } else if ((raster.fused_afail!=0u) && (fail == 1u || fail == 3u)) {
                 keep_depth = true;
-            } else if (DEPTH_ONLY) {
+            } else if ((raster.depth_only!=0u)) {
                 if (fail != 2u) {
                     discard;
                 }
-            } else if (ALPHA_ONLY) {
+            } else if ((raster.alpha_only!=0u)) {
                 if (fail != 1u) {
                     discard;
                 }
@@ -1898,28 +1871,28 @@ fn shade(in: VOut) -> Shaded {
     s.keep_depth = keep_depth;
     var levels = vec3<f32>(f32(r & 255), f32(g & 255), f32(bl & 255));
     s.factor = f32(min(a, 128)) / 128.0;
-    if (BMODE >= 5u) {
+    if (raster.bmode >= 5u) {
         return native_shaded(in,b,rgba,previous,keep_alpha,keep_depth);
-    } else if (BMODE == 4u) {
+    } else if (raster.bmode == 4u) {
         let dst = vec3<i32>(round(textureLoad(dst_tex, vec2<i32>(in.pos.xy), 0).rgb * 255.0));
         let src = vec3<i32>(r, g, bl);
-        // As is the shaded GS value, not the clamped WebGPU blend factor.
+        // As is the shaded GS value, not the clamped Vulkan blend factor.
         // Shift the signed difference before clamping the final RGB.
         levels = vec3<f32>(clamp(dst + (((src - dst) * a) >> vec3<u32>(7u)), vec3<i32>(0), vec3<i32>(255)));
-    } else if (BMODE != 0u) {
-        let cf = select(a, i32(setups[b + 9u]&255u), BFAC == 1u);  // the chip's factor, 0x80 = 1.0
-        if (BMODE >= 2u) {
+    } else if (raster.bmode != 0u) {
+        let cf = select(a, i32(setups[b + 9u]&255u), raster.bfac == 1u);  // the chip's factor, 0x80 = 1.0
+        if (raster.bmode >= 2u) {
             // The forms Cs * C added to or taken from the target: the product is computed here as the chip does ((Cs * C) >> 7, taken from below or above) and the card only
             // adds it (its factors are one), so nothing is rounded by the card. A product over 255 saturates the same way in the card.
-            let m = vec3<i32>(r & 255, g & 255, bl & 255) * cf + vec3<i32>(select(0, 127, BMODE == 3u));
+            let m = vec3<i32>(r & 255, g & 255, bl & 255) * cf + vec3<i32>(select(0, 127, raster.bmode == 3u));
             levels = vec3<f32>(min(m >> vec3<u32>(7u), vec3<i32>(255)));
         } else if (cf > 0) {
             // The card's blender takes the colour and the factor in 8 bits and rounds to nearest; the chip cuts down. The blend adds Cs * F (F = n / 255), so moving the colour
-            // down by RND / F levels (a whole number: the card keeps no fraction of it) moves the result down by about RND, just under half a step.
+            // down by bitcast<f32>(raster.rnd) / F levels (a whole number: the card keeps no fraction of it) moves the result down by about bitcast<f32>(raster.rnd), just under half a step.
             let n = floor(f32(min(cf, 128)) * 255.0 / 128.0 + 0.5);
-            let fq = select(n, 255.0 - n, BINV) / 255.0;
+            let fq = select(n, 255.0 - n, (raster.binv!=0u)) / 255.0;
             if (fq > 0.0) {
-                levels = clamp(floor(levels - RND / fq + 0.5), vec3<f32>(0.0), vec3<f32>(255.0));
+                levels = clamp(floor(levels - bitcast<f32>(raster.rnd) / fq + 0.5), vec3<f32>(0.0), vec3<f32>(255.0));
             }
         }
     }
@@ -1934,7 +1907,7 @@ fn color(in: VOut, s: Shaded) -> vec4<f32> {
     // the output alpha: the card's blend factor when the draw blends with the shape's alpha (the chip counts 0x80 as 1.0), else the alpha itself
 
     var out_a = s.alpha;
-    if ((setups[setup_base(in.si) + 40u] & 1u) != 0u && !ALPHA_ONLY) {
+    if ((setups[setup_base(in.si) + 40u] & 1u) != 0u && !(raster.alpha_only!=0u)) {
         out_a = s.factor;
     }
     return vec4<f32>(s.rgb, out_a);
@@ -2024,8 +1997,8 @@ fn pc_material_source(in: VOut) -> PcSource {
     if (in.line_info.x<0.0) { discard; }
     let source=shade_source(in,b,dsx,dsy);
     let accepted=pc_coverage(u32(source.a),b);
-    if ((PC_COVERAGE==1u && !accepted) || (PC_COVERAGE==2u && accepted)) { discard; }
-    if (PC_COVERAGE==3u && !accepted) { return PcSource(vec4f(0.0),0.0); }
+    if ((raster.pc_coverage==1u && !accepted) || (raster.pc_coverage==2u && accepted)) { discard; }
+    if (raster.pc_coverage==3u && !accepted) { return PcSource(vec4f(0.0),0.0); }
     let alpha=u32(source.a)&255u;
     let factor=(setups[b+7u]>>16u)&3u;
     var weight=1.0; // the RGB24 destination has opaque coverage
@@ -2034,8 +2007,8 @@ fn pc_material_source(in: VOut) -> PcSource {
     var rgb=vec3f(source.rgb)/255.0;
     // Apply the source contribution before RGBA8 clamps fragment outputs.
     // Untextured tint may exceed 255 even with ordinary [0,1] opacity.
-    if (PC_PREMULTIPLY==1u) { rgb*=weight; }
-    if (PC_PREMULTIPLY==2u) { rgb*=1.0-weight; }
+    if (raster.pc_premultiply==1u) { rgb*=weight; }
+    if (raster.pc_premultiply==2u) { rgb*=1.0-weight; }
     let stored=alpha|select(0u,128u,(setups[b]&F_FBA)!=0u);
     return PcSource(vec4f(rgb,f32(stored)/255.0),weight);
 }
@@ -2043,7 +2016,7 @@ fn pc_material_source(in: VOut) -> PcSource {
 fn pc_material_color(in: VOut) -> vec4f {
     let source=pc_material_source(in);
     var rgba=source.color;
-    if (PC_FACTOR_ALPHA) { rgba.a=source.weight; }
+    if ((raster.pc_factor_alpha!=0u)) { rgba.a=source.weight; }
     return rgba;
 }
 
@@ -2069,7 +2042,7 @@ fn fs_depth(raw: VOut) -> DepthOut {
     let in=discrete_fragment(raw);
     let s = shade(in);
     var z = source_depth(in);
-    if (FUSED_AFAIL && !HARDWARE_Z && s.keep_depth) {
+    if ((raster.fused_afail!=0u) && !(raster.hardware_z!=0u) && s.keep_depth) {
         // Re-emit all 32 previous bits, not the mask used for comparison.
         z = textureLoad(dst_depth,vec2i(in.pos.xy),0).r;
     }
@@ -2111,58 +2084,10 @@ fn field_fullscreen_vertex(i: u32) -> vec4f {
     return vec4f(p,0.5,1.0);
 }
 
-@vertex
-fn vs_field_resolve(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-    return field_fullscreen_vertex(i);
-}
-
-struct FieldResolved {
-    rgb: vec3i,
-    z: u32,
-    color_written: bool,
-    depth_written: bool,
-}
 fn field_blend(dst: vec3i, packed: u32) -> vec3i {
     let cs=vec3i(vec3u(packed,packed>>8u,packed>>16u)&vec3u(255u));
     return clamp(dst+(((cs-dst)*i32(packed>>24u))>>vec3u(7u)),vec3i(0),vec3i(255));
 }
-fn field_resolve(pos: vec4f, color_work: bool) -> FieldResolved {
-    let p=vec2i(pos.xy);
-    var out: FieldResolved;
-    out.z=textureLoad(dst_depth,p,0).r&0xffffu;
-    if (color_work) { out.rgb=vec3i(round(textureLoad(dst_tex,p,0).rgb*255.0)); }
-    for (var i=0u; i<field_meta[0].x; i++) {
-        let addr=field_address(i,vec2u(p));
-        if (addr==0xffffffffu) { continue; }
-        let s=field_samples[addr];
-        let z=s.y&0xffffu;
-        if ((s.y&65536u)==0u || z<out.z) { continue; }
-        let alpha=i32(s.x>>24u);
-        if (color_work && alpha!=0) {
-            out.rgb=field_blend(out.rgb,s.x);
-            out.color_written=true;
-        }
-        // GEQUAL against the immediately preceding accepted depth. FB_ONLY
-        // failures still blend RGB, but must keep both physical Z planes.
-        if (u32(alpha)>=(s.y>>24u)) { out.z=z; out.depth_written=true; }
-    }
-    return out;
-}
-
-@fragment
-fn fs_field_color(@builtin(position) pos: vec4f) -> NativeOut {
-    let r=field_resolve(pos,true);
-    if (!r.color_written) { discard; }
-    return NativeOut(vec4f(vec3f(r.rgb)/255.0,0.0),0u);
-}
-
-@fragment
-fn fs_field_depth(@builtin(position) pos: vec4f) -> DepthOut {
-    let r=field_resolve(pos,false);
-    if (!r.depth_written) { discard; }
-    return DepthOut(vec4f(0.0),r.z,sample_depth(r.z));
-}
-
 // The compute pass reads the existing attachments directly. The following
 // render pass binds only this intermediate, never the live source views.
 @group(0) @binding(9) var field_live_color: texture_2d<f32>;

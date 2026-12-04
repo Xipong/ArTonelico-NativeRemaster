@@ -28,7 +28,7 @@ def controlled_geometry(source: str, *, wide_geometry: str = "false") -> str:
     renderer endpoints. The controlled image uses only the real Coordinator's
     immutable Source, published by that draw, never a reconstructed action map.
     Actual packet emission, recording/rejection, clipping and retained native
-    colors are covered by native_hud_source and the real WGPU fixture.
+    colors are covered by native_hud_source and the real Vulkan fixture.
     """
     source = source.replace("co.on_frame_submitted(",
                             "fixture_render::submitted<[] { return " + wide_geometry + "; }>(co,")
@@ -66,7 +66,7 @@ bool presented(ps2::at1_desktop_pointer::Coordinator &co,std::uint64_t frame,
                bool success,bool aspect=true) {
     const auto &image=images[frame%images.size()];
     const auto geometry=image.frame==frame ? image.geometry : desktop_input::GeometryReceipt{};
-    if(success)desktop_input::pointer_bridge().shown_scene(0,frame,false,geometry);
+    if(success)desktop_input::pointer_bridge().shown_scene(0,frame,{},geometry);
     return co.on_frame_presented(frame,success,aspect,0,{},geometry);
 }
 }

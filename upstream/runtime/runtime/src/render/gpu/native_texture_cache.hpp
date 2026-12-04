@@ -114,19 +114,18 @@ inline std::shared_ptr<DecodedTexture> make_sampled_texture(At1HalDevice device,
     return value;
 }
 
-inline void upload_sampled_texture(At1HalQueue queue,At1HalTexture texture,unsigned level,
+inline void upload_sampled_texture(At1HalDevice device,At1HalTexture texture,unsigned level,
         unsigned width,unsigned height,std::span<const std::uint32_t> words) {
     auto copy=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
     copy.texture=texture;
     copy.mipLevel=level;
     auto layout=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;
     const At1HalExtent3D extent{width,height,1};
-    at1HalQueueWriteTexture(queue,&copy,words.data(),words.size_bytes(),&layout,&extent);
+    at1HalUploadTexture(device,&copy,words.data(),words.size_bytes(),&layout,&extent);
 }
 
 class TextureDecoder {
     At1HalDevice device_{};
-    At1HalQueue queue_{};
     std::array<At1HalSampler,4> linear_samplers_{};
     bool supports_bc_{};
     struct OwnedEntry {
@@ -237,15 +236,15 @@ public:
         oldest_=newest_=nullptr;
         owned_.clear();replacements_.clear();
         owned_cursor_={};replacement_cursor_={};
-        retained_bytes_=0;device_=nullptr;queue_=nullptr;supports_bc_=false;
+        retained_bytes_=0;device_=nullptr;supports_bc_=false;
         for(auto &sampler:linear_samplers_) {
             if(sampler)at1HalSamplerRelease(sampler);
             sampler=nullptr;
         }
     }
-    bool init(At1HalDevice device,At1HalQueue queue,bool discrete_adapter=false) {
+    bool init(At1HalDevice device,bool discrete_adapter=false) {
         if(device_!=device) {
-            reset();device_=device;queue_=queue;
+            reset();device_=device;
             supports_bc_=at1HalDeviceHasFeature(device_,At1HalFeatureName_TextureCompressionBC);
             for(unsigned address=0;address<linear_samplers_.size();++address) {
                 auto desc=AT1_HAL_SAMPLER_DESCRIPTOR_INIT;
@@ -257,7 +256,7 @@ public:
             }
         }
         budget_=(discrete_adapter ? 256ull : 96ull)<<20;
-        return device_ && queue_;
+        return device_;
     }
     At1HalSampler sampler(const std::uint32_t *setup) const {
         const auto address=setup ? ((setup[7]>>24)&1u)|((setup[7]>>25)&2u) : 0u;
@@ -328,7 +327,7 @@ public:
         }
         make_room(bytes);
         auto value=make_sampled_texture(device_,At1HalTextureFormat_RGBA8Unorm,width,height,source.levels);
-        if(!at1HalQueueWriteRgba8MipChain(queue_,value->texture,source.levels,mips.data()))
+        if(!at1HalUploadRgba8MipChain(device_,value->texture,source.levels,mips.data()))
             throw std::runtime_error("Cannot upload native sampled texture");
         value->bytes=bytes;
         value->alpha=alpha;
@@ -374,7 +373,7 @@ public:
         }
         make_room(words.size_bytes());
         auto value=make_sampled_texture(device_,format,width,height,1);
-        upload_sampled_texture(queue_,value->texture,0,width,height,words);
+        upload_sampled_texture(device_,value->texture,0,width,height,words);
         value->bytes=words.size_bytes();
         // Native compressed sampling is bounded by bytes. Uncompressed and
         // already transcoded replacements can retain their tighter range at

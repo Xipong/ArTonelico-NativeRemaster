@@ -33,13 +33,13 @@ PLAYER выбирает цель по drawable, fitted viewport и Render scale.
 | Случай | Владелец и проверка результата |
 |---|---|
 | CT32/CT24/CT16/CT16S, индексные изображения | Явные ImageSource и PaletteSource; формат определяет декодирование и TEXA/AEM, а не адрес. `tests/rendering/resources/test_native_resource_runtime.py` сверяет точные pixels, palette inheritance и lifetime. |
-| AFAIL, DATE, PABE, маски | Нативные шейдеры сохраняют исходные alpha/depth правила. `tests/run_native_afail_wgpu.py`, PABE в native resource runtime и material cases scene-seal сравнивают цвет и глубину. |
-| RGB24 фон | `SurfaceUpload` обновляет RGB именованного ColorId. Alpha и обе depth planes остаются прежними; `tests/rendering/presentation/test_native_rgb_surface_wgpu.py` проверяет также края и удержанный источник. |
+| AFAIL, DATE, PABE, маски | Нативные шейдеры сохраняют исходные alpha/depth правила. `tests/run_native_afail_vulkan.py`, PABE в native resource runtime и material cases scene-seal сравнивают цвет и глубину. |
+| RGB24 фон | `SurfaceUpload` обновляет RGB именованного ColorId. Alpha и обе depth planes остаются прежними; `tests/rendering/presentation/test_native_rgb_surface_vulkan.py` проверяет также края и удержанный источник. |
 | Самочтение и копирование | SurfaceId выбирает конкретную версию после предыдущих записей. Frozen feedback удерживает её при последующей записи в тот же owner. Motion fixture проверяет partial/full copy, capture и resize при 1×/2×. |
 | CT16 эффекты | Источник и назначение — нативные поверхности со своими IDs и форматами. Читатель получает нужную revision, исходные UV, TEXA и Z; совпадение старых адресов не объединяет ресурсы. |
 | Source-over и overbright alpha | Scene-seal проверяет signed arithmetic, destination alpha, DATE, bit masks и wrap. Снимок destination относится к нужной позиции в очереди. |
-| Point, line, полосы и feedback sampling | `tests/run_qmap_apron_wgpu.py` проверяет исходное покрытие, плотный apron и чтение предыдущего цвета. Порядок источников нельзя заменять допуском по номеру кадра. |
-| Фильтрация | `tests/run_pc_scene_anisotropy_wgpu.py` сравнивает production shader с численным эталоном. Выбор фильтра и mip определяется материалом, а не разрешением окна. |
+| Point, line, полосы и feedback sampling | `tests/run_qmap_apron_vulkan.py` проверяет исходное покрытие, плотный apron и чтение предыдущего цвета. Порядок источников нельзя заменять допуском по номеру кадра. |
+| Фильтрация | `tests/run_pc_scene_anisotropy_vulkan.py` сравнивает production shader с численным эталоном. Выбор фильтра и mip определяется материалом, а не разрешением окна. |
 
 Группировка draw не пересекает изменение источника, смену материала или
 чтение назначения. Перенос HSE охватывает автора временной поверхности
@@ -86,7 +86,7 @@ fitted и соседние lossless-захваты. Повторный blit од
 Маршрут приёмки: поле → диалог → бой → меню → переход и поздняя карта,
 16:9 и контрольный 4:3, 100% и 125%, вход/выход из видео. Компонентные
 проверки Linux Vulkan не заменяют этот прогон Windows PLAYER.
-Тайминг снимайте [отдельно](presentation-timing.md#как-снимать-время),
+Тайминг снимайте [отдельно](presentation-timing.md#что-измерять-отдельно),
 без scene audit и readback в измеряемом окне.
 
 [`test_video_options.py`](../../../tests/rendering/presentation/test_video_options.py)

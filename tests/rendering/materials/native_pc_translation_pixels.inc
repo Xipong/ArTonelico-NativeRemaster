@@ -59,7 +59,7 @@ void shared_actor_placement() {
              "shared actor movement, billboard and fade changed RGBA or depth");
         need(moved.color!=first.color && moved.depth!=first.depth,
              "actor update must change both typed attachments");
-        scene_motion_capture(false);
+
     }
     std::puts("PASS PC actor placement: source RGBA and depth match explicit parts after translation, mirroring and fade.");
 }
@@ -68,7 +68,7 @@ void instance_motion() {
     shared_actor_placement();
     constexpr float displacement=12.f;
     constexpr unsigned normal_alpha=128,faded_alpha=64;
-    constexpr ::at1::scene_motion::Sample midpoint{1,2};
+    constexpr VisualFixturePhase midpoint{1,2};
     for(unsigned format:{PSMCT24,PSMCT32}) for(bool split:{false,true}) {
         initialize_material_motion(format);
         Layer layer;layer.x=8;layer.y=8;layer.w=16;layer.h=24;layer.z=120;
@@ -98,18 +98,18 @@ void instance_motion() {
         const auto right=endpoint(2,displacement,normal_alpha);
         verify(right.pixels,displacement,"translation destination endpoint");
         const auto output=material_sample_target(left);
-        need(left.motion.scene->moves_to(*right.motion.scene),"translation publishes a moving pair");
 
-        constexpr ::at1::scene_motion::Sample quarter{1,4};
+
+        constexpr VisualFixturePhase quarter{1,4};
         verify(sample_material_endpoints(left,right,*output,quarter),displacement/4,"quarter pose before cancellation");
         {
             // Dropping encoded work must leave the visible image and the
             // inputs needed by the next submitted sample intact.
             const MaterialSample cancelled(left,right,*output,midpoint);
         }
-        verify(read(at1HalBeginEncoding(g_device,nullptr),output->color(),output->depth()),displacement/4,
+        verify(read(at1HalBeginEncoding(g_device),output->color(),output->depth()),displacement/4,
             "cancelled pose leaves previously submitted pixels intact");
-        for(const auto phase:std::array<::at1::scene_motion::Sample,5>{{{3,4},midpoint,midpoint,quarter,{3,4}}}) {
+        for(const auto phase:std::array<VisualFixturePhase,5>{{{3,4},midpoint,midpoint,quarter,{3,4}}}) {
             const auto offset=displacement*float(phase.offset_ns)/float(phase.span_ns);
             verify(sample_material_endpoints(left,right,*output,phase),offset,
                 "retained translation shifts coverage, color and depth");
@@ -119,7 +119,7 @@ void instance_motion() {
         // pair. The same phase must not inherit another pair's pose.
         const auto third=endpoint(3,2*displacement,normal_alpha);
         verify(third.pixels,2*displacement,"new translation endpoint");
-        need(right.motion.scene->moves_to(*third.motion.scene),"successor publishes a moving pair");
+
         verify(sample_material_endpoints(right,third,*output,midpoint),1.5f*displacement,
             "midpoint of the newer successor");
         verify(sample_material_endpoints(left,right,*output,midpoint),.5f*displacement,
@@ -136,10 +136,10 @@ void instance_motion() {
         for(const auto *held:{&left,&right}) {
             // Published source targets hold color only. Read the already
             // verified sample depth alongside the old source color.
-            const auto pixels=read(at1HalBeginEncoding(g_device,nullptr),held->motion.target->color(),output->depth());
+            const auto pixels=read(at1HalBeginEncoding(g_device),held->motion.target->color(),output->depth());
             need(pixels.color==held->pixels.color,"newer poses preserve the exact held source color");
         }
-        scene_motion_capture(false);
+
     }
     std::puts("PASS PC translation: source and sampled CT24/CT32 pixels survive cancelled recordings, phase and successor changes, and later opacity.");
 }

@@ -18,7 +18,7 @@ import tarfile
 import io
 
 ROOT = Path(__file__).resolve().parents[1]
-RUNNER = Path('tests/rendering/presentation/run_native_motion_prefix_wgpu.py')
+RUNNER = Path('tests/rendering/presentation/run_native_motion_prefix_vulkan.py')
 
 
 def digest(data):
@@ -58,14 +58,14 @@ def main():
     if revisions[0] == revisions[1]:
         parser.error('baseline and candidate must differ')
     sdk = args.sdk.resolve(strict=True)
-    library = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
+    library = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
     out = args.out.resolve()
     if out.is_relative_to(ROOT):
         parser.error('--out must be outside the source checkout')
     out.mkdir(parents=True, exist_ok=False)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_', 'WGPU_', 'VK_'))}
-    env.update(CXX=args.cxx, AT1_LINUX_WGPU_ROOT=str(sdk), PS2_GPU_BACKEND='vulkan',
-               PS2_GPU_SUBMIT_THREAD='0', PS2_TILE_THREAD='0', PS2_RENDER_PERCENT='100')
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_', 'VK_'))}
+    env.update(CXX=args.cxx, AT1_LINUX_VULKAN_ROOT=str(sdk), PS2_GPU_BACKEND='vulkan',
+               PS2_TILE_THREAD='0', PS2_RENDER_PERCENT='100')
     if args.vulkan_icd:
         env['VK_ICD_FILENAMES'] = args.vulkan_icd
     if args.software_vulkan:

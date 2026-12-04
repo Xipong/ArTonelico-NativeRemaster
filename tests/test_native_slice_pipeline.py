@@ -24,7 +24,7 @@ def export_args(test,player):
     a=ep.port.parser().parse_args(['--player' if player else '--source-only'])
     for key,value in dict(project=test.project,runtime_source=test.runtime,
         runtime_build=test.nb,mingw_root=test.mingw,
-        sdl_root=test.sdl,wgpu_notices=test.notices,destination=test.destination,
+        sdl_root=test.sdl,vulkan_notices=test.notices,destination=test.destination,
         runtime_binding=test.project/'config/runtime-text-binding.json').items():setattr(a,key,value)
     return a
 
@@ -164,7 +164,7 @@ def test_real_historical_retained_cache(composed, tmp_path):
     runtime = private_path('runtime-desktop-v2')
     elf = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
     if prior is None or runtime is None or elf is None:
-        pytest.skip('historical retained-cache bundle requires AT1_PRIVATE_ROOT')
+        pytest.skip('explicit AT1_PRIVATE_ROOT required for historical retained-cache inputs')
     required = (prior/'build-receipt.json', prior/'build-cache/libps2game.a',
                 runtime/'runtime/include/ps2/generated.hpp', elf)
     missing = [str(path) for path in required if not path.is_file()]

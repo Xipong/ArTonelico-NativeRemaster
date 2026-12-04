@@ -204,11 +204,11 @@ int main() {
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
-struct At1HalBindGroupImpl {};
+struct At1HalDescriptorSetImpl {};
 struct DecodedTexture {};
 unsigned creates=0,releases=0;
 namespace memlog {
-void del_group(At1HalBindGroup group) { ++releases;delete group; }
+void del_group(At1HalDescriptorSet group) { ++releases;delete group; }
 }
 """
         for symbol in ("struct SceneBindingKey {", "struct SceneBindingKeyHash {",
@@ -223,7 +223,7 @@ int main() {
     SceneBindingKey key{};
     key.image=reinterpret_cast<At1HalTextureView>(16);
     bool hit=false;
-    const auto create=[] { ++creates;return new At1HalBindGroupImpl; };
+    const auto create=[] { ++creates;return new At1HalDescriptorSetImpl; };
     const auto group=cache.get(key,owner,create,hit);
     assert(group && !hit && creates==1);
     owner.reset();
@@ -232,10 +232,10 @@ int main() {
     assert(cache.get(key,lease.lock(),create,hit)==group && hit && creates==1);
     auto missing=key;
     missing.image=reinterpret_cast<At1HalTextureView>(32);
-    assert(!cache.get(missing,{},[]()->At1HalBindGroup{return nullptr;},hit) && !hit);
+    assert(!cache.get(missing,{},[]()->At1HalDescriptorSet{return nullptr;},hit) && !hit);
     bool failed=false;
     try {
-        cache.get(missing,{},[]()->At1HalBindGroup{throw std::runtime_error("bind");},hit);
+        cache.get(missing,{},[]()->At1HalDescriptorSet{throw std::runtime_error("bind");},hit);
     } catch (const std::runtime_error &) {failed=true;}
     assert(failed && releases==0 && cache.get(key,lease.lock(),create,hit)==group && hit);
     cache.begin_source(2);

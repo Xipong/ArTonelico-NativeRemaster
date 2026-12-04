@@ -1,42 +1,45 @@
-use crate::{ffi::*, hal, ref_handle, slice, wgt, Device, Ordering};
+//! Driver-bound Vulkan pipeline cache, fixed for the device lifetime.
+//! Vulkan synchronizes concurrent pipeline creation internally. The setup lock
+//! only publishes the handle; export is called after compilation workers stop.
+use crate::{ffi::*, ref_handle, slice, trace_vulkan, Device, Ordering};
+use ash::vk;
 use std::{ffi::c_void, time::Instant};
 
-const KEY_BYTES: usize = 16;
+const MAGIC: &[u8; 8] = b"AT1VK13\0";
+const KEY_BYTES: usize = 40;
 const MAX_BYTES: usize = AT1_HAL_PIPELINE_CACHE_MAX_BYTES as usize;
 
 struct Identity {
-    driver_key: [u8; KEY_BYTES],
-    vulkan_header: [u8; 32],
+    key: [u8; KEY_BYTES],
+    header: [u8; 32],
 }
-
 impl Identity {
-    fn for_device(raw: &dyn hal::DynDevice) -> Option<Self> {
-        let vulkan = raw.as_any().downcast_ref::<hal::vulkan::Device>()?;
-        let driver_key = raw.pipeline_cache_validation_key()?;
-        let info = unsafe {
-            vulkan
-                .shared_instance()
-                .raw_instance()
-                .get_physical_device_properties(vulkan.raw_physical_device())
-        };
-        // VkPipelineCacheHeaderVersionOne is serialized little-endian.
-        let mut vulkan_header = [0; 32];
-        vulkan_header[..4].copy_from_slice(&32u32.to_le_bytes());
-        vulkan_header[4..8].copy_from_slice(&1u32.to_le_bytes());
-        vulkan_header[8..12].copy_from_slice(&info.vendor_id.to_le_bytes());
-        vulkan_header[12..16].copy_from_slice(&info.device_id.to_le_bytes());
-        vulkan_header[16..].copy_from_slice(&info.pipeline_cache_uuid);
-        Some(Self { driver_key, vulkan_header })
+    fn for_device(device: &Device) -> Self {
+        let properties = &device.adapter.properties;
+        let mut key = [0; KEY_BYTES];
+        key[..8].copy_from_slice(MAGIC);
+        key[8..12].copy_from_slice(&properties.vendor_id.to_le_bytes());
+        key[12..16].copy_from_slice(&properties.device_id.to_le_bytes());
+        key[16..20].copy_from_slice(&properties.driver_version.to_le_bytes());
+        key[20..24].copy_from_slice(&properties.api_version.to_le_bytes());
+        key[24..].copy_from_slice(&properties.pipeline_cache_uuid);
+        let mut header = [0; 32];
+        header[..4].copy_from_slice(&32u32.to_le_bytes());
+        header[4..8].copy_from_slice(&1u32.to_le_bytes());
+        header[8..12].copy_from_slice(&properties.vendor_id.to_le_bytes());
+        header[12..16].copy_from_slice(&properties.device_id.to_le_bytes());
+        header[16..].copy_from_slice(&properties.pipeline_cache_uuid);
+        Self { key, header }
     }
-
     fn initial_data<'a>(&self, seed: &'a [u8]) -> Option<&'a [u8]> {
-        let payload = seed.strip_prefix(self.driver_key.as_slice())?;
-        payload.starts_with(&self.vulkan_header).then_some(payload)
+        let payload = seed.strip_prefix(self.key.as_slice())?;
+        payload.starts_with(&self.header).then_some(payload)
     }
 }
 
+/// Destroyed by Device after all pipeline operations have ended.
 pub(crate) struct PipelineCache {
-    pub(crate) raw: Box<dyn hal::DynPipelineCache>,
+    pub(crate) raw: vk::PipelineCache,
     identity: Identity,
 }
 
@@ -50,34 +53,52 @@ pub unsafe extern "C" fn at1HalDeviceEnablePipelineCache(
         return 0;
     }
     let device = ref_handle::<Device, _>(handle);
-    if device.adapter.info.backend != wgt::Backend::Vulkan || device.lost.load(Ordering::Acquire) {
+    if device.lost.load(Ordering::Acquire) {
         return 0;
     }
-    device.pipeline_cache.get_or_init(|| {
-        let identity = Identity::for_device(device.raw())?;
-        let input = identity.initial_data(slice(seed, size));
-        if size != 0 && input.is_none() {
-            eprintln!("[at1-vulkan-cache] seed rejected: device or driver identity");
+    let mut cache = device.pipeline_cache.lock();
+    if cache.is_some() {
+        return 1;
+    }
+    let identity = Identity::for_device(device);
+    let ignore_seed =
+        std::env::var_os("AT1_HAL_IGNORE_PIPELINE_CACHE_SEED").is_some_and(|v| v == "1");
+    let input = if ignore_seed {
+        eprintln!("[at1-vulkan-cache] ignoring persisted seed for diagnostic run");
+        None
+    } else {
+        identity.initial_data(slice(seed, size))
+    };
+    if !ignore_seed && size != 0 && input.is_none() {
+        eprintln!("[at1-vulkan-cache] seed rejected: native cache/device/driver identity");
+    }
+    let start = Instant::now();
+    let info = vk::PipelineCacheCreateInfo::default().initial_data(input.unwrap_or(&[]));
+    trace_vulkan(format_args!(
+        "begin vkCreatePipelineCache seed_bytes={}",
+        input.map_or(0, <[u8]>::len)
+    ));
+    let result = device.raw.create_pipeline_cache(&info, None);
+    trace_vulkan(format_args!("end vkCreatePipelineCache result={result:?}"));
+    match result {
+        Ok(raw) => {
+            eprintln!(
+                "[at1-vulkan-cache] initial_blob_bytes={} create_ms={:.3}",
+                input.map_or(0, <[u8]>::len),
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+            *cache = Some(PipelineCache { raw, identity });
+            1
         }
-        let start = Instant::now();
-        let result = device.raw().create_pipeline_cache(&hal::PipelineCacheDescriptor {
-            label: Some("Ar tonelico native pipeline cache"),
-            data: input,
-        });
-        match result {
-            Ok(raw) => {
-                let blob_bytes = input.map_or(0, <[u8]>::len);
-                let payload_bytes = blob_bytes.saturating_sub(identity.vulkan_header.len());
-                eprintln!("[at1-vulkan-cache] initial_blob_bytes={blob_bytes} initial_payload_bytes={payload_bytes} create_ms={:.3}",
-                    start.elapsed().as_secs_f64() * 1000.0);
-                Some(PipelineCache { raw, identity })
+        Err(error) => {
+            drop(cache);
+            eprintln!("[at1-vulkan-cache] creation failed: {error}");
+            if error == vk::Result::ERROR_DEVICE_LOST {
+                device.device_lost("pipeline cache device lost");
             }
-            Err(error) => {
-                eprintln!("[at1-vulkan-cache] unavailable: {error}");
-                None
-            }
+            0
         }
-    }).is_some() as At1HalBool
+    }
 }
 
 #[no_mangle]
@@ -90,21 +111,26 @@ pub unsafe extern "C" fn at1HalDeviceExportPipelineCache(
         return 0;
     };
     let device = ref_handle::<Device, _>(handle);
-    let Some(cache) = device.pipeline_cache.get().and_then(Option::as_ref) else {
-        return 0;
-    };
     if device.lost.load(Ordering::Acquire) {
         return 0;
     }
-    let Some(data) = device.raw().pipeline_cache_get_data(cache.raw.as_ref()) else {
-        return 0;
+    // Release the native-cache lock before calling caller-controlled code.
+    let seed = {
+        let guard = device.pipeline_cache.lock();
+        let Some(cache) = guard.as_ref() else {
+            return 0;
+        };
+        let Ok(data) = device.raw.get_pipeline_cache_data(cache.raw) else {
+            return 0;
+        };
+        if data.len() > MAX_BYTES - KEY_BYTES || !data.starts_with(&cache.identity.header) {
+            return 0;
+        }
+        let mut seed = Vec::with_capacity(KEY_BYTES + data.len());
+        seed.extend_from_slice(&cache.identity.key);
+        seed.extend_from_slice(&data);
+        seed
     };
-    if data.len() > MAX_BYTES - KEY_BYTES || !data.starts_with(&cache.identity.vulkan_header) {
-        return 0;
-    }
-    let mut seed = Vec::with_capacity(KEY_BYTES + data.len());
-    seed.extend_from_slice(&cache.identity.driver_key);
-    seed.extend_from_slice(&data);
     sink(seed.as_ptr(), seed.len(), userdata);
     1
 }

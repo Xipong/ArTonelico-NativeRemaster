@@ -12,7 +12,7 @@
 #include <span>
 #include <type_traits>
 #include <vector>
-#include "at1/motion_presenter.hpp"
+#include "at1/visual_scene.hpp"
 #include "at1_hud_source.hpp"
 #include "at1_native_capture.hpp"
 #include "at1_scene_source.hpp"
@@ -28,22 +28,18 @@ namespace ps2::renderer::gpu::hw {
 namespace native_image { struct Texture; }
 struct Context {
     At1HalDevice device;
-    At1HalQueue queue;
-    At1HalBindGroupLayout layout;
+    At1HalDescriptorSetLayout layout;
     std::uint32_t scale;
     const char *canvas_shader;
-    bool parallel_material_startup = false; // opt in only on the known Vulkan C-ABI path
     void (*drain_pending_submit)() = nullptr; // synchronous callers have no worker to drain
     bool discrete_adapter = false;
-    bool (*motion_allocation_idle)() = nullptr; // no concurrent optional Finish during device-global scopes
     // Borrowed only for synchronous scene_init. The caller supplies the
     // already validated native canvas module.
     At1HalShaderModule startup_canvas_module{};
-    bool indirect_vertex_index_is_local = false;
 };
 bool try_motion_allocation(const std::function<bool()> &allocate);
 
-inline constexpr unsigned kWorldUniformBytes = 240;
+inline constexpr unsigned kWorldUniformBytes = 224;
 inline constexpr unsigned kScenePortraitLimit = at1::hud_source::capacity / 2;
 struct ScenePortrait {
     std::uint32_t primitive; // original shape ordinal, never a compacted index
@@ -137,6 +133,8 @@ void scene_surface_owner(std::uint64_t,std::weak_ptr<const void>);
 std::vector<SceneSurfaceBinding> scene_surface_bindings();
 // Sole raster owner for display and offscreen native resources.
 bool scene_init(Context &ctx);
+// Retire namespace-owned resources while the native Vulkan loader is alive.
+void scene_shutdown(bool descriptor_caches_alive) noexcept;
 // Keep source capability separate from the requested centered X projection.
 // The standard overload selects the exact 4:3 and 16:9 charts.
 void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h,
@@ -191,7 +189,7 @@ bool scene_world_uv_resolve(std::span<const std::shared_ptr<scene_source::WorldU
                            std::span<std::array<std::uint32_t,2>>);
 // Release the owner's meshes/materials at the actual location/resource unload.
 // In-flight source and sampled frames retain their immutable GPU allocations.
-void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes);
+void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired={});
 
 // Output clip in physical samples and the logical viewport that maps to them.
 struct SceneCanvas {
@@ -231,9 +229,9 @@ struct SceneTexture {
     std::uint64_t generation{};
     std::uint32_t width{}, height{};
     At1HalTexture color{}; // same pinned image, for explicit ordered capture
-    // Exact source token with a possible typed draw in this seal. Zero proves
-    // no candidate; nonzero is not coverage or permission to interpolate.
-    std::uint64_t motion_candidate{};
+    // Native world/effect owners require a complete visual publication.
+    // Raster UI, still images and movie surfaces are explicit discrete owners.
+    bool requires_visual_scene{};
     std::uint64_t encounter_field{}; // authored field-camera generation on the sealed color
     at1::dialogue_scene::Receipt dialogue;
     desktop_input::GeometryReceipt geometry;
@@ -294,24 +292,19 @@ std::uint64_t scene_encounter_field(std::uint64_t color_resource);
 // A live attachment with the exact canonical color owner, not merely an
 // attachment of the expected size. This does not authorize any write.
 SceneAttachment scene_attachment_for_color(std::uint64_t color_resource);
-bool authored_scene_init(At1HalDevice device,At1HalQueue queue);
+bool authored_scene_init(At1HalDevice device);
 void authored_scene_device_reset();
 bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_author::Group &group);
-::at1::wgpu_scene::EffectRenderer &scene_motion_renderer() noexcept;
-struct SceneMotionFrame {
+::at1::vulkan_scene::EffectRenderer &visual_effect_renderer() noexcept;
+struct VisualPublication {
     std::uint64_t picture{}, layout{}, continuity{};
-    ::at1::wgpu_scene::HeldSceneTarget::Lease target;
-    ::at1::effect_author::Group group;
-    std::vector<::at1::wgpu_scene::AuthoredPart> parts;
-    ::at1::wgpu_scene::MotionScene::Lease scene;
-    std::uint64_t held_world_source{}; // last tick in the contiguous confirmed hold of the previous world's color
+    ::at1::vulkan_scene::VisualTarget::Lease target;
+    ::at1::vulkan_scene::VisualScene::Lease scene;
 };
-// Render owner only. Capture never changes canonical draw admission, and
-// defaults to off. A seal is consumable once, after its command is recorded.
-void scene_motion_capture(bool enabled) noexcept;
-bool scene_motion_capturing() noexcept;
-void scene_motion_audit(std::uint64_t picture) noexcept;
-[[nodiscard]] std::optional<SceneMotionFrame> take_scene_motion(std::uint64_t picture,std::uint64_t layout) noexcept;
+// Visual evaluation is always active. Reset only at an owner/device boundary.
+void scene_visual_reset() noexcept;
+void scene_visual_audit(std::uint64_t picture) noexcept;
+[[nodiscard]] std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout,std::int64_t game_time_ns);
 // This is the encoder callback width, not the per-submit admission limit.
 // The consumer hands over only a contiguous run with the same callback,
 // target generation and canonical command position. The callback owns pass
@@ -321,26 +314,26 @@ enum class SceneDepthAccess { read_only, may_write };
 using RecordSceneWork = void (*)(At1HalEncoder, std::span<const void *const>) noexcept;
 // Optional authored work must not force a flush just to find a free slot.
 // This is a render-owner preflight only; scene_append still authorizes the target.
-bool scene_authored_room();
 bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record,
                   SceneDepthAccess depth=SceneDepthAccess::may_write,
                   const ::at1::effect_author::Group *recipe=nullptr,
-                  std::shared_ptr<const ::at1::wgpu_scene::EffectRenderer::Recording> resident={});
+                  std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording> resident={});
 bool scene_pending();
+// True only if this prepared source update encoded resource work. CPU-only
+// scene publication requires no GPU submission. Query before scene_submitted.
+bool scene_encoded_work() noexcept;
 std::size_t pending_world_draws();
 bool scene_before(std::uint32_t command);
 // Borrow mutable native party parameters only during synchronous preparation.
 void scene_prepare(std::span<ScenePartyParam> params={});
 
-// Encode scene work before the specified canonical command; return the open
-// compute pass, if any, so submission keeps both operations in source order.
-At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto,
-                                    At1HalComputePass pass, At1HalBindGroup scene_data);
+// Encode scene work directly into the caller's ordered native command list.
+void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalDescriptorSet scene_data);
 void scene_submitted();
 
 extern bool g_memlog;
-void memlog_report(void *device, void *queue, std::uint64_t frame);
-inline void memlog_tick(void *device, void *queue, std::uint64_t frame) {
-    if (g_memlog) memlog_report(device, queue, frame);
+void memlog_report(At1HalDevice device, At1HalSubmissionIndex submitted, std::uint64_t frame);
+inline void memlog_tick(At1HalDevice device, At1HalSubmissionIndex submitted, std::uint64_t frame) {
+    if (g_memlog) memlog_report(device, submitted, frame);
 }
 }

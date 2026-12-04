@@ -1,6 +1,7 @@
 // Real queue publication and renderer command handlers around controlled GPU
 // completion and scene state. No surface or driver is needed for this boundary.
 #define PS2_GPU 1
+#include "ps2/at1_hitch_history.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/state.hpp"
 #include "queue.hpp"

@@ -5,7 +5,10 @@ ROOT=Path(__file__).resolve().parents[3]
 class Admission(unittest.TestCase):
  def test_classifier(self):
   src=(ROOT/'upstream/runtime/runtime/src/render/gpu/hwdraw.cpp').read_text()
-  code='#include <algorithm>\n#include <cstdint>\n#include <cassert>\n#include <cstdio>\nfloat g_round=.496f;\n'
+  code='#include <at1/hal.h>\n#include <algorithm>\n#include <cstdint>\n#include <cassert>\n#include <cstdio>\nfloat g_round=.496f;\n'
+  renderer=(ROOT/'upstream/runtime/runtime/src/render/renderer.hpp').read_text()
+  first=renderer.index('enum Psm :')
+  code+=renderer[first:renderer.index('};',first)+2]+'\n'
   code+=src[src.index('enum Factor {'):src.index('struct Rect {',src.index('enum Factor {'))]+ '\n'
   code+='''int main(){unsigned n=0;unsigned s[48]{};s[3]=1;s[6]=0x31;
   for(unsigned at=2;at<8;++at)for(unsigned z=0;z<4;++z)for(unsigned mask=0;mask<2;++mask){
@@ -25,6 +28,6 @@ class Admission(unittest.TestCase):
  }'''
   with tempfile.TemporaryDirectory() as d:
    p=Path(d);(p/'test.cpp').write_text(code)
-   subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-no-pie',str(p/'test.cpp'),'-o',str(p/'test')],check=True)
+   subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-no-pie','-I'+str(ROOT/'native/hal/include'),str(p/'test.cpp'),'-o',str(p/'test')],check=True)
    subprocess.run([str(p/'test')],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
 if __name__=='__main__':unittest.main()

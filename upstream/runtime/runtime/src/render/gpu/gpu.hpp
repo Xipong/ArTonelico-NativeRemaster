@@ -14,7 +14,6 @@
 #include <vector>
 #include "at1_native_ui.hpp"
 #include "at1_window_ui.hpp"
-#include "../../../../engine/include/at1/scene_motion.hpp"
 
 namespace at1::hd { struct Image; }
 namespace ps2::at1_tim2_transfer { struct SourceIdentity; struct Upload; }
@@ -35,7 +34,7 @@ struct DisplaySource {
 };
 
 struct SurfaceTarget {
-    enum Kind { X11, Wayland, Win32, Metal } kind;
+    enum Kind { X11, Wayland, Win32, Xcb } kind;
     void *display;
     std::uint64_t window;
     void *surface;
@@ -45,6 +44,8 @@ struct SurfaceTarget {
 extern Mode g_current_mode;  // set by init(); read through mode() on every shape, so it is not a call
 inline Mode mode() { return g_current_mode; }
 bool init(Mode m, const SurfaceTarget *target = nullptr);
+// Render owner after producers stop; also registered after Vulkan startup.
+void shutdown() noexcept;
 void draw(const State &s, const Vertex *v, int count, std::uint32_t sample_u=0);
 void draw_raster_band(const State &,const Vertex *,const ::at1::display_resources::RasterBand &);
 std::optional<scene_source::RoomViewport> room_viewport(const Context &);
@@ -52,7 +53,7 @@ std::optional<scene_source::RoomViewport> room_viewport(const Context &);
 void draw_world_geometry(const State &,const scene_source::WorldDraw &,const scene_source::Camera *camera=nullptr,
                          std::optional<std::uint64_t> frame=std::nullopt,const scene_source::WorldActorPose *actor=nullptr,
                          const scene_source::WorldRoomView *room=nullptr);
-void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes);
+void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired={});
 void prepare_world_geometry(const scene_source::WorldMeshResource &);
 void prepare_world_geometry_batch(std::span<const scene_source::WorldMeshResource>);
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &);
@@ -101,43 +102,14 @@ bool present(const DisplaySource &src, scene_source::Frame publication = {}, int
 // otherwise ingest and let the independent host deadline pump the retained one.
 void set_scheduled_presentation(bool enabled, void (*wake_render)() = nullptr);
 void set_scheduled_surface_visible(bool visible);
-// Render owner: an unreleased successor would replace one eligible, exact
-// unsubmitted predecessor. No submission, timing or capture-policy change.
-bool pending_source_precedes(std::uint64_t next_source,bool *exact_original=nullptr);
-// Leave a successor marker queued while the due source owns the next worker turn.
-bool hold_for_canonical_present();
-std::size_t pending_world_draws();
+// The host clock and WSI admit every display invocation identically.
+// Source publications update the scene; they do not reserve display turns.
+void set_visual_running(bool running);
 bool scheduled_picture_available();
-// With an available retained picture, can a busy source queue defer its repeat?
-bool scheduled_picture_needs_present();
-bool scheduled_repeat_due(); // identical pixels only; first attempts/redraws do not wait
 enum class PictureAdmission { no_work, deferred, pending, completed, rejected };
 using PresentationClock = std::chrono::steady_clock;
-struct PreparedOriginal {
-    std::uint64_t token{};
-    PresentationClock::time_point deadline{};
-};
-PreparedOriginal prepared_original(); // oldest retained exact source, before its admission opens
-struct ScheduledMotionPair {
-    std::uint64_t before{}, after{};
-    PresentationClock::time_point before_deadline{}, after_deadline{}, shown{};
-    PresentationClock::time_point midpoint{}, midpoint_expires{}; // fixed pair-local host turn
-    std::array<PresentationClock::time_point,::at1::scene_motion::max_held_sources> held_deadlines{};
-    explicit operator bool() const noexcept { return before && after; }
-};
-struct ScheduledMotionSlot {
-    std::uint64_t before{}, after{};
-    PresentationClock::time_point deadline{}, expires{};
-    unsigned hz{}, ordinal{};
-};
-ScheduledMotionPair scheduled_motion_pair();
-void prepare_nominal_motion(const ScheduledMotionSlot &slot); // optional draw preparation; never acquires or presents
-bool pending_midpoint_turn(); // nonblocking render-queue handoff to the host pump
-PresentationClock::time_point scheduled_source_deadline();
-PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw);
-PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw,
-                                            const ScheduledMotionSlot *motion);
-void finish_motion_output();
+PictureAdmission present_scheduled_picture(bool redraw=false);
+void finish_visual_output();
 #ifdef _WIN32
 void save_vulkan_pipeline_cache();
 #endif

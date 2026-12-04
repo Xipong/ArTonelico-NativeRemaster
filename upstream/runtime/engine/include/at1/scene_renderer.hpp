@@ -1,17 +1,17 @@
 #pragma once
 
 #include "at1/effect_author.hpp"
-#include "at1/wgpu_hse.hpp"
+#include "at1/vulkan_hse.hpp"
 #include <map>
 
-namespace at1::wgpu_scene {
+namespace at1::vulkan_scene {
 
 // All views/materials remain owned by the session or the scene generation.
 // The main scene (index 0) is already populated; effect surfaces must be
 // explicitly cleared by their author before the first draw or sample.
 struct EffectTarget {
     At1HalTextureView color{}, depth{};
-    At1HalBindGroup sampled{};
+    At1HalDescriptorSet sampled{};
     std::uint32_t width{}, height{};
     std::uint32_t depth_max{};
     // Horizontal camera aperture. A wider view keeps the original pixel
@@ -20,23 +20,25 @@ struct EffectTarget {
 };
 struct EffectImage {
     std::uint16_t ordinal{};
-    At1HalBindGroup sampled{};
+    At1HalDescriptorSet sampled{};
 };
 struct EffectSnapshot {
     At1HalTextureView color{}, depth{};
-    At1HalBindGroup sampled{}, original{};
+    At1HalDescriptorSet sampled{}, original{};
 };
 struct EffectPlan {
     struct Batch {
         Pass target;
         std::vector<Draw> draws;
-        bool samples_surface{};
+        std::vector<At1HalTextureView> sampled_views{};
     };
     struct Sprite {
         SpriteState state;
         std::uint64_t owner{},lifetime{};
-        std::uint32_t author{},part{};
+        std::uint32_t author{};
+        std::uint64_t part{};
         bool authored_clip{};
+        std::uint64_t incarnation{}; // witnessed primitive reset, within the world generation
     };
     std::vector<Vertex> vertices;
     std::vector<Sprite> sprites;
@@ -54,10 +56,10 @@ struct EffectPlan {
 // already validated bindings and policies here.
 class SceneRenderer {
 public:
-    // The device/queue are borrowed for this generation. Resetting the outer
+    // The device is borrowed for this generation. Resetting the outer
     // render session destroys this owner; published recordings keep their own
     // references to the immutable ranges they already received.
-    SceneRenderer(At1HalDevice device,At1HalQueue queue) noexcept;
+    explicit SceneRenderer(At1HalDevice device) noexcept;
     ~SceneRenderer();
     SceneRenderer(const SceneRenderer &) = delete;
     SceneRenderer &operator=(const SceneRenderer &) = delete;
@@ -110,7 +112,7 @@ private:
     SpriteBatch sprite_batch(const MaterialPipeline &materials) { return {*this,materials}; }
     std::shared_ptr<const SpriteParameters> sprite(const MaterialPipeline &,const EffectPlan::Sprite &,
                                                  bool sampled,SpriteBatch &);
-    static constexpr std::uint32_t sprite_stride=512,sprite_page_bytes=256*1024;
+    static constexpr std::uint32_t sprite_page_bytes=256*1024;
     static constexpr std::size_t vertex_cache_slots=8;
     struct CachedVertices {
         std::vector<Vertex> data;
@@ -126,7 +128,7 @@ private:
     At1HalBuffer stream(std::span<const Vertex>,std::uint64_t max_buffer_size,std::uint64_t &offset);
 
     struct SpriteKey {
-        std::uint64_t owner{};std::uint32_t author{},part{};
+        std::uint64_t owner{};std::uint32_t author{};std::uint64_t part{};
         auto operator<=>(const SpriteKey &) const=default;
     };
     struct ResidentSprite {
@@ -134,15 +136,16 @@ private:
         std::uint64_t lifetime{};
         bool authored_clip{};
         std::shared_ptr<const SpriteParameters> parameters;
+        std::uint64_t incarnation{};
     };
     std::map<SpriteKey,ResidentSprite> sprites_;
     At1HalBuffer unit_quad_{},sprite_page_{};
-    At1HalBindGroup sprite_group_{};
+    At1HalDescriptorSet sprite_group_{};
     std::uint32_t sprite_tail_{};
     std::uint64_t sprite_epoch_{};
-    std::vector<std::byte> sprite_upload_; // reused staging for one immutable page span
     At1HalDevice device_{};
-    At1HalQueue queue_{};
+    std::uint64_t upload_alignment_{4};
+    std::uint32_t sprite_stride_{};
     At1HalBuffer vertex_page{};
     std::uint64_t vertex_tail{};
     std::array<CachedVertices,vertex_cache_slots> vertex_cache;
@@ -151,4 +154,4 @@ private:
     unsigned vertex_misses{}, vertex_skip{};
 };
 
-} // namespace at1::wgpu_scene
+} // namespace at1::vulkan_scene

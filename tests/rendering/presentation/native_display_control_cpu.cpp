@@ -23,6 +23,7 @@ namespace ps2 {
 Options g_options{};
 std::uint64_t fixture_frame=1;
 std::uint64_t frame_count(){return fixture_frame;}
+std::uint64_t now(){return fixture_frame*(kEeClock/60);}
 void native_pointer_submitted(std::uint64_t,bool,unsigned){}
 namespace kernel {unsigned pictures{};void pace_picture(){++pictures;}}
 namespace hw {unsigned crt_mode(){return 2;}void intc_raise(unsigned){std::abort();}}
@@ -90,13 +91,12 @@ void image_state(state::Stream &stream) {
 
 // These endpoints only satisfy registrations made by renderer::init.
 // Reject unexpected work instead of simulating a renderer operation.
-std::optional<scene_source::RoomViewport> room_viewport(const Context &){std::abort();}
 void prepare_world_geometry(const scene_source::WorldMeshResource &){std::abort();}
 void prepare_world_geometry_batch(std::span<const scene_source::WorldMeshResource>){std::abort();}
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &){std::abort();}
 bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue>>,
                       std::span<std::array<std::uint32_t,2>>){std::abort();}
-void retire_world_geometry(std::uint32_t,unsigned){std::abort();}
+void retire_world_geometry(std::uint32_t,unsigned,scene_source::VisualTime){std::abort();}
 void publish_image(const at1_tim2_transfer::Upload &){std::abort();}
 void upload_surface_rgb24(std::uint64_t,unsigned,unsigned,std::span<const std::uint8_t>,bool,::at1::display_resources::RasterLease){std::abort();}
 ::at1::display_resources::CapturedTiles capture_span(const ::at1::display_resources::CaptureSpan &){std::abort();}

@@ -107,7 +107,7 @@ void descriptor_depth() {
 
 void retained_descriptors() {
     initialize(PSMCT32);
-    hw::scene_motion_capture(true);
+
     constexpr unsigned picture_layout=0x504342;
     constexpr int camera_shift=8;
     auto base=shared_recipe(PSMCT32,0x7501,at1_tim2_transfer::kNativeSourceBit|0x50434d7501ull);
@@ -136,14 +136,13 @@ void retained_descriptors() {
         "next original distinct material descriptors",3,camera_shift);
     const auto right=take_world_capture(recipes.front().source.frame);
     const auto staging=make_gen(width,height,width,height);
-    const auto output=::at1::wgpu_scene::HeldSceneTarget::retain({picture_layout,width,height},picture_layout,
+    const auto output=::at1::vulkan_scene::VisualTarget::retain({picture_layout,width,height},picture_layout,
         staging->color,staging->depth,0xffffffu);
     need(bool(output),"retain multi-material motion target");
-    const auto sample=[&](::at1::scene_motion::Sample phase) {
+    const auto sample=[&](VisualFixturePhase phase) {
         const auto shift=float(camera_shift)*float(phase.offset_ns)/float(phase.span_ns);
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
-        need(left->prepare_pair(*right,encoder),"prepare multi-material camera pair");
-        need(left->record_sample(*right,phase,encoder,*output),"sample retained multi-material pair");
+        const auto encoder=at1HalBeginEncoding(g_device);
+        need(fixture_record(*left,*right,phase,encoder,*output),"sample authored camera channels and retain materials");
         oracle(read(encoder,output->color(),output->depth()),expected,PSMCT32,
             "retained descriptor motion",3,shift);
     };
@@ -151,7 +150,7 @@ void retained_descriptors() {
 
     // Later source-only publications reuse the authored identities with
     // new descriptors and texels. The held pair still owns its inputs.
-    hw::scene_motion_capture(false);
+
     const std::array<unsigned,4> replacement{0x204c1b35u,0x405e6327u,0x60712955u,0x403d6b43u};
     auto image=base.layer;image.texels=replacement;publish(image);
     std::vector<std::shared_ptr<const WorldInstance>> pressure;

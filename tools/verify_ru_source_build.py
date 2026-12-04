@@ -372,7 +372,7 @@ def main():
         cmake = sdk / 'cmake-windows/cmake-3.31.8-windows-x86_64/bin/cmake.exe'
         ninja = sdk / 'ninja-windows/ninja.exe'
         deps = sdk / 'ps2-native-deps/windows-x64'
-        hal = module(source / 'tools/build_wgpu_hal.py', '_at1_source_hal')
+        hal = module(source / 'tools/build_vulkan_hal.py', '_at1_source_hal')
         hal_library = hal.build(project=source, target=hal.WINDOWS_TARGET,
                                 target_dir=obj / 'hal-target', linker=clang, jobs=args.jobs)
         report['toolchain'] = {str(p): bound(p) for p in (clang, cmake, ninja, hal_library, deps / 'sdl2/bin/SDL2.dll')}

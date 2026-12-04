@@ -1312,7 +1312,7 @@ bool Coordinator::image_fresh(std::uint64_t source) const {
         visible_geometry_->identity.epoch==epoch_ && visible_geometry_->identity.owner==std::uint32_t(owner_) &&
         transport_.image_current(visible_geometry_);
     const auto age=frame_-source;
-    return age<=2 || age-2<=transport_.original_playout_ticks(source);
+    return age<=2 || age-2<=transport_.source_history_ticks(source);
 }
 bool Coordinator::same_geometry_actions(const Submitted &a,const Submitted &b) {
     if (a.epoch!=b.epoch || a.owner!=b.owner || !a.valid || !b.valid) return false;
@@ -1410,7 +1410,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             // Superseded submissions were never displayed. They cannot retire
             // the actual visible image or erase a newer camera/ACK in flight.
             if (!s.success) continue;
-            const auto playout_ticks=transport_.original_playout_ticks(s.frame);
+            const auto playout_ticks=transport_.source_history_ticks(s.frame);
             if (!s.valid || frame_<s.frame || frame_-s.frame>2+playout_ticks || !s.viewport_matches ||
                 !field_unblocked(ram) || s.field.frame!=s.frame ||
                 s.field.viewport!=environment_.revision() || s.field.wide!=environment_.wide_layout() ||
@@ -1514,7 +1514,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             if (!(s.battle.binding==battle_identity_) || consumed_battle_==s.battle.binding.generation) continue;
             const bool pointer=s.viewport_matches;
             auto image=s.battle;
-            image.playout_ticks=transport_.original_playout_ticks(image.frame);
+            image.playout_ticks=transport_.source_history_ticks(image.frame);
             if (!pointer || !battle_presented_valid_ || !at1_battle_pointer::same_identity_surface(battle_presented_,image)) {
                 transport_.clear(); battle_.cancel(); battle_pending_=false;
                 battle_acked_.clear();
@@ -1687,7 +1687,11 @@ void Coordinator::field_observe(Cpu &c,std::uint32_t pc,std::span<std::uint8_t> 
     if(pc==camera_pc) {
         const auto *world=ram.data()==PS2_RAM && ram.size()==kRamSize ?
             field_camera::world_matrix(c.r[14].w[0]) : nullptr;
-        field_.capture(c,ram,collection_token_,environment_.revision(),environment_.wide_layout(),world);
+        desktop_input::VisualCamera camera;
+        if(const auto *source=field_camera::find(c.r[14].w[0])) {
+            camera.identity=source->identity;camera.generation=source->generation;camera.source_sample=source->sample;
+        }
+        field_.capture(c,ram,collection_token_,environment_.revision(),environment_.wide_layout(),world,camera);
         return;
     }
     if(pc==draw_done_pc) {field_.draw_done(c,ram,collection_token_);return;}
@@ -1712,7 +1716,7 @@ void Coordinator::field_observe(Cpu &c,std::uint32_t pc,std::span<std::uint8_t> 
         if(latest.action==desktop_input::PointerAction::cancel)field_.stop();
         else {
             [[maybe_unused]] const bool accepted=field_.click(ram,latest.presented_frame,environment_.revision(),
-                environment_.wide_layout(),latest.x,latest.y,latest.world_left_frame);
+                environment_.wide_layout(),latest.x,latest.y,latest.visual_camera);
 #ifdef _WIN32
             if (observe) {
                 at1_input_response::add(at1_input_response::goal,{latest.frame,latest.presented_frame,latest.generation,
@@ -2757,7 +2761,7 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram,std::uint
     shop_confirm_collected_valid_=false;quantity_collected_valid_=false;shop_collected_valid_=false;item_target_collected_valid_=item_confirm_collected_valid_=item_tabs_collected_valid_=items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
     save_evidence_.clear_collected();equipment_collected_={};equipment_collected_frame_=0;title_evidence_.clear_collected();extra_evidence_.clear_collected();music_evidence_.clear_collected();movie_evidence_.clear_collected();gallery_evidence_.clear_collected();grathnode_evidence_.clear_collected();reyvateil_collected_={};reyvateil_collected_frame_=0;
     collection_token_=frame+1; dialogue_.begin_frame(collection_token_);
-    const auto limit=input_receipt_base+std::min(playout_ticks,::at1::scene_motion::max_motion_playout_ticks);
+    const auto limit=input_receipt_base+std::min(playout_ticks,1u);
     if (!presentation_.submit(s,limit)) revoke(); // an overrun still retires pending receipts
 }
 bool Coordinator::on_frame_presented(std::uint64_t frame,bool success,bool source_viewport_matches,

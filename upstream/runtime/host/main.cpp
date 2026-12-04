@@ -29,6 +29,9 @@ namespace ps2::renderer::at1_fmv {void prepare_subtitle_source() noexcept;}
 
 #include "big_stack_thread.hpp"
 #include "window.hpp"
+#ifdef PS2_GPU
+#include "../runtime/src/render/gpu/gpu.hpp"
+#endif
 #ifdef PS2_PROFILE
 #include "profile.hpp"
 #endif
@@ -61,8 +64,12 @@ namespace ps2::renderer::at1_fmv {void prepare_subtitle_source() noexcept;}
 #include <mutex>
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <fcntl.h>
 #include <io.h>
 #include <windows.h>
@@ -582,6 +589,9 @@ static int run_threads_headless(const std::function<int()> &emulate) {
     if (!pictures.empty())
         while (ps2::render_pending(false, save, nullptr, 8.0) != ps2::Rendered::idle) {}
     ps2::report_render_statistics();
+#ifdef PS2_GPU
+    ps2::renderer::gpu::shutdown();
+#endif
     ps2::tail_trace::finish_events(stderr);
     std::fflush(nullptr);
     std::_Exit(result);
@@ -1139,7 +1149,11 @@ static int run_game(int argc, char **argv) {
         log_machine();
         return run_threads_headless(emulate);
     }
-    return emulate();
+    const auto result=emulate();
+#ifdef PS2_GPU
+    ps2::renderer::gpu::shutdown();
+#endif
+    return result;
 }
 
 

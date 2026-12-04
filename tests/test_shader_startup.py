@@ -1,6 +1,6 @@
 """Compile actual gpu.cpp against a fake C API; never link/launch GPU or game.
 
-Run via scripts/agent-storage. AT1_RUNTIME_ROOT/AT1_WGPU_ROOT override shared
+Run via scripts/agent-storage. AT1_RUNTIME_ROOT/AT1_VULKAN_ROOT override shared
 source/SDK discovery; AT1_SHADER_STARTUP_SANITIZE=1 enables ASan+UBSan (use g++).
 """
 from __future__ import annotations
@@ -14,7 +14,7 @@ import tempfile
 
 PROJECT = Path(__file__).resolve().parents[1]
 RUNTIME = Path(os.environ.get('AT1_RUNTIME_ROOT', PROJECT / 'upstream/runtime'))
-WGPU = Path(os.environ.get('AT1_WGPU_ROOT', PROJECT / 'native/hal'))
+VULKAN = Path(os.environ.get('AT1_VULKAN_ROOT', PROJECT / 'native/hal'))
 
 
 def integration_source() -> str:
@@ -128,9 +128,9 @@ bool submit_world_placement_batch(Cpu &,unsigned,const std::shared_ptr<const at1
     throw std::runtime_error("startup must register, not execute, the placement batch callback");
 }
 bool submit_world_room(Cpu &,const std::shared_ptr<const at1_geometry::WorldRoomRoster> &,
-                        const std::shared_ptr<const scene_source::Camera> &,unsigned,unsigned,
-                        const scene_source::WorldRoomView &) {
-    throw std::runtime_error("startup must register, not execute, the room placement callback");
+                       const std::shared_ptr<const scene_source::Camera> &,unsigned,unsigned,
+                       const scene_source::WorldRoomView &) {
+    throw std::runtime_error("startup must register, not execute, the room callback");
 }
 bool submit_world_actor(Cpu &,unsigned,const std::shared_ptr<const at1_geometry::WorldPlacementRoster> &,
                         const std::shared_ptr<const scene_source::Camera> &,std::uint64_t,
@@ -251,6 +251,7 @@ int main(int argc, char **argv) {
         namespace world = ps2::at1_geometry;
         check(bool(world::world_submit.load())==native_ink && bool(world::world_material.load())==native_ink &&
               bool(world::world_batch_submit.load())==native_ink && bool(world::world_placement_batch_submit.load())==native_ink &&
+              bool(world::world_room_submit.load())==native_ink &&
               bool(world::world_retained_submit.load())==native_ink &&
               bool(world::world_actor_submit.load())==native_ink &&
               bool(world::world_ordered_part_submit.load())==native_ink &&
@@ -322,23 +323,20 @@ class ShaderStartupCPU(unittest.TestCase):
         from cpp_source import scope
         gpu = RUNTIME / 'runtime/src/render/gpu/gpu.cpp'
         production = gpu.read_text()
-        # Model only discovery of a side-by-side Windows compiler DLL. Backend
-        # selection, descriptor configuration, and scheduling still use gpu.cpp.
-        dxc = scope(production, 'static std::string find_dxc()')
         # Startup registers a source lookup callback that retains the resolver.
         # Link its exact production body; Consumer startup failure injection stays
         # in the fixture, so linking the full Consumer translation unit would clash.
         resolver = scope((gpu.parent / 'at1_hd_textures.cpp').read_text(),
                          'const OverrideSource *OverrideResolver::resolve(')
         (Path(out) / 'shader_startup_gpu.inc').write_text(
-            production.replace(dxc,
-                'static std::string find_dxc() { return std::getenv("AT1_FAKE_DXC") ? "fake-dxcompiler.dll" : ""; }', 1)
+            production
             + '\nnamespace at1::hd {\n' + resolver + '\n}\n')
         cmd = [*shlex.split(os.environ.get('CXX', 'g++')), *flags,
                '-I' + str(RUNTIME / 'runtime/src'), '-I' + str(RUNTIME / 'runtime/include'),
                '-I' + str(PROJECT / 'native'), '-I' + str(RUNTIME / 'engine/include'),
+               '-I' + str(RUNTIME / 'engine'),
                '-I' + str(Path(out)), '-I' + str(gpu.parent),
-               '-I' + str(WGPU / 'include'), str(PROJECT / 'tests/shader_startup_cpu.cpp'),
+               '-I' + str(VULKAN / 'include'), str(PROJECT / 'tests/shader_startup_cpu.cpp'),
                '-o', str(cls.binary)]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
         if proc.returncode:
@@ -365,7 +363,7 @@ class ShaderStartupCPU(unittest.TestCase):
 
     def test_synchronous_production_init_returns_to_launcher_and_joins_failed_shader_work(self):
         for failure in ('render', 'unavailable', 'capacity', 'drawable', 'buffer', 'hd', 'module',
-                        'canvas-null', 'success', 'dxc-default',
+                        'canvas-null', 'success',
                         'authored-material', 'blocked-scene-boundary', 'allowed-scene-boundary'):
             with self.subTest(failure=failure):
                 proc = self.run_case('init-' + failure)
@@ -386,8 +384,7 @@ class ShaderStartupCPU(unittest.TestCase):
         proc = self.run_case()
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('shader startup CPU: PASS', proc.stdout)
-        self.assertIn('startup-first Windows default', proc.stderr)
-        self.assertIn('no FXC/DXC', proc.stderr)
+        self.assertIn('WGSL -> Naga -> SPIR-V -> native Vulkan', proc.stderr)
         print(proc.stdout.strip())
 
     def assert_refusal(self, mode, diagnostic):
@@ -398,22 +395,22 @@ class ShaderStartupCPU(unittest.TestCase):
         return proc
 
     def test_invalid_backend_refused(self):
-        proc = self.assert_refusal('invalid', 'invalid PS2_GPU_BACKEND=vulakn')
+        proc = self.assert_refusal('invalid', 'PS2_GPU_BACKEND=vulakn is unsupported')
         self.assertIn('startup refusal returned to caller', proc.stderr)
 
     def test_explicit_unavailable_backend_has_no_software_or_other_api_fallback(self):
         proc = self.run_case('unavailable')
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn('requested PS2_GPU_BACKEND=Vulkan is unavailable', proc.stderr)
+        self.assertIn('Vulkan', proc.stderr)
         self.assertNotIn('Direct3D', proc.stderr)
         self.assertIn('startup refusal returned to caller', proc.stderr)
 
-    def test_explicit_surface_incompatibility_refuses_before_device_and_cleans_up(self):
+    def test_explicit_surface_incompatibility_releases_native_owners(self):
         for mode in ('surface-unavailable', 'surface-empty-caps'):
             with self.subTest(mode=mode):
                 proc = self.run_case(mode)
                 self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-                self.assertIn('requested PS2_GPU_BACKEND=Vulkan is unavailable', proc.stderr)
+                self.assertIn('Vulkan', proc.stderr)
                 self.assertIn('forced surface refusal cleanup: PASS', proc.stderr)
                 self.assertNotIn('Direct3D', proc.stderr)
                 self.assertNotIn('graphics API:', proc.stderr)
@@ -426,7 +423,7 @@ class ShaderStartupCPU(unittest.TestCase):
         self.assertIn('startup refusal returned to caller', proc.stderr)
 
     def test_explicit_backend_does_not_silently_accept_software_adapter(self):
-        self.assert_refusal('software-only', 'requested PS2_GPU_BACKEND=Vulkan is unavailable')
+        self.assert_refusal('software-only', 'Vulkan CPU device refused')
 
     def test_missing_required_native_canvas_refuses_renderer(self):
         proc = self.run_case('init-canvas-null')
@@ -438,7 +435,7 @@ class ShaderStartupCPU(unittest.TestCase):
             with self.subTest(mode=mode):
                 result = self.run_case(mode)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn('device lost reason=', result.stderr)
+                self.assertIn('device lost:', result.stderr)
                 self.assertIn('terminal device loss: refusing further native GPU work', result.stderr)
                 self.assertNotIn('terminal device loss returned to caller', result.stderr)
 

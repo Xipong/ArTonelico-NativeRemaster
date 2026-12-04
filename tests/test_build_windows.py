@@ -580,7 +580,7 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
         if Path(command[0]).name == 'cargo' and command[1] in ('build', 'rustc'):
             directory = Path(command[command.index('--target-dir') + 1])
             target = command[command.index('--target') + 1]
-            library = directory / target / 'release/libat1_wgpu_hal.a'
+            library = directory / target / 'release/libat1_vulkan_hal.a'
             library.parent.mkdir(parents=True, exist_ok=True)
             library.write_bytes(b'synthetic direct HAL compiler boundary')
             return subprocess.CompletedProcess(command, 0)
@@ -1420,7 +1420,7 @@ def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=Fa
                ['at1_fastboot.hpp', 'at1_widescreen.hpp']} if desktop else {})
     if desktop:
         extras.update(module.BATTLE_NATIVE_SOURCES)
-        for name in ('at1_encounter_gauge.hpp', 'at1_source_playout.hpp'):
+        for name in ('at1_encounter_gauge.hpp',):
             extras['upstream/runtime/runtime/include/' + name] = 'runtime/include/' + name
     cmake = cache['runtime'] / 'CMakeLists.txt'
     cmake.write_text((cmake.read_text() if cmake.exists() else '') +

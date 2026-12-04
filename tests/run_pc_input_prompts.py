@@ -82,7 +82,7 @@ def main():
         run([compiler,*flags,'-DPS2_GPU','-I'+win(out),'-I'+win(R/'runtime/src'),win(P/'tests/host_presentation_win32.cpp'),win(R/'host/keymap.cpp'),'-L'+win(sdk/'lib'),'-lSDL2.dll','-luser32','-lpsapi','-Wl,--gc-sections','-o',win(present)],env=env)
         present.chmod(0o755);run([present,win(out/'host-presentation.json')],env=env)
         receipt['presentation']=json.loads((out/'host-presentation.json').read_text())
-        # The shipping window has a single WGPU presentation owner.
+        # The shipping window has a single Vulkan presentation owner.
         run([compiler,*flags,'-DPS2_GPU','-fsyntax-only',win(R/'host/window.cpp')],env=env)
         receipt['window_gpu_syntax']='passed'
         if not options.presentation_only:

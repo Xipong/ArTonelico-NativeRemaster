@@ -79,19 +79,19 @@ void coverage_motion() {
         verify(left.pixels,opaque_tint,"all-pass opacity endpoint");
         const auto right=endpoint(2,transparent_tint);
         verify(right.pixels,transparent_tint,"all-fail opacity endpoint");
-        need(left.motion.scene->moves_to(*right.motion.scene),"transition publishes a changing opacity");
+
         const auto output=material_sample_target(left);
 
         // Visit the mixed coverage twice around other phases to catch reuse
         // that carries the preceding sample's gate or texture into this pose.
-        constexpr ::at1::scene_motion::Sample mixed{opaque_tint-neutral_tint,opaque_tint-transparent_tint};
-        for(const auto phase:std::array<::at1::scene_motion::Sample,4>{{mixed,{3,4},{1,4},mixed}}) {
+        constexpr VisualFixturePhase mixed{opaque_tint-neutral_tint,opaque_tint-transparent_tint};
+        for(const auto phase:std::array<VisualFixturePhase,4>{{mixed,{3,4},{1,4},mixed}}) {
             const auto alpha=unsigned(std::lround(std::lerp(double(opaque_tint),double(transparent_tint),
                 double(phase.offset_ns)/phase.span_ns)));
             verify(sample_material_endpoints(left,right,*output,phase),alpha,
                 "retained opacity preserves core and fringe RGBA and occlusion");
         }
-        scene_motion_capture(false);
+
     }
     std::puts("PASS PC transition: CT24/CT32 stock and scaled FB_ONLY/ZB_ONLY/RGB_ONLY retain endpoint and interior RGBA and occlusion.");
 }

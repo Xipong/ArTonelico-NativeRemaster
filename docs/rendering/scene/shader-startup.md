@@ -1,11 +1,32 @@
-# Запуск шейдеров WGPU
+# Запуск шейдеров Vulkan
 
-[Инициализация в `gpu.cpp`](../../../upstream/runtime/runtime/src/render/gpu/gpu.cpp): сначала выбираются устройство и поверхность, затем создаются pipeline. Не путайте выбор backend с настройкой качества или с результатом компиляции. Для Windows PLAYER `--gpu-backend vulkan|dx12` выбирает API на один запуск — как обычный, так и ограниченный `--frames N`. Значение `auto` оставляет автоматический выбор.
+[Инициализация в `gpu.cpp`](../../../upstream/runtime/runtime/src/render/gpu/gpu.cpp)
+выбирает Vulkan-устройство и совместимую поверхность, затем создаёт pipeline.
+PLAYER использует нативный Vulkan 1.3 или новее. Переключателя графического API нет.
 
-- При пустом/отсутствующем `PS2_GPU_BACKEND` Windows runtime пробует Vulkan → DX12 на аппаратных адаптерах; на других native OS выбирается Primary. Явные `vulkan`, `dx12`/`d3d12` (без учёта регистра ASCII) требуют совпадения фактического `At1HalAdapterInfo.backendType`. Неизвестное значение, `auto`, список, пробелы или недоступный явно запрошенный backend — ошибка, а не переход на другой API или CPU GS.
-- `AT1_TEST_SOFTWARE_ADAPTER` по наличию разрешает CPU-адаптер WGPU только без оконной поверхности, для тестов рендерера. `PS2_GPU_LOW_POWER` по наличию запрашивает энергоэффективный адаптер. DX12 может использовать `dxcompiler.dll` и `dxil.dll` рядом с EXE. `PS2_DX12_COMPILER=fxc` выбирает FXC, `=dxc` запрашивает DXC; при отказе возможен объявленный переход на FXC. Проверяйте строку реального компилятора. Vulkan использует SPIR-V и не нуждается в DXC.
-- `PS2_MIPMAP=0` ограничивает выборку базовым уровнем и фильтром MMAG. Для приёмки оставьте переменную незаданной. Для параллельных стадий измеряйте общее прошедшее время.
-- Naga разбирает и проверяет WGSL, а закреплённый `wgpu-hal` создаёт pipeline для выбранного API. Для воспроизводимых сравнений сохраняйте драйверный кэш. [Граф зависимостей](../../../native/hal/Cargo.lock) и [C-декларации](../../../native/hal/include/at1/hal.h).
+- [`device.rs`](../../../native/hal/src/device.rs) проверяет API, очереди,
+  обязательные features, форматы и лимиты до создания устройства. Базовый путь
+  требует Vulkan 1.3, synchronization2, timeline semaphores, dynamic rendering
+  и maintenance4. Vulkan 1.4, maintenance5 и согласованные KHR либо EXT
+  surface/swapchain maintenance1 выбираются по фактической поддержке.
+  Обычный swapchain работает и без maintenance1. Недостающая обязательная
+  возможность завершается диагностикой с причиной отказа.
+- `AT1_TEST_SOFTWARE_ADAPTER` по наличию разрешает CPU-адаптер только без оконной
+  поверхности, для тестов рендерера. `PS2_GPU_LOW_POWER` по наличию запрашивает
+  энергоэффективный адаптер. Возможности материалов, BC-текстур и ordered fragment
+  interlock определяются по фактическому устройству; необязательная возможность
+  не объявляется доступной без соответствующих Vulkan features.
+- Naga разбирает WGSL, проверяет и специализирует выбранный entry point, затем
+  выпускает SPIR-V. Каждый WGSL-модуль удерживает готовые слова для своих entry
+  points и точных override values; варианты blend, depth и форматов используют
+  их повторно после проверки layout. При наличии core либо KHR maintenance5
+  SPIR-V передаётся прямо в создание pipeline. Без этой возможности shader
+  owner удерживает и переиспользует обычные `VkShaderModule`. Rust-реализация на `ash`
+  создаёт собственные Vulkan descriptor sets и graphics/compute pipelines.
+  C ABI описывает команды нативного рендерера. [Закреплённые версии](../../../native/hal/Cargo.lock),
+  [C-декларации](../../../native/hal/include/at1/hal.h) и
+  [создание pipeline](../../../native/hal/src/pipeline.rs).
+- Для параллельных стадий измеряйте общее прошедшее время и фиксируйте состояние драйверного кэша. Mip-уровни и фильтры определяет материал.
 
 ## Загрузка до первого кадра
 
@@ -17,84 +38,77 @@
 
 ### Параллельная подготовка материалов и текста
 
-Vulkan компилирует тяжёлые compute-варианты параллельно. При прогреве нативных PSO до четырёх потоков создают pipeline, а ведущий поток публикует успешные результаты после их завершения. DX12/DXC создаёт pipeline на потоке-владельце устройства, которому принадлежит `IDxcCompiler3`.
+Vulkan компилирует независимые compute-варианты параллельно. Кэш SPIR-V удерживает только короткую блокировку индекса; один entry point компилируется один раз, а работа над другими entry points и pipeline не удерживает общую блокировку драйверного кэша.
 
 При обычном Windows-запуске с установленным диском и локализацией оригинальный ELF читается заранее, проверенный `load_elf` завершается до подготовки текста, а подготовка текста затем идёт одновременно с графической инициализацией. `load_elf` по-прежнему запрещает тёплую перезагрузку; рабочий поток завершён до `boot()`. Читается тот же ELF, нет послаблений проверки источника. Повторные копии одного EVD используют его SHA-256 только после побайтовой проверки равенства; каждый диапазон исходной реплики проверяется отдельно.
 
 На Windows UNC для подтверждённой SHA-256 раскладки до восьми работников проверяют размеры и идентичность обычных файлов; RPK и STREAM, лимит удерживаемых каталогов и приоритет первой ошибки сохранены.
 
-### Специализация шейдера World
+### Программы Vulkan и значения материалов
 
-Рендерер выбирает `WorldPath` по типу геометрии `field`, `model`, `particle`
-или `particle_model`. Ключ pipeline описывает аппаратные blend, coverage,
-depth и тип геометрии. Alpha reference, fixed opacity и tint передаются
-в параметрах материала.
+До публикации первой игровой сцены `scene_init` создаёт полный конечный набор
+программ. Сигнатура программы содержит shader entry points, явный layout,
+форматы attachment и геометрию вершинного ввода. Прямой и indirect ввод
+имеют разные Vulkan-контракты. Рендерер строит этот набор из допустимых
+семантических состояний, независимо от ранее записанных игровых маршрутов.
+Четыре compiler lanes параллельно создают независимые программы. Описания
+удерживают собственные vertex attributes и color/depth state до завершения
+всех работников; запись кадров не обращается к этому executor.
+Сообщение `[native-programs]` показывает фактическое число программ и время
+создания на данном устройстве.
 
-Обычный кадр готовит pipeline используемых материалов. Промежуточный
-кадр использует тот же pipeline поля для линейного GPU-перемещения,
-которое задаётся конечной позой в uniform. Отбор видимых объектов и
-вершинный шейдер читают один endpoint. Запись промежуточного кадра
-использует готовые pipeline. Эффекты читают назначение через свои
-pipeline.
+Состояние материала хранит 64 байта push constants, depth compare/write и цветовые
+blend/write masks. World path, coverage gate, замена текстуры, premultiplication,
+тип integer composition и material flags передаются как значения. Материал
+удерживает общую готовую программу: создание материала не вызывает Naga или
+`vkCreateGraphicsPipelines`. Отсутствие обязательной программы останавливает
+инициализацию до публикации сцены.
 
-Подготовка пары с изменением opacity заранее создаёт coverage-варианты
-реального материала, которые могут понадобиться внутри интервала.
-All-pass и all-fail endpoints не доказывают, что midpoint обходится без
-core/fringe. `native-pc-transitions` проверяет такую пару через штатный
-cached recorder, включая цвет, окклюзию и отсутствие холодной компиляции
-при записи промежуточного кадра.
+Depth test/write/compare используют динамические команды Vulkan 1.3. Устройства
+с полным набором `VK_EXT_extended_dynamic_state3` color blend enable/equation/write
+mask исполняют аппаратное смешивание обычных материалов. На устройствах без
+этого набора владелец материала сразу выбирает точную integer composition;
+набор программ тогда включает только реально допустимые фиксированные маски.
+Материалы с чтением назначения сохраняют свои явно заказанные snapshots.
+Поддержка ordered fragment interlock определяется отдельно; её отсутствие
+сохраняет последовательный native composition.
 
-`native-pc-translation` проверяет перемещение экземпляра при фиксированной
-камере через тот же cached recorder. Тест сравнивает RGBA и D32 при
-одиночном и разделённом coverage и проверяет, что первая промежуточная
-поза использует уже созданные pipeline. Эффекту, который читает назначение, нужна вычисленная
-поза и её текущие границы; допуск GPU-трансляции поэтому учитывает
-фактический домен глубины в момент воспроизведения кадра.
+Canvas, UV compute, field composition, capture и surface resample также
+подготавливают свои программы при инициализации. Владельцы ресурсов сами
+задают descriptor layouts; shader reflection только проверяет контракт и
+помечает используемые bindings.
 
-PLAYER до первого кадра готовит [наблюдавшиеся экранные и нативные PSO](../../../upstream/runtime/runtime/src/render/gpu/scene_pipeline_inventory.inc).
-Оба пути используют те же построители и кэши, что и кадр. Параметры материала
-и возможности устройства по-прежнему определяют исполнение на Vulkan и DX12.
-Инвентарь описывает варианты, встреченные на проверенных маршрутах. Новая сцена
-сохраняет точный рендер при первом обращении к неизвестному варианту.
+Оконные compositors также имеют конечный контракт: blit, HUD и меню заранее
+создают программы для всех форматов, предложенных исходной Vulkan surface.
+Три владельца компилируются параллельно; каждый WGSL-модуль и descriptor layout
+создаётся один раз. После восстановления surface выбирается готовая программа,
+а сохранённые HUD и blit descriptors продолжают использовать тот же layout.
+[Связанный HUD-тест](../../../tests/run_native_hud_window_vulkan.py) запрещает
+компиляцию после инициализации и проверяет сохранённые пиксели после переключения
+RGBA8 → BGRA8 → RGBA8.
 
-Для обновления запишите маршруты с `PS2_HW_PIPELINE_LOG=inventory` и передайте
-их журналы [сборщику](../../../tools/collect_scene_pipeline_inventory.py).
-Он объединяет только успешные создания, включая случаи, когда PSO выбран во
-время записи кадра. Для добавления маршрута к текущему набору используйте
-`--extend`. Если изменился формат ключа, пересоберите инвентарь по журналам
-новой версии. Измерьте время подготовки до первого кадра отдельно от пауз
-в воспроизведении на той же холодной конфигурации.
+[Vulkan-проверки](../../../tests/rendering/presentation/run_native_motion_prefix_vulkan.py)
+`native-program-closure` и `native-program-immutable-color` после старта запрещают
+драйверу создавать новые программы, перебирают значения игровых материалов и
+проверяют RGBA/D32 реальной записью Screen. `native-program-init-failure` проверяет,
+что отказ обязательной программы не допускает рендеринг с неполным набором.
+[CPU-проверка](../../../tests/rendering/materials/test_native_pc_pipeline.py) отдельно
+проверяет разделение общей программы и blend/depth/coverage значений.
 
-```sh
-python -B tools/collect_scene_pipeline_inventory.py /path/to/vulkan.log /path/to/dx12.log \
-  --output upstream/runtime/runtime/src/render/gpu/scene_pipeline_inventory.inc
-```
+`native-pc-transitions`, `native-pc-translation` и `native-pc-materials` проверяют
+цвет, глубину, движущиеся World-экземпляры и coverage промежуточного кадра.
+При измерении производительности сравнивайте время инициализации отдельно
+от CPU/GPU времени кадров и фиксируйте состояние драйверного кэша.
 
-`AT1_RENDER_WARM_KEYS` остаётся диагностикой явных integer effects и экранных
-материалов.
-[Vulkan-проверки прогрева](../../../tests/rendering/presentation/run_native_motion_prefix_wgpu.py)
-проверяют, что последовательный и параллельный прогрев готовит настоящий
-pipeline, а отказ HAL допускает повторную попытку с корректным изображением.
-Отдельный сценарий проверяет события диагностики отказа и успешной компиляции.
-Проверка фактических native World draws, цвета, глубины и интерполяции:
-`python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py native-pc-materials`.
-
-### Приватная квалификация предварительно собранного DXIL
-
-Диагностический DXIL capsule — частная квалификация точного EXE,
-не новый штатный launcher или обещание ускорения. Замерять вызовы
-`IDxcCompiler3::Compile` и реальный hit table отдельно от app ACK.
-
-У [`compile_dxc_capsule.py`](../../../tools/compile_dxc_capsule.py) две независимые компиляции обязаны дать одинаковые ключи и объектные байты. `build` требует доверенный SHA-256 пакета, точный EXE, квитанцию его исходников и ту же пару DXC/DXIL. Он компилирует таблицу внутрь отдельной `at1-dxc-precompiled.dll`; во время игры кэш с диска не читается и не заполняется. Только приватный Windows-запуск с `AT1_DXC_PRECOMPILED_QUALIFY=1` и этим помощником рядом с оригинальными DLL выбирает его через штатный `dxcPath`. Мимо таблицы работа проходит через родной DXC. Изменения WGSL, параметров или DXC требуют нового допуска, а не подмены старого ключа. Vulkan не читает DXIL. При приватном запуске строки `[at1-dxc-pack]` сообщают результат допуска таблицы, ключ каждого попадания или промаха и время вызова исходного DXC при делегировании из помощника.
-
-### Приватная квалификация Vulkan pipeline cache
-
-[Слой Vulkan](../../../tools/vulkan_startup_cache/cache_layer.cpp) передаёт готовый `VkPipelineCache` при создании pipeline. Он проверяет версию заголовка, vendor/device, версию драйвера и UUID кэша; без подходящего blob используется обычный путь. Диагностический запуск включает слой только для дочернего процесса; его манифест задаёт явный Windows-путь к собранной DLL. Реестр и кэш драйвера не меняются. Публичный PLAYER по умолчанию слой не включает.
+### Pipeline cache нативного устройства
 
 Оконный Windows PLAYER может использовать [свой кэш прямого HAL](../../../native/hal/src/pipeline_cache.rs)
 при `AT1_HAL_PIPELINE_CACHE=record|replay|persist` в окружении дочернего процесса.
 Кэш относится к выбранному профилю и хранится в `native-vulkan-pipeline-cache.bin`
-в каталоге user-data. HAL сверяет Vulkan vendor/device, UUID и ключ версии драйвера.
+в каталоге user-data. HAL сверяет собственную версию формата, Vulkan vendor/device, версию API,
+UUID и версию драйвера. Кэш прежней реализации отклоняется. Создание pipeline использует внутреннюю синхронизацию Vulkan; короткий mutex
+защищает только настройку и получение дескриптора кэша. Экспорт выполняется
+после завершения компиляций.
 PLAYER проверяет версию формата, длину и SHA-256 файла. При отсутствии подходящих
 данных HAL начинает с пустого кэша. При `AT1_HAL_GPU_PROFILE=1` режим пропускается.
 
@@ -119,23 +133,23 @@ ACK. `initial_blob_bytes` подтверждает передачу blob в Vulk
 
 ## Проверка изменения
 
-Команды ниже выполняются из корня проекта с [рабочими каталогами](../../../SOURCE-BUILD.md#рабочие-каталоги). Для GPU-проверок укажите `AT1_LINUX_WGPU_ROOT` на каталог SDK, собранный из этого checkout.
+Команды ниже выполняются из корня проекта с [рабочими каталогами](../../../SOURCE-BUILD.md#рабочие-каталоги). Для GPU-проверок укажите `AT1_LINUX_VULKAN_ROOT` на каталог SDK, собранный из этого checkout.
 
 ```sh
 python -m pytest -q tests/test_shader_startup.py
 AT1_SHADER_STARTUP_SANITIZE=1 CXX=g++ python -m pytest -q tests/test_shader_startup.py
-export AT1_LINUX_WGPU_ROOT="$AGENT_OUT_DIR/hal-sdk"
-python tools/build_wgpu_hal.py --sdk "$AT1_LINUX_WGPU_ROOT"
-AGENT_OBJ_DIR="$AGENT_OUT_DIR/scene-seal" python tests/run_scene_texture_seal_wgpu.py
+export AT1_LINUX_VULKAN_ROOT="$AGENT_OUT_DIR/hal-sdk"
+python tools/build_vulkan_hal.py --sdk "$AT1_LINUX_VULKAN_ROOT"
+AGENT_OBJ_DIR="$AGENT_OUT_DIR/scene-seal" python tests/run_scene_texture_seal_vulkan.py
 python tests/run_native_blit_linux.py --out "$AGENT_OUT_DIR/blit-validation"
-python tests/run_window_ui_wgpu.py --backend vulkan-cpu --work-dir "$AGENT_OUT_DIR/window-ui"
-python tests/run_texture_style_wgpu.py --backend vulkan-cpu --work-dir "$AGENT_OUT_DIR/sampler-validation"
-python tests/run_scene_bc_wgpu.py --backend vulkan-cpu --out "$AGENT_OUT_DIR/bc-validation.json"
+python tests/run_window_ui_vulkan.py --backend vulkan-cpu --work-dir "$AGENT_OUT_DIR/window-ui"
+python tests/run_texture_style_vulkan.py --backend vulkan-cpu --work-dir "$AGENT_OUT_DIR/sampler-validation"
+python tests/run_scene_bc_vulkan.py --backend vulkan-cpu --out "$AGENT_OUT_DIR/bc-validation.json"
 ```
 
-CPU-тест проверяет выбор backend, ветки отказа и освобождение ресурсов. `run_scene_texture_seal_wgpu.py` вызывает штатный старт рендерера и сравнивает пиксели и целочисленную плоскость глубины после записи, повторного использования и смены размера. Отдельные пиксельные проверки blit и window UI компилируют их штатные WGSL-модули на HAL. Строки `[shader-startup]` в журнале обычного PLAYER показывают компиляцию обязательных entry points на выбранном API.
+CPU-тест проверяет Vulkan-инициализацию, ветки отказа и освобождение ресурсов. `run_scene_texture_seal_vulkan.py` вызывает штатный старт рендерера и сравнивает пиксели и целочисленную плоскость глубины после записи, повторного использования и смены размера. Отдельные пиксельные проверки blit и window UI компилируют их штатные WGSL-модули на HAL. Строки `[shader-startup]` в журнале обычного PLAYER показывают компиляцию обязательных entry points на выбранном API.
 
-`run_texture_style_wgpu.py` исполняет `pc_hd_sample` из полного [штатного `hwdraw.wgsl`](../../../upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl) и сравнивает все четыре канала BC3, RGBA8 и BGRA8 при чтении из арены и резидентного буфера. `run_scene_bc_wgpu.py` сравнивает чтение BC1, BC2, BC3 и RGBA8 с независимым целочисленным декодером. Оба JSON-отчёта содержат фактический адаптер.
+`run_texture_style_vulkan.py` исполняет `pc_hd_sample` из полного [штатного `hwdraw.wgsl`](../../../upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl) и сравнивает все четыре канала BC3, RGBA8 и BGRA8 при чтении из арены и резидентного буфера. `run_scene_bc_vulkan.py` сравнивает чтение BC1, BC2, BC3 и RGBA8 с независимым целочисленным декодером. Оба JSON-отчёта содержат фактический адаптер.
 
 Для сравнения startup используйте одинаковые scene/input, drawable,
 `render_percent`, язык, текстуры и аудио. Сравните отдельные холодные

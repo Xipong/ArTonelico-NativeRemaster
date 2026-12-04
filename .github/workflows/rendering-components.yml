@@ -25,7 +25,7 @@ on:
       - '.github/actions/**'
       - '.github/scripts/**'
       - 'native/hal/**'
-      - 'tools/build_wgpu_hal.py'
+      - 'tools/build_vulkan_hal.py'
       - 'tools/build_workspace.py'
   workflow_dispatch:
 
@@ -105,7 +105,10 @@ jobs:
             tests/ui/test_native_utf8.py
             tests/input/test_native_battle_initiative.py
             tests/rendering/effects/test_effect_hse_geometry.py
-            tests/rendering/presentation/test_engine_scene_motion.py
+            tests/rendering/presentation/test_visual_state.py
+            tests/rendering/presentation/test_visual_clock.py
+            tests/rendering/geometry/test_continuous_animation.py
+            tests/rendering/effects/test_effect_visual_state.py
             tests/rendering/geometry/test_native_scene_cull.py
             tests/rendering/geometry/test_world_mesh_cache.py
             tests/rendering/textures/test_native_image_resources.py
@@ -182,6 +185,8 @@ jobs:
               tests/ui/test_native_pc_window.py
               tests/test_host_presentation.py
               tests/rendering/presentation/test_runtime_scene_motion.py
+              tests/rendering/presentation/test_visual_lifecycle.py
+              tests/rendering/presentation/test_visual_timing.py
               tests/resources/test_native_disc_transfer.py
               tests/runtime/test_graphics_sync.py
               tests/ui/test_native_text_bootstrap.py
@@ -228,7 +233,7 @@ jobs:
   native-prepare-aot:
     needs: ui-source-xrefs
     if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.full == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -245,10 +250,10 @@ jobs:
             ${{ runner.temp }}/at1-prepared/aot/eerecomp
             ${{ runner.temp }}/at1-prepared/aot/generated-raw
             ${{ runner.temp }}/at1-prepared/aot/receipt.json
-          key: at1-aot-run-v1-${{ github.run_id }}
+          key: at1-aot-run-v2-${{ github.run_id }}
       - name: Generate the exact source-bound translation once
         if: steps.aot-cache.outputs.cache-hit != 'true'
-        run: python -B tests/run_portable.py --compiler clang++-18 --prepare-aot --jobs 4 --output "$RUNNER_TEMP/at1-prepared"
+        run: python -B tests/run_portable.py --compiler clang++-22 --prepare-aot --jobs 4 --output "$RUNNER_TEMP/at1-prepared"
       # Internal same-run cache, not a downloadable AOT or binary artifact.
       - name: Share verified raw translation with this run's workers
         if: steps.aot-cache.outputs.cache-hit != 'true'
@@ -258,13 +263,13 @@ jobs:
             ${{ runner.temp }}/at1-prepared/aot/eerecomp
             ${{ runner.temp }}/at1-prepared/aot/generated-raw
             ${{ runner.temp }}/at1-prepared/aot/receipt.json
-          key: at1-aot-run-v1-${{ github.run_id }}
+          key: at1-aot-run-v2-${{ github.run_id }}
 
   native-aot-shards:
     name: native-aot / ${{ matrix.name }}
     needs: [ui-source-xrefs, native-prepare-aot]
     if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.full == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -369,7 +374,7 @@ jobs:
             ${{ runner.temp }}/at1-prepared/aot/eerecomp
             ${{ runner.temp }}/at1-prepared/aot/generated-raw
             ${{ runner.temp }}/at1-prepared/aot/receipt.json
-          key: at1-aot-run-v1-${{ github.run_id }}
+          key: at1-aot-run-v2-${{ github.run_id }}
           fail-on-cache-miss: true
       - name: Install test runner
         run: python -m pip install 'pytest==8.4.2'
@@ -381,7 +386,7 @@ jobs:
           args=()
           for suite in $SUITES; do args+=(--suite "$suite"); done
           if [[ -n "$CASE_SHARD" ]]; then args+=(--case-shard "$CASE_SHARD"); fi
-          python -B tests/run_portable.py --compiler clang++-18 --jobs 4 \
+          python -B tests/run_portable.py --compiler clang++-22 --jobs 4 \
             --prepared-aot "$RUNNER_TEMP/at1-prepared/aot" "${args[@]}" \
             --output "$RUNNER_TEMP/at1-native-aot"
       - name: Preserve source-bound results
@@ -396,7 +401,7 @@ jobs:
   native-prepare-hal:
     needs: ui-source-xrefs
     if: always() && (github.event_name == 'push' || (needs.ui-source-xrefs.result == 'success' && needs.ui-source-xrefs.outputs.full == 'true'))
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     outputs:
       sdk-key: ${{ steps.hal.outputs.sdk-key }}
@@ -414,7 +419,7 @@ jobs:
   native-save:
     needs: [ui-source-xrefs, native-prepare-hal]
     if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.full == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -426,16 +431,16 @@ jobs:
       - name: Restore source-bound HAL SDK
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
-          path: ${{ runner.temp }}/at1-wgpu
+          path: ${{ runner.temp }}/at1-vulkan
           key: ${{ needs.native-prepare-hal.outputs.sdk-key }}
           fail-on-cache-miss: true
       - name: Revalidate HAL SDK
-        run: python -B .github/scripts/ci_hal_sdk.py "$RUNNER_TEMP/at1-wgpu"
+        run: python -B .github/scripts/ci_hal_sdk.py "$RUNNER_TEMP/at1-vulkan"
       - name: Exercise native save publication and offline disc import
         run: |
           cmake -S upstream/runtime -B "$RUNNER_TEMP/at1-save-build" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++-18 \
-            -DAT1_HAL_LIBRARY="$RUNNER_TEMP/at1-wgpu/lib/libat1_wgpu_hal.a"
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++-22 \
+            -DAT1_HAL_LIBRARY="$RUNNER_TEMP/at1-vulkan/lib/libat1_vulkan_hal.a"
           cmake --build "$RUNNER_TEMP/at1-save-build" --target ps2savetest --parallel 4
           "$RUNNER_TEMP/at1-save-build/ps2savetest" "$RUNNER_TEMP/at1-save-cases"
           python -B upstream/runtime/tests/pc_card_oracle.py "$RUNNER_TEMP/at1-save-build/ps2savetest"
@@ -444,14 +449,14 @@ jobs:
   native-gpu-shards:
     needs: [ui-source-xrefs, native-prepare-hal, native-prepare-aot]
     if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.full == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         group: [hal-and-resources, motion-prefix, qmap-hd, effects]
     env:
-      CXX: clang++-18
+      CXX: clang++-22
       LP_NUM_THREADS: 2
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -463,11 +468,11 @@ jobs:
       - name: Restore source-bound HAL SDK
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
-          path: ${{ runner.temp }}/at1-wgpu
+          path: ${{ runner.temp }}/at1-vulkan
           key: ${{ needs.native-prepare-hal.outputs.sdk-key }}
           fail-on-cache-miss: true
       - name: Revalidate HAL SDK
-        run: python -B .github/scripts/ci_hal_sdk.py "$RUNNER_TEMP/at1-wgpu"
+        run: python -B .github/scripts/ci_hal_sdk.py "$RUNNER_TEMP/at1-vulkan"
       - name: Restore unpacked Vulkan dependencies
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
@@ -483,9 +488,9 @@ jobs:
         if: matrix.group == 'hal-and-resources'
         run: |
           python -m pytest -q tests/rendering/textures/test_scene_texture_seal.py tests/rendering/materials/test_engine_vertex_reuse.py \
-            tests/rendering/materials/test_engine_scene_material_wgpu.py \
-            tests/rendering/presentation/test_native_rgb_surface_wgpu.py \
-            tests/rendering/presentation/test_engine_scene_motion.py::test_engine_scene_motion_wgpu \
+            tests/rendering/materials/test_engine_scene_material_vulkan.py \
+            tests/rendering/presentation/test_native_rgb_surface_vulkan.py \
+            tests/rendering/presentation/test_visual_scene.py::test_visual_target_leases_vulkan \
             --junitxml="$RUNNER_TEMP/native-gpu.xml" &
           material_pid=$!
           python -m pytest -q tests/rendering/resources/test_native_resource_runtime.py \
@@ -495,20 +500,24 @@ jobs:
           wait "$material_pid" || status=1
           wait "$resource_pid" || status=1
           exit "$status"
-      - name: Verify retained prefix and motion pixels
+      - name: Verify continuous scene and resource dependency pixels
         if: matrix.group == 'motion-prefix'
         env:
           AT1_TEST_CASE_JOBS: 2
+          VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
+          VK_VALIDATION_VALIDATE_SYNC: 1
         run: |
           mkdir -p "$RUNNER_TEMP/at1-portrait-dialogue"
-          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-portrait-dialogue" python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py scene-fork-liveness scene-fork-recycled-color qhd-portrait-dialogue battle-party-layout world-persistent-source world-native-images native-display-surfaces native-surface-feedback world-source-images native-source-sprites native-surface-capture native-surface-capture-2x native-pc-materials native-hip-snapshot-bounds native-pc-depth-domain native-pc-transitions native-pc-translation native-pc-indirect native-pc-batching native-pc-sections native-draw-frame native-draw-sample native-world-pso-serial native-world-pso-parallel native-world-pso-serial-retry native-world-pso-parallel-retry native-world-pso-diagnostics world-floor-clip split-z16s-seed native-depth-owner native-depth-owner-snapshot partial-replay-snapshots authored-depth recycled-motion-history recycled-color-scratch resident-materials
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-portrait-dialogue" python -B tests/rendering/presentation/run_native_motion_prefix_vulkan.py scene-fork-liveness scene-fork-recycled-color qhd-portrait-dialogue battle-party-layout world-persistent-source world-native-images native-display-surfaces native-surface-feedback world-source-images native-source-sprites native-surface-capture native-surface-capture-2x native-pc-materials native-map-interlock native-hip-snapshot-bounds native-pc-depth-domain native-pc-transitions native-pc-translation native-pc-indirect native-pc-limited-storage native-pc-no-dynamic-storage native-pc-no-indirect native-pc-indirect-minimum native-pc-batching native-pc-sections native-draw-frame native-draw-sample native-program-closure native-program-immutable-color native-program-init-failure world-floor-clip split-z16s-seed native-depth-owner partial-replay-snapshots authored-depth recycled-motion-history recycled-color-scratch resident-materials
+          mkdir -p "$RUNNER_TEMP/at1-field"
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-field" AGENT_OUT_DIR="$RUNNER_TEMP/at1-field" python -B tests/run_native_hw_z_vulkan.py --field
       - name: Verify Qmap, HD aliasing and native blit
         if: matrix.group == 'qmap-hd'
         env:
           AT1_TEST_CASE_JOBS: 2
         run: |
           mkdir -p "$RUNNER_TEMP/at1-qmap"
-          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-qmap" python -B tests/run_qmap_apron_wgpu.py
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-qmap" python -B tests/run_qmap_apron_vulkan.py
           mkdir -p "$RUNNER_TEMP/at1-hd-alias"
           AGENT_OUT_DIR="$RUNNER_TEMP/at1-hd-alias" python -m pytest -q \
             tests/test_native_hd.py \
@@ -523,7 +532,7 @@ jobs:
             ${{ runner.temp }}/at1-prepared/aot/eerecomp
             ${{ runner.temp }}/at1-prepared/aot/generated-raw
             ${{ runner.temp }}/at1-prepared/aot/receipt.json
-          key: at1-aot-run-v1-${{ github.run_id }}
+          key: at1-aot-run-v2-${{ github.run_id }}
           fail-on-cache-miss: true
       - name: Validate source for effect pixel comparisons
         if: matrix.group == 'effects'
@@ -534,21 +543,21 @@ jobs:
           sys.path.insert(0, 'tests')
           from run_portable import ROOT, validate_prepared_aot
           aot = Path(os.environ['RUNNER_TEMP']) / 'at1-prepared/aot'
-          validate_prepared_aot(aot, '/usr/bin/clang++-18', ROOT / 'game-data/boot.elf')
+          validate_prepared_aot(aot, '/usr/bin/clang++-22', ROOT / 'game-data/boot.elf')
           with open(os.environ['GITHUB_ENV'], 'a') as stream:
               stream.write('AT1_ELF=' + str(ROOT / 'game-data/boot.elf') + '\n')
               stream.write('AT1_SYSTEM_MENU_GENERATED=' + str(aot / 'generated-raw') + '\n')
-              stream.write('AT1_EFFECT_TRACE_CXX=/usr/bin/clang++-18\n')
+              stream.write('AT1_EFFECT_TRACE_CXX=/usr/bin/clang++-22\n')
           PY_EFFECT
       - name: Compare native effects and coverage with source and pixel oracles
         if: matrix.group == 'effects'
         run: |
-          python -m pytest -q tests/rendering/effects/test_effect_renderer_wgpu.py \
-            tests/rendering/effects/test_surface_compositor_wgpu.py \
+          python -m pytest -q tests/rendering/effects/test_effect_renderer_vulkan.py \
+            tests/rendering/effects/test_surface_compositor_vulkan.py \
             --junitxml="$RUNNER_TEMP/native-effect-gpu.xml" &
           surface_pid=$!
-          python -m pytest -q tests/rendering/effects/test_effect_wave_family_wgpu.py \
-            tests/rendering/effects/test_effect_plain_family_wgpu.py \
+          python -m pytest -q tests/rendering/effects/test_effect_wave_family_vulkan.py \
+            tests/rendering/effects/test_effect_plain_family_vulkan.py \
             --junitxml="$RUNNER_TEMP/native-effect-family-gpu.xml" &
           family_pid=$!
           status=0
@@ -631,7 +640,7 @@ jobs:
   native-aot:
     needs: [ui-source-xrefs, native-prepare-aot, native-aot-shards]
     if: always() && !cancelled() && github.event_name != 'push' && (needs.ui-source-xrefs.result != 'success' || needs.ui-source-xrefs.outputs.code == 'true')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - name: Require all full-suite checks to pass
@@ -662,7 +671,7 @@ jobs:
       - name: Run native-aot smoke tests
         if: needs.ui-source-xrefs.outputs.full == 'false'
         run: |
-          python -B tests/run_portable.py --compiler clang++-18 --jobs 4 --aot \
+          python -B tests/run_portable.py --compiler clang++-22 --jobs 4 --aot \
             --suite tests/build_tools/test_game_source_bindings.py \
             --suite tests/resources/test_resource_archive_hook_count.py \
             --suite tests/rendering/geometry/test_qmap_atlas_transport.py \
@@ -685,7 +694,7 @@ jobs:
   native-gpu:
     needs: [ui-source-xrefs, native-prepare-hal, native-prepare-aot, native-gpu-shards]
     if: always() && !cancelled() && github.event_name != 'push' && (needs.ui-source-xrefs.result != 'success' || needs.ui-source-xrefs.outputs.code == 'true')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - name: Require all full-suite checks to pass
@@ -720,17 +729,21 @@ jobs:
       - name: Check HAL ordering, pipelines and HUD pixels
         if: needs.ui-source-xrefs.outputs.full == 'false'
         env:
-          CXX: clang++-18
+          CXX: clang++-22
           LP_NUM_THREADS: 2
         run: bash .github/scripts/ci_hal_smoke.sh
       - name: Verify GPU-generated World draw lists and motion pixels
         if: needs.ui-source-xrefs.outputs.full == 'false'
         env:
-          CXX: clang++-18
+          CXX: clang++-22
           LP_NUM_THREADS: 2
           AT1_TEST_CASE_JOBS: 2
+          VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
+          VK_VALIDATION_VALIDATE_SYNC: 1
         run: |
-          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-world-indirect" python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py native-pc-indirect native-pc-batching native-pc-sections native-draw-frame native-draw-sample native-pc-translation native-pc-materials native-hip-snapshot-bounds native-pc-depth-domain native-pc-transitions scene-fork-liveness world-persistent-source world-native-images native-world-pso-serial native-world-pso-parallel native-world-pso-serial-retry native-world-pso-parallel-retry native-world-pso-diagnostics
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-world-indirect" python -B tests/rendering/presentation/run_native_motion_prefix_vulkan.py native-pc-indirect native-pc-limited-storage native-pc-no-dynamic-storage native-pc-no-indirect native-pc-indirect-minimum native-pc-batching native-pc-sections native-draw-frame native-draw-sample native-pc-translation native-pc-materials native-map-interlock native-hip-snapshot-bounds native-pc-depth-domain native-pc-transitions scene-fork-liveness world-persistent-source world-native-images native-program-closure native-program-immutable-color native-program-init-failure
+          mkdir -p "$RUNNER_TEMP/at1-field"
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-field" AGENT_OUT_DIR="$RUNNER_TEMP/at1-field" python -B tests/run_native_hw_z_vulkan.py --field
       - name: Preserve smoke results
         if: always() && needs.ui-source-xrefs.outputs.full == 'false'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -68,7 +68,7 @@ unsigned native_canvases = 0, native_attempts = 0;
 unsigned wide_child_canvases = 0;
 unsigned japanese_pages = 0, japanese_canvases = 0, japanese_ink = 0;
 bool mixed_edit = false, saw_mixed_ink = false;
-unsigned interpolation_commands = 0;
+unsigned japanese_fps_commands = 0;
 bool display_in_transaction = false;
 bool japanese = false, japanese_subpage = false, desktop_drawable = false;
 const char *visual_output = nullptr;
@@ -204,7 +204,6 @@ menu::HostView host_view() {
     v.fullscreen = settings.draft.fullscreen; v.fps = settings.draft.fps;
     if(v.fullscreen && desktop_drawable) { v.desktop_width=2560; v.desktop_height=1440; }
     v.cursor = settings.draft.cursor; v.render_percent = settings.draft.render_percent;
-    v.interpolation_hz = settings.draft.interpolation_hz;
     std::snprintf(v.note.data(), v.note.size(), "%s",
                   diagnostic_note.empty() ? settings.note.c_str() : diagnostic_note.c_str());
     return v;
@@ -236,14 +235,12 @@ void service() {
         case menu::Command::fps:
             settings.draft.fps = host_settings::cycle(settings.draft.fps, request.step,
                                                       at1_player_settings::presentation_rates);
-            rates.insert(settings.draft.fps); break;
-        case menu::Command::interpolation_hz:
-            check(japanese && japanese_pages==1 && request.step==-1,"unexpected interpolation-ui command");
-            settings.draft.interpolation_hz = host_settings::cycle(settings.draft.interpolation_hz, request.step,
-                                                                   at1_player_settings::interpolation_rates);
-            check(settings.draft.interpolation_hz==360,"interpolation setting did not wrap from Off to 360 Hz");
-            ++interpolation_commands;
-            break;
+            if(japanese) {
+                check(japanese_pages==1 && request.step==-1,"unexpected Japanese output-limit command");
+                check(settings.draft.fps==200,"Japanese selector did not decrease the output limit");
+                ++japanese_fps_commands;
+            }
+            rates.insert(settings.draft.fps);break;
         case menu::Command::apply:
             if (settings.preview) ++keeps; else ++applied;
             accepted = settings.apply(frame * 100, setter); break;
@@ -577,15 +574,15 @@ int main(int argc, char **argv) {
         at1_player_settings::atomic_ini(settings.path, at1_player_settings::video_patch(settings.current));
         frames = {{16,6},{8192,0},{0,0},{8192,0},{0,0},{64,1},{64,2},{64,3}};
         for (int i = 0; i < 6; ++i) { frames.push_back({32,3}); frames.push_back({0,3}); }
-        frames.insert(frames.end(), {{64,4},{64,5},
-            {8192,5},{0,5,true}, // actual preview rolled back by focus-loss tick
-            {16,4},{16,3}});
+        frames.insert(frames.end(), {{64,4},
+            {8192,4},{0,4,true}, // actual preview rolled back by focus-loss tick
+            {16,3}});
         // Rollback resets the real draft to current=60; reauthor 240 rather
         // than incorrectly assuming that rejected preview values persisted.
         for (int i = 0; i < 6; ++i) { frames.push_back({32,3}); frames.push_back({0,3}); }
-        frames.insert(frames.end(), {{64,4},{64,5},
-            {8192,5},{0,5},{8192,5},{0,5}, // preview again then keep/save
-            {16384,5},{0,0},{16384,0},{0,6}, // Screen -> PC -> to original parent
+        frames.insert(frames.end(), {{64,4},
+            {8192,4},{0,4},{8192,4},{0,4}, // preview again then keep/save
+            {16384,4},{0,0},{16384,0},{0,6}, // Screen -> PC -> to original parent
             {8192,0},{0,0},{16384,0},{0,6}, // reopen and cancel child
             {16384,6}}); // original parent cancel => original cleanup and return
         wrapper(true);
@@ -655,14 +652,14 @@ int main(int argc, char **argv) {
             if(japanese_pages!=0)
                 frames.insert(frames.begin()+4,{{0,0},{16384,0}});
             if (japanese_pages==1) {
-                // Actual selector movement/down then left on the new adjustable row.
-                frames.insert(frames.begin()+3,{{64,1},{64,2},{64,3},{64,4},{128,4},{0,4}});
-                frames[9].selected=4;
+                // Actual selector movement/down then left on the output FPS row.
+                frames.insert(frames.begin()+3,{{64,1},{64,2},{64,3},{128,3},{0,3}});
+                frames[8].selected=3;
             }
             wrapper(true,false,japanese_pages==1);
         }
         check(japanese_ink==63 && japanese_canvases>=6,"JP rendering did not reach all six settings views");
-        check(interpolation_commands==1,"real selector did not emit interpolation command");
+        check(japanese_fps_commands==1,"real Japanese selector did not emit an output-limit command");
         const auto mixed=at1::pc_settings_text::Catalog::parse(
             "AT1-PC-SETTINGS-LANG 1\ndisplay.resolution = Я: {width} x {height}\n",at1::pc_settings::text_fields);
         check(mixed && !mixed->empty(),"mixed JP catalog");

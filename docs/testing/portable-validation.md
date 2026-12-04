@@ -32,13 +32,13 @@ python3 tests/run_portable.py --suite tests/rendering/geometry/test_native_geome
   --suite tests/runtime/test_graphics_sync.py
 ```
 
-Реальный offscreen WGPU/HW readback управляемых фигур и переходов aspect (без игры и swapchain):
+Реальный offscreen Vulkan/HW readback управляемых фигур и переходов aspect (без игры и swapchain):
 
 ```sh
-python3 tests/rendering/geometry/run_native_geometry_wgpu.py --work-dir "$results" --backend vulkan
+python3 tests/rendering/geometry/run_native_geometry_vulkan.py --work-dir "$results" --backend vulkan
 ```
 
-Подготовьте SDK командой `python tools/build_wgpu_hal.py --sdk build/hal-sdk` и задайте `AT1_LINUX_WGPU_ROOT` на этот каталог. Нужны Vulkan-драйвер и Clang C++20; проверка использует ту же прямую HAL-библиотеку, что и PLAYER. Эта проверка не доказывает миграцию отдельных source authors, в частности Qmap: действующие проверки его writer/visibility — `tests/rendering/geometry/test_qmap_atlas_transport.py` и `tests/rendering/geometry/test_field_camera_source.py` (точные ELF / raw AOT).
+Подготовьте SDK командой `python tools/build_vulkan_hal.py --sdk build/hal-sdk` и задайте `AT1_LINUX_VULKAN_ROOT` на этот каталог. Нужны Vulkan-драйвер и Clang C++20; проверка использует ту же прямую HAL-библиотеку, что и PLAYER. Эта проверка не доказывает миграцию отдельных source authors, в частности Qmap: действующие проверки его writer/visibility — `tests/rendering/geometry/test_qmap_atlas_transport.py` и `tests/rendering/geometry/test_field_camera_source.py` (точные ELF / raw AOT).
 
 ## Аудио: SPU2, SoundPipe и устройство
 
@@ -52,19 +52,21 @@ python3 tests/run_portable.py --suite tests/audio/test_native_spu2_contracts.py 
 
 Для отдельных проверок реального SDL-адаптера нужны `AT1_SDL_INCLUDE` и `AT1_SDL_LIBRARY` при прямом запуске pytest; portable runner очищает эти переменные намеренно. Синтетические CPU-проверки при этом остаются доступными. Там же находятся `tests/audio/test_audio_cpu.py` и проверки ADX; для retail-вариантов нужны указанные в тесте исходные данные.
 
-## Показ и промежуточные кадры
+## Непрерывное визуальное состояние и показ
 
 ```sh
 python3 tests/run_portable.py --suite tests/rendering/presentation/test_gpu_present_ack.py \
-  --suite tests/rendering/presentation/test_runtime_scene_motion.py
+  --suite tests/rendering/presentation/test_runtime_scene_motion.py \
+  --suite tests/rendering/presentation/test_visual_clock.py \
+  --suite tests/rendering/presentation/test_visual_timing.py
 ```
 
 Это production CPU-логика с контролируемыми границами GPU/растра. Для
 сравнения RGBA и depth на реальном Vulkan запусти
-`python -B tests/run_qmap_apron_wgpu.py --world-motion-only` с отдельными рабочими каталогами
-и `AT1_LINUX_WGPU_ROOT` (SDK с `include/at1/hal.h` и `lib/libat1_wgpu_hal.so`).
+`python -B tests/run_qmap_apron_vulkan.py --world-motion-only` с отдельными рабочими каталогами
+и `AT1_LINUX_VULKAN_ROOT` (SDK с `include/at1/hal.h` и `lib/libat1_vulkan_hal.so`).
 `--complete-motion-only` проверяет полную упорядоченную композицию,
-`--particle-motion-only` — источник частиц и промежуточные позы. Эти тесты не запускают PLAYER.
+`--particle-motion-only` — источник частиц и выборку траектории на игровом времени. Эти тесты не запускают PLAYER.
 
 ## Быстрая проверка текстур и нативного текста
 
@@ -109,8 +111,8 @@ AOT-телами по регистрам, RAM, точкам приостанов
 HSE-проверки извлекают все три таблицы режимов из ELF и сравнивают обе оси
 общего wave author с настоящим AOT: параметры, геометрию, HSE/TIM-владение,
 игровые записи, allocator, продолжение после yield и отсутствие заменённых
-raster kicks. Отдельный `test_effect_wave_family_wgpu.py` требует
-`AT1_LINUX_WGPU_ROOT` и Vulkan: это полный offscreen color/depth readback,
+raster kicks. Отдельный `test_effect_wave_family_vulkan.py` требует
+`AT1_LINUX_VULKAN_ROOT` и Vulkan: это полный offscreen color/depth readback,
 а не часть CPU-only результата CI.
 CI готовит raw AOT один раз на прогон. Независимые наборы используют
 `--prepared-aot` из внутреннего кэша этого прогона и проверяют SHA-256 ELF,
@@ -126,6 +128,33 @@ CI готовит raw AOT один раз на прогон. Независим�
 исходниками crate, Cargo.lock, версией Rust и образом раннера. Архив,
 библиотека и заголовки проверяются перед использованием; Vulkan-пакеты повторно
 используются из кэша распакованных пакетов без повторной системной установки.
+Подготовка HAL, GPU/save jobs и связанные producer/consumers AOT используют
+Ubuntu 26.04 и Clang 22. Общая версия компилятора обязательна: AOT receipt
+проверяет его SHA-256. CPU-наборы, которым этот SDK/AOT не нужен, используют
+собственный runner из workflow.
+
+[ci_vulkan_runtime.py](../../tools/ci_vulkan_runtime.py) получает loader,
+Lavapipe, validation layers и X11 из официальных APT-пакетов, переносит пути
+ICD/layers и выбирает библиотеки из проверяемого кэша. Перед GPU-тестами
+настоящий `vulkaninfo --summary` должен показать API не ниже Vulkan 1.4
+одновременно у loader и программного устройства. Версия в JSON manifest
+сама по себе недостаточна; `MESA_VK_VERSION_OVERRIDE` запрещён. Отсутствующий
+runtime или API 1.3 дают ошибку job: этот CI runtime нужен для проверки обоих
+путей и не задаёт минимальные требования PLAYER. Поведение подготовки проверяет
+[test_ci_vulkan_runtime.py](../../tests/build_tools/test_ci_vulkan_runtime.py).
+
+Собранный из тех же исходников Rust test executable передаётся вместе с SDK
+и проверяется по отдельному SHA-256. GPU smoke запускает все его тесты,
+включая `--include-ignored`: выбор API 1.3, настоящие graphics/compute pipelines
+без maintenance5 и acquire/present/discard/resize без maintenance1.
+Отсутствующий runtime или validation layer не превращает эти проверки в PASS.
+
+GPU smoke запускает resource/X11 fixture в 20 независимых процессах через
+`run_vulkan_compute_order.py --surface-x11 --resource-rounds 20`. Это проверяет
+повторяемость concurrent submit/completion и acquire/discard/present;
+первая ошибка останавливает набор. Лог сохраняет последнюю пройденную границу,
+а при native abort CI пытается получить ограниченный по времени GDB backtrace.
+Диагностический запуск не меняет неуспешный результат исходного теста.
 
 Автоматический прогон кодового PR выполняет пять задач. Они проверяют навигацию,
 основные контракты C++, границы рантайма, трансляцию и выбранные проверки
@@ -185,6 +214,6 @@ Runner по исходникам компилирует EE translator, пров�
 | Вопрос | Где проверять |
 |---|---|
 | PCM, фазировка стерео, очередь при загрузке сохранения, бинарный формат состояния | `tests/audio/test_audio_cpu.py` и `tests/runtime/test_native_state_layout.py` проверяют SPU2/SoundPipe, чтение и запись v17, отказ старых снимков и повреждённых данных. CPU-тесты изолируют устройство и планировщик. Для Windows audio предусмотрены `WINDOWS_CXX` и `WINDOWS_PYTHON`. |
-| Очередь GPU, invalidation, device loss, успешный present | [`test_gpu_present_ack.py`](../../tests/rendering/presentation/test_gpu_present_ack.py) и [`test_runtime_scene_motion.py`](../../tests/rendering/presentation/test_runtime_scene_motion.py) исполняют реального владельца с подставными GPU-вызовами. [`run_qmap_apron_wgpu.py`](../../tests/run_qmap_apron_wgpu.py) `--world-motion-only` сравнивает цвет и глубину мира на Vulkan. [Граница игрового замера](../rendering/presentation/presentation-timing.md). |
-| Выполнение оконного UI-шейдера | `tests/run_window_ui_wgpu.py --work-dir <owned-output> --backend vulkan` проверяет штатный `window_ui.wgsl`, C++ packet encoder и пиксели при разных размерах и DPI. `tests/run_hud_layout_wgpu.py` проверяет привязку HUD и обрезку. `tests/run_native_hud_window_wgpu.py --work-dir <owned-output>` выполняет связанный путь HUD через Window UI. Все три проверки используют SDK игрового HAL. |
+| Очередь GPU, invalidation, device loss, успешный present | [`test_gpu_present_ack.py`](../../tests/rendering/presentation/test_gpu_present_ack.py) и [`test_runtime_scene_motion.py`](../../tests/rendering/presentation/test_runtime_scene_motion.py) исполняют реального владельца с подставными GPU-вызовами. [`run_qmap_apron_vulkan.py`](../../tests/run_qmap_apron_vulkan.py) `--world-motion-only` сравнивает цвет и глубину мира на Vulkan. [Граница игрового замера](../rendering/presentation/presentation-timing.md). |
+| Выполнение оконного UI-шейдера | `tests/run_window_ui_vulkan.py --work-dir <owned-output> --backend vulkan` проверяет штатный `window_ui.wgsl`, C++ packet encoder и пиксели при разных размерах и DPI. `tests/run_hud_layout_vulkan.py` проверяет привязку HUD и обрезку. `tests/run_native_hud_window_vulkan.py --work-dir <owned-output>` выполняет связанный путь HUD через Window UI. Все три проверки используют SDK игрового HAL. |
 | Игра, скорость, изображение, сохранения | [Обычный Windows PLAYER](../../SOURCE-BUILD.md), [изолированный прогон](native-player-baseline.md), [маршрут с русским пакетом](qa-ru-nemo-route.md). Для сравнения фиксируй данные, настройки и участок, для скорости — отдельно median/p95/p99 времени кадра, темп симуляции и показ. |

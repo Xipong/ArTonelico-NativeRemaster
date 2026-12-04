@@ -134,7 +134,7 @@ call ABI, а не основание игнорировать stage/subtype и �
 
 Общий двухосевой автор `0x17E5F0` перенесён к одной native recipe
 для **девяти mode IDs**: 3, 4, 10, 12, 17, 18, 19, 20, 21. У mode 10 принимается
-только ветка subtype `<2`. Номера режимов не поступают в общий WGPU
+только ветка subtype `<2`. Номера режимов не поступают в общий Vulkan
 renderer: source adapter выбирает ось и формирует обычную группу проходов.
 В штатном профиле также подключён [mode 5](native-mode5.md), но у него
 собственные author, recipe, точка завершения и ABI продолжения. Общий
@@ -211,8 +211,8 @@ Checkpoint сохраняет ресурсы, source texture selection и акт
 spawn в тот же слот — новая жизнь. Один адрес или TEX0 этого не доказывает.
 
 [Проверка источника](../../../tests/rendering/effects/test_battle_particle_source.py)
-сравнивает исходный writer с native publication. [`tests/run_qmap_apron_wgpu.py --particle-motion-only`](../../../tests/run_qmap_apron_wgpu.py)
-сравнивает исходные и промежуточные состояния RGBA/depth. Это не доказательство
+сравнивает исходный writer с native publication. [`tests/run_qmap_apron_vulkan.py --particle-motion-only`](../../../tests/run_qmap_apron_vulkan.py)
+сравнивает RGBA/depth на авторских отметках и дробном игровом времени. Это не доказательство
 покрытия всех атак или выигрыша каденса в окне PLAYER.
 
 ### Оставшиеся границы этих семейств
@@ -244,7 +244,7 @@ mode в списке не доказывает покрытие всех сос�
 [контракт передачи позы](ordered-pose-handoff.md),
 [карту проекта](../../PROJECT_MAP.md).
 
-Source-bound CPU differential и offscreen WGPU проверяют конкретные
+Source-bound CPU differential и offscreen Vulkan проверяют конкретные
 контракты. Для приёмки в обычном PLAYER остаётся требование
 `AGENTS.md`/`PROJECT_DIRECTION.md`: сопоставимый японский контроль в
 движении, два разных игровых эффекта, фактическое отсутствие заменённых

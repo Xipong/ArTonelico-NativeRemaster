@@ -95,9 +95,9 @@ from instrument_scene_units import (
     instrument_field_camera, instrument_look_at_camera, validate_field_camera,
     SCENE_OWNER, SCENE_QUERIES, ACTOR_DEBUG_OWNER, ACTOR_INDEX_CALLER, ACTOR_MEMBERSHIP_SPANS,
     FIELD_INTERACTION_SPANS, instrument_field_interaction, validate_field_interaction,
-    CAPTURE_OWNER, CAPTURE_SPANS, SPRITE_SPANS,
+    CAPTURE_OWNER, CAPTURE_SPANS, SPRITE_SPANS, ACTOR_UPDATE_OWNER,
     block, sprite_block, instrument_sprite_capture, inverse_sprite_capture,
-    instrument_scene_capture, inverse_scene_capture,
+    instrument_scene_capture, inverse_scene_capture, instrument_actor_update,
     instrument_scene_registry, validate_actor_membership,
 )
 
@@ -530,6 +530,7 @@ def validate(files, elf):
             sha(block(text,0x1039c4,0x103ac4).encode()) != LZR_WRAPPER_SHA256):
         raise ValueError('pinned original LZR decoder/wrapper body drift')
     instrument_scene_capture(files[CAPTURE_OWNER].decode('utf-8'))
+    instrument_actor_update(files[ACTOR_UPDATE_OWNER].decode('utf-8'))
     instrument_scene_fade(files[FADE_OWNER].decode(), image)
     instrument_qmap_atlas(files[QMAP_OWNER].decode(), image)
     instrument_world_free(files[WORLD_FREE_OWNER].decode(),image)
@@ -702,6 +703,7 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
     transformed[FADE_OWNER]=instrument_scene_fade(files[FADE_OWNER].decode()).encode()
     transformed[CAPTURE_OWNER]=instrument_qmap_field_basis(
         instrument_scene_capture(files[CAPTURE_OWNER].decode())).encode()
+    transformed[ACTOR_UPDATE_OWNER]=instrument_actor_update(transformed[ACTOR_UPDATE_OWNER].decode()).encode()
     for owner in field_rooms.SPANS:
         transformed[owner]=field_rooms.instrument(
             transformed[owner].decode(),owner,verify_text=False).encode()

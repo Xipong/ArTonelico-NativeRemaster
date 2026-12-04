@@ -1,11 +1,11 @@
 #include "at1/material_pipeline.hpp"
-#include "at1/wgpu_scene.hpp"
+#include "at1/vulkan_scene.hpp"
 
 #include <cstddef>
 #include <string>
 #include <string_view>
 
-namespace at1::wgpu_scene {
+namespace at1::vulkan_scene {
 namespace {
 constexpr std::string_view shader = R"(
 struct VertexOut {
@@ -108,27 +108,6 @@ fn compose_coverage(in: VertexOut, coverage: f32) -> vec4f {
     // draw can erase covered black, while nonzero retained RGB stays covered.
     let texel = textureSample(image, scene_sampler, in.uv);
     return compose_coverage(in, select(0.0, 1.0, any(texel != vec4f(0.0))));
-}
-)";
-// Opt-in vertex entry point only. Share the unchanged material shaders and
-// strip the motion bits before they see the packed alpha/weight policy.
-constexpr std::string_view motion_vertex = R"(
-fn interpolate_axis(a: f32, b: f32, t: f32) -> f32 {
-    // Avoid overflowing the subtraction for wide, opposite-signed endpoints.
-    if ((a < 0.0) != (b < 0.0)) {
-        return a * (1.0 - t) + b * t;
-    }
-    return clamp(fma(b - a, t, a), min(a, b), max(a, b));
-}
-@vertex fn vs_interpolated(@location(0) xyz: vec3f, @location(1) uv: vec2f,
-                           @location(2) tint: vec4f, @location(3) w: f32,
-                           @location(4) previous: vec3f, @location(5) previous_w: f32,
-                           @builtin(instance_index) packed: u32) -> VertexOut {
-    let t = f32(packed >> 20u) / 4096.0;
-    let position = vec3f(interpolate_axis(previous.x, xyz.x, t),
-                         interpolate_axis(previous.y, xyz.y, t),
-                         interpolate_axis(previous.z, xyz.z, t));
-    return VertexOut(vec4f(position, interpolate_axis(previous_w, w, t)), uv, tint, packed & 0xfffffu);
 }
 )";
 // A single immutable unit quad serves every HSE instance. Only these source
@@ -297,7 +276,7 @@ constexpr At1HalBlendComponent blend(At1HalBlendFactor src, At1HalBlendFactor ds
 
 At1HalRenderPipeline pipeline(At1HalDevice device, At1HalShaderModule module,
                             At1HalPipelineLayout layout, Paint paint, NearDepth near_depth, bool depth_write,
-                            bool interpolate,bool sprite=false,bool paired_depth=false) {
+                            bool sprite=false,bool paired_depth=false) {
     const bool solid = paint == Paint::solid;
     const bool coverage = reads_backdrop(paint);
     const bool rgb_only = samples_straight(paint) || coverage;
@@ -316,7 +295,7 @@ At1HalRenderPipeline pipeline(At1HalDevice device, At1HalShaderModule module,
     auto depth = AT1_HAL_DEPTH_STENCIL_STATE_INIT;
     depth.format = MaterialPipeline::depth_format;
     depth.depthCompare = near_depth==NearDepth::large ? At1HalCompareFunction_GreaterEqual : At1HalCompareFunction_LessEqual;
-    depth.depthWriteEnabled = depth_write ? At1HalOptionalBool_True : At1HalOptionalBool_False;
+    depth.depthWriteEnabled = depth_write ? AT1_HAL_TRUE : AT1_HAL_FALSE;
 
     auto fragment = AT1_HAL_FRAGMENT_STATE_INIT;
     fragment.module = module;
@@ -342,20 +321,11 @@ At1HalRenderPipeline pipeline(At1HalDevice device, At1HalShaderModule module,
     vertices[0].arrayStride = sizeof(Vertex);
     vertices[0].attributeCount = formats.size();
     vertices[0].attributes = attributes;
-    At1HalVertexAttribute endpoint[]{attributes[0], attributes[3]};
-    if (interpolate) {
-        // Same immutable layout; only clip position is read from the previous pose.
-        endpoint[0].shaderLocation = 4;
-        endpoint[1].shaderLocation = 5;
-        vertices[1] = vertices[0];
-        vertices[1].attributeCount = 2;
-        vertices[1].attributes = endpoint;
-    }
     auto desc = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
     desc.layout = layout;
     desc.vertex.module = module;
-    desc.vertex.entryPoint = name(sprite ? "vs_sprite" : interpolate ? "vs_interpolated" : "vs");
-    desc.vertex.bufferCount = interpolate ? 2 : 1;
+    desc.vertex.entryPoint = name(sprite ? "vs_sprite" : "vs");
+    desc.vertex.bufferCount = 1;
     desc.vertex.buffers = vertices;
     desc.primitive.topology = At1HalPrimitiveTopology_TriangleList;
     desc.primitive.cullMode = At1HalCullMode_None;
@@ -385,7 +355,7 @@ std::optional<ResolvedMaterial> resolve_material(const effect_author::Material &
 MaterialPipeline::~MaterialPipeline() { reset(); }
 
 void MaterialPipeline::reset() {
-    for (auto *set : {&pipelines_, &interpolated_, &sprite_pipelines_}) for (auto &variants : *set) for (auto &p : variants) {
+    for (auto *set : {&pipelines_, &sprite_pipelines_}) for (auto &variants : *set) for (auto &p : variants) {
         if (p) at1HalRenderPipelineRelease(p);
         p = nullptr;
     }
@@ -397,27 +367,26 @@ void MaterialPipeline::reset() {
         if (s) at1HalSamplerRelease(s);
         s = nullptr;
     }
-    if (materials_) at1HalBindGroupLayoutRelease(materials_);
+    if (materials_) at1HalDescriptorSetLayoutRelease(materials_);
     materials_ = nullptr;
-    if(sprites_)at1HalBindGroupLayoutRelease(sprites_);
+    if(sprites_)at1HalDescriptorSetLayoutRelease(sprites_);
     sprites_=nullptr;
 }
 
-bool MaterialPipeline::init(At1HalDevice device, NearDepth depth, Interpolation interpolation) {
+bool MaterialPipeline::init(At1HalDevice device, NearDepth depth) {
     reset();
-    if (!device || (depth!=NearDepth::small && depth!=NearDepth::large) ||
-        (interpolation!=Interpolation::disabled && interpolation!=Interpolation::enabled)) return false;
+    if (!device || (depth!=NearDepth::small && depth!=NearDepth::large)) return false;
     depth_ = depth;
-    At1HalBindGroupLayoutEntry entries[] = {AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT, AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    At1HalDescriptorSetLayoutEntry entries[] = {AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT, AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
     entries[0].visibility = entries[1].visibility = At1HalShaderStage_Fragment;
     entries[0].texture.sampleType = At1HalTextureSampleType_Float;
     entries[0].texture.viewDimension = At1HalTextureViewDimension_2D;
     entries[1].binding = 1;
     entries[1].sampler.type = At1HalSamplerBindingType_Filtering;
-    auto material_desc = AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    auto material_desc = AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     material_desc.entryCount = 2;
     material_desc.entries = entries;
-    materials_ = at1HalDeviceCreateBindGroupLayout(device, &material_desc);
+    materials_ = at1HalDeviceCreateDescriptorSetLayout(device, &material_desc);
     if (!materials_) return false;
     for (unsigned i = 0; i < samplers_.size(); ++i) {
         auto sampler = AT1_HAL_SAMPLER_DESCRIPTOR_INIT;
@@ -425,32 +394,32 @@ bool MaterialPipeline::init(At1HalDevice device, NearDepth depth, Interpolation 
         samplers_[i] = at1HalDeviceCreateSampler(device, &sampler);
         if (!samplers_[i]) { reset(); return false; }
     }
-    auto sprite_entry=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    auto sprite_entry=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     sprite_entry.visibility=At1HalShaderStage_Vertex;sprite_entry.buffer.type=At1HalBufferBindingType_Uniform;
     sprite_entry.buffer.hasDynamicOffset=true;sprite_entry.buffer.minBindingSize=sizeof(SpriteState);
-    auto sprite_desc=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    auto sprite_desc=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     sprite_desc.entryCount=1;sprite_desc.entries=&sprite_entry;
-    sprites_=at1HalDeviceCreateBindGroupLayout(device,&sprite_desc);
-    auto empty_desc=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-    const auto empty=at1HalDeviceCreateBindGroupLayout(device,&empty_desc);
+    sprites_=at1HalDeviceCreateDescriptorSetLayout(device,&sprite_desc);
+    auto empty_desc=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+    const auto empty=at1HalDeviceCreateDescriptorSetLayout(device,&empty_desc);
     if (!sprites_ || !empty) {
-        if (empty) at1HalBindGroupLayoutRelease(empty);
+        if (empty) at1HalDescriptorSetLayoutRelease(empty);
         reset();
         return false;
     }
-    const auto make_layout=[&](std::span<const At1HalBindGroupLayout> groups) {
+    const auto make_layout=[&](std::span<const At1HalDescriptorSetLayout> groups) {
         auto desc=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-        desc.bindGroupLayouts=groups.data();
-        desc.bindGroupLayoutCount=groups.size();
+        desc.descriptorSetLayouts=groups.data();
+        desc.descriptorSetLayoutCount=groups.size();
         return at1HalDeviceCreatePipelineLayout(device,&desc);
     };
     const auto layout=make_layout(std::array{materials_});
     const auto coverage_layout=make_layout(std::array{materials_,materials_});
     // The sprite uniform keeps its group 2 shader slot. Ordinary sprite
-    // entry points do not read group 1 and need no DX12 root table there.
+    // entry points do not read group 1 and need no descriptor set there.
     const auto sprite_layout=make_layout(std::array{materials_,empty,sprites_});
     const auto sprite_coverage_layout=make_layout(std::array{materials_,materials_,sprites_});
-    at1HalBindGroupLayoutRelease(empty);
+    at1HalDescriptorSetLayoutRelease(empty);
     const auto release_layouts=[&] {
         for (auto handle:{layout,coverage_layout,sprite_layout,sprite_coverage_layout})
             if (handle) at1HalPipelineLayoutRelease(handle);
@@ -460,7 +429,7 @@ bool MaterialPipeline::init(At1HalDevice device, NearDepth depth, Interpolation 
         reset();
         return false;
     }
-    const auto create = [&](Pipelines &set, std::string_view code, bool interpolate,bool sprite=false) {
+    const auto create = [&](Pipelines &set, std::string_view code, bool sprite=false) {
         auto module_desc = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
         module_desc.code = name(code);
         const auto module = at1HalCompileShader(device, &module_desc);
@@ -472,15 +441,15 @@ bool MaterialPipeline::init(At1HalDevice device, NearDepth depth, Interpolation 
                     const auto paint=static_cast<Paint>(i);
                     const auto bindings=reads_backdrop(paint)
                         ? (sprite ? sprite_coverage_layout : coverage_layout) : (sprite ? sprite_layout : layout);
-                    variant=pipeline(device,module,bindings,paint,depth_,write!=0,interpolate,sprite);
+                    variant=pipeline(device,module,bindings,paint,depth_,write!=0,sprite);
                     ready = variant != nullptr;
                 }
             }
-            if (ready && !interpolate && depth_==NearDepth::large) {
+            if (ready && depth_==NearDepth::large) {
                 for (unsigned write=0;ready && write<2;++write) {
                     auto &p=paired_source_over_[sprite][write];
                     p=pipeline(device,module,sprite ? sprite_layout : layout,Paint::source_over,depth_,
-                        write!=0,false,sprite,true);
+                        write!=0,sprite,true);
                     ready=p!=nullptr;
                 }
             }
@@ -489,44 +458,39 @@ bool MaterialPipeline::init(At1HalDevice device, NearDepth depth, Interpolation 
         return ready;
     };
     bool ready = create(pipelines_, shader, false);
-    if (ready && interpolation == Interpolation::enabled) {
-        std::string motion(shader);
-        motion.append(motion_vertex);
-        ready = create(interpolated_, motion, true);
-    }
-    if(ready) { std::string code(shader);code.append(sprite_vertex);ready=create(sprite_pipelines_,code,false,true); }
+    if(ready) { std::string code(shader);code.append(sprite_vertex);ready=create(sprite_pipelines_,code,true); }
     release_layouts();
     if (!ready) reset();
     return ready;
 }
 
-At1HalBindGroup MaterialPipeline::create_material(At1HalDevice device,At1HalTextureView texture,bool linear) const {
+At1HalDescriptorSet MaterialPipeline::create_material(At1HalDevice device,At1HalTextureView texture,bool linear) const {
     if (!materials_ || !device || !texture) return nullptr;
-    At1HalBindGroupEntry entries[] = {AT1_HAL_BIND_GROUP_ENTRY_INIT, AT1_HAL_BIND_GROUP_ENTRY_INIT};
+    At1HalDescriptorSetEntry entries[] = {AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT, AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
     entries[0].textureView = texture;
     entries[1].binding = 1;
     entries[1].sampler = samplers_[linear];
-    auto desc = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+    auto desc = AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     desc.layout = materials_;
     desc.entryCount = 2;
     desc.entries = entries;
-    return at1HalDeviceCreateBindGroup(device, &desc);
+    return at1HalDeviceCreateDescriptorSet(device, &desc);
 }
 
-At1HalBindGroup MaterialPipeline::create_sprite(At1HalDevice device,At1HalBuffer buffer,std::uint64_t bytes) const {
+At1HalDescriptorSet MaterialPipeline::create_sprite(At1HalDevice device,At1HalBuffer buffer,std::uint64_t bytes) const {
     if(!sprites_ || !device || !buffer || bytes!=sizeof(SpriteState))return nullptr;
-    auto entry=AT1_HAL_BIND_GROUP_ENTRY_INIT;entry.buffer=buffer;entry.size=bytes;
-    auto desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;desc.layout=sprites_;desc.entryCount=1;desc.entries=&entry;
-    return at1HalDeviceCreateBindGroup(device,&desc);
+    auto entry=AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;entry.buffer=buffer;entry.size=bytes;
+    auto desc=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;desc.layout=sprites_;desc.entryCount=1;desc.entries=&entry;
+    return at1HalDeviceCreateDescriptorSet(device,&desc);
 }
 
 At1HalRenderPipeline MaterialPipeline::select(Paint paint, const MaterialPolicy &policy,
-                                            bool interpolated,bool sprite,bool paired_depth) const noexcept {
+                                            bool sprite,bool paired_depth) const noexcept {
     if (paint >= Paint::count || !policy.valid()) return nullptr;
-    if (paired_depth) return !interpolated && paint==Paint::source_over ?
+    if (paired_depth) return paint==Paint::source_over ?
         paired_source_over_[sprite][policy.writes_depth(paint)] : nullptr;
-    const auto &set = sprite ? sprite_pipelines_ : interpolated ? interpolated_ : pipelines_;
+    const auto &set = sprite ? sprite_pipelines_ : pipelines_;
     return set[static_cast<unsigned>(paint)][policy.writes_depth(paint)];
 }
 
-} // namespace at1::wgpu_scene
+} // namespace at1::vulkan_scene

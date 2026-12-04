@@ -60,10 +60,10 @@ compositor, дублирующий title compositor и staging в GS удале�
 
 ## Проверки поверхности
 
-`tests/rendering/presentation/run_native_motion_prefix_wgpu.py` проверяет прямое чтение SurfaceId,
+`tests/rendering/presentation/run_native_motion_prefix_vulkan.py` проверяет прямое чтение SurfaceId,
 изменение содержимого между тайлами, удержание предыдущего цвета,
 sample-zero при 1×/2× и widescreen, изменение extent и восстановление.
-`tests/rendering/presentation/test_native_rgb_surface_wgpu.py` проверяет RGB-only запись и
+`tests/rendering/presentation/test_native_rgb_surface_vulkan.py` проверяет RGB-only запись и
 сохранение альфы, integer depth и float depth.
 [`test_native_resource_runtime.py`](../../tests/rendering/resources/test_native_resource_runtime.py)
 проверяет round-trip нативных surfaces и images через checkpoint.

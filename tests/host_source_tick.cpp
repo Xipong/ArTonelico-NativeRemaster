@@ -34,11 +34,14 @@ namespace iop {namespace sio2 {void flush_cards(){} }void vblank(bool){} }
 namespace hw {
 constexpr int kEventVblankEnd=1,kEventVblank=2;
 void vblank_start(){hardware_frames.push_back(g_frames);published.push_back("hardware");}
-std::uint64_t graphics_status(){return g_frames<<13;}
+std::uint64_t graphics_status(){assert(hardware_frames.back()==g_frames);return 0x12340000u+g_frames;}
 }
 namespace kernel {void on_vblank_start(){} }
 namespace at1_game_cadence {
-void publish(std::uint64_t status){assert(status==(g_frames<<13));cadence_frames.push_back(g_frames);published.push_back("cadence");}
+void publish(std::uint64_t status) noexcept {
+    assert(status==0x12340000u+g_frames);
+    cadence_frames.push_back(g_frames);published.push_back("cadence");
+}
 }
 std::uint64_t now(){return 1000;}
 std::uint64_t hblank_cycles(){return 10;}
@@ -58,7 +61,7 @@ int main(){
     assert((published==std::vector<std::string>{"input","host","hardware","cadence","input","host","hardware","cadence"}));
     // No host callback is a supported headless case, not a lost simulation tick.
     g_options.on_vblank={};vblank();
-    assert(g_frames==43&&hardware_frames.back()==43&&latched_frames.back()==43&&host_frames.size()==2);
+    assert(g_frames==43&&hardware_frames.back()==43&&latched_frames.back()==43&&cadence_frames.back()==43&&host_frames.size()==2);
     // A state-save request is attached to the newly completed tick.
     g_options.save_state_frame=44;vblank();
     assert(g_frames==44&&g_state_request&&g_file_state_request&&scheduled>0);

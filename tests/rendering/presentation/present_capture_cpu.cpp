@@ -1,7 +1,6 @@
 // Exercise the real capture owner with controlled texture/readback boundaries.
 // No GPU, window, game or user profile is opened.
 #include "render/gpu/present_capture.hpp"
-#include "render/gpu/scene_motion_witness.hpp"
 #include <cassert>
 #include <fstream>
 #include <iostream>
@@ -14,8 +13,10 @@ struct Texture {
     At1HalTextureUsage usage=At1HalTextureUsage_CopySrc;
     std::array<std::uint8_t,8> pixels{30,20,10,255,60,50,40,255};
 } texture;
-struct Buffer { std::vector<std::uint8_t> bytes; bool mapped=false; };
-unsigned buffers{}, maps{}, devices{};
+struct Buffer { std::vector<std::uint8_t> bytes; bool invalidated=false; };
+unsigned buffers{}, reads{}, devices{};
+constexpr At1HalSubmissionIndex submission=71;
+At1HalSubmissionIndex waited{};
 }
 
 extern "C" {
@@ -27,6 +28,7 @@ std::uint32_t at1HalTextureGetSampleCount(At1HalTexture) { return 1; }
 void at1HalDeviceAddRef(At1HalDevice) { ++fake::devices; }
 void at1HalDeviceRelease(At1HalDevice) { --fake::devices; }
 At1HalBuffer at1HalDeviceCreateBuffer(At1HalDevice, const At1HalBufferDescriptor *descriptor) {
+    assert(descriptor->memory==At1HalMemory_Readback);
     auto *buffer=new fake::Buffer;
     buffer->bytes.resize(descriptor->size);
     ++fake::buffers;
@@ -38,17 +40,19 @@ void at1HalEncoderCopyTextureToBuffer(At1HalEncoder, const At1HalTexelCopyTextur
     const auto &pixels=reinterpret_cast<const fake::Texture *>(source->texture)->pixels;
     std::copy(pixels.begin(),pixels.end(),buffer->bytes.begin());
 }
-void at1HalBufferMapAsync(At1HalBuffer buffer,At1HalMapMode,std::size_t,std::size_t,At1HalBufferMapCallbackInfo callback) {
-    ++fake::maps;
-    reinterpret_cast<fake::Buffer*>(buffer)->mapped=true;
-    callback.callback(At1HalMapAsyncStatus_Success,{},callback.userdata1);
+At1HalBool at1HalDevicePoll(At1HalDevice,At1HalBool wait,const At1HalSubmissionIndex *submission) {
+    assert(wait && submission && *submission==fake::submission);
+    fake::waited=*submission;return true;
 }
-At1HalBool at1HalDevicePoll(At1HalDevice,At1HalBool,const At1HalSubmissionIndex *) { return true; }
-const void *at1HalBufferGetConstMappedRange(At1HalBuffer buffer,std::size_t,std::size_t) {
-    const auto *value=reinterpret_cast<fake::Buffer*>(buffer);
-    assert(value->mapped);return value->bytes.data();
+At1HalBool at1HalBufferInvalidate(At1HalBuffer buffer,std::uint64_t offset,std::uint64_t size) {
+    auto *value=reinterpret_cast<fake::Buffer*>(buffer);
+    assert(fake::waited==fake::submission && !offset && size==value->bytes.size());
+    ++fake::reads;value->invalidated=true;return true;
 }
-void at1HalBufferUnmap(At1HalBuffer buffer) { reinterpret_cast<fake::Buffer*>(buffer)->mapped=false; }
+void *at1HalBufferHostPointer(At1HalBuffer buffer) {
+    auto *value=reinterpret_cast<fake::Buffer*>(buffer);
+    assert(value->invalidated);return value->bytes.data();
+}
 void at1HalBufferRelease(At1HalBuffer buffer) {
     assert(buffer && fake::buffers);delete reinterpret_cast<fake::Buffer*>(buffer);--fake::buffers;
 }
@@ -74,10 +78,10 @@ int main(int argc,char **argv) {
     assert(capture.pending());
     capture.encode(nullptr,nullptr,texture,43,blit,1024);
     assert(capture.pending()); // cannot overwrite a queued owner
-    capture.complete(nullptr,false);
+    capture.complete(nullptr,0,false);
     assert(!capture.pending()&&capture.requested(42)&&!fs::exists(output/"present_00042.ppm"));
     capture.encode(nullptr,nullptr,texture,42,blit,1024);
-    capture.complete(nullptr,true);
+    capture.complete(nullptr,fake::submission,true);
     assert(!capture.pending()&&!capture.requested(42)&&capture.requested(43));
     std::ifstream file(output/"present_00042.ppm",std::ios::binary);
     const std::string bytes{std::istreambuf_iterator<char>(file),{}};
@@ -91,7 +95,7 @@ int main(int argc,char **argv) {
     assert(!capture.armed());
     capture.configure(At1HalTextureUsage_CopySrc,At1HalTextureFormat_BGRA8Unorm);
     capture.encode(nullptr,nullptr,texture,42,blit,1024);
-    capture.complete(nullptr,true);
+    capture.complete(nullptr,fake::submission,true);
     std::ifstream unchanged(output/"present_00042.ppm",std::ios::binary);
     assert((std::string{std::istreambuf_iterator<char>(unchanged),{}})==bytes);
     assert(!capture.requested(42)); // existing evidence is never overwritten/retried forever
@@ -106,52 +110,5 @@ int main(int argc,char **argv) {
     assert(capture.requested(42)&&capture.requested(45));
     capture.observe_source(40);
     assert(!capture.armed()); // another timeline cannot satisfy the old request
-    fs::current_path(output);
-    using ps2::renderer::gpu::SceneMotionWitness;
-    fake::Texture middle=fake::texture, right=fake::texture;
-    middle.pixels[0]=31; right.pixels[0]=32;
-    const std::array<At1HalTexture,3> source{texture,reinterpret_cast<At1HalTexture>(&middle),reinterpret_cast<At1HalTexture>(&right)};
-    auto device=reinterpret_cast<At1HalDevice>(&fake::texture);
-    auto encoder=reinterpret_cast<At1HalEncoder>(&fake::texture);
-    const auto encode=[&](SceneMotionWitness &owner) {return owner.encode(device,encoder,source,1024,42,43,1,3,8,true);};
-    const auto before_maps=fake::maps;
-    SceneMotionWitness off(""), out_of_range("12,32"), prepared("41,44"), rejected("41,44"), result("41,44");
-    assert(!encode(off)&&!encode(out_of_range)&&!fake::buffers);
-    assert(encode(prepared)&&!encode(prepared));
-    prepared.finish(device); // not an actual present: discard without mapping
-    assert(encode(rejected));
-    rejected.presented(At1HalStatus_Error);
-    rejected.finish(device);
-    assert(fake::maps==before_maps&&!fs::exists("motion-witness.json")&&!fs::exists("motion-middle.ppm"));
-    assert(encode(result));
-    result.presented(At1HalStatus_Success);
-    assert(fake::maps==before_maps&&!fs::exists("motion-witness.json")); // no wait or file I/O at present
-    result.finish(device);
-    assert(!fake::buffers&&!fake::devices);
-    const auto contents=[](const fs::path &p) {
-        std::ifstream in(p,std::ios::binary);
-        return std::string{std::istreambuf_iterator<char>(in),{}};
-    };
-    assert(contents("motion-left.ppm").ends_with(expected));
-    assert(contents("motion-middle.ppm").ends_with(std::string("\x0a\x14\x1f\x28\x32\x3c",6)));
-    assert(contents("motion-right.ppm").ends_with(std::string("\x0a\x14\x20\x28\x32\x3c",6)));
-    const auto receipt=contents("motion-witness.json");
-    assert(receipt.find("\"left\":42,\"right\":43,\"slot\":1,\"numerator\":3,\"denominator\":8")!=std::string::npos);
-    assert(receipt.find("\"window_hud\":\"frozen-left\"")!=std::string::npos);
-
-    fs::create_directory("held");
-    fs::current_path("held");
-    SceneMotionWitness held("42,45");
-    assert(held.requested(42,44) && !held.requested(42,45));
-    assert(!held.encode(device,encoder,source,1024,42,44,0,7,8,true,true));
-    assert(!held.encode(device,encoder,source,1024,42,44,11,8,8,true,true));
-    assert(!held.encode(device,encoder,source,1024,42,43,5,7,8,true,true));
-    assert(!held.encode(device,encoder,source,1024,42,44,11,7,8,false,true));
-    assert(held.encode(device,encoder,source,1024,42,44,11,7,8,true,true));
-    held.presented(At1HalStatus_Success);
-    held.finish(device);
-    const auto held_receipt=contents("motion-witness.json");
-    assert(held_receipt.find("\"left\":42,\"right\":44,\"slot\":11")!=std::string::npos);
-    assert(held_receipt.find("\"window_hud\":\"frozen-held\"")!=std::string::npos);
     std::cout<<"PASS requested capture lifecycle, retry, exclusive RGB evidence and cancellation\n";
 }

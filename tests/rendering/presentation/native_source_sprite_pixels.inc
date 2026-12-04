@@ -22,7 +22,7 @@ void native_source_sprite_pixels() {
         };
         gpu::restore_display(nullptr);
         gpu::wait_idle();gpu::reset_native_images();
-        hw::scene_reset(true);hw::scene_motion_capture(false);
+        hw::scene_reset(true);
         hw::scene_extent(width,height,width,height);hw::scene_surface_bindings({});
         display::Owner owner;
         const auto resources=owner.initialize(0xade000,1,

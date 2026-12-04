@@ -312,7 +312,7 @@ add_executable(ps2thbasetest EXCLUDE_FROM_ALL tests/iop_thbase.cpp)
 target_include_directories(ps2thbasetest PRIVATE runtime/src)
 target_link_libraries(ps2thbasetest PRIVATE ps2runtime)
 if(WIN32)
-    target_link_libraries(ps2thbasetest PRIVATE synchronization)  # the native queue's WaitOnAddress, which the wgpu line above adds only with wgpu
+    target_link_libraries(ps2thbasetest PRIVATE synchronization)  # the native queue's WaitOnAddress, also required by the native Vulkan target
 endif()
 # the emulation thread's big stack (host/big_stack_thread.hpp), no game and no runtime needed: ninja ps2bigstacktest
 add_executable(ps2bigstacktest EXCLUDE_FROM_ALL tests/big_stack.cpp)
@@ -326,9 +326,6 @@ target_link_libraries(ps2savetest PRIVATE ps2runtime)
 if(WIN32)
     target_link_libraries(ps2savetest PRIVATE synchronization)
 endif()
-# which graphics chips get the draw program without wgpu's run-time checks by default (no game, no graphics): ninja ps2trustedtest
-add_executable(ps2trustedtest EXCLUDE_FROM_ALL tests/trusted_shader.cpp)
-target_include_directories(ps2trustedtest PRIVATE runtime/src)
 
 include(cmake/hal.cmake)
 
@@ -350,22 +347,22 @@ set(PS2_HW_WGSL "${CMAKE_BINARY_DIR}/hw_wgsl.cpp")
 add_custom_command(OUTPUT "${PS2_HW_WGSL}"
     COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/render/gpu/hwdraw.wgsl -DOUT=${PS2_HW_WGSL} -DNAME=kHwShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
     DEPENDS runtime/src/render/gpu/hwdraw.wgsl cmake/embed.cmake)
-list(APPEND PS2_HW_SOURCES "${PS2_HW_WGSL}" engine/wgpu_scene_playback.cpp engine/motion_presenter.cpp)
+list(APPEND PS2_HW_SOURCES "${PS2_HW_WGSL}" engine/visual_scene.cpp)
 if(NOT PS2_PREBUILT)
-    target_sources(ps2runtime PRIVATE engine/wgpu_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/wgpu_effect.cpp runtime/src/render/gpu/authored_painter.cpp runtime/src/render/gpu/at1_hd_textures.cpp runtime/src/render/gpu/gpu.cpp "${PS2_NATIVE_CANVAS_WGSL}" "${PS2_BLIT_WGSL}" "${PS2_WINDOW_UI_WGSL}" ${PS2_HW_SOURCES})
+    target_sources(ps2runtime PRIVATE engine/vulkan_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/vulkan_effect.cpp runtime/src/render/gpu/authored_painter.cpp runtime/src/render/gpu/at1_hd_textures.cpp runtime/src/render/gpu/gpu.cpp "${PS2_NATIVE_CANVAS_WGSL}" "${PS2_BLIT_WGSL}" "${PS2_WINDOW_UI_WGSL}" ${PS2_HW_SOURCES})
 endif()
 target_compile_definitions(ps2runtime ${PS2_API} PS2_GPU)
-target_link_libraries(ps2runtime ${PS2_API} at1_wgpu_hal)
+target_link_libraries(ps2runtime ${PS2_API} at1_vulkan_hal)
 
-# Stand-alone measurements of what the card path asks of a graphics card: ninja ps2hwprobe. Uses wgpu only, not the runtime.
+# Stand-alone measurements of what the card path asks of a graphics card: ninja ps2hwprobe. Uses the native Vulkan HAL without the runtime.
 add_executable(ps2hwprobe EXCLUDE_FROM_ALL tests/hwprobe.cpp)
-target_link_libraries(ps2hwprobe PRIVATE at1_wgpu_hal)
+target_link_libraries(ps2hwprobe PRIVATE at1_vulkan_hal)
 
 add_executable(ps2sifcmdtest EXCLUDE_FROM_ALL tests/sif_cmd_intr.cpp)
 target_include_directories(ps2sifcmdtest PRIVATE runtime/src)
 target_link_libraries(ps2sifcmdtest PRIVATE ps2runtime)
 if(WIN32)
-    target_link_libraries(ps2sifcmdtest PRIVATE synchronization)  # the native queue's WaitOnAddress, which the wgpu line above adds only with wgpu
+    target_link_libraries(ps2sifcmdtest PRIVATE synchronization)  # the native queue's WaitOnAddress, also required by the native Vulkan target
 endif()
 # the four-lane VU0 macro helpers the recompiler calls against the one-lane ones, and the flag liveness that goes with
 # them (headers and the decoder only, no game needed): ninja ps2vu0inlinetest && ./ps2vu0inlinetest [rounds]
@@ -597,13 +594,6 @@ if(PS2_GENERATED)
         target_link_libraries(ps2run PRIVATE SDL2::SDL2)
         if(WIN32)
             add_custom_command(TARGET ps2run POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:SDL2::SDL2> $<TARGET_FILE_DIR:ps2run>)
-            # Microsoft's shader compiler for Direct3D 12 (scripts/fetch_dxc.sh): used when the two DLLs sit next to ps2run.exe,
-            # FXC otherwise. Not shipped with the source: each PC downloads it.
-            foreach(dxc_dll dxcompiler.dll dxil.dll)
-                if(EXISTS "${CMAKE_SOURCE_DIR}/third_party/dxc/${dxc_dll}")
-                    add_custom_command(TARGET ps2run POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/third_party/dxc/${dxc_dll}" $<TARGET_FILE_DIR:ps2run>)
-                endif()
-            endforeach()
             # A window (GUI) program, so a double-click or a shortcut opens no console window (-mwindows; SDL2_NO_MWINDOWS above
             # keeps SDL's own package from adding it). The entry point still reaches main() in host/main.cpp, which gives stdout
             # and stderr back: a pipe or file of the parent as it is, else the console of the parent, else NUL.

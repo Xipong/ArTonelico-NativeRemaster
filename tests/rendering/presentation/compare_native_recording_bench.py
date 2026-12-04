@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Alternate warmed baseline/candidate processes and summarize CPU record_sample time.
+"""Alternate warmed baseline/candidate processes and summarize native recording and submission CPU work.
 
 Each binary validates its original and sampled RGBA/D32 outside the timer.
-Encoder creation, finish, submit, GPU retirement and readback are excluded.
-These are isolated recording costs on headless Vulkan, not whole-frame FPS.
+Report command recording, finish/submit and their combined CPU time.
+Encoder creation, GPU retirement and readback are excluded; these are not whole-frame FPS.
+Wall time includes scheduling and waits. Linux per-thread CPU time measures the
+recording thread only, excluding preemption, blocking and driver worker threads.
 """
 import argparse
 import csv
@@ -14,6 +16,8 @@ from pathlib import Path
 import re
 import subprocess
 import time
+
+PHASES = ('record', 'finish_submit', 'total', 'record_cpu', 'finish_submit_cpu', 'total_cpu')
 
 
 def distribution(values):
@@ -44,7 +48,7 @@ def main():
     binaries = {side: getattr(args, side).resolve(strict=True) for side in ('baseline', 'candidate')}
     common = {key: value for key, value in os.environ.items() if not key.startswith(('PS2_', 'AT1_'))}
     common.update(PS2_GPU_BACKEND='vulkan', AT1_TEST_SOFTWARE_ADAPTER='1',
-                  PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', LP_NUM_THREADS='4')
+                  PS2_TILE_THREAD='0', LP_NUM_THREADS='4')
     rows, runs = [], []
     for pair in range(args.pairs):
         order = ('baseline', 'candidate') if pair % 2 == 0 else ('candidate', 'baseline')
@@ -58,26 +62,34 @@ def main():
                                  timeout=max(180, args.samples * 3))
             log = run.stdout + run.stderr
             (output / f'{pair + 1}-{side}.log').write_text(log)
-            measured = re.findall(r'BENCH_RECORD index=(\d+) quarter=(\d+) us=([\d.]+)', run.stdout)
+            measured = re.findall(r'BENCH_RECORD index=(\d+) quarter=(\d+) record_us=([\d.]+) finish_submit_us=([\d.]+) record_cpu_us=([\d.]+) finish_submit_cpu_us=([\d.]+)', run.stdout)
             accepted = re.search(r'BENCH_ACCEPT samples=(\d+) warmup=(\d+) original_oracles=2 sampled_oracles=6', run.stdout)
-            if (run.returncode or 'Validation Error' in log or 'on Vulkan' not in log or
+            if (run.returncode or 'Validation Error' in log or '[gpu] graphics API: Vulkan' not in log or
                     not accepted or int(accepted[1]) != args.samples or len(measured) != args.samples):
                 raise RuntimeError(f'{side} pair {pair + 1} failed: exit={run.returncode}\n{log[-12000:]}')
-            values = [float(value) for _, _, value in measured]
-            rows.extend(dict(pair=pair + 1, side=side, index=int(index), quarter=int(quarter), us=float(value))
-                        for index, quarter, value in measured)
+            samples = [dict(pair=pair + 1, side=side, index=int(index), quarter=int(quarter),
+                            record_us=float(record), finish_submit_us=float(publish),
+                            total_us=float(record) + float(publish),
+                            record_cpu_us=float(record_cpu), finish_submit_cpu_us=float(publish_cpu),
+                            total_cpu_us=float(record_cpu) + float(publish_cpu))
+                       for index, quarter, record, publish, record_cpu, publish_cpu in measured]
+            rows.extend(samples)
             result = dict(pair=pair + 1, side=side, process_seconds=time.monotonic() - begin,
-                          statistics=distribution(values),
+                          statistics={phase: distribution([row[phase + '_us'] for row in samples])
+                                      for phase in PHASES},
                           counts=next(line for line in run.stdout.splitlines() if line.startswith('BENCH_COUNTS')))
             runs.append(result)
             print(json.dumps(result), flush=True)
     with (output / 'recording-samples.csv').open('w', newline='') as stream:
-        writer = csv.DictWriter(stream, fieldnames=['pair', 'side', 'index', 'quarter', 'us'])
+        writer = csv.DictWriter(stream, fieldnames=['pair', 'side', 'index', 'quarter',
+                                                   *[phase + '_us' for phase in PHASES]])
         writer.writeheader(); writer.writerows(rows)
     summary = dict(pairs=args.pairs, samples_per_process=args.samples, warmup_per_process=args.warmup,
                    instances=args.instances, lp_num_threads=4, percentile='linear interpolation; no samples dropped',
-                   scope='CPU record_sample only; encoder creation/finish, submit, waits and readbacks excluded',
-                   statistics={side: distribution([row['us'] for row in rows if row['side'] == side]) for side in binaries},
+                   scope='CPU record_sample and finish/submit; encoder creation, GPU waits and readbacks excluded',
+                   clocks='steady wall clock; CLOCK_THREAD_CPUTIME_ID excludes preemption, blocking and driver workers',
+                   statistics={side: {phase: distribution([row[phase + '_us'] for row in rows if row['side'] == side])
+                                      for phase in PHASES} for side in binaries},
                    runs=runs)
     (output / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
     print(json.dumps(summary['statistics']), flush=True)

@@ -232,6 +232,7 @@ inline std::optional<Plan> prepare(const Cpu &c) {
     if (x%16 || y%16 || x<1728*16 || y<1824*16 || x>2368*16 || y>2272*16) return {};
     Plan plan;
     auto &draw=plan.draw;
+    draw.source_owner=d;
     draw.frame=::at1::hud_source::source_frame();
     draw.epoch=::at1::hud_source::epoch.load(std::memory_order_acquire);
     if (!draw.frame || !draw.epoch) return {};

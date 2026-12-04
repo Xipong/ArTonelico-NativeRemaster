@@ -4,6 +4,7 @@
 #include "at1_field_floor_picker.hpp"
 #include "at1_source_ram_view.hpp"
 #include "ps2/cpu.hpp"
+#include "native_input_geometry.hpp"
 #include <array>
 #include <algorithm>
 #include <optional>
@@ -73,6 +74,7 @@ struct Image {
     Matrix matrix{};
     float x_scale = ::at1::camera::classic_x_scale;
     unsigned playout_ticks{};
+    std::uint64_t camera_identity{},camera_generation{},camera_sample{};
 };
 inline bool camera_capture(const Cpu&c,Ram ram,Image& out,const Matrix *qualified=nullptr){
     const View r(ram);
@@ -122,11 +124,15 @@ public:
         return frame&&last_==frame&&area_==area(ram);
     }
     std::uint32_t stack()const{return stack_;}
-    void capture(const Cpu&c,Ram ram,std::uint64_t frame,std::uint64_t viewport,bool wide,const Matrix *qualified=nullptr){
+    void capture(const Cpu&c,Ram ram,std::uint64_t frame,std::uint64_t viewport,bool wide,
+                 const Matrix *qualified=nullptr,const desktop_input::VisualCamera &source={}){
         capture_={};collected_={};
         if(!on_source_frame(ram,frame)||!viewport)return;
         Image image{frame,viewport,area_,0,wide,{},
                     wide ? ::at1::camera::active_x_scale() : ::at1::camera::classic_x_scale};
+        image.camera_identity=source.identity;
+        image.camera_generation=source.generation;
+        image.camera_sample=source.source_sample;
         if(camera_capture(c,ram,image,qualified)){capture_=image;capture_sp_=c.r[29].w[0];}
     }
     void draw_done(const Cpu&c,Ram ram,std::uint64_t frame){
@@ -146,7 +152,7 @@ public:
     void revoke_picture(){history_.clear();stop();}
     void stop(){goal_={};attempt_=false;attempt_distance_=0;expires_=0;}
     bool click(Ram ram,std::uint64_t event_image,std::uint64_t viewport,bool wide,int x,int y,
-               std::uint64_t world_left_frame=0){
+               const desktop_input::VisualCamera &camera){
         stop(); // a new click, including an unwalkable click, supersedes a goal
         const auto image_at=[&](std::uint64_t frame) {
             return history_.find([&](const Image&v){
@@ -155,25 +161,14 @@ public:
         };
         const auto* image=image_at(event_image);
         if(!image||last_<image->frame||last_-image->frame>3+image->playout_ticks)return false;
+        if(!camera || camera.identity!=image->camera_identity || camera.generation!=image->camera_generation ||
+           camera.source_sample>image->camera_sample || std::uint32_t(camera.identity>>32)!=image->camera)return false;
         const auto* field=::at1::field_grid::collision_owner().field(ram,grid);
         if(!field)return false;
         const auto p=position(ram,actor+96);
-        const auto pick=[&](const Image& picture) {
-            // Invert the chart captured with the picture's own projection.
-            return ::at1::field_grid::pick(*field,picture.matrix,x,y,picture.x_scale,p);
-        };
-        auto destination=pick(*image);
-        if(world_left_frame) {
-            // A mixed picture has no single camera. Both authenticated
-            // endpoint rays must agree on a nearby destination and floor.
-            const auto* left=image_at(world_left_frame);
-            if(!left || !destination || world_left_frame>=event_image ||
-               last_-left->frame>3+left->playout_ticks)return false;
-            const auto prior=pick(*left);
-            if(!prior || distance(*prior,*destination)>::at1::field_grid::kCellSize/4 ||
-               std::abs((*prior)[1]-(*destination)[1])>::at1::field_grid::kHeightUnit/2)return false;
-        }
-        goal_=destination;
+        // A displayed visual state has one real camera. Invert that matrix;
+        // the EE sample only authenticates map, owner and camera generation.
+        goal_=::at1::field_grid::pick(*field,camera.matrix,x,y,camera.x_scale,p);
         if(goal_)expires_=last_+180;
         return goal_.has_value();
     }

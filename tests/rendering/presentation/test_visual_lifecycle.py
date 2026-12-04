@@ -1,0 +1,58 @@
+"""Simulation membership stamps visual births and retirements before drawing."""
+import os
+from pathlib import Path
+import shlex
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def test_source_membership_is_independent_of_draw_visibility(tmp_path):
+    unit = tmp_path / 'visual-lifecycle.cpp'
+    unit.write_text(r'''
+#include "at1_scene_capture.hpp"
+#include <cassert>
+#include <vector>
+namespace ps2 {
+std::uint64_t cycles{};
+std::uint64_t now() {return cycles;}
+}
+using namespace ps2;
+struct Death {unsigned address,bytes;std::uint64_t cycles;};
+std::vector<Death> deaths;
+std::uint64_t source_frame() {return 1;}
+void retire(unsigned address,unsigned bytes) {deaths.push_back({address,bytes,ps2::now()});}
+int main() {
+    namespace registry=at1_scene_registry;
+    namespace capture=at1_scene_capture;
+    capture::configure(false,source_frame);
+    at1_geometry::world_retire.store(retire);
+    constexpr unsigned slot=3,address=0x1000000;
+    cycles=kEeClock/60;
+    registry::source_register(registry::original_base+slot*4,address);
+    const auto first=registry::actors.registration(slot);
+    const auto &owner=capture::actor_scene::actors[slot];
+    assert(owner.address==address && owner.registration==first.generation);
+    assert(owner.birth_time.epoch==scene_source::visual_epoch && owner.birth_time.time_ns==16'666'666);
+    assert(deaths.empty());
+    // No draw/resolve of this actor occurs before storage is reused.
+    cycles=2*(kEeClock/60);
+    registry::source_register(registry::original_base+slot*4,address);
+    assert(deaths.size()==1 && deaths.back().address==address && deaths.back().bytes==registry::actor_bytes);
+    assert(deaths.back().cycles==cycles && owner.birth_time.time_ns==33'333'333);
+    assert(owner.registration>first.generation);
+    cycles=3*(kEeClock/60);
+    registry::source_register(registry::original_base+slot*4,0);
+    assert(deaths.size()==2 && deaths.back().cycles==cycles && !owner.address && !owner.birth_time.epoch);
+    capture::configure(false);
+    at1_geometry::world_retire.store(nullptr);
+}
+''')
+    binary = tmp_path / 'visual-lifecycle'
+    subprocess.run([*shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-O1',
+                    '-Wall', '-Wextra', '-Werror', '-ffp-contract=off',
+                    '-fsanitize=undefined', '-fno-sanitize-recover=all',
+                    '-I', str(ROOT / 'native'), '-I', str(ROOT / 'upstream/runtime/runtime/include'),
+                    '-I', str(ROOT / 'upstream/runtime/engine/include'), str(unit), '-o', str(binary)],
+                   check=True, timeout=90)
+    subprocess.run([str(binary)], check=True, timeout=10)

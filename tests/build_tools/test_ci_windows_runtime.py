@@ -186,8 +186,8 @@ class CIWorkspaceIntegration(unittest.TestCase):
             with mock.patch.object(sys,'path',[str(ROOT/'tools'),*sys.path]):
                 import build_windows
                 import package_port
-                import build_wgpu_hal
-                with mock.patch.object(build_wgpu_hal,'build',return_value=root/'hal.a'), \
+                import build_vulkan_hal
+                with mock.patch.object(build_vulkan_hal,'build',return_value=root/'hal.a'), \
                         mock.patch.object(ci,'run',side_effect=invoke), \
                         mock.patch.object(build_windows,'NATIVE_TRANSFORMS',()), \
                         mock.patch.object(build_windows,'bootstrap_entries',return_value={}), \

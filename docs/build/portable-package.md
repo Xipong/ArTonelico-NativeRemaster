@@ -1,6 +1,6 @@
 # Упаковка native SOURCE и PLAYER
 
-`tools/package_port.py` экспортирует один поддержанный профиль: **встроенный `ArTonelico.exe`, SDL2 и WGPU**. Все обязательные native stages входят в один профиль.
+`tools/package_port.py` экспортирует один поддержанный профиль: **встроенный `ArTonelico.exe`, SDL2 и Vulkan**. Все обязательные native stages входят в один профиль.
 
 ## Входы
 
@@ -63,7 +63,7 @@ python3 tools/package_port.py --player \
   --runtime-build /absolute/completed-windows-build \
   --mingw-root /absolute/llvm-mingw \
   --sdl-root /absolute/SDL2-devel \
-  --wgpu-notices /absolute/reviewed-wgpu-notices \
+  --vulkan-notices /absolute/reviewed-vulkan-notices \
   --game-data /absolute/imported-game-data \
   --destination /absolute/new-release/ArTonelico-PLAYER.zip
 ```
@@ -102,11 +102,11 @@ ZIP записывается один раз на томе назначения 
 
 При экспорте PLAYER упаковщик берёт размеры и SHA-256 игровых файлов из уже выполненной полной проверки импортёром, не перечитывая их сразу второй раз. Готовый ZIP всё равно проверяется по CRC и SHA-256, а входное дерево независимо проверяется ещё раз перед публикацией.
 
-Windows системные DLL и API sets являются требованиями ОС. Поставляемые `SDL2.dll`, `libc++.dll`, `libunwind.dll`, `libwinpthread-1.dll` берутся из проверенного комплекта; wgpu связан статически. Проверка PE imports не является GPU/audio/gameplay-тестом.
+Windows системные DLL и API sets являются требованиями ОС. Поставляемые `SDL2.dll`, `libc++.dll`, `libunwind.dll`, `libwinpthread-1.dll` берутся из проверенного комплекта; Vulkan HAL связан статически. Проверка PE imports не является GPU/audio/gameplay-тестом.
 
 ## Лицензии
 
-PLAYER включает runtime LICENSE и IPU notice, лицензию SDL2 из SDK, notices LLVM/MinGW и комплектные font notices. Каталог `--wgpu-notices` должен содержать проверенные MIT/Apache/NOTICE, notices зависимостей из `native/hal/Cargo.lock` и лицензии деклараций из `licenses/hal`. Полный состав проверяет exporter.
+PLAYER включает runtime LICENSE и IPU notice, лицензию SDL2 из SDK, notices LLVM/MinGW и комплектные font notices. Каталог `--vulkan-notices` должен содержать проверенные MIT/Apache/NOTICE, notices зависимостей из `native/hal/Cargo.lock` и лицензии деклараций из `licenses/hal`. Полный состав проверяет exporter.
 
 ## Сборка из архива
 

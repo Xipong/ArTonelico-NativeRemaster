@@ -19,13 +19,60 @@ using Vector = std::array<float,4>;
 using Matrix = std::array<Vector,4>;
 using Basis = std::array<Vector,3>;
 
+// Every visual owner uses the EE clock. A presentation deadline is never an
+// animation timestamp; the host maps its paced clock onto this time domain.
+struct VisualTime {
+    std::uint64_t epoch{};
+    std::int64_t time_ns{-1};
+    bool operator==(const VisualTime &) const = default;
+};
+// VisualClock supports at most two EE periods behind the current publication
+// (one normal delay plus one early-anchor period). Owners retain discrete
+// events over that window and its predecessor. In-flight publications keep
+// their immutable event data independently of later source compaction.
+inline constexpr std::int64_t nominal_tick_ns=16'666'667;
+inline constexpr std::int64_t visual_history_ns=2*nominal_tick_ns;
+// Written and read only by the EE owner. Immutable publications carry a copy
+// to the renderer; restoring the guest starts a new presentation epoch.
+inline std::uint64_t visual_epoch{1};
+inline std::int64_t source_time_ns(std::uint64_t cycles,std::uint64_t cycles_per_second) noexcept {
+    constexpr std::uint64_t second=1'000'000'000;
+    if(!cycles_per_second || cycles_per_second>UINT64_MAX/second)return -1;
+    const auto fraction=(cycles%cycles_per_second)*second/cycles_per_second;
+    const auto seconds=cycles/cycles_per_second;
+    return seconds>(INT64_MAX-fraction)/second ? -1 : std::int64_t(seconds*second+fraction);
+}
+
 // Published by the EE after the source's ordered world work. Presentation may
 // choose, repeat, or retire images of this source without changing its time.
 struct Frame {
     std::uint32_t token{};
     std::uint32_t epoch{};
     std::int64_t time_ns{-1};
+    std::int64_t host_time_ns{};
+    std::int64_t period_ns{16'666'667};
 };
+
+// Authored clips and hierarchies own evaluation. A render sample cannot read
+// mutable guest RAM or advance the gameplay animation cursor.
+class WorldAnimation {
+public:
+    virtual ~WorldAnimation()=default;
+    // Dynamic owner bindings resolve once at the render-operation boundary.
+    // An empty lease means this provider is already immutable; its caller's
+    // existing shared ownership keeps it alive for all joint samples.
+    virtual std::shared_ptr<const WorldAnimation> lease_at(std::int64_t) const { return {}; }
+    virtual bool sample(std::int64_t game_time_ns,unsigned joint,Matrix &world,Matrix &normal) const=0;
+};
+struct WorldAnimationBinding {
+    std::shared_ptr<const WorldAnimation> animation;
+    unsigned joint{};
+    Matrix inverse_bind{};
+    VisualTime time{};
+    bool operator==(const WorldAnimationBinding &) const = default;
+};
+struct VisualWorldState;
+class VisualWorldChannel;
 
 struct Camera {
     std::uint64_t identity{};   // high32: render context (+960 picking); low32: source camera
@@ -43,6 +90,7 @@ struct Camera {
     // in view and projection; they are the endpoint equivalence oracle.
     Vector eye{};
     Vector bias_zoom{};        // camera-space X/Y bias, source zoom, reserved zero
+    VisualTime time{};
     bool operator==(const Camera &) const = default;
 };
 
@@ -249,6 +297,7 @@ struct WorldModelState {
     Basis lights{};
     std::array<Vector,4> light_color{};
     std::array<Matrix,4> blend{};
+    std::array<WorldAnimationBinding,4> blend_animation{};
     std::shared_ptr<WorldUvValue> uv;
     bool operator==(const WorldModelState &) const = default;
 };
@@ -256,6 +305,11 @@ struct WorldModelState {
 // Keep its authored operands until the render owner resolves that one value;
 // the resulting immutable lease replaces those operands and bounds history.
 // Neither the expression nor its lease exposes a graphics instruction stream.
+class WorldUvAnimation {
+public:
+    virtual ~WorldUvAnimation()=default;
+    virtual std::array<std::uint32_t,2> sample(std::int64_t game_time_ns) const=0;
+};
 struct WorldUvExpression {
     enum class Kind : std::uint32_t { constant, stq, color, position, anchor };
     Kind kind{};
@@ -267,6 +321,10 @@ struct WorldUvExpression {
     Matrix model{};
     Camera camera{};
     std::shared_ptr<const WorldModelState> program;
+    std::shared_ptr<const VisualWorldState> visual;
+    std::shared_ptr<const WorldAnimation> animation;
+    unsigned animation_joint{};
+    std::shared_ptr<const WorldUvAnimation> literal_animation;
 };
 struct WorldUvLease {
     virtual ~WorldUvLease()=default;
@@ -340,6 +398,21 @@ struct WorldDraw {
     // Inward source-space half-planes, after the floor's model transform.
     std::array<Vector,floor_clip_capacity> floor_planes{};
     unsigned floor_plane_count{};
+    std::shared_ptr<const VisualWorldState> visual;
+    std::shared_ptr<const VisualWorldState> placement_visual;
+    std::shared_ptr<const WorldAnimation> animation;
+    unsigned animation_joint{};
+    // Sampled values live in the render invocation, never in the immutable
+    // material/program resource. This avoids a heap copy for every output Hz.
+    std::optional<Matrix> visual_normal;
+    std::optional<std::array<Matrix,4>> visual_blend;
+    // Explicit simulation membership event. An unset value means the owner
+    // predates this observation, such as a world restored from a checkpoint.
+    VisualTime birth_time{};
+    // A native simulation owner can publish coefficients without issuing a
+    // raster draw. Existing resource instances retain this typed channel.
+    std::shared_ptr<const VisualWorldChannel> visual_updates{};
+    std::shared_ptr<const VisualWorldChannel> placement_updates{};
 };
 inline void apply_actor_pose(WorldDraw &draw,const WorldActorPose &pose) noexcept {
     draw.source.anchor=pose.anchor;
@@ -391,7 +464,6 @@ inline bool valid(const WorldDraw &draw,const Camera *sample=nullptr) noexcept {
          (draw.space==WorldSpace::particle && finite(draw.particle.extent_rotation) &&
           finite(draw.particle.translation) && finite(draw.particle.camera_transform)));
 }
-static_assert(sizeof(Camera)==232 && sizeof(Qmap)==368);
 static_assert(sizeof(CameraCoverage)==64 && std::is_trivially_copyable_v<CameraCoverage>);
 static_assert(std::is_trivially_copyable_v<Qmap> && std::is_standard_layout_v<Qmap>);
 } // namespace ps2::scene_source

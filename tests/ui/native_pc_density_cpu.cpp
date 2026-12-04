@@ -198,10 +198,13 @@ int main(int argc, char **argv) {
     high_font=false;advance=13;
     check(page::draw_native_list(c,b)==2 && ui::valid(captured));
     check(std::any_of(captured.glyphs.begin(),captured.glyphs.end(),[](const auto &q){return q.fraction24!=0;}));
-    for(unsigned row=0;row<7;++row) {
+    const auto row_count=at1::pc_settings::layout(host).count;
+    for(unsigned row=0;row<row_count;++row) {
         const int x=179+56+6*int(row),y=52+27+38*int(row);
         check(page::pointer_draw.bounds[row]==std::array{96*x,96*y,96*(x+322),96*(y+26)});
     }
+    for(unsigned row=row_count;row<7;++row)
+        check(page::pointer_draw.bounds[row]==std::array<int,4>{});
     std::vector<ui::Quad> aligned;
     check(page::draw_pc_row(U"  AA: BBB",60,370,35,raster,aligned) && aligned.size()==5);
     check(ui::origin24(aligned[0])==60*24 && ui::origin24(aligned[1])==60*24+182);
@@ -240,12 +243,11 @@ int main(int argc, char **argv) {
         host.width = 3840;
         host.height = 2160;
         host.fullscreen = true;
-        host.fps = 240;
+        host.fps = 117;
         host.language_managed = host.russian_available = host.language_pending = host.next_russian = true;
         host.advanced=host.audio=false;
         views.push_back(host);
         host.advanced = true;
-        host.interpolation_hz = 240;
         host.render_percent = 200;
         host.cursor = 200;
         views.push_back(host);
