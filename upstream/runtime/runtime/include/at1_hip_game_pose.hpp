@@ -163,6 +163,88 @@ struct LocalJoint {
 };
 static_assert(sizeof(LocalJoint)==48);
 
+enum class Interpolation : unsigned { linear, step=1, hermite=4, bezier=8, hold=16 };
+struct Track {
+    Interpolation interpolation{};
+    std::array<bool,3> group{};
+    std::vector<Word> times;
+    std::vector<Vector> keys;
+    bool ordered{};
+    unsigned joint{};
+
+    unsigned interval(double frame) const {
+        if (times.size()<2) return 0;
+        if (ordered) {
+            if (frame<times.front()) return 0;
+            const auto end=std::lower_bound(times.begin()+1,times.end(),frame);
+            return end==times.end() ? 0u : unsigned(end-times.begin()-1);
+        }
+        for (unsigned i=0;i+1<times.size();++i)
+            if (frame>=times[i] && frame<=times[i+1]) return i;
+        return 0;
+    }
+    bool cubic() const {
+        return interpolation==Interpolation::hermite || interpolation==Interpolation::bezier;
+    }
+    unsigned groups() const { return unsigned(group[0])+unsigned(group[1])+unsigned(group[2]); }
+    template<class Time> void sample(LocalJoint &local,Time frame) const {
+        if (keys.empty()) return;
+        const auto index=interval(frame);
+        const auto active=groups();
+        const auto first=index*active*(cubic() ? 3u : 1u);
+        const bool step=interpolation==Interpolation::step || times.size()==1;
+        float t=0.f;
+        if (!step) {
+            Word fcr=0;
+            t=value(fp::ee::div(fcr,bits(float(frame-times[index])),bits(float(times[index+1]-times[index]))));
+        }
+        constexpr Matrix hermite{{{2,-3,0,1},{-2,3,0,0},{1,-2,1,0},{1,-1,0,0}}};
+        constexpr Matrix bezier{{{-1,3,-3,1},{3,-6,3,0},{-3,3,0,0},{1,0,0,0}}};
+        constexpr std::array channels{&LocalJoint::translation,&LocalJoint::euler,&LocalJoint::scale};
+        unsigned component=first;
+        for (unsigned g=0;g<group.size();++g) {
+            if (!group[g]) continue;
+            Vector sampled{};
+            if (cubic()) {
+                const auto &curve=interpolation==Interpolation::hermite ? hermite : bezier;
+                for (unsigned axis=0;axis<3;++axis) {
+                    const auto p=project(curve,keys[component++]);
+                    sampled[axis]=((p[0]*t+p[1])*t+p[2])*t+p[3];
+                }
+            } else {
+                sampled=keys[component++];
+                if (!step) {
+                    const auto &next=keys[component-1+active];
+                    for (unsigned axis=0;axis<3;++axis)
+                        sampled[axis]=(1.f-t)*sampled[axis]+t*next[axis];
+                    sampled[3]=0.f;
+                }
+            }
+            local.*channels[g]=sampled;
+        }
+    }
+};
+
+// One immutable decoded clip serves both the 60 Hz simulation and arbitrary
+// visual timestamps. The retail graph reduces the cursor in track order,
+// including tracks targeting different joints; preserve that authored rule.
+struct AnimationClip {
+    std::vector<Track> tracks;
+    std::vector<unsigned> destinations;
+
+    template<class Time> void sample(Time frame,std::span<LocalJoint> joints) const {
+        for(const auto &track:tracks) {
+            const auto end=track.times.empty() ? 0u : track.times.back();
+            if constexpr(std::is_integral_v<Time>)frame=end ? frame%end : 0u;
+            else {
+                frame=end ? std::fmod(frame,double(end)) : 0.;
+                if(frame<0.)frame+=end;
+            }
+            track.sample(joints[track.joint],frame);
+        }
+    }
+};
+
 struct JointChannels {
     struct Row {
         LocalJoint local;
@@ -549,87 +631,22 @@ inline bool update_hierarchy_node(unsigned node) {
     return true;
 }
 
-enum class Interpolation : unsigned { linear, step=1, hermite=4, bezier=8, hold=16 };
-struct Track {
-    Interpolation interpolation{};
-    std::array<bool,3> group{};
-    std::vector<Word> times;
-    std::vector<Vector> keys;
-    bool ordered{};
-    Word frame{};
-
-    unsigned interval(Word frame) const {
-        if (times.size()<2) return 0;
-        if (ordered) {
-            if (frame<times.front()) return 0;
-            const auto end=std::lower_bound(times.begin()+1,times.end(),frame);
-            return end==times.end() ? 0u : unsigned(end-times.begin()-1);
-        }
-        for (unsigned i=0;i+1<times.size();++i)
-            if (frame>=times[i] && frame<=times[i+1]) return i;
-        return 0;
-    }
-    bool cubic() const {
-        return interpolation==Interpolation::hermite || interpolation==Interpolation::bezier;
-    }
-    unsigned groups() const { return unsigned(group[0])+unsigned(group[1])+unsigned(group[2]); }
-    void sample(LocalJoint &local) const {
-        if (keys.empty()) return;
-        const auto index=interval(frame);
-        const auto active=groups();
-        const auto first=index*active*(cubic() ? 3u : 1u);
-        const bool step=interpolation==Interpolation::step || times.size()==1;
-        float t=0.f;
-        if (!step) {
-            Word fcr=0;
-            t=value(fp::ee::div(fcr,bits(float(frame-times[index])),bits(float(times[index+1]-times[index]))));
-        }
-        constexpr Matrix hermite{{{2,-3,0,1},{-2,3,0,0},{1,-2,1,0},{1,-1,0,0}}};
-        constexpr Matrix bezier{{{-1,3,-3,1},{3,-6,3,0},{-3,3,0,0},{1,0,0,0}}};
-        constexpr std::array channels{&LocalJoint::translation,&LocalJoint::euler,&LocalJoint::scale};
-        unsigned component=first;
-        for (unsigned g=0;g<group.size();++g) {
-            if (!group[g]) continue;
-            Vector sampled{};
-            if (cubic()) {
-                const auto &curve=interpolation==Interpolation::hermite ? hermite : bezier;
-                for (unsigned axis=0;axis<3;++axis) {
-                    const auto p=project(curve,keys[component++]);
-                    sampled[axis]=((p[0]*t+p[1])*t+p[2])*t+p[3];
-                }
-            } else {
-                sampled=keys[component++];
-                if (!step) {
-                    const auto &next=keys[component-1+active];
-                    for (unsigned axis=0;axis<3;++axis)
-                        sampled[axis]=(1.f-t)*sampled[axis]+t*next[axis];
-                    sampled[3]=0.f;
-                }
-            }
-            local.*channels[g]=sampled;
-        }
-    }
-};
 
 struct Animation {
-    struct Destination {
-        unsigned joint{};
-        std::vector<unsigned> tracks;
-    };
-    mutable std::vector<Track> tracks;
-    mutable std::vector<Destination> destinations;
+    mutable std::shared_ptr<const AnimationClip> clip;
+    mutable std::vector<LocalJoint> sampled;
     mutable std::array<Word,5> binding{};
     mutable bool decoded{};
     mutable bool valid{};
     mutable std::uint64_t joint_generation{}, joint_revision{};
     mutable std::optional<Word> sampled_frame;
     void decode(const std::array<Word,5> &link,const JointChannels &joints) const {
-        std::vector<Track> result;
+        auto result=std::make_shared<AnimationClip>();
         const auto track_header=link[0], modes=link[2], times=link[3], values=link[4];
         const auto count=ld32(track_header+12);
-        std::vector<Destination> resolved(joints.rows.size());
+        std::vector<bool> destinations(joints.rows.size());
         extent(track_header,16ull+16ull*count);
-        result.reserve(count);
+        result->tracks.reserve(count);
         bool complete=true;
         for (unsigned i=0;i<count;++i) {
             const auto row=read<std::array<Word,4>>(track_header+16+16*i);
@@ -642,6 +659,7 @@ struct Animation {
             const auto params=ptr(values+4*value_index);
             const auto mode=ld32(modes+4*i);
             Track track;
+            track.joint=target;
             track.interpolation=static_cast<Interpolation>(mode);
             if (count) {
                 extent(timestamps,4ull*count);
@@ -658,14 +676,13 @@ struct Animation {
                 track.keys.reserve(vectors);
                 for (unsigned key=0;key<vectors;++key) track.keys.push_back(read<Vector>(params+16*key));
             }
-            auto &destination=resolved[target];
-            destination.joint=target;
-            destination.tracks.push_back(i);
-            result.push_back(std::move(track));
+            destinations[target]=true;
+            result->tracks.push_back(std::move(track));
         }
-        std::erase_if(resolved,[](const auto &destination) {return destination.tracks.empty();});
-        tracks=std::move(result);
-        destinations=std::move(resolved);
+        for(unsigned joint=0;joint<destinations.size();++joint)
+            if(destinations[joint])result->destinations.push_back(joint);
+        clip=std::move(result);
+        sampled.resize(joints.rows.size());
         binding=link;
         joint_generation=joints.generation;
         valid=complete;
@@ -679,18 +696,9 @@ struct Animation {
         if (!decoded || joint_generation!=joints.generation || binding!=link) decode(link,joints);
         if (sampled_frame==frame && joint_revision==joints.revision) return valid;
         sampled_frame=frame;
-        // The original operator sequence passes a reduced frame even to
-        // tracks on other joints. Each destination commits its final channels.
-        for (auto &track:tracks) {
-            const auto end=track.times.empty() ? 0u : track.times.back();
-            frame=end ? frame%end : 0u;
-            track.frame=frame;
-        }
-        for(const auto &[joint,indices]:destinations) {
-            auto local=joints.rows[joint].local;
-            for(const auto index:indices)tracks[index].sample(local);
-            joints.replace(joint,local);
-        }
+        for(unsigned joint=0;joint<joints.rows.size();++joint)sampled[joint]=joints.rows[joint].local;
+        clip->sample(frame,sampled);
+        for(const auto joint:clip->destinations)joints.replace(joint,sampled[joint]);
         joint_revision=joints.revision;
         return valid;
     }
