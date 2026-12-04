@@ -11,6 +11,21 @@ static int drawable_w=3440,drawable_h=1440;
 static bool refuse_set=false;
 static int applied_render_percent=0,applied_frame_latency=-1;
 
+// The dummy SDL window has no Vulkan surface. Observe the same RGBA overlay
+// submissions that the player sends to its presenter.
+static bool overlay_visible = false;
+void ps2::renderer::gpu::set_overlay(const std::uint32_t *rgba, std::uint32_t width,
+                                     std::uint32_t height, std::uint32_t x, std::uint32_t y) {
+    if (!rgba) {
+        assert(!width && !height);
+        overlay_visible = false;
+        return;
+    }
+    assert(width && height && x + width <= unsigned(drawable_w) && y + height <= unsigned(drawable_h));
+    overlay_visible = std::any_of(rgba, rgba + std::size_t(width) * height,
+                                  [](std::uint32_t pixel) { return (pixel >> 24) != 0; });
+}
+
 // Measure the interval that the presenter actually grants after a settings edit.
 static int observed_fps() {
     using namespace host_presentation;
@@ -372,6 +387,7 @@ void start_edges(const keymap::Config &keys,SDL_Scancode start) {
 
 void keymap_scenario(const std::filesystem::path &directory) {
     using namespace at1_host_input;
+    g_gpu_present = true;
     const auto path=directory/"keys.ini";
     const auto bytes=[&](){return keymap_file::read(path).bytes;};
     const auto write=[&](const std::string &data){std::ofstream(path,std::ios::binary)<<data;};
@@ -387,7 +403,7 @@ void keymap_scenario(const std::filesystem::path &directory) {
     start_edges(g_keys,SDL_SCANCODE_P);
     write("; keep my comments\n"+initial);
     load_keys();
-    action(Action::menu,Source::controller);assert(g_menu.is_open());
+    action(Action::menu,Source::controller);assert(g_menu.is_open() && overlay_visible);
     // Find Change keys by the command the real menu offers at each selection.
     for(unsigned i=0;;++i) {
         assert(i<100);auto current=g_menu;
@@ -425,7 +441,7 @@ void keymap_scenario(const std::filesystem::path &directory) {
     assert(ps2::at1_input_prompts::snapshot().keyboard[0].text == "K");
     assert(kStartNotice.find("Confirm [K]") != std::string::npos);
     action(Action::cancel,Source::desktop);assert(g_menu.is_open() && !g_menu.on_keys_page());
-    action(Action::cancel,Source::controller);assert(!g_menu.is_open());
+    action(Action::cancel,Source::controller);assert(!g_menu.is_open() && !overlay_visible);
     std::filesystem::remove(path);load_keys();assert(bytes()==initial);
     start_edges(g_keys,SDL_SCANCODE_P);
 }
