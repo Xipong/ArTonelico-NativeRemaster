@@ -34,7 +34,8 @@ std::mutex mutex;
 std::condition_variable cv;
 std::vector<Ack> acks;
 unsigned overlay_allocated=0, overlay_released=0;
-bool fail_overlay_group=false, fail_overlay_pipeline=false;
+bool fail_overlay_group=false;
+unsigned overlay_pipeline_creations{};
 template<class Handle> Handle overlay_resource() {
     return reinterpret_cast<Handle>(std::uintptr_t(1000+ ++overlay_allocated));
 }
@@ -368,7 +369,7 @@ void at1HalShaderModuleRelease(At1HalShaderModule handle) { fake::release_overla
 At1HalBuffer at1HalDeviceCreateBuffer(At1HalDevice,const At1HalBufferDescriptor *) { return fake::overlay_resource<At1HalBuffer>(); }
 At1HalShaderModule at1HalCompileShader(At1HalDevice,const At1HalShaderModuleDescriptor *) { return fake::overlay_resource<At1HalShaderModule>(); }
 At1HalRenderPipeline at1HalDeviceCreateRenderPipeline(At1HalDevice,const At1HalRenderPipelineDescriptor *) {
-    if (std::exchange(fake::fail_overlay_pipeline, false)) return nullptr;
+    ++fake::overlay_pipeline_creations;
     return fake::overlay_resource<At1HalRenderPipeline>();
 }
 At1HalDescriptorSetLayout at1HalDeviceCreateDescriptorSetLayout(At1HalDevice,const At1HalDescriptorSetLayoutDescriptor *) { return fake::overlay_resource<At1HalDescriptorSetLayout>(); }
@@ -1196,16 +1197,24 @@ int main(int argc, char **argv) {
                 return reinterpret_cast<std::uintptr_t>(draw.group)>1000;
             });
         };
+        // Surface initialization publishes these stable owners before the
+        // first menu request. Menu changes allocate only their pixel binding.
+        g_overlay.pipeline=fake::overlay_resource<At1HalRenderPipeline>();
+        g_overlay.layout=fake::overlay_resource<At1HalBindGroupLayout>();
+        g_overlay.rect=fake::overlay_resource<At1HalBuffer>();
         const auto resources_before=fake::overlay_allocated-fake::overlay_released;
-        fake::fail_overlay_pipeline=true;
+        const auto programs_before=fake::overlay_pipeline_creations;
+        fake::fail_overlay_group=true;
         set_overlay(panel.data(),16,16,0,0);
         check(!overlay_visible() && fake::overlay_allocated-fake::overlay_released==resources_before,
-              "failed overlay pipeline creation drew pixels or leaked GPU resources");
+              "failed overlay descriptor allocation drew pixels or leaked GPU resources");
+        fake::fail_overlay_group=false;
         check(prepare_overlay_resources(1u<<20) && !g_overlay.on,
               "surface preparation displayed a menu before its first open");
         const auto prepared_overlay=fake::overlay_allocated;
         set_overlay(panel.data(),16,16,0,0);
-        check(overlay_visible() && fake::overlay_allocated==prepared_overlay,
+        check(overlay_visible() && fake::overlay_allocated==prepared_overlay &&
+              fake::overlay_pipeline_creations==programs_before,
               "first menu open did not use the already prepared compositor");
         fake::fail_overlay_group=true;
         set_overlay(panel.data(),800,800,0,0);
