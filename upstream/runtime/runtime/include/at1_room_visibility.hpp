@@ -139,6 +139,15 @@ public:
         }
     }
 
+    // The retained renderer has already captured all material writes.
+    // Return only raster membership for the current aperture.
+    std::vector<std::uint8_t> visible_mask(const Apertures &apertures) const {
+        std::vector<std::uint8_t> visible(last_.size()-1);
+        auto emit=[&](unsigned member) { visible[member]=1; };
+        visit(1,0,capacity_,0,unsigned(visible.size()),apertures,emit);
+        return visible;
+    }
+
     Last last(unsigned first,unsigned count) const noexcept {
         auto result=last_[first+count];
         for(auto &index:result)if(index<first)index=absent;

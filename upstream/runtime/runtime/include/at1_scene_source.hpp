@@ -365,6 +365,7 @@ struct WorldRoomView {
     bool authored_alpha{};
     float fog{255.f};
     std::shared_ptr<const RoomVisibility> visibility;
+    unsigned member{}; // index in this immutable room segment
 };
 inline bool valid(const WorldActorPose &pose) noexcept {
     return finite(pose.anchor) && finite(pose.billboard);

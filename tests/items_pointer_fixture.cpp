@@ -113,6 +113,8 @@ int main(int argc,char **argv){try{
  check(cancel_operand() == 0, "changed empty selector invalidates pending Cancel");
  fixture();draw();auto wheel=bridge.scroll(event(rp::EventKind::move),1,snapshot,bridge.binding(),ram(),{0x2c4ca8,R});
  check(wheel.kind==rp::ActionKind::focus&&wheel.ordinal==1&&read()==0,"wheel never confirms");
+  auto gap=event(rp::EventKind::move);gap.y=140;
+  check(bridge.scroll(gap,1,snapshot,bridge.binding(),ram(),{0x2c4ca8,R}).ordinal==1,"wheel over gap between rows");
  check(bridge.scroll(event(rp::EventKind::move),-1,snapshot,bridge.binding(),ram(),{0x2c4ca8,R}).kind==rp::ActionKind::none,"wheel no wrap");
  auto outside=event(rp::EventKind::move);outside.x=600;
  check(bridge.scroll(outside,1,snapshot,bridge.binding(),ram(),{0x2c4ca8,R}).kind==rp::ActionKind::none,"wheel outside actual rows");

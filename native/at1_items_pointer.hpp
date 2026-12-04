@@ -75,10 +75,10 @@ public:
     // presentation freshness, viewport revision and exclusive modal arbitration.
     Action handle(Event event, const Snapshot &presented, Binding live,
                   std::span<const std::uint8_t> ram, Update call);
-    // One non-wrapping native list step while the pointer is over a proven row.
+    // One non-wrapping list step over the presented list, including row gaps.
     // Does not arm confirmation; the original setter owns scroll/cache changes.
     Action scroll(Event, int direction, const Snapshot &, Binding,
-                  std::span<const std::uint8_t>, Update);
+                  std::span<const std::uint8_t>, Update, int from=-1);
     bool cancel_input(Event, const Snapshot &, Binding, std::span<const std::uint8_t>, Update);
     bool cancel_pending() const { return pending_row_==-2; }
     // Identity unless a coordinate confirm was requested AND the ORIGINAL setter

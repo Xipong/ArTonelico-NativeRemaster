@@ -23,7 +23,17 @@ namespace ps2::at1_field_rooms {
 // Type 29 is a placed room in the field loader. Other object types embed the
 // same guest renderer header but have their own construction and lifetime.
 class Rooms {
+    struct Proximity {
+        unsigned owner,appearance,member;
+        std::array<unsigned,3> position;
+    };
+    using ProximityIndex=std::multimap<double,Proximity>;
 public:
+    Rooms()=default;
+    Rooms(const Rooms &)=delete;
+    Rooms &operator=(const Rooms &)=delete;
+    Rooms(Rooms &&)=default;
+    Rooms &operator=(Rooms &&)=default;
     static constexpr unsigned max_rooms=2048;
     enum class Lane { field, depth };
     enum class QmapBlend { inherit, ignored_high_flags, additive };
@@ -35,6 +45,7 @@ public:
         std::int16_t group{}, subgroup{};
         std::array<std::int16_t,4> extent{};
         at1_room_qmap::Plan qmap;
+        std::vector<ProximityIndex::iterator> proximity;
 
         [[nodiscard]] bool active() const { return (flags&0x100u)!=0; }
         [[nodiscard]] bool ordered() const { return (flags&0x200u)!=0; }
@@ -89,6 +100,11 @@ public:
                         if(it->second.empty())qmap_textures_.erase(it);
                     }
                 }
+            for(const auto entry:room->proximity)proximity_.erase(entry);
+            if(auto group=groups_.find(room->group);group!=groups_.end()) {
+                std::erase(group->second,index);
+                if(group->second.empty())groups_.erase(group);
+            }
             rooms_[index]={};
             indexed_=false;
         }
@@ -228,11 +244,6 @@ private:
     struct LaneIndex {
         std::vector<unsigned> next,charge;
     };
-    struct Proximity {
-        unsigned owner,appearance,member;
-        std::array<unsigned,3> position;
-    };
-
     static bool span(unsigned address,unsigned size) {
         return address && size<=kRamSize && address<=kRamSize-size;
     }
@@ -313,7 +324,8 @@ private:
             if(consumed)next=placement;
         }
         room.reject_first=next;
-        proximity_.insert(nearby.begin(),nearby.end());
+        room.proximity.reserve(nearby.size());
+        for(const auto &[x,item]:nearby)room.proximity.push_back(proximity_.emplace(x,item));
         rejected_steps_.insert(effects.begin(),effects.end());
         qmap_materials_.insert(materials.begin(),materials.end());
         groups_[room.group].push_back(index);
@@ -355,7 +367,7 @@ private:
     std::unordered_map<unsigned,unsigned> rejected_steps_;
     std::unordered_map<unsigned,QmapBlend> qmap_materials_;
     std::unordered_map<unsigned,std::vector<std::pair<unsigned,unsigned>>> qmap_textures_;
-    std::multimap<double,Proximity> proximity_;
+    ProximityIndex proximity_;
     inline static std::uint64_t next_placement_lifetime_=1ull<<63;
     bool indexed_{};
 };

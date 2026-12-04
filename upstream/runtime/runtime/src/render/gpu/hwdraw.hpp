@@ -178,6 +178,8 @@ struct SceneWorldDraw {
     std::shared_ptr<const native_image::Texture> native_image;
     std::uint64_t color_resource{},depth_resource{};
     std::uint32_t width{},height{};
+    std::shared_ptr<const scene_source::RoomVisibility> room_visibility{};
+    unsigned room_member{};
 };
 // Requires a source accepted by scene_source::valid, as supplied by
 // gpu::draw_world_geometry; the render-owner adapter does not mutate it.

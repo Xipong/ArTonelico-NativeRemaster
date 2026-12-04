@@ -78,8 +78,9 @@ struct TransformKey {
 };
 inline Matrix transform(const TransformKey &a,const TransformKey &b,float t) noexcept {
     if(t==0 || a.exact==b.exact)return a.exact;
-    if(t==1 || !a.continuous || !b.continuous ||
-       std::signbit(a.scale[0])!=std::signbit(b.scale[0]))return b.exact;
+    if(t==1)return b.exact;
+    if(!a.continuous || !b.continuous ||
+       std::signbit(a.scale[0])!=std::signbit(b.scale[0]))return a.exact;
     auto axes=scene_camera::detail::basis(rotation(a.orientation,b.orientation,t));
     const auto scale=mix(a.scale,b.scale,t);
     for(unsigned column=0;column<3;++column)

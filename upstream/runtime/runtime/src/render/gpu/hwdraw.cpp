@@ -30,6 +30,7 @@
 #include "at1_visual_state.hpp"
 #include "at1/visual_content.hpp"
 #include "at1_scene_visibility.hpp"
+#include "at1_room_visibility.hpp"
 #include "../../../../host/presentation.hpp"
 #include "../../../../host/input_response_qpc.hpp"
 
@@ -9702,6 +9703,38 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1HalEncoder encoder,
     if(seed)content.add(seed->content_key);
     std::optional<::at1::vulkan_scene::VisualCamera> camera;
     bool camera_consistent=true;
+    // Each segment's hierarchy is evaluated once per sampled camera and
+    // logical target origin. Both material contexts can share a mask when
+    // their aperture is identical; otherwise they get distinct masks.
+    struct RoomSample {
+        scene_source::Matrix view,projection;
+        std::array<std::uint32_t,2> origin;
+        std::vector<std::uint8_t> visible;
+    };
+    std::unordered_map<const scene_source::RoomVisibility *,std::vector<RoomSample>> room_samples;
+    const auto room_outside=[&](const SceneWorldDraw &source,const scene_source::WorldDraw &object) {
+        constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+        if(!source.room_visibility || source.width!=logical_w || source.height!=logical_h ||
+           object.space!=scene_source::WorldSpace::billboard || object.model!=identity ||
+           object.program || object.animation || object.floor_plane_count ||
+           object.panorama_edge!=scene_source::PanoramaEdge::none ||
+           object.source.anchor!=source.object.source.anchor ||
+           object.geometry!=source.object.geometry)return false;
+        const auto &c=object.source.camera;
+        const auto aperture=scene_source::RoomAperture::make(c,object.source.billboard,
+            {logical_w,logical_h,projection},source.xy_offset);
+        if(!aperture)return false;
+        auto &samples=room_samples[source.room_visibility.get()];
+        auto sample=std::find_if(samples.begin(),samples.end(),[&](const auto &entry) {
+            return entry.view==c.view && entry.projection==c.projection && entry.origin==source.xy_offset;
+        });
+        if(sample==samples.end()) {
+            samples.push_back({c.view,c.projection,source.xy_offset,
+                source.room_visibility->visible_mask({aperture,aperture})});
+            sample=std::prev(samples.end());
+        }
+        return source.room_member<sample->visible.size() && !sample->visible[source.room_member];
+    };
     const auto &plan=geometry->plan;
     VisualWorldUploads uploads(device,encoder,*geometry,game_time_ns);
     const auto sampled=std::span(geometry->bounds);
@@ -9928,7 +9961,6 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1HalEncoder encoder,
             continue;
         }
         if (const auto world=std::get_if<World>(&action)) {
-            finish_pass(); cached_depth={};
             if(!world->visible(game_time_ns))continue;
             const auto &node=world->resource_at(game_time_ns);
             auto pose=node.source;
@@ -9959,6 +9991,11 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1HalEncoder encoder,
                 else camera_consistent &= camera->identity==receipt.identity && camera->generation==receipt.generation &&
                     camera->world_to_screen==receipt.world_to_screen;
             } else camera_consistent=false;
+            // Do not open/close passes or prepare GPU draws for a room member
+            // proven outside the actual sampled aperture. The camera receipt
+            // and content observation above still include the authored world.
+            if(room_outside(node.source,object))continue;
+            finish_pass(); cached_depth={};
             const auto *setup=node.material->setup.data();
             const bool attachment_compare=replay_depth.world_attachment_compare(setup[23]);
             if (!record_world_instance(encoder,world_pass,*geometry->bindings,node,pose,target,

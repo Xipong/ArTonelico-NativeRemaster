@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cerrno>
+#include <cstdlib>
 #include <filesystem>
 #include <optional>
 #include <fstream>
@@ -190,8 +191,8 @@ inline void atomic_ini(const fs::path &path,const Settings &values,const Setting
     DWORD done=0;const bool written=WriteFile(out,bytes.data(),DWORD(bytes.size()),&done,nullptr)&&done==bytes.size()&&FlushFileBuffers(out);const bool closed=CloseHandle(out)!=0;
     try{require(written,"cannot flush settings file");require(closed,"cannot close settings file");no_reparse(path);no_reparse(temporary);if(expected)require(read_player(path)==*expected,"player settings changed externally; reopen the menu");require(MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH),"cannot commit settings file");}catch(...){DeleteFileW(temporary.c_str());throw;}
 #else
-    auto temporary=path;temporary+=".new-"+std::to_string(getpid());no_reparse(temporary);
-    int fd=::open(temporary.c_str(),O_CREAT|O_EXCL|O_WRONLY,0600);require(fd>=0,"cannot create atomic settings file");
+    auto temporary=path.string()+".new-XXXXXX";
+    int fd=::mkstemp(temporary.data());require(fd>=0,"cannot create atomic settings file");
     std::size_t done=0;unsigned interruptions=0;bool written=true;
     while(done<bytes.size()){
         const auto count=::write(fd,bytes.data()+done,bytes.size()-done);
@@ -203,7 +204,7 @@ inline void atomic_ini(const fs::path &path,const Settings &values,const Setting
     // Do not retry close: on Linux an interrupted/failed close may already
     // have released the descriptor. A reported failure must prevent commit.
     const bool closed=::close(fd)==0;
-    try{require(written,"cannot flush settings file");require(closed,"cannot close settings file");no_reparse(path);if(expected)require(read_player(path)==*expected,"player settings changed externally; reopen the menu");fs::rename(temporary,path);}catch(...){std::error_code ignored;fs::remove(temporary,ignored);throw;}
+    try{require(written,"cannot flush settings file");require(closed,"cannot close settings file");no_reparse(path);no_reparse(temporary);if(expected)require(read_player(path)==*expected,"player settings changed externally; reopen the menu");fs::rename(temporary,path);}catch(...){std::error_code ignored;fs::remove(temporary,ignored);throw;}
 #endif
 }
 enum class Language { unspecified, japanese, russian_opening };

@@ -57,6 +57,21 @@ bool inventory_pad_activity(std::span<const std::uint8_t> ram) {
     const auto held=u32(ram,0xadea28);
     return u32(ram,0xadea30) || (held && held!=0xffff0000u);
 }
+// Resolve a burst against one immutable presented list before changing it.
+// A click/cancel at the head is a barrier: it must never be replayed against
+// rows shifted by the wheel. The checked setter commits only the final focus.
+template<class Resolve>
+auto list_scroll_batch(desktop_input::PointerBridge &transport,std::uint64_t frame,
+                       std::uint64_t surface,const desktop_input::PointerCommand &first,Resolve resolve) {
+    auto action=resolve(first,-1);
+    if(action.kind!=at1_pointer::ActionKind::focus)return action;
+    desktop_input::PointerCommand next{};
+    for(unsigned n=1;n<16 && transport.take(frame,surface,next,true);++n) {
+        auto step=resolve(next,action.ordinal);
+        if(step.kind==at1_pointer::ActionKind::focus)action=step;
+    }
+    return action;
+}
 bool same_choice(const at1_pointer::Snapshot &a, const at1_pointer::Snapshot &b) {
     if (!(a.binding==b.binding) || a.menu!=b.menu || a.count!=b.count || a.viewport.revision!=b.viewport.revision) return false;
     for (int i=0;i<a.count;++i) {
@@ -2084,8 +2099,10 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, std::spa
         desktop_input::PointerCommand command{};
         for (unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,command);++n) {
             if(command.action==desktop_input::PointerAction::increment || command.action==desktop_input::PointerAction::decrement) {
-                const auto action=recipe_.scroll({at1_pointer::EventKind::move,double(command.x),double(command.y),recipe_presented_.frame,environment_.revision()},
-                    command.action==desktop_input::PointerAction::increment?-1:1,recipe_presented_,b,ram,{0x3132e8,b.owner});
+                const auto action=list_scroll_batch(transport_,frame_,menu_surface_,command,[&](const auto &step,int from) {
+                    return recipe_.scroll({at1_pointer::EventKind::move,double(step.x),double(step.y),recipe_presented_.frame,environment_.revision()},
+                        step.action==desktop_input::PointerAction::increment?-1:1,recipe_presented_,b,ram,{0x3132e8,b.owner},from);
+                });
                 if(action.kind!=at1_pointer::ActionKind::focus)continue;
                 if(!kernel::scroll_recipe_pointer_focus(c,0x3132e8,b.owner,action.ordinal,action.recipe_id)){revoke();return;}
                 // The original clamp may shift rows. Require a fresh ACK before
@@ -2270,7 +2287,10 @@ void Coordinator::shop_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint
         }
         const bool scrolling=command.action==desktop_input::PointerAction::increment || command.action==desktop_input::PointerAction::decrement;
         at1_shop_pointer::Action action{};
-        if(scrolling)action=shop_.scroll(e,command.action==desktop_input::PointerAction::increment?-1:1,shop_presented_,b,ram,update);
+        if(scrolling)action=list_scroll_batch(transport_,frame_,menu_surface_,command,[&](const auto &step,int from) {
+            return shop_.scroll({at1_pointer::EventKind::move,double(step.x),double(step.y),shop_presented_.frame,environment_.revision()},
+                step.action==desktop_input::PointerAction::increment?-1:1,shop_presented_,b,ram,update,from);
+        });
         else {
             if(command.action!=desktop_input::PointerAction::activate) {shop_.cancel();continue;}
             if(shop_.handle(e,shop_presented_,b,ram,update).kind!=at1_pointer::ActionKind::focus)continue;
@@ -2420,8 +2440,10 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
             return;
         }
         if(command.action==desktop_input::PointerAction::increment || command.action==desktop_input::PointerAction::decrement) {
-            at1_pointer::Event e{at1_pointer::EventKind::move,double(command.x),double(command.y),items_presented_.frame,environment_.revision()};
-            const auto a=items_.scroll(e,command.action==desktop_input::PointerAction::increment ? -1 : 1,items_presented_,b,ram,{pc,b.owner});
+            const auto a=list_scroll_batch(transport_,frame_,menu_surface_,command,[&](const auto &step,int from) {
+                return items_.scroll({at1_pointer::EventKind::move,double(step.x),double(step.y),items_presented_.frame,environment_.revision()},
+                    step.action==desktop_input::PointerAction::increment?-1:1,items_presented_,b,ram,{pc,b.owner},from);
+            });
             if(a.kind!=at1_pointer::ActionKind::focus) continue;
             if(!kernel::scroll_items_pointer_focus(c,pc,b.owner,a.ordinal,a.item_id)) { revoke(); return; }
             // Native setter may move the viewport. No click can reuse old rows,

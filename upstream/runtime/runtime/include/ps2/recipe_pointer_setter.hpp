@@ -13,14 +13,14 @@ namespace ps2::kernel {
 // even PC/RA are restored (a direct-AOT label need not have c.pc == its label).
 bool set_recipe_pointer_focus(Cpu &, std::uint32_t continuation,
                               std::uint32_t owner, int ordinal, int recipe_id);
-// Adjacent ordinal only; the original clamp owns Recipe scroll/cache updates.
+// Bounded wheel burst across selectable ordinals; the original clamp owns scroll/cache.
 bool scroll_recipe_pointer_focus(Cpu &,std::uint32_t continuation,
                                  std::uint32_t owner,int ordinal,int recipe_id);
 // PRE 2c4ca8, original Items stack-owner/category/framework identity.
 // Same bounded 142f00/11f31c call, restores full Cpu except budget and r15.
 bool set_items_pointer_focus(Cpu &,std::uint32_t continuation,
                             std::uint32_t owner,int ordinal,int item_id);
-// Adjacent ordinal only; original clamp owns the resulting scroll/cache.
+// Bounded wheel burst across selectable ordinals; original clamp owns scroll/cache.
 bool scroll_items_pointer_focus(Cpu &,std::uint32_t continuation,
                                std::uint32_t owner,int ordinal,int item_id);
 // PRE original Shop phase3/10 callback; restores every CPU field except budget.

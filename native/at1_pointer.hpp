@@ -1,6 +1,8 @@
 #pragma once
 #include "at1_ui_coordinates.hpp"
 #include <array>
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <span>
 #include <string_view>
@@ -43,6 +45,19 @@ struct Event {
     double x{}, y{};
     std::uint64_t frame{}, viewport_revision{};
 };
+template<class List>
+bool list_scroll_hit(const List &list,const Event &event) {
+    if(list.visible<=0 || std::size_t(list.visible)>list.rows.size() ||
+       !std::isfinite(event.x) || !std::isfinite(event.y))return false;
+    auto bounds=list.rows[0].rect;
+    for(int i=1;i<list.visible;++i) {
+        const auto &row=list.rows[i].rect;
+        bounds.left=std::min(bounds.left,row.left);bounds.top=std::min(bounds.top,row.top);
+        bounds.right=std::max(bounds.right,row.right);bounds.bottom=std::max(bounds.bottom,row.bottom);
+    }
+    const auto point=::at1::ui_coordinates::source::to_logical(list.viewport,{event.x,event.y});
+    return point.x>=bounds.left && point.x<bounds.right && point.y>=bounds.top && point.y<bounds.bottom;
+}
 enum class ActionKind { none, focus, confirm };
 struct Action {
     ActionKind kind{};

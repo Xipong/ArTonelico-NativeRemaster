@@ -142,15 +142,17 @@ Action Bridge::handle(Event e,const Snapshot &p,Binding live,Ram ram,Update c) {
     } else if (e.kind!=EventKind::move) return refuse();
     return a;
 }
-Action Bridge::scroll(Event e,int direction,const Snapshot &p,Binding live,Ram ram,Update c) {
+Action Bridge::scroll(Event e,int direction,const Snapshot &p,Binding live,Ram ram,Update c,int from) {
     cancel();
-    if(direction!=-1 && direction!=1) return {};
-    e.kind=EventKind::move;
-    if(handle(e,p,live,ram,c).kind!=ActionKind::focus) return {};
     LiveList now{};
-    if(!state(ram,live,now)) return {};
-    const int ordinal=now.selected+direction;
-    if(ordinal<0 || ordinal>=now.count || !(now.records.flags[ordinal]&1)) return {};
+    if((direction!=-1 && direction!=1) || !supported_ || live!=live_ || p.binding!=live || !live.active ||
+       c.pc!=0x2c4ca8 || c.owner!=live.owner ||
+       !viewport(p.viewport) || !p.frame || e.frame!=p.frame || e.viewport_revision!=p.viewport.revision ||
+       !state(ram,live,now) || !matches(p,now) || !at1_pointer::list_scroll_hit(p,e))return {};
+    const int selected=from<0 ? now.selected : from;
+    if(selected<0 || selected>=now.count)return {};
+    const int ordinal=selected+direction;
+    if(ordinal<0 || ordinal>=now.count || !(now.records.flags[ordinal]&1))return {};
     return {ActionKind::focus,ordinal,now.records.id(ordinal),0x142f00,live.owner+2704};
 }
 bool Bridge::cancel_input(Event e,const Snapshot&p,Binding live,Ram ram,Update c) {

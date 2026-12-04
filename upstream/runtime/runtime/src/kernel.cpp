@@ -603,12 +603,15 @@ static bool recipe_pointer_focus(Cpu &c, std::uint32_t continuation,
     const int mode=static_cast<std::int16_t>(ld16(l+4));
     if ((mode!=3 && mode!=4) || count<1 || count>566 || ordinal<0 || ordinal>=count ||
         scroll<0 || scroll>std::max(0,count-10) || (!scrolling && (ordinal<scroll || ordinal>=std::min(count,scroll+10))) ||
-        (scrolling && ordinal!=selected-1 && ordinal!=selected+1) ||
+        (scrolling && (ordinal<selected-16 || ordinal>selected+16)) ||
         selected<scroll || selected>=std::min(count,scroll+10) || c.r[15].sd[0]!=selected ||
         ld32(g+12)!=10 || ld32(g+24)!=unsigned(count) || ld16(g+1082)!=count ||
         ld16(g+1084)!=1 || ld16(g+1086)!=0 || ld16(g+1090)!=std::min(count,10) ||
         ld32(g+2144)!=unsigned(scroll) || !(ld16(g+1094)&0x100) ||
         recipe_id<0 || recipe_id>=566 || ld16(l+20416+ordinal*2)!=recipe_id || !(ld8(g+58+ordinal)&1)) return false;
+    if(scrolling)
+        for(int i=std::min(selected,ordinal);i<=std::max(selected,ordinal);++i)
+            if(i!=selected && !(ld8(g+58+i)&1))return false;
     auto fingerprint=[](unsigned a,unsigned n) {
         std::uint64_t h=14695981039346656037ull;
         for (unsigned i=0;i<n;++i) h=(h^ld8(a+i))*1099511628211ull;
@@ -685,12 +688,15 @@ static bool items_pointer_focus(Cpu &c, std::uint32_t continuation,
     const int mode=static_cast<std::int16_t>(ld16(l+4));
     if ((mode!=3 && mode!=4) || count<1 || count>566 || ordinal<0 || ordinal>=count ||
         scroll<0 || scroll>std::max(0,count-10) || (!scrolling && (ordinal<scroll || ordinal>=std::min(count,scroll+10))) ||
-        (scrolling && ordinal!=selected-1 && ordinal!=selected+1) ||
+        (scrolling && (ordinal<selected-16 || ordinal>selected+16)) ||
         selected<scroll || selected>=std::min(count,scroll+10) || c.r[15].sd[0]!=selected ||
         ld32(g+12)!=10 || ld32(g+24)!=unsigned(count) || ld16(g+1082)!=count ||
         ld16(g+1084)!=1 || ld16(g+1086)!=0 || ld16(g+1090)!=std::min(count,10) ||
         ld32(g+2144)!=unsigned(scroll) || !(ld16(g+1094)&0x100) ||
         item_id<0 || item_id>=566 || ld16(l+20416+ordinal*2)!=item_id || !(ld8(g+58+ordinal)&1)) return false;
+    if(scrolling)
+        for(int i=std::min(selected,ordinal);i<=std::max(selected,ordinal);++i)
+            if(i!=selected && !(ld8(g+58+i)&1))return false;
     auto fingerprint=[](unsigned a,unsigned n) {
         std::uint64_t h=14695981039346656037ull;
         for (unsigned i=0;i<n;++i) h=(h^ld8(a+i))*1099511628211ull;
@@ -765,11 +771,14 @@ bool set_shop_pointer_focus(Cpu &c, std::uint32_t continuation,
     if(count<1||count>566||ordinal<0||ordinal>=count||scroll<0||scroll>std::max(0,count-5)||
        selected<scroll||selected>=std::min(count,scroll+5)||
        (!scrolling&&(ordinal<scroll||ordinal>=std::min(count,scroll+5)))||
-       (scrolling&&ordinal!=selected-1&&ordinal!=selected+1)||ld32(g)!=0x429510||
+       (scrolling&&(ordinal<selected-16||ordinal>selected+16))||ld32(g)!=0x429510||
        ld32(g+12)!=5||ld32(g+24)!=unsigned(count)||ld16(g+1082)!=count||
        ld16(g+1084)!=1||ld16(g+1086)!=0||ld16(g+1090)!=std::min(count,5)||
        ld32(g+2144)!=unsigned(scroll)||!(ld16(g+1094)&0x100)||item_id<0||item_id>=566||
        ld16(owner+63376+ordinal*2)!=item_id||!(ld8(g+58+ordinal)&1))return false;
+    if(scrolling)
+        for(int i=std::min(selected,ordinal);i<=std::max(selected,ordinal);++i)
+            if(i!=selected && !(ld8(g+58+i)&1))return false;
     auto fingerprint=[](unsigned a,unsigned n) {
         std::uint64_t h=14695981039346656037ull;
         for (unsigned i=0;i<n;++i) h=(h^ld8(a+i))*1099511628211ull;

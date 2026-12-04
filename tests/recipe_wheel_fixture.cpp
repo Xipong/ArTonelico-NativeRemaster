@@ -81,7 +81,7 @@ int main(int argc,char**argv){try{
  check(argc==2,"ELF");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);check(co.bind_cold_boot(rp::retail_sha256),"cold boot");
  std::string error;auto &wide=at1_widescreen::session();check(wide.bind_cold_boot(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(elf.data()),elf.size()),error),error.c_str());
- // Direct bounded scroll: next/previous only, full CPU restored except budget/r15.
+ // Direct bounded scroll: full CPU restored except budget/r15.
  for(int mode:{3,4})for(int count:{1,9,16,566})for(int selected=0;selected<count;++selected)for(int delta:{-1,1}){
   int target=selected+delta;if(target<0||target>=count)continue;
   const int scroll=std::min(std::max(0,selected-9),std::max(0,count-10));fixture(mode,count,scroll);st16(G+1088,selected);setup_cpu();auto saved=g_cpu;auto calls=dispatch_count;
@@ -91,7 +91,7 @@ int main(int argc,char**argv){try{
   check(ld16(G+1088)==target&&ld16(G+1092)==expected&&ld32(G+2144)==unsigned(expected),"original scroll/clamp/cache");
  }
  for(int fault=0;fault<8;++fault){fixture();setup_cpu();int target=1,id=10;auto*cpu=&g_cpu;Cpu other=g_cpu;unsigned owner=R,pc=0x3132e8;
-  if(fault==0)target=2;if(fault==1)target=-1;if(fault==2)target=16;if(fault==3)id=104;if(fault==4)g_cpu.r[31].w[0]=0;if(fault==5)cpu=&other;if(fault==6)owner+=16;if(fault==7)pc+=4;
+  if(fault==0){target=2;id=104;st8(SEL+1,0);}if(fault==1)target=-1;if(fault==2)target=16;if(fault==3)id=104;if(fault==4)g_cpu.r[31].w[0]=0;if(fault==5)cpu=&other;if(fault==6)owner+=16;if(fault==7)pc+=4;
   auto saved=*cpu;auto bytes=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);auto calls=dispatch_count;
   check(!kernel::scroll_recipe_pointer_focus(*cpu,pc,owner,target,id),"bad wheel setter guard");check(!std::memcmp(&saved,cpu,sizeof saved)&&calls==dispatch_count&&std::equal(bytes.begin(),bytes.end(),g_ram),"wheel rejection mutated state");
  }
@@ -118,6 +118,11 @@ int main(int argc,char**argv){try{
   if(fault==3)transport.publish_environment({true,true,true,9});auto calls=dispatch_count;wheel_recipe(-1,110);run_mapping();check(dispatch_count==calls,"unproven wide wheel dispatched");wide.finish_frame(tick);
  }
  transport.publish_environment({true,true,false,10});packet_mode=false;
+ birth_recipe();present_recipe();
+ auto burst_calls=dispatch_count;
+ wheel_recipe(-1,40,140);wheel_recipe(-1,40,140);wheel_recipe(-1,40,140);
+ run_mapping();
+ check(dispatch_count==burst_calls+1&&ld16(G+1088)==3&&ld16(F+28810)==104,"wheel burst over row gap lost detents");
  birth_recipe();present_recipe();
  for(unsigned i=0;i<5;++i)present_recipe(false);
  auto calls=dispatch_count;wheel_recipe(-1);run_mapping();

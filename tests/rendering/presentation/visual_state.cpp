@@ -1,4 +1,5 @@
 #include "at1_visual_state.hpp"
+#include "at1_room_visibility.hpp"
 #include "visual_clock.hpp"
 #include <cassert>
 #include <cmath>
@@ -218,6 +219,39 @@ int main() {
     const auto rotated=visual_state::transform(left,right,.5);
     close(rotated[0][0],-1);close(rotated[0][1],0);
     close(rotated[0][0]*rotated[0][0]+rotated[0][1]*rotated[0][1],1);
+
+    // Non-interpolable transforms are discrete events, not early jumps.
+    auto singular=identity;singular[0][0]=0;
+    auto reflected=identity;reflected[0][0]=-1;
+    const visual_state::TransformKey regular(identity),zero_scale(singular),mirror(reflected);
+    assert(visual_state::transform(regular,zero_scale,.5f)==identity);
+    assert(visual_state::transform(regular,zero_scale,1.f)==singular);
+    assert(visual_state::transform(regular,mirror,.5f)==identity);
+    assert(visual_state::transform(regular,mirror,1.f)==reflected);
+
+    // Re-evaluate the same immutable room after the sampled camera moves.
+    // Unknown apertures conservatively retain all room members.
+    {
+        RoomBounds left{},right{};
+        left.valid=right.valid=true;left.contexts=1;right.contexts=2;
+        left.anchor_min=left.anchor_max={320,224,0};
+        right.anchor_min=right.anchor_max={1000,224,0};
+        const std::array bounds{left,right};
+        RoomVisibility room(bounds);
+        auto view=camera(0);
+        view.view=identity;
+        view.projection=identity;
+        view.projection[0][0]=view.projection[1][1]=view.projection[3][3]=1024;
+        const Basis basis{identity[0],identity[1],identity[2]};
+        auto aperture=RoomAperture::make(view,basis,{640,448,1.f},{0,0});
+        assert(aperture);
+        assert((room.visible_mask({aperture,aperture})==std::vector<std::uint8_t>{1,0}));
+        view.view[3][0]=-680;
+        aperture=RoomAperture::make(view,basis,{640,448,1.f},{0,0});
+        assert(aperture);
+        assert((room.visible_mask({aperture,aperture})==std::vector<std::uint8_t>{0,1}));
+        assert((room.visible_mask({})==std::vector<std::uint8_t>{1,1}));
+    }
 
     // Parent placement is shared by every part. Different local matrices
     // and immutable resource selections do not receive separate phases.

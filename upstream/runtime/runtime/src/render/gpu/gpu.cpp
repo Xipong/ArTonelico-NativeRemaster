@@ -2786,6 +2786,8 @@ void draw_world_geometry(const State &state,const scene_source::WorldDraw &sourc
         draw.object.tint=room->authored_alpha
             ? (room->rgba&0xffffffu)|(source.tint&0xff000000u) : room->rgba;
         draw.object.fog=room->fog;
+        draw.room_visibility=room->visibility;
+        draw.room_member=room->member;
     }
     const std::uint64_t attr=source.prim;
     const auto &material=state.ctx[(attr>>9)&1u];

@@ -41,6 +41,13 @@ int main(int argc,char**argv){assert(argc==2);namespace fs=std::filesystem;const
   else assert(bytes(p)==at1_player_settings::serialize(target));
   for(const auto &entry:fs::directory_iterator(dir))assert(entry.path()==p);
  }
+ // An abandoned sibling from a crashed process must not block a later save.
+ const auto stale=fs::path(p.string()+".new-"+std::to_string(getpid()));
+ {std::ofstream out(stale,std::ios::binary);out<<"abandoned";}
+ mode=0;at1_player_settings::atomic_ini(p,target);
+ assert(bytes(p)==at1_player_settings::serialize(target));
+ assert(bytes(stale)=="abandoned");
+ for(const auto &entry:fs::directory_iterator(dir))assert(entry.path()==p||entry.path()==stale);
 }
 '''
     cpp=tmp_path/'io.cpp';cpp.write_text(source)

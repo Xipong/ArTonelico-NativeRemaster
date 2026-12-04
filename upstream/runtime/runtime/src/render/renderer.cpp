@@ -417,11 +417,14 @@ void draw_placement_run(const ActorPlacementRun &run,bool raster) {
 }
 
 void draw_placement_run(const RoomPlacementRun &run,bool raster) {
-    // Visibility belongs to the sampled render camera. Retain the room's
-    // authored roster instead of deleting nodes with the last EE aperture.
-    for(unsigned index=run.first;index<run.first+run.count;++index)
+    // Keep source material order and carry the room index to the sampled
+    // renderer. Source-camera rejection would drop newly visible geometry.
+    auto view=run.view;
+    for(unsigned index=run.first;index<run.first+run.count;++index) {
+        view.member=index;
         draw_field_placement((*run.roster)[index],*run.camera,run.camera->sample,raster,
-                             nullptr,&run.view,run.visual);
+                             nullptr,&view,run.visual);
+    }
     if(auto *trace=draw_trace::current) [[unlikely]] {
         ++trace->placement_rosters;
         trace->placement_roster_draws+=run.count;
