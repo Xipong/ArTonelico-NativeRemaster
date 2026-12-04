@@ -675,7 +675,7 @@ struct Gpu {
     At1HalDescriptorSetLayout field_layout{};
     At1HalPipelineLayout field_pl{};
     At1HalBuffer field_samples{};
-    std::array<At1HalRenderPipeline,3> field_pipelines{};
+    At1HalRenderPipeline field_gather{};
     bool field_dynamic_meta{};
     std::uint32_t field_storage_alignment{};
     std::uint32_t raster_view_alignment{};
@@ -850,7 +850,7 @@ void compile_raster_programs() {
         std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
 }
 
-enum class FieldPipeline { none, gather, color, depth, commit_color, commit_depth };
+enum class FieldPipeline { none, gather, commit_color, commit_depth };
 At1HalRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_only,
                                   PipelineUse use,
                                   FieldPipeline field = FieldPipeline::none,WorldPath path=WorldPath::none) {
@@ -941,22 +941,18 @@ At1HalRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_o
     d.fragment = &fs;
     if (field != FieldPipeline::none) {
         const bool gather=field==FieldPipeline::gather;
-        const bool color=field==FieldPipeline::color || field==FieldPipeline::commit_color;
-        const bool depth=field==FieldPipeline::depth || field==FieldPipeline::commit_depth;
-        const bool commit=field==FieldPipeline::commit_color || field==FieldPipeline::commit_depth;
+        const bool color=field==FieldPipeline::commit_color;
+        const bool depth=field==FieldPipeline::commit_depth;
         auto field_targets=std::array{ct,integer_depth};
         field_targets[0].blend=nullptr;
         field_targets[0].writeMask=color ? 7u : 0u;
         field_targets[1].writeMask=depth ? At1HalColorWriteMask_Red : At1HalColorWriteMask_None;
         fs.targets=field_targets.data();
         fs.targetCount=gather ? 1 : 2;
-        fs.entryPoint=sv(gather ? "fs_field_capture" :
-            commit ? (color ? "fs_field_write_color" : "fs_field_write_depth") :
-            (color ? "fs_field_color" : "fs_field_depth"));
+        fs.entryPoint=sv(gather ? "fs_field_capture" : color ? "fs_field_write_color" : "fs_field_write_depth");
         fs.constantCount=0; fs.constants=nullptr;
-        d.layout=commit ? g_gpu.field_write_pl : g_gpu.field_pl;
-        d.vertex.entryPoint=sv(gather ? "vs_field" :
-            commit ? "vs_field_write" : "vs_field_resolve");
+        d.layout=gather ? g_gpu.field_pl : g_gpu.field_write_pl;
+        d.vertex.entryPoint=sv(gather ? "vs_field" : "vs_field_write");
         if (!gather) { d.vertex.bufferCount=0; d.vertex.buffers=nullptr; }
         ds.depthWriteEnabled=depth ? At1HalOptionalBool_True : At1HalOptionalBool_False;
         ds.depthCompare=At1HalCompareFunction_Always;
@@ -1193,11 +1189,7 @@ bool prepare_field_pipelines() {
     auto meta=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT, samples=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     samples.visibility=At1HalShaderStage_Fragment|At1HalShaderStage_Compute;
     meta.visibility=samples.visibility|At1HalShaderStage_Vertex;
-    static const bool static_meta=[] {
-        const auto *v=std::getenv("AT1_FIELD_STATIC_BINDINGS_QA");
-        return v && std::string_view(v)=="1";
-    }();
-    g.field_dynamic_meta=!static_meta && l.maxDynamicStorageBuffersPerPipelineLayout>=1;
+    g.field_dynamic_meta=l.maxDynamicStorageBuffersPerPipelineLayout>=1;
     meta.buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
     meta.buffer.hasDynamicOffset=g.field_dynamic_meta;
     samples.binding=1; samples.buffer.type=At1HalBufferBindingType_Storage;
@@ -1206,25 +1198,19 @@ bool prepare_field_pipelines() {
     auto pd=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.pushConstantBytes=AT1_HAL_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
     pd.descriptorSetLayoutCount=std::size(groups); pd.descriptorSetLayouts=groups;
     if (g.field_layout) g.field_pl=at1HalDeviceCreatePipelineLayout(c.device,&pd);
-    if (g.field_pl) for (unsigned i=0;i<g.field_pipelines.size();++i)
-        g.field_pipelines[i]=build_pipeline({},false,false,PipelineUse::Draw,static_cast<FieldPipeline>(i+1));
-    if (std::ranges::all_of(g.field_pipelines,[](auto p) { return p!=nullptr; })) {
+    if (g.field_pl) g.field_gather=build_pipeline({},false,false,PipelineUse::Draw,FieldPipeline::gather);
+    if (g.field_gather) {
         g.field_samples=make_buffer(c,field_sample_bytes,At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst);
     }
     if (g.field_samples) return true;
-    for (auto &p:g.field_pipelines) if (p) { memlog::del_rpipe(p); p=nullptr; }
+    if (g.field_gather) memlog::del_rpipe(std::exchange(g.field_gather,nullptr));
     if (g.field_pl) { at1HalPipelineLayoutRelease(g.field_pl); g.field_pl=nullptr; }
     if (g.field_layout) { at1HalDescriptorSetLayoutRelease(g.field_layout); g.field_layout=nullptr; }
     return false;
 }
 
 bool prepare_field_resolve() {
-    static const bool snapshot=[] {
-        const auto *v=std::getenv("AT1_FIELD_SNAPSHOT_RESOLVE_QA");
-        return v && std::string_view(v)=="1";
-    }();
     auto &g=g_gpu;
-    if (snapshot || !g.field_samples) return false;
     auto &c=*g.ctx;
     auto color=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT, depth=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     color.binding=9; depth.binding=10;
@@ -1275,6 +1261,16 @@ bool prepare_field_resolve() {
     if (g.field_resolve) at1HalComputePipelineRelease(std::exchange(g.field_resolve,nullptr));
     if (g.field_read_layout) at1HalDescriptorSetLayoutRelease(std::exchange(g.field_read_layout,nullptr));
     return false;
+}
+
+At1HalDescriptorSet create_field_inputs(At1HalTextureView color,At1HalTextureView depth) {
+    At1HalDescriptorSetEntry e[]{AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
+    e[0].binding=9;e[0].textureView=color;
+    e[1].binding=10;e[1].textureView=depth;
+    e[2].binding=11;e[2].buffer=g_gpu.field_results;e[2].size=field_sample_bytes;
+    auto desc=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+    desc.layout=g_gpu.field_read_layout;desc.entryCount=std::size(e);desc.entries=e;
+    return memlog::new_group(g_gpu.ctx->device,&desc);
 }
 
 bool build_layouts(Context &c) {
@@ -1805,6 +1801,8 @@ struct OrderedSceneFrame final : ::at1::vulkan_scene::MotionScene {
         std::vector<scene_snapshot_batch::Rect> bounds;
         std::vector<HeldFieldWave> fields;
         std::shared_ptr<SceneBindings> bindings;
+        mutable std::map<std::array<std::uintptr_t,2>,
+            std::shared_ptr<std::remove_pointer_t<At1HalDescriptorSet>>> field_inputs;
     };
     mutable std::shared_ptr<const Geometry> geometry;
     mutable std::weak_ptr<const unsigned> prepared_successor;
@@ -3966,7 +3964,6 @@ static bool init_scene(Context &ctx) {
     return SC.on = true;
 }
 
-namespace { bool field_capture_enabled(); }
 
 static void prepare_map_ordered_pipeline(Context &ctx) {
     if (!at1HalDeviceHasOrderedFragmentInterlock(ctx.device)) return;
@@ -4078,15 +4075,12 @@ bool scene_init(Context &ctx) {
     prepare_native_scene_pipelines();
     compile_raster_programs();
     prepare_map_ordered_pipeline(ctx);
-    if (field_capture_enabled()) {
+    {
         // Screen effects retain their ordered destination fold. Prepare
         // its fixed variants on the device owner without recording work.
         const auto start=std::chrono::steady_clock::now();
-        const bool capture=prepare_field_pipelines();
-        const bool direct=capture && prepare_field_resolve();
-        if(!capture || !direct)return false;
-        std::fprintf(stderr,"[hw-field-startup] capture=%u direct=%u ms=%.3f\n",
-            unsigned(capture),unsigned(direct),
+        if(!prepare_field_pipelines() || !prepare_field_resolve())return false;
+        std::fprintf(stderr,"[hw-field-startup] ms=%.3f\n",
             std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
     }
     return true;
@@ -7223,14 +7217,6 @@ bool field_capture_material(const Run &run,const std::uint32_t *s) {
     return run.snapshot_afail==1 && s[41]==0u && s[6]==PSMZ16S && field_capture_material(run.look,s);
 }
 
-bool field_capture_enabled() {
-    static const bool enabled=[] {
-        const auto *v=std::getenv("AT1_FIELD_SNAPSHOT_SERIAL_QA");
-        return !v || std::string_view(v)!="1";
-    }();
-    return enabled;
-}
-
 struct FieldBatch {
     scene_snapshot_batch::Rect bounds{};
     std::uint64_t sample_count{};
@@ -7238,23 +7224,15 @@ struct FieldBatch {
     const live::LOp *first{};
     At1HalDescriptorSet live_inputs{};
     At1HalTextureView input_color{},input_depth{};
-    bool direct{};
     bool bind_live(At1HalTextureView color,At1HalTextureView depth) {
-        if (!bool(g_gpu.field_write_group)) return false;
         if (live_inputs && color==input_color && depth==input_depth) return true;
         if (live_inputs) memlog::del_group(std::exchange(live_inputs,nullptr));
-        At1HalDescriptorSetEntry e[]{AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
-        e[0].binding=9; e[0].textureView=color;
-        e[1].binding=10; e[1].textureView=depth;
-        e[2].binding=11; e[2].buffer=g_gpu.field_results; e[2].size=field_sample_bytes;
-        auto bg=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-        bg.layout=g_gpu.field_read_layout; bg.entryCount=std::size(e); bg.entries=e;
-        live_inputs=memlog::new_group(g_gpu.ctx->device,&bg);
+        live_inputs=create_field_inputs(color,depth);
         input_color=color; input_depth=depth;
         return live_inputs!=nullptr;
     }
     void reset() {
-        metadata.reset(); first=nullptr; direct=false; bounds={}; sample_count=0;
+        metadata.reset(); first=nullptr; bounds={}; sample_count=0;
     }
     ~FieldBatch() { reset(); if (live_inputs) memlog::del_group(live_inputs); }
 };
@@ -7330,52 +7308,52 @@ struct OrderedFieldDraw {
     At1HalDescriptorSet material{};
 };
 
-// One executor for source frames and sampled poses: gather per-primitive
-// fragments, resolve in tape order, and commit both native planes. The caller
-// proves admission and owns/initializes the attachments and sample arena.
+// Source frames and sampled poses use the same gather, ordered compute fold,
+// and attachment commit. Inputs and metadata are retained by their owners.
 template<class At>
-void record_ordered_field(At1HalEncoder enc,At1HalRenderPassDescriptor rd,const FieldBatch &field,
-                          At1HalBuffer vertices,unsigned count,At at) {
-    const unsigned offsets=g_gpu.field_dynamic_meta ? 1u : 0u;
-    const auto *offset=offsets ? &field.metadata.offset : nullptr;
-    auto gather=rd;
-    gather.label=sv("native field gather");
-    gather.colorAttachmentCount=1;
-    gather.depthStencilAttachment=nullptr;
-    auto pass=memlog::begin_render(enc,&gather);
+void record_field_gather(At1HalEncoder enc,At1HalRenderPassDescriptor rd,At1HalDescriptorSet metadata,
+                         std::uint32_t metadata_offset,At1HalBuffer vertices,unsigned count,At at) {
+    const auto *offset=g_gpu.field_dynamic_meta ? &metadata_offset : nullptr;
+    rd.label=sv("native field gather");
+    rd.colorAttachmentCount=1;
+    rd.depthStencilAttachment=nullptr;
+    const auto pass=memlog::begin_render(enc,&rd);
     NativePassCommands commands(pass);
     commands.vertices(0,vertices);
+    commands.pipeline(g_gpu.field_gather);
+    commands.binding(1,metadata,offset);
     for (unsigned i=0;i<count;++i) {
         const auto item=at(i);
-        commands.pipeline(g_gpu.field_pipelines[0]);
         commands.binding(0,item.material);
-        commands.binding(1,field.metadata.group,offset);
         commands.scissor(item.scissor);
         commands.draw(item.vertices,item.first,i);
     }
     at1HalRenderPassEnd(pass);
     at1HalRenderPassRelease(pass);
+}
 
-    const auto box=field.bounds;
-    if (field.direct) {
-        At1HalComputeDispatch dispatch{};
-        dispatch.pipeline=g_gpu.field_resolve;
-        dispatch.sets[0]={field.live_inputs,0,nullptr};
-        dispatch.sets[1]={field.metadata.group,offsets,offset};
-        dispatch.workgroups[0]=(box.w+7)/8;
-        dispatch.workgroups[1]=(box.h+7)/8;
-        dispatch.workgroups[2]=1;
-        at1HalEncoderDispatch(enc,&dispatch,1);
-    }
+void record_field_resolve(At1HalEncoder enc,At1HalRenderPassDescriptor rd,At1HalDescriptorSet metadata,
+                          std::uint32_t metadata_offset,At1HalDescriptorSet inputs,scene_snapshot_batch::Rect box) {
+    const unsigned offsets=g_gpu.field_dynamic_meta ? 1u : 0u;
+    const auto *offset=offsets ? &metadata_offset : nullptr;
+    At1HalComputeDispatch dispatch{};
+    dispatch.pipeline=g_gpu.field_resolve;
+    dispatch.sets[0]={inputs,0,nullptr};
+    dispatch.sets[1]={metadata,offsets,offset};
+    dispatch.workgroups[0]=(box.w+7)/8;
+    dispatch.workgroups[1]=(box.h+7)/8;
+    dispatch.workgroups[2]=1;
+    at1HalEncoderDispatch(enc,&dispatch,1);
+    at1HalEncoderPrepareReads(enc,1,&g_gpu.field_results,0,nullptr);
 
     rd.label=sv("native ordered field resolve");
-    pass=memlog::begin_render(enc,&rd);
-    commands.reset(pass);
-    commands.binding(0,field.direct ? g_gpu.field_write_group : at(0).material);
-    commands.binding(1,field.metadata.group,offset);
+    const auto pass=memlog::begin_render(enc,&rd);
+    NativePassCommands commands(pass);
+    commands.binding(0,g_gpu.field_write_group);
+    commands.binding(1,metadata,offset);
     commands.scissor(box.x,box.y,box.w,box.h);
-    for (unsigned i=0;i<g_gpu.field_write.size();++i) {
-        commands.pipeline(field.direct ? g_gpu.field_write[i] : g_gpu.field_pipelines[i+1]);
+    for (const auto pipeline:g_gpu.field_write) {
+        commands.pipeline(pipeline);
         commands.draw(3,0);
     }
     at1HalRenderPassEnd(pass);
@@ -9820,26 +9798,24 @@ bool OrderedSceneFrame::prepare_source(At1HalEncoder encoder) const noexcept try
         const std::array<float,4> view{float(logical_w),float(logical_h),float(height),0};
         candidate->view=upload_scene_range(device,encoder,std::as_bytes(std::span(view)),At1HalBufferUsage_Uniform);
         if(!candidate->vertices || !candidate->setups || !candidate->view)return false;
-        if(field_capture_enabled() && bool(g_gpu.field_samples) && g_gpu.field_storage_alignment) {
-            candidate->fields=plan_held_fields(actions,candidate->bounds,field);
-            if(!candidate->fields.empty()) {
-                std::vector<std::uint32_t> words;
-                const auto alignment=std::max<std::size_t>(4,g_gpu.field_storage_alignment);
-                const auto append=[&](std::span<const std::array<std::uint32_t,8>> shapes,scene_snapshot_batch::Rect bounds={}) {
-                    const auto offset=(words.size()*4+alignment-1)/alignment*alignment;
-                    words.resize(offset/4);
-                    words.insert(words.end(),{static_cast<std::uint32_t>(shapes.size()),0,0,0,bounds.x,bounds.y,bounds.w,bounds.h});
-                    for(const auto &shape:shapes)words.insert(words.end(),shape.begin(),shape.end());
-                    return HeldFieldWave::Binding{offset,words.size()*4-offset,{}};
-                };
-                for(auto &wave:candidate->fields) {
-                    wave.binding=append(wave.shapes);
-                    for(auto &batch:wave.batches)
-                        batch.binding=append(std::span(wave.shapes).subspan(batch.first,batch.count),batch.bounds);
-                }
-                candidate->metadata=upload_scene_range(device,encoder,std::as_bytes(std::span(words)),At1HalBufferUsage_Storage);
-                if(!candidate->metadata)return false;
+        candidate->fields=plan_held_fields(actions,candidate->bounds,field);
+        if(!candidate->fields.empty()) {
+            std::vector<std::uint32_t> words;
+            const auto alignment=std::max<std::size_t>(4,g_gpu.field_storage_alignment);
+            const auto append=[&](std::span<const std::array<std::uint32_t,8>> shapes,scene_snapshot_batch::Rect bounds={}) {
+                const auto offset=(words.size()*4+alignment-1)/alignment*alignment;
+                words.resize(offset/4);
+                words.insert(words.end(),{static_cast<std::uint32_t>(shapes.size()),0,0,0,bounds.x,bounds.y,bounds.w,bounds.h});
+                for(const auto &shape:shapes)words.insert(words.end(),shape.begin(),shape.end());
+                return HeldFieldWave::Binding{offset,words.size()*4-offset,{}};
+            };
+            for(auto &wave:candidate->fields) {
+                wave.binding=append(wave.shapes);
+                for(auto &batch:wave.batches)
+                    batch.binding=append(std::span(wave.shapes).subspan(batch.first,batch.count),batch.bounds);
             }
+            candidate->metadata=upload_scene_range(device,encoder,std::as_bytes(std::span(words)),At1HalBufferUsage_Storage);
+            if(!candidate->metadata)return false;
         }
     } else if(!has_parts())return false;
     geometry=std::move(candidate);
@@ -10075,23 +10051,21 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
     // Initialize all three private planes from the exact ordered prefix or
     // the authored clear; never use a finished endpoint as the background.
     const auto actual=output.views();
-    const auto pass=[&](bool clear_pass,bool gather=false) {
-        At1HalRenderPassColorAttachment colors[2]{AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
-        colors[0].view=actual.color;
-        colors[1].view=target.depth_owner->integer_view;
-        colors[0].clearValue={clear[0]/255.,clear[1]/255.,clear[2]/255.,clear[3]/255.};
-        for (auto &a:colors) {
-            a.loadOp=clear_pass ? At1HalLoadOp_Clear : At1HalLoadOp_Load;
-            a.storeOp=At1HalStoreOp_Store;
-        }
-        auto z=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-        z.view=actual.depth;
+    At1HalRenderPassColorAttachment colors[2]{AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+    colors[0].view=actual.color;colors[1].view=target.depth_owner->integer_view;
+    colors[0].clearValue={clear[0]/255.,clear[1]/255.,clear[2]/255.,clear[3]/255.};
+    for(auto &color:colors)color.storeOp=At1HalStoreOp_Store;
+    auto z=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    z.view=actual.depth;z.depthStoreOp=At1HalStoreOp_Store;z.depthClearValue=0;
+    const auto pass_descriptor=[&](bool clear_pass) {
+        for(auto &color:colors)color.loadOp=clear_pass ? At1HalLoadOp_Clear : At1HalLoadOp_Load;
         z.depthLoadOp=clear_pass ? At1HalLoadOp_Clear : At1HalLoadOp_Load;
-        z.depthStoreOp=At1HalStoreOp_Store;
-        z.depthClearValue=0;
         auto desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
-        desc.colorAttachmentCount=gather ? 1 : 2;desc.colorAttachments=colors;
-        desc.depthStencilAttachment=gather ? nullptr : &z;
+        desc.colorAttachmentCount=2;desc.colorAttachments=colors;desc.depthStencilAttachment=&z;
+        return desc;
+    };
+    const auto pass=[&](bool clear_pass) {
+        const auto desc=pass_descriptor(clear_pass);
         return at1HalEncoderBeginRenderPass(encoder,&desc);
     };
     const auto end_pass=[](At1HalRenderPass &rp) {
@@ -10120,9 +10094,6 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
         return geometry->bindings->get(key,[&]{++binding_creates;return create_scene_material_group(key);},hit);
     };
     At1HalDescriptorSet field_binding{};
-    constexpr std::uint32_t zero_offset=0;
-    const unsigned field_offsets=g_gpu.field_dynamic_meta?1u:0u;
-    const auto *field_offset=field_offsets?&zero_offset:nullptr;
     const auto bind_field=[&](const HeldFieldWave::Binding &range) {
         if(!range.group) {
             At1HalDescriptorSetEntry entries[]{AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
@@ -10193,23 +10164,21 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
         std::array<Box,128> boxes;
         std::array<std::uint8_t,128> planes;
         unsigned count=0;
-        auto w=wave_index,b=batch_index,d=n;
+        auto d=n;
         for (auto j=i; j<actions.size() && count<boxes.size();) {
             const auto *draw=std::get_if<Draw>(&actions[j]);
             if (!draw) break;
-            const auto *field=field_batch(w,b,j);
-            if (count && (first.self_source || draw->self_source || (field && !b))) break;
-            const bool color=field || draw->destination;
-            const bool depth=field || scene_copy_exact_depth(draw->run.look);
-            const auto box=field ? field->bounds : sampled[d];
+            if (field_batch(wave_index,batch_index,j)) break;
+            if (count && (first.self_source || draw->self_source)) break;
+            const bool color=draw->destination;
+            const bool depth=scene_copy_exact_depth(draw->run.look);
+            const auto box=sampled[d];
             if (!(color || depth) || !box.area() || !std::all_of(boxes.begin(),boxes.begin()+count,[box](Box other) {
                 return scene_snapshot_batch::disjoint({other,{},false},{box,{},false});
             })) break;
             boxes[count]=box;
             planes[count++]=unsigned(color)|unsigned(depth && !covered_depth(box))<<1;
-            const auto actions_covered=field ? field->count : 1;
-            d+=actions_covered; j+=actions_covered; copied_until=j;
-            if (field) advance_field(w,b);
+            ++d;++j;copied_until=j;
         }
         std::array<Box,128> regions;
         std::array<At1HalTextureView,2> sampled;
@@ -10427,51 +10396,39 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
             replay_depth.ensure_integer(encoder,width,height,actual.depth);
         }
         if (const auto *batch=field_batch(wave_index,batch_index,i)) {
+            finish_pass();
             const auto &wave=waves[wave_index];
             if (!batch_index) {
-                finish_pass();
                 if (!bind_field(wave.binding)) return false;
                 at1HalEncoderClearBuffer(encoder,g_gpu.field_samples,0,wave.pixels*8);
-                rp=pass(false,true);
-                if (!rp) return false;
-                start_vertices(rp);
-                commands.pipeline(g_gpu.field_pipelines[0]);
-                commands.binding(1,field_binding,field_offset);
-                for (const auto &b:wave.batches) for (std::size_t j=0;j<b.count;++j) {
-                    const auto &d=std::get<Draw>(actions[b.action+j]);
-                    const auto source=bind_for(d,false);
-                    if (!source) return false;
-                    commands.binding(0,source);
-                    commands.scissor(d.run.scissor);
-                    commands.draw(d.run.vertices,d.run.first_vertex,b.first+j);
-                }
-                finish_pass();
+                std::size_t next_batch=0;
+                record_field_gather(encoder,pass_descriptor(false),field_binding,0,vb,wave.shapes.size(),
+                    [&](unsigned index) {
+                        while(index>=wave.batches[next_batch].first+wave.batches[next_batch].count)++next_batch;
+                        const auto &b=wave.batches[next_batch];
+                        const auto &draw=std::get<Draw>(actions[b.action+index-b.first]);
+                        const auto material=bind_for(draw,false);
+                        if(!material)throw std::runtime_error("Cannot bind retained field source");
+                        return OrderedFieldDraw{draw.run.scissor,draw.run.vertices,draw.run.first_vertex,material};
+                    });
                 ++gather_passes;
             }
-            // Unlike gather, compose reads preceding color and Z. Snapshot
-            // only the admitted rectangle at its exact position; shaders
-            // reproduce GS byte math and separately gate both Z planes.
-            if (i>=copied_until && !snapshot_frontier(i,draw)) return false;
-            const auto material=bind_for(draw,true);
-            if (!material || !bind_field(batch->binding)) return false;
-            if (!rp) {
-                rp=pass(false);
-                if (!rp) return false;
-                start_vertices(rp);
+            replay_depth.ensure_integer(encoder,width,height,actual.depth);
+            if (!bind_field(batch->binding)) return false;
+            const std::array key{reinterpret_cast<std::uintptr_t>(actual.color),
+                                 reinterpret_cast<std::uintptr_t>(target.depth_owner->integer_view)};
+            auto &inputs=geometry->field_inputs[key];
+            if(!inputs) {
+                inputs={create_field_inputs(actual.color,target.depth_owner->integer_view),memlog::del_group};
+                ++binding_creates;
             }
-            const auto b=batch->bounds;
-            commands.scissor(b.x,b.y,b.w,b.h);
-            commands.binding(0,material);
-            commands.binding(1,field_binding,field_offset);
-            for (unsigned phase=1;phase<=2;++phase) {
-                commands.pipeline(g_gpu.field_pipelines[phase]);
-                commands.draw(3,0);
-            }
+            if(!inputs)return false;
+            record_field_resolve(encoder,pass_descriptor(false),field_binding,0,inputs.get(),batch->bounds);
             cached_depth={};
-            // Field admission fixes the writer to Z16S, and resolve writes
-            // both planes from the same exact sample, or leaves both intact.
-            ++field_groups; field_members+=batch->count;
-            i+=batch->count-1; n+=batch->count;
+            // Gathered fragments retain tape order; one compute fold supplies
+            // both exact native Z and color to the attachment commit.
+            ++field_groups;field_members+=batch->count;
+            i+=batch->count-1;n+=batch->count;
             advance_field(wave_index,batch_index);
             continue;
         }
@@ -10723,7 +10680,6 @@ void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalDescriptorSet scene
     std::uint64_t depth_only_copies=0, skipped_color_bytes=0;
     std::uint64_t snapshot_groups=0, snapshot_shapes=0;
     std::uint64_t field_groups=0,field_shapes=0,field_elided_bytes=0;
-    std::uint64_t field_direct_groups=0,field_direct_bytes=0;
     SceneBindings bindings;
     // The proven writer is the next color operation within this encode.
     // Hold its group until then, even if an intervening operation aborts.
@@ -10971,7 +10927,7 @@ void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalDescriptorSet scene
                 }
                 // Dependent triangles still need the old frontiers. Capture
                 // their source fragments first, then resolve them in order.
-                if (count<field_batch_max-1 && op.surface_layout.valid() && field_capture_enabled()) {
+                if (count<field_batch_max-1 && op.surface_layout.valid()) {
                     FieldMetadata meta{};
                     batch::Rect bounds{};
                     unsigned members=0,admitted=0;
@@ -10995,20 +10951,19 @@ void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalDescriptorSet scene
                             admitted=members; admitted_pixels=pixels; admitted_bounds=bounds;
                         }
                     }
-                    if (admitted && bool(g_gpu.field_samples)) try {
+                    if (admitted) {
                         meta[0]=admitted;
                         meta[4]=admitted_bounds.x; meta[5]=admitted_bounds.y;
                         meta[6]=admitted_bounds.w; meta[7]=admitted_bounds.h;
                         g.depth_owner->ensure_integer(enc,unsigned(g.w),unsigned(g.h));
-                        const bool direct=field.bind_live(g.color_view,g.depth_owner->integer_view);
+                        if (!field.bind_live(g.color_view,g.depth_owner->integer_view))
+                            throw std::runtime_error("Cannot bind native field resolve inputs");
                         auto group=source_field_metadata_groups().bind(meta);
-                        if (group) {
-                            field.metadata=group; field.first=&LV.ops[begin+1];
-                            field.bounds=admitted_bounds; field.sample_count=admitted_pixels;
-                            field.direct=direct;
-                            count=admitted;
-                        }
-                    } catch (const std::bad_alloc &) {} catch (const std::runtime_error &) {}
+                        if (!group) throw std::runtime_error("Cannot bind native field metadata");
+                        field.metadata=group; field.first=&LV.ops[begin+1];
+                        field.bounds=admitted_bounds; field.sample_count=admitted_pixels;
+                        count=admitted;
+                    }
                 }
             }
             compare_group=nullptr;
@@ -11113,15 +11068,10 @@ void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalDescriptorSet scene
             }
             if (field.metadata) {
                 snapshot_group_end=begin+2*count;
-                if (!field.direct) {
-                    emit_copy(field.bounds,1);
-                    emit_copy(field.bounds,2);
-                }
                 at1HalEncoderClearBuffer(enc,g_gpu.field_samples,0,field.sample_count*8);
                 if (trace_copies) {
                     ++field_groups; field_shapes+=count;
-                    field_elided_bytes+=(field.sample_count-(field.direct ? 0u : field.bounds.area()))*8;
-                    if (field.direct) { ++field_direct_groups; field_direct_bytes+=field.bounds.area()*8; }
+                    field_elided_bytes+=field.sample_count*8;
                 }
             } else if (shared_live_depth) {
                 snapshot_group_end=begin+2*count;
@@ -11523,12 +11473,13 @@ void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalDescriptorSet scene
             if (op.clear || op.clear_depth) g.depth_owner->native_clear();
             if (field.first==&op) {
                 const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::raster);
-                record_ordered_field(enc,rd,field,LV.vbuf,run_count,
+                record_field_gather(enc,rd,field.metadata.group,field.metadata.offset,LV.vbuf,run_count,
                     [&](unsigned i) {
                         const auto &item=items[i];
                         const auto &run=*item.run;
                         return OrderedFieldDraw{run.scissor,run.vertices,run.first_vertex,item.group};
                     });
+                record_field_resolve(enc,rd,field.metadata.group,field.metadata.offset,field.live_inputs,field.bounds);
                 field.reset();
                 if (trace_copies) { render_passes+=2; batched_ops+=op_count; draw_calls+=run_count+2; }
             } else {
@@ -11751,8 +11702,6 @@ void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalDescriptorSet scene
             tail_trace::event("scene-ordered-field-groups",trace_frame,field_groups,field_shapes,trace_start,end);
             tail_trace::event("scene-ordered-field-snapshot-bytes-elided",trace_frame,field_groups,field_elided_bytes,trace_start,end);
         }
-        if (field_direct_groups)
-            tail_trace::event("scene-direct-field-groups",trace_frame,field_direct_groups,field_direct_bytes,trace_start,end);
         if (binding_creates || binding_hits)
             tail_trace::event("scene-bind-groups",trace_frame,binding_creates,binding_hits,trace_start,end);
 
@@ -11911,7 +11860,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     for(auto &program:raster_programs)release(program.pipeline,memlog::del_rpipe);
     raster_programs.clear();
     for (auto &cache:g_gpu.world_pipelines) pipelines(cache);
-    for (auto &pipeline:g_gpu.field_pipelines) release(pipeline,memlog::del_rpipe);
+    release(g_gpu.field_gather,memlog::del_rpipe);
     for (auto &pipeline:g_gpu.field_write) release(pipeline,memlog::del_rpipe);
     release(g_gpu.map_ordered_pipeline,memlog::del_rpipe);
     for (auto *pipeline:{&g_gpu.world_indirect_compute,&g_gpu.world_uv_pipeline,

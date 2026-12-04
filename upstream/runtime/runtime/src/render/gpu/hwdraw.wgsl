@@ -2107,58 +2107,10 @@ fn field_fullscreen_vertex(i: u32) -> vec4f {
     return vec4f(p,0.5,1.0);
 }
 
-@vertex
-fn vs_field_resolve(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-    return field_fullscreen_vertex(i);
-}
-
-struct FieldResolved {
-    rgb: vec3i,
-    z: u32,
-    color_written: bool,
-    depth_written: bool,
-}
 fn field_blend(dst: vec3i, packed: u32) -> vec3i {
     let cs=vec3i(vec3u(packed,packed>>8u,packed>>16u)&vec3u(255u));
     return clamp(dst+(((cs-dst)*i32(packed>>24u))>>vec3u(7u)),vec3i(0),vec3i(255));
 }
-fn field_resolve(pos: vec4f, color_work: bool) -> FieldResolved {
-    let p=vec2i(pos.xy);
-    var out: FieldResolved;
-    out.z=textureLoad(dst_depth,p,0).r&0xffffu;
-    if (color_work) { out.rgb=vec3i(round(textureLoad(dst_tex,p,0).rgb*255.0)); }
-    for (var i=0u; i<field_meta[0].x; i++) {
-        let addr=field_address(i,vec2u(p));
-        if (addr==0xffffffffu) { continue; }
-        let s=field_samples[addr];
-        let z=s.y&0xffffu;
-        if ((s.y&65536u)==0u || z<out.z) { continue; }
-        let alpha=i32(s.x>>24u);
-        if (color_work && alpha!=0) {
-            out.rgb=field_blend(out.rgb,s.x);
-            out.color_written=true;
-        }
-        // GEQUAL against the immediately preceding accepted depth. FB_ONLY
-        // failures still blend RGB, but must keep both physical Z planes.
-        if (u32(alpha)>=(s.y>>24u)) { out.z=z; out.depth_written=true; }
-    }
-    return out;
-}
-
-@fragment
-fn fs_field_color(@builtin(position) pos: vec4f) -> NativeOut {
-    let r=field_resolve(pos,true);
-    if (!r.color_written) { discard; }
-    return NativeOut(vec4f(vec3f(r.rgb)/255.0,0.0),0u);
-}
-
-@fragment
-fn fs_field_depth(@builtin(position) pos: vec4f) -> DepthOut {
-    let r=field_resolve(pos,false);
-    if (!r.depth_written) { discard; }
-    return DepthOut(vec4f(0.0),r.z,sample_depth(r.z));
-}
-
 // The compute pass reads the existing attachments directly. The following
 // render pass binds only this intermediate, never the live source views.
 @group(0) @binding(9) var field_live_color: texture_2d<f32>;

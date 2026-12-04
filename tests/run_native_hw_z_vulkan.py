@@ -17,7 +17,7 @@ def main():
     library = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
     engine = ROOT / 'upstream/runtime/engine'
     fixture = 'native_field_snapshot_vulkan.cpp' if field else 'native_hw_z_vulkan.cpp'
-    sources = [ROOT / 'tests' / fixture, *painter_sources(obj), G / 'authored_painter.cpp',
+    sources = [ROOT / 'tests' / fixture, *[p for p in painter_sources(obj) if not field or p != G / 'hwdraw.cpp'], G / 'authored_painter.cpp',
                *(engine / f'{name}.cpp' for name in ('vulkan_scene', 'material_pipeline', 'texture_resource_manager',
                                                     'vulkan_effect', 'scene_renderer', 'hse_geometry'))]
     cxx = os.environ.get('CXX', 'clang++')
@@ -34,37 +34,24 @@ def main():
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'native-hw-z'
     wraps = ('at1HalEncoderBeginRenderPass', 'at1HalSubmit')
+    if field: wraps += ('at1HalEncoderCopyTextureToTexture', 'at1HalDeviceCreateDescriptorSet')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
                     '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'), PS2_GPU_BACKEND='vulkan',
                AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0', PS2_DECODE_CACHE='0')
     if field:
-        for material in ('textured', 'varied'):
-            results = []
-            for route in ('serial', 'snapshot', 'direct'):
-                image = out / f'{material}-{route}'
-                settings = {'AT1_FIELD_SNAPSHOT_SERIAL_QA': '1'} if route == 'serial' else {}
-                if route == 'snapshot':
-                    settings['AT1_FIELD_SNAPSHOT_RESOLVE_QA'] = '1'
-                result = subprocess.run([binary, image, route, material], env=env | settings,
+        for material in ('textured', 'varied', 'sparse'):
+            images = []
+            for ordering in ('grouped', 'separate'):
+                image = out / f'{material}-{ordering}'
+                result = subprocess.run([binary, image, ordering, material], env=env,
                                         capture_output=True, text=True, timeout=120)
                 if result.returncode or 'Validation Error' in result.stderr or '[gpu] graphics API: Vulkan' not in result.stdout + result.stderr:
-                    raise RuntimeError(f'{material} {route} exit {result.returncode}\n{result.stdout}{result.stderr}')
+                    raise RuntimeError(f'{material}/{ordering} exit {result.returncode}\n{result.stdout}{result.stderr}')
                 print(result.stdout, end='', flush=True)
-                results.append(image.read_bytes())
-            assert all(result == results[0] for result in results[1:]), f'{material}: RGBA8/R32Uint/Depth32Float must match bitwise'
-        sparse = []
-        for route in ('serial', 'snapshot'):
-            image = out / f'sparse-{route}'
-            result = subprocess.run([binary, image, route, 'sparse'],
-                                    env=env | {'AT1_NATIVE_SNAPSHOT_COMPARE_QA': '1'},
-                                    capture_output=True, text=True, timeout=120)
-            if result.returncode or 'Validation Error' in result.stderr or '[gpu] graphics API: Vulkan' not in result.stdout + result.stderr:
-                raise RuntimeError(f'sparse {route} exit {result.returncode}\n{result.stdout}{result.stderr}')
-            print(result.stdout, end='', flush=True)
-            sparse.append(image.read_bytes())
-        assert sparse[0] == sparse[1], 'sparse frontier RGBA8/R32Uint/Depth32Float must match bitwise'
+                images.append(image.read_bytes())
+            assert images[0] == images[1], f'{material}: command frontiers changed RGBA8/R32Uint/Depth32Float'
         return
     for seed in ('24-bit', 'saturated'):
         results = []

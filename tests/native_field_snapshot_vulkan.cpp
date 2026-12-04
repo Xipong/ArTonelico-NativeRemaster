@@ -3,6 +3,26 @@
 #define AT1_NATIVE_AFAIL_HELPERS
 #include "native_afail_vulkan.cpp"
 #include "ps2/at1_tail_trace.hpp"
+#include "render/gpu/hwdraw.cpp"
+
+namespace {
+bool watch_field_sample{};
+unsigned field_snapshot_copies{},field_descriptor_allocations{};
+}
+extern "C" void __real_at1HalEncoderCopyTextureToTexture(At1HalEncoder,const At1HalTexelCopyTextureInfo *,const At1HalTexelCopyTextureInfo *,const At1HalExtent3D *);
+extern "C" void __wrap_at1HalEncoderCopyTextureToTexture(At1HalEncoder encoder,const At1HalTexelCopyTextureInfo *source,const At1HalTexelCopyTextureInfo *destination,const At1HalExtent3D *extent) {
+    const auto &scratch=ps2::renderer::gpu::hw::live::LV.replay_scratch;
+    if(watch_field_sample && ((scratch.shadow && destination->texture==scratch.shadow->texture) ||
+       (scratch.planes && destination->texture==scratch.planes->depth_owner->snapshot)))++field_snapshot_copies;
+    __real_at1HalEncoderCopyTextureToTexture(encoder,source,destination,extent);
+}
+extern "C" At1HalDescriptorSet __real_at1HalDeviceCreateDescriptorSet(At1HalDevice,const At1HalDescriptorSetDescriptor *);
+extern "C" At1HalDescriptorSet __wrap_at1HalDeviceCreateDescriptorSet(At1HalDevice device,const At1HalDescriptorSetDescriptor *descriptor) {
+    const auto &programs=ps2::renderer::gpu::hw::g_gpu;
+    if(watch_field_sample && (descriptor->layout==programs.field_layout ||
+       descriptor->layout==programs.field_read_layout))++field_descriptor_allocations;
+    return __real_at1HalDeviceCreateDescriptorSet(device,descriptor);
+}
 
 namespace ps2::renderer::gpu {
 namespace {
@@ -17,6 +37,7 @@ Ink ink(unsigned i) {
 
 void run_field(const char *output,std::string_view route,bool sparse,bool varied) {
     need(init(Mode::primary) && g_scale==1 && g_pc_scene,"headless field initialization");
+    hw::scene_motion_capture(true);
     hw::scene_extent(w,h,w,h);
     seed_native_planes(PSMCT24,PSMZ16S,[](unsigned){return initial_raw_z;});
     auto state0=state(0,PSMCT24);
@@ -85,7 +106,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             }
             // Distinct timeline frontiers produce the independent serial
             // control. Co-located frontiers can combine exact shared edges.
-            queue_vertices(draw_state,v,route=="serial" ? i+2 : 2);
+            queue_vertices(draw_state,v,route=="separate" ? i+2 : 2);
         }
     } else for (unsigned i=0;i<n;++i) {
         c.clamp=i&1 ? 6 : 5;
@@ -100,13 +121,26 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             v[j].z=s.z+(j==1 ? 16 : 0); v[j].u=v[j].v=8; v[j].q=1;
             v[j].r=s.r; v[j].g=s.g; v[j].b=s.b; v[j].a=s.a; v[j].f=255;
         }
-        queue_vertices(draw_state,v,2,textured(i)?image:owned_image::TextureLease{});
+        queue_vertices(draw_state,v,route=="separate" ? i+2 : 2,textured(i)?image:owned_image::TextureLease{});
     }
     hw::scene_prepare();
     ps2::tail_trace::source_frame=1;
     auto enc=at1HalBeginEncoding(g_device);
     hw::scene_encode(enc,1,nullptr);
+    namespace live=hw::live;
+    auto &source=*live::SC.gen;
+    live::LOp opening{};
+    opening.g=&source;opening.after=1;opening.picture=1;opening.picture_layout=700;
+    opening.motion_epoch=live::LV.motion_epoch;
+    source.motion_clean_color=source.depth_owner->motion_clean_z={opening.motion_epoch,opening.picture_layout};
+    live::motion_prefix_before_draw(enc,opening,true);
+    need(source.motion && source.motion->native && source.motion->native->seed,"capture field prefix before its first draw");
+    for(auto &op:live::LV.ops)if(op.after>1) {
+        op.picture=opening.picture;op.picture_layout=opening.picture_layout;op.motion_epoch=opening.motion_epoch;
+    }
     hw::scene_encode(enc,~0u,nullptr);
+    need(source.motion && source.motion->native,"retain the ordered field tape");
+    const auto retained=std::move(source.motion->native);
     constexpr std::size_t bytes=w*h*sizeof(unsigned);
     auto buf=make_buffer(bytes*plane_count,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
     copy_native_planes(enc,buf);
@@ -150,10 +184,45 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             }
         }
     }
+    if(!sparse) {
+        auto replay=live::make_gen(w,h,w,h);
+        const auto target=::at1::vulkan_scene::HeldSceneTarget::retain({700,w,h},701,replay->color,replay->depth,0xffffffu);
+        need(bool(target),"retain field replay destination");
+        auto preparation=at1HalBeginEncoding(g_device);
+        need(retained->prepare_pair(*retained,preparation),"prepare immutable field replay");
+        need(retained->geometry && !retained->geometry->fields.empty(),"retained field must use the native gather/compute fold");
+        auto prepared=at1HalEncoderFinish(preparation);
+        at1HalSubmit(g_device,1,&prepared);
+        at1HalCommandBufferRelease(prepared);at1HalEncoderRelease(preparation);
+        for(unsigned quarter=1;quarter<=3;++quarter) {
+            auto sample=at1HalBeginEncoding(g_device);
+            field_snapshot_copies=field_descriptor_allocations=0;watch_field_sample=true;
+            need(retained->record_sample(*retained,{quarter,4},sample,*target),"record native field sample");
+            watch_field_sample=false;
+            need(!field_snapshot_copies,"retained field copied live color or depth into a snapshot");
+            if(quarter>1)need(!field_descriptor_allocations,"retained field reallocated immutable field descriptors");
+            const auto buffer=make_buffer(sizeof actual,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
+            const std::array textures{target->color(),live::LV.replay_scratch.planes->depth_owner->integer,target->depth()};
+            for(unsigned plane=0;plane<textures.size();++plane) {
+                auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=textures[plane];
+                auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=buffer;
+                dst.layout.offset=plane*bytes;dst.layout.bytesPerRow=w*4;dst.layout.rowsPerImage=h;
+                const At1HalExtent3D extent{w,h,1};at1HalEncoderCopyTextureToBuffer(sample,&src,&dst,&extent);
+            }
+            live::flush_world_parameters();
+            auto command=at1HalEncoderFinish(sample);at1HalSubmit(g_device,1,&command);
+            at1HalCommandBufferRelease(command);at1HalEncoderRelease(sample);
+            std::array<unsigned,3*w*h> sampled{};
+            need(read_replay_buffer(buffer,sizeof sampled,sampled.data()),"read native field sample");
+            at1HalBufferRelease(buffer);
+            need(sampled==actual,"retained field changed exact RGBA8/R32Uint/Depth32Float");
+        }
+        std::cout<<"PASS retained field: three sampled phases share the native compute fold with no snapshot copies or repeated field descriptor allocation.\n";
+    }
     std::ofstream file(output,std::ios::binary);
     file.write(reinterpret_cast<const char *>(actual.data()),sizeof actual); file.close();
-    need(bool(file),"field A/B output");
-    std::cout<<"PASS native field "<<(sparse ? "sparse disjoint snapshot frontier" :
+    need(bool(file),"field independent plane output");
+    std::cout<<"PASS native field "<<(sparse ? "sparse disjoint draw bounds" :
         varied ? "variable AREF and source shading" : "owned indexed source")
         <<": RGBA8, R32Uint and Depth32Float output; route="<<route<<'\n';
 }
@@ -161,7 +230,9 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
 }
 
 int main(int argc,char **argv) try {
-    if (argc!=4) throw std::runtime_error("usage: native-field OUTPUT serial|snapshot|direct textured|sparse|varied");
+    struct RendererLifetime { ~RendererLifetime() { ps2::renderer::gpu::shutdown(); } } renderer_lifetime;
+    if (argc!=4) throw std::runtime_error("usage: native-field OUTPUT grouped|separate textured|sparse|varied");
+    if(std::string_view(argv[2])!="grouped" && std::string_view(argv[2])!="separate")throw std::runtime_error("invalid command ordering");
     ps2::renderer::gpu::run_field(argv[1],argv[2],std::string_view(argv[3])=="sparse",std::string_view(argv[3])=="varied");
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }
