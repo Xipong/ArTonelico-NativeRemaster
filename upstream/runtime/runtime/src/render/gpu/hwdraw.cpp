@@ -1388,11 +1388,6 @@ bool build_layouts(Context &c) {
 
 } // namespace
 
-bool try_motion_allocation(const std::function<bool()> &allocate) {
-    if (!g_gpu.ctx) return false;
-    return allocate();
-}
-
 namespace live {
 struct SurfaceLayout {
     std::uint64_t color_resource{},depth_resource{};
@@ -1943,8 +1938,8 @@ struct OwnedScene final : ::at1::wgpu_scene::VisualScene {
             unsigned pixel_bytes() const { return 4*(1u+exact()+depth()); }
         };
         unsigned pixel_bytes() const { return 4*(bool(color)+bool(exact)+bool(depth)); }
-        // The caller owns a fresh or uniquely reusable slot. Stage allocations
-        // before changing its kind so a refused capture leaves it reusable.
+        // A feedback consumer owns a fresh or uniquely reusable slot. Allocate
+        // all required planes before replacing the previous resource backing.
         bool prepare(At1HalDevice device,At1HalExtent3D extent,PlanePlan plan) {
             using Texture=std::unique_ptr<std::remove_pointer_t<At1HalTexture>,decltype(&at1HalTextureRelease)>;
             auto desc=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
@@ -1956,14 +1951,12 @@ struct OwnedScene final : ::at1::wgpu_scene::VisualScene {
             };
             const bool copy_exact=plan.exact(),copy_depth=plan.depth();
             Texture next_color(nullptr,at1HalTextureRelease),next_exact(nullptr,at1HalTextureRelease),next_depth(nullptr,at1HalTextureRelease);
-            if ((!color || (copy_exact && !exact) || (copy_depth && !depth)) &&
-                !try_motion_allocation([&] {
-                    next_color=allocate(!color,At1HalTextureFormat_RGBA8Unorm);
-                    next_exact=allocate(copy_exact && !exact,At1HalTextureFormat_R32Uint);
-                    next_depth=allocate(copy_depth && !depth,At1HalTextureFormat_Depth32Float);
-                    return (color || next_color) && (!copy_exact || exact || next_exact) &&
-                        (!copy_depth || depth || next_depth);
-                })) return false;
+            next_color=allocate(!color,At1HalTextureFormat_RGBA8Unorm);
+            next_exact=allocate(copy_exact && !exact,At1HalTextureFormat_R32Uint);
+            next_depth=allocate(copy_depth && !depth,At1HalTextureFormat_Depth32Float);
+            if(!(color || next_color) || (copy_exact && !(exact || next_exact)) ||
+               (copy_depth && !(depth || next_depth)))
+                throw std::runtime_error("Cannot allocate native feedback resource planes");
             if(next_color) color=next_color.release();
             if(next_exact) exact=next_exact.release();
             if(next_depth) depth=next_depth.release();
@@ -2977,7 +2970,7 @@ void motion_mark_written(const LOp &op) noexcept {
 }
 
 template<class BeforeCopy=decltype([] {})>
-void motion_prefix_before_draw(At1HalEncoder enc,const LOp &op,bool spare,BeforeCopy before_copy={}) noexcept try {
+void motion_prefix_before_draw(At1HalEncoder enc,const LOp &op,bool spare,BeforeCopy before_copy={}) {
     auto &g=*op.g;
     const MotionPrefixStamp prefix{op.motion_epoch,op.picture_layout};
     const bool clean_color=g.motion_clean_color==prefix;
@@ -3013,13 +3006,8 @@ void motion_prefix_before_draw(At1HalEncoder enc,const LOp &op,bool spare,Before
     }
     motion_begin_native(g,op);
     before_copy();
-    if (!motion_snapshot_seed(enc,g)) { g.motion.reset(); g.motion_refusal="ordered-prefix-resource-budget"; }
+    if (!motion_snapshot_seed(enc,g)) throw std::runtime_error("Cannot retain native feedback resource prefix");
     note(g.motion ? "copied-before-first-owner" : g.motion_refusal);
-} catch (const std::bad_alloc &) {
-    op.g->motion.reset();
-    op.g->motion_refusal="ordered-prefix-allocation";
-    if (LV.motion_audit && !op.g->motion_prefix_audit.frontier)
-        op.g->motion_prefix_audit.frontier=op.g->motion_refusal;
 }
 
 bool motion_draw_identity(const auto &draw) noexcept {
@@ -10898,14 +10886,11 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             prepare_raster();
             LV.encoded_work=true;
             close();
-            if (op.kind==LOp::SourceCopy && op.g->motion && op.g->motion->native) try {
+            if (op.kind==LOp::SourceCopy && op.g->motion && op.g->motion->native) {
                 auto &t=*op.g->motion->native;
-                if (t.actions.size()>=2048) op.g->motion.reset();
-                else {
-                    t.actions.emplace_back(OwnedScene::Copy::source);
-                    t.has_source_copy=true;
-                }
-            } catch (const std::bad_alloc &) { op.g->motion.reset(); }
+                t.actions.emplace_back(OwnedScene::Copy::source);
+                t.has_source_copy=true;
+            }
             namespace batch = scene_snapshot_batch;
             const auto rect=[](const LOp &copy) {
                 return batch::Rect{copy.rect[0],copy.rect[1],copy.rect[2],copy.rect[3]};
