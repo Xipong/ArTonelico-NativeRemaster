@@ -66,7 +66,7 @@ def movie_source(tmp_path_factory):
         '-I'+str(ROOT/'upstream/runtime/engine/include'),
         '-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'native'),
         '-I'+str(ROOT/'upstream/runtime/runtime/src/render/gpu'),'-I'+str(out),
-        str(Path(__file__).with_name('native_movie_images.cpp')),str(ROOT/'native/at1_widescreen.cpp'),'-o',str(binary)],
+        str(Path(__file__).with_name('native_movie_images.cpp')),str(ROOT/'native/at1_widescreen.cpp'),str(ROOT/'native/at1_fastboot.cpp'),'-o',str(binary)],
         capture_output=True,text=True,timeout=120)
     assert result.returncode==0,result.stdout+result.stderr
     return binary,elf

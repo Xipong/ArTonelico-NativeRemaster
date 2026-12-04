@@ -145,10 +145,10 @@ public:
         return found != movies_.end() && found->record == record ? &*found : nullptr;
     } catch (const std::exception &) { return nullptr; }
 
-    const subtitles::Movie *find(const Frame &frame) const noexcept {
-        if (frame.source_picture == subtitles::no_picture) return nullptr;
-        const auto *movie=bound(frame.record);
-        return movie && frame.source_rate==movie->rate && frame.source_picture<movie->frames ? movie : nullptr;
+    const subtitles::Movie *find(unsigned record, unsigned picture, unsigned rate) const noexcept {
+        if (picture == subtitles::no_picture) return nullptr;
+        const auto *movie=bound(record);
+        return movie && rate==movie->rate && picture<movie->frames ? movie : nullptr;
     }
 };
 

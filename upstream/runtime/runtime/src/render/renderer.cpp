@@ -1348,13 +1348,8 @@ void reset() {
 }
 
 namespace at1_fmv {
-void decorate_native_frame(Frame &frame) {
-    const auto *retail=retail_movie(frame.record);
-    if (!retail) return;
-    frame.subtitle_track=subtitle_source().find(frame);
-    if (frame.subtitle_track)
-        subtitles::apply(*frame.subtitle_track,frame.record,frame.source_picture,frame.source_rate,
-            retail->geometry.decoded_width(),retail->geometry.decoded_height(),frame.pixels,retail->card_outline);
+const subtitles::Movie *active_subtitles(unsigned record, unsigned picture, unsigned rate) noexcept {
+    return subtitle_source().find(record,picture,rate);
 }
 void prepare_subtitle_source() noexcept {
     try {

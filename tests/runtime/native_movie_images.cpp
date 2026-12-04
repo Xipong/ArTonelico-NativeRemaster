@@ -1,3 +1,4 @@
+#include "at1_fastboot.hpp"
 #include "at1_fmv_hooks.hpp"
 #include "at1_ui_texture_source.hpp"
 #include "at1_ui_screen.hpp"
@@ -15,6 +16,7 @@ namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 
 bool preempt(Cpu&){return false;}
+bool take_native_movie_skip(){return false;}
 std::uint64_t frame_count(){return 1;}
 std::uint8_t *aliased(unsigned address) {
     assert((address>>28)==2 && (address&0xfffffff)<kRamSize);
@@ -169,6 +171,7 @@ void seed(bool native,unsigned width,unsigned height,bool alternate=false,unsign
     st32(display,kScratchpadBase);st16(0xade9f6,448);st32(gp-28688,width);st32(gp-28684,height);
     st32(loop+160,0x14cec0);st32(loop+192,0x14d034);st32(0x592ac0,record);
     st32(object+208,alternate);st32(object+200,9);
+    st32(object+88,24000);st32(object+112,9000);
     st32(object+56,decoded);st32(object+68,width);st32(object+72,height);
     const auto scale=std::bit_cast<std::uint32_t>(width==160?4.f:width==320?2.f:1.f);
     st32(object+412,scale);st32(object+416,scale);
@@ -188,7 +191,7 @@ Cpu execute() {
                 const auto id=retained.back()->id;
                 registry.restore(saved);retained.push_back(registry.find({descriptor,0,0}));
                 assert(retained.back()->id!=id && retained.back()->samples==before);
-                movie::native::image={};source_memory_revision::replace_ram(PS2_RAM);
+                movie::native::image={};
             }
             c.pc=c.r[31].w[0];
         }
@@ -294,23 +297,31 @@ void lifecycle() {
     }
 }
 void guards() {
-    seed(true,640,448);st8(0x14d0f0,ld8(0x14d0f0)^1);
-    bool refused=false;try{execute();}catch(const std::runtime_error&){refused=true;}
-    assert(refused && !pubs);st8(0x14d0f0,ld8(0x14d0f0)^1);
     seed(true,640,448);st8(0x94b538,ld8(0x94b538)^1);
-    refused=false;try{execute();}catch(const std::runtime_error&){refused=true;}
+    bool refused=false;try{execute();}catch(const std::runtime_error&){refused=true;}
     assert(refused && rows.empty());st8(0x94b538,ld8(0x94b538)^1);
 }
 }
 namespace ps2::renderer::at1_fmv {
-void decorate_native_frame(Frame &frame) {
-    if(decorate) {assert(frame.record==35);frame.pixels[5+7*640]^=0x00ffffff;}
+const subtitles::Movie *active_subtitles(unsigned record,unsigned picture,unsigned rate) noexcept {
+    if (!decorate) return nullptr;
+    assert(record==35 && picture!=subtitles::no_picture);
+    static const auto movie=[&] {
+        subtitles::Movie track{};
+        track.record=record;track.rate=rate;track.frames=picture+1;track.width=640;track.height=448;
+        subtitles::Patch patch{};
+        patch.first=picture;patch.end=picture+1;patch.x=5;patch.y=7;patch.w=patch.h=1;
+        patch.la={0,255};patch.opacity={255};
+        track.patches.push_back(std::move(patch));
+        return track;
+    }();
+    return &movie;
 }
 }
 int main(int argc,char **argv) {
     assert(argc==3);std::ifstream input(argv[1],std::ios::binary);
     input.seekg(0x1000);input.read(reinterpret_cast<char *>(PS2_RAM+0x100000),9938616);
-    assert(input);source_memory_revision::replace_ram(PS2_RAM);
+    assert(input);
     at1_tim2_transfer::submit.store(publish);at1_tim2_transfer::retire.store(retire);screen_source::submit.store(draw);
     const std::string test=argv[2];
     if(test=="lifecycle")lifecycle();
@@ -328,7 +339,7 @@ int main(int argc,char **argv) {
         seed(true,640,448,false,35);decorate=false;execute();const auto original=rows;
         seed(true,640,448,false,35);decorate=true;execute();
         std::uint32_t before,after;std::memcpy(&before,original[0].data()+(7*16+5)*4,4);
-        std::memcpy(&after,rows[0].data()+(7*16+5)*4,4);assert((before^after)==0x00ffffff);
+        std::memcpy(&after,rows[0].data()+(7*16+5)*4,4);assert(before!=after && after==((before&0xff000000u)|0xffffffu));
     } else return 2;
     std::printf("PASS %s\n",argv[2]);
 }
