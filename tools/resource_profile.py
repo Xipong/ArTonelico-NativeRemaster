@@ -61,7 +61,7 @@ RESOURCE_PROJECT_ADAPTERS = (
     'native/at1_battle_targets.hpp', 'native/at1_battle_targets_source.hpp',
     'native/at1_battle_initiative.hpp', 'native/at1_battle_initiative_source.hpp',
     'native/at1_battle_admission.hpp', 'native/at1_battle_admission_source.hpp',
-    'native/at1_surface_resources.hpp', 'native/at1_hse_owner_epoch.hpp', 'native/at1_model_sha256.hpp',
+    'native/at1_surface_resources.hpp', 'native/at1_hse_owner_epoch.hpp', 'native/at1_sha256.hpp',
 )
 RESOURCE_RUNTIME_ADAPTERS = ('upstream/runtime/runtime/include/at1_scene_source.hpp',
                              'upstream/runtime/runtime/include/at1_field_rooms.hpp',

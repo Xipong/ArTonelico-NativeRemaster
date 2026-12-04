@@ -1,7 +1,7 @@
 // Production resolver, DDS parser and immutable source ownership tests.
 // Synthetic pixels and palettes exercise public Consumer operations.
 #include "at1_hd_textures.hpp"
-#include "at1_model_sha256.hpp"
+#include "at1_sha256.hpp"
 #include "native_image_binding.hpp"
 #include <algorithm>
 #include <bit>
@@ -456,7 +456,7 @@ void localization_aliases(const Path &root) {
     const auto pa=ru/(a+".dds"),pb=ru/(b+".dds");
     save(pa,original);
     auto bc2=original;put(bc2,84,0x33545844);save(pb,bc2);
-    const auto digest=at1::model_resource::detail::sha256({original.data()+128,base});
+    const auto digest=at1::identity::sha256({original.data()+128,base});
     std::string hex;
     for (auto byte:digest) {hex+="0123456789abcdef"[byte>>4];hex+="0123456789abcdef"[byte&15];}
     const auto profile=Path(pb.string()+".at1style");
@@ -519,7 +519,7 @@ void payload_layers(const Path &root, bool background) {
     save(f.ru/(f.ka+".dds"),original);
     save(f.fix/(f.kb+".dds"),correction);
     save(f.hd/(f.kc+".dds"),original);
-    const auto digest=at1::model_resource::detail::sha256({correction.data()+128,base});
+    const auto digest=at1::identity::sha256({correction.data()+128,base});
     std::string hex;
     for (auto byte:digest) {hex+="0123456789abcdef"[byte>>4];hex+="0123456789abcdef"[byte&15];}
     const auto style="AT1STYLE1 "+f.kb+" 128 32 2 "+hex+" painted2d\n";

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "at1_model_sha256.hpp"
+#include "at1_sha256.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -68,10 +68,10 @@ public:
         std::vector<std::uint8_t> catalog(records_size + names_size);
         read_file_(boot, 0x2e7d88, reinterpret_cast<char *>(catalog.data()), records_size);
         read_file_(boot, 0x7fd408, reinterpret_cast<char *>(catalog.data() + records_size), names_size);
-        constexpr ::at1::model_resource::detail::Hash sha{
+        constexpr ::at1::identity::Hash sha{
             0x75,0x69,0x1f,0x7e,0xe1,0x4a,0x3f,0xe1,0xab,0x30,0x86,0x48,0xc0,0x6c,0x85,0xc4,
             0x11,0xec,0xb7,0x17,0x7f,0xa7,0x95,0xd5,0xd4,0x22,0x6e,0x67,0x9e,0x51,0x51,0xb8};
-        if (::at1::model_resource::detail::sha256(catalog) != sha) fail("wrong boot resource catalog");
+        if (::at1::identity::sha256(catalog) != sha) fail("wrong boot resource catalog");
         const auto word = [](const std::uint8_t *p) {
             return std::uint32_t(p[0]) | std::uint32_t(p[1]) << 8 |
                    std::uint32_t(p[2]) << 16 | std::uint32_t(p[3]) << 24;

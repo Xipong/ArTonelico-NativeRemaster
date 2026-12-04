@@ -13,18 +13,12 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_shared_sha256_padding_and_asset_bytes(tmp_path):
     native = ROOT / 'native'
-    mirror = ROOT / 'upstream/runtime/runtime/include'
-    for name in ('at1_sha256.hpp', 'at1_model_sha256.hpp'):
-        assert (native / name).is_file()
-        assert not (mirror / name).exists()
-
     compiler = os.environ.get('CXX') or shutil.which('clang++') or shutil.which('c++')
     if not compiler:
         pytest.skip('C++20 compiler unavailable')
     source = tmp_path / 'hash.cpp'
     source.write_text(r'''
 #include "at1_sha256.hpp"
-#include "at1_model_sha256.hpp"
 #include <cstdio>
 #include <iterator>
 #include <iostream>
@@ -32,7 +26,16 @@ def test_shared_sha256_padding_and_asset_bytes(tmp_path):
 int main() {
     const std::vector<std::uint8_t> bytes(std::istreambuf_iterator<char>{std::cin}, {});
     const auto hash = at1::identity::sha256(bytes);
-    if (hash != at1::model_resource::detail::sha256(bytes)) return 1;
+    for (const unsigned chunk : {1u, 55u, 64u, 65u, 4096u}) {
+        at1::identity::Sha256 stream;
+        std::span<const std::uint8_t> rest(bytes);
+        while (!rest.empty()) {
+            const auto count=std::min<std::size_t>(rest.size(),chunk);
+            stream.update(rest.first(count));
+            rest=rest.subspan(count);
+        }
+        if (hash!=stream.finish()) return 1;
+    }
     for (const auto byte: hash) std::printf("%02x", static_cast<unsigned>(byte));
 }
 ''')

@@ -3,12 +3,12 @@
 #include "at1_authored_hud.hpp"
 #include "at1_game_data_layout.hpp"
 #include "at1_native_lzr.hpp"
-#include "at1_model_sha256.hpp"
+#include "at1_sha256.hpp"
 
 namespace at1::encounter_hud_assets {
 namespace hud = authored_hud;
-using model_resource::detail::sha256;
-using model_resource::detail::Hash;
+using identity::sha256;
+using identity::Hash;
 
 inline constexpr unsigned bank = 24;
 // Retail image table row 0x40f284 resolves to res/TIM/map/AT_ENCOUNT.tm2.

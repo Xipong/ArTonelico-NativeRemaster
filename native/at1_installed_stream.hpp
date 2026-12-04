@@ -1,6 +1,6 @@
 #pragma once
 
-#include "at1_model_sha256.hpp"
+#include "at1_sha256.hpp"
 
 #include <algorithm>
 #include <array>
@@ -96,10 +96,10 @@ public:
             if (size(compatibility) != compatibility_bytes) fail("wrong compatibility size");
             read_file_(compatibility, 0, reinterpret_cast<char *>(metadata.data()), metadata.size());
         }
-        constexpr ::at1::model_resource::detail::Hash sha{
+        constexpr ::at1::identity::Hash sha{
             0x57,0x3d,0x11,0x88,0x8a,0x1e,0x63,0x18,0x57,0x37,0x8a,0x32,0x19,0x02,0x52,0xd8,
             0xd1,0xa4,0x80,0x21,0x98,0x6e,0xdc,0x08,0xf1,0x73,0xc9,0xb3,0x93,0x8b,0xd0,0xb0};
-        if (::at1::model_resource::detail::sha256(metadata) != sha)
+        if (::at1::identity::sha256(metadata) != sha)
             fail("wrong retail compatibility digest");
 
         // The pinned complement begins with the unmodified AFS header. Its

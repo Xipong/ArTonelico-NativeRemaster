@@ -1,5 +1,5 @@
 #include "at1_game_data_layout.hpp"
-#include "at1_model_sha256.hpp"
+#include "at1_sha256.hpp"
 #include "at1_installed_stream.hpp"
 #include "at1_installed_rpk.hpp"
 #include "at1_archive_residency.hpp"
@@ -383,10 +383,10 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
         candidate->logical = decimal(logical);
         // The directory catalog is specific to one admitted SLPS-25604 import.
         // Hash the index bytes already in memory, never a claimed digest field.
-        constexpr ::at1::model_resource::detail::Hash retail_index_sha{
+        constexpr ::at1::identity::Hash retail_index_sha{
             0x39,0x2e,0xca,0x23,0xb0,0x35,0xd0,0xd5,0x9a,0x23,0x0e,0x77,0xfe,0x0a,0x9c,0xbf,
             0xba,0x68,0x53,0x13,0x29,0x3e,0x8b,0xa7,0xca,0x0e,0xdc,0x80,0xf5,0x22,0xbc,0xba};
-        candidate->retail_index = storage.size() == 12989 && ::at1::model_resource::detail::sha256(
+        candidate->retail_index = storage.size() == 12989 && ::at1::identity::sha256(
             {reinterpret_cast<const std::uint8_t *>(storage.data()), storage.size()}) == retail_index_sha;
         check_sha(digest);
         if (!candidate->logical || candidate->logical > max_logical_bytes || candidate->logical % sector_bytes)

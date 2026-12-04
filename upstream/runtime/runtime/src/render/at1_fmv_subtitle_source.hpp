@@ -21,7 +21,7 @@
 #include <windows.h>
 #include <bcrypt.h>
 #else
-#include "at1_model_sha256.hpp"
+#include "at1_sha256.hpp"
 #endif
 
 namespace ps2::renderer::at1_fmv {
@@ -43,20 +43,18 @@ inline subtitles::Hash subtitle_sfd_sha(const disc::Entry &member) {
     } digest;
     if (!algorithm.handle || BCryptCreateHash(algorithm.handle,&digest.handle,nullptr,0,nullptr,0,0) < 0)
         throw std::runtime_error("cannot start CNG SHA-256");
-    auto bytes = std::make_unique_for_overwrite<std::uint8_t[]>(std::min<std::size_t>(member.size,chunk));
 #else
-    // The portable digest takes a contiguous span; the pack parser already
-    // caps each declared source at 128 MiB. I/O uses the same chunks as CNG.
-    auto bytes = std::make_unique_for_overwrite<std::uint8_t[]>(member.size);
+    ::at1::identity::Sha256 digest;
 #endif
+    auto bytes = std::make_unique_for_overwrite<std::uint8_t[]>(std::min<std::size_t>(member.size,chunk));
     for (std::size_t offset=0; offset<member.size;) {
         const auto size = std::min<std::size_t>(member.size-offset,chunk);
-#ifdef _WIN32
         disc::read_native_file(member,offset,bytes.get(),size);
+#ifdef _WIN32
         if (BCryptHashData(digest.handle,bytes.get(),static_cast<ULONG>(size),0) < 0)
             throw std::runtime_error("cannot update CNG SHA-256");
 #else
-        disc::read_native_file(member,offset,bytes.get()+offset,size);
+        digest.update({bytes.get(),size});
 #endif
         offset += size;
     }
@@ -66,7 +64,7 @@ inline subtitles::Hash subtitle_sfd_sha(const disc::Entry &member) {
         throw std::runtime_error("cannot finish CNG SHA-256");
     return result;
 #else
-    return ::at1::model_resource::detail::sha256({bytes.get(),member.size});
+    return digest.finish();
 #endif
 }
 

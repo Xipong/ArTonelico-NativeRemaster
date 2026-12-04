@@ -17,7 +17,7 @@ FILES = tuple(SOURCE + name for name in (
     'at1_hd_textures.cpp', 'at1_hd_textures.hpp', 'at1_hd_xxhash.h', 'at1_dds.hpp', 'at1_dds_file.hpp',
     'replacement_stream.hpp', 'pcsx2_replacement_key.hpp', 'native_image_binding.hpp', 'native_image_resources.hpp'))
 FILES += tuple('native/' + name for name in (
-    'at1_resource_identity.hpp', 'at1_resource_selection.hpp', 'at1_model_sha256.hpp',
+    'at1_resource_identity.hpp', 'at1_resource_selection.hpp',
     'at1_sha256.hpp', 'at1_utf8.hpp'))
 FIXTURE = 'tests/native_hd_cache_admission_bench.cpp'
 FLAGS = ['-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread']
