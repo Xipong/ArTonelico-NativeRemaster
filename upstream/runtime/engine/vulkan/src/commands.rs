@@ -121,6 +121,10 @@ pub(crate) struct PooledEncoder {
     compute: compute::ComputeBindings,
     buffer_barriers: Vec<vk::BufferMemoryBarrier2<'static>>,
     image_barriers: Vec<vk::ImageMemoryBarrier2<'static>>,
+    buffer_releases: Vec<vk::BufferMemoryBarrier2<'static>>,
+    image_releases: Vec<vk::ImageMemoryBarrier2<'static>>,
+    pending_buffers: Vec<vk::BufferMemoryBarrier2<'static>>,
+    pending_images: Vec<vk::ImageMemoryBarrier2<'static>>,
 }
 pub(crate) unsafe fn destroy_pool(pool: &EncoderPool, device: &Device) {
     for native in pool.lock().drain(..) {
@@ -161,6 +165,10 @@ impl Drop for Recorded {
             native.compute.reset();
             native.buffer_barriers.clear();
             native.image_barriers.clear();
+            native.buffer_releases.clear();
+            native.image_releases.clear();
+            native.pending_buffers.clear();
+            native.pending_images.clear();
             self.recycle.lock().push(native);
         }
     }

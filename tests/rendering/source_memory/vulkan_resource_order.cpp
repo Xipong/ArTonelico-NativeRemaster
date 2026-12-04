@@ -302,6 +302,64 @@ static void attachments(Context &c) {
     at1VkBufferRelease(b);std::puts("PASS attachments: render clear, initialized depth contents, released attachment views");
 }
 
+static void reused_scene_targets(Context &c) {
+    // The same storage-capable color and depth targets are loaded in adjacent
+    // passes, read by transfer, then reused in another submission. Record the
+    // consumer first to ensure the recorder never relies on CPU record order.
+    auto color=texture(c,At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_ColorAttachment
+        |At1VkTextureUsage_StorageBinding|At1VkTextureUsage_CopySrc);
+    auto depth=texture(c,At1VkTextureFormat_Depth32Float,At1VkTextureUsage_DepthStencilAttachment
+        |At1VkTextureUsage_CopySrc);
+    auto receipt=c.buffer(4096,At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
+    auto ca=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    ca.view=color; ca.storeOp=At1VkStoreOp_Store;
+    auto da=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    da.view=depth; da.depthStoreOp=At1VkStoreOp_Store;
+    auto pd=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    pd.colorAttachmentCount=1; pd.colorAttachments=&ca; pd.depthStencilAttachment=&da;
+    auto paint=[&](At1VkEncoder e, bool clear) {
+        ca.loadOp=clear?At1VkLoadOp_Clear:At1VkLoadOp_Load;
+        da.depthLoadOp=ca.loadOp;
+        auto pass=at1VkEncoderBeginRenderPass(e,&pd);
+        require(pass,"open reused scene target");
+        at1VkRenderPassEnd(pass);
+    };
+
+    auto consumer=c.encoder();
+    paint(consumer,false);
+    copy_read(c,consumer,color,receipt,0);
+    copy_read(c,consumer,depth,receipt,1024);
+    ca.clearValue={0,1,0,1}; da.depthClearValue=0.75f;
+    paint(consumer,true);
+    paint(consumer,false);
+    copy_read(c,consumer,color,receipt,2048);
+    copy_read(c,consumer,depth,receipt,3072);
+    auto reads=c.finish(consumer);
+
+    auto producer=c.encoder();
+    ca.clearValue={0,0,1,1}; da.depthClearValue=1.0f;
+    paint(producer,true);
+    ca.clearValue={1,0,0,1}; da.depthClearValue=0.25f;
+    paint(producer,true);
+    paint(producer,false);
+    c.submit(c.finish(producer));
+    const auto fence=c.submit(reads);
+    const auto bytes=c.read(receipt,4096,fence);
+    for (unsigned y=0;y<4;++y) for (unsigned x=0;x<4;++x) {
+        const auto offset=y*256+x*4;
+        const std::uint8_t red[]{255,0,0,255}, green[]{0,255,0,255};
+        require(std::memcmp(bytes.data()+offset,red,4)==0 &&
+                std::memcmp(bytes.data()+2048+offset,green,4)==0,
+                "load and readback preserve the correct scene color");
+        float first{},second{};
+        std::memcpy(&first,bytes.data()+1024+offset,4);
+        std::memcpy(&second,bytes.data()+3072+offset,4);
+        require(first==0.25f && second==0.75f,"load and readback preserve the correct scene depth");
+    }
+    at1VkTextureRelease(depth); at1VkTextureRelease(color); at1VkBufferRelease(receipt);
+    std::puts("PASS reused scene targets: adjacent loads, explicit copy, reverse recording order");
+}
+
 static void released_device_recordings(Context &c) {
     for (bool finish : {false, true}) {
         auto dd = AT1_VK_DEVICE_DESCRIPTOR_INIT;
@@ -839,6 +897,7 @@ int main(int argc,char**argv){
         buffers(c);
         upload_reservation(c);
         reader_publication(c);
+        reused_scene_targets(c);
         host_ranges(c);textures(c);upload_pages(c);attachments(c);released_device_recordings(c);error_callback_reentry(c);concurrent_submissions(c);concurrent_completion(c);completion(c);
 #ifdef AT1_TEST_XLIB
         if (x11.display) surface_acquisition(c, x11);
