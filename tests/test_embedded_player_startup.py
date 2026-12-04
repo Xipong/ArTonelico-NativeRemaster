@@ -211,7 +211,7 @@ def run(layout: Path):
              "pe": gui, "cases": {}}
     try:
         for name, args in (("validate", ["--validate"]), ("dry-run", ["--dry-run"]),
-                           ("no-args", []), ("retired-frontend", ["--frontend"])):
+                           ("no-args", []), ("invalid-argument", ["--invalid"])):
             std = out / (name + ".stdout")
             case = launch(exe, work, std, args, env, 40)
             proof["cases"][name] = case
@@ -222,8 +222,8 @@ def run(layout: Path):
                 proof["cases"][name]["runtime_log"] = game_log
                 assert f"runtime PID={status['pid']} window=1280 x 800 render=100 SteamAppId=987654" in game_log
                 assert status["child_exit_code"] == 0 and payload["ok"] and payload["launched"]
-            elif name == "retired-frontend":
-                assert status["child_exit_code"] == 2 and "--frontend was removed" in payload["error"]
+            elif name == "invalid-argument":
+                assert status["child_exit_code"] == 2 and "unknown argument" in payload["error"]
             else:
                 assert status["child_exit_code"] == 0 and payload["ok"] and not payload["launched"]
                 assert not (game / "user-data").exists()

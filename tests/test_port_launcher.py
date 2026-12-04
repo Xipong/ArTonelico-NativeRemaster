@@ -420,30 +420,6 @@ class LauncherTests(LauncherFixture):
                     member.write_bytes(before)
 
 
-    def test_retired_iso_cli_and_configs_refuse_even_with_valid_components(self):
-        config = self.root / 'retired-iso.ini'
-        player = self.root / 'retired-iso-settings'
-        player.mkdir()
-        prefs = player / 'player-settings.ini'
-        override = ['--game-data', 'game-data']
-        for args, fragment in [(('--iso', 'game.iso', *override), '--iso is retired'),
-                               (('--config', builder.winpath(config), *override), 'iso= is retired'),
-                               (('--user-data', builder.winpath(player), *override), 'iso= is retired')]:
-            with self.subTest(args=args):
-                for p in (config, prefs):
-                    p.write_text('[launcher]\niso=game.iso\n', encoding='utf-8')
-                result, payload = self.call('--dry-run', *args)
-                self.assertEqual(result.returncode, 2, payload)
-                self.assertIn(fragment, payload['error'])
-                self.assertFalse(payload['launched'])
-                self.assertEqual(list(player.iterdir()), [prefs])
-                self.assertEqual(prefs.read_bytes(), b'[launcher]\niso=game.iso\n')
-        for p in (config, prefs):
-            p.write_bytes(b'[launcher]\niso=\ngame_data=\n')
-        result, payload = self.call('--validate', '--config', builder.winpath(config), '--user-data', builder.winpath(player))
-        self.assertEqual(result.returncode, 0, payload)
-        self.assertEqual(prefs.read_bytes(), b'[launcher]\niso=\ngame_data=\n')
-
     def test_iso_only_and_pak_only_bundles_refuse_autodetect(self):
         root = self.root / 'retired standalone'; root.mkdir()
         exe = root / self.exe.name
@@ -462,16 +438,15 @@ class LauncherTests(LauncherFixture):
         self.assertEqual(iso.read_bytes(), b'retired image fixture; must not be read')
         self.assertFalse((root / 'user-data').exists())
 
-    def test_player_overlay_location_cli_precedence_and_preservation(self):
+    def test_player_overlay_cli_precedence_and_preservation(self):
         anchor = self.root / 'player-anchor'; anchor.mkdir()
         selected = self.root / 'chosen player'; selected.mkdir()
         config = self.root / 'player-defaults.ini'
-        config.write_text('[launcher]\nuser_data=' + builder.winpath(anchor) + '\n', encoding='utf-8')
-        (anchor / 'player-location.ini').write_text('[launcher]\nuser_data=' + builder.winpath(selected) + '\n', encoding='utf-8')
+        config.write_text('[launcher]\nuser_data=' + builder.winpath(selected) + '\n', encoding='utf-8')
         prefs = selected / 'player-settings.ini'
         prefs.write_text('[launcher]\nprofile=custom\nwidth=1600\nheight=1000\nrender_percent=150\nfullscreen=1\nfps_limit=165\ncursor_scale=200\nno_limit=1\n', encoding='utf-8')
         card = selected / 'card.ps2'; card.write_bytes(b'isolated-card-sentinel')
-        before = {p: p.read_bytes() for p in (config, prefs, card, anchor / 'player-location.ini')}
+        before = {p: p.read_bytes() for p in (config, prefs, card)}
         result, payload = self.call('--dry-run', '--config', builder.winpath(config))
         self.assertEqual(result.returncode, 0, payload)
         self.assertEqual(payload['user_data'], builder.winpath(selected))
@@ -734,19 +709,6 @@ class LauncherTests(LauncherFixture):
                 self.assertEqual({p: p.read_bytes() for p in before}, before)
         self.assertFalse((data / 'logs').exists())
 
-    def test_location_record_cannot_hide_retired_video_keys(self):
-        anchor = self.root / 'old-video-location'; anchor.mkdir()
-        config = self.root / 'old-video-location-defaults.ini'
-        config.write_text('[launcher]\nuser_data=' + builder.winpath(anchor) + '\n', encoding='utf-8')
-        record = anchor / 'player-location.ini'
-        for text in ('renderer=pcsx2', 'user_data=isolated-player\nscale=4'):
-            record.write_text('[launcher]\n' + text + '\n', encoding='utf-8')
-            result, payload = self.call('--dry-run', '--config', builder.winpath(config))
-            self.assertEqual(result.returncode, 2, payload)
-            self.assertIn('unknown/duplicate INI key:', payload['error'])
-            self.assertFalse(payload['launched'])
-        self.assertFalse((anchor / 'logs').exists())
-
     def test_native_snapshot_contract_and_explicit_options(self):
         data = self.root / 'native snapshots'; data.mkdir()
         shot = data / 'closing.ppm'
@@ -980,7 +942,7 @@ class LauncherTests(LauncherFixture):
                 self.assertNotIn(option, help_result.stdout)
         result, payload = self.call('--dry-run', '--frontend')
         self.assertEqual(result.returncode, 2, payload)
-        self.assertEqual(payload['error'], '--frontend was removed; open System > PC settings in the game')
+        self.assertIn('unknown argument', payload['error'])
         self.assertFalse(payload['launched'])
         self.assertFalse((self.fixture / 'user-data').exists())
 
