@@ -71,9 +71,13 @@ bool same_surface(const Snapshot &a,const Snapshot &b) {
     return same_header(a,b) && a.records==b.records && same_rows(a,b) && same_view(a.viewport,b.viewport);
 }
 Bridge::Bridge(std::string_view sha):supported_(sha==retail_sha256) {}
-void Bridge::cancel_actions() { armed_row_=pending_row_=-1; }
+void Bridge::cancel_actions() {
+    armed_row_=pending_row_=-1;
+    armed_.records={};
+    pending_.records={};
+}
 void Bridge::cancel() { cancel_actions(); drawing_=false; }
-void Bridge::bind(Binding b) {if(live_!=b){cancel();live_=b;}}
+void Bridge::bind(Binding b) {if(live_!=b){cancel();staged_.records={};live_=b;}}
 bool Bridge::active(Ram ram) const {LiveList s{};return supported_ && state(ram,live_,s) && s.records.valid();}
 bool Bridge::begin_draw(Binding b,std::uint64_t frame,Viewport v) {
     drawing_=false;seen_.fill(false);draw_failed_=false;staged_.rows={};
