@@ -4,12 +4,15 @@
 #include "iop/kernel.hpp"
 #include "ps2/system.hpp"
 #include "at1_hip_scene.hpp"
-#include <fstream>
 #include "stretch.hpp"
-#include <atomic>
+#include <algorithm>
+#include <array>
 #include <cassert>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <memory>
+#include <vector>
 
 namespace fixture {
 std::uint64_t clock{}, next{};
@@ -69,8 +72,8 @@ void scenario(bool adaptive, const char *path) {
     spu::set_sink([](const std::int16_t *data, std::size_t frames) {
         fixture::pipe->push(data, frames, 0.0);
     });
-    spu::set_native_stream_input([](std::int32_t (*samples)[2],std::size_t count) {
-        for(std::size_t i=0;i<count;++i) {
+    spu::set_native_stream_input([](std::int32_t (*samples)[2], std::size_t count) {
+        for (std::size_t i = 0; i < count; ++i) {
             samples[i][0] = fixture::sample;
             samples[i][1] = -fixture::sample;
         }
@@ -83,29 +86,29 @@ void scenario(bool adaptive, const char *path) {
     feed();
     assert(ps2::save_state(path));
     render(false, adaptive);  // saving preserves playback
-    std::ifstream input(path,std::ios::binary);
-    const std::vector<std::uint8_t> saved{std::istreambuf_iterator<char>(input),{}};
+    std::ifstream input(path, std::ios::binary);
+    const std::vector<std::uint8_t> saved{std::istreambuf_iterator<char>(input), {}};
 
     feed();
-    assert(ps2::load_state(saved.data(),saved.size()));
+    assert(ps2::load_state(saved.data(), saved.size()));
     render(true, adaptive);
     feed(); render(false, adaptive);
 
     feed();
-    const std::uint8_t invalid[]={0,1,2};
-    assert(!ps2::load_state(invalid,sizeof invalid));
+    const std::uint8_t invalid[] = {0, 1, 2};
+    assert(!ps2::load_state(invalid, sizeof invalid));
     render(false, adaptive);  // early refusal leaves queued sound alone
 
     feed();
-    auto partial=saved;
-    partial.erase(partial.end()-11,partial.end()-9);
-    assert(!ps2::load_state(partial.data(),partial.size()));
+    auto partial = saved;
+    partial.erase(partial.end() - 11, partial.end() - 9);
+    assert(!ps2::load_state(partial.data(), partial.size()));
     render(true, adaptive);  // late refusal drops partially restored audio
     feed(); spu::reset(); render(true, adaptive);
     feed(); render(false, adaptive);
 
     feed();
-    assert(ps2::load_state(saved.data(),saved.size()));
+    assert(ps2::load_state(saved.data(), saved.size()));
     feed(-13000);
     render(false, adaptive, true);  // first replacement block has the new polarity
 
@@ -117,9 +120,10 @@ void scenario(bool adaptive, const char *path) {
     spu::set_sink({}); fixture::pipe.reset();
 }
 }
-int main(int argc,char **argv) {
-    assert(argc==2);
+int main(int argc, char **argv) {
+    assert(argc == 2);
     ps2::hip_scene::reset_source(true);
-    scenario(false,argv[1]); scenario(true,argv[1]);
+    scenario(false, argv[1]);
+    scenario(true, argv[1]);
     std::cout << "audio timeline: real PCM, save/refused load preserve, admitted load/reset discard, direct/adaptive PASS\n";
 }
