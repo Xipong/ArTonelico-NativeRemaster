@@ -96,7 +96,7 @@ struct WindowProbe {
             at1VkDeviceCreateDescriptorSet(gpu.device.get(), &binds));
         require(bool(group), "window UI bind group");
         auto target = gpu.texture({width, height, 1}, format,
-            At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_CopySrc);
+            At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc);
         const Owned<At1VkTexture, at1VkTextureRelease> view(
             at1VkTextureAddRef(target.get()));
         const Owned<At1VkEncoder, at1VkEncoderRelease> encoder(at1VkBeginEncoding(gpu.device.get()));

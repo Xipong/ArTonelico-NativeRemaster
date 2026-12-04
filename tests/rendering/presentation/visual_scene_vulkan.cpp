@@ -115,11 +115,11 @@ void target_leases(At1VkDevice device) {
     gpu::VisualTarget::Lease owned,alias,independent;
     {
         const Texture color(device,gpu::Painter::color_format,
-            At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_TextureBinding);
-        const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
+            At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_TextureBinding);
+        const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
         const Texture other_color(device,gpu::Painter::color_format,
-            At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_TextureBinding);
-        const Texture other_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
+            At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_TextureBinding);
+        const Texture other_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
         owned=gpu::VisualTarget::retain(layout,1,color.image,depth.image,0xffffff);
         alias=gpu::VisualTarget::retain(layout,2,color.image,other_depth.image,0xffffff);
         independent=gpu::VisualTarget::retain(layout,3,other_color.image,other_depth.image,0xffffff);
@@ -174,7 +174,7 @@ void repeated_visual_output(At1VkDevice device) {
     };
     using Output=ps2::renderer::gpu::VisualSceneOutput;
     Output output(device,2);
-    Texture source(device,gpu::Painter::color_format,At1VkTextureUsage_RenderAttachment);
+    Texture source(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment);
     auto source_target=gpu::VisualTarget::retain_source({1,width,height},1,source.image,0xffffff);
     output.publish(std::make_shared<TimedClear>(),source_target);
 
@@ -262,10 +262,10 @@ void retail_effect(At1VkDevice device,char **paths) {
         assert(material[i].upload(p.materials(),device,256,256,std::as_bytes(std::span(rgba)),false));
     }
     const Texture field(device,gpu::Painter::color_format,
-                        At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopySrc);
-    const Texture screen(device,gpu::Painter::color_format,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
-    const Texture field_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
+                        At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopySrc);
+    const Texture screen(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
+    const Texture field_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const auto retained=p.create_material(device,field.view,false); assert(retained);
     gpu::EffectRenderer effects; assert(effects.init(device,gpu::NearDepth::large));
     const hse::Trig trig{nullptr,[](void *,float angle) noexcept -> std::optional<hse::SinCos> {

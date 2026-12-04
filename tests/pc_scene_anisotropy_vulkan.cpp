@@ -113,7 +113,7 @@ int main(int argc, char **argv) try {
     td.format = colors[1].format;
     auto previous_depth = at1VkDeviceCreateTexture(d, &td);
     bindings[7].textureView=at1VkTextureAddRef(previous_depth);
-    td.usage = At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_CopySrc;
+    td.usage = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc;
     auto exact_depth = at1VkDeviceCreateTexture(d, &td);
     auto exact_depth_view = at1VkTextureAddRef(exact_depth);
     td.format = colors[0].format;

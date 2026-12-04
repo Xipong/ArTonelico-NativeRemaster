@@ -32,13 +32,14 @@ auto material_sample_target(const MaterialEndpoint &left) {
     const auto layout=prior.layout();
     auto descriptor=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     descriptor.size={layout.width,layout.height,1};
-    descriptor.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_TextureBinding|
+    const auto usage=At1VkTextureUsage_TextureBinding|
         At1VkTextureUsage_CopyDst|At1VkTextureUsage_CopySrc;
     using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
     descriptor.format=::at1::vulkan_scene::Painter::depth_format;
+    descriptor.usage=usage|At1VkTextureUsage_DepthStencilAttachment;
     Texture depth(at1VkDeviceCreateTexture(g_device,&descriptor),at1VkTextureRelease);
     descriptor.format=::at1::vulkan_scene::Painter::color_format;
-    descriptor.usage|=At1VkTextureUsage_StorageBinding;
+    descriptor.usage=usage|At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_StorageBinding;
     Texture color(at1VkDeviceCreateTexture(g_device,&descriptor),at1VkTextureRelease);
     need(color && depth,"allocate material output color and depth");
     auto output=::at1::vulkan_scene::VisualTarget::retain(layout,UINT64_MAX,color.get(),depth.get(),

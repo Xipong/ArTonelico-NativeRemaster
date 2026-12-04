@@ -27,7 +27,7 @@ struct Texture {
         auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
         desc.size={side,side,1}; desc.format=format; desc.usage=usage;
         texture=at1VkDeviceCreateTexture(d,&desc); assert(texture);
-        if (usage&(At1VkTextureUsage_TextureBinding|At1VkTextureUsage_StorageBinding|At1VkTextureUsage_RenderAttachment)) {
+        if (usage&(At1VkTextureUsage_TextureBinding|At1VkTextureUsage_StorageBinding|At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_DepthStencilAttachment)) {
             view=at1VkTextureAddRef(texture); assert(view);
         }
     }
@@ -93,8 +93,8 @@ void exercise_image_ordinals(At1VkDevice device,At1VkDevice queue) {
     gpu::Painter painter;assert(painter.init(device,gpu::NearDepth::large));
     gpu::TextureResourceManager resources(painter.materials(),device);
     gpu::SceneRenderer renderer(device);
-    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
+    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
     const auto tex=std::make_shared<author::RgbaImage>(author::RgbaImage{1,1,{red}});
     const auto wider=std::make_shared<author::RgbaImage>(author::RgbaImage{2,1,{blue,red}});
@@ -140,8 +140,8 @@ void exercise_world_aperture(At1VkDevice device,At1VkDevice queue) {
     assert(renderer.init(device,gpu::NearDepth::large));
     gpu::Painter clear;
     assert(clear.init(device,gpu::NearDepth::large));
-    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
+    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const auto tex=std::make_shared<author::RgbaImage>(author::RgbaImage{1,1,{red}});
     constexpr Pixel black{0,0,0,255};
     for (const auto scale:{1.f,.75f}) for (const bool explicit_clip:{false,true}) {
@@ -168,8 +168,8 @@ void exercise(At1VkDevice device,At1VkDevice queue) {
     gpu::EffectRenderer renderer;
     assert(renderer.init(device,gpu::NearDepth::large));
 
-    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
+    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,0xffffu};
     const auto source=group();
     const auto work=renderer.prepare(source,target,{});
@@ -211,8 +211,8 @@ void exercise_internal_coverage_snapshot(At1VkDevice device,At1VkDevice queue) {
     gpu::Painter clear;
     assert(renderer.init(device,gpu::NearDepth::large));
     assert(clear.init(device,gpu::NearDepth::large));
-    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
+    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
 
     auto source=group();
@@ -259,8 +259,8 @@ void exercise_typed_material(At1VkDevice device,At1VkDevice queue) {
     gpu::Painter clear;
     assert(renderer.init(device,gpu::NearDepth::large));
     assert(clear.init(device,gpu::NearDepth::large));
-    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
+    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
 
     auto source=group();
@@ -338,8 +338,8 @@ void exercise_typed_material(At1VkDevice device,At1VkDevice queue) {
     std::get<author::HseDraw>(resident.passes.front()).transform.origin.x16=64;
     resident.time_ns=tick_ns;
     const auto right=renderer.prepare(resident,target,{0,255,255});assert(right);
-    const Texture sampled_color(device,gpu::Painter::color_format,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
-    const Texture sampled_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
+    const Texture sampled_color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    const Texture sampled_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const gpu::EffectTarget sampled{sampled_color.view,sampled_depth.view,nullptr,side,side,255};
     for(unsigned step=0;step<=4;++step) {
         const auto encoder=at1VkBeginEncoding(device);assert(encoder);
@@ -429,13 +429,13 @@ void exercise_sprite_publication(At1VkDevice device,At1VkDevice queue) {
     assert(renderer.init(device,gpu::NearDepth::large));
     assert(clear.init(device,gpu::NearDepth::large));
     constexpr Pixel black{0,0,0,255},indexed_red{248,0,0,255},indexed_green{0,248,0,255};
-    const auto usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc;
+    const auto usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc;
     const Texture original_color(device,gpu::Painter::color_format,usage);
-    const Texture original_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
+    const Texture original_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const Texture current_color(device,gpu::Painter::color_format,usage);
-    const Texture current_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
+    const Texture current_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const Texture sample_color(device,gpu::Painter::color_format,usage);
-    const Texture sample_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
+    const Texture sample_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const gpu::EffectTarget original{original_color.view,original_depth.view,nullptr,side,side,255};
     const gpu::EffectTarget current{current_color.view,current_depth.view,nullptr,side,side,255};
     const gpu::EffectTarget sample{sample_color.view,sample_depth.view,nullptr,side,side,255};
@@ -513,8 +513,8 @@ void exercise_sprite_identity(At1VkDevice device,At1VkDevice queue) {
     gpu::Painter clear;
     assert(renderer.init(device,gpu::NearDepth::large));
     assert(clear.init(device,gpu::NearDepth::large));
-    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
+    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
     constexpr Pixel black{0,0,0,255},indexed_red{248,0,0,255},indexed_green{0,248,0,255},indexed_blue{0,0,248,255};
     constexpr auto birth=10*tick_ns;
@@ -632,8 +632,8 @@ void exercise_arbitrary_output(At1VkDevice device,At1VkDevice queue) {
     gpu::Painter clear;
     assert(renderer.init(device,gpu::NearDepth::large));
     assert(clear.init(device,gpu::NearDepth::large));
-    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
+    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
     constexpr Pixel black{0,0,0,255},indexed_red{248,0,0,255};
     auto atlas=std::make_shared<at1::hse_source::IndexedImage>();
@@ -682,8 +682,8 @@ void exercise_arbitrary_output(At1VkDevice device,At1VkDevice queue) {
 void exercise_resident_working_set(At1VkDevice device,At1VkDevice queue) {
     gpu::Painter painter;
     assert(painter.init(device,gpu::NearDepth::large));
-    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
+    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     constexpr std::array<gpu::Vertex,6> quad{{{-1,-1,1,0,0,1,1,1,1},{1,-1,1,1,0,1,1,1,1},
         {-1,1,1,0,1,1,1,1,1},{1,-1,1,1,0,1,1,1,1},{1,1,1,1,1,1,1,1,1},{-1,1,1,0,1,1,1,1,1}}};
     auto bd=AT1_VK_BUFFER_DESCRIPTOR_INIT;
@@ -787,8 +787,8 @@ void exercise_indexed_upload(At1VkDevice device,At1VkDevice queue) {
     source.passes={draw};
     gpu::EffectRenderer renderer;
     assert(renderer.init(device,gpu::NearDepth::large));
-    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
+    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
     const auto first=renderer.prepare(source,target,{0,141,73}); assert(first);
     source.images[0].linear=true;
@@ -866,8 +866,8 @@ void exercise_sampler_images(At1VkDevice device,At1VkDevice queue) {
     std::array<std::shared_ptr<gpu::ImageMaterial>,64> unused;
     assert(resources.acquire(pressure,{},unused));
     resources.reset();
-    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
+    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     constexpr std::array<gpu::Vertex,6> quad{{{-1,-1,1,.375f,.5f,1,1,1,1},{1,-1,1,.375f,.5f,1,1,1,1},
         {-1,1,1,.375f,.5f,1,1,1,1},{1,-1,1,.375f,.5f,1,1,1,1},{1,1,1,.375f,.5f,1,1,1,1},{-1,1,1,.375f,.5f,1,1,1,1}}};
     auto bd=AT1_VK_BUFFER_DESCRIPTOR_INIT;bd.size=sizeof(quad);bd.usage=At1VkBufferUsage_Vertex;bd.memory=At1VkMemory_Upload;
@@ -900,9 +900,9 @@ void exercise_recording_batch(At1VkDevice device,At1VkDevice queue) {
     gpu::Painter clear;
     assert(renderer.init(device,gpu::NearDepth::large));
     assert(clear.init(device,gpu::NearDepth::large));
-    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
-    const Texture other_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
+    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_CopySrc);
+    const Texture other_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
     const auto white=std::make_shared<author::RgbaImage>(author::RgbaImage{1,1,{{255,255,255,255}}});
     const auto make_draw=[&](int w,int z,std::array<float,4> tint,bool write,
@@ -1000,8 +1000,8 @@ void exercise_recording_batch(At1VkDevice device,At1VkDevice queue) {
 void exercise_straight_sampling(At1VkDevice device,At1VkDevice queue) {
     gpu::EffectRenderer renderer;
     assert(renderer.init(device,gpu::NearDepth::large));
-    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
+    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
     author::Group native;
     native.surfaces={{{0,0,side,side}}};
@@ -1062,9 +1062,9 @@ void exercise_vertex_stream(At1VkDevice device,At1VkDevice queue) {
     gpu::Painter clear;
     assert(renderer.init(device,gpu::NearDepth::large));
     assert(clear.init(device,gpu::NearDepth::large));
-    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
+    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
     const Texture snapshot(device,gpu::Painter::color_format,At1VkTextureUsage_CopyDst|At1VkTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
+    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
     const auto white=std::make_shared<author::RgbaImage>(author::RgbaImage{1,1,{{255,255,255,255}}});
     auto left=group();

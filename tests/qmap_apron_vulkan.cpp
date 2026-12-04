@@ -1019,9 +1019,9 @@ void complete_motion_regression() {
 
     auto td=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     td.size={w,h,1}; td.format=s::Painter::color_format;
-    td.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst|At1VkTextureUsage_StorageBinding;
+    td.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst|At1VkTextureUsage_StorageBinding;
     const auto out=at1VkDeviceCreateTexture(g_device,&td);
-    td.format=s::Painter::depth_format; td.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
+    td.format=s::Painter::depth_format; td.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
     const auto depth=at1VkDeviceCreateTexture(g_device,&td);
     const auto target=s::VisualTarget::retain(left->target->layout(),UINT64_MAX,out,depth,0xffffff);
     need(bool(target),"independent intermediate target");
@@ -1604,9 +1604,9 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;d.size={w,h,1};
         d.format=fmt;d.usage=usage;return at1VkDeviceCreateTexture(g_device,&d);
     };
-    const auto out=make(scene::Painter::color_format,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_TextureBinding|
+    const auto out=make(scene::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TextureBinding|
         At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst|At1VkTextureUsage_StorageBinding);
-    const auto z=make(scene::Painter::depth_format,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_TextureBinding|
+    const auto z=make(scene::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TextureBinding|
         At1VkTextureUsage_CopyDst);
     const auto target=scene::VisualTarget::retain(left_pose->target->layout(),UINT64_MAX-2,out,z,0xffffff,x_scale);
     need(bool(target),"world Qmap motion output");
@@ -1909,11 +1909,11 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
         auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
         desc.size={w,h,1};desc.mipLevelCount=1;
         desc.format=s::Painter::color_format;
-        desc.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_TextureBinding|
+        desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TextureBinding|
             At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst|At1VkTextureUsage_StorageBinding;
         const auto color=at1VkDeviceCreateTexture(g_device,&desc);
         desc.format=s::Painter::depth_format;
-        desc.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
+        desc.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
         const auto depth=at1VkDeviceCreateTexture(g_device,&desc);
         const auto target=s::VisualTarget::retain(left->target->layout(),UINT64_MAX,color,depth,0xffffff,
                                                      left->target->views().x_scale);
@@ -1983,10 +1983,10 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
     need(pixel(reference,21,14)==(front&0xffffffu),"actor control lacks a nearer occluder");
     auto td=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     td.size={w,h,1};td.format=s::Painter::color_format;
-    td.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst|At1VkTextureUsage_StorageBinding;
+    td.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst|At1VkTextureUsage_StorageBinding;
     const auto out=at1VkDeviceCreateTexture(g_device,&td);
     td.format=s::Painter::depth_format;
-    td.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
+    td.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
     const auto depth=at1VkDeviceCreateTexture(g_device,&td);
     const auto target=s::VisualTarget::retain(left->target->layout(),UINT64_MAX,out,depth,0xffffff,left->target->views().x_scale);
     need(bool(target),"actor midpoint target");

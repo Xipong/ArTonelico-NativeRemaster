@@ -35,7 +35,7 @@ extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder e,const At1
 extern "C" At1VkTexture __real_at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *);
 extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice d,const At1VkTextureDescriptor *desc) {
     const bool rgba=desc->format==At1VkTextureFormat_RGBA8Unorm;
-    const bool color=rgba && (desc->usage&At1VkTextureUsage_RenderAttachment);
+    const bool color=rgba && (desc->usage&At1VkTextureUsage_ColorAttachment);
 
     if (count_seal_work && (desc->format==At1VkTextureFormat_Depth32Float || desc->format==At1VkTextureFormat_R32Uint))
         ++seal_depth_allocations;

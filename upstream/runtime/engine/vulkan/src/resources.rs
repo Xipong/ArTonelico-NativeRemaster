@@ -260,7 +260,7 @@ fn buffer_read_scope(usage: u32, memory: u32) -> BufferState {
 // a second list may load pixels written by the first list in the same submit.
 pub(crate) fn surface_boundary(usage: u32) -> TextureState {
     let mut stage=vk::PipelineStageFlags2::empty();
-    if usage & At1VkTextureUsage_RenderAttachment != 0 {
+    if usage & At1VkTextureUsage_ColorAttachment != 0 {
         stage |= vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT;
     }
     if usage & (At1VkTextureUsage_CopySrc | At1VkTextureUsage_CopyDst) != 0 {
@@ -276,7 +276,7 @@ pub(crate) fn surface_boundary(usage: u32) -> TextureState {
         layout: vk::ImageLayout::PRESENT_SRC_KHR,
     }
 }
-fn image_read_scope(usage: u32, aspects: vk::ImageAspectFlags) -> TextureState {
+fn image_read_scope(usage: u32) -> TextureState {
     let shaders = vk::PipelineStageFlags2::VERTEX_SHADER
         | vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::COMPUTE_SHADER;
     let (stage, access, layout) = if usage & At1VkTextureUsage_StorageBinding != 0 {
@@ -286,14 +286,12 @@ fn image_read_scope(usage: u32, aspects: vk::ImageAspectFlags) -> TextureState {
             } else { vk::AccessFlags2::empty() }, vk::ImageLayout::GENERAL)
     } else if usage & At1VkTextureUsage_TextureBinding != 0 {
         (shaders, vk::AccessFlags2::SHADER_SAMPLED_READ, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-    } else if usage & At1VkTextureUsage_RenderAttachment != 0 {
-        if aspects.intersects(vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL) {
-            (vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
-             vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ, vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
-        } else {
-            (vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_READ,
-             vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-        }
+    } else if usage & At1VkTextureUsage_DepthStencilAttachment != 0 {
+        (vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
+         vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ, vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+    } else if usage & At1VkTextureUsage_ColorAttachment != 0 {
+        (vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_READ,
+         vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
     } else {
         (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_READ,
          vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
@@ -600,13 +598,7 @@ unsafe fn create_texture(
         return Err("texture dimensions/mip levels exceed limits".into());
     }
     let usage = d.usage;
-    let aspects = convert::aspects(format);
-    let depth = aspects.intersects(vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL);
-    let mut vk_usage = vk::ImageUsageFlags::from_raw(usage);
-    if depth && vk_usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT) {
-        vk_usage &= !vk::ImageUsageFlags::COLOR_ATTACHMENT;
-        vk_usage |= vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
-    }
+    let vk_usage = vk::ImageUsageFlags::from_raw(usage);
     if vk_usage.is_empty() {
         return Err("texture has no Vulkan usage".into());
     }
@@ -698,9 +690,9 @@ unsafe fn create_texture(
         format,
         usage,
         view: None,
-        boundary: image_read_scope(usage, aspects),
+        boundary: image_read_scope(usage),
     };
-    if usage & (At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_TextureBinding
+    if usage & (At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_DepthStencilAttachment | At1VkTextureUsage_TextureBinding
         | At1VkTextureUsage_StorageBinding) != 0 {
         let view_type = if texture.layers() == 1 { vk::ImageViewType::TYPE_2D }
                         else { vk::ImageViewType::TYPE_2D_ARRAY };

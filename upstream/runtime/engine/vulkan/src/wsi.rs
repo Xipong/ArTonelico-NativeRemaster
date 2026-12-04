@@ -155,7 +155,7 @@ pub(crate) struct SurfaceFrame {
 
 // The window is an attachment and a capture/copy target. Shader inputs and
 // storage outputs belong to offscreen scene images with stable read layouts.
-const WINDOW_USAGE: u32 = At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_CopySrc | At1VkTextureUsage_CopyDst;
+const WINDOW_USAGE: u32 = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc | At1VkTextureUsage_CopyDst;
 
 impl SurfaceFrame {
     pub fn needs_initial_layout(&self) -> bool { !self.reacquired_present }
@@ -390,7 +390,7 @@ impl SurfaceFrame {
             .level_count(1)
             .layer_count(1);
         let transfer = generation.usage & At1VkTextureUsage_CopyDst != 0;
-        let attachment = generation.usage & At1VkTextureUsage_RenderAttachment != 0;
+        let attachment = generation.usage & At1VkTextureUsage_ColorAttachment != 0;
         let (layout, stage, access) = if transfer {
             (
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
@@ -1821,7 +1821,7 @@ mod tests {
                 width: 32,
                 height: 24,
                 format,
-                usage: At1VkTextureUsage_RenderAttachment,
+                usage: At1VkTextureUsage_ColorAttachment,
                 presentMode: At1VkPresentMode_Fifo,
                 alphaMode: At1VkCompositeAlphaMode_Auto,
                 ..Default::default()
@@ -1886,7 +1886,7 @@ mod tests {
                 assert_ne!(at1VkSubmit(queue, 0, ptr::null()), 0);
                 assert_eq!(at1VkSurfacePresent(surface), At1VkStatus_Success);
                 at1VkTextureRelease(transfer_only);
-                config.usage = At1VkTextureUsage_RenderAttachment;
+                config.usage = At1VkTextureUsage_ColorAttachment;
                 at1VkSurfaceConfigure(surface, &config);
             }
 

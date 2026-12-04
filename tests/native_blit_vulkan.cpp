@@ -123,7 +123,7 @@ struct BlitProbe {
             at1VkDeviceCreateDescriptorSet(device.get(), &group_desc));
         require(bool(group), "blit bind group creation");
 
-        auto target = texture(size, At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_CopySrc);
+        auto target = texture(size, At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc);
         Owned<At1VkTexture, at1VkTextureRelease> target_view(
             at1VkTextureAddRef(target.get()));
         Owned<At1VkEncoder, at1VkEncoderRelease> encoder(at1VkBeginEncoding(device.get()));

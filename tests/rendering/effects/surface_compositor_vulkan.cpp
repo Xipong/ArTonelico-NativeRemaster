@@ -56,10 +56,10 @@ struct Target {
     Target(At1VkDevice device,unsigned w=width,unsigned h=height) : w(w), h(h) {
         auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
         d.size={w,h,1}; d.format=gpu::Painter::color_format;
-        d.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_TextureBinding;
+        d.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_TextureBinding;
         color=at1VkDeviceCreateTexture(device,&d); assert(color);
         d.format=gpu::Painter::depth_format;
-        d.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc;
+        d.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_CopySrc;
         depth=at1VkDeviceCreateTexture(device,&d); assert(depth);
         cv=at1VkTextureAddRef(color); dv=at1VkTextureAddRef(depth); assert(cv && dv);
     }

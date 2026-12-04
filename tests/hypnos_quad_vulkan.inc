@@ -18,8 +18,8 @@ void render_quads(At1VkDevice dev,At1VkDevice queue,std::span<const author::Grou
         auto image=at1VkDeviceCreateTexture(dev,&d); assert(image);
         return image;
     };
-    const auto color=texture(gpu::Painter::color_format,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
-    const auto depth=texture(gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
+    const auto color=texture(gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    const auto depth=texture(gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const auto cview=at1VkTextureAddRef(color),zview=at1VkTextureAddRef(depth);
     assert(cview && zview);
     const gpu::EffectTarget target{cview,zview,nullptr,W,H,65535};

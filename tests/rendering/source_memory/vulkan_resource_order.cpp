@@ -278,8 +278,8 @@ static void textures(Context &c) {
 }
 
 static void attachments(Context &c) {
-    auto color=texture(c,At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
-    auto depth=texture(c,At1VkTextureFormat_Depth32Float,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
+    auto color=texture(c,At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    auto depth=texture(c,At1VkTextureFormat_Depth32Float,At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_CopySrc);
     auto cv=at1VkTextureAddRef(color),dv=at1VkTextureAddRef(depth);
     auto b=c.buffer(3072,At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
     auto e=c.encoder();
@@ -567,7 +567,7 @@ static void surface_acquisition(Context &c, const X11Window &x11) {
     const bool byte_format=config.format==At1VkTextureFormat_RGBA8Unorm ||
         config.format==At1VkTextureFormat_BGRA8Unorm;
     const bool copy_src=byte_format && (caps.usages&At1VkTextureUsage_CopySrc)!=0;
-    config.usage=At1VkTextureUsage_RenderAttachment |
+    config.usage=At1VkTextureUsage_ColorAttachment |
         (copy_src ? At1VkTextureUsage_CopySrc : 0);
     at1VkSurfaceCapabilitiesFreeMembers(caps);
     at1VkSurfaceConfigure(surface,&config);

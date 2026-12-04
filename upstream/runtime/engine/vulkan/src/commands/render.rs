@@ -116,18 +116,18 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
             stencil_readonly: a.stencilReadOnly != 0,
         })
     });
-    let views = colors.iter().flatten().map(|color| color.view)
-        .chain(depth.iter().map(|attachment| attachment.view));
-    let Some(first) = views.clone().next() else {
+    let views = colors.iter().flatten().map(|color| (color.view, At1VkTextureUsage_ColorAttachment))
+        .chain(depth.iter().map(|attachment| (attachment.view, At1VkTextureUsage_DepthStencilAttachment)));
+    let Some((first, _)) = views.clone().next() else {
         render_error(&encoder.device, locked, "Render pass requires an attachment");
         return ptr::null_mut();
     };
     let mut extent = vk::Extent2D { width: first.size.width, height: first.size.height };
-    for (index, view) in views.clone().enumerate() {
+    for (index, (view, usage)) in views.clone().enumerate() {
         if !same_device(&encoder.device, &view.device)
-            || view.usage & At1VkTextureUsage_RenderAttachment == 0
+            || view.usage & usage == 0
             || view.mip_count != 1 || view.layers() != 1
-            || views.clone().skip(index + 1).any(|other| ptr::eq(view, other))
+            || views.clone().skip(index + 1).any(|(other, _)| ptr::eq(view, other))
         {
             render_error(&encoder.device, locked, "Invalid or aliased render attachment");
             return ptr::null_mut();
@@ -141,7 +141,7 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
     if field_samples.as_ref().is_some_and(|b| !same_device(&encoder.device, &b.device)
         || b.usage & At1VkBufferUsage_Storage == 0)
         || ordered_images.iter().flatten().any(|i| !same_device(&encoder.device, &i.device)
-            || i.usage & At1VkTextureUsage_StorageBinding == 0 || views.clone().any(|v| ptr::eq(*i, v)))
+            || i.usage & At1VkTextureUsage_StorageBinding == 0 || views.clone().any(|(v, _)| ptr::eq(*i, v)))
         || ordered_images[0].zip(ordered_images[1]).is_some_and(|(a,b)| ptr::eq(a,b))
     {
         render_error(&encoder.device, locked, "Invalid field or ordered map output");

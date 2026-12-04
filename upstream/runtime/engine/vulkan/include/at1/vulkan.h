@@ -431,7 +431,8 @@ static const At1VkTextureUsage At1VkTextureUsage_TextureBinding = 0x4;
 
 static const At1VkTextureUsage At1VkTextureUsage_StorageBinding = 0x8;
 
-static const At1VkTextureUsage At1VkTextureUsage_RenderAttachment = 0x10;
+static const At1VkTextureUsage At1VkTextureUsage_ColorAttachment = 0x10;
+static const At1VkTextureUsage At1VkTextureUsage_DepthStencilAttachment = 0x20;
 
 typedef void (*At1VkDeviceLostCallback)(At1VkDevice  device, At1VkStringView message, void* userdata1);
 
@@ -691,7 +692,7 @@ typedef struct At1VkSurfaceConfiguration {
     2 AT1_VK_COMMA \
     NULL AT1_VK_COMMA \
     At1VkTextureFormat_Undefined AT1_VK_COMMA \
-    At1VkTextureUsage_RenderAttachment AT1_VK_COMMA \
+    At1VkTextureUsage_ColorAttachment AT1_VK_COMMA \
     0 AT1_VK_COMMA \
     0 AT1_VK_COMMA \
     At1VkCompositeAlphaMode_Auto AT1_VK_COMMA \

@@ -2963,7 +2963,7 @@ void make_depth(Gen &g,bool working_float=true,std::uint64_t trace_source=0) {
     td.mipLevelCount = 1;
     td.format = At1VkTextureFormat_Depth32Float;
     // Retained native seeds can restore this canonical D32 plane directly.
-    td.usage = At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_TextureBinding |
+    td.usage = At1VkTextureUsage_DepthStencilAttachment | At1VkTextureUsage_TextureBinding |
         At1VkTextureUsage_CopySrc | At1VkTextureUsage_CopyDst;
     if (working_float) {
         const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-float-depth" : nullptr,
@@ -2973,7 +2973,7 @@ void make_depth(Gen &g,bool working_float=true,std::uint64_t trace_source=0) {
     g.depth = owner->texture;
     g.depth_owner = std::move(owner);
     td.format = At1VkTextureFormat_R32Uint;
-    td.usage = At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_TextureBinding |
+    td.usage = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_TextureBinding |
         At1VkTextureUsage_StorageBinding | At1VkTextureUsage_CopySrc | At1VkTextureUsage_CopyDst;
     auto &exact = *g.depth_owner;
     {
@@ -3022,7 +3022,7 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
     td.size = {static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), 1};
     td.mipLevelCount = 1;
     td.format = At1VkTextureFormat_RGBA8Unorm;
-    td.usage = At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_StorageBinding | At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopySrc;
+    td.usage = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_StorageBinding | At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopySrc;
     if (logical_w) td.usage |= At1VkTextureUsage_CopyDst;
     const auto create = [&] {
         if (!g->color) {

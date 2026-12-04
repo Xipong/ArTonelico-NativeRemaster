@@ -775,9 +775,9 @@ void split_z16s_seed_fixture() {
         return std::shared_ptr<std::remove_pointer_t<At1VkTexture>>(at1VkDeviceCreateTexture(g_device,&desc),at1VkTextureRelease);
     };
     const auto output_color=texture(At1VkTextureFormat_RGBA8Unorm,
-        At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst|At1VkTextureUsage_TextureBinding);
+        At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst|At1VkTextureUsage_TextureBinding);
     const auto output_depth=texture(At1VkTextureFormat_Depth32Float,
-        At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst);
+        At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst);
     const auto output=Target::retain({layout,w,h},991,output_color.get(),output_depth.get(),0xffffff,source->x_scale);
     const auto scratch=native_replay_scratch(w,h);
     need(bool(output) && scratch,"exclusive replay target");

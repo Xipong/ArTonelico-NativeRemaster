@@ -40,10 +40,11 @@ struct Attachment {
     Attachment(At1VkDevice device, unsigned w, unsigned h) : width(w), height(h) {
         auto desc = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
         desc.size = {w,h,1};
-        desc.usage = At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_CopySrc;
+        desc.usage = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc;
         desc.format = gpu::Painter::color_format;
         color = at1VkDeviceCreateTexture(device,&desc);
         desc.format = gpu::Painter::depth_format;
+        desc.usage = At1VkTextureUsage_DepthStencilAttachment | At1VkTextureUsage_CopySrc;
         depth = at1VkDeviceCreateTexture(device,&desc);
         assert(color && depth);
         cv = at1VkTextureAddRef(color);

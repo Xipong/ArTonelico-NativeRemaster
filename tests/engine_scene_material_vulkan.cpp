@@ -60,8 +60,8 @@ void exercise(At1VkDevice device, At1VkDevice queue, NearDepth near, bool perspe
     };
     upload(back,blue); upload(front,yellow); upload(probe,green);
     assert(subject.upload(painter.materials(),device,texels.size(),1,std::as_bytes(std::span(texels)),false));
-    const Target target(device,scene::Painter::color_format,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
-    const Target depth(device,scene::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
+    const Target target(device,scene::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    const Target depth(device,scene::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const auto z=[near](float near_small) { return near==NearDepth::small ? near_small : 1.f-near_small; };
     std::vector<scene::Vertex> vertices;
     quad(vertices,0,height,z(.75f));

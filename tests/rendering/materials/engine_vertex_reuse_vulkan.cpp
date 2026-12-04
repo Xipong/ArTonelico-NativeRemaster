@@ -44,7 +44,7 @@ struct Texture {
     Texture(At1VkDevice d,At1VkTextureFormat format) {
         auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
         desc.size={width,height,1}; desc.format=format;
-        desc.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc;
+        desc.usage=(format==gpu::Painter::depth_format ? At1VkTextureUsage_DepthStencilAttachment : At1VkTextureUsage_ColorAttachment) | At1VkTextureUsage_CopySrc;
         image=at1VkDeviceCreateTexture(d,&desc); assert(image);
         view=at1VkTextureAddRef(image); assert(view);
     }

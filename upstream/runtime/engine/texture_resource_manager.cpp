@@ -124,13 +124,13 @@ std::unique_ptr<TextureSurface> TextureResourceManager::make_surface(TextureExte
     auto desc = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     desc.size = {size.width,size.height,1};
     desc.format = MaterialPipeline::color_format;
-    desc.usage = At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_TextureBinding;
+    desc.usage = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_TextureBinding;
     surface->color = at1VkDeviceCreateTexture(device_, &desc);
     if (!surface->color) return {};
     surface->sampled = materials_.create_material(device_, surface->color, false);
     if (!surface->sampled) return {};
     desc.format = MaterialPipeline::depth_format;
-    desc.usage = At1VkTextureUsage_RenderAttachment;
+    desc.usage = At1VkTextureUsage_DepthStencilAttachment;
     surface->depth = at1VkDeviceCreateTexture(device_, &desc);
     if (!surface->depth) return {};
     surface->extent = size;

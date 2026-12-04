@@ -119,7 +119,7 @@ std::uint64_t render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
     auto td=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     td.format=g_surface_format;
     td.size={width,height,1};
-    td.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc;
+    td.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc;
     auto target=own<at1VkTextureRelease>(at1VkDeviceCreateTexture(g_device,&td));
     fixture::check(bool(target),"offscreen target");
     auto view=own<at1VkTextureRelease>(at1VkTextureAddRef(target.get()));

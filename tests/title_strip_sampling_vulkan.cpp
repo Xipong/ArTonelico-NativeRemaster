@@ -197,8 +197,8 @@ struct Probe {
         }
         const auto vertex = gpu.buffer(vertices.size() * sizeof(Vertex), At1VkBufferUsage_Vertex, vertices.data());
         const auto color = gpu.texture({width,height,1}, At1VkTextureFormat_RGBA8Unorm,
-            At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_CopySrc);
-        const auto depth = gpu.texture({width,height,1}, At1VkTextureFormat_R32Uint, At1VkTextureUsage_RenderAttachment);
+            At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc);
+        const auto depth = gpu.texture({width,height,1}, At1VkTextureFormat_R32Uint, At1VkTextureUsage_ColorAttachment);
         const View color_view(at1VkTextureAddRef(color.get()));
         const View depth_view(at1VkTextureAddRef(depth.get()));
         const Owned<At1VkEncoder, at1VkEncoderRelease> encoder(at1VkBeginEncoding(gpu.device.get()));

@@ -1439,7 +1439,7 @@ mod tests {
                 size,
                 format: At1VkTextureFormat_RGBA8Unorm,
                 mipLevelCount: 1,
-                usage: At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_CopySrc,
+                usage: At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc,
                 ..Default::default()
             },
         );

@@ -52,12 +52,12 @@ public:
         auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
         desc.size={layout.width,layout.height,1};
         desc.format=::at1::vulkan_scene::Painter::color_format;
-        desc.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopySrc|
+        desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopySrc|
             At1VkTextureUsage_CopyDst|At1VkTextureUsage_StorageBinding;
         using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
         Texture color(at1VkDeviceCreateTexture(device_,&desc),at1VkTextureRelease);
         desc.format=::at1::vulkan_scene::Painter::depth_format;
-        desc.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
+        desc.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
         Texture depth(at1VkDeviceCreateTexture(device_,&desc),at1VkTextureRelease);
         if (!color || !depth) throw std::runtime_error("cannot allocate visual color/depth images");
         auto target=Target::retain(layout,next_generation_,color.get(),depth.get(),views.depth_max,views.x_scale);

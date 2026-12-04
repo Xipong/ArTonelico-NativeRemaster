@@ -1846,7 +1846,7 @@ static bool window_scene_extents_fit(std::uint32_t width, std::uint32_t height, 
 static bool surface_capabilities(At1VkDevice device, At1VkSurfaceCapabilities &caps) {
     const auto status = at1VkSurfaceGetCapabilities(g_surface, device, &caps);
     if (status == At1VkStatus_Success && caps.formatCount && caps.presentModeCount &&
-        (caps.usages & At1VkTextureUsage_RenderAttachment)) return true;
+        (caps.usages & At1VkTextureUsage_ColorAttachment)) return true;
     std::fprintf(stderr, "[gpu] surface incompatible: capabilities status=%d formats=%zu presentModes=%zu usages=%llu\n",
                  int(status), caps.formatCount, caps.presentModeCount, static_cast<unsigned long long>(caps.usages));
     return false;
@@ -3151,7 +3151,7 @@ void configure_surface() {
     At1VkSurfaceConfiguration config = AT1_VK_SURFACE_CONFIGURATION_INIT;
     config.device = g_device;
     config.format = g_surface_format;
-    config.usage = At1VkTextureUsage_RenderAttachment;
+    config.usage = At1VkTextureUsage_ColorAttachment;
     config.width = std::max(g_surface_width, 1u);
     config.height = std::max(g_surface_height, 1u);
     config.presentMode = g_present_mode;

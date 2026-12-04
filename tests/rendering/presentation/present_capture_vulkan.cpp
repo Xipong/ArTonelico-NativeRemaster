@@ -67,7 +67,7 @@ int main(int argc, char **argv) {
             }
         }
         Capture capture, unsupported;
-        unsupported.configure(At1VkTextureUsage_RenderAttachment, format);
+        unsupported.configure(At1VkTextureUsage_ColorAttachment, format);
         require(!unsupported.armed() && !unsupported.extra_usage(), "no-usage guard");
         capture.configure(caps.usages, format);
         std::cout << "surface_usage=" << caps.usages << " format=" << format << std::endl;
@@ -78,7 +78,7 @@ int main(int argc, char **argv) {
         require(at1VkDeviceGetLimits(device, &limits) == At1VkStatus_Success, "device limits");
         auto config = AT1_VK_SURFACE_CONFIGURATION_INIT;
         config.device = device; config.format = format; config.width = width; config.height = height;
-        config.usage = At1VkTextureUsage_RenderAttachment | capture.extra_usage(); config.presentMode = At1VkPresentMode_Fifo;
+        config.usage = At1VkTextureUsage_ColorAttachment | capture.extra_usage(); config.presentMode = At1VkPresentMode_Fifo;
         at1VkSurfaceConfigure(surface, &config);
 
         std::ifstream shader(ps2::os::path(argv[1]), std::ios::binary);
