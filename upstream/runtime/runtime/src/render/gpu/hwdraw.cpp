@@ -749,7 +749,7 @@ void use_gs_source_over(Look &l) {
     l.blend = l.alpha_out = false;
 }
 
-enum class PipelineUse { Draw, Program, Cached };
+enum class PipelineUse { Draw, Collect, Program, Cached };
 
 auto &pipeline_cache(WorldPath path) {
     return path==WorldPath::none ? g_gpu.pipelines : g_gpu.world_pipelines[static_cast<unsigned>(path)];
@@ -765,7 +765,40 @@ struct RasterProgramKey {
     std::uint32_t colors{},streams{};
     bool operator==(const RasterProgramKey &) const = default;
 };
-struct RasterProgram { RasterProgramKey key; At1HalRenderPipeline pipeline{}; };
+// Vulkan consumes descriptors synchronously. A startup request owns every
+// pointed-to value until its compiler lane joins; shader/layout owners remain
+// retained by the scene initialization scope.
+struct RasterProgramSource {
+    At1HalRenderPipelineDescriptor descriptor;
+    At1HalFragmentState fragment;
+    At1HalDepthStencilState depth{};
+    std::array<At1HalColorTargetState,2> colors{};
+    std::array<At1HalBlendState,2> blends{};
+    std::array<At1HalVertexBufferLayout,2> streams{};
+    std::array<std::array<At1HalVertexAttribute,6>,2> attributes{};
+    explicit RasterProgramSource(const At1HalRenderPipelineDescriptor &source)
+        : descriptor(source),fragment(*source.fragment) {
+        assert(fragment.targetCount<=colors.size() && source.vertex.bufferCount<=streams.size());
+        descriptor.fragment=&fragment;fragment.targets=colors.data();
+        for(unsigned i=0;i<fragment.targetCount;++i) {
+            colors[i]=source.fragment->targets[i];
+            if(colors[i].blend) {blends[i]=*colors[i].blend;colors[i].blend=&blends[i];}
+        }
+        if(source.depthStencil) {depth=*source.depthStencil;descriptor.depthStencil=&depth;}
+        descriptor.vertex.buffers=streams.data();
+        for(unsigned i=0;i<source.vertex.bufferCount;++i) {
+            streams[i]=source.vertex.buffers[i];
+            assert(streams[i].attributeCount<=attributes[i].size());
+            std::copy_n(streams[i].attributes,streams[i].attributeCount,attributes[i].begin());
+            streams[i].attributes=attributes[i].data();
+        }
+    }
+};
+struct RasterProgram {
+    RasterProgramKey key;
+    At1HalRenderPipeline pipeline{};
+    std::unique_ptr<RasterProgramSource> source;
+};
 std::vector<RasterProgram> raster_programs;
 using RasterParameters=std::array<std::uint32_t,AT1_HAL_RASTER_PARAMETER_WORDS>;
 
@@ -785,12 +818,18 @@ At1HalRenderPipeline raster_material(At1HalRenderPipelineDescriptor &desc,
     }
     auto found=std::ranges::find(raster_programs,key,&RasterProgram::key);
     if(found==raster_programs.end()) {
+        if(use==PipelineUse::Collect) {
+            raster_programs.push_back({key,nullptr,std::make_unique<RasterProgramSource>(desc)});
+            return nullptr;
+        }
         if(use!=PipelineUse::Program)
             throw std::logic_error("native material has an unprepared program signature");
         const auto program=memlog::new_rpipe(g_gpu.ctx->device,&desc);
         if(!program)throw std::runtime_error("Cannot create required native raster program");
-        raster_programs.push_back({key,program});found=std::prev(raster_programs.end());
+        raster_programs.push_back({key,program,{}});found=std::prev(raster_programs.end());
     }
+    if(use==PipelineUse::Collect)return nullptr;
+    if(!found->pipeline)throw std::logic_error("native material program was not completed before publication");
     At1HalRasterMaterialState state{};
     std::ranges::copy(parameters,state.parameters);
     if(desc.depthStencil) {
@@ -804,11 +843,40 @@ At1HalRenderPipeline raster_material(At1HalRenderPipelineDescriptor &desc,
     return material;
 }
 
+// This executor exists only during initialization. Four independent compiler
+// lanes bound startup memory; a scene is published only after every job joins.
+void compile_raster_programs() {
+    std::vector<RasterProgram *> jobs;
+    for(auto &program:raster_programs)if(program.source)jobs.push_back(&program);
+    if(jobs.empty())return;
+    const auto start=std::chrono::steady_clock::now();
+    std::atomic_size_t next{};
+    const auto compile=[&] {
+        for(auto index=next.fetch_add(1,std::memory_order_relaxed);index<jobs.size();
+            index=next.fetch_add(1,std::memory_order_relaxed)) {
+            auto &job=*jobs[index];
+            job.pipeline=at1HalDeviceCreateRenderPipeline(g_gpu.ctx->device,&job.source->descriptor);
+        }
+    };
+    const auto lanes=std::min(jobs.size(),std::size_t(std::clamp(std::thread::hardware_concurrency(),1u,4u)));
+    {
+        std::vector<std::jthread> workers;
+        for(std::size_t i=1;i<lanes;++i)workers.emplace_back(compile);
+        compile();
+    }
+    for(auto *job:jobs) {
+        if(!job->pipeline)throw std::runtime_error("Cannot create required native raster program");
+        if(g_memlog)memlog::note(memlog::S.rpipe,job->pipeline,0);
+        job->source.reset();
+    }
+    std::fprintf(stderr,"[native-programs] programs=%zu lanes=%zu ms=%.2f\n",jobs.size(),lanes,
+        std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
+}
+
 enum class FieldPipeline { none, gather, color, depth, commit_color, commit_depth };
 At1HalRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_only,
                                   PipelineUse use,
                                   FieldPipeline field = FieldPipeline::none,WorldPath path=WorldPath::none) {
-    Context &c = *g_gpu.ctx;
     const bool world=path!=WorldPath::none;
     At1HalVertexAttribute attrs[6] = {};
     const At1HalVertexFormat formats[6] = {At1HalVertexFormat_Float32x2, At1HalVertexFormat_Float32, At1HalVertexFormat_Float32x4, At1HalVertexFormat_Float32x3, At1HalVertexFormat_Float32, At1HalVertexFormat_Uint32};
@@ -1055,7 +1123,7 @@ At1HalRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     desc.primitive.cullMode=At1HalCullMode_None;desc.primitive.frontFace=At1HalFrontFace_CCW;
     desc.depthStencil=&depth;desc.fragment=&fragment;
     const auto result=raster_material(desc,parameters,use);
-    if(result && use!=PipelineUse::Program)g_gpu.pc_pipelines.emplace(key,result);
+    if(result && use!=PipelineUse::Program && use!=PipelineUse::Collect)g_gpu.pc_pipelines.emplace(key,result);
 
     return result;
 }
@@ -3833,7 +3901,6 @@ static void make_scene_canvas_pipeline(Context &ctx) {
 // Finite shader/attachment signatures, derived from the renderer's semantic
 // states. Material numbers, fades, gates and texture replacements are values.
 static void prepare_scene_pipelines() {
-    const auto start=std::chrono::steady_clock::now();
     raster_programs.reserve(160);
     for(const auto path:{WorldPath::none,WorldPath::field})
     for(const bool sloped:{false,true})for(const bool hardware:{false,true})
@@ -3844,13 +3911,9 @@ static void prepare_scene_pipelines() {
         Look look;look.ok=true;look.native_compose=true;
         look.sloped_depth=sloped;look.hardware_z=hardware;look.storage_depth=storage;
         look.live_exact_depth=exact;look.zwrite=write;look.mask=mask;
-        const auto material=build_pipeline(look,depth,alpha,PipelineUse::Program,FieldPipeline::none,path);
-        if(material)memlog::del_rpipe(material);
+        build_pipeline(look,depth,alpha,PipelineUse::Collect,FieldPipeline::none,path);
     }
-    const auto fork=build_pipeline(fork_alpha_look(),false,false,PipelineUse::Program);
-    if(fork)memlog::del_rpipe(fork);
-    std::fprintf(stderr,"[native-programs] exact=%zu ms=%.2f\n",raster_programs.size(),
-        std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
+    build_pipeline(fork_alpha_look(),false,false,PipelineUse::Collect);
 }
 static void prepare_native_scene_pipelines() {
     if(!g_native_color_state)return;
@@ -3859,8 +3922,7 @@ static void prepare_native_scene_pipelines() {
         if((dual && !g_gpu.pc_dual_source) || (indirect && (!g_gpu.world_indirect || raster_depth)))continue;
         pc_material::Material material;
         pc_material::CoveragePass pass;pass.color_mask=15;pass.dual_source=dual;
-        const auto value=pc_pipeline_for(material,pass,WorldPath::field,false,PipelineUse::Program,indirect,raster_depth);
-        if(value)memlog::del_rpipe(value);
+        pc_pipeline_for(material,pass,WorldPath::field,false,PipelineUse::Collect,indirect,raster_depth);
     }
 }
 
@@ -4060,6 +4122,7 @@ bool scene_init(Context &ctx) {
     // Every shader/attachment program exists before source publication.
     prepare_scene_pipelines();
     prepare_native_scene_pipelines();
+    compile_raster_programs();
     prepare_map_ordered_pipeline(ctx);
     if (field_capture_enabled()) {
         // Screen effects retain their ordered destination fold. Prepare

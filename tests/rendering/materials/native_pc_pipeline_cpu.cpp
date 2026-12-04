@@ -5,6 +5,11 @@
 #include "native_pc_material.hpp"
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cassert>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include <chrono>
 #include <cstdio>
 #include <deque>
@@ -17,7 +22,7 @@
 
 namespace pc_material=ps2::renderer::gpu::hw::pc_material;
 enum class WorldPath {field,model,particle,particle_model,none};
-enum class PipelineUse {Draw,Program,Cached};
+enum class PipelineUse {Draw,Collect,Program,Cached};
 constexpr At1HalStringView sv(const char *text) {return {text,AT1_HAL_STRLEN};}
 bool g_native_color_state=true;
 bool g_memlog{};
@@ -42,6 +47,7 @@ struct Pipeline {
     std::array<std::uint32_t,AT1_HAL_RASTER_PARAMETER_WORDS> parameters{};
 };
 std::deque<Pipeline> programs,materials;
+std::mutex compiler;
 const Pipeline &value(At1HalRenderPipeline handle){return *reinterpret_cast<const Pipeline *>(handle);}
 }
 namespace memlog {
@@ -50,10 +56,14 @@ template<class... T> void note(T...) {}
 At1HalRenderPipeline new_rpipe(At1HalDevice,const At1HalRenderPipelineDescriptor *desc) {
     witness::need(desc && desc->nativeRaster && desc->fragment && desc->fragment->targetCount==1,
         "incomplete native program descriptor");
+    const std::lock_guard lock(witness::compiler);
     witness::programs.emplace_back();
     return reinterpret_cast<At1HalRenderPipeline>(&witness::programs.back());
 }
 void del_rpipe(At1HalRenderPipeline) {}
+}
+extern "C" At1HalRenderPipeline at1HalDeviceCreateRenderPipeline(At1HalDevice device,const At1HalRenderPipelineDescriptor *desc) {
+    return memlog::new_rpipe(device,desc);
 }
 extern "C" At1HalRenderPipeline at1HalCreateRasterMaterial(At1HalRenderPipeline program,
         const At1HalRasterMaterialState *state) {
@@ -80,6 +90,7 @@ int main() try {
     g_gpu.world_pl=reinterpret_cast<At1HalPipelineLayout>(1);
     g_gpu.world_indirect_pl=reinterpret_cast<At1HalPipelineLayout>(2);
     prepare_native_scene_pipelines();
+    compile_raster_programs();
     const auto compiled=witness::programs.size();
     need(compiled>0,"native programs must be realized at initialization");
     Material material;
