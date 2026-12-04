@@ -121,7 +121,7 @@ desktop_input::GeometryReceipt image(const Snapshot &snapshot,int dx=0) {
 }
 bool acknowledge(const Snapshot &snapshot,std::uint64_t frame,
                  const desktop_input::GeometryReceipt &geometry) {
- transport.shown_scene(0,frame,false,geometry);
+ transport.shown_scene(0,frame,{},geometry);
  return session().publish_presented(ram,snapshot,frame,geometry);
 }
 bool completed(std::uint64_t frame) {
@@ -301,7 +301,7 @@ int main(int argc,char **argv){try{
    if(fault==7)wrong->count=2;
    submitted_geometry=std::move(wrong);
   }
-  if(fault!=1)transport.shown_scene(0,10,false,submitted_geometry);
+  if(fault!=1)transport.shown_scene(0,10,{},submitted_geometry);
   check(!session().publish_presented(ram,submitted,10,submitted_geometry)&&!session().presented(),
         "bare/unshown/foreign dialogue receipt admitted input");
   click();check(read()==0,"refused dialogue receipt left a click surface");

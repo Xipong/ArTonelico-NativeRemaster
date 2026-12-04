@@ -13,6 +13,7 @@ void check(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
 struct Fixture {
     std::vector<std::uint8_t> ram=std::vector<std::uint8_t>(32*1024*1024);
     Walk walk;
+    desktop_input::VisualCamera displayed;
     Fixture(){
         put(grid,1|(10u<<16)|(10u<<24));put(grid+12,grid_cells);
         ram[grid_cells]=1;put(grid_cells+4,records);
@@ -42,7 +43,11 @@ struct Fixture {
     bool capture(std::uint64_t f,bool wide=false,bool complete=true){
         ps2::Cpu c{};c.r[29].w[0]=sp-48;c.r[14].w[0]=camera;c.r[15].w[0]=camera+208;
         put(sp-16,draw_done_pc);
-        walk.capture(c,ram,f,5,wide);
+        displayed={};displayed.identity=(std::uint64_t(camera)<<32)|0x1234;
+        displayed.generation=1;displayed.source_sample=f;
+        displayed.x_scale=wide?at1::camera::active_x_scale():1.f;
+        for(unsigned i=0;i<16;++i)displayed.matrix[i]=std::bit_cast<float>(View(ram).u32(camera+960+4*i));
+        walk.capture(c,ram,f,5,wide,nullptr,displayed);
         c.r[29].w[0]=sp;c.r[31].w[0]=draw_done_pc;
         if(complete)walk.draw_done(c,ram,f);
         auto image=walk.collected(ram,f);
@@ -51,10 +56,10 @@ struct Fixture {
         return true;
     }
     bool click(std::uint64_t frame,bool wide=false,std::uint64_t viewport=5,double x=28,double z=42,
-               double scale=.75,std::uint64_t world_left_frame=0,double camera_x=0){
+               double scale=.75,double camera_x=0){
         const double sx=320+512*(x-camera_x)/(z+100),sy=124+25000/(z+100);
         const double shown=wide?320+(sx-320)*scale:sx;
-        return walk.click(ram,frame,viewport,wide,int(shown*65536/640),int(sy*65536/448),world_left_frame);
+        return walk.click(ram,frame,viewport,wide,int(shown*65536/640),int(sy*65536/448),displayed);
     }
 };
 }
@@ -115,14 +120,14 @@ int main(){
         }
         wide.put(camera+1008,Fixture::as_int(persp[12]-105*512));
         wide.ready(65);check(wide.capture(65,true),"wide endpoint camera");
-        check(wide.click(65,true,5,10,20,.75,0,105),"click on the left side beyond the classic chart");
+        check(wide.click(65,true,5,10,20,.75,105),"click on the left side beyond the classic chart");
         c=wide.move();
         check(wide.walk.drive(c,wide.ram,65)&&position(wide.ram,sp-112)[0]<105,"walk towards the wide left edge");
         wide.at(actor+96,position(wide.ram,sp-112));
         c.r[31].w[0]=sweep_pc;
         wide.walk.after_sweep(c,wide.ram,65);
         wide.ready(66);check(wide.capture(66,true),"acknowledge the next wide original");
-        check(wide.click(66,true,5,200,20,.75,65,105),"mixed click on the right side uses both wide endpoints");
+        check(wide.click(66,true,5,200,20,.75,105),"displayed visual camera selects the wide right side");
         c=wide.move();
         check(wide.walk.drive(c,wide.ram,66)&&position(wide.ram,sp-112)[0]>105-6,"retarget the wide right edge");
     }
@@ -132,7 +137,7 @@ int main(){
         moving.ready(71);
         moving.put(camera+1008,Fixture::as_int(persp[12]+3*512));
         check(moving.capture(71),"mixed right camera");
-        check(moving.click(71,false,5,28,71,.75,70),"continuous endpoint cameras agree");
+        check(moving.click(71,false,5,28,71,.75),"displayed visual camera owns the ray");
         for (std::uint64_t frame=71;frame<=77;++frame) {
             if(frame!=71)moving.ready(frame);
             c=moving.move();
@@ -150,7 +155,13 @@ int main(){
         moving.ready(80);
         moving.put(camera+1008,Fixture::as_int(persp[12]+27*512));
         check(moving.capture(80),"right after camera discontinuity");
-        check(!moving.click(80,false,5,35,42,.75,79),"materially disagreeing rays cannot guess a goal");
+        const auto displayed=moving.displayed;
+        moving.displayed.generation=2;
+        check(!moving.click(80,false,5,35,42),"camera generation mismatch rejects a stale visual receipt");
+        moving.displayed=displayed;
+        moving.displayed.matrix[12]=persp[12]+9*512; // actual visual camera lies between two source poses
+        check(moving.click(80,false,5,35,42,.75,-9),"rendered camera ray is independent of endpoint disagreement");
+        moving.displayed=displayed;
         check(moving.click(80,false,5,35,42),"right original alone remains clickable");
     }
     Fixture redirected;

@@ -4,8 +4,20 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <cmath>
 
 namespace desktop_input {
+struct VisualCamera {
+    std::uint64_t identity{},generation{},source_sample{};
+    std::array<float,16> matrix{};
+    float x_scale{1.f};
+    explicit operator bool() const noexcept {
+        if(!identity || !generation || !source_sample || !std::isfinite(x_scale) || x_scale<=0)return false;
+        for(const auto value:matrix)if(!std::isfinite(value))return false;
+        return true;
+    }
+    bool operator==(const VisualCamera &) const=default;
+};
 struct GeometryIdentity {
     std::uint64_t source{}, epoch{}, viewport{}, serial{};
     std::uint32_t owner{};
@@ -29,7 +41,7 @@ struct PresentedGeometry {
     std::shared_ptr<const void> actions;
 };
 using GeometryReceipt=std::shared_ptr<const PresentedGeometry>;
-// An interpolated world may keep exactly the same source-owned UI. This
+// A newly rendered world may keep exactly the same source-owned UI. This
 // certifies only its unchanged action map and projection, never a source ACK.
 inline bool same_visible_ui(const GeometryReceipt &a,const GeometryReceipt &b) noexcept {
     return a && b && a->actions_revision && a->actions_revision==b->actions_revision &&

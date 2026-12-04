@@ -1828,7 +1828,7 @@ void drain_native_actions() {
             if (input_qa_event && command.command.action==desktop_input::PointerAction::activate) {
                 const auto &c=command.command;
                 at1_input_response::add(at1_input_response::dispatch,{input_qa_event,c.frame,c.presented_frame,
-                    c.generation,std::uint32_t(c.x),std::uint32_t(c.y),unsigned(accepted),c.world_left_frame});
+                    c.generation,std::uint32_t(c.x),std::uint32_t(c.y),unsigned(accepted),c.visual_camera.source_sample});
             }
 #endif
             return accepted;

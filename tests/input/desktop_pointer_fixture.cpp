@@ -1,4 +1,5 @@
 #include "at1_backdrop_layout.hpp"
+#include "at1_field_camera.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_ui_screen.hpp"
 
@@ -170,6 +171,7 @@ namespace ps2 {
 std::uint64_t test_frame=10;
 std::uint64_t test_run=10;
 std::uint64_t frame_count(){return test_frame;}
+std::uint64_t now(){return test_frame*(kEeClock/60);}
 std::uint64_t frames_run(){return test_run;}
 }
 void hook_002BF4EC(ps2::Cpu&);void hook_002BF064(ps2::Cpu&);void hook_002BF544(ps2::Cpu&);
@@ -208,7 +210,7 @@ desktop_input::GeometryReceipt rendered_geometry(unsigned scanout,::at1::dialogu
 bool ack(unsigned f,bool success=true){
  const auto geometry=rendered_geometry(f);
  bool r=false;std::thread render([&]{
-     if(success){transport.shown_scene(0,f,false,geometry);fixture_visible_geometry=geometry;}
+     if(success){transport.shown_scene(0,f,{},geometry);fixture_visible_geometry=geometry;}
      r=co.on_frame_presented(f,success,true,0,{},geometry);
  });render.join();return r;
 }
@@ -251,18 +253,33 @@ void field_source_input(){
    c.r[4].w[0]=actor;c.r[5].w[0]=grid;ps2::st32(sp+8,0x198f60);
    field.field_observe(c,begin_pc,ram);check(field.owner()==Owner::field,"field update not admitted");
  };
+ desktop_input::VisualCamera displayed;
  const auto draw=[&]{
+   const ps2::scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+   ps2::scene_source::Matrix projection;
+   for(unsigned col=0;col<4;++col)for(unsigned row=0;row<4;++row)
+     projection[col][row]=std::bit_cast<float>(ps2::ld32(camera+960+4*(col*4+row)));
+   std::memcpy(PS2_RAM+camera+80,identity.data(),sizeof identity);
+   std::memcpy(PS2_RAM+camera+144,projection.data(),sizeof projection);
+   const auto* source=ps2::field_camera::hold_matrices(camera,identity,projection);
+   displayed.identity=source->identity;displayed.generation=source->generation;displayed.source_sample=source->sample;
+   std::memcpy(displayed.matrix.data(),projection.data(),sizeof projection);
+   displayed.x_scale=bridge.environment().widescreen?at1::camera::active_x_scale():1.f;
    ps2::Cpu c{};c.r[29].w[0]=sp-48;c.r[14].w[0]=camera;c.r[15].w[0]=camera+208;
    ps2::st32(sp-16,draw_done_pc);field.field_observe(c,camera_pc,ram);
    c.r[29].w[0]=sp;c.r[31].w[0]=draw_done_pc;field.field_observe(c,draw_done_pc,ram);
  };
  const auto seal=[&](unsigned frame,unsigned playout=0){clock_at(frame);field.on_frame_submitted(ram,frame,true,playout);};
+ const auto present=[&](unsigned frame,bool success,bool viewport_matches=true,unsigned timeline=0) {
+   if(success)bridge.shown_scene(timeline,frame,displayed,{},1);
+   return field.on_frame_presented(frame,success,viewport_matches,timeline);
+ };
  begin(1000);draw();seal(1001);
  begin(1001);draw();seal(1002);
- check(field.on_frame_presented(1001,false),"field superseded ACK");
+ check(present(1001,false),"field superseded ACK");
  field.frame_boundary(ram);
  check(!bridge.click(1002,43000,43500,false).owned,"unshown field frame published");
- check(field.on_frame_presented(1002,true),"superseded frame erased replacement ACK");
+ check(present(1002,true),"superseded frame erased replacement ACK");
  begin(1002);
  const auto click=[&](unsigned f){
    const auto result=bridge.click_window(f,421,300,fit,54,false);
@@ -277,7 +294,7 @@ void field_source_input(){
    return c;
  };
  const auto next_picture=[&](unsigned f){
-   draw();seal(f);check(field.on_frame_presented(f,true),"next field ACK");begin(f);
+   draw();seal(f);check(present(f,true),"next field ACK");begin(f);
  };
  const auto move=[&](ps2::Cpu &c){field_stock_move(c,0,ps2::kMaxDepth);};
  const auto check_pad=[&](unsigned held,unsigned pressed,unsigned lx){
@@ -324,14 +341,14 @@ void field_source_input(){
  c=selector();move(c);
  check(c.pc==0x1a3b4c,"fresh click refused after source event lockout ended");
 
- constexpr unsigned playout=::at1::scene_motion::max_motion_playout_ticks;
+ constexpr unsigned playout=1u;
  for(const unsigned age:{playout,playout+1}) {
    const auto source=static_cast<unsigned>(ps2::test_frame+1);
    const auto now=source+age;
    for(unsigned frame=source;frame<=now;++frame) {draw();seal(frame,playout);begin(frame);}
    check(!bridge.click_window(now,421,300,fit,54,false).generation,"unacknowledged delayed source admitted input");
-   bridge.shown_scene(0,source,false,{},playout);
-   check(field.on_frame_presented(source,true),"playout plus scheduling jitter overflowed the input exchange");
+   bridge.shown_scene(0,source,{},{},playout);
+   check(present(source,true),"playout plus scheduling jitter overflowed the input exchange");
    field.frame_boundary(ram);
    click(now);
    c=selector();move(c);
@@ -340,13 +357,13 @@ void field_source_input(){
    check(!bridge.click_window(source+playout+3,421,300,fit,54,false).generation,
          "delayed receipt did not time out without a newer ACK");
    for(unsigned frame=source+1;frame<=now;++frame)
-     check(field.on_frame_presented(frame,false),"successor retirement lost its pending input source");
+     check(present(frame,false),"successor retirement lost its pending input source");
    field.frame_boundary(ram);
  }
  const auto retired_source=static_cast<unsigned>(ps2::test_frame+1);
  draw();seal(retired_source);field.reset_timeline(7);
- bridge.shown_scene(0,retired_source,false,{},playout);
- check(!field.on_frame_presented(retired_source,true) && !bridge.original_playout_ticks(retired_source),
+ bridge.shown_scene(0,retired_source,{},{},playout);
+ check(!present(retired_source,true) && !bridge.source_history_ticks(retired_source),
        "old timeline reused a delayed input receipt after restore");
 
  // Aim at the floor near X=18. It is beyond the classic left clip,
@@ -356,8 +373,8 @@ void field_source_input(){
  bridge.publish_environment({true,true,true,55,1280,720,1280,720});
  begin(retired_source);draw();
  const auto wide_frame=retired_source+1;
- seal(wide_frame);bridge.shown_scene(7,wide_frame,false);
- check(field.on_frame_presented(wide_frame,true,true,7),"wide field ACK");
+ seal(wide_frame);bridge.shown_scene(7,wide_frame,{});
+ check(present(wide_frame,true,true,7),"wide field ACK");
  begin(wide_frame);
  const auto side=bridge.click_window(wide_frame,33,523,{0,0,1280,720},55,false);
  check(side.generation&&!side.buttons,"shown 16:9 field did not admit its side");
@@ -416,7 +433,7 @@ void shifted_dialogue_input() {
         const auto geometry=rendered_geometry(frame,receipt);
         bool acked=false;
         std::thread render([&]{
-            if(success){transport.shown_scene(0,frame,false,geometry);fixture_visible_geometry=geometry;}
+            if(success){transport.shown_scene(0,frame,{},geometry);fixture_visible_geometry=geometry;}
             acked=co.on_frame_presented(frame,success,true,0,receipt,geometry);
         });
         render.join();

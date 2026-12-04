@@ -20,7 +20,6 @@
 #include "at1_presentation_exchange.hpp"
 #include "at1_presented_history.hpp"
 #include "at1_hud_source.hpp"
-#include "at1_source_playout.hpp"
 
 namespace desktop_input { struct Surface; }
 
@@ -304,10 +303,9 @@ private:
     unsigned menu_depth_{};
     at1_crafting_pointer::Snapshot collected_{}, presented_{};
     bool collected_valid_{}, presented_valid_{};
-    // The delayed FIFO, the current source, and the original in flight can
-    // all hold independent receipts. Input admission still needs an ACK.
-    static constexpr unsigned input_receipt_capacity=::at1::scene_motion::retained_source_capacity+2;
-    static constexpr unsigned input_receipt_base=input_receipt_capacity-::at1::scene_motion::max_motion_playout_ticks;
+    // Bounded source-author metadata, independent of render targets and FPS.
+    static constexpr unsigned input_receipt_capacity=4;
+    static constexpr unsigned input_receipt_base=3;
     at1_input::PresentationExchange<Submitted,input_receipt_capacity> presentation_;
 };
 Coordinator &session();

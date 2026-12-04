@@ -4,8 +4,8 @@
 // selection belong to the EE/native pointer consumer, never to this header.
 #include "native_input_protocol.hpp"
 #include "native_input_coordinates.hpp"
-#include "../runtime/include/at1_source_playout.hpp"
 #include <array>
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <limits>
@@ -138,7 +138,7 @@ public:
         if(capture_.gesture && (surface.kind!=SurfaceKind::menu || !surface.generation || surface.drag_owner!=capture_.owner ||
             surface.drag_regions!=surface_.drag_regions)) { capture_={};size_=0; }
         surface_ = surface;
-        surface_playout_ticks_=playout_ticks_locked(surface.frame);
+        surface_history_ticks_=history_ticks_locked(surface.frame);
         surface_geometry_=std::move(geometry);
         // A surface is usable only in the host context in which it was
         // published. Regaining focus or restoring a viewport cannot revive the
@@ -152,47 +152,30 @@ public:
         surface_geometry_.reset();
         size_ = 0; capture_={};surface_admitted_=false;++epoch_;
     }
-    // The presenter names the visible picture immediately. The EE input
-    // surface can trail that notification while it drains the same ACK.
-    void shown_scene(std::uint32_t timeline, std::uint64_t source, bool mixed_motion, GeometryReceipt geometry={},
-                     unsigned playout_ticks=0) {
+    // Every successful output publishes its actual visual camera. EE source
+    // admission can trail this receipt; no endpoint-pair agreement is needed.
+    void shown_scene(std::uint32_t timeline,std::uint64_t source,VisualCamera camera={},
+                     GeometryReceipt geometry={},unsigned history_ticks=1) {
         std::lock_guard lock(mutex_);
-        if (!source || timeline!=scene_timeline_ || source<shown_scene_) return;
-        shown_scene_=source;
-        mixed_scene_=mixed_motion;
-        world_right_frame_=0;
-        shown_geometry_=std::move(geometry);
-        if (!mixed_motion) {
-            original_scene_=source;
-            original_playout_ticks_=playout_ticks<=::at1::scene_motion::max_motion_playout_ticks ? playout_ticks : 0;
-        }
+        if(!source || timeline!=scene_timeline_ || source<shown_scene_)return;
+        shown_scene_=source;shown_camera_=camera;shown_geometry_=std::move(geometry);
+        shown_history_ticks_=std::min(history_ticks,1u);
     }
-    // Strictly the successful original, never a prepared or synthetic pose.
-    unsigned original_playout_ticks(std::uint64_t source) {
+    unsigned source_history_ticks(std::uint64_t source) {
         std::lock_guard lock(mutex_);
-        return playout_ticks_locked(source);
-    }
-    // Actual optional display, with no new source acknowledgement. It may
-    // show an older retained original or a mixed world with unchanged UI.
-    void shown_optional_scene(std::uint32_t timeline,std::uint64_t source,bool mixed_motion,
-                              GeometryReceipt geometry={},std::uint64_t world_right_frame=0) {
-        std::lock_guard lock(mutex_);
-        if (!source || timeline!=scene_timeline_) return;
-        shown_scene_=source;mixed_scene_=mixed_motion;shown_geometry_=std::move(geometry);
-        world_right_frame_=mixed_motion && source<world_right_frame ? world_right_frame : 0;
+        return history_ticks_locked(source);
     }
     void reset_scene_timeline(std::uint32_t timeline) {
         std::lock_guard lock(mutex_);
         scene_timeline_=timeline;
-        shown_scene_=original_scene_=world_right_frame_=0;
+        shown_scene_=0;shown_camera_={};
         if (surface_.scene_pointer!=ScenePointer::none) {size_=0;surface_admitted_=false;++epoch_;}
-        surface_playout_ticks_=original_playout_ticks_=0;
-        mixed_scene_=false;
+        surface_history_ticks_=shown_history_ticks_=0;
         shown_geometry_.reset();
     }
     void forget_scene() {
         std::lock_guard lock(mutex_);
-        shown_geometry_.reset();original_scene_=world_right_frame_=0;surface_playout_ticks_=original_playout_ticks_=0;
+        shown_geometry_.reset();shown_scene_=0;shown_camera_={};surface_history_ticks_=shown_history_ticks_=0;
         surface_admitted_=false;size_=0;capture_={};++epoch_;
     }
     bool image_current(const GeometryReceipt &image) {
@@ -302,13 +285,7 @@ public:
             bool live=false;
             if (command.generation==generation && command.frame<=frame) {
                 const auto age=frame-command.frame;
-                // The last playout tick can settle a waiting mixed field pick
-                // only with the exact right original and its live EE camera.
-                const bool settled_field=age==::at1::scene_motion::max_motion_playout_ticks &&
-                    current && surface_.scene_pointer==ScenePointer::field &&
-                    command.action==PointerAction::activate && command.world_left_frame &&
-                    command.presented_frame==surface_.frame && command.presented_frame==original_scene_;
-                live=age<=2 || settled_field;
+                live=age<=2;
             }
             if (live && uses_scene_picture(command.action) &&
                 (!current || command.presented_frame>surface_.frame)) return false;
@@ -356,12 +333,9 @@ private:
     void emit_scene_pick(PointerAction action,std::uint64_t frame,int x,int y) {
         const auto shown=shown_scene_ ? shown_scene_ : surface_.frame;
         PointerCommand command{action,surface_.generation,frame,x,y,shown};
-        if (mixed_scene_) {
-            // The field can compare two endpoint floor picks. Battle hit
-            // geometry is available for original pictures only.
-            if (surface_.scene_pointer!=ScenePointer::field || !world_right_frame_) return;
-            command.world_left_frame=shown;
-            command.presented_frame=world_right_frame_;
+        if(surface_.scene_pointer==ScenePointer::field) {
+            if(!shown_camera_)return;
+            command.visual_camera=shown_camera_;
         }
         emit(command);
     }
@@ -378,8 +352,8 @@ private:
         if(event_sink_)event_sink_({command,epoch_,environment_.viewport_revision,surface_.drag_owner,
             environment_.widescreen,surface_.drag_regions,surface_.space});else queue_command(command);
     }
-    unsigned playout_ticks_locked(std::uint64_t source) const {
-        return source && source==original_scene_ ? original_playout_ticks_ : 0;
+    unsigned history_ticks_locked(std::uint64_t source) const {
+        return source && source==shown_scene_ ? shown_history_ticks_ : 0;
     }
     bool admitted() const {
         return surface_admitted_ && allowed() && space_available() && surface_.kind!=SurfaceKind::none && surface_.generation;
@@ -395,9 +369,9 @@ private:
                 (surface_geometry_==shown_geometry_ || same_visible_ui(surface_geometry_,shown_geometry_)) &&
                 surface_geometry_->identity.viewport==environment_.viewport_revision &&
                 surface_geometry_->identity.source==surface_.frame;
-        return frame-surface_.frame<=2+surface_playout_ticks_ ||
-            (surface_.scene_pointer!=ScenePointer::none && original_scene_>surface_.frame && frame>=original_scene_ &&
-             frame-original_scene_<=2+original_playout_ticks_);
+        return frame-surface_.frame<=2+surface_history_ticks_ ||
+            (surface_.scene_pointer!=ScenePointer::none && shown_scene_>surface_.frame && frame>=shown_scene_ &&
+             frame-shown_scene_<=2+shown_history_ticks_);
     }
     bool contains_geometry(int x,int y) const {
         const auto &g=*surface_geometry_;
@@ -410,9 +384,9 @@ private:
     Surface surface_{};
     HostEnvironment environment_{};
     std::uint32_t scene_timeline_{};
-    std::uint64_t shown_scene_{},original_scene_{},world_right_frame_{};
-    unsigned surface_playout_ticks_{},original_playout_ticks_{};
-    bool mixed_scene_{};
+    std::uint64_t shown_scene_{};
+    unsigned surface_history_ticks_{},shown_history_ticks_{};
+    VisualCamera shown_camera_{};
     GeometryReceipt shown_geometry_;
     GeometryReceipt surface_geometry_;
     bool surface_admitted_{};
