@@ -1184,7 +1184,7 @@ bool prepare_field_pipelines() {
     auto l=AT1_HAL_LIMITS_INIT;
     if (at1HalDeviceGetLimits(c.device,&l)!=At1HalStatus_Success ||
         l.maxStorageBufferBindingSize<field_sample_bytes || l.maxBufferSize<field_sample_bytes ||
-        l.maxStorageBuffersPerShaderStage<6) return false;
+        l.maxStorageBuffersPerShaderStage<3) return false;
     g.field_storage_alignment=l.minStorageBufferOffsetAlignment;
     auto meta=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT, samples=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     samples.visibility=At1HalShaderStage_Fragment|At1HalShaderStage_Compute;
