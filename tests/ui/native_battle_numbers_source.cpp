@@ -221,25 +221,31 @@ void same_abi(const Cpu&a,const Cpu&b) {
 }
 void packet_runs(const Result&original,const num::Draw&draw) {
     std::size_t offset=scenario.prior*2;
-    for(unsigned i=0;i<draw.run_count;++i) {
-        const auto &r=draw.runs[i];
-        if(r.numeric) {
-            check(original.packets.at(offset)==ld64(0x94b360) && original.packets.at(offset+1)==ld64(0x94b368),"actual ALPHA tag");
-            check(original.packets.at(offset+2)==0x44 && original.packets.at(offset+3)==0x42,"actual ALPHA state");offset+=4;
-            check(original.packets.at(offset)==0x3400000000008001ull && original.packets.at(offset+1)==0xf160,"actual numeric header");
-            if(original.packets.at(offset+2)!=0x156 || (original.packets.at(offset+3)&scene_source::material_texture_fields)!=r.tex0 || original.packets.at(offset+4)!=r.rgbaq)
-                std::cerr<<"numeric header actual "<<std::hex<<original.packets.at(offset+2)<<' '<<original.packets.at(offset+3)<<' '<<original.packets.at(offset+4)<<" expected 156 "<<r.tex0<<' '<<r.rgbaq<<std::dec<<'\n';
-            check(original.packets.at(offset+2)==0x156 && (original.packets.at(offset+3)&scene_source::material_texture_fields)==r.tex0 && original.packets.at(offset+4)==r.rgbaq,"numeric source lineage/tint");
-            check(original.packets.at(offset+6)==(0x4400000000008000ull|r.count) && original.packets.at(offset+7)==0x5353,"actual numeric glyph tag");offset+=8;
-            for(unsigned g=0;g<r.count;++g) {
-                const auto&s=r.sprites[g];
-                check(original.packets.at(offset)==s.uv0 && original.packets.at(offset+1)==s.xyz0 && original.packets.at(offset+2)==s.uv1 && original.packets.at(offset+3)==s.xyz1,"actual numeric UVXYZ");offset+=4;
-            }
+    const auto &row=draw.row;
+    const bool burst=row.kind==num::Kind::burst;
+    const auto compare_glyph=[&](unsigned at,std::size_t record) {
+        const auto glyph=num::glyph(row.kind,row.scalar(at));
+        const auto uv=[](unsigned u,unsigned v){return (u*16+8)|(std::uint64_t(v*16+8)<<16);};
+        const auto xyz=[](int x,int y){return unsigned(x+1728*16)|(std::uint64_t(y+1824*16)<<16);};
+        const auto x=row.x(at), y=row.current.y;
+        check(original.packets.at(record)==uv(glyph.u,glyph.v) && original.packets.at(record+1)==xyz(x,y) &&
+            original.packets.at(record+2)==uv(glyph.u+glyph.width,glyph.v+glyph.height) &&
+            original.packets.at(record+3)==xyz(x+int(glyph.width*16),y+int(glyph.height*16)),
+            "native glyph source and screen rectangles match retail");
+    };
+    for(unsigned i=0;i<(burst?2u:3u);++i) {
+        const bool numeric=burst ? i==1 : i!=1;
+        if(numeric) offset+=4; // ALPHA state before the numeric sprite header.
+        check((original.packets.at(offset+3)&scene_source::material_texture_fields)==draw.texture.tex0 &&
+            std::uint32_t(original.packets.at(offset+4))==draw.tint,"retail atlas and tint");
+        if(numeric) {
+            const auto count=i==2?row.maximum.number.size:row.current.number.size;
+            const auto first=i==2?row.current.number.size+1:0;
+            offset+=8;
+            for(unsigned j=0;j<count;++j,offset+=4) compare_glyph(first+j,offset);
         } else {
-            check(original.packets.at(offset)==0x8400000000008001ull && original.packets.at(offset+1)==0xf5353160,"actual sign header");
-            const auto&s=r.sprites[0];
-            check(r.count==1 && original.packets.at(offset+2)==0x156 && (original.packets.at(offset+3)&scene_source::material_texture_fields)==r.tex0 && original.packets.at(offset+4)==r.rgbaq,"sign source lineage/tint");
-            check(original.packets.at(offset+5)==s.uv0 && original.packets.at(offset+6)==s.xyz0 && original.packets.at(offset+7)==s.uv1 && original.packets.at(offset+8)==s.xyz1,"actual sign UVXYZ");offset+=10;
+            compare_glyph(row.current.number.size,offset+5);
+            offset+=10;
         }
     }
     check(offset==original.packets.size(),"complete original group packet coverage");

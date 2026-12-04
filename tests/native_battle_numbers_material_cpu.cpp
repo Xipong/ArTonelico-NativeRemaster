@@ -29,33 +29,22 @@ void check_battle_number_materials() {
         initial.ctx[1].tex0=27;initial.ctx[1].alpha=43;initial.fogcol=random();
         n::Draw draw;
         draw.texture={0,{0xc800000000000101ull,0,0},{{0xc800000000000101ull,1,1},0,256}};
-        draw.run_count=test%2?2:3;
-        unsigned primitives=0;
-        for (unsigned run=0;run<draw.run_count;++run) {
-            auto &r=draw.runs[run];r.numeric=draw.run_count==2?run==1:run!=1;
-            r.count=r.numeric?1+random()%6:1;
-            r.tex0=(std::uint64_t(random())<<32|random());
-            const auto rgba=(alpha<<24)|(random()&0xffffffu);
-            r.rgbaq=r.numeric?std::uint64_t(std::int64_t(std::int32_t(rgba))):std::uint64_t(random())<<32|rgba;
-            for(unsigned j=0;j<r.count;++j) {
-                auto &sprite=r.sprites[j];
-                sprite.uv0=random()&0x3fff3fffu;sprite.uv1=random()&0x3fff3fffu;
-                sprite.xyz0=std::uint64_t(random())<<32|random();sprite.xyz1=std::uint64_t(random())<<32|random();
-            }
-            primitives+=r.count;
-        }
+        draw.texture.tex0=std::uint64_t(random())<<32|random();
+        draw.tint=(alpha<<24)|(random()&0xffffffu);
+        draw.row.current.number=*n::format(int(random()%10000));
+        if(test%2) draw.row.kind=n::Kind::burst;
+        else draw.row.maximum.number=*n::format(int(random()%10000));
         g_state=initial;
         const auto before=primitives_drawn();
         const auto palettes=gpu::source_palettes;
         check(n::submitter.load()(draw));
-        const auto &last=draw.runs[draw.run_count-1];
-        check(g_state.ctx[0].tex0==(last.tex0&ps2::scene_source::material_texture_fields) && g_state.ctx[0].alpha==0x44);
+        check(g_state.ctx[0].tex0==(draw.texture.tex0&ps2::scene_source::material_texture_fields) && g_state.ctx[0].alpha==0x44);
         check(g_state.ctx[0].test==initial.ctx[0].test && g_state.ctx[0].scissor==initial.ctx[0].scissor);
         check(g_state.ctx[0].native_color==301 && g_state.ctx[0].native_depth==501);
         check(g_state.ctx[0].clamp==5 && g_state.fogcol==initial.fogcol);
         check(g_state.ctx[1].tex0==initial.ctx[1].tex0 && g_state.ctx[1].alpha==initial.ctx[1].alpha &&
               g_state.ctx[1].native_color==302 && g_state.ctx[1].native_depth==502);
-        check(primitives_drawn()==before+primitives && gpu::source_palettes==palettes+draw.run_count);
+        check(primitives_drawn()==before+draw.row.glyphs() && gpu::source_palettes==palettes+1);
         check(source_texture(0).image==draw.texture.image &&
               source_texture(0).palette==draw.texture.palette);
         check(gpu::selected==draw.texture.palette);

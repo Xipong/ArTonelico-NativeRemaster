@@ -154,12 +154,9 @@ void check_queued_battle_draws() {
     queue::render().start(4096);
     queue::render().hold();
     at1::battle_numbers::Draw numbers{};
-    numbers.run_count=1;
-    numbers.runs[0].count=1;
-    numbers.runs[0].numeric=true;
-    numbers.runs[0].tex0=1u<<20;
+    numbers.texture.tex0=1u<<20;
     assert(at1::battle_numbers::submitter.load()(numbers));
-    numbers.runs[0].tex0=2u<<20;
+    numbers.texture.tex0=2u<<20;
     assert(at1::native_ui::submitter.load()({3,4,1,1,{0x80444444}}));
     window::publish_display({1280,720,1280,720,8});
     window::Canvas canvas;

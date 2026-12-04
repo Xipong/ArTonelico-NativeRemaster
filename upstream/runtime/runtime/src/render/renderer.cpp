@@ -1387,24 +1387,19 @@ void select_source_texture(unsigned context,const at1::hud_source::TextureSource
 
 namespace {
 void retire_battle_numbers(const at1::battle_numbers::Draw &draw) {
-    // The complete numeric group owns source color, UV and material selection.
-    // Its geometry was rendered as native glyphs; no synthetic vertices remain.
-    for (unsigned i=0;i<draw.run_count;++i) {
-        const auto &run=draw.runs[i];
-        if(!run.count)continue;
-        scene_source::WorldMaterial material;
-        using C=scene_source::WorldMaterialContext;
-        auto &context=material.values.contexts[0];
-        context.fields=C::texture;
-        context.texture_value=run.tex0;
-        context.texture_mask=scene_source::material_texture_fields;
-        context.replaces_image=true;
-        if(run.numeric) {context.fields|=C::blend;context.blend_value=0x44;}
-        material.image_source=draw.texture.image;
-        material.palette_source=draw.texture.palette;
-        apply_world_material(material);
-        g_primitives+=run.count;
-    }
+    // Other screen authors can inherit the glyph atlas and source-over blend.
+    scene_source::WorldMaterial material;
+    auto &context=material.values.contexts[0];
+    using C=scene_source::WorldMaterialContext;
+    context.fields=C::texture|C::blend;
+    context.texture_value=draw.texture.tex0;
+    context.texture_mask=scene_source::material_texture_fields;
+    context.replaces_image=true;
+    context.blend_value=0x44;
+    material.image_source=draw.texture.image;
+    material.palette_source=draw.texture.palette;
+    apply_world_material(material);
+    g_primitives+=draw.row.glyphs();
 }
 }
 

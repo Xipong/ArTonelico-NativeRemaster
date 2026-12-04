@@ -86,19 +86,19 @@ bool compose_battle_numbers(const battle_numbers::Draw &draw,const owned_image::
     if (!battle_numbers::paint_display(row,format ? &*format : nullptr,
             [&](unsigned x,unsigned y){return palette.entries[atlas.samples[y*atlas.width+x]];},canvas.rgba)) return false;
     // TFX=MODULATE with TCC=1, exactly the admitted original numeric material.
-    const auto rgba=std::uint32_t(draw.runs[0].rgbaq);
+    const auto rgba=draw.tint;
     for (auto &pixel:canvas.rgba) {
         std::uint32_t tinted=0;
         for (unsigned shift=0;shift<32;shift+=8)
             tinted|=std::min(255u,((pixel>>shift)&255u)*((rgba>>shift)&255u)/128u)<<shift;
         pixel=tinted;
     }
-    const auto &last=draw.runs[draw.run_count-1];
-    const auto &tail=last.sprites[last.count-1];
+    // The source draws the percent sign first and the final digit last.
+    const auto last=row.kind==battle_numbers::Kind::burst ? row.current.number.size-1 : row.glyphs()-1;
+    const auto glyph=battle_numbers::glyph(row.kind,row.scalar(last));
     canvas.source_paint=at1::native_ui::SourcePaint{
-        int(tail.xyz0&65535u)-1728*16,int((tail.xyz0>>16)&65535u)-1824*16,
-        int(tail.xyz1&65535u)-1728*16,int((tail.xyz1>>16)&65535u)-1824*16,
-        unsigned(tail.xyz0>>32),unsigned(last.rgbaq>>24)&255u,row.end_x()>16*640};
+        row.x(last),row.current.y,row.x(last)+int(glyph.width*16),row.current.y+int(glyph.height*16),
+        0,rgba>>24,row.end_x()>16*640};
     if (draw.wide && row.placement.frame==draw.frame && row.placement.epoch==draw.epoch &&
         at1::hud_source::enabled.load(std::memory_order_acquire))
         if (const auto origin=battle_numbers::percent_origin(row))

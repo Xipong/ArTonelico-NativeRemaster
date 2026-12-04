@@ -77,7 +77,7 @@ inline bool valid(const at1::battle_numbers::Draw &draw) {
     if (!draw.frame || !draw.epoch || !field(row.current) ||
         (row.kind!=n::Kind::stats && row.kind!=n::Kind::burst)) return false;
     const auto &atlas=draw.texture;
-    if (atlas.tex0!=draw.runs[0].tex0 || atlas.surface ||
+    if (atlas.surface ||
         atlas.image!=scene_source::ImageSource{n::texture_descriptor,0,0} ||
         atlas.palette.image.object!=n::texture_descriptor || atlas.palette.image.part!=1 ||
         atlas.palette.first || atlas.palette.count!=256 ||
@@ -87,36 +87,13 @@ inline bool valid(const at1::battle_numbers::Draw &draw) {
         draw.party.frame==draw.frame && draw.party.epoch==draw.epoch &&
         row.placement.frame==draw.frame && row.placement.epoch==draw.epoch;
     if (burst ? (!n::percentage(row.current,dock ? row.placement : n::PercentAnchor{}) ||
-        row.maximum.number.size || draw.run_count!=2) :
-        (!field(row.maximum) || !n::pair(row.current,row.maximum) || draw.run_count!=3)) return false;
-    const auto tex0=draw.runs[0].tex0;
+        row.maximum.number.size) :
+        (!field(row.maximum) || !n::pair(row.current,row.maximum))) return false;
+    const auto tex0=atlas.tex0;
     const auto psm=unsigned(tex0>>20)&63u;
-    const auto color=std::uint32_t(draw.runs[0].rgbaq), alpha=color>>24;
-    if ((psm!=PSMT8 && psm!=PSMT8H) || ((tex0>>26)&15u)!=8 || ((tex0>>30)&15u)!=7 ||
-        ((tex0>>34)&7u)!=1 || ((tex0>>51)&1023u) || (tex0>>61)>1 || !alpha || alpha>128) return false;
-    // The original type20 writer sign-extends its 32-bit alpha/RGB result:
-    // alpha128 retains FFFFFFFF in RGBAQ's upper half; fades retain zero.
-    const auto numeric_rgbaq=std::uint64_t(std::int64_t(std::int32_t(color)));
-    unsigned position=0;
-    for (unsigned i=0; i<draw.run_count; ++i) {
-        const auto &run=draw.runs[i];
-        const bool numeric=burst ? i==1 : i!=1;
-        const auto count=numeric ? (i==2 ? row.maximum.number.size : row.current.number.size) : 1u;
-        if (run.numeric!=numeric || run.count!=count || run.tex0!=tex0 ||
-            std::uint32_t(run.rgbaq)!=color || (numeric && run.rgbaq!=numeric_rgbaq)) return false;
-        for (unsigned j=0; j<count; ++j,++position) {
-            const auto at=row.storage_position(position);
-            const auto g=n::glyph(row.kind,row.scalar(at));
-            const auto &s=run.sprites[j];
-            const auto uv=[](unsigned u,unsigned v) {return std::uint64_t(u*16+8)|(std::uint64_t(v*16+8)<<16);};
-            const auto xyz=[](int x,int y) {return std::uint64_t(unsigned(x+1728*16))|
-                (std::uint64_t(unsigned(y+1824*16))<<16);};
-            if (s.uv0!=uv(g.u,g.v) || s.uv1!=uv(g.u+g.width,g.v+g.height) ||
-                s.xyz0!=xyz(row.x(at),row.current.y) ||
-                s.xyz1!=xyz(row.x(at)+int(g.width*16),row.current.y+int(g.height*16))) return false;
-        }
-    }
-    return position==row.glyphs();
+    const auto alpha=draw.tint>>24;
+    return (psm==PSMT8 || psm==PSMT8H) && ((tex0>>26)&15u)==8 && ((tex0>>30)&15u)==7 &&
+        ((tex0>>34)&7u)==1 && !((tex0>>51)&1023u) && (tex0>>61)<=1 && alpha && alpha<=128;
 }
 // The first numeric packet establishes ALPHA before HP/MP. Burst's percent
 // sign precedes that write, so its inherited source-over formula must match.

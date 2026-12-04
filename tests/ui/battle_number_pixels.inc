@@ -29,11 +29,6 @@ void publish_atlas(unsigned revision=0,unsigned psm=PSMT8,unsigned width=256) {
     publish_image({{n::texture_descriptor,0,0},width,128,psm,indices});
     publish_image({{n::texture_descriptor,1,revision},16,16,PSMCT32,colors});
 }
-n::Sprite sprite(n::Glyph g,int x,int y) {
-    const auto uv=[](unsigned u,unsigned v){return std::uint64_t(u*16+8)|(std::uint64_t(v*16+8)<<16);};
-    const auto xyz=[](int a,int b){return std::uint64_t(unsigned(a+1728*16))|(std::uint64_t(unsigned(b+1824*16))<<16);};
-    return {uv(g.u,g.v),xyz(x,y),uv(g.u+g.width,g.v+g.height),xyz(x+int(g.width*16),y+int(g.height*16))};
-}
 n::Draw draw(unsigned bank=0,bool burst=false,unsigned psm=PSMT8,bool overhang=false) {
     n::Draw result;result.frame=input_source_frame();result.epoch=7;result.wide=true;
     result.source_owner=0x00adeae0;
@@ -43,17 +38,7 @@ n::Draw draw(unsigned bank=0,bool burst=false,unsigned psm=PSMT8,bool overhang=f
     result.row=burst?*n::percentage({*n::format(overhang?2080:2520),(overhang?562:485)*16,156*16,16},placement):
         *n::pair({*n::format(1926),100*16,40*16,16},{*n::format(2617),145*16,40*16,16});
     if(overhang) result.party={1,result.frame,7,{2304,1440,2304,1440,1}};
-    result.run_count=burst?2:3;
-    unsigned position=0;
-    for(unsigned i=0;i<result.run_count;++i) {
-        auto &r=result.runs[i];r.tex0=texture(psm);r.numeric=burst?i==1:i!=1;
-        r.count=r.numeric?(i==2?result.row.maximum.number.size:result.row.current.number.size):1;
-        r.rgbaq=r.numeric?0xffffffff80808080ull:0x3f80000080808080ull;
-        for(unsigned j=0;j<r.count;++j,++position) {
-            const auto at=result.row.storage_position(position);
-            r.sprites[j]=sprite(n::glyph(result.row.kind,result.row.scalar(at)),result.row.x(at),result.row.current.y);
-        }
-    }
+    result.tint=0x80808080u;
     return result;
 }
 State state(const at1::display_resources::Lease &lease) {
@@ -153,9 +138,9 @@ void verify() {
     compare(background,first,100,40,stats);
 
     auto faded=good;
-    for(auto &run:faded.runs)run.rgbaq=run.numeric?0x60808080ull:0x3f80000060808080ull;
+    faded.tint=0x60808080u;
     clear();accept(s,faded);compare(background,read(s),100,40,stats,96);
-    faded.runs[0].rgbaq|=0xffffffff00000000ull;
+    faded.tint=0xff808080u;
     refuse(s,faded);
 
     const auto percentage=draw(0,true);
@@ -173,7 +158,6 @@ void verify() {
     publish_atlas();
     auto retained=good;
     retained.texture.tex0&=~(7ull<<61);
-    for(auto &run:retained.runs)run.tex0=retained.texture.tex0;
     clear();accept(s,retained);check(read(s)==first,"latched palette changed HP/MP pixels");
 
     const auto reject_draw=[&](auto change,std::source_location where=std::source_location::current()){auto bad=good;change(bad);refuse(s,bad,where);};
@@ -184,12 +168,7 @@ void verify() {
     reject_draw([](auto &d){d.row.current.number.size=99;});
     reject_draw([](auto &d){d.row.current.number.chars[0]='x';});
     reject_draw([](auto &d){d.row.current.step=12;});reject_draw([](auto &d){++d.row.current.x;});
-    reject_draw([](auto &d){d.run_count=4;});reject_draw([](auto &d){++d.runs[0].count;});
-    reject_draw([](auto &d){d.runs[1].numeric=true;});reject_draw([](auto &d){d.runs[0].rgbaq^=1ull<<32;});
-    reject_draw([](auto &d){d.runs[0].rgbaq=std::uint32_t(d.runs[0].rgbaq);});
-    reject_draw([](auto &d){d.runs[1].rgbaq^=1;});reject_draw([](auto &d){++d.runs[2].tex0;});
-    reject_draw([](auto &d){++d.runs[0].sprites[0].uv0;});
-    reject_draw([](auto &d){d.runs[1].sprites[0].xyz0|=1ull<<32;});
+    reject_draw([](auto &d){d.tint=0;});
     const auto reject_state=[&](auto change,std::source_location where=std::source_location::current()){auto bad=s;change(bad);refuse(bad,good,where);};
     reject_state([](auto &v){v.dthe=1;});reject_state([](auto &v){v.colclamp=0;});
     reject_state([](auto &v){v.ctx[0].clamp=1;});reject_state([](auto &v){v.ctx[0].tex1=0x20;});

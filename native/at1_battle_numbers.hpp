@@ -78,32 +78,10 @@ struct Row {
         if (i==current.number.size) return delimiter_x();
         return maximum.x+int((i-current.number.size-1)*9)*current.step;
     }
-    // The sign packet is emitted before the percentage digits, although it
-    // reads after the value. The renderer checks stock order independently.
-    unsigned storage_position(unsigned i) const {
-        return kind==Kind::burst ? (i==0 ? current.number.size : i-1) : i;
-    }
-};
-// The original list owner submits a complete numeric group before the stock
-// formatter or sprite writer runs. The native row and its immutable resource
-// owner survive the ordered UI transport. No address in this
-// command points into guest RAM, scratchpad, or a generated GIF packet.
-struct Sprite {
-    std::uint64_t uv0{}, xyz0{}, uv1{}, xyz1{};
-};
-struct Run {
-    std::uint64_t tex0{}, rgbaq{};
-    std::array<Sprite,max_digits> sprites{};
-    unsigned count{};
-    // Numeric runs set ALPHA_1=0x44, then emit a PRIM/TEX0/RGBAQ header and a
-    // separate UV/XYZ tag. A sign has one original 80-byte sprite tag. The
-    // renderer retires these distinct state transitions after accepting ink.
-    bool numeric{};
 };
 struct Draw {
     Row row;
-    std::array<Run,3> runs{}; // current, slash, maximum; or percent, value
-    unsigned run_count{};
+    std::uint32_t tint{};
     hud_source::TextureSource texture{};
     std::uint64_t frame{}, epoch{};
     bool wide{};

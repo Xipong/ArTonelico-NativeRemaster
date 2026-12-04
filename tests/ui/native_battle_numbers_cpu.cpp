@@ -115,7 +115,6 @@ int main(int argc,char **argv) {
 
     const auto burst=percentage({*format(999999),50*16,40*16,16});
     assert(burst && text(*burst)=="999999%" && burst->width()==136 && burst->height()==22);
-    assert(burst->scalar(burst->storage_position(0))=='%');
     const auto elma_burst=percentage({*format(510),50*16,40*16,16});
     assert(elma_burst && text(*elma_burst)=="510%" && elma_burst->width()==79);
     assert(text(*percentage({*format(2130),50*16,40*16,16}))=="2130%");
