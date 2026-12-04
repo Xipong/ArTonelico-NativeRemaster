@@ -108,9 +108,9 @@ bool draw(const State &s,const std::array<Vertex,2> &v,const Pair &p) {
 bool caption(const State &s,const at1::native_ui::Canvas &canvas,const Pair &p,const char **reason=nullptr) {
     const char *local=nullptr;
     provenance::Scope owner(&p);
-    ps2::renderer::gpu::native_ui_bridge::Target target;
-    return ps2::renderer::gpu::native_ui_bridge::admit(s,canvas,target,reason?reason:&local) &&
-        ps2::renderer::replay::draw_hud_caption(s,canvas,reason?reason:&local);
+    const auto target=ps2::renderer::gpu::canvas_target(s.ctx[0]);
+    if(const auto *why=target.refusal(canvas)){if(reason)*reason=why;return false;}
+    return ps2::renderer::replay::draw_hud_caption(target,canvas,reason?reason:&local);
 }
 const ui::ImageQuad &last() {
     check(!boundary::accepted.images.empty(),"no submitted native image");
@@ -524,12 +524,13 @@ void dense_caption() {
     check(at1::native_ui::valid(c),"coverage refusal control is not a valid native canvas");
     check(!caption(s,c,p,&why) && std::string_view(why)=="window-hud-caption-representation",
           "window image bridge recomposed native immutable coverage");c=dense(p);
-    auto depth=s;depth.ctx[0].test=(1u<<16)|(2u<<17);check(!caption(depth,c,p,&why),"depth-sensitive caption suppressed source");
-    auto wrong=s;wrong.ctx[0].alpha=0;check(!caption(wrong,c,p,&why),"non-source-over caption admitted");
-    wrong=s;wrong.ctx[0].test=0x4000;check(!caption(wrong,c,p,&why),"DATE-dependent caption admitted");
-    check(boundary::accepted.images.size()==count,"refused caption damaged accepted source layer");
-    auto always=state();always.ctx[0].test=3|(1u<<16)|(1u<<17);
-    check(caption(always,c,p,&why),"ALWAYS source tests refused dense caption while original HUD accepts them");
+    const auto reference=last().pixels;
+    auto preceding=s;
+    preceding.ctx[0].test=0x54001;
+    preceding.ctx[0].alpha=0;
+    preceding.ctx[0].zbuf=0;
+    check(caption(preceding,c,p,&why) && last().pixels==reference,
+          "preceding scene depth or blend changed native caption pixels");
     boundary::accepting=false;check(!caption(s,c,p),"failed dense Canvas submission suppressed original");
     check(boundary::accepted.images.size()==count+1,"failed caption append changed pending layer");
     ui::publish_display({1280,720,1920,1080,display.revision+1});boundary::accepting=true;

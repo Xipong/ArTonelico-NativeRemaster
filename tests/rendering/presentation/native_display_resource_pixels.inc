@@ -272,9 +272,9 @@ void native_display_resource_pixels() {
     caption.source_paint=at1::native_ui::SourcePaint{caption.x*16,caption.y*16,
         (caption.x+4)*16,(caption.y+4)*16,0,128,true};
     caption.rgba[0]=0x8014389au;
-    need(gpu::draw_native_ui(caption_state,caption),"admit source caption crossing the viewport");
+    need(gpu::draw_native_ui(ps2::renderer::gpu::canvas_target(caption_state.ctx[0]),caption),"admit source caption crossing the viewport");
     caption.x+=2;caption.source_paint->x0+=32;caption.source_paint->x1+=32;
-    need(gpu::draw_native_ui(caption_state,caption),"admit a fully clipped source caption");
+    need(gpu::draw_native_ui(ps2::renderer::gpu::canvas_target(caption_state.ctx[0]),caption),"admit a fully clipped source caption");
     gpu::wait_idle();
     sampled[plane-2]=sampled[plane-1]=sampled[plane-width-1]=ink&0xffffffu;
     sampled[plane-width-2]=0x14389au;

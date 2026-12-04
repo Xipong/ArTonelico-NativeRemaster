@@ -11,7 +11,7 @@
 #include "native_texture_cache.hpp"
 #include "native_surface_resample.hpp"
 #include "at1_camera_projection.hpp"
-#include "at1_native_ui_bridge.hpp"
+#include "at1_native_ui.hpp"
 #include "at1_ui_layout_data.hpp"
 #include "at1_window_ui.hpp"
 #include "sprite_texture_bounds.hpp"
@@ -4278,7 +4278,7 @@ At1VkDescriptorSet retain_scene_canvas(const LOp &op) {
 
 } // namespace live
 
-SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
+SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::native_ui::Canvas &canvas,
                          std::uint32_t param_offset,At1VkBuffer ink_atlas) {
     namespace hud=at1::hud_source;
     if (const auto *p=hud::active_party_canvas) {
@@ -4305,7 +4305,7 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
     return scene_canvas(target,canvas,param_offset,nullptr,ink_atlas);
 }
 
-SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
+SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::native_ui::Canvas &canvas,
                          std::uint32_t param_offset, const ScenePartyPart *party,At1VkBuffer ink_atlas) {
     using namespace live;
     struct Observe {

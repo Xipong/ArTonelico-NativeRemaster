@@ -324,12 +324,8 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, tamper_on_bui
                     result['module_sources'] = {'native/'+owner+ext: module.digest(ROOT/('native/'+owner+ext))
                                                 for owner in owners for ext in ('.hpp','.cpp')}
                     if mode == 'ui_text':
-                        # Model the declared generated-list owners; the GPU
-                        # bridge belongs to the renderer's separate source set.
                         for public in (*module.SYSTEM_NATIVE_SOURCES,
                                        'native/at1_text_layout.hpp', 'native/at1_help_layout.hpp'):
-                            if public == 'native/at1_native_ui_bridge.hpp':
-                                continue
                             result['module_sources'][public] = module.digest(ROOT / public)
                         result['source_profile'] = module.ui_source_profile(ROOT)
                         result['input'] = {'profile_id': result['source_profile']['id'],
@@ -599,7 +595,6 @@ def test_ui_bound_artifact_drift_never_publishes(build_inputs, tmp_path, monkeyp
     ('ui_text', 'native/at1_help_layout.hpp', 'missing'),
     ('ui_text', 'native/at1_ui_coordinates.hpp', 'missing'),
     ('ui_text', 'native/at1_ui_coordinates.hpp', 'hash'),
-    ('ui_text', 'native/at1_native_ui_bridge.hpp', 'unknown'),
     ('ui_text', 'native/unrelated.hpp', 'unknown'),
     ('name_text', 'native/at1_name_text.cpp', 'hash'),
 ])

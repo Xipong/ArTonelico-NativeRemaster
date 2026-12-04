@@ -54,7 +54,7 @@ bool draw(const ps2::renderer::State &state,const std::array<ps2::renderer::Vert
 
 bool caption(const ps2::renderer::State &state,const at1::native_ui::Canvas &canvas,const fixture::Pair &pair) {
     at1::hud_source::Scope owner(&pair);
-    return draw_native_ui(state,canvas,nullptr);
+    return draw_native_ui(ps2::renderer::gpu::canvas_target(state.ctx[0]),canvas,nullptr);
 }
 
 void stage_samples(const char *directory) {

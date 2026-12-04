@@ -95,7 +95,7 @@ void battle_party_pixels() {
             auto paint=s;
             paint.ctx[0].alpha=0x44;
             const char *why=nullptr;
-            need(draw_native_ui(paint,ink_canvas,&why),why ? why : "battle party caption canvas");
+            need(draw_native_ui(ps2::renderer::gpu::canvas_target(paint.ctx[0]),ink_canvas,&why),why ? why : "battle party caption canvas");
             ++ordinal;
         };
         // Burst and the cards share the same authenticated invocation.
@@ -313,7 +313,7 @@ void qhd_portrait_dialogue_pixels() {
         Canvas text_body=text_canvas(body_y+6,ink_rgb,false);
         const auto emphasis=ink_canvas(body_x+64,body_y+6,0x40000000u|name_rgb,InkMode::outlined_label,(68u<<8)|43u);
         const char *reason=nullptr;
-        if (name_visible && !draw_native_ui(text,name,&reason))
+        if (name_visible && !draw_native_ui(ps2::renderer::gpu::canvas_target(text.ctx[0]),name,&reason))
             throw std::runtime_error(std::string("ordinary native ink: ")+(reason?reason:"unknown"));
 
         auto pal=s;
@@ -350,9 +350,9 @@ void qhd_portrait_dialogue_pixels() {
             gpu::draw(pal,tip.data(),tip.size());
             gpu::emit_all();
         }
-        if (body_visible && !draw_native_ui(text,text_body,&reason))
+        if (body_visible && !draw_native_ui(ps2::renderer::gpu::canvas_target(text.ctx[0]),text_body,&reason))
             throw std::runtime_error(std::string("ordinary native body: ")+(reason?reason:"unknown"));
-        if (body_visible && !draw_native_ui(text,emphasis,&reason))
+        if (body_visible && !draw_native_ui(ps2::renderer::gpu::canvas_target(text.ctx[0]),emphasis,&reason))
             throw std::runtime_error(std::string("third native ink member: ")+(reason?reason:"unknown"));
         if (!fade) {
             const auto proven=scene_dialogue;

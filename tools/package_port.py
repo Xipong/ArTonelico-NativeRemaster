@@ -83,10 +83,8 @@ def source_filenames(mapping, *, excluding=()):
 
 TEXT_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.TEXT_NATIVE_SOURCES)
 RU_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.RU_NATIVE_SOURCES)
-# Earlier System UI receipts do not claim the battle-number or GPU bridge owner.
-SYSTEM_UI_FILES = source_filenames(_NATIVE_SOURCES.SYSTEM_NATIVE_SOURCES,
-                                  excluding=('at1_battle_numbers_source.hpp', 'at1_native_ui_bridge.hpp'))
-SYSTEM_NATIVE_FILES = (*SYSTEM_UI_FILES, 'at1_native_ui_bridge.hpp')
+SYSTEM_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.SYSTEM_NATIVE_SOURCES,
+                                     excluding=('at1_battle_numbers_source.hpp',))
 NAME_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.NAME_NATIVE_SOURCES)
 # The HUD packet owner is bound by the complete runtime, not the label receipt.
 TEXTURE_LABEL_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.TEXTURE_LABEL_NATIVE_SOURCES,
@@ -667,11 +665,11 @@ def system_hook_sources(hooks: dict, record: dict, canonical: dict, bound: dict)
     modules, staged = record.get('module_sources', {}), hooks.get('staged_module_sources', {})
     owned = ('system_widgets' in record
              or any((isinstance(modules, dict) and 'native/' + n in modules)
-                    or (isinstance(staged, dict) and runtime_native_path(n) in staged) for n in SYSTEM_UI_FILES))
+                    or (isinstance(staged, dict) and runtime_native_path(n) in staged) for n in SYSTEM_NATIVE_FILES))
     if not owned:
         return {}
     expected = {}
-    for name in SYSTEM_UI_FILES:
+    for name in SYSTEM_NATIVE_FILES:
         value = canonical.get('native/' + name)
         path = runtime_native_path(name)
         if (not isinstance(value, str) or not SHA.fullmatch(value)
@@ -682,7 +680,7 @@ def system_hook_sources(hooks: dict, record: dict, canonical: dict, bound: dict)
             or not isinstance(modules, dict) or not isinstance(staged, dict)
             or any(modules.get('native/' + n) != expected[runtime_native_path(n)]
                    or staged.get(runtime_native_path(n)) != expected[runtime_native_path(n)]
-                   for n in SYSTEM_UI_FILES)):
+                   for n in SYSTEM_NATIVE_FILES)):
         fail('System UI producer module inventory mismatch')
     expected_modules = {name: canonical.get(name) for name in _NATIVE_SOURCES.UI_INSTRUMENTATION_SOURCES}
     if (any(not isinstance(digest, str) or not SHA.fullmatch(digest) for digest in expected_modules.values())

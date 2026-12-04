@@ -122,11 +122,11 @@ void verify() {
 
     const auto accept=[&](const State &st,const n::Draw &d) {
         const char *reason{};
-        if(!draw_battle_numbers(st,d,&reason))throw std::runtime_error(reason?reason:"number draw refused");
+        if(!draw_battle_numbers(canvas_target(st.ctx[0]),d,&reason))throw std::runtime_error(reason?reason:"number draw refused");
     };
     const auto refuse=[&](const State &st,const n::Draw &d,std::source_location where=std::source_location::current()) {
         const char *reason{};
-        if(draw_battle_numbers(st,d,&reason) || !reason)
+        if(draw_battle_numbers(canvas_target(st.ctx[0]),d,&reason) || !reason)
             throw std::runtime_error("expected refusal at battle_number_pixels.inc line "+std::to_string(where.line()));
     };
 
@@ -144,7 +144,7 @@ void verify() {
     refuse(s,faded);
 
     const auto percentage=draw(0,true);
-    refuse(alternate,percentage);
+    clear();accept(alternate,percentage);compare(background,read(s),485,156,burst);
     clear();accept(s,percentage);compare(background,read(s),485,156,burst);
     publish_atlas(1);
     clear();accept(s,draw(1));compare(background,read(s),100,40,stats,128,1);
@@ -170,9 +170,7 @@ void verify() {
     reject_draw([](auto &d){d.row.current.step=12;});reject_draw([](auto &d){++d.row.current.x;});
     reject_draw([](auto &d){d.tint=0;});
     const auto reject_state=[&](auto change,std::source_location where=std::source_location::current()){auto bad=s;change(bad);refuse(bad,good,where);};
-    reject_state([](auto &v){v.dthe=1;});reject_state([](auto &v){v.colclamp=0;});
-    reject_state([](auto &v){v.ctx[0].clamp=1;});reject_state([](auto &v){v.ctx[0].tex1=0x20;});
-    reject_state([](auto &v){v.ctx[0].frame^=1ull<<24;});reject_state([](auto &v){v.ctx[0].zbuf=0;});
+    reject_state([](auto &v){v.ctx[0].frame=std::uint64_t(PSMCT16)<<24;});
     reject_state([](auto &v){v.ctx[0].native_color=0;});reject_state([](auto &v){v.ctx[0].native_width=0;});
     reject_state([](auto &v){v.ctx[0].native_height=0;});reject_state([](auto &v){v.ctx[0].native_width=180;});
     reject_state([](auto &v){v.ctx[0].native_height=53;});

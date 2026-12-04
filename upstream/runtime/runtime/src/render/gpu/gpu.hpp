@@ -25,6 +25,15 @@ namespace at1::battle_numbers { struct Draw; }
 
 namespace ps2::renderer::gpu {
 
+inline at1::native_ui::CanvasTarget canvas_target(const Context &c) {
+    const auto encoding=std::uint32_t(c.frame>>24)&63u;
+    if(!c.native_width || !c.native_height || (encoding!=PSMCT24 && encoding!=PSMCT32))return {};
+    return {c.native_color,c.native_width,c.native_height,
+        unsigned(c.scissor)&2047u,unsigned(c.scissor>>32)&2047u,
+        std::min(unsigned(c.scissor>>16)&2047u,c.native_width-1),
+        std::min(unsigned(c.scissor>>48)&2047u,c.native_height-1),encoding==PSMCT24};
+}
+
 enum class Mode { off, primary };
 
 struct DisplaySource {
@@ -64,8 +73,8 @@ bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue
 bool draw_authored_scene(const ::at1::effect_author::Group &);
 // Render owner: atomic admission, owned canvas copy, ordered framebuffer write.
 bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &ticket);
-bool draw_native_ui(const State &, const at1::native_ui::Canvas &, const char **reason = nullptr);
-bool draw_battle_numbers(const State &, const at1::battle_numbers::Draw &, const char **reason = nullptr);
+bool draw_native_ui(const at1::native_ui::CanvasTarget &, const at1::native_ui::Canvas &, const char **reason = nullptr);
+bool draw_battle_numbers(const at1::native_ui::CanvasTarget &, const at1::battle_numbers::Draw &, const char **reason = nullptr);
 // Render owner: owned full-window layer, sealed only with its exact source frame.
 bool draw_window_ui(const at1::window_ui::Canvas &, const char **reason = nullptr);
 bool prepend_authored_hud(const at1::window_ui::Canvas &);

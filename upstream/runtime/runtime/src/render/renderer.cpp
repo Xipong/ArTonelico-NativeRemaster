@@ -928,7 +928,7 @@ bool publish_native_ui(NativeUiWork &&work) {
 std::uint64_t g_native_ui_accepted = 0, g_native_ui_refused = 0;
 void retire_battle_numbers(const at1::battle_numbers::Draw &draw);
 bool render_battle_numbers(const at1::battle_numbers::Draw &draw) {
-    if (!gpu::draw_battle_numbers(g_state,draw)) return false;
+    if (!gpu::draw_battle_numbers(gpu::canvas_target(g_state.ctx[0]),draw)) return false;
     retire_battle_numbers(draw);
     return true;
 }
@@ -938,7 +938,7 @@ bool submit_battle_numbers(const at1::battle_numbers::Draw &draw) {
 }
 bool render_native_ui(const at1::native_ui::Canvas &canvas) {
     const char *reason=nullptr;
-    const bool accepted=gpu::draw_native_ui(g_state,canvas,&reason);
+    const bool accepted=gpu::draw_native_ui(gpu::canvas_target(g_state.ctx[0]),canvas,&reason);
     if (accepted) {
         if (!g_native_ui_accepted++) std::fprintf(stderr, "[at1-native-ui] source-bound draw replaced; native canvas %ux%u at %d,%d\n", canvas.width, canvas.height, canvas.x, canvas.y);
     } else {
@@ -1036,6 +1036,17 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
         ++g_setup_generation;
     }
     if(!raster || draw.material_only)return;
+    const at1::hud_source::Scope hud(draw.hud ? &*draw.hud : nullptr);
+    if(draw.canvas) {
+        const char *reason=nullptr;
+        const auto &canvas=*draw.canvas;
+        if(!gpu::draw_native_ui(gpu::canvas_target(g_state.ctx[0]),canvas,&reason))
+            throw std::runtime_error(std::string("source screen canvas refused: ")+(reason?reason:"native renderer")+
+                " (x="+std::to_string(canvas.x)+", y="+std::to_string(canvas.y)+
+                ", width="+std::to_string(canvas.width)+", height="+std::to_string(canvas.height)+")");
+        ++g_primitives;
+        return;
+    }
     State state=g_state;
     state.prim=std::uint64_t(draw.topology) | (draw.smooth?8u:0u) | (draw.textured?16u:0u) |
         (draw.fog?32u:0u) | (draw.blend?64u:0u) | (draw.antialias?128u:0u) |
@@ -1046,17 +1057,6 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
         c.tex1=0x60; // linear magnification and minification at level zero
         c.clamp=0xau | (std::uint64_t(left)<<4) | (std::uint64_t(right)<<14) |
             (std::uint64_t(top)<<24) | (std::uint64_t(bottom)<<34);
-    }
-    const at1::hud_source::Scope hud(draw.hud ? &*draw.hud : nullptr);
-    if(draw.canvas) {
-        const char *reason=nullptr;
-        const auto &canvas=*draw.canvas;
-        if(!gpu::draw_native_ui(state,canvas,&reason))
-            throw std::runtime_error(std::string("source screen canvas refused: ")+(reason?reason:"native renderer")+
-                " (x="+std::to_string(canvas.x)+", y="+std::to_string(canvas.y)+
-                ", width="+std::to_string(canvas.width)+", height="+std::to_string(canvas.height)+")");
-        ++g_primitives;
-        return;
     }
     std::array<Vertex,4> vertices;
     for(unsigned i=0;i<draw.count;++i) {

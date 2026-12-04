@@ -188,7 +188,7 @@ def test_source_export_preserves_build_guide_and_refreshes_distribution_notices(
 @pytest.mark.parametrize('member', [
     'config/game-bindings/slps-25604-ui.json', 'tools/game_source_bindings.py',
     'config/native-resource-profile.json', 'native/at1_resource_manifest.hpp', 'native/at1_resource_identity.hpp',
-    'native/at1_native_ui.hpp', 'native/at1_native_ui_bridge.hpp',
+    'native/at1_native_ui.hpp',
     'native/at1_text_renderer.hpp', 'native/at1_ui_canvas.hpp',
 ])
 def test_source_export_refuses_missing_profile_header_or_validator(source_export, member):
@@ -236,7 +236,7 @@ def test_source_archive_strictly_parses_ui_profile_even_with_rehashed_provenance
 @pytest.mark.parametrize('member', [
     'config/game-bindings/slps-25604-ui.json', 'tools/game_source_bindings.py',
     'config/native-resource-profile.json', 'native/at1_resource_manifest.hpp', 'native/at1_resource_identity.hpp',
-    'native/at1_native_ui.hpp', 'native/at1_native_ui_bridge.hpp',
+    'native/at1_native_ui.hpp',
     'native/at1_text_renderer.hpp', 'native/at1_ui_canvas.hpp',
 ])
 def test_source_archive_refuses_missing_dependency_with_consistent_member_hashes(source_export, member):

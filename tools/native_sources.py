@@ -51,16 +51,13 @@ SYSTEM_NATIVE_SOURCES = {
         'at1_battle_numbers_source.hpp', 'at1_dialogue_scene.hpp', 'at1_dialogue_anchor_intent.hpp',
     )
 }
-SYSTEM_NATIVE_SOURCES['native/at1_native_ui_bridge.hpp'] = 'native/at1_native_ui_bridge.hpp'
 
 UI_INSTRUMENTATION_SOURCES = {
     'native/' + name: RU_NATIVE_SOURCES['native/' + name]
     for name in ('at1_ui_text.cpp', 'at1_ui_text.hpp', 'at1_input_prompts.cpp', 'at1_input_prompts.hpp',
                  'at1_text_layout.hpp', 'at1_help_layout.hpp')
 }
-UI_INSTRUMENTATION_SOURCES.update({
-    name: staged for name, staged in SYSTEM_NATIVE_SOURCES.items() if name != 'native/at1_native_ui_bridge.hpp'
-})
+UI_INSTRUMENTATION_SOURCES.update(SYSTEM_NATIVE_SOURCES)
 
 NAME_NATIVE_SOURCES = {
     'native/at1_name_text.hpp': 'native/at1_name_text.hpp',

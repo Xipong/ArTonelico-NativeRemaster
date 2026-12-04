@@ -29,11 +29,11 @@ void draw(const State &material,const Vertex *vertices,int count,std::uint32_t) 
     if(fail_draw)throw std::runtime_error("test refusal");
     rendered.push_back({material,{vertices,vertices+count},false,source_texture((material.prim>>9)&1).image});
 }
-bool draw_native_ui(const State &material,const at1::native_ui::Canvas &canvas,const char **reason) {
+bool draw_native_ui(const at1::native_ui::CanvasTarget &,const at1::native_ui::Canvas &canvas,const char **reason) {
     if(!allow_canvas){if(reason)*reason="missing native target";return false;}
     ui_draws.emplace_back("canvas");
     canvas_pixels=canvas.rgba;
-    rendered.push_back({material,{},true,{}});return true;
+    rendered.push_back({{}, {},true,{}});return true;
 }
 }
 void check_screen_source() {

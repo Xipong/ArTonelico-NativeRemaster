@@ -1831,7 +1831,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
             canvas.rgba[at]=reveal==1 ? 0x400fe8f8u : 0x657020f0u;
         }
         const char *reason=nullptr;
-        if (!draw_native_ui(ink_state,canvas,&reason))
+        if (!draw_native_ui(ps2::renderer::gpu::canvas_target(ink_state.ctx[0]),canvas,&reason))
             throw std::runtime_error(reason ? reason : "dialogue canvas refused");
     };
     std::optional<ApronDepthProbe> depth_probe;

@@ -1,5 +1,4 @@
 #include "at1_battle_numbers_source.hpp"
-#include "at1_native_ui_bridge.hpp"
 #include "at1_text_overlay.hpp"
 #include "ps2/generated.hpp"
 #include "native_image_source_fixture.hpp"
@@ -138,7 +137,7 @@ void same_live_ram(const std::vector<std::uint8_t>&other,const char *message) {
 }
 bool submit(const num::Draw&draw) {
     ++native_calls;
-    check(ps2::renderer::gpu::battle_numbers_bridge::valid(draw),"real consumer must accept the produced typed contract");
+    check(num::valid(draw),"real consumer must accept the produced typed contract");
     // Preparation may not mutate live numeric state before native acceptance.
     same_live_ram(ready_ram,"numeric side effect before renderer ACK");
 

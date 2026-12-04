@@ -116,7 +116,7 @@ int main(int argc, char **argv) {
     check(refused && submissions==2 && !std::memcmp(&c,&before_wide,sizeof c));
     accept=true;
     check(page::draw_native_list(c,b)==2 && submissions==3);
-    check(ui::target_x(captured)==179 && ui::target_width(captured)==456);
+    check(captured.x==179 && captured.width==456);
     check(captured.x==179 && captured.width==456);
     const auto wide=captured;
     const auto extremes=[](const ui::Canvas &canvas,int y) {

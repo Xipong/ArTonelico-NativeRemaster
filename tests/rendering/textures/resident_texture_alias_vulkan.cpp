@@ -94,7 +94,7 @@ void resident_material_pixels() {
         canvas.ink_layers.push_back({mask, int(x), int(y), rgb | 0x80000000u});
         canvas.ink_layers.push_back({overlay, int(x) + 2, int(y) + 2, top | 0x80000000u});
         const char *reason = nullptr;
-        if (!draw_native_ui(text, canvas, &reason))
+        if (!draw_native_ui(ps2::renderer::gpu::canvas_target(text.ctx[0]), canvas, &reason))
             throw std::runtime_error(std::string("resident layered canvas: ") + (reason ? reason : "unknown"));
         rectangle(x + (right ? 4u : 0u), y, 4, stamp_size, rgb);
         rectangle(x + 2, y + 2, 4, 4, top);

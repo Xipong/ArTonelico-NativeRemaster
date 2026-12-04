@@ -6,7 +6,6 @@
 #include "ps2/fpu.hpp"
 #include "at1_system_menu.hpp"
 #include "at1_battle_numbers_source.hpp"
-#include "at1_native_ui_bridge.hpp"
 #include "settings.hpp"
 #include <bit>
 #include <cmath>
@@ -102,16 +101,9 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
     check(at1::native_ui::valid(canvas) && canvas.y == (child ? 56 : 52) &&
           canvas.x==179 && canvas.width==(wide_child?456u:432u),
           "native canvas lost actual original pixel wrapper geometry");
-    ps2::renderer::State state{};
-    auto &source=state.ctx[0];
-    source.native_color=1;
-    source.native_width=640;source.native_height=448;
-    source.xyoffset=1728u*16 | (std::uint64_t(1824u*16)<<32);
-    source.scissor=(639ull<<16)|(447ull<<48);
-    ps2::renderer::gpu::native_ui_bridge::Target target;
-    const char *why=nullptr;
-    const bool admitted=ps2::renderer::gpu::native_ui_bridge::admit(state,canvas,target,&why);
-    check(admitted,why ? why : "settings caption exceeded its fixed source surface");
+    const at1::native_ui::CanvasTarget target{1,640,448,0,0,639,447,true};
+    const char *why=target.refusal(canvas);
+    check(!why, why ? why : "settings caption exceeded its source surface");
     if (reject_native) return false;
     check(canvas.glyph_mode && canvas.rgba.empty() && canvas.glyph_opacity,
           "native page no longer uses an owned glyph atlas");

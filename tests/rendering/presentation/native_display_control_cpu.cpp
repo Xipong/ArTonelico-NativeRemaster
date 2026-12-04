@@ -128,7 +128,7 @@ std::optional<scene_source::RoomViewport> room_viewport(const Context &) {
 }
 unsigned cancelled_dialogues{};
 std::vector<std::string> ui_draws;
-bool draw_battle_numbers(const State &,const at1::battle_numbers::Draw &,const char **) {
+bool draw_battle_numbers(const at1::native_ui::CanvasTarget &,const at1::battle_numbers::Draw &,const char **) {
     ui_draws.emplace_back("numbers");
     return true;
 }

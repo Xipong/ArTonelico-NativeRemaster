@@ -132,6 +132,35 @@ inline std::optional<Row> percentage(Field value, PercentAnchor placement = {}) 
     return row;
 }
 
+inline bool valid(const Draw &draw) {
+    const auto &row=draw.row;
+    const auto field=[](const Field &f) {
+        return valid(f) && f.step==16 && !(f.x&15) && !(f.y&15) &&
+            std::all_of(f.number.chars.begin(),f.number.chars.begin()+f.number.size,
+                        [](char c){return c>='0' && c<='9';});
+    };
+    if (!draw.frame || !draw.epoch || !field(row.current) ||
+        (row.kind!=Kind::stats && row.kind!=Kind::burst)) return false;
+    const auto &atlas=draw.texture;
+    if (atlas.surface ||
+        atlas.image!=ps2::scene_source::ImageSource{texture_descriptor,0,0} ||
+        atlas.palette.image.object!=texture_descriptor || atlas.palette.image.part!=1 ||
+        atlas.palette.first || atlas.palette.count!=256 ||
+        atlas.palette.order!=ps2::scene_source::PaletteSource::Order::index8) return false;
+    const bool burst=row.kind==Kind::burst;
+    const bool dock=draw.wide && draw.party.invocation &&
+        draw.party.frame==draw.frame && draw.party.epoch==draw.epoch &&
+        row.placement.frame==draw.frame && row.placement.epoch==draw.epoch;
+    if (burst ? (!percentage(row.current,dock ? row.placement : PercentAnchor{}) ||
+        row.maximum.number.size) :
+        (!field(row.maximum) || !pair(row.current,row.maximum))) return false;
+    const auto tex0=atlas.tex0;
+    const auto psm=unsigned(tex0>>20)&63u;
+    const auto alpha=draw.tint>>24;
+    return (psm==0x13 || psm==0x1b) && ((tex0>>26)&15u)==8 && ((tex0>>30)&15u)==7 &&
+        ((tex0>>34)&7u)==1 && !((tex0>>51)&1023u) && (tex0>>61)<=1 && alpha && alpha<=128;
+}
+
 // Compose the semantic string before drawing. In the one-cell overlap
 // between the slash and a four-digit maximum, the original masks share a
 // neutral outline color. Combine that color with GS source-over coverage.

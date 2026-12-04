@@ -106,7 +106,7 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count) {
 // A prepared translation has already been tinted by its original owner.
 // Carry those exact high-density pixels into the same ordered HUD as its
 // frame under its explicit native material and source geometry.
-bool draw_hud_caption(const State &state,const at1::native_ui::Canvas &canvas,const char **reason) {
+bool draw_hud_caption(const at1::native_ui::CanvasTarget &target,const at1::native_ui::Canvas &canvas,const char **reason) {
     const auto fail=[&](const char *why){if(reason)*reason=why;g_hud_refused.fetch_add(1,std::memory_order_relaxed);return false;};
     const auto *proof=at1::hud_source::active;
     if(!proof || !at1::hud_source::current(*proof) || !canvas.source_paint || canvas.glyph_mode ||
@@ -124,12 +124,10 @@ bool draw_hud_caption(const State &state,const at1::native_ui::Canvas &canvas,co
     if(canvas.ink || !canvas.ink_layers.empty())return fail("window-hud-caption-representation");
     const auto space=at1::ui_coordinates::make_canvas(proof->first.display);
     if(!at1::hud_canvas::metadata(*proof,space))return fail("window-hud-caption-space");
-    if(!at1::native_ui::valid(canvas))return fail("window-hud-caption-payload");
-    const auto &c=state.ctx[0];
     const at1::ui_coordinates::RectD ink{double(canvas.x),double(canvas.y),
         double(canvas.x)+canvas.width,double(canvas.y)+canvas.height};
-    const at1::ui_coordinates::RectD scissor{double(unsigned(c.scissor)&2047u),double(unsigned(c.scissor>>32)&2047u),
-        double((unsigned(c.scissor>>16)&2047u)+1),double((unsigned(c.scissor>>48)&2047u)+1)};
+    const at1::ui_coordinates::RectD scissor{double(target.left),double(target.top),
+        double(target.right+1),double(target.bottom+1)};
     at1::hud_canvas::Mapping geometry;
     if(!at1::hud_canvas::caption_geometry(*proof,space,ink,scissor,geometry))
         return fail("window-hud-caption-geometry");
@@ -138,7 +136,6 @@ bool draw_hud_caption(const State &state,const at1::native_ui::Canvas &canvas,co
         image.width=canvas.width*canvas.raster_scale;image.height=canvas.height*canvas.raster_scale;
         image.pixels.reserve(std::size_t(image.width)*image.height);
         for(const auto pixel:canvas.rgba) {
-            if(pixel>>24>128)return fail("window-hud-caption-alpha");
             image.pixels.push_back(at1::hud_canvas::conventional_alpha(pixel));
         }
         const auto uv=geometry.fraction;

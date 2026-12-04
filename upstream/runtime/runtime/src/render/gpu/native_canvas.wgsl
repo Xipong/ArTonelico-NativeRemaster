@@ -4,7 +4,6 @@ struct Params { v: array<vec4<u32>,16>, }
 @group(0) @binding(3) var<storage,read> data: array<u32>;
 @group(0) @binding(6) var<storage,read> cache: array<u32>;
 @group(1) @binding(2) var<storage,read> ink_atlas: array<u32>;
-const PSMCT24: u32=1u;
 fn prm(i:u32)->u32 {return params.v[i/4u][i%4u];}
 
 fn native_ui_high_glyph() -> bool { return prm(13u) == 4u || prm(13u) == 6u; }
@@ -284,11 +283,11 @@ fn pc_scene_canvas_source(sample: vec2<u32>) -> vec4<u32> {
     return canvas_panel(vec4<u32>(ink,a),center);
 }
 
-fn pc_scene_canvas_over(dst: vec4<u32>, src: vec4<u32>, psm: u32) -> vec4<f32> {
+fn pc_scene_canvas_over(dst: vec4<u32>, src: vec4<u32>, preserve_alpha: u32) -> vec4<f32> {
     var out = dst;
     if (src.a != 0u) {
         let rgb = vec3<i32>(dst.rgb) + (((vec3<i32>(src.rgb) - vec3<i32>(dst.rgb)) * i32(src.a)) >> vec3<u32>(7u));
-        out = vec4<u32>(vec3<u32>(rgb), select(src.a, dst.a, psm == PSMCT24));
+        out = vec4<u32>(vec3<u32>(rgb), select(src.a, dst.a, preserve_alpha != 0u));
     }
     return vec4<f32>(out) / 255.0;
 }
@@ -303,7 +302,7 @@ fn pc_scene_canvas(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 struct HeldCanvas {
     bounds: vec4<u32>,
-    psm: vec4<u32>,
+    preserve_alpha: vec4<u32>,
 }
 
 @group(2) @binding(0) var held_canvas_output: texture_storage_2d<rgba8unorm, write>;
@@ -313,16 +312,16 @@ struct HeldCanvas {
 fn pc_scene_canvas_capture(@builtin(global_invocation_id) gid: vec3<u32>) {
     let bounds = vec4<u32>(prm(19u), prm(20u), prm(21u), prm(22u));
     if (any(gid.xy >= bounds.zw)) { return; }
-    let psm = prm(11u);
+    let preserve_alpha = prm(11u);
     if (all(gid.xy == vec2<u32>(0u))) {
         held_canvas_header.bounds = bounds;
-        held_canvas_header.psm = vec4<u32>(psm, 0u, 0u, 0u);
+        held_canvas_header.preserve_alpha = vec4<u32>(preserve_alpha, 0u, 0u, 0u);
     }
     let p = gid.xy + bounds.xy;
     let dst = vec4<u32>(round(textureLoad(pc_scene_color, vec2<i32>(p), 0) * 255.0));
     let ink = pc_scene_canvas_source(p);
     textureStore(held_canvas_output, vec2<i32>(gid.xy), vec4<f32>(ink) / 255.0);
-    textureStore(pc_scene_ui, vec2<i32>(gid.xy), pc_scene_canvas_over(dst, ink, psm));
+    textureStore(pc_scene_ui, vec2<i32>(gid.xy), pc_scene_canvas_over(dst, ink, preserve_alpha));
 }
 
 // This entry uses only the immutable ink and the intermediate color plane.
@@ -337,5 +336,5 @@ fn pc_scene_canvas_replay(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (any(gid.xy >= bounds.zw)) { return; }
     let dst = vec4<u32>(round(textureLoad(replay_color, vec2<i32>(gid.xy + bounds.xy), 0) * 255.0));
     let ink = vec4<u32>(round(textureLoad(replay_ink, vec2<i32>(gid.xy), 0) * 255.0));
-    textureStore(replay_output, vec2<i32>(gid.xy), pc_scene_canvas_over(dst, ink, replay_canvas.psm.x));
+    textureStore(replay_output, vec2<i32>(gid.xy), pc_scene_canvas_over(dst, ink, replay_canvas.preserve_alpha.x));
 }

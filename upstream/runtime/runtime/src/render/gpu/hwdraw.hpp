@@ -22,7 +22,7 @@ namespace at1::native_ui { struct Canvas; }
 namespace at1::effect_author { struct Group; }
 namespace at1::hd { struct Image; }
 #include "at1_dialogue_scene.hpp"
-namespace ps2::renderer::gpu::native_ui_bridge { struct Target; }
+namespace at1::native_ui { struct CanvasTarget; }
 
 namespace ps2::renderer::gpu::hw {
 namespace native_image { struct Texture; }
@@ -200,9 +200,9 @@ struct SceneCanvas {
     std::uint32_t source_x = 0, source_y = 0;
     float x_scale = 1.0f;
 };
-SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
+SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::native_ui::Canvas &canvas,
                          std::uint32_t param_offset, At1VkBuffer ink_atlas=nullptr);
-SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
+SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::native_ui::Canvas &canvas,
                          std::uint32_t param_offset, const ScenePartyPart *party, At1VkBuffer ink_atlas=nullptr);
 void scene_party_finish(const ScenePartyTicket &ticket, unsigned count);
 void scene_party_finish_source(std::uint64_t frame, bool wide);

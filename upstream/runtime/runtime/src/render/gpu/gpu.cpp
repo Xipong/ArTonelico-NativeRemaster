@@ -28,7 +28,7 @@
 #include "at1_encounter_hud_carry.hpp"
 #include "at1_hud_bridge.hpp"
 #include "at1_battle_text.hpp"
-#include "at1_native_ui_bridge.hpp"
+#include "at1_battle_numbers.hpp"
 #include "replacement_stream.hpp"
 #include "ps2/hitch.hpp"
 #include "ps2/terminal_log.hpp"
@@ -2089,7 +2089,7 @@ bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ti
 }
 
 namespace {
-bool draw_hud_caption(const State &,const at1::native_ui::Canvas &,const char **);
+bool draw_hud_caption(const at1::native_ui::CanvasTarget &,const at1::native_ui::Canvas &,const char **);
 // A glyph allocation is immutable once published. Use its owner identity, not
 // a repeated content scan. The existing GPU cache ring already pins entries
 // through the command serial and queues dirty writes after the preceding job.
@@ -2115,20 +2115,16 @@ bool resident_ink_stream(const at1::native_ui::Canvas &canvas,std::vector<std::u
     return at1::native_ui::make_ink_stream(canvas,resolve,words);
 }
 }
-bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, const char **reason) {
+bool draw_native_ui(const at1::native_ui::CanvasTarget &target, const at1::native_ui::Canvas &canvas, const char **reason) {
     if (reason) *reason = nullptr;
     const auto refuse = [&](const char *why) { if (reason) *reason = why; return false; };
-    native_ui_bridge::Target target;
     // Validate before mutating the native submit arena.
     // Refusal changes no arena, batch, CLUT, target or presentation state.
     if (g_mode != Mode::primary) return refuse("non-primary-renderer");
     if (!g_device || !g_pc_scene) return refuse("native-ui-pipeline-unavailable");
-    if (!native_ui_bridge::admit(state, canvas, target, reason)) return false;
-    if(at1::hud_source::active)return draw_hud_caption(state,canvas,reason);
-    const auto writes=native_ui_bridge::write_rect(target,canvas);
-    // Preserve acceptance (and the caller's original register retirement),
-    // but an entirely clipped canvas cannot write either framebuffer bank.
-    if (!writes) return true;
+    if (const char *why=target.refusal(canvas))return refuse(why);
+    if(at1::hud_source::active)return draw_hud_caption(target,canvas,reason);
+    if(!target.intersects(canvas))return true;
     std::vector<std::uint32_t> glyph_words;
     at1::native_ui::InkStream ink_stream;
     ResidentBuffer ink_atlas;
@@ -2157,8 +2153,8 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
         if (std::none_of(canvas.rgba.begin(), canvas.rgba.end(),
                         [](auto pixel) { return pixel >> 24; })) return true;
     }
-    const auto x = at1::native_ui::target_x(canvas);
-    const auto width = at1::native_ui::target_width(canvas);
+    const auto x = canvas.x;
+    const auto width = canvas.width;
     flush_all(); // retire preceding uploads/batch BEFORE our independent canvas
     if(canvas.ink) {
         try {if(!resident_ink_stream(canvas,glyph_words))return refuse("resident-ink-atlas-capacity");}
@@ -2173,7 +2169,7 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     const auto &payload=ink_atlas ? ink_stream.words : canvas.ink || canvas.glyph_mode ? glyph_words : canvas.rgba;
     const auto pixels=arena_append(payload.data(),payload.size()*4);
     push_params({0, 0, std::uint32_t(x), std::uint32_t(canvas.y),
-        width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.psm,
+        width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.preserve_alpha,
         canvas.raster_scale, canvas.ink ? 9u : !canvas.ink_layers.empty() ? 8u : direct_high ? 6u : at1::native_ui::high_glyphs(canvas) ? 4u : canvas.glyph_mode ? 2u : 0u, count, canvas.width, std::uint32_t(canvas.x),
         scene.logical_w, scene.logical_h, scene.x, scene.y, scene.width, scene.height, hw::scene_x_projection(scene.x_scale),
         0,scene.source_x,scene.source_y,std::uint32_t(scene.logical_w!=0),chrome_offset,canvas.glyph_opacity});
@@ -2202,24 +2198,19 @@ std::optional<BattleNumberAtlas> battle_number_atlas(const at1::hud_source::Text
 }
 }
 
-bool draw_battle_numbers(const State &state, const at1::battle_numbers::Draw &draw, const char **reason) {
+bool draw_battle_numbers(const at1::native_ui::CanvasTarget &target, const at1::battle_numbers::Draw &draw, const char **reason) {
     if (reason) *reason=nullptr;
     const auto refuse=[&](const char *why){if(reason)*reason=why;return false;};
-    if (!battle_numbers_bridge::valid(draw)) return refuse("invalid-number-owner");
+    if (!at1::battle_numbers::valid(draw)) return refuse("invalid-number-owner");
     if (draw.frame!=renderer::input_source_frame() || draw.epoch!=at1::hud_source::epoch.load(std::memory_order_acquire))
         return refuse("number-frame-or-epoch");
-    if (!battle_numbers_bridge::state(state,draw)) return refuse("number-material-state");
     if (at1::hud_source::active) return refuse("number-transfer-active");
     const auto atlas=battle_number_atlas(draw.texture);
     if (!atlas) return refuse("number-source-content");
     at1::native_ui::Canvas canvas;
-    State effective=state;
-    effective.ctx[0].alpha=0x44; // first digit run owns it; Burst was checked above
-    native_ui_bridge::Target target;
     try {
         if (!compose_battle_numbers(draw,*atlas->image,*atlas->palette,canvas)) return refuse("number-canvas");
         canvas.visual_owner={at1::native_ui::VisualProducer::battle_numbers,draw.source_owner,draw.party_ordinal};
-        if (!native_ui_bridge::admit(effective,canvas,target,reason)) return false;
     } catch (const std::bad_alloc &) { return refuse("number-allocation"); }
     // Every fallible source check is complete. The ordinary native canvas
     // owner copies pixels to its submit arena before this call returns.
@@ -2227,7 +2218,7 @@ bool draw_battle_numbers(const State &state, const at1::battle_numbers::Draw &dr
     const at1::hud_source::PartyCanvas part{ticket,draw.party_ordinal,draw.row.kind==at1::battle_numbers::Kind::stats};
     const bool party=ticket.invocation && ticket.frame==draw.frame && ticket.epoch==draw.epoch;
     const at1::hud_source::PartyCanvasScope scoped_party(party?&part:nullptr);
-    if (!draw_native_ui(effective,canvas,reason)) return false;
+    if (!draw_native_ui(target,canvas,reason)) return false;
     if (trace_number(draw.frame-1)) {
         const auto a=draw.row.current.number.text(),b=draw.row.maximum.number.text();
         std::fprintf(stderr,"[at1-battle-numbers] frame=%llu native=%.*s%c%.*s at=%d,%d glyphs=%u\n",
