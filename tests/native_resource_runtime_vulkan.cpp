@@ -370,6 +370,11 @@ void source_quads(const char *path) {
 }
 }
 int main(int argc,char **argv) {
+    // The host closes its GPU owner before process teardown. Vulkan layers
+    // may initialize later globals whose destructors precede atexit handlers.
+    struct RendererLifetime {
+        ~RendererLifetime() { shutdown(); }
+    } renderer_lifetime;
     try {
         need(argc>=2,"missing test case");need(init(Mode::primary),"headless native GPU initialization failed");
         const std::string_view name=argv[1];
