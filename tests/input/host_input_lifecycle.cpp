@@ -22,8 +22,8 @@ int main() {
     assert(!select.poll(true,false,0));
     assert(!select.poll(true,false,299));
     assert(select.poll(true,false,300));
-    assert(select.poll(false,false,301));
-    assert(select.poll(false,false,380));
+    assert(!select.poll(false,false,301));
+    assert(!select.poll(false,false,380));
     assert(!select.poll(false,false,381));
     assert(!select.poll(true,false,400));
     assert(!select.poll(true,true,450));
@@ -170,6 +170,18 @@ int main() {
     actions.drain([&](const RoutedAction &action){game.submit(action.event);});
     auto input_frame=game.latch();assert(input_frame.count==4);
     assert(input_frame.buttons(0)==((1u<<13)|(1u<<14)) && !input_frame.down[0]);
+    assert(!game.latch().buttons(0));
+    // A single multi-detent SDL event traverses the actual host sink and
+    // produces separate legacy button presses, in the correct direction.
+    stream_keys.inputs[keymap::Circle]={SDL_SCANCODE_A,keymap::kWheelUp};
+    edge={};edge.type=SDL_MOUSEWHEEL;edge.wheel.windowID=SDL_GetWindowID(window);
+    edge.wheel.mouseX=640;edge.wheel.mouseY=360;
+    edge.wheel.y=-3;edge.wheel.direction=SDL_MOUSEWHEEL_FLIPPED;
+    streamed.handle(edge,true,false,20);
+    actions.drain([&](const RoutedAction &action){game.submit(action.event);});
+    input_frame=game.latch();
+    assert(input_frame.count==6 && input_frame.buttons(0)==(1u<<13));
+    for(int n=1;n<3;++n){assert(!game.latch().buttons(0));assert(game.latch().buttons(0)==(1u<<13));}
     assert(!game.latch().buttons(0));
     // Grant the lease immediately before the first event, without an earlier
     // read_keyboard/poll_port call. A whole W tap must still become menu Up.

@@ -9,12 +9,16 @@ public:
     bool poll(bool select, bool start, std::uint32_t now) {
         bool held = false;
         if (select) {
-            if (!down_) { since_ = now; down_ = true; }
+            if (!down_) {
+                since_ = now; down_ = true; reported_ = false;
+                tapping_ = false; // a new physical press ends the previous tap
+            }
             if (start) combo_ = true;
             held = !combo_ && std::uint32_t(now - since_) >= 300;
+            reported_ |= held;
         } else {
-            if (down_ && !combo_) { tap_at_ = now; tapping_ = true; }
-            down_ = combo_ = false;
+            if (down_ && !combo_ && !reported_) { tap_at_ = now; tapping_ = true; }
+            down_ = combo_ = reported_ = false;
         }
         if (tapping_ && std::uint32_t(now - tap_at_) >= 80) tapping_ = false;
         if (combo_) tapping_ = false;
@@ -23,7 +27,7 @@ public:
     void reset() { *this = {}; }
 private:
     std::uint32_t since_{}, tap_at_{};
-    bool down_{}, combo_{}, tapping_{};
+    bool down_{}, combo_{}, tapping_{}, reported_{};
 };
 
 // A host menu/focus transition owns all pending actions until physical controls

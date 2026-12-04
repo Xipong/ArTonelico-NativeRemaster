@@ -2,7 +2,6 @@
 #include "keymap.hpp"
 #include <SDL.h>
 #include <limits>
-#include <algorithm>
 
 // SDL backend decoding only. No input lifetime, routing or game state.
 namespace desktop_input {
@@ -57,10 +56,10 @@ inline bool mouse_event_position(const SDL_Event &e, SDL_Window *window, int &x,
     return true;
 }
 inline int wheel_vertical(const SDL_MouseWheelEvent &e) {
-    // Preserve all detents, including coalesced SDL events. Saturate only
-    // INT_MIN to keep the flipped direction representable.
-    const int steps=std::max(int(e.y),-std::numeric_limits<int>::max());
-    return e.direction==SDL_MOUSEWHEEL_FLIPPED ? -steps : steps;
+    // Preserve the detent count. A synthetic INT_MIN flipped event must not
+    // overflow; normal SDL wheel values fit without saturation.
+    if (e.direction != SDL_MOUSEWHEEL_FLIPPED) return e.y;
+    return e.y == std::numeric_limits<int>::min() ? std::numeric_limits<int>::max() : -e.y;
 }
 
 } // namespace desktop_input

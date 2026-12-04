@@ -51,10 +51,9 @@ int main() {
     SDL_MouseWheelEvent wheel{};
     for(int value:{INT_MIN,-2,-1,0,1,2,INT_MAX}){
         wheel.y=value;wheel.direction=SDL_MOUSEWHEEL_NORMAL;
-        const auto magnitude=value==INT_MIN ? -INT_MAX : value;
-        assert(desktop_input::wheel_vertical(wheel)==magnitude);
+        assert(desktop_input::wheel_vertical(wheel)==value);
         wheel.direction=SDL_MOUSEWHEEL_FLIPPED;
-        assert(desktop_input::wheel_vertical(wheel)==-magnitude);
+        assert(desktop_input::wheel_vertical(wheel)==(value==INT_MIN?INT_MAX:-value));
     }
     SDL_DestroyRenderer(renderer);SDL_DestroyWindow(window);SDL_Quit();
     std::cout<<"PASS event-owned mouse coordinates, logical renderer, letterbox, real pointer bridge and wheel direction\n";

@@ -1400,8 +1400,8 @@ void Coordinator::publish_geometry(const MenuActions &s) {
     } catch (const std::bad_alloc &) {} // no input admission without the immutable author
 }
 void Coordinator::flush(std::span<const std::uint8_t> ram) {
-    Exchange::Batch ready;
-    for (auto &[source, result] : presentation_.drain(ready)) {
+    presentation_.drain([&](auto ready) {
+    for (auto &[source, result] : ready) {
         auto &s = *source;
         if (!result.success || s.epoch != epoch_ || s.owner != owner_) continue;
         const bool viewport_matches = s.viewport_matches && result.viewport_matches;
@@ -1646,6 +1646,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
         }
     }
+    });
 }
 void Coordinator::frame_boundary(std::span<const std::uint8_t> ram) {
     refresh(ram);

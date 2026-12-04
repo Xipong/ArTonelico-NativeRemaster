@@ -60,10 +60,11 @@ public:
         std::array<Event,Capacity+1> events{};
         std::size_t count{};
         std::uint64_t overflow_count{};
-        // An original controller can expose one state per simulation tick.
-        // Native consumers retain every edge, including a tap within that tick.
+        // Native consumers retain every edge. The original controller
+        // samples one state per tick, including queued taps and release gaps.
+        std::array<std::uint16_t,2> pad{};
         std::uint16_t buttons(unsigned port) const {
-            return port<2 ? source_buttons(down[port]|pressed[port]) : 0;
+            return port<2 ? pad[port] : 0;
         }
     };
     bool submit(Event event) {
@@ -102,6 +103,7 @@ public:
         // which the simulation has not yet consumed.
         std::size_t keep=0;
         const auto before=size_;
+        retire_pad_presses(source,port);
         for(std::size_t i=0;i<size_;++i)
             if(pending_[i].source!=source || pending_[i].port!=port) pending_[keep++]=pending_[i];
         size_=keep;
@@ -110,6 +112,7 @@ public:
     }
     void reset_all(std::uint32_t time=0) {
         size_=0; producer_={};
+        pad_size_=0; last_pad_={};
         // A reset is a stream barrier, not a synthetic button press. Keep the
         // old consumer state until latch() can expose its release edges.
         reset_pending_=true; reset_timestamp_=time; reset_sequence_=++sequence_;
@@ -126,24 +129,62 @@ public:
             const auto &event=pending_[i];
             const auto before=aggregate(event.port);
             auto &held=consumer_[unsigned(event.source)][event.port];
-            if(event.edge==Edge::reset) held=0;
-            else if(event.edge==Edge::press) held|=bit(event.action);
+            if(event.edge==Edge::reset) {
+                held=0;
+                retire_pad_presses(event.source,event.port);
+            } else if(event.edge==Edge::press) held|=bit(event.action);
             else held&=~bit(event.action);
             const auto after=aggregate(event.port);
-            frame.pressed[event.port]|=after&~before;
+            const auto rising=after&~before;
+            frame.pressed[event.port]|=rising;
             frame.released[event.port]|=before&~after;
+            if (rising && source_buttons(rising)) {
+                if (pad_size_<pad_presses_.size())
+                    pad_presses_[pad_size_++]={event.action,event.source,event.port};
+                else ++overflow_count_; // bounded pad backlog; native edges remain intact
+            }
             // The barrier occupies one slot only when the pending queue was
             // cleared. A full subsequent batch still fits the fixed frame.
             frame.events[frame.count++]=event;
         }
         size_=0;
         for(unsigned p=0;p<2;++p) frame.down[p]=aggregate(p);
+        project_pad(frame);
+        frame.overflow_count=overflow_count_;
         return frame;
     }
     std::uint32_t held(Source source,unsigned port) const {
         return port<2 && unsigned(source)<unsigned(Source::count) ? producer_[unsigned(source)][port] : 0;
     }
 private:
+    struct PadPress { Action action; Source source; std::uint8_t port; };
+    void retire_pad_presses(Source source,unsigned port) {
+        std::size_t keep=0;
+        for(std::size_t i=0;i<pad_size_;++i)
+            if(pad_presses_[i].source!=source || pad_presses_[i].port!=port)
+                pad_presses_[keep++]=pad_presses_[i];
+        pad_size_=keep;
+    }
+    void project_pad(Frame &frame) {
+        // A repeated press on the same legacy button needs a sampled release
+        // between its rising edges. Other buttons/ports remain independent.
+        std::array<std::uint32_t,2> emitted{}, waiting{};
+        std::size_t keep=0;
+        for(std::size_t i=0;i<pad_size_;++i) {
+            const auto press=pad_presses_[i];
+            const auto mask=bit(press.action);
+            const auto p=press.port;
+            if ((last_pad_[p]|emitted[p])&mask) {
+                waiting[p]|=mask;
+                pad_presses_[keep++]=press;
+            } else emitted[p]|=mask;
+        }
+        pad_size_=keep;
+        for(unsigned p=0;p<2;++p) {
+            last_pad_[p]=emitted[p] | (frame.down[p]&~(waiting[p]&last_pad_[p]));
+            frame.pad[p]=source_buttons(last_pad_[p]);
+        }
+    }
     std::uint32_t aggregate(unsigned port) const {
         std::uint32_t out=0;
         for(const auto &source:consumer_) out|=source[port];
@@ -151,7 +192,9 @@ private:
     }
     std::array<std::array<std::uint32_t,2>,unsigned(Source::count)> producer_{},consumer_{};
     std::array<Event,Capacity> pending_{};
-    std::size_t size_{};
+    std::array<PadPress,Capacity> pad_presses_{};
+    std::array<std::uint32_t,2> last_pad_{};
+    std::size_t size_{},pad_size_{};
     std::uint64_t sequence_{},overflow_count_{},reset_sequence_{};
     std::uint32_t reset_timestamp_{};
     bool reset_pending_{};

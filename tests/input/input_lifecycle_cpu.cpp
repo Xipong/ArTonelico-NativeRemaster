@@ -10,8 +10,19 @@ int main() {
     assert(!select.poll(true,false,0));
     assert(!select.poll(true,false,299));
     assert(select.poll(true,false,300));
-    assert(select.poll(false,false,301));
+    assert(!select.poll(false,false,301)); // a reported hold releases immediately
     assert(!select.poll(false,false,381));
+    // A hold never sampled past the threshold still needs a compensating tap.
+    assert(!select.poll(true,false,400));
+    assert(select.poll(false,false,750));
+    assert(select.poll(false,false,829));
+    assert(!select.poll(false,false,830));
+    // A fresh short press must not merge into the previous tap.
+    assert(!select.poll(true,false,900));
+    assert(select.poll(false,false,901));
+    assert(!select.poll(true,false,902));
+    assert(select.poll(false,false,903));
+    assert(!select.poll(false,false,983));
     select.reset();
     assert(!select.poll(true,false,UINT32_MAX-100));
     assert(select.poll(true,false,199));

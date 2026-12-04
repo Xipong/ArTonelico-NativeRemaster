@@ -123,8 +123,12 @@ public:
 #endif
             const int direction=wheel_vertical(e.wheel);
             if(pointer_bridge().wheel_window(frame,x,y,source_viewport(widescreen),viewport_revision_,direction).owned)return;
-            const bool up = direction > 0;
-            tap(up ? keymap::kWheelUp : keymap::kWheelDown);
+            // Keep each detent as a distinct press/release in the ordered
+            // action stream. Bound pathological synthetic events to the same
+            // per-event budget as the pointer mailbox.
+            const auto input = direction > 0 ? keymap::kWheelUp : keymap::kWheelDown;
+            for (int n=0, remaining=direction; remaining && n<16;
+                 ++n, remaining += remaining>0 ? -1 : 1) tap(input);
         }
     }
     Snapshot sample(std::uint64_t frame) {
