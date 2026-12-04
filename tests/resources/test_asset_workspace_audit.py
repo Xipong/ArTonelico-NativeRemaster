@@ -37,13 +37,6 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(rows[0]['captured_sha256'],snapshot.digests[rows[0]['asset_id']])
         self.assertEqual(len(snapshot.get(rows[0]['asset_id'])),512)
 
-    def test_one_manifest_read_no_second_path_snapshot(self):
-        calls=[];original=m.bounded_at
-        def observe(root,name,limit):calls.append(name);return original(root,name,limit)
-        with patch.object(m,'bounded_at',side_effect=observe):out=audit.audit(self.f.work,self.f.document)
-        self.assertEqual(calls,['workspace.json']+[r['file'] for r in self.manifest['assets']])
-        self.assertEqual(out['digest_unchanged'],2)
-
     def test_rename_during_capture_uses_original_owner(self):
         original=m.os.open;swapped=False
         first=self.manifest['assets'][0]

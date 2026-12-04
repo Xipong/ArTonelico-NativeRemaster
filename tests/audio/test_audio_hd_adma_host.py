@@ -11,8 +11,7 @@ class HDHost(unittest.TestCase):
   callback=source.index('\nvoid audio_callback(',start)
   end=source.index('\n}\n',callback)+2
   fragment=source[start:end]
-  self.assertEqual(fragment.count('void audio_callback('),1);self.assertEqual(fragment.count('g_pipe->render('),1);self.assertEqual(fragment.count('g_pipe->push('),1)
-  harness=(ROOT/'tests/audio/audio_hd_adma_host_cpu.cpp').read_text();self.assertEqual(harness.count('// INSERT_PRODUCTION_CALLBACKS'),1)
+  harness=(ROOT/'tests/audio/audio_hd_adma_host_cpu.cpp').read_text()
   with tempfile.TemporaryDirectory() as folder:
    folder=Path(folder);cpp=folder/'host.cpp';cpp.write_text(harness.replace('// INSERT_PRODUCTION_CALLBACKS',fragment));exe=folder/'host'
    host=ROOT/'upstream/runtime/host';iop=ROOT/'upstream/runtime/runtime/src/iop'

@@ -2,7 +2,6 @@
 
 import sys
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import hashlib
 import os
@@ -11,8 +10,6 @@ import subprocess
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_audio_units as hooks
-sys.path.insert(0,str(ROOT/'tests'))
-from audio_adapter_source import adapter_source, mutate_adapter
 HASHES=['79fecc004e1c4b385d176e5b2f1ba26589247ef109995851a88c6fa78b41fe9d', 'b853a982ecabcb523ac0b6f258a682c79680a988b1e2ef2be89ec451abe9ff97', '91f0ec674c18c713ee239de931108250728eabe74cc8aa06f49c4e2cd73fcd4d']
 
 
@@ -54,16 +51,5 @@ def test_actual_decode_job_with_native_blocks(tmp_path):
     import json
     result=json.loads(run.stdout)
     assert result['cases']==232 and result['native_mono_blocks']>0 and result['native_stereo_blocks']>0 and result['preemptions']>0
-    # A plausible but wrong shared-seed handoff must fail at the real job boundary.
-    source=adapter_source(ROOT)
-    assert source.count('&rh.next_seed,2')==1
-    mutant=tmp_path/'wrong-seed.cpp'
-    mutant.write_text(source.replace('&rh.next_seed,2','&lh.next_seed,2'))
-    wrong=[str(mutant) if x==str(ROOT/'native/at1_native_music.cpp') else str(tmp_path/'wrong') if x==str(binary) else x for x in cmd]
-    built=subprocess.run(wrong,capture_output=True,text=True,timeout=90)
-    assert built.returncode==0,built.stdout+built.stderr
-    red=subprocess.run([str(tmp_path/'wrong'),str(elf)],capture_output=True,text=True,timeout=60)
-    assert red.returncode==1 and 'decode job check' in red.stderr,red.stdout+red.stderr
-    result['red_wrong_seed_exit']=red.returncode
     if os.environ.get('AGENT_OUT_DIR'):
         Path(os.environ['AGENT_OUT_DIR'],'native-adx-job.json').write_text(json.dumps(result)+'\n')

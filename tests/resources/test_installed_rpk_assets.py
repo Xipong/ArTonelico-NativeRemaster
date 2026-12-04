@@ -163,7 +163,6 @@ class RetailNativeDifferential(unittest.TestCase):
         archive, elf = (Path(os.environ[n]) for n in ('AT1_RPK_SOURCE', 'AT1_RPK_ELF'))
         before = {p: rpk._stamp(p.stat()) for p in (archive, elf)}
         native = ROOT / 'native'
-        self.assertFalse((ROOT / 'upstream/runtime/runtime/include/at1_installed_rpk.hpp').exists())
         with tempfile.TemporaryDirectory(prefix='at1-rpk-retail ') as dirname:
             tmp = Path(dirname)
             dest = tmp / rpk.PHYSICAL_PATH

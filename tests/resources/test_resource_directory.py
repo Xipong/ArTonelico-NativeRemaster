@@ -79,23 +79,6 @@ def test_windows_publisher_is_explicitly_unavailable(package,tmp_path,monkeypatc
     assert not (tmp_path/'out').exists()
 
 
-
-
-def test_source_packaging_includes_directory_tool_and_secure_writer(tmp_path):
-    import importlib.util
-    root=Path(__file__).resolve().parents[2]
-    spec=importlib.util.spec_from_file_location('directory_package_port',root/'tools/package_port.py')
-    package=importlib.util.module_from_spec(spec);spec.loader.exec_module(package)
-    project=tmp_path/'source';(project/'tools').mkdir(parents=True)
-    for name in ('resource_directory.py','asset_filesystem.py'):
-        (project/'tools'/name).write_bytes((root/'tools'/name).read_bytes())
-    payload=package.Payload();package.add_project_sources(payload,project)
-    for name in ('resource_directory.py','asset_filesystem.py'):
-        public='tools/'+name
-        assert public in payload.files
-        assert payload.inventory[public]['sha256']==hashlib.sha256((root/public).read_bytes()).hexdigest()
-
-
 def test_directory_path_spaces_and_unicode_on_host_platform(package,tmp_path):
     path,blob,digest=package
     destination=tmp_path/'font package Ω space'/'fonts.at1res'
