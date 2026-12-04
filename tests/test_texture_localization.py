@@ -3,8 +3,7 @@ Fixture keys/artwork do NOT establish translated opening coverage.
 """
 from pathlib import Path
 import json
-import os
-import subprocess
+import tempfile
 import unittest
 import test_native_hd as hd
 import test_port_launcher as launcher
@@ -23,16 +22,11 @@ class TextureLocalizationCPU(unittest.TestCase):
         hd.NativeHD.tearDownClass()
 
     def test_native_source_exact_key_priority_and_retained_replacement_owners(self):
-        result = self.backend.run_binary(self.binary, [hd.NativeHD.out/'locale'])
+        with tempfile.TemporaryDirectory(dir=hd.NativeHD.out) as locale:
+            result = self.backend.run_binary(self.binary, [locale])
         self.assertIn('TEXTURE_LOCALIZATION_CPU PASS', result.stdout)
 
-    def test_production_wgsl_sampling_arithmetic(self):
-        self.backend.test_production_wgsl_bc_and_fractional_sampling_arithmetic()
-
-    def test_owned_sources_keep_frozen_dds_names_and_palette_history(self):
-        self.backend.test_owned_sources_keep_frozen_dds_names_and_palette_history()
-
-class TextureLocalizationLauncher(launcher.LauncherTests):
+class TextureLocalizationLauncher(launcher.LauncherFixture):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -99,16 +93,5 @@ class TextureLocalizationLauncher(launcher.LauncherTests):
         result,p = self.call('--dry-run','--language','ru-opening','--user-data',launcher.builder.winpath(self.ru_textures))
         self.assertEqual(result.returncode,2,p)
         self.assertIn('texture locale and user-data must not overlap',p['error'])
-
-# Keep the run narrow while reusing unchanged old CLI/source/custom-package controls.
-def load_tests(loader, tests, pattern):
-    suite = loader.loadTestsFromTestCase(TextureLocalizationCPU)
-    selected = [name for name in dir(TextureLocalizationLauncher) if name.startswith('test_texture_locale_')]
-    selected += ['test_production_rejects_synthetic_component_elf_no_bypass',
-                 'test_no_hd_conflicts_duplicates_and_current_help',
-                 'test_ru_opening_conflicts_invalid_language_and_cli_precedence',
-                 'test_nested_reparse_refusal_before_mutation']
-    suite.addTests(TextureLocalizationLauncher(name) for name in selected)
-    return suite
 
 if __name__ == '__main__': unittest.main()

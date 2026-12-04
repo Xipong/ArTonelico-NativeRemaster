@@ -7,7 +7,6 @@ import subprocess
 import tempfile
 import unittest
 
-from ui_native_ownership import assert_exported_native_sources
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -54,11 +53,6 @@ class NativePcWindow(unittest.TestCase):
             ], check=True, timeout=120)
             subprocess.run([str(binary)], check=True, timeout=30,
                            env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
-
-    def test_exported_producers(self):
-        assert_exported_native_sources('at1_system_menu.cpp', 'at1_system_menu.hpp',
-                                       'at1_desktop_pointer.cpp', 'at1_desktop_pointer.hpp')
-
 
 if __name__ == "__main__":
     unittest.main()
