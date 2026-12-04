@@ -905,15 +905,15 @@ NATIVE_API_TRANSFORMS = frozenset(('fastboot', 'pointer', 'dialogue_pointer', 'r
                                    'controller', 'card', 'movie_file', 'menu_keyboard', 'battle_pointer', 'save_backgrounds', 'screen'))
 NATIVE_TRANSFORMS = (
     ('text', 'at1-text-instrumentation.json'),
-    ('fastboot', 'fastboot-hooks-receipt.json'),
+    ('fastboot', 'at1-fastboot-instrumentation.json'),
     ('widescreen', 'at1-widescreen-instrumentation.json'),
     ('fmv', 'at1-fmv-instrumentation.json'),
     ('movie_file', 'at1-movie-file-instrumentation.json'),
     ('controller', 'at1-controller-instrumentation.json'),
     ('card', 'at1-card-instrumentation.json'),
-    ('dialogue_pointer', 'dialogue-pointer-hooks-receipt.json'),
-    ('pointer', 'pointer-hooks-receipt.json'),
-    ('recipe_pointer', 'recipe-pointer-hooks-receipt.json'),
+    ('dialogue_pointer', 'at1-dialogue-pointer-instrumentation.json'),
+    ('pointer', 'at1-pointer-instrumentation.json'),
+    ('recipe_pointer', 'at1-recipe-pointer-instrumentation.json'),
     ('menu_keyboard', 'at1-menu-keyboard-instrumentation.json'),
     ('battle_pointer', 'at1-battle-pointer-instrumentation.json'),
     ('ui_text', 'at1-ui-instrumentation.json'),
@@ -941,13 +941,8 @@ def run_native_stage(mode, script, source, output, elf, receipt_name, binding, r
             if mode in ('controller', 'card', 'movie_file'):
                 options = {'runtime': runtime}
             record = apply_api_transform(script, source, output, elf, **options)
-            if mode in ('controller', 'card', 'movie_file', 'battle_pointer', 'menu_keyboard', 'save_backgrounds', 'screen'):
-                if json.loads(result.read_text()) != record:
-                    raise ValueError(mode + ' instrumenter receipt/return mismatch')
-            else:
-                with result.open('x', encoding='utf-8') as stream:
-                    json.dump(record, stream, indent=2)
-                    stream.write('\n')
+            if json.loads(result.read_text()) != record:
+                raise ValueError(mode + ' instrumenter receipt/return mismatch')
         else:
             common = ['--input', str(source), '--elf', str(elf), '--binding', str(binding)]
             run([sys.executable, str(script), 'snapshot', *common])

@@ -129,7 +129,7 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         elf.write_bytes(b'invented source-chain identity, not a retail executable')
         (raw / 'unit_0000.cpp').write_text('// invented input\n')
         build = runner.module(PATH.with_name('build_windows.py'), '_source_chain_build_' + name)
-        stages = (('fastboot', 'fastboot-hooks-receipt.json'), ('fmv', 'at1-fmv-instrumentation.json'),
+        stages = (('fastboot', 'at1-fastboot-instrumentation.json'), ('fmv', 'at1-fmv-instrumentation.json'),
                   ('authored_effect', 'at1-authored-effect-instrumentation.json'),
                   ('texture_label', 'at1-texture-label-instrumentation.json'))
         script = textwrap.dedent('''\
@@ -164,7 +164,10 @@ with pathlib.Path('observed.jsonl').open('a') as out:
             def instrument(source,destination,elf):
                 shutil.copytree(source,destination)
                 with (destination/'unit_0000.cpp').open('a') as f: f.write('// fastboot\\n')
-                return {'format':'invented-api-producer-v1'}
+                result = {'format':'invented-api-producer-v1'}
+                import json
+                (destination/'at1-fastboot-instrumentation.json').write_text(json.dumps(result))
+                return result
             '''))
         (source / 'tools/instrument_effect_asset_units.py').write_text('# invented asset dependency\n')
         (source / 'tools/instrument_glyph_cache_units.py').write_text('# invented glyph dependency\n')

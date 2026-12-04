@@ -403,8 +403,7 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, tamper_on_bui
                     'upstream/runtime/' + name: module.digest(runtime / name)
                     for name in ('runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp')
                 })
-            if mode in ('controller', 'card', 'movie_file', 'battle_pointer', 'menu_keyboard', 'save_backgrounds', 'screen'):
-                (target / dict(module.NATIVE_TRANSFORMS)[mode]).write_text(json.dumps(result))
+            (target / dict(module.NATIVE_TRANSFORMS)[mode]).write_text(json.dumps(result))
             return result
         monkeypatch.setattr(module, 'apply_api_transform', api)
 
