@@ -2274,6 +2274,7 @@ struct SceneWork {
     std::uint32_t at = 0;
     bool prepared = false;
     bool encoded_work = false;
+    bool source_raster_uploaded = false;
     std::uint64_t render_gen = 1;
     At1HalBuffer vbuf = nullptr, sbuf = nullptr, dummy_buf = nullptr;
     std::uint64_t vcap = 0, scap = 0;
@@ -7184,8 +7185,21 @@ static void scene_commit_party(bool prepare,std::span<ScenePartyParam> params={}
 void scene_prepare(std::span<ScenePartyParam> params) {
     using namespace live;
     scene_dialogue_cancel();
-    if(!LV.prepared) LV.encoded_work=false;
-    LV.prepared = true;
+    if(!LV.prepared) {LV.encoded_work=false;LV.source_raster_uploaded=false;}
+    LV.prepared=true;
+    if(!LV.vertices.empty() || !LV.setups.empty() || scene_pending()) {
+        scene_portrait_close(true);
+        scene_commit_party(true,params);
+    }
+}
+
+// Only explicit native-resource draws consume the source raster buffers.
+// A visual publication keeps its own persistent geometry and never uploads
+// an unused second copy of every source vertex or material row.
+static void ensure_source_raster_upload() {
+    using namespace live;
+    if(LV.source_raster_uploaded)return;
+    LV.source_raster_uploaded=true;
     Context &c = *g_gpu.ctx;
     const auto grow = [&](At1HalBuffer &buf, std::uint64_t &cap, std::uint64_t need, At1HalBufferUsage usage) {
         if (need <= cap && buf) return false;
@@ -7198,10 +7212,6 @@ void scene_prepare(std::span<ScenePartyParam> params) {
     const std::uint64_t vb=LV.vertices.size()*sizeof(Vtx);
     bool changed=grow(LV.vbuf,LV.vcap,vb,At1HalBufferUsage_Vertex | At1HalBufferUsage_CopyDst);
     LV.raster_setup_bytes=setup_words*sizeof(std::uint32_t);
-    if (vb || setup_words || scene_pending()) {
-        scene_portrait_close(true);
-        scene_commit_party(true,params);
-    }
     // Setup rows and the exact immutable viewport share one upload. A bank
     // made for clears/copies without raster runs owns no viewport buffer.
     struct RestoreSetupRows {
@@ -10543,6 +10553,9 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
         fork_alpha_group(nullptr,&memlog::del_group);
     auto &source_bindings=source_scene_bindings();
     source_bindings.begin_source(LV.render_gen);
+    const auto prepare_raster=[&] {
+        ensure_source_raster_upload();source_bindings.begin_source(LV.render_gen);
+    };
     FieldBatch field;
     const auto decode_source=[&](const std::uint32_t *setup) -> std::shared_ptr<DecodedTexture> {
         const auto address=reinterpret_cast<std::uintptr_t>(setup);
@@ -10697,6 +10710,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
         case LOp::SourceCopy:
         case LOp::Copy: {  // source and destination reads own independent ordered snapshots
             if (!op.rect[2] || !op.rect[3]) break;
+            prepare_raster();
             LV.encoded_work=true;
             close();
             if (op.kind==LOp::SourceCopy && op.g->motion && op.g->motion->native) try {
@@ -11082,6 +11096,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             auto [initialize,barrier,inherit_alpha]=fork_replacement(std::span(LV.ops).subspan(LV.cursor),upto,*op.g);
             if(!initialize || inherit_alpha)resolve(op.src);
             if (inherit_alpha) {
+                prepare_raster();
                 const auto look=fork_alpha_look();
                 if (op.src->color!=op.g->color && pipeline_for(look,false,false)) {
                     const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::material_bind);
@@ -11208,6 +11223,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 break;
             } else resolve(&g);
             LV.encoded_work=true;
+            prepare_raster();
             // Plan a bounded group of adjacent draws before beginning the
             // render pass. Copies, restores, clears and resource boundaries
             // stop the group. A following reader observes each earlier write
