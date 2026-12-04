@@ -129,8 +129,8 @@ int main(int argc,char** argv) {
     // F8 must use the same timeline reset as a file load and roll back a
     // late format error without retaining inputs, PCM, or source bindings.
     namespace fs = std::filesystem;
-    ps2::g_options.quick_dir = fs::path(argv[1]).parent_path().string();
-    const auto states = fs::path(ps2::g_options.quick_dir) / "states";
+    ps2::g_options.user_data_dir = fs::path(argv[1]).parent_path().string();
+    const auto states = fs::path(ps2::g_options.user_data_dir) / "states";
     fs::create_directory(states);
     const auto quick_file = states / "quick_fixture.state";
     auto write_quick = [&] (const std::vector<std::uint8_t>& bytes) {

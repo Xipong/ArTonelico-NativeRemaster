@@ -1,34 +1,22 @@
 #pragma once
 #include "ps2/disc.hpp"
 #include "ps2/os.hpp"
-#include <exception>
 #include <filesystem>
-#include <string>
-#include <utility>
+#include <stdexcept>
+#include <vector>
 
 namespace ps2::host {
-// Real external-ELF bootstrap seam, shared with the no-game loader tests.
-// boot.elf is a host filename, not the guest executable name: SYSTEM.CNF owns
-// argv[0] on cdrom0. Do not rename the retail disc entry to BOOT.ELF.
-inline bool prepare_direct_disc(const std::string &program, std::string &disc_path,
-                                std::string &guest_program, std::string &why) {
-    disc::close();
-    why.clear();
-    try {
-        if (disc_path.empty()) disc_path = os::utf8(os::path(program).parent_path() / "disc.at1layout");
-        if (!disc::open(disc_path)) {
-            why = "cannot mount " + disc_path + "; supply imported disc.at1layout component data";
-            return false;
-        }
-        std::string boot_program;
-        if (disc::read_boot_program(boot_program, why)) {
-            guest_program = std::move(boot_program);
-            return true;
-        }
-    } catch (const std::exception &e) {
-        why = e.what();
-    }
-    disc::close();
-    return false;
+inline constexpr char game_program[] = "cdrom0:\\SLPS_256.04;1";
+
+inline bool open_game_data(const std::filesystem::path &directory) {
+    return disc::open(os::utf8(directory / "disc.at1layout"));
 }
-} // namespace ps2::host
+
+inline std::vector<std::uint8_t> read_boot(const disc::NativeFile &program) {
+    if (!program.read || !program.size || program.size > (64u << 20))
+        throw std::runtime_error("cannot read bounded installed boot.elf");
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(program.size));
+    program.read(0, bytes.data(), bytes.size());
+    return bytes;
+}
+}

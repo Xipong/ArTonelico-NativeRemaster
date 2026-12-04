@@ -21,7 +21,7 @@ does not assume addresses for a particular title.
 These variables are for the source-built diagnostic host linked with the
 game's prepared AOT modules. The shipping PLAYER launcher removes inherited
 `PS2_*` variables, so setting them before `ArTonelico.exe` does not enable this
-capture. The diagnostic host accepts installed `disc.at1layout` data; it no
+capture. The diagnostic host accepts an installed `game-data` directory; it no
 longer opens an ISO. Use an isolated game directory and memory card.
 
 For rendered frames, the diagnostic host also accepts repeated
@@ -34,8 +34,8 @@ $env:PS2_CAPTURE_AOT_DIR = "$PWD/qa-capture/windows"
 $env:PS2_CAPTURE_AOT_FRAMES = "1200,2400"
 $env:PS2_CAPTURE_AOT_BASES = "0x00100000,0x00200000"
 New-Item -ItemType Directory -Force qa-capture/screens | Out-Null
-build/diagnostic/ps2run.exe game-data/boot.elf `
-  --disc game-data/disc.at1layout --game-dir qa-capture `
+build/diagnostic/ps2run.exe game-data `
+  --user-data qa-capture `
   --memcard qa-capture/card.ps2 --no-record --frames 2500 `
   --frames-dir qa-capture/screens --frame-every 0 --frame-at 1200 --frame-at 2400
 ```

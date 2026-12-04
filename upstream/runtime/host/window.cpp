@@ -2967,7 +2967,7 @@ bool open_window(bool fullscreen) {
         const auto handoff=ps2::os::env("PS2_PLAYER_SETTINGS");
         if(!handoff.empty()) {
             const auto path=ps2::os::path(handoff).lexically_normal();
-            const auto expected=(ps2::os::path(ps2::g_options.game_dir)/"player-settings.ini").lexically_normal();
+            const auto expected=(ps2::os::path(ps2::g_options.user_data_dir)/"player-settings.ini").lexically_normal();
             at1_player_settings::require(path.is_absolute()&&path==expected,"settings handoff must be game-dir/player-settings.ini");
             at1_player_settings::no_reparse(path);g_settings.path=path;
             g_settings.expected=at1_player_settings::read_player(path);
@@ -2995,7 +2995,7 @@ bool open_window(bool fullscreen) {
     }
     if (!script.empty()) load_pad_script(script);
     g_keys_path = ps2::os::env("PS2_KEYS");
-    if (g_keys_path.empty()) g_keys_path = ps2::quick_folder("keys.ini");  // next to the memory card, like the quick saves
+    if (g_keys_path.empty()) g_keys_path = ps2::quick_folder("keys.ini");
     if (const std::string word = ps2::os::env("PS2_LOOK"); !word.empty()) {
         for (int i = 0; i < keymap::kLookCount; ++i)
             if (word == keymap::look_word(i) || word == std::to_string(i)) g_look = i, g_look_forced = true;

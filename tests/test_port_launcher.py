@@ -376,18 +376,16 @@ class LauncherTests(LauncherFixture):
 
     def test_explicit_component_directory_reaches_child(self):
         bundle = make_bundle(self.fixture / 'explicit 日本 данные')
-        elf, layout = bundle / 'boot.elf', bundle / 'disc.at1layout'
-        args = [builder.winpath(elf), '--disc', builder.winpath(layout)]
         result, payload = self.call('--dry-run', '--game-data', bundle.name)
         self.assertEqual(result.returncode, 0, payload)
-        self.assertEqual(payload['argv'][1:4], args)
+        self.assertEqual(payload['argv'][1], builder.winpath(bundle))
         data = self.root / 'component-user'
         self.assertFalse(data.exists())
         result, payload = self.call('--game-data', builder.winpath(bundle), '--user-data', builder.winpath(data))
         self.assertEqual(result.returncode, 37, payload)
         self.assertEqual(payload['source_kind'], 'game-data')
         log = data / 'logs' / Path(payload['log'].replace('\\', '/')).name
-        self.assertEqual(json.loads(log.read_text(encoding='utf-8'))['argv'][1:4], args)
+        self.assertEqual(json.loads(log.read_text(encoding='utf-8'))['argv'][1], builder.winpath(bundle))
 
     def test_incomplete_or_malformed_explicit_component_directory_never_falls_back(self):
         bundle = make_bundle(self.root / 'invalid components')
@@ -1684,9 +1682,8 @@ class LauncherTests(LauncherFixture):
         log = data / 'logs' / Path(payload['log'].replace('\\', '/')).name
         observed = json.loads(log.read_text(encoding='utf-8'))
         self.assertEqual(observed['cwd'], builder.winpath(data))
-        self.assertEqual(observed['argv'], [builder.winpath(relocated / 'ArTonelico.exe'), builder.winpath(relocated / 'game-data/boot.elf'),
-            '--disc', builder.winpath(relocated / 'game-data/disc.at1layout'),
-            '--window', '--memcard', builder.winpath(data / 'card.ps2'), '--game-dir', builder.winpath(data), '--no-record', '--widescreen'])
+        self.assertEqual(observed['argv'], [builder.winpath(relocated / 'ArTonelico.exe'), builder.winpath(relocated / 'game-data'),
+            '--window', '--memcard', builder.winpath(data / 'card.ps2'), '--user-data', builder.winpath(data), '--no-record', '--widescreen'])
         child_env = observed['environment']
         self.assertEqual(child_env['PS2_EE_LIVE'], '')
         self.assertEqual(child_env['PS2_VU_LIVE'], '')

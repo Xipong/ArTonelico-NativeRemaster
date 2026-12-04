@@ -624,8 +624,8 @@ void load_card() {
     const std::string fresh = beside(named, "fresh");
     bool pc_default = false;
     const auto target = os::path(named);
-    pc_default = os::env("PS2_PC_DEFAULT_CARD") == "1" && !g_options.game_dir.empty() && target.is_absolute() &&
-                 target == os::path(g_options.game_dir) / "card.ps2";
+    pc_default = os::env("PS2_PC_DEFAULT_CARD") == "1" && !g_options.user_data_dir.empty() && target.is_absolute() &&
+                 target == os::path(g_options.user_data_dir) / "card.ps2";
     if (pc_default && (!os::path_without_links(target) || !os::path_without_links(os::path(named + ".lock")))) {
         std::fprintf(stderr, "[mc] default PC card or lock path cannot be used safely; no card is mounted: %s\n", named.c_str());
         return;

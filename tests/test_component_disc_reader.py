@@ -184,52 +184,17 @@ def named_package(root):
     return layout, rows
 
 
-@pytest.mark.parametrize('mode', ['boot-explicit', 'boot-auto'])
-def test_direct_boot_uses_original_guest_identity(executable, package, mode):
+def test_installed_program_bytes(executable, package):
     _, raw, _ = package
     layout, _ = named_package(raw.parent / 'данные с пробелами')
-    witness(executable, mode, layout, raw)
+    witness(executable, 'boot', layout, raw)
 
 
-@pytest.mark.parametrize('case', ['iso', 'iso-as-layout', 'pak', 'pak-as-layout',
-                                  'layout-as-iso', 'missing', 'pak-only', 'bad-boot2'])
-def test_boot_refuses_missing_or_unsupported_data(executable, package, case):
-    layout, raw, rows = package
-    boot = layout.parent / 'boot.elf'
-    candidate = layout
-    mode = 'boot-reject-explicit'
-    if case == 'iso':
-        candidate = raw
-    elif case == 'iso-as-layout':
-        shutil.copyfile(raw, layout)
-    elif case in {'pak', 'pak-as-layout', 'pak-only'}:
-        candidate = layout if case == 'pak-as-layout' else layout.with_suffix('.at1pak')
-        candidate.unlink(missing_ok=True)
-        candidate.write_bytes(b'AT1PAK01' + bytes(128))
-        if case == 'pak-only':
-            layout.unlink()
-            mode = 'boot-reject-auto'
-    elif case == 'layout-as-iso':
-        candidate = layout.with_name('renamed.iso')
-        layout.rename(candidate)
-    elif case == 'missing':
-        layout.unlink()
-        mode = 'boot-reject-auto'
-    else:
-        candidate, rows = named_package(layout.parent)
-        path = layout.parent / 'system/SYSTEM.CNF'
-        data = path.read_bytes()
-        assert b'BOOT2' in data
-        path.write_bytes(data.replace(b'BOOT2', b'OTHER', 1))
-    witness(executable, mode, candidate, raw, boot)
-
-
-@pytest.mark.parametrize('fault', ['unmapped', 'unindexed-rpk', 'unaligned', 'duplicate-boot2'])
-def test_installed_rejects_incoherent_roster_or_boot(executable, package, fault):
+@pytest.mark.parametrize('fault', ['unmapped', 'unindexed-rpk', 'unaligned'])
+def test_installed_rejects_incoherent_roster(executable, package, fault):
     original_layout, raw, _ = package
     layout, rows = named_package(original_layout.parent)
     root = layout.parent
-    mode = 'reject-installed'
     if fault == 'unmapped':
         (root / 'assets/RPK.BIN').replace(root / 'unmapped.bin')
         rows[-1][3] = 'unmapped.bin'
@@ -237,7 +202,7 @@ def test_installed_rejects_incoherent_roster_or_boot(executable, package, fault)
         # An existing but unindexed file has no authority.
         shutil.copyfile(root / 'assets/RPK.BIN', root / '_disc/gap-3.bin')
         rows[-1][3] = '_disc/gap-3.bin'
-    elif fault == 'unaligned':
+    else:
         rows[-2][1] += 1
         rows[-1][0] += 1
         rows[-1][1] -= 1
@@ -245,16 +210,8 @@ def test_installed_rejects_incoherent_roster_or_boot(executable, package, fault)
         gap.write_bytes(gap.read_bytes() + b'X')
         rpk = root / rows[-1][3]
         rpk.write_bytes(rpk.read_bytes()[1:])
-    else:
-        cnf = (root / 'system/SYSTEM.CNF').read_bytes() * 2
-        (root / 'system/SYSTEM.CNF').write_bytes(cnf)
-        rows[1][1] = len(cnf)
-        rows[2][0] = rows[1][0] + len(cnf)
-        rows[2][1] = rows[3][0] - rows[2][0]
-        (root / rows[2][3]).write_bytes(bytes(rows[2][1]))
-        mode = 'boot-reject-explicit'
     layout.write_bytes(layout_bytes(23 * SECTOR, rows))
-    witness(executable, mode, layout, raw)
+    witness(executable, 'reject-installed', layout, raw)
 
 
 @pytest.mark.parametrize('case', ['raw-with-suffix', 'unknown-family', 'unknown-version', 'gap', 'overlap',

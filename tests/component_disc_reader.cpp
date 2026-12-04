@@ -43,24 +43,13 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
     const auto mount_fixture = [&] {
         return disc::open(ps2::os::utf8(raw.parent_path() / "baseline/disc.at1layout"));
     };
-    if (test.starts_with("boot-")) {
-        assert(mount_fixture()); // refusal must not leave a previously mounted disc visible
-        auto path = test.ends_with("auto") ? std::string{} : ps2::os::utf8(input);
-        const auto external = ps2::os::utf8(part);
-        std::string guest = external, why;
-        const bool ok = ps2::host::prepare_direct_disc(external, path, guest, why);
-        if (test.starts_with("boot-reject-")) {
-            assert(!ok && !why.empty() && guest == external);
-            assert(!disc::is_open());
-            assert(!disc::find("RPK.BIN"));
-        } else {
-            assert(ok && why.empty());
-            assert(path == ps2::os::utf8(input) && guest == "cdrom0:\\SLPS_256.04;1");
-            std::vector<std::uint8_t> elf;
-            assert(disc::read_file(guest, 128u << 20, elf));
-            std::ifstream boot(part, std::ios::binary);
-            assert(elf == std::vector<std::uint8_t>(std::istreambuf_iterator<char>{boot}, {}));
-        }
+    if (test == "boot") {
+        assert(ps2::host::open_game_data(input.parent_path()));
+        const auto program = disc::open_native_file(ps2::host::game_program);
+        assert(program.read);
+        const auto elf = ps2::host::read_boot(program);
+        std::ifstream boot(part, std::ios::binary);
+        assert(elf == std::vector<std::uint8_t>(std::istreambuf_iterator<char>{boot}, {}));
         return 0;
     }
     if (test == "reject" || test == "reject-installed") {
@@ -118,7 +107,6 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
             assert(false);
         } catch (const std::runtime_error &) { assert(!called); }
         std::vector<std::uint8_t> elf;
-        std::string program, why;
         try {
             disc::read_file("SLPS_256.04", 128u << 20, elf);
             assert(false);
@@ -176,9 +164,7 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
     disc::read_exact_bytes(22 * disc::kSector, actual.data(), 3 * disc::kSector);
     assert(std::equal(actual.begin(), actual.begin() + 3 * disc::kSector, expected.begin() + 22 * disc::kSector));
     std::vector<std::uint8_t> elf;
-    std::string program, why;
-    assert(disc::read_boot_program(program, why) && program == "cdrom0:\\SLPS_256.04;1");
-    assert(disc::read_file(program, 128u << 20, elf) && elf.size() == 61);
+    assert(disc::read_file(ps2::host::game_program, 64u << 20, elf) && elf.size() == 61);
     assert(disc::read_file("RPK.BIN", 3000, elf) && elf.size() == 2501);
     assert(std::equal(elf.begin(), elf.end(), reinterpret_cast<const std::uint8_t *>(expected.data() + 22 * disc::kSector)));
 

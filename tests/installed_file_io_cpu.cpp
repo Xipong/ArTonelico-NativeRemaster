@@ -35,10 +35,7 @@ int main(int argc, char **argv) {
     assert(argc == 3);
     const auto root = fs::path(argv[1]);
     const bool retail = std::string_view(argv[2]) == "retail";
-    const auto layout = root / "disc.at1layout";
-    std::string selected = layout.string(), program, why;
-    assert(ps2::host::prepare_direct_disc((root / "boot.elf").string(), selected, program, why));
-    assert(program == "cdrom0:\\SLPS_256.04;1" && why.empty());
+    assert(ps2::host::open_game_data(root));
     for (const auto invalid : {"host0:RPK.BIN", "cdrom0:/../RPK.BIN", "cdrom0:RPK.BIN;2",
                                "RPK.BIN;1/junk", "assets/RPK.BIN", "_disc/gap-0.bin", "boot.elf"})
         assert(!disc::find(invalid));

@@ -30,8 +30,6 @@ void require_installed_game();
 std::uint64_t mount_revision();
 // Named PC assets; null output queries size. Zero indicates an unavailable member.
 std::uint32_t named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output);
-// Resolve SYSTEM.CNF without loading a second ELF buffer.
-bool read_boot_program(std::string &program, std::string &why);
 // Exact host byte I/O for native file consumers. No sector padding, temporary
 // allocation, or second cache. Throws on a closed/out-of-range/short read or a
 // backing-source error. A failed multi-extent read may have filled part

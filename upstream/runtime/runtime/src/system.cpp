@@ -947,7 +947,7 @@ void request_iop_sync() {
 void boot(std::uint32_t entry, const std::vector<std::string> &args) {
     // The native host already mounted and checked its layout before loading
     // the ELF. Keep those exact component handles through guest boot.
-    if (!g_options.disc_path.empty() && !disc::is_open())
+    if (!g_options.game_data_dir.empty() && !disc::is_open())
         throw std::runtime_error("native component data was not mounted before boot");
     if (const auto *error = timeline_admission_error(TimelineOperation::boot))
         throw std::runtime_error(error);

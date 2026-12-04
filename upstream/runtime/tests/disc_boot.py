@@ -42,10 +42,8 @@ def main():
         guest_elf.write_bytes(data)
         iso = work / 'disc image.iso'
         run([sys.executable, ROOT / 'scripts/mkiso.py', iso, guest_elf])
-        image = iso.read_bytes()
         payload = work / 'game data ü'
         payload.mkdir()
-        elf = payload / 'boot.elf'
         layout = payload / 'disc.at1layout'
         sector = 2048
         cnf = b'BOOT2 = cdrom0:\\SLPS_256.04;1\r\n'
@@ -75,20 +73,17 @@ def main():
         cwd.mkdir()
         env = {key: val for key, val in os.environ.items() if not key.startswith('PS2_')}
 
-        for opts in [[], ['--disc', layout]]:
-            mounted = run([exe, elf, *opts], expected=2, cwd=cwd, env=env)
-            assert '[at1-pointer] actual boot ELF binding failed' in mounted, mounted
-            assert '[game-data]' not in mounted, mounted
+        mounted = run([exe, payload, '--user-data', cwd], expected=2, cwd=cwd, env=env)
+        assert '[at1-pointer] actual boot ELF binding failed' in mounted, mounted
         card = work / 'should not be created.ps2'
-        bad_layout = work / 'renamed.at1layout'
-        bad_layout.write_bytes(image)
-        for unsupported in [iso, bad_layout, work / 'missing.at1layout']:
-            refused = run([exe, elf, '--disc', unsupported, '--memcard', card], expected=1, cwd=cwd, env=env)
+        bad = work / 'corrupt'
+        bad.mkdir()
+        (bad / 'disc.at1layout').write_bytes(iso.read_bytes())
+        for unsupported in [iso, bad, work / 'missing']:
+            refused = run([exe, unsupported, '--memcard', card], expected=1, cwd=cwd, env=env)
             assert '[game-data] cannot mount' in refused and '[at1-pointer]' not in refused, refused
-        disc_only = run([exe, '--disc', layout], expected=2, cwd=cwd, env=env)
-        assert 'usage: ps2run boot.elf' in disc_only and '[disc]' not in disc_only, disc_only
         assert not card.exists() and not list(cwd.iterdir()), 'refusal wrote guest state'
-    print('Native layout boot: explicit and auto admission, retail identity refusal, and legacy input refusal passed')
+    print('Installed boot: held ELF identity and malformed installation refusal passed')
 
 
 if __name__ == '__main__':

@@ -243,7 +243,7 @@ int run_child(const std::string &mode, const std::string &card) {
     ps2::g_options.memcard_path = card;
     ps2::os::cut_before_publish = mode == "pc-card-cut" || mode == "cut-card" || mode == "cut-file";
     if (mode.starts_with("pc-card-")) {
-        ps2::g_options.game_dir = ps2::os::utf8(ps2::os::path(card).parent_path());
+        ps2::g_options.user_data_dir = ps2::os::utf8(ps2::os::path(card).parent_path());
         ps2::os::set_env("PS2_PC_DEFAULT_CARD", mode == "pc-card-legacy" ? "0" : "1");
         ps2::iop::sio2::reset();
         Bytes image;
@@ -729,14 +729,10 @@ void game_folders() {
     auto &options = ps2::g_options;
     const fs::path base = fs::absolute(g_work).lexically_normal();
     const auto folder = [] { return ps2::os::path(ps2::quick_folder("states")); };
-    options.program_path = ps2::os::utf8(base / "disc" / "BOOT.ELF");
-    check(folder() == base / "disc" / "states", "without a game folder: states stay beside the program");
-    options.game_dir = ps2::os::utf8(base / "game");
-    check(folder() == base / "game" / "states", "game folder: states go there instead of beside the program");
-    options.memcard_path = ps2::os::utf8(base / "card" / "play.ps2");
-    check(folder() == base / "card" / "states", "memory card folder overrides the game folder for user files");
-    options.quick_dir = ps2::os::utf8(base / "quick");
-    check(folder() == base / "quick" / "states", "quick directory overrides both memory card and game folder");
+    options.game_data_dir = ps2::os::utf8(base / "game-data");
+    options.user_data_dir = ps2::os::utf8(base / "user");
+    options.memcard_path = ps2::os::utf8(base / "external" / "play.ps2");
+    check(folder() == base / "user" / "states", "states use the selected user directory");
     options = {};
 }
 

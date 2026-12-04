@@ -43,7 +43,7 @@ struct Options {
     bool rate_forced = false;
     std::uint64_t max_frames = 0;
     std::string misses_path;
-    std::string disc_path;
+    std::string game_data_dir;
     bool trace_iop_modules = false;
     bool trace_iop_hle = false;
     std::string frames_dir;
@@ -58,10 +58,8 @@ struct Options {
     std::uint64_t save_state_frame = 0;
     // for the keys of a window run (F5, F8, F9; docs/play-keys.md)
 
-    std::string program_path;                                  // the game's program, set by the host
-    std::string game_dir;                                      // --game-dir or the game folder found by the host; caches and build inputs
+    std::string user_data_dir = ".";
     std::string command_line;                                  // what the runner was started with, for reports
-    std::string quick_dir;                                     // --quick-dir; default: memory card folder, game folder, then program folder
     std::function<std::string(std::size_t lines)> recent_log;  // the host's copy of the log: its last lines ...
     std::function<std::string(std::size_t lines)> first_log;   // ... and its first lines
     std::function<void()> on_exit;                             // the window run is about to end the process
@@ -210,7 +208,7 @@ bool quick_file_shutdown_failed() noexcept;
 // The window thread calls this in its loop: a request the emulation does not answer (the game hangs inside the runner) is given up
 // after a few seconds, and an F9 is then answered from the window thread, without a save state.
 void quick_watchdog();
-// The folder for "states", "reports" or "logs": next to the memory card file (else next to the program), or --quick-dir.
+// A subdirectory of the user data directory for saves, reports or logs.
 std::string quick_folder(const char *kind);
 // The newest quick save, "" when there is none (--load-state newest).
 std::string quick_newest_state();

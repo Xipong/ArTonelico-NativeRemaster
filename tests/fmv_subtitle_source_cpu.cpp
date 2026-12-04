@@ -28,9 +28,7 @@ extern "C" ssize_t __wrap_pread(int fd, void *out, size_t size, off_t offset) {
 #endif
 
 void mount(const fs::path &layout) {
-    std::string selected = ps2::os::utf8(layout), guest, why;
-    assert(ps2::host::prepare_direct_disc(ps2::os::utf8(layout.parent_path()/"boot.elf"),selected,guest,why));
-    assert(guest=="cdrom0:\\SLPS_256.04;1" && why.empty());
+    assert(ps2::host::open_game_data(layout.parent_path()));
 #ifndef _WIN32
     reads.clear();
 #endif

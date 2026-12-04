@@ -51,25 +51,16 @@ AT1_FILE_IO_SANITIZE=1 ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
 
 ## Загрузка данных в диагностическом host
 
-Обычный `ArTonelico.exe` использует [встроенную проверку запуска](../player/README.md).
-Собранный для разработки host без embedded entrypoint принимает отдельные
-пути ELF и layout:
+Диагностический host принимает тот же каталог установленных ресурсов, что и
+`ArTonelico.exe`. Укажите каталог пользователя для логов, записей и сохранений.
 
 ```sh
-/absolute/diagnostic/ps2run /absolute/game-data/boot.elf \
-  --disc /absolute/game-data/disc.at1layout --window
+/absolute/diagnostic/ps2run /absolute/game-data --user-data /absolute/user-data --window
 ```
 
-Без `--disc` выбирается `disc.at1layout` рядом с ELF. `--game-dir` задаёт
-существующий каталог записей и пользовательского состояния независимо от
-положения игровых данных. `--quick-dir` и явный путь карты сохраняют свой
-приоритет. Работайте с изолированной картой и не меняйте импортированные
-компоненты во время прогона.
-
-Host аутентифицирует те же загруженные байты ELF, которые затем исполняет.
-`BOOT2` из установленного `system/SYSTEM.CNF` задаёт гостевое имя `cdrom0:`,
-а не имя файла host. Layout обслуживает загрузку и обычные file lookups;
-оставшиеся LBA-вызовы читают те же установленные байты.
+Host открывает индекс установки один раз. Загрузчик читает `boot.elf` через
+открытый компонент, проверяет полученный буфер и передаёт его EE. Импортёр
+проверяет розничное имя программы в `SYSTEM.CNF` при создании установки.
 
 Цель `ps2discinputtest` в `upstream/runtime/CMakeLists.txt` проверяет
 синтетические корректные и повреждённые IRX/ELF. Сценарий
