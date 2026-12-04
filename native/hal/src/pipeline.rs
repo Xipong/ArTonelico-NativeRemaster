@@ -54,7 +54,6 @@ pub(crate) struct ShaderModule {
     source: interlock::Shader,
     ordered_fragment: bool,
     entries: Vec<ShaderEntry>,
-    checks: u64,
 }
 struct DescriptorPage {
     raw: vk::DescriptorPool,
@@ -290,7 +289,6 @@ fn naga_capabilities(device: &Device) -> naga::valid::Capabilities {
 unsafe fn create_shader(
     device: Arc<Device>,
     descriptor: *const At1HalShaderModuleDescriptor,
-    checks: u64,
 ) -> Result<Arc<ShaderModule>, String> {
     let desc = descriptor.as_ref().ok_or("null shader descriptor")?;
     let source = str_view(desc.code);
@@ -321,7 +319,6 @@ unsafe fn create_shader(
         source: interlock::Shader { module, info },
         entries,
         ordered_fragment: false,
-        checks,
     }))
 }
 #[no_mangle]
@@ -333,26 +330,7 @@ pub unsafe extern "C" fn at1HalCompileShader(
         return ptr::null_mut();
     }
     let device = clone_handle::<Device, _>(device);
-    created(
-        &device,
-        create_shader(
-            device.clone(),
-            descriptor,
-            At1HalShaderRuntimeChecks_BoundsChecks | At1HalShaderRuntimeChecks_ForceLoopBounding,
-        ),
-    )
-}
-#[no_mangle]
-pub unsafe extern "C" fn at1HalCompileTrustedShader(
-    device: At1HalDevice,
-    descriptor: *const At1HalShaderModuleDescriptor,
-    checks: u64,
-) -> At1HalShaderModule {
-    if device.is_null() {
-        return ptr::null_mut();
-    }
-    let device = clone_handle::<Device, _>(device);
-    created(&device, create_shader(device.clone(), descriptor, checks))
+    created(&device, create_shader(device.clone(), descriptor))
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1HalCompileOrderedFragmentShader(
@@ -394,7 +372,6 @@ pub unsafe extern "C" fn at1HalCompileOrderedFragmentShader(
                     bindings,
                     spirv: Mutex::new(BTreeMap::new()),
                 }],
-                checks: 0,
             }))
         })(),
     )
@@ -1262,11 +1239,7 @@ fn compile_stage(
                 return Err("specialized workgroup exceeds device limits".into());
             }
         }
-        let policy = if shader.checks & At1HalShaderRuntimeChecks_BoundsChecks != 0 {
-            naga::proc::BoundsCheckPolicy::ReadZeroSkipWrite
-        } else {
-            naga::proc::BoundsCheckPolicy::Unchecked
-        };
+        let policy = naga::proc::BoundsCheckPolicy::Unchecked;
         let options = spv::Options {
             // Naga 30 shares decorated array/struct types between buffer
             // storage and Function/Private values. Vulkan permits that only
@@ -1286,8 +1259,8 @@ fn compile_stage(
                 image_load: policy,
                 binding_array: policy,
             },
-            force_loop_bounding: shader.checks & At1HalShaderRuntimeChecks_ForceLoopBounding != 0,
-            zero_initialize_workgroup_memory: spv::ZeroInitializeWorkgroupMemoryMode::Polyfill,
+            force_loop_bounding: false,
+            zero_initialize_workgroup_memory: spv::ZeroInitializeWorkgroupMemoryMode::None,
             ..Default::default()
         };
         spv::write_vec(
