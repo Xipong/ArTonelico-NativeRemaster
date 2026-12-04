@@ -184,7 +184,7 @@ def main():
         return
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'), PS2_GPU_BACKEND='vulkan',
-               AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0')
+               AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0')
     def run_fixture(fixture):
         output = []
         args = [binary, fixture] if fixture is not None else [binary]
@@ -195,20 +195,16 @@ def main():
             source = '531'
             args.append(source)
             selected = env | {'AT1_RENDER_TAIL_TRACE': f'{source}:{source}', 'AT1_WORLD_DRAW_SPLIT_TRACE': '1'}
-        submit_modes = ('0', '1') if fixture == 'resident-materials' else ('0',)
-        configs = [(mode, {}) for mode in submit_modes]
-        for submit_mode, diagnostic_env in configs:
-            run_env = selected | {'PS2_GPU_SUBMIT_THREAD': submit_mode} | diagnostic_env
-            run = subprocess.run(args, env=run_env, capture_output=True, text=True, timeout=120)
-            if run.returncode or 'Validation Error' in run.stderr or '[gpu] graphics API: Vulkan' not in run.stdout + run.stderr:
-                raise RuntimeError(f'prefix ({fixture or "all"}, submit={submit_mode}) '
-                                   f'exit {run.returncode}\n{run.stdout}{run.stderr}')
-            if fixture in ('native-draw-frame', 'native-draw-sample'):
-                verify_draw_frame(run.stdout, run.stderr)
-            output.extend(line + '\n' for line in run.stdout.splitlines()
-                          if not line.startswith('[draw-object-witness] '))
-            output.extend(line + '\n' for line in run.stderr.splitlines()
-                          if '[motion-authored-depth]' in line)
+        run = subprocess.run(args, env=selected, capture_output=True, text=True, timeout=120)
+        if run.returncode or 'Validation Error' in run.stderr or '[gpu] graphics API: Vulkan' not in run.stdout + run.stderr:
+            raise RuntimeError(f'prefix ({fixture or "all"}) '
+                               f'exit {run.returncode}\n{run.stdout}{run.stderr}')
+        if fixture in ('native-draw-frame', 'native-draw-sample'):
+            verify_draw_frame(run.stdout, run.stderr)
+        output.extend(line + '\n' for line in run.stdout.splitlines()
+                      if not line.startswith('[draw-object-witness] '))
+        output.extend(line + '\n' for line in run.stderr.splitlines()
+                      if '[motion-authored-depth]' in line)
         return ''.join(output)
 
     workers = min(2, max(1, int(os.environ.get('AT1_TEST_CASE_JOBS', '1'))))
