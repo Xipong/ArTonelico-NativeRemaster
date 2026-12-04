@@ -1,6 +1,4 @@
-"""Story compiler + actual retail AOT control witnesses (no game/GS).
-Run via scripts/agent-storage; all generated data stays under AGENT_OUT_DIR.
-"""
+"""Check authored story controls against the game’s generated text handlers."""
 from __future__ import annotations
 import copy
 import hashlib
@@ -8,9 +6,11 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import struct
 import subprocess
 import sys
+import tempfile
 import unittest
 from retail_test_inputs import private_path
 
@@ -44,7 +44,6 @@ def make_slices(output):
              '00B5': [(0x3d7064, 0x3d71a0), (0x3d7350, 0x3d7508)]}
     parts = ['#include "units.hpp"\n#include "at1_text_overlay.hpp"\n#include <stdexcept>\nnamespace gen { using namespace ps2;\n']
     refs = set()
-    receipt = {}
     for unit, ranges in spans.items():
         source = (GENERATED/f'unit_{unit}.cpp').read_text()
         labels = list(re.finditer(r'^L_([0-9A-F]{8}):', source, re.M))
@@ -53,7 +52,6 @@ def make_slices(output):
             start = next(m.start() for m in labels if int(m[1], 16) == lo)
             end = next(m.start() for m in labels if int(m[1], 16) >= hi)
             raw = source[start:end]
-            receipt[f'{unit}:{lo:08x}-{hi:08x}'] = hashlib.sha256(raw.encode()).hexdigest()
             for pc in (0x1321d4, 0x132cd8):
                 label = f'L_{pc:08X}:\n'
                 hook = f'    if (ps2::at1_text::observe(c, 0x{pc:08X}u)) return;\n'
@@ -74,7 +72,6 @@ def make_slices(output):
         parts += [f'case 0x{base:x}: gen::unit_{unit}(c,gen::entries_{unit}[(c.pc-0x{base:x})>>2],depth);return;\n']
     parts += ['default: throw std::runtime_error("unexecuted story dispatch");}}}\n']
     output.write_text(''.join(parts))
-    return receipt
 
 
 class LayoutTests(unittest.TestCase):
@@ -192,20 +189,23 @@ class RetailTests(unittest.TestCase):
         (self.out/'coverage.json').write_text(json.dumps(report, indent=2))
         print(json.dumps({k: v for k, v in report.items() if k != 'source_binding'}))
 
+
+class NativeControlTests(unittest.TestCase):
+    @unittest.skipUnless(GENERATED is not None and GENERATED.is_dir() and ELF is not None and ELF.is_file(),
+                         'generated game units and boot ELF required')
     def test_token_helper_and_actual_native_handlers(self):
-        slices = self.out/'story-slices.cpp'
-        receipt = make_slices(slices)
-        exe = self.out/'story-native'
-        command(['clang++', '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections',
-                 '-I', PROJECT/'native', '-I', RUNTIME, '-I', GENERATED,
-                 PROJECT/'tests/fixtures/native_story_controls_test.cpp',
-                 *(PROJECT/'native'/name for name in ('at1_story_controls.cpp', 'at1_font_raster.cpp',
-                      'at1_ui_text.cpp', 'at1_name_text.cpp')),
-                 slices, '-Wl,--gc-sections', '-o', exe])
-        result = command([exe, ELF])
-        (self.out/'native-result.txt').write_text(result.stdout+result.stderr)
-        (self.out/'source-receipt.json').write_text(json.dumps(receipt, indent=2))
-        print(result.stdout)
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            slices = out / 'story-slices.cpp'
+            make_slices(slices)
+            exe = out / 'story-native'
+            command([*shlex.split(os.environ.get('CXX') or 'c++'), '-std=c++20', '-O1', '-w',
+                     '-ffunction-sections', '-fdata-sections', '-I', PROJECT / 'native',
+                     '-I', RUNTIME, '-I', GENERATED, PROJECT / 'tests/fixtures/native_story_controls_test.cpp',
+                     *(PROJECT / 'native' / name for name in ('at1_story_controls.cpp', 'at1_font_raster.cpp',
+                                                              'at1_ui_text.cpp', 'at1_name_text.cpp')),
+                     slices, '-Wl,--gc-sections', '-o', exe])
+            command([exe, ELF])
 
 
 if __name__ == '__main__': unittest.main()
