@@ -615,7 +615,7 @@ std::uint32_t video_options() { return g_video_options.load(std::memory_order_re
 namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t kStateVersion = 51;
+constexpr std::uint32_t kStateVersion = 52;
 
 enum class TimelineOperation { state, elf, boot };
 

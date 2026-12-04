@@ -11,11 +11,7 @@ using at1_pointer::ActionKind;
 inline constexpr auto retail_sha256 = at1_pointer::retail_sha256;
 inline constexpr std::uint32_t ring_offset = 0xc4e80;
 inline constexpr std::uint32_t target_offset = 0xcce70;
-// Live retail publishes 0xffff0000 with every pad button released. Zero
-// also occurs before input initialization. Other values retain priority.
-constexpr bool pad_activity(std::uint32_t pressed, std::uint32_t held) {
-    return pressed || (held && held != 0xffff0000u);
-}
+using at1_pointer::pad_activity;
 enum class Stage { unsupported, command, target };
 struct Binding {
     std::uint32_t owner{}, actor{}; // original battle allocation B and current actor A

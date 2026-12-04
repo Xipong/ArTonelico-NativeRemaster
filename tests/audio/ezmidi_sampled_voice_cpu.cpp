@@ -364,7 +364,7 @@ void release_slot_fifo() {
     require(!heard(8), "returned slot kept mixing after a replacement used it");
 }
 
-std::pair<Pcm, Pcm> direct_note() {
+std::pair<Pcm, Pcm> direct_note(bool move_at_start=false) {
     const auto bank = seq::read_audio_bank(seq::bank_assets[6]);
     std::array<seq::Voice, 2> reference;
     seq::Player player;
@@ -372,6 +372,16 @@ std::pair<Pcm, Pcm> direct_note() {
     player.instrument(10, 6);
     player.set_group_gain(10, 125);
     player.play_note(10, 1, 0, 60, 120, 64, 0);
+    const unsigned ramp_start=move_at_start?1:7;
+    if(move_at_start) {
+        player.move_note(10,1,0,60,100,84,42,12,0);
+        // Restore the queued key-on and modulation before either is audible.
+        ps2::state::Writer checkpoint;
+        player.state(checkpoint);
+        player.reset(0);
+        ps2::state::Reader restore(checkpoint.out.data(),checkpoint.out.size());
+        player.state(restore);
+    }
     Pcm expected, actual;
     unsigned quantum = 0;
     for (std::uint64_t time = 0; time / seq::cycles_per_quantum < 24; time += 768) {
@@ -382,9 +392,9 @@ std::pair<Pcm, Pcm> direct_note() {
                 reference[0].start(bank.instruments.blocks(0), {1881, 46335, 24527, 14650, 0, 3});
                 reference[1].start(bank.instruments.blocks(1), {1881, 46335, 24527, 0, 14650, 3});
             }
-            if (quantum == 6) player.move_note(10, 1, 0, 60, 100, 84, 42, 12, time);
-            if (quantum >= 7 && quantum <= 17) {
-                const auto &gain = direct_levels[quantum - 7];
+            if (!move_at_start && quantum == 6) player.move_note(10, 1, 0, 60, 100, 84, 42, 12, time);
+            if (quantum >= ramp_start && quantum < ramp_start+direct_levels.size()) {
+                const auto &gain = direct_levels[quantum-ramp_start];
                 reference[0].update(1881, gain[0] * 2, gain[1] * 2);
                 reference[1].update(1881, gain[2] * 2, gain[3] * 2);
             }
@@ -469,6 +479,8 @@ int main(int argc, char **argv) try {
     release_slot_fifo();
     const auto [direct_expected, direct_actual] = direct_note();
     compare("ENV direct note", direct_expected, direct_actual);
+    const auto [queued_expected, queued_actual]=direct_note(true);
+    compare("ENV direct note queued modulation",queued_expected,queued_actual);
     return 0;
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';

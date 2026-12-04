@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <thread>
 #include <fstream>
 #include <stdexcept>
 #include <string>
@@ -305,6 +306,10 @@ int run_child(const std::string &mode, const std::string &card) {
         for (int frame = 0; frame < 49; ++frame) ps2::iop::sio2::flush_cards();
         if (has_marker(read_file(path))) return 1;
         ps2::iop::sio2::flush_cards();
+        // No shutdown flush or additional quiet ticks may be necessary.
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while(!has_marker(read_file(path)) && std::chrono::steady_clock::now()<deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
         return has_marker(read_file(path)) ? 0 : 1;
     }
     if (mode == "crash-card") return ps2::save_memory_card_after_crash(nullptr) == 1 ? 0 : 1;
@@ -350,7 +355,7 @@ void card_cases() {
     {
         const fs::path dir = fresh_folder(), card = dir / "card.ps2";
         write_file(card, valid_card(91));
-        check(child("quiet-card", card) == 0, "dirty card is published after exactly 50 quiet frames");
+        check(child("quiet-card", card) == 0, "dirty card is persisted asynchronously after 50 quiet frames");
     }
     bad_card("short file", pattern(1000, 2));
     bad_card("raw image without ECC", pattern(16384 * 512, 3));
