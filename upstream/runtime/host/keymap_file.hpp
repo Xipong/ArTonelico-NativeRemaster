@@ -1,6 +1,5 @@
 #pragma once
 #include "at1_player_settings.hpp"
-#include <cerrno>
 #include <functional>
 #include <cstdio>
 #include <memory>
@@ -43,45 +42,9 @@ inline Snapshot read(const fs::path &path) {
 // before replacement to refuse already observed external edits. This is not a
 // cross-process filesystem CAS against an uncooperative simultaneous writer.
 inline void commit(const fs::path &path,const Snapshot &expected,const std::string &bytes) {
-    require(read(path)==expected,"keys.ini changed externally; retry the edit");
-    auto temporary=path;
-#ifdef _WIN32
-    temporary+=L".new-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
-    at1_player_settings::no_reparse(temporary);
-    HANDLE output=CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
-    require(output!=INVALID_HANDLE_VALUE,"cannot create temporary keys.ini");
-    bool written=bytes.size()<=MAXDWORD;
-    DWORD count=0;
-    if(written)written=WriteFile(output,bytes.data(),DWORD(bytes.size()),&count,nullptr)&&count==bytes.size()&&FlushFileBuffers(output);
-    const bool closed=CloseHandle(output)!=0;
-    try {
-        require(written&&closed,"cannot flush temporary keys.ini");
-        require(read(path)==expected,"keys.ini changed externally; retry the edit");
-        at1_player_settings::no_reparse(temporary);
-        require(MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0,"cannot replace keys.ini");
-    } catch(...) {DeleteFileW(temporary.c_str());throw;}
-#else
-    std::string name=temporary.string()+".new-XXXXXX";
-    std::vector<char> mutable_name(name.begin(),name.end());mutable_name.push_back(0);
-    const int output=::mkstemp(mutable_name.data());
-    require(output>=0,"cannot create temporary keys.ini");
-    temporary=mutable_name.data();
-    bool written=true;unsigned interruptions=0;
-    for(std::size_t offset=0;offset<bytes.size();) {
-        const auto count=::write(output,bytes.data()+offset,bytes.size()-offset);
-        if(count<0&&errno==EINTR&&interruptions++<16)continue;
-        if(count<=0){written=false;break;}
-        offset+=std::size_t(count);interruptions=0;
-    }
-    written=written&&::fsync(output)==0;
-    const bool closed=::close(output)==0;
-    try {
-        require(written&&closed,"cannot flush temporary keys.ini");
-        require(read(path)==expected,"keys.ini changed externally; retry the edit");
-        at1_player_settings::no_reparse(temporary);
-        fs::rename(temporary,path);
-    } catch(...) {std::error_code ignored;fs::remove(temporary,ignored);throw;}
-#endif
+    auto verify = [&] { require(read(path) == expected, "keys.ini changed externally; retry the edit"); };
+    verify();
+    at1_player_settings::replace_settings_file(path, bytes, verify);
 }
 inline void rewrite(const fs::path &path,const std::string &defaults,
                     const std::function<std::string(const std::string&)> &transform) {

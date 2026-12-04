@@ -170,33 +170,63 @@ inline std::string serialize(const Settings &values) {
     for(const auto &[key,value]:values){require(ini_key(key)&&value.find_first_of("\r\n\0",0,3)==std::string::npos&&value==trim(value),"invalid persisted setting");valid_utf8(value);bytes+=key+'='+value+"\r\n";}
     require(bytes.size()<=65536,"INI exceeds 64 KiB");return bytes;
 }
-inline void atomic_ini(const fs::path &path,const Settings &values,const Settings *expected=nullptr) {
-    no_reparse(path);require(!fs::is_directory(path),"settings destination is a directory");
-    fs::create_directories(path.parent_path());no_reparse(path);
-    const auto bytes=serialize(values);
+// Commit only after the caller has checked the snapshot it originally edited.
+template<class Verify>
+inline void replace_settings_file(const fs::path &path, std::string_view bytes, Verify verify) {
+    no_reparse(path);
+    require(!fs::is_directory(path), "settings destination is a directory");
+    fs::create_directories(path.parent_path());
+    no_reparse(path);
 #ifdef _WIN32
-    auto temporary=path;temporary+=L".new-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
-    require(temporary.native().size()<=240,"settings temporary path overflow");no_reparse(temporary);
-    HANDLE out=CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
-    require(out!=INVALID_HANDLE_VALUE,"cannot create atomic settings file");
-    DWORD done=0;const bool written=WriteFile(out,bytes.data(),DWORD(bytes.size()),&done,nullptr)&&done==bytes.size()&&FlushFileBuffers(out);const bool closed=CloseHandle(out)!=0;
-    try{require(written,"cannot flush settings file");require(closed,"cannot close settings file");no_reparse(path);no_reparse(temporary);if(expected)require(read_player(path)==*expected,"player settings changed externally; reopen the menu");require(MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH),"cannot commit settings file");}catch(...){DeleteFileW(temporary.c_str());throw;}
+    auto temporary = path;
+    temporary += L".new-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetCurrentThreadId())
+        + L"-" + std::to_wstring(GetTickCount64());
+    no_reparse(temporary);
+    HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    require(file != INVALID_HANDLE_VALUE, "cannot create temporary settings file");
+    DWORD count = 0;
+    const bool written = bytes.size() <= MAXDWORD &&
+        WriteFile(file, bytes.data(), DWORD(bytes.size()), &count, nullptr) &&
+        count == bytes.size() && FlushFileBuffers(file);
+    const bool closed = CloseHandle(file) != 0;
 #else
-    auto temporary=path.string()+".new-XXXXXX";
-    int fd=::mkstemp(temporary.data());require(fd>=0,"cannot create atomic settings file");
-    std::size_t done=0;unsigned interruptions=0;bool written=true;
-    while(done<bytes.size()){
-        const auto count=::write(fd,bytes.data()+done,bytes.size()-done);
-        if(count<0&&errno==EINTR&&interruptions++<16)continue;
-        if(count<=0){written=false;break;}
-        done+=static_cast<std::size_t>(count);interruptions=0;
+    auto temporary = path.string() + ".new-XXXXXX";
+    int fd = ::mkstemp(temporary.data());
+    require(fd >= 0, "cannot create temporary settings file");
+    std::size_t done = 0;
+    unsigned interruptions = 0;
+    while (done < bytes.size()) {
+        const auto count = ::write(fd, bytes.data() + done, bytes.size() - done);
+        if (count < 0 && errno == EINTR && interruptions++ < 16) continue;
+        if (count <= 0) break;
+        done += static_cast<std::size_t>(count);
+        interruptions = 0;
     }
-    written=written&&::fsync(fd)==0;
-    // Do not retry close: on Linux an interrupted/failed close may already
-    // have released the descriptor. A reported failure must prevent commit.
-    const bool closed=::close(fd)==0;
-    try{require(written,"cannot flush settings file");require(closed,"cannot close settings file");no_reparse(path);no_reparse(temporary);if(expected)require(read_player(path)==*expected,"player settings changed externally; reopen the menu");fs::rename(temporary,path);}catch(...){std::error_code ignored;fs::remove(temporary,ignored);throw;}
+    const bool written = done == bytes.size() && ::fsync(fd) == 0;
+    const bool closed = ::close(fd) == 0;
 #endif
+    try {
+        require(written && closed, "cannot flush temporary settings file");
+        no_reparse(path);
+        no_reparse(temporary);
+        verify();
+#ifdef _WIN32
+        require(MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH),
+                "cannot replace settings file");
+#else
+        fs::rename(temporary, path);
+#endif
+    } catch (...) {
+        std::error_code ignored;
+        fs::remove(temporary, ignored);
+        throw;
+    }
+}
+inline void atomic_ini(const fs::path &path,const Settings &values,const Settings *expected=nullptr) {
+    replace_settings_file(path, serialize(values), [&] {
+        if (expected) require(read_player(path) == *expected, "player settings changed externally; reopen the menu");
+    });
 }
 enum class Language { unspecified, japanese, russian_opening };
 inline Language language(std::string_view name) {
