@@ -1,4 +1,4 @@
-"""Immutable source parameters retain bytes across batching, handoff and reset."""
+"""Mapped immutable parameters preserve values, atom ownership and retained allocation lifetime."""
 import os
 from pathlib import Path
 import shlex
@@ -20,4 +20,4 @@ def test_immutable_parameter_pages(tmp_path):
     result = subprocess.run([binary], text=True, capture_output=True)
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.count('retained bytes exact') == 15
-    assert result.stdout.count('bytes exact at every handoff') == 3
+    assert result.stdout.count('GPU outputs remain device-owned') == 3

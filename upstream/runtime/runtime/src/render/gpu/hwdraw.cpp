@@ -1129,7 +1129,7 @@ constexpr unsigned field_batch_max=16;
 constexpr std::uint64_t field_sample_bytes=32u<<20;
 using FieldMetadata=std::array<std::uint32_t,8+8*field_batch_max>;
 // The surviving Screen field resolver reads immutable CPU metadata.
-NativeParameterArena<std::tuple_size_v<FieldMetadata>,At1HalBufferUsage_Storage,true> field_params;
+NativeParameterArena<std::tuple_size_v<FieldMetadata>,At1HalBufferUsage_Storage> field_params;
 
 struct FieldMetadataBinding {
     At1HalBindGroup group{};
@@ -1163,7 +1163,7 @@ public:
 
     FieldMetadataBinding bind(const FieldMetadata &words) {
         auto &c=*g_gpu.ctx;
-        return bind(field_params.upload(c.device,c.queue,words));
+        return bind(field_params.upload(c.device,words));
     }
 
     FieldMetadataBinding bind(NativeBufferSlice meta) {
@@ -1625,7 +1625,7 @@ struct WorldMaterialSlot {
     std::uint32_t words{};
 };
 std::map<WorldMaterialWords,WorldMaterialSlot> world_material_buffers;
-NativeParameterArena<kHwSetup,At1HalBufferUsage_Storage,true,1024> world_materials{"world material descriptors"};
+NativeParameterArena<kHwSetup,At1HalBufferUsage_Storage,At1HalMemory_Upload,1024> world_materials{"world material descriptors"};
 WorldMaterialWords world_material_cursor{};
 At1HalDevice world_material_device{};
 struct WorldUniform {
@@ -1641,7 +1641,7 @@ struct WorldUniform {
     bool operator==(const WorldUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
 };
 static_assert(sizeof(WorldUniform)==kWorldUniformBytes);
-NativeParameterArena<sizeof(WorldUniform)/sizeof(std::uint32_t),At1HalBufferUsage_Uniform|At1HalBufferUsage_Storage,true>
+NativeParameterArena<sizeof(WorldUniform)/sizeof(std::uint32_t),At1HalBufferUsage_Uniform|At1HalBufferUsage_Storage>
     world_parameters{"world pose parameters"};
 struct WorldCameraUniform {
     scene_source::Matrix view{},projection{};
@@ -1657,7 +1657,7 @@ struct WorldDrawParameters : WorldUniform {
             !std::memcmp(floor_planes.data(),other.floor_planes.data(),floor_info[0]*sizeof(floor_planes[0]));
     }
 };
-NativeParameterArena<sizeof(WorldCameraUniform)/sizeof(std::uint32_t),At1HalBufferUsage_Uniform|At1HalBufferUsage_Storage,true>
+NativeParameterArena<sizeof(WorldCameraUniform)/sizeof(std::uint32_t),At1HalBufferUsage_Uniform|At1HalBufferUsage_Storage>
     world_cameras{"world camera parameters"};
 struct WorldCameraLease {
     WorldCameraUniform state;
@@ -1677,7 +1677,7 @@ struct WorldModelUniform {
     bool operator==(const WorldModelUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
 };
 static_assert(sizeof(WorldModelUniform)==640);
-NativeParameterArena<sizeof(WorldModelUniform)/sizeof(std::uint32_t),At1HalBufferUsage_Uniform,true>
+NativeParameterArena<sizeof(WorldModelUniform)/sizeof(std::uint32_t),At1HalBufferUsage_Uniform>
     world_models{"world model parameters"};
 constexpr unsigned floor_polygon_capacity=scene_source::floor_corner_capacity+scene_source::floor_clip_capacity;
 struct FloorCorner {
@@ -1687,17 +1687,18 @@ using FloorPolygon=std::array<FloorCorner,floor_polygon_capacity>;
 static_assert(sizeof(FloorCorner)==32);
 constexpr auto floor_polygon_words=sizeof(FloorPolygon)/sizeof(std::uint32_t);
 using FloorPolygonWords=std::array<std::uint32_t,floor_polygon_words>;
-NativeParameterArena<floor_polygon_words,At1HalBufferUsage_Storage,true> world_floor_polygons{"world clipped floor corners"};
+NativeParameterArena<floor_polygon_words,At1HalBufferUsage_Storage> world_floor_polygons{"world clipped floor corners"};
 SceneBuffer world_floor_indices;
 // Only the operation words are immutable CPU data. UV values can be
 // produced by compute and must not be overwritten by a deferred upload.
-NativeParameterArena<4,At1HalBufferUsage_Uniform,true> world_uv_operations;
+NativeParameterArena<4,At1HalBufferUsage_Uniform> world_uv_operations;
+NativeParameterArena<4,At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc> world_uv_constants;
 void flush_world_parameters() {
     world_materials.flush();
     world_parameters.flush();world_models.flush();world_cameras.flush();world_floor_polygons.flush();
-    world_uv_operations.flush();world_geometry_pages.flush();
+    world_uv_operations.flush();world_uv_constants.flush();world_geometry_pages.flush();
 }
-std::array<NativeParameterArena<4,At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc>,2> world_uv_values;
+std::array<NativeParameterArena<4,At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc,At1HalMemory_Device>,2> world_uv_values;
 struct WorldParameters {
     NativeBufferSlice slice;
     SceneBuffer owner;
@@ -4351,7 +4352,7 @@ void scene_reset(bool source_replaced) {
         live::world_camera_leases={};live::next_world_camera=0;live::world_cameras.reset();
         live::world_models.reset();live::field_model_parameters={};
         for(auto &arena:live::world_uv_values)arena.reset();
-        live::world_uv_operations.reset();
+        live::world_uv_operations.reset();live::world_uv_constants.reset();
         live::world_uv_literals.clear();live::world_uv_literal_cursor={};
     }
     live::scene_party.discard();
@@ -5169,7 +5170,7 @@ std::pair<live::SceneBuffer,std::uint32_t> resident_world_material(const live::W
     }
     if(const auto found=world_material_buffers.find(words);found!=world_material_buffers.end())
         if(auto buffer=found->second.buffer.lock())return {std::move(buffer),found->second.words};
-    const auto slice=world_materials.upload(LV.ctx.device,LV.ctx.queue,words);
+    const auto slice=world_materials.upload(LV.ctx.device,words);
     at1HalBufferAddRef(slice.buffer);
     auto buffer=SceneBuffer(slice.buffer,at1HalBufferRelease);
     const auto offset=static_cast<std::uint32_t>(slice.offset/sizeof(std::uint32_t));
@@ -5264,7 +5265,7 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::G
 
 live::WorldParameters upload_world_parameters(const live::WorldUniform &state) {
     using Words=std::array<std::uint32_t,sizeof(state)/sizeof(std::uint32_t)>;
-    const auto slice=live::world_parameters.upload(g_gpu.ctx->device,g_gpu.ctx->queue,std::bit_cast<Words>(state));
+    const auto slice=live::world_parameters.upload(g_gpu.ctx->device,std::bit_cast<Words>(state));
     at1HalBufferAddRef(slice.buffer);
     return {slice,live::SceneBuffer(slice.buffer,[](At1HalBuffer buffer){at1HalBufferRelease(buffer);})};
 }
@@ -5324,7 +5325,7 @@ live::WorldFloorClip &world_floor_clip(const live::WorldMesh &mesh,const live::W
 
     WorldParameters corners;
     if(count>=3) {
-        const auto slice=world_floor_polygons.upload(LV.ctx.device,LV.ctx.queue,std::bit_cast<FloorPolygonWords>(polygon));
+        const auto slice=world_floor_polygons.upload(LV.ctx.device,std::bit_cast<FloorPolygonWords>(polygon));
         at1HalBufferAddRef(slice.buffer);
         corners={slice,SceneBuffer(slice.buffer,at1HalBufferRelease)};
     }
@@ -5386,7 +5387,7 @@ const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera
     for (const auto &lease:world_camera_leases)
         if(lease.group && lease.state==state)return &lease;
     using Words=std::array<std::uint32_t,sizeof(state)/sizeof(std::uint32_t)>;
-    const auto slice=world_cameras.upload(g_gpu.ctx->device,g_gpu.ctx->queue,std::bit_cast<Words>(state));
+    const auto slice=world_cameras.upload(g_gpu.ctx->device,std::bit_cast<Words>(state));
     auto page=std::ranges::find_if(world_camera_leases,[&](const auto &lease) {
         return lease.group && lease.slice.buffer==slice.buffer;
     });
@@ -5436,7 +5437,7 @@ bool same_world_program(const scene_source::WorldDraw &a,const scene_source::Wor
 
 live::WorldParameters upload_world_model(const live::WorldModelUniform &state) {
     using Words=std::array<std::uint32_t,sizeof(state)/sizeof(std::uint32_t)>;
-    const auto slice=live::world_models.upload(g_gpu.ctx->device,g_gpu.ctx->queue,std::bit_cast<Words>(state));
+    const auto slice=live::world_models.upload(g_gpu.ctx->device,std::bit_cast<Words>(state));
     at1HalBufferAddRef(slice.buffer);
     return {slice,live::SceneBuffer(slice.buffer,[](At1HalBuffer buffer){at1HalBufferRelease(buffer);})};
 }
@@ -7833,7 +7834,7 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1HalEncoder encoder,
         result->number=entry.lock();
         if(!result->number) {
             auto number=std::make_shared<WorldUvNumber>();
-            number->value=own_world_uv_slice(world_uv_values[0].upload(LV.ctx.device,LV.ctx.queue,
+            number->value=own_world_uv_slice(world_uv_constants.upload(LV.ctx.device,
                 {expression.literal[0],expression.literal[1],0,0}));
             result->number=number;entry=number;
             // Only live numeric leases are interned. Retire a few dead keys
@@ -7888,7 +7889,7 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1HalEncoder encoder,
     // including several dependencies encoded before a queue submission.
     result->arena=dependency ? 1u-dependency->arena : 0u;
     result->value=own_world_uv_slice(world_uv_values[result->arena].reserve(LV.ctx.device));
-    const auto operation=world_uv_operations.upload(LV.ctx.device,LV.ctx.queue,
+    const auto operation=world_uv_operations.upload(LV.ctx.device,
         {expression.vertex,unsigned(expression.kind),unsigned(result->value.slice.offset/16),0});
     if(!g_gpu.world_uv_pipeline) {
         auto descriptor=AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
@@ -8639,9 +8640,9 @@ public:
     }
 };
 
-// Each slot pairs a persistently mapped HAL staging buffer with its render
-// destination. Reservation follows the optional command through cancellation
-// or submission retirement, so recording never has to wait on the GPU.
+// Each slot is the GPU's persistently mapped parameter buffer. Its reservation
+// follows the recording through cancellation or exact timeline retirement;
+// no staging allocation or transfer command is needed.
 class ReplayParameterSlab {
     At1HalDevice device_;
     At1HalEncoder encoder_;
@@ -8673,7 +8674,7 @@ public:
         const auto alignment=(usage_&At1HalBufferUsage_Uniform) ?
             limits.minUniformBufferOffsetAlignment : limits.minStorageBufferOffsetAlignment;
         if (!alignment || alignment==AT1_HAL_LIMIT_U32_UNDEFINED) return false;
-        alignment_=std::max(4u,alignment);
+        alignment_=std::max<std::uint64_t>(std::max(4u,alignment),limits.nonCoherentAtomSize);
         std::uint64_t stride=0;
         for (const auto width:widths) stride+=align(width);
         const auto capacity=std::min(limits.maxBufferSize,budget_);
@@ -8690,11 +8691,11 @@ public:
                     auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
                     desc.label=sv(label_);
                     desc.size=capacity;
-                    desc.usage=usage_|At1HalBufferUsage_CopyDst;
+                    desc.usage=usage_;desc.memory=At1HalMemory_Upload;
                     page={memlog::new_buffer(device_,&desc),memlog::del_buffer};
                     if (!page) return false;
                 }
-                mapped_=static_cast<std::byte *>(at1HalEncoderReserveBufferPrefix(encoder_,page.get(),size_));
+                mapped_=static_cast<std::byte *>(at1HalEncoderReserveUpload(encoder_,page.get(),size_));
                 if (mapped_) { destination_=page.get(); slot_=slot; return true; }
             }
         }
@@ -8716,7 +8717,7 @@ public:
         return {destination_,offset,sizeof(value)};
     }
     bool finish() {
-        return !destination_ || at1HalEncoderSealBufferPrefix(encoder_,destination_,used_);
+        return !destination_ || at1HalEncoderSealUpload(encoder_,destination_,used_);
     }
     unsigned slices() const { return slices_; }
     unsigned slot() const { return slot_; }
@@ -12171,7 +12172,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     world_camera_leases={}; world_cameras.reset();
     world_floor_polygons.reset(); world_floor_indices.reset();
     for (auto &arena:world_uv_values) arena.reset();
-    world_uv_operations.reset(); world_uv_literals.clear(); field_params.reset();
+    world_uv_operations.reset(); world_uv_constants.reset(); world_uv_literals.clear(); field_params.reset();
 
     const auto pipelines=[&](auto &cache) {
         for (auto &[key,pipeline]:cache) release(pipeline,memlog::del_rpipe);
