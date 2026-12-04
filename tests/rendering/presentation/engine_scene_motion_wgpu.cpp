@@ -82,14 +82,14 @@ void quad(std::vector<gpu::Vertex> &v, int left, int top, int right, int bottom,
     add(right,top); add(right,bottom); add(left,bottom);
 }
 
-At1HalBuffer buffer(At1HalDevice d, std::size_t bytes, At1HalBufferUsage usage) {
-    auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT; bd.size=bytes; bd.usage=usage;
+At1HalBuffer buffer(At1HalDevice d, std::size_t bytes, At1HalBufferUsage usage,At1HalMemory memory=At1HalMemory_Device) {
+    auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT; bd.size=bytes; bd.usage=usage;bd.memory=memory;
     auto b=at1HalDeviceCreateBuffer(d,&bd); assert(b); return b;
 }
 
 std::vector<Color> readback(At1HalDevice device, At1HalDevice queue, const Texture &target,
                             const std::function<void(At1HalEncoder)> &record) {
-    auto rb=buffer(device,pitch*height,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst);
+    auto rb=buffer(device,pitch*height,At1HalBufferUsage_CopyDst,At1HalMemory_Readback);
     auto enc=at1HalBeginEncoding(device,nullptr); assert(enc);
     record(enc);
     auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture=target.image;
@@ -98,21 +98,13 @@ std::vector<Color> readback(At1HalDevice device, At1HalDevice queue, const Textu
     const At1HalExtent3D extent{width,height,1};
     at1HalEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
     auto commands=at1HalEncoderFinish(enc,nullptr); assert(commands);
-    at1HalSubmit(queue,1,&commands);
-    std::atomic_int mapped{0};
-    auto cb=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-    cb.userdata1=&mapped;
-    cb.callback=[](At1HalMapAsyncStatus s,At1HalStringView,void *p) {
-        *static_cast<std::atomic_int*>(p)=s==At1HalMapAsyncStatus_Success?1:-1;
-    };
-    at1HalBufferMapAsync(rb,At1HalMapMode_Read,0,pitch*height,cb);
-    while (!mapped.load()) at1HalDevicePoll(device,true,nullptr);
-    assert(mapped.load()==1);
-    const auto *bytes=static_cast<const Color*>(at1HalBufferGetConstMappedRange(rb,0,pitch*height)); assert(bytes);
+    const auto producing=at1HalSubmit(queue,1,&commands);
+    assert(producing && at1HalDevicePoll(device,true,&producing));
+    assert(at1HalBufferInvalidate(rb,0,pitch*height));
+    const auto *bytes=static_cast<const Color*>(at1HalBufferHostPointer(rb)); assert(bytes);
     std::vector<Color> image;
     for (unsigned y=0;y<height;++y)
         image.insert(image.end(),bytes+y*(pitch/4),bytes+y*(pitch/4)+width);
-    at1HalBufferUnmap(rb);
     at1HalBufferRelease(rb);
     at1HalCommandBufferRelease(commands); at1HalEncoderRelease(enc);
     return image;
@@ -562,11 +554,11 @@ public:
         auto upload=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
         upload.size=vertices.size()*sizeof(gpu::Vertex);
         upload.usage=At1HalBufferUsage_Vertex;
-        upload.mappedAtCreation=true;
+        upload.memory=At1HalMemory_Upload;
         const auto vb=at1HalDeviceCreateBuffer(device_,&upload); assert(vb);
-        const auto data=at1HalBufferGetMappedRange(vb,0,upload.size); assert(data);
+        const auto data=at1HalBufferHostPointer(vb); assert(data);
         std::memcpy(data,vertices.data(),upload.size);
-        at1HalBufferUnmap(vb);
+        at1HalBufferFlush(vb,0,upload.size);
         const bool recorded=painter_.encode_ordered(enc,vb,vertices.size(),passes);
         at1HalBufferRelease(vb);
         return recorded;
@@ -943,7 +935,7 @@ void qhd_motion_bank_reuse(At1HalDevice device,At1HalDevice queue) {
 
     // A real fallback reader sees exactly slot 1 after slot 2 changed a
     // different texture. Dropping the visible lease retains the reader's fence.
-    const auto pixel=buffer(device,256,At1HalBufferUsage_CopyDst|At1HalBufferUsage_MapRead);
+    const auto pixel=buffer(device,256,At1HalBufferUsage_CopyDst,At1HalMemory_Readback);
     const Output::Encoder fallback{at1HalBeginEncoding(device,nullptr)};
     auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture=visible->color();
     auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer=pixel; to.layout.bytesPerRow=256;
@@ -970,19 +962,11 @@ void qhd_motion_bank_reuse(At1HalDevice device,At1HalDevice queue) {
         assert(live.can_record(slot_for(6)));
     }
 
-    std::atomic_int mapped{};
-    auto cb=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-    cb.userdata1=&mapped;
-    cb.callback=[](At1HalMapAsyncStatus status,At1HalStringView,void *context) {
-        *static_cast<std::atomic_int*>(context)=status==At1HalMapAsyncStatus_Success ? 1 : -1;
-    };
-    at1HalBufferMapAsync(pixel,At1HalMapMode_Read,0,256,cb);
-    while (!mapped.load()) at1HalDevicePoll(device,true,nullptr);
-    assert(mapped.load()==1);
-    const auto *rgba=static_cast<const Color*>(at1HalBufferGetConstMappedRange(pixel,0,256));
+    assert(reader.index && at1HalDevicePoll(device,true,&reader.index));
+    assert(at1HalBufferInvalidate(pixel,0,256));
+    const auto *rgba=static_cast<const Color*>(at1HalBufferHostPointer(pixel));
     const auto red_channel=std::lround(255.0*(first_slot.deadline_ns-t0)/(2*interval));
     assert((rgba && *rgba==Color{static_cast<std::uint8_t>(red_channel),0,255,255}));
-    at1HalBufferUnmap(pixel);
     at1HalBufferRelease(pixel);
     at1HalBindGroupLayoutRelease(bindings);
     std::cout<<"QHD/125%: 11 logical motion slots in 3 banks, exact fallback pixel, worker and GPU reader leases\n";

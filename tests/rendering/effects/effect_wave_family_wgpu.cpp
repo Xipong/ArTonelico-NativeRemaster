@@ -91,7 +91,7 @@ class Witness {
         const std::uint64_t plane = std::uint64_t(pitch)*target.height;
         auto desc = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
         desc.size = plane*2;
-        desc.usage = At1HalBufferUsage_CopyDst | At1HalBufferUsage_MapRead;
+        desc.usage=At1HalBufferUsage_CopyDst;desc.memory=At1HalMemory_Readback;
         const auto buffer = at1HalDeviceCreateBuffer(device,&desc);
         assert(buffer);
         auto src = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
@@ -105,17 +105,10 @@ class Witness {
         at1HalEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
         const auto commands = at1HalEncoderFinish(encoder,nullptr);
         assert(commands);
-        at1HalSubmit(queue,1,&commands);
-        auto cb = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-        std::atomic_int mapped{};
-        cb.userdata1 = &mapped;
-        cb.callback = [](At1HalMapAsyncStatus status,At1HalStringView,void *p) {
-            *static_cast<std::atomic_int *>(p) = status==At1HalMapAsyncStatus_Success ? 1 : -1;
-        };
-        at1HalBufferMapAsync(buffer,At1HalMapMode_Read,0,desc.size,cb);
-        while (!mapped.load()) at1HalDevicePoll(device,true,nullptr);
-        assert(mapped.load()==1);
-        const auto *raw = static_cast<const std::byte *>(at1HalBufferGetConstMappedRange(buffer,0,desc.size));
+        const auto producing=at1HalSubmit(queue,1,&commands);
+        assert(producing && at1HalDevicePoll(device,true,&producing));
+        assert(at1HalBufferInvalidate(buffer,0,desc.size));
+        const auto *raw = static_cast<const std::byte *>(at1HalBufferHostPointer(buffer));
         assert(raw);
         Readback result;
         result.color.resize(std::size_t(target.width)*target.height);
@@ -124,7 +117,7 @@ class Witness {
             std::memcpy(result.color.data()+std::size_t(y)*target.width,raw+std::size_t(y)*pitch,target.width*4);
             std::memcpy(result.depth.data()+std::size_t(y)*target.width,raw+plane+std::size_t(y)*pitch,target.width*4);
         }
-        at1HalBufferUnmap(buffer); at1HalBufferRelease(buffer);
+        at1HalBufferRelease(buffer);
         at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder);
         assert(errors.load()==0);
         return result;

@@ -70,7 +70,7 @@ struct Pixels { std::vector<Pixel> color; std::vector<float> depth; };
 Pixels read(Context &c,const Target &t,At1HalEncoder encoder) {
     constexpr unsigned pitch=256,plane=pitch*height;
     auto d=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
-    d.size=2*plane; d.usage=At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst;
+    d.size=2*plane; d.usage=At1HalBufferUsage_CopyDst;d.memory=At1HalMemory_Readback;
     const auto b=at1HalDeviceCreateBuffer(c.device,&d); assert(b);
     auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
     auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
@@ -81,23 +81,16 @@ Pixels read(Context &c,const Target &t,At1HalEncoder encoder) {
     from.texture=t.depth; from.aspect=At1HalTextureAspect_DepthOnly; to.layout.offset=plane;
     at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
     const auto commands=at1HalEncoderFinish(encoder,nullptr); assert(commands);
-    at1HalSubmit(c.queue,1,&commands);
-    std::atomic_int mapped{};
-    auto cb=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-    cb.userdata1=&mapped;
-    cb.callback=[](At1HalMapAsyncStatus s,At1HalStringView,void *p) {
-        *static_cast<std::atomic_int *>(p)=s==At1HalMapAsyncStatus_Success?1:-1;
-    };
-    at1HalBufferMapAsync(b,At1HalMapMode_Read,0,d.size,cb);
-    while (!mapped) at1HalDevicePoll(c.device,true,nullptr);
-    assert(mapped==1 && !c.errors);
-    const auto *raw=static_cast<const std::byte *>(at1HalBufferGetConstMappedRange(b,0,d.size)); assert(raw);
+    const auto producing=at1HalSubmit(c.queue,1,&commands);
+    assert(producing && at1HalDevicePoll(c.device,true,&producing));
+    assert(at1HalBufferInvalidate(b,0,d.size));
+    const auto *raw=static_cast<const std::byte *>(at1HalBufferHostPointer(b)); assert(raw);
     Pixels result{std::vector<Pixel>(width*height),std::vector<float>(width*height)};
     for (unsigned y=0;y<height;++y) {
         std::memcpy(result.color.data()+y*width,raw+y*pitch,width*sizeof(Pixel));
         std::memcpy(result.depth.data()+y*width,raw+plane+y*pitch,width*sizeof(float));
     }
-    at1HalBufferUnmap(b); at1HalBufferRelease(b); at1HalCommandBufferRelease(commands);
+    at1HalBufferRelease(b); at1HalCommandBufferRelease(commands);
     return result;
 }
 std::array<author::SpriteVertex,4> corners(unsigned texture_width=1) {

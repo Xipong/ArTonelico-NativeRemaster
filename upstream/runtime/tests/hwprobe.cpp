@@ -32,32 +32,25 @@ int g_errors = 0;
 std::string g_last_error;
 bool g_has_dual, g_has_prim, g_has_d32s8, g_has_ts;
 
-void pump() { at1HalDevicePoll(g_device, true, nullptr); }
-void wait_until(const bool &flag) {
-    while (!flag) pump();
-}
+At1HalSubmissionIndex last_submission{};
 void on_error(At1HalDevice , At1HalErrorType, At1HalStringView message, void *) {
     if (g_errors++ == 0) g_last_error.assign(message.data, message.length == AT1_HAL_STRLEN ? std::strlen(message.data) : message.length);  // keep the first (the shader's own)
 }
 void wait_gpu() {
-    bool done = false;
-    At1HalQueueWorkDoneCallbackInfo cb = AT1_HAL_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
-    cb.callback = [](At1HalQueueWorkDoneStatus, At1HalStringView, void *flag) { *static_cast<bool *>(flag) = true; };
-    cb.userdata1 = &done;
-    at1HalQueueOnSubmittedWorkDone(g_device, cb);
-    wait_until(done);
+    if(last_submission)at1HalDevicePoll(g_device,true,&last_submission);
 }
-void submit(At1HalEncoder enc) {
+At1HalSubmissionIndex submit(At1HalEncoder enc) {
     At1HalCommandBuffer cmd = at1HalEncoderFinish(enc, nullptr);
-    at1HalSubmit(g_device, 1, &cmd);
+    last_submission=at1HalSubmit(g_device, 1, &cmd);
     at1HalCommandBufferRelease(cmd);
     at1HalEncoderRelease(enc);
+    return last_submission;
 }
 
-At1HalBuffer make_buffer(std::uint64_t size, At1HalBufferUsage usage) {
+At1HalBuffer make_buffer(std::uint64_t size, At1HalBufferUsage usage,At1HalMemory memory=At1HalMemory_Device) {
     At1HalBufferDescriptor d = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
     d.size = size;
-    d.usage = usage;
+    d.usage = usage;d.memory=memory;
     return at1HalDeviceCreateBuffer(g_device, &d);
 }
 At1HalTexture make_texture(std::uint32_t w, std::uint32_t h, At1HalTextureFormat fmt, At1HalTextureUsage usage) {
@@ -76,7 +69,7 @@ At1HalShaderModule make_module(const std::string &code) {
 // copy a w x h texture to the processor, 4 bytes per pixel (RGBA8 or R32), rows packed
 std::vector<std::uint8_t> read_texture(At1HalTexture tex, std::uint32_t w, std::uint32_t h) {
     const std::uint32_t row = (w * 4 + 255) / 256 * 256;
-    At1HalBuffer buf = make_buffer(static_cast<std::uint64_t>(row) * h, At1HalBufferUsage_CopyDst | At1HalBufferUsage_MapRead);
+    At1HalBuffer buf = make_buffer(static_cast<std::uint64_t>(row) * h, At1HalBufferUsage_CopyDst,At1HalMemory_Readback);
     At1HalEncoder enc = at1HalBeginEncoding(g_device, nullptr);
     At1HalTexelCopyTextureInfo src = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
     src.texture = tex;
@@ -86,17 +79,12 @@ std::vector<std::uint8_t> read_texture(At1HalTexture tex, std::uint32_t w, std::
     dst.layout.rowsPerImage = h;
     const At1HalExtent3D ext = {w, h, 1};
     at1HalEncoderCopyTextureToBuffer(enc, &src, &dst, &ext);
-    submit(enc);
-    bool done = false;
-    At1HalBufferMapCallbackInfo cb = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-    cb.callback = [](At1HalMapAsyncStatus, At1HalStringView, void *flag) { *static_cast<bool *>(flag) = true; };
-    cb.userdata1 = &done;
-    at1HalBufferMapAsync(buf, At1HalMapMode_Read, 0, static_cast<std::uint64_t>(row) * h, cb);
-    wait_until(done);
-    const auto *mapped = static_cast<const std::uint8_t *>(at1HalBufferGetConstMappedRange(buf, 0, static_cast<std::uint64_t>(row) * h));
+    const auto producing=submit(enc);
+    if(!producing || !at1HalDevicePoll(g_device,true,&producing) ||
+       !at1HalBufferInvalidate(buf,0,static_cast<std::uint64_t>(row)*h))throw std::runtime_error("readback completion failed");
+    const auto *mapped = static_cast<const std::uint8_t *>(at1HalBufferHostPointer(buf));
     std::vector<std::uint8_t> out(static_cast<std::size_t>(w) * h * 4);
     for (std::uint32_t y = 0; y < h; ++y) std::memcpy(out.data() + static_cast<std::size_t>(y) * w * 4, mapped + static_cast<std::size_t>(y) * row, w * 4);
-    at1HalBufferUnmap(buf);
     at1HalBufferRelease(buf);
     return out;
 }

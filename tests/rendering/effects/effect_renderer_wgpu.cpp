@@ -153,7 +153,7 @@ void read_pixels(At1HalDevice device,At1HalDevice queue,const Texture &color,At1
     constexpr std::size_t pitch=256, plane=pitch*side;
     auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
     desc.size=depth ? 2*plane : plane;
-    desc.usage=At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst;
+    desc.usage=At1HalBufferUsage_CopyDst;desc.memory=At1HalMemory_Readback;
     const auto readback=at1HalDeviceCreateBuffer(device,&desc); assert(readback);
     auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture=color.texture;
     auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; dst.buffer=readback; dst.layout.bytesPerRow=pitch;
@@ -166,17 +166,10 @@ void read_pixels(At1HalDevice device,At1HalDevice queue,const Texture &color,At1
         at1HalEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
     }
     const auto commands=at1HalEncoderFinish(encoder,nullptr); assert(commands);
-    at1HalSubmit(queue,1,&commands);
-    std::atomic_int mapped{};
-    auto cb=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-    cb.userdata1=&mapped;
-    cb.callback=[](At1HalMapAsyncStatus status,At1HalStringView,void *p) {
-        *static_cast<std::atomic_int *>(p)=status==At1HalMapAsyncStatus_Success ? 1 : -1;
-    };
-    at1HalBufferMapAsync(readback,At1HalMapMode_Read,0,desc.size,cb);
-    while (!mapped.load()) at1HalDevicePoll(device,true,nullptr);
-    assert(mapped.load()==1);
-    const auto *raw=static_cast<const std::byte *>(at1HalBufferGetConstMappedRange(readback,0,desc.size));
+    const auto producing=at1HalSubmit(queue,1,&commands);
+    assert(producing && at1HalDevicePoll(device,true,&producing));
+    assert(at1HalBufferInvalidate(readback,0,desc.size));
+    const auto *raw=static_cast<const std::byte *>(at1HalBufferHostPointer(readback));
     assert(raw);
     const auto *pixels=reinterpret_cast<const Pixel *>(raw);
     for (unsigned y=0;y<side;++y) for (unsigned x=0;x<side;++x) {
@@ -188,7 +181,6 @@ void read_pixels(At1HalDevice device,At1HalDevice queue,const Texture &color,At1
             assert(depths[x]==z[x>=side/2]);
         }
     }
-    at1HalBufferUnmap(readback);
     at1HalBufferRelease(readback);
     at1HalCommandBufferRelease(commands);
 }
@@ -224,9 +216,9 @@ void exercise_image_ordinals(At1HalDevice device,At1HalDevice queue) {
         auto plan=gpu::SceneRenderer::compile_direct(group,std::span(&target,1),prepared,indices);assert(plan);
         assert(renderer.prepare_instances(*plan,painter.materials()));
         const auto size=plan->vertices.size()*sizeof(gpu::Vertex);
-        auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT;bd.size=size;bd.usage=At1HalBufferUsage_Vertex;bd.mappedAtCreation=true;
+        auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT;bd.size=size;bd.usage=At1HalBufferUsage_Vertex;bd.memory=At1HalMemory_Upload;
         const auto vertices=at1HalDeviceCreateBuffer(device,&bd);assert(vertices);
-        std::memcpy(at1HalBufferGetMappedRange(vertices,0,size),plan->vertices.data(),size);at1HalBufferUnmap(vertices);
+        std::memcpy(at1HalBufferHostPointer(vertices),plan->vertices.data(),size);at1HalBufferFlush(vertices,0,bd.size);
         const auto encoder=at1HalBeginEncoding(device,nullptr);assert(encoder);
         assert(plan->record(painter,encoder,vertices));
         read_pixels(device,queue,color,encoder,blue,red);
@@ -714,10 +706,10 @@ void exercise_resident_working_set(At1HalDevice device,At1HalDevice queue) {
     constexpr std::array<gpu::Vertex,6> quad{{{-1,-1,1,0,0,1,1,1,1},{1,-1,1,1,0,1,1,1,1},
         {-1,1,1,0,1,1,1,1,1},{1,-1,1,1,0,1,1,1,1},{1,1,1,1,1,1,1,1,1},{-1,1,1,0,1,1,1,1,1}}};
     auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
-    bd.size=sizeof(quad);bd.usage=At1HalBufferUsage_Vertex;bd.mappedAtCreation=true;
+    bd.size=sizeof(quad);bd.usage=At1HalBufferUsage_Vertex;bd.memory=At1HalMemory_Upload;
     const auto vertices=at1HalDeviceCreateBuffer(device,&bd);assert(vertices);
-    std::copy(quad.begin(),quad.end(),static_cast<gpu::Vertex *>(at1HalBufferGetMappedRange(vertices,0,sizeof(quad))));
-    at1HalBufferUnmap(vertices);
+    std::copy(quad.begin(),quad.end(),static_cast<gpu::Vertex *>(at1HalBufferHostPointer(vertices)));
+    at1HalBufferFlush(vertices,0,bd.size);
     const auto render=[&](const auto &material,Pixel expected) {
         const gpu::Draw draw{material->group(),0,6,gpu::Paint::solid,{}};
         const auto encoder=at1HalBeginEncoding(device,nullptr);assert(encoder);
@@ -841,7 +833,7 @@ void exercise_indexed_upload(At1HalDevice device,At1HalDevice queue) {
     std::cout<<"TIM8 upload: exact previous bytes, shared sampler texels, opacity/revision identity, retained recordings and Vulkan pixels passed\n";
 }
 
-void exercise_shared_texture_budget(At1HalDevice device,At1HalDevice queue) {
+void exercise_shared_texture_budget(At1HalDevice device) {
     gpu::Painter painter;assert(painter.init(device,gpu::NearDepth::large));
     gpu::TextureResourceManager resources(painter.materials(),device);
     // Eight RGBA textures fill 32 MiB exactly. A second sampler does not
@@ -909,10 +901,10 @@ void exercise_sampler_images(At1HalDevice device,At1HalDevice queue) {
     const Texture depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
     constexpr std::array<gpu::Vertex,6> quad{{{-1,-1,1,.375f,.5f,1,1,1,1},{1,-1,1,.375f,.5f,1,1,1,1},
         {-1,1,1,.375f,.5f,1,1,1,1},{1,-1,1,.375f,.5f,1,1,1,1},{1,1,1,.375f,.5f,1,1,1,1},{-1,1,1,.375f,.5f,1,1,1,1}}};
-    auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT;bd.size=sizeof(quad);bd.usage=At1HalBufferUsage_Vertex;bd.mappedAtCreation=true;
+    auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT;bd.size=sizeof(quad);bd.usage=At1HalBufferUsage_Vertex;bd.memory=At1HalMemory_Upload;
     const auto vertices=at1HalDeviceCreateBuffer(device,&bd);assert(vertices);
-    std::copy(quad.begin(),quad.end(),static_cast<gpu::Vertex *>(at1HalBufferGetMappedRange(vertices,0,sizeof(quad))));
-    at1HalBufferUnmap(vertices);
+    std::copy(quad.begin(),quad.end(),static_cast<gpu::Vertex *>(at1HalBufferHostPointer(vertices)));
+    at1HalBufferFlush(vertices,0,bd.size);
     for (unsigned linear=0;linear<2;++linear) {
         gpu::ImageMaterial reference;
         assert(reference.upload(painter.materials(),device,2,1,std::as_bytes(std::span(pixels->pixels)),linear));
@@ -1217,7 +1209,7 @@ int main() {
     exercise_internal_coverage_snapshot(device,queue);
     exercise_resident_working_set(device,queue);
     exercise_sampler_images(device,queue);
-    exercise_shared_texture_budget(device,queue);
+    exercise_shared_texture_budget(device);
     exercise_indexed_upload(device,queue);
     exercise_recording_batch(device,queue);
     exercise_straight_sampling(device,queue);

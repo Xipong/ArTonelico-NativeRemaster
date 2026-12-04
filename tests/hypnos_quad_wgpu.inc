@@ -25,7 +25,7 @@ void render_quads(At1HalDevice dev,At1HalDevice queue,std::span<const author::Gr
     const gpu::EffectTarget target{cview,zview,nullptr,W,H,65535};
     const auto read=[&](const std::function<void(At1HalEncoder)> &draw,float z=0.f) {
         auto d=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
-        d.size=pitch*H; d.usage=At1HalBufferUsage_CopyDst|At1HalBufferUsage_MapRead;
+        d.size=pitch*H; d.usage=At1HalBufferUsage_CopyDst;d.memory=At1HalMemory_Readback;
         auto rb=at1HalDeviceCreateBuffer(dev,&d); assert(rb);
         auto enc=at1HalBeginEncoding(dev,nullptr); assert(enc);
         auto ca=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
@@ -43,19 +43,12 @@ void render_quads(At1HalDevice dev,At1HalDevice queue,std::span<const author::Gr
         const At1HalExtent3D bounds{W,H,1};
         at1HalEncoderCopyTextureToBuffer(enc,&src,&dst,&bounds);
         const auto cmd=at1HalEncoderFinish(enc,nullptr); assert(cmd);
-        at1HalSubmit(queue,1,&cmd);
-        std::atomic_int done{};
-        auto cb=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-        cb.userdata1=&done;
-        cb.callback=[](At1HalMapAsyncStatus s,At1HalStringView,void *p) {
-            *static_cast<std::atomic_int*>(p)=s==At1HalMapAsyncStatus_Success?1:-1;
-        };
-        at1HalBufferMapAsync(rb,At1HalMapMode_Read,0,d.size,cb);
-        while (!done.load()) at1HalDevicePoll(dev,true,nullptr);
-        assert(done==1);
-        const auto *map=static_cast<const Pixel*>(at1HalBufferGetConstMappedRange(rb,0,d.size)); assert(map);
+        const auto producing=at1HalSubmit(queue,1,&cmd);
+        assert(producing && at1HalDevicePoll(dev,true,&producing));
+        assert(at1HalBufferInvalidate(rb,0,d.size));
+        const auto *map=static_cast<const Pixel*>(at1HalBufferHostPointer(rb)); assert(map);
         std::vector<Pixel> pixels(map,map+W*H);
-        at1HalBufferUnmap(rb); at1HalBufferRelease(rb);
+        at1HalBufferRelease(rb);
         at1HalCommandBufferRelease(cmd); at1HalEncoderRelease(enc);
         return pixels;
     };

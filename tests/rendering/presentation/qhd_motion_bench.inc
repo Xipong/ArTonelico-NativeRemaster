@@ -44,20 +44,16 @@ void benchmark_qhd_motion(At1HalDevice device, At1HalDevice queue, bool gpu_time
     }
     auto check=[&](unsigned slot) {
         constexpr auto bytes=std::uint64_t(W)*H*4;
-        auto rb=buffer(device,bytes,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst);
+        auto rb=buffer(device,bytes,At1HalBufferUsage_CopyDst,At1HalMemory_Readback);
         auto encoder=at1HalBeginEncoding(device,nullptr); assert(encoder);
         auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture=target.image;
         auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer=rb; to.layout.bytesPerRow=W*4; to.layout.rowsPerImage=H;
         const At1HalExtent3D size{W,H,1};
         at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
-        auto cmd=at1HalEncoderFinish(encoder,nullptr); assert(cmd); at1HalSubmit(queue,1,&cmd);
-        std::atomic_int ready{};
-        auto cb=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT; cb.userdata1=&ready;
-        cb.callback=[](At1HalMapAsyncStatus s,At1HalStringView,void *p) { *static_cast<std::atomic_int*>(p)=s==At1HalMapAsyncStatus_Success?1:-1; };
-        at1HalBufferMapAsync(rb,At1HalMapMode_Read,0,bytes,cb);
-        while(!ready.load()) at1HalDevicePoll(device,true,nullptr);
-        assert(ready.load()==1);
-        const auto *pixels=static_cast<const Color *>(at1HalBufferGetConstMappedRange(rb,0,bytes)); assert(pixels);
+        auto cmd=at1HalEncoderFinish(encoder,nullptr); assert(cmd); const auto producing=at1HalSubmit(queue,1,&cmd);
+        assert(producing && at1HalDevicePoll(device,true,&producing));
+        assert(at1HalBufferInvalidate(rb,0,bytes));
+        const auto *pixels=static_cast<const Color *>(at1HalBufferHostPointer(rb)); assert(pixels);
         const auto left=8+slot*8;
         for(unsigned y=0;y<H;++y) for(unsigned x=0;x<W;++x) {
             const auto a=x%160,b=y%150,part=(y/150)*columns+x/160;
@@ -65,7 +61,7 @@ void benchmark_qhd_motion(At1HalDevice device, At1HalDevice queue, bool gpu_time
                 colors[((a>=left+56)+2*(b>=72)+(part/8)%2)%4] : Color{0,0,0,255};
             assert(pixels[y*W+x]==expected);
         }
-        at1HalBufferUnmap(rb); at1HalBufferRelease(rb); at1HalCommandBufferRelease(cmd); at1HalEncoderRelease(encoder);
+        at1HalBufferRelease(rb); at1HalCommandBufferRelease(cmd); at1HalEncoderRelease(encoder);
     };
     for(unsigned rep=0;rep<reps;++rep) {
         gpu::ScenePlayback playback(device,tick);
@@ -95,22 +91,18 @@ void benchmark_qhd_motion(At1HalDevice device, At1HalDevice queue, bool gpu_time
     }
     if (queries) {
         constexpr auto bytes=samples*2*sizeof(std::uint64_t);
-        auto rb=buffer(device,bytes,At1HalBufferUsage_CopyDst|At1HalBufferUsage_MapRead);
+        auto rb=buffer(device,bytes,At1HalBufferUsage_CopyDst,At1HalMemory_Readback);
         auto enc=at1HalBeginEncoding(device,nullptr); assert(enc);
         at1HalEncoderResolveQuerySet(enc,queries,0,samples*2,rb,0);
-        auto cmd=at1HalEncoderFinish(enc,nullptr); assert(cmd); at1HalSubmit(queue,1,&cmd);
-        std::atomic_int mapped{};
-        auto cb=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT; cb.userdata1=&mapped;
-        cb.callback=[](At1HalMapAsyncStatus s,At1HalStringView,void *p) { *static_cast<std::atomic_int*>(p)=s==At1HalMapAsyncStatus_Success?1:-1; };
-        at1HalBufferMapAsync(rb,At1HalMapMode_Read,0,bytes,cb);
-        while (!mapped.load()) at1HalDevicePoll(device,true,nullptr);
-        assert(mapped.load()==1);
-        const auto *ts=static_cast<const std::uint64_t*>(at1HalBufferGetConstMappedRange(rb,0,bytes)); assert(ts);
+        auto cmd=at1HalEncoderFinish(enc,nullptr); assert(cmd); const auto producing=at1HalSubmit(queue,1,&cmd);
+        assert(producing && at1HalDevicePoll(device,true,&producing));
+        assert(at1HalBufferInvalidate(rb,0,bytes));
+        const auto *ts=static_cast<const std::uint64_t*>(at1HalBufferHostPointer(rb)); assert(ts);
         const auto ns=at1HalQueueGetTimestampPeriod(queue); assert(ns>0);
         for (unsigned i=0;i<samples*2;i+=2) {
             assert(ts[i+1]>ts[i]); gpu_time.push_back(double(ts[i+1]-ts[i])*ns/1e6);
         }
-        at1HalBufferUnmap(rb); at1HalBufferRelease(rb);
+        at1HalBufferRelease(rb);
         at1HalCommandBufferRelease(cmd); at1HalEncoderRelease(enc); at1HalQuerySetRelease(queries);
     }
     for(auto [name,times]:{std::pair{"encode-submit",&host},std::pair{"through-fence",&completed},std::pair{"GPU",&gpu_time}}) {

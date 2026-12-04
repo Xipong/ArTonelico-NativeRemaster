@@ -46,8 +46,8 @@ struct Target {
     ~Target() { at1HalTextureViewRelease(view); at1HalTextureRelease(texture); }
 };
 
-At1HalBuffer buffer(At1HalDevice device, std::uint64_t bytes, At1HalBufferUsage usage) {
-    auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT; desc.size=bytes; desc.usage=usage;
+At1HalBuffer buffer(At1HalDevice device, std::uint64_t bytes, At1HalBufferUsage usage,At1HalMemory memory=At1HalMemory_Device) {
+    auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT; desc.size=bytes; desc.usage=usage;desc.memory=memory;
     const auto result=at1HalDeviceCreateBuffer(device,&desc); assert(result);
     return result;
 }
@@ -83,7 +83,7 @@ void exercise(At1HalDevice device, At1HalDevice queue, NearDepth near, bool pers
     }
     quad(vertices,4,height,z(.5f));
     const auto vb=buffer(device,vertices.size()*sizeof(scene::Vertex),At1HalBufferUsage_Vertex|At1HalBufferUsage_CopyDst);
-    const auto rb=buffer(device,pitch*height,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst);
+    const auto rb=buffer(device,pitch*height,At1HalBufferUsage_CopyDst,At1HalMemory_Readback);
     at1HalQueueWriteBuffer(queue,vb,0,vertices.data(),vertices.size()*sizeof(scene::Vertex));
     const std::array<scene::Draw,2> seed{{{back.group(),0,6},{front.group(),6,6}}};
     const scene::Draw after{probe.group(),18,6};
@@ -129,17 +129,10 @@ void exercise(At1HalDevice device, At1HalDevice queue, NearDepth near, bool pers
         const At1HalExtent3D extent{width,height,1};
         at1HalEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
         const auto commands=at1HalEncoderFinish(encoder,nullptr); assert(commands);
-        at1HalSubmit(queue,1,&commands);
-        std::atomic_int mapped{};
-        auto map=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-        map.userdata1=&mapped;
-        map.callback=[](At1HalMapAsyncStatus s,At1HalStringView,void *value) {
-            *static_cast<std::atomic_int*>(value)=s==At1HalMapAsyncStatus_Success?1:-1;
-        };
-        at1HalBufferMapAsync(rb,At1HalMapMode_Read,0,pitch*height,map);
-        while (!mapped.load()) at1HalDevicePoll(device,true,nullptr);
-        assert(mapped.load()==1);
-        const auto *pixels=static_cast<const Color*>(at1HalBufferGetConstMappedRange(rb,0,pitch*height));
+        const auto producing=at1HalSubmit(queue,1,&commands);
+        assert(producing && at1HalDevicePoll(device,true,&producing));
+        assert(at1HalBufferInvalidate(rb,0,pitch*height));
+        const auto *pixels=static_cast<const Color*>(at1HalBufferHostPointer(rb));
         assert(pixels);
         for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
             const double screen_u=(x+.5)/width;
@@ -162,7 +155,6 @@ void exercise(At1HalDevice device, At1HalDevice queue, NearDepth near, bool pers
                 std::abort();
             }
         }
-        at1HalBufferUnmap(rb);
         at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder);
     };
 
@@ -172,7 +164,7 @@ void exercise(At1HalDevice device, At1HalDevice queue, NearDepth near, bool pers
         std::pair{AlphaCompare::equal,0b0100u}, std::pair{AlphaCompare::greater_equal,0b1100u},
         std::pair{AlphaCompare::greater,0b1000u}, std::pair{AlphaCompare::not_equal,0b1011u},
     };
-    for (const auto [compare,expected]:comparisons)
+    for (const auto &[compare,expected]:comparisons)
         run(Paint::solid,{{compare,64},DepthWrite::enabled},expected,true);
     run(Paint::solid,{{AlphaCompare::equal,32},DepthWrite::disabled},0b0010,false);
     run(Paint::solid,{},0b1111,true);
@@ -183,7 +175,7 @@ void exercise(At1HalDevice device, At1HalDevice queue, NearDepth near, bool pers
     run(Paint::solid,{{AlphaCompare::greater,0}},0b1110,true,true);
     at1HalBufferRelease(rb); at1HalBufferRelease(vb);
 }
-void exercise_image_identity(At1HalDevice device,At1HalDevice queue) {
+void exercise_image_identity(At1HalDevice device) {
     namespace author=at1::effect_author;
     namespace source=at1::hse_source;
     scene::Painter painter;
@@ -238,7 +230,7 @@ int main() {
     auto queue=device; assert(queue);
     for (const auto near:{NearDepth::small,NearDepth::large})
         for (const bool perspective:{false,true}) exercise(device,queue,near,perspective);
-    exercise_image_identity(device,queue);
+    exercise_image_identity(device);
     at1HalDevicePoll(device,true,nullptr);
     assert(!errors.load());
      at1HalDeviceRelease(device);  at1HalInstanceRelease(instance);
