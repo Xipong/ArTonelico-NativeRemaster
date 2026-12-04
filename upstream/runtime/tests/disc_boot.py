@@ -27,7 +27,7 @@ def run(command, expected=0, **kwargs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--recompiler', type=Path, required=True)
-    parser.add_argument('--runtime', type=Path, required=True)
+    parser.add_argument('--renderer-library', type=Path, required=True)
     parser.add_argument('--cxx', default='clang++')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='layout boot test ') as temporary:
@@ -68,7 +68,7 @@ def main():
         build = work / 'build'
         run(['cmake', '-S', ROOT, '-B', build, '-DCMAKE_BUILD_TYPE=Release',
              f'-DCMAKE_CXX_COMPILER={args.cxx}', f'-DPS2_GENERATED={generated}',
-             f'-DPS2_RUNTIME_LIB={args.runtime.resolve()}'])
+             f'-DAT1_HAL_LIBRARY={args.renderer_library.resolve()}'])
         run(['cmake', '--build', build, '--parallel', '2', '--target', 'ps2run'])
         exe = build / ('ps2run.exe' if os.name == 'nt' else 'ps2run')
         cwd = work / 'empty run folder'

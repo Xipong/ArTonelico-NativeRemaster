@@ -900,14 +900,8 @@ def _include_directives(data: bytes, sha256: str) -> tuple[str, ...]:
     return found
 
 
-def game_inputs(generated: Path, runtime: Path, original_source: dict | None = None, *,
-                native_root: Path | None = None, original_native_headers: dict | None = None) -> dict:
-    """Bind generated files and only their local transitive include closure.
-
-    Historical unmodified headers come from Git, NEVER from today's worktree.
-    A historical modified header is readable only if its bytes still match the
-    original receipt. No SDK walk, assets, or unrelated runtime source hashing.
-    """
+def game_inputs(generated: Path, runtime: Path, *, native_root: Path | None = None) -> dict:
+    """Bind generated code and its current transitive project includes."""
     if not generated.is_dir():
         raise ValueError('missing generated input directory: ' + str(generated))
     files = {p.relative_to(generated).as_posix(): p for p in generated.rglob('*')
@@ -919,63 +913,19 @@ def game_inputs(generated: Path, runtime: Path, original_source: dict | None = N
         if path.is_symlink() or not path.resolve().is_relative_to(generated_root):
             raise ValueError('generated input escapes its directory: ' + name)
     generated_binding = {}
-    revision, modified, prefix = None, {}, ''
-    if original_source is not None:
-        prefix = original_source.get('root_prefix', '')
-        if (not isinstance(prefix, str) or (prefix and
-                (prefix.startswith('/') or '\\' in prefix or ':' in prefix or
-                 any(part in ('', '.', '..') for part in prefix.split('/'))))):
-            raise ValueError('invalid original runtime root prefix')
-        revision = original_source.get('revision', '')
-        modified = original_source.get('modified_files')
-        if not re.fullmatch(r'[0-9a-f]{40}', revision) or not isinstance(modified, dict):
-            raise ValueError('missing original runtime source revision/modified_files binding')
-        try:
-            subprocess.check_output(['git', '-C', str(runtime), 'cat-file', '-e', revision + '^{commit}'],
-                                    stderr=subprocess.DEVNULL)
-        except subprocess.CalledProcessError as error:
-            raise ValueError('missing original runtime Git base: ' + revision) from error
+    native_root = (native_root or Path(__file__).resolve().parents[1] / 'native').resolve()
     contents = {}
-    native_root = native_root or Path(__file__).resolve().parents[1] / 'native'
-    original_native_headers = original_native_headers or {}
 
-    def read_native(name):
-        if name not in contents:
-            path = native_root / name.removeprefix('native/')
-            if revision is not None and name not in original_native_headers:
-                contents[name] = None
-            else:
-                if path.is_symlink() or not path.resolve().is_relative_to(native_root.resolve()):
-                    raise ValueError('native header escapes its directory: ' + name)
-                data = path.read_bytes() if path.is_file() else None
-                if revision is not None and (data is None or
-                        {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()} != original_native_headers[name]):
-                    raise ValueError('original native header unavailable/content drift: ' + name)
-                contents[name] = data
-        return contents[name]
+    def read_header(kind, name):
+        key = (kind, name)
+        if key not in contents:
+            root = native_root if kind == 'native' else runtime
+            path = root / (name.removeprefix('native/') if kind == 'native' else name)
+            if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+                raise ValueError('header escapes its directory: ' + name)
+            contents[key] = path.read_bytes() if path.is_file() else None
+        return contents[key]
 
-    def read_runtime(name):
-        if name not in contents:
-            path = runtime / name
-            if revision is None:
-                contents[name] = path.read_bytes() if path.is_file() else None
-            elif name in modified:
-                if not path.is_file() or digest(path) != modified[name]:
-                    raise ValueError('original modified runtime header unavailable/content drift: ' + name)
-                contents[name] = path.read_bytes()
-            else:
-                git_name = posixpath.join(prefix, name) if prefix else name
-                result = subprocess.run(['git', '-C', str(runtime), 'show', revision + ':' + git_name],
-                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
-                contents[name] = result.stdout if result.returncode == 0 else None
-        return contents[name]
-
-    # A legacy runtime with no native include directory cannot resolve a
-    # missing header from today's checkout. Authenticate the historical CMake
-    # graph too when its receipt actually binds canonical project headers.
-    cmake = (read_runtime('CMakeLists.txt') or b'') if (
-        revision is None or any(name.startswith('native/') for name in original_native_headers)) else b''
-    native_include = bool(re.search(rb'target_include_directories\s*\(\s*ps2runtime\s+[^)]*"\$\{AT1_NATIVE_SOURCE_DIR\}"', cmake))
     pending = [('generated', name) for name in files]
     visited, headers = set(), {}
     while pending:
@@ -984,7 +934,7 @@ def game_inputs(generated: Path, runtime: Path, original_source: dict | None = N
             continue
         visited.add((kind, name))
         data = (files[name].read_bytes() if kind == 'generated' else
-                read_native(name) if kind == 'native' else read_runtime(name))
+                read_header(kind, name))
         sha256 = hashlib.sha256(data).hexdigest()
         binding = {'size': len(data), 'sha256': sha256}
         (generated_binding if kind == 'generated' else headers)[name] = binding
@@ -1007,9 +957,9 @@ def game_inputs(generated: Path, runtime: Path, original_source: dict | None = N
                 if location == 'generated':
                     exists = candidate in files
                 elif location == 'native':
-                    exists = native_include and candidate.startswith('native/') and read_native(candidate) is not None
+                    exists = candidate.startswith('native/') and read_header(location, candidate) is not None
                 else:
-                    exists = candidate.startswith(('runtime/include/', 'engine/include/')) and read_runtime(candidate) is not None
+                    exists = candidate.startswith(('runtime/include/', 'engine/include/')) and read_header(location, candidate) is not None
                 if exists:
                     pending.append((location, candidate))
                     break
@@ -1057,9 +1007,7 @@ def game_compile_commands(build: Path, generated_windows: str, include_windows: 
             if profile_windows:
                 profile = profile_windows.replace('\\', '/')
                 if item.casefold() == ('-fprofile-use=' + profile).casefold():
-                    # A compatible explicit archive may come from another
-                    # workspace. Keep the content-addressed profile filename;
-                    # omit only the staging root, never the profile digest.
+                    # Preserve the profile digest while normalizing its workspace path.
                     item = '-fprofile-use=$PGO_INPUT/' + posixpath.basename(profile)
             flags.append(item)
             index += 1
@@ -1067,234 +1015,6 @@ def game_compile_commands(build: Path, generated_windows: str, include_windows: 
             raise ValueError('duplicate generated compile command: ' + name)
         units[name] = flags
     return {'target': target, 'units': dict(sorted(units.items())), 'basis': 'cmake-compile-commands'}
-
-
-def validate_game_cache(prior: Path, runtime: Path, elf: Path, generated: Path,
-                        compiler: Path, compile_binding: dict, *, allow_cpp_delta: bool = False,
-                        optimization: dict | None = None) -> dict:
-    """Read-only cache admission. The build caller may compile current source on a miss."""
-    try:
-        receipt_path = prior / 'build-receipt.json'
-        prior_receipt = json.loads(receipt_path.read_text())
-        if not isinstance(prior_receipt, dict):
-            raise ValueError('invalid prior build receipt: expected an object')
-        receipt_hash = digest(receipt_path)
-        if prior_receipt.get('status') != 'built' or prior_receipt.get('platform') != 'windows-x64':
-            raise ValueError('prior build must have status=built and platform=windows-x64')
-        standard = build_optimization_tools().Optimization().identity()
-        if prior_receipt.get('optimization', {}).get('identity', standard) != (optimization or standard):
-            raise ValueError('player optimization/profile binding drift')
-        if prior_receipt.get('elf_sha256') != digest(elf):
-            raise ValueError('ELF binding drift')
-        seeds = {k: hex(v) for k, v in bootstrap_entries(elf).items()}
-        if prior_receipt.get('bootstrap_entries') != seeds:
-            raise ValueError('bootstrap binding drift')
-        archive = prior / 'build-cache/libps2game.a'
-        archive_binding = file_binding(archive)
-        if archive_binding != prior_receipt.get('build_cache', {}).get('libps2game.a'):
-            raise ValueError('libps2game.a archive bytes drift from build_cache receipt')
-        if prior_receipt.get('compiler') != str(compiler):
-            raise ValueError('compiler path drift')
-        compiler_hash = digest(compiler)
-        if 'compiler_sha256' not in prior_receipt:
-            raise ValueError('retired path-only cache receipt; rebuild with the native PC profile')
-        if prior_receipt['compiler_sha256'] != compiler_hash:
-            raise ValueError('compiler digest drift')
-        if prior_receipt.get('compiler_target') != compile_binding.get('target'):
-            raise ValueError('compiler target binding drift')
-        compiler_verification = 'path-and-sha256'
-        source = prior_receipt.get('runtime_source', {})
-        if prior_receipt.get('runtime_revision') != source.get('revision'):
-            raise ValueError('original runtime revision binding drift')
-        old_generated = Path(prior_receipt.get('generated', ''))
-        if not old_generated.is_absolute():
-            raise ValueError('missing absolute prior generated input path')
-        recorded = prior_receipt.get('game_inputs')
-        if not isinstance(recorded, dict) or not all(
-                isinstance(recorded.get(key), dict) for key in ('generated_files', 'runtime_headers')):
-            raise ValueError('missing/invalid recorded game input binding')
-        current = game_inputs(generated, runtime)
-        if not allow_cpp_delta:
-            # Matching every generated file lets us reconstruct the original
-            # include closure without keeping the old build's temporary tree.
-            same_binding(current['generated_files'], recorded['generated_files'], 'generated source/header file set or bytes')
-        original = game_inputs(old_generated if allow_cpp_delta else generated, runtime, source,
-                               original_native_headers=recorded['runtime_headers'])
-        if not allow_cpp_delta:
-            same_binding(current['runtime_headers'], original['runtime_headers'], 'original compile-time runtime header closure')
-        same_binding(original, recorded, 'recorded game input binding')
-        rebuilt, reused = [], []
-        if allow_cpp_delta:
-            old_files, new_files = original['generated_files'], current['generated_files']
-            if set(old_files) != set(new_files):
-                raise ValueError('generated source set drift')
-            roots = {name for name in old_files if '/' not in name and name.endswith('.cpp')}
-            same_binding({k: v for k, v in new_files.items() if k not in roots},
-                         {k: v for k, v in old_files.items() if k not in roots}, 'shared generated headers/non-root sources')
-            # Check the OLD closure against today's bytes even if new code no
-            # longer includes a dependency. Added hook headers are bound by the
-            # new closure, but cannot silently shadow/change an old dependency.
-            same_binding(game_inputs(old_generated, runtime)['runtime_headers'], original['runtime_headers'],
-                         'original compile-time runtime header closure')
-            rebuilt = sorted(k for k in roots if new_files[k] != old_files[k])
-            reused = sorted(roots - set(rebuilt))
-        valid_compile = compile_binding == prior_receipt.get('game_compile')
-        if not valid_compile:
-            raise ValueError('generated game compile flags/target drift')
-        origin = prior_receipt.get('game_cache', {}).get('origin', {
-            'receipt_sha256': receipt_hash,
-            'compiler_binding': compiler_verification,
-            'generated_binding': 'recorded-sha256',
-            'compile_binding': 'recorded-cmake-compile-commands',
-            'runtime_header_binding': 'original-git-base-plus-modified-file-hashes',
-        })
-        return {'archive': archive, 'archive_binding': archive_binding, 'inputs': current,
-                'old_generated': old_generated, 'original_inputs': original,
-                'rebuilt_units': rebuilt, 'reused_units': reused,
-                'provenance': {'mode': 'patched' if allow_cpp_delta else 'reused',
-                               'prior_build': str(prior), 'prior_receipt_sha256': receipt_hash,
-                               'prior_archive_binding': archive_binding,
-                               'compiler_verification': compiler_verification, 'origin': origin}}
-    except (OSError, KeyError, TypeError, json.JSONDecodeError, UnicodeError) as error:
-        raise ValueError('game cache missing/invalid input: ' + str(error)) from error
-
-
-def try_game_cache(*args, **kwargs):
-    """A cache is optional acceleration, not a prerequisite for a source build."""
-    try:
-        return validate_game_cache(*args, **kwargs)
-    except ValueError as error:
-        print(f'[game-cache] not reusable: {error}; rebuilding generated code', flush=True)
-        return None
-
-
-def game_object_targets(build: Path, generated_windows: str, units: dict) -> dict[str, str]:
-    """Only CMake/Ninja's ordinary root-TU object targets; never rebuild flags."""
-    prefix = generated_windows.replace('\\', '/').rstrip('/') + '/'
-    objects = {}
-    ninja = (build / 'build.ninja').read_text().replace('$:', ':')
-    for entry in json.loads((build / 'compile_commands.json').read_text()):
-        source = entry['file'].replace('\\', '/')
-        if not source.casefold().startswith(prefix.casefold()):
-            continue
-        name = source[len(prefix):]
-        command = entry.get('arguments')
-        if command is None:
-            command = [part.replace('"', '') for part in re.findall(r'(?:[^\s"]+|"[^"]*")+', entry['command'])]
-        outputs = [command[i + 1].replace('\\', '/') for i, flag in enumerate(command[:-1]) if flag == '-o']
-        if (not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*\.cpp', name) or len(outputs) != 1
-                or not re.fullmatch(r'CMakeFiles/ps2game\.dir/(?:[A-Za-z0-9_.-]+/)*' + re.escape(name) + r'\.(?:obj|o)', outputs[0])
-                or any(part in ['.', '..'] for part in Path(outputs[0]).parts)):
-            raise ValueError('unsafe/unexpected generated object target: ' + name + ': ' + repr(command))
-        output = outputs[0]
-        if not re.search(r'^build ' + re.escape(output) + r': CXX_COMPILER__ps2game[^\n]*', ninja, re.M):
-            raise ValueError('generated object missing from real Ninja plan: ' + output)
-        if name in objects:
-            raise ValueError('duplicate generated object target: ' + name)
-        objects[name] = output
-    if set(objects) != set(units) or len({Path(p).name.casefold() for p in objects.values()}) != len(objects):
-        raise ValueError('generated object source set/member collision')
-    return dict(sorted(objects.items()))
-
-
-def archive_members(path: Path, expected: set[str]) -> dict:
-    """Hash exact object payloads without extracting hostile archive paths.
-
-    llvm-ar's mingw COFF archives have two '/' symbol tables and a GNU long
-    name table (NUL-terminated on COFF, /newline on ELF). Thin/BSD/foreign
-    formats are deliberately not an admitted patch source.
-    """
-    data = path.read_bytes()
-    if data[:8] != b'!<arch>\n':
-        raise ValueError('unsupported/thin game archive')
-    at, strings, symbols, objects = 8, None, 0, {}
-    while at < len(data):
-        header = data[at:at + 60]
-        if len(header) != 60 or header[58:] != b'`\n' or not header[48:58].strip().isdigit():
-            raise ValueError('invalid game archive member header')
-        size = int(header[48:58])
-        payload = data[at + 60:at + 60 + size]
-        if len(payload) != size or at + 60 + size + size % 2 > len(data):
-            raise ValueError('truncated game archive member')
-        at += 60 + size + size % 2
-        name = header[:16].decode('ascii').rstrip()
-        if name in ['/', '/SYM64/']:
-            symbols += 1
-            if symbols > 2:
-                raise ValueError('unexpected game archive symbol tables')
-            continue
-        if name == '//':
-            if strings is not None:
-                raise ValueError('duplicate game archive name table')
-            strings = payload
-            continue
-        if re.fullmatch(r'/[0-9]+', name):
-            offset = int(name[1:])
-            if strings is None or offset >= len(strings) or (offset and strings[offset - 1:offset] not in [b'\n', b'\0']):
-                raise ValueError('invalid game archive long member name')
-            tail = strings[offset:]
-            ends = [end for ending in [b'\0', b'/\n'] if (end := tail.find(ending)) >= 0]
-            if not ends:
-                raise ValueError('unterminated game archive member name')
-            name = tail[:min(ends)].decode('ascii')
-        else:
-            name = name.removesuffix('/')
-        if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*\.cpp\.(?:obj|o)', name):
-            raise ValueError('unsafe/unexpected game archive member: ' + name)
-        if name.casefold() in {key.casefold() for key in objects}:
-            raise ValueError('duplicate game archive member: ' + name)
-        objects[name] = {'size': size, 'sha256': hashlib.sha256(payload).hexdigest()}
-    if set(objects) != expected:
-        raise ValueError('game archive member source set/count drift')
-    return dict(sorted(objects.items()))
-
-
-def verify_game_import(build: Path, archive_windows: str) -> dict:
-    """Require both the cache request AND ps2run's actual link dependency."""
-    archive = archive_windows.replace('\\', '/')
-    cache = (build / 'CMakeCache.txt').read_text().replace('\\', '/')
-    match = re.search(r'^PS2_GAME_LIB:FILEPATH=(.*)$', cache, re.M)
-    if not match or match[1].casefold() != archive.casefold():
-        raise ValueError('CMake did not consume PS2_GAME_LIB: cache path drift')
-    ninja = (build / 'build.ninja').read_text().replace('\\', '/').replace('$:', ':')
-    edge = re.search(r'^build ps2run\.exe: CXX_EXECUTABLE_LINKER[^\n]*\n(?:(?:  [^\n]*|)\n)*', ninja, re.M)
-    if not edge:
-        raise ValueError('CMake did not consume PS2_GAME_LIB: missing ps2run Ninja link edge')
-    # An unused variable or no generated compile commands is not consumption.
-    # Require the archive as a graph dependency AND in the linker libraries.
-    lines = edge[0].splitlines()
-    libraries = next((line.partition(' = ')[2] for line in lines if line.startswith('  LINK_LIBRARIES = ')), '')
-    if (archive.casefold() not in [v.strip('"').casefold() for v in lines[0].split()]
-            or archive.casefold() not in [v.strip('"').casefold() for v in libraries.split()]):
-        raise ValueError('CMake did not consume PS2_GAME_LIB in ps2run link inputs')
-    return {'archive_windows': archive, 'target': 'ps2run.exe',
-            'cmake_cache': file_binding(build / 'CMakeCache.txt'), 'ninja_plan': file_binding(build / 'build.ninja')}
-
-
-def patch_game_archive(admitted: dict, objects: dict, delta: Path, staged: Path, ar: Path, windows_run) -> dict:
-    """Clone, replace exactly changed members, then verify every payload."""
-    expected = {Path(p).name for p in objects.values()}
-    before = archive_members(admitted['archive'], expected)
-    shutil.copy2(admitted['archive'], staged)
-    if file_binding(staged) != admitted['archive_binding']:
-        raise ValueError('game archive changed while staging validated copy')
-    rebuilt = admitted['rebuilt_units']
-    compiled = {unit: file_binding(delta / objects[unit]) for unit in rebuilt}
-    if rebuilt:
-        windows_run([winpath(ar), 'rcs', winpath(staged),
-                     *[winpath(delta / objects[unit]) for unit in rebuilt]])
-    after = archive_members(staged, expected)
-    for unit, output in objects.items():
-        member = Path(output).name
-        wanted = compiled[unit] if unit in compiled else before[member]
-        if after[member] != wanted:
-            raise ValueError('patched archive object bytes mismatch: ' + member)
-    return {'rebuilt_units': rebuilt, 'reused_units': admitted['reused_units'],
-            'objects': {unit: {'target': output, 'member': Path(output).name,
-                               'action': 'rebuilt' if unit in compiled else 'reused',
-                               'prior': before[Path(output).name], 'result': after[Path(output).name]}
-                        for unit, output in objects.items()},
-            'archiver': {'path': str(ar), **file_binding(ar)}, 'archive_binding': file_binding(staged)}
 
 
 # Stable composition order for the supported native PC executable. The last
@@ -1418,11 +1138,6 @@ def main() -> int:
     parser.add_argument('--no-build-cache', action='store_true',
                         help='disable the persistent Ninja workspace; build in fresh AGENT_OBJ_DIR')
     parser.add_argument('--source-binding', type=Path, help='exact reviewed private-runtime patch manifest')
-    caches = parser.add_mutually_exclusive_group()
-    caches.add_argument('--game-cache', type=Path, metavar='PRIOR_BUILD_DIR',
-                        help='require and reuse compatible libps2game.a; refuse invalid or changed cache inputs')
-    caches.add_argument('--game-cache-patch', type=Path, metavar='PRIOR_BUILD_DIR',
-                        help='require compatible archive and compile changed units; refuse invalid or missing patch inputs')
     args = parser.parse_args()
     if args.sdk_root is None or not args.sdk_root.is_dir():
         parser.error('Windows SDK root is unavailable; supply --sdk-root or AT1_SDK_ROOT')
@@ -1466,8 +1181,6 @@ def main() -> int:
     for path in (compiler, cmake, ninja, *runtime_dlls):
         if not path.is_file():
             parser.error('missing shared dependency: ' + str(path))
-    if args.game_cache_patch is not None and not ar.is_file():
-        parser.error('missing shared archiver: ' + str(ar))
     if optimization.lto == 'thin':
         for path in (ar, ranlib):
             if not path.is_file():
@@ -1544,8 +1257,6 @@ def main() -> int:
             receipt[mode + '_hooks']['hse_pose_instrumenter'] = file_binding(driver.parent / 'instrument_hse_pose.py')
     if any(n in canonical_sources for n in SLICE_NATIVE_SOURCES):
         receipt['resource_manifest'] = resource_manifest_binding()
-    if args.game_cache_patch is not None:
-        receipt['archiver'] = {'path': str(ar), **file_binding(ar)}
     started = time.monotonic()
     receipt['jobs'] = args.jobs
     receipt['timings'] = {}
@@ -1594,9 +1305,7 @@ def main() -> int:
         receipt['compiler_target'] = target
         if target != WINDOWS_TARGET:
             raise ValueError('unexpected compiler target: ' + target)
-        # A checked full game archive also works with the incremental runtime
-        # object cache. Archive patching still compiles delta objects in isolation.
-        persistent = not args.no_build_cache and args.game_cache_patch is None
+        persistent = not args.no_build_cache
         if persistent:
             workspace = workspace_stack.enter_context(workspace_tools.Workspace(
                 (args.cache_dir or sdk / 'at1-build-cache').resolve(), {
@@ -1734,7 +1443,7 @@ def main() -> int:
             receipt['timings']['workspace_sync_seconds'] = round(time.monotonic() - sync_started, 3)
             print(f'[build-cache] {workspace.root} ({"warm" if workspace.reused else "cold"}), jobs={args.jobs}', flush=True)
         else:
-            receipt['build_workspace'] = {'mode': 'disabled' if args.no_build_cache else 'explicit-game-archive'}
+            receipt['build_workspace'] = {'mode': 'disabled'}
         profile_snapshot = optimization.stage_profile(build.parent / 'pgo-inputs')
         profile_windows = winpath(profile_snapshot) if profile_snapshot else None
         if optimization.generate is not None:
@@ -1744,7 +1453,7 @@ def main() -> int:
         # native Windows build route, including temporary output names.
         configure = [winpath(cmake), '-S', winpath(compile_runtime), '-B', '.', '-G', 'Ninja',
                      '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_OBJECT_PATH_MAX=160',
-                     '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON', '-DPS2_GAME_LIB=', '-DPS2_RUNTIME_LIB=',
+                     '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
                      '-DCMAKE_CXX_COMPILER=' + winpath(compiler), '-DCMAKE_MAKE_PROGRAM=' + winpath(ninja),
                      '-DCMAKE_CXX_FLAGS=-ffp-contract=off', '-DPS2_GENERATED=' + winpath(compile_generated),
                      '-DAT1_HAL_LIBRARY=' + winpath(vulkan_library),
@@ -1756,7 +1465,7 @@ def main() -> int:
             configure.extend(('-DCMAKE_AR=' + winpath(ar), '-DCMAKE_RANLIB=' + winpath(ranlib)))
         compile_command = [winpath(cmake), '--build', '.', '--parallel', str(args.jobs), '--target', 'ps2run']
         receipt['mapped_configure'] = configure
-        plan = Path(os.environ['AGENT_OBJ_DIR']) / ('delta' if args.game_cache_patch is not None else 'plan')
+        plan = Path(os.environ['AGENT_OBJ_DIR']) / 'plan'
         plan.mkdir()
         compile_inputs = (winpath(compile_generated), winpath(compile_runtime / 'runtime/include'),
                           winpath(compiler), target, profile_windows, winpath(compile_project / 'native'))
@@ -1772,58 +1481,6 @@ def main() -> int:
             receipt['game_compile_plan'] = {name: file_binding(plan / name) for name in plan_files}
             return binding
 
-        game_archive = build / 'libps2game.a'
-        receipt['game_cache'] = {'mode': 'incremental' if persistent else 'compiled'}
-        prior = args.game_cache if args.game_cache is not None else args.game_cache_patch
-        if prior is not None:
-            # Only archive admission needs a separately configured full target:
-            # use its real CMake flags before importing any object bytes.
-            windows_run(configure, workdir=plan)
-            compile_binding = bind_compile_plan()
-            # An explicit reuse/patch request is a checked build contract. A
-            # fresh source build remains available by omitting both options.
-            admitted = validate_game_cache(prior.resolve(), runtime, elf, generated, compiler, compile_binding,
-                                           allow_cpp_delta=args.game_cache_patch is not None,
-                                           optimization=optimization.identity())
-        if prior is not None:
-            game_archive = build / 'validated-libps2game.a'
-            receipt['game_cache'] = admitted['provenance']
-            if args.game_cache_patch is not None:
-                objects = game_object_targets(plan, winpath(generated), compile_binding['units'])
-                # Reject a malformed/foreign archive before even delta compilation.
-                archive_members(admitted['archive'], {Path(p).name for p in objects.values()})
-                delta = plan
-                changed_targets = [objects[unit] for unit in admitted['rebuilt_units']]
-                if changed_targets:
-                    # Keep the exact planned binary directory AND its identity.
-                    # Reset only CMake's released-drive cache, through Windows,
-                    # then reconfigure/build in that same CMD lifetime.
-                    windows_run([winpath(cmake), '-E', 'rm', '-f', 'CMakeCache.txt'],
-                                configure, [winpath(cmake), '--build', '.', '--parallel', str(args.jobs),
-                                            '--target', *changed_targets], workdir=delta)
-                    if (game_compile_commands(delta, *compile_inputs) != compile_binding
-                            or game_object_targets(delta, winpath(generated), compile_binding['units']) != objects):
-                        raise RuntimeError('delta generated compile contract changed during native compilation')
-                    actual_objects = {p.relative_to(delta).as_posix() for p in (delta / 'CMakeFiles/ps2game.dir').rglob('*')
-                                      if p.is_file() and p.suffix in ['.obj', '.o']}
-                    if actual_objects != set(changed_targets):
-                        raise RuntimeError('delta build did not compile exactly the changed generated objects')
-                receipt['game_cache'].update(patch_game_archive(admitted, objects, delta, game_archive, ar, windows_run))
-            else:
-                shutil.copy2(admitted['archive'], game_archive)
-                if file_binding(game_archive) != admitted['archive_binding']:
-                    raise ValueError('game archive changed while staging validated copy')
-            staged_binding = file_binding(game_archive)
-            imported = [item for item in configure if not item.startswith('-DPS2_GAME_LIB=')]
-            imported.append('-DPS2_GAME_LIB=' + winpath(game_archive))
-            receipt['mapped_configure'] = imported
-            imported_plan = Path(os.environ['AGENT_OBJ_DIR']) / 'import-plan'
-            imported_plan.mkdir()
-            windows_run(imported, workdir=imported_plan)
-            if game_compile_commands(imported_plan, *compile_inputs)['units']:
-                raise ValueError('CMake did not consume PS2_GAME_LIB; generated game would be recompiled')
-            verify_game_import(imported_plan, winpath(game_archive))
-            configure = imported
         receipt['timings']['planning_seconds'] = round(time.monotonic() - planning_started, 3)
         compile_started = time.monotonic()
         build_commands = []
@@ -1833,22 +1490,13 @@ def main() -> int:
             # cache there, including its compiler detection and probe results.
             build_commands.append([winpath(cmake), '-E', 'rm', '-f', 'CMakeCache.txt'])
         build_commands.append(configure)
-        if prior is None:
-            # One configure in the actual build tree. Snapshot its inputs to
-            # validation before Ninja can regenerate them, without releasing
-            # this CMD lifetime's drive mapping.
-            build_commands.append([winpath(cmake), '-E', 'copy', *plan_files, winpath(plan)])
+        build_commands.append([winpath(cmake), '-E', 'copy', *plan_files, winpath(plan)])
         windows_run(*build_commands, compile_command)
         receipt['timings']['configure_build_seconds'] = round(time.monotonic() - compile_started, 3)
         validation_started = time.monotonic()
-        if prior is None:
-            compile_binding = bind_compile_plan()
-        final_compile = game_compile_commands(build, *compile_inputs)
-        if ((prior is None and final_compile != compile_binding)
-                or (prior is not None and final_compile['units'])):
+        compile_binding = bind_compile_plan()
+        if game_compile_commands(build, *compile_inputs) != compile_binding:
             raise RuntimeError('generated game compile contract changed during native compilation')
-        if prior is not None:
-            receipt['game_cache']['consumer'] = verify_game_import(build, winpath(game_archive))
         if digest(elf) != source_hash:
             raise RuntimeError('ELF changed during native compilation')
         if digest(compiler) != receipt['compiler_sha256']:
@@ -1881,19 +1529,6 @@ def main() -> int:
                                     battle_pointer_hooks=True,
                                     texture_label_hooks=True) != canonical_sources:
             raise RuntimeError('canonical native sources changed during native compilation')
-        if prior is not None:
-            if (file_binding(game_archive) != staged_binding
-                    or file_binding(admitted['archive']) != admitted['archive_binding']
-                    or digest(prior.resolve() / 'build-receipt.json') != admitted['provenance']['prior_receipt_sha256']):
-                raise RuntimeError('validated game archive/origin changed during native compilation')
-        if args.game_cache_patch is not None:
-            if file_binding(ar) != {k: v for k, v in receipt['archiver'].items() if k != 'path'}:
-                raise RuntimeError('archiver changed during native compilation')
-            if game_inputs(admitted['old_generated'], runtime)['generated_files'] != admitted['original_inputs']['generated_files']:
-                raise RuntimeError('original generated source changed during native compilation')
-            for unit in admitted['rebuilt_units']:
-                if file_binding(delta / objects[unit]) != receipt['game_cache']['objects'][unit]['result']:
-                    raise RuntimeError('compiled delta object changed during native compilation')
         if receipt['entrypoint_source_files'] != {name: digest(project / name) for name in entrypoint_files}:
             raise RuntimeError('embedded player sources changed during native compilation')
         compile_plan = json.loads((build / 'compile_commands.json').read_text())
@@ -1920,13 +1555,6 @@ def main() -> int:
             shutil.copy2(project / name, payload / name)
         if 'font_assets' in receipt:
             font_profile_tools().install(project, payload, receipt['font_assets'])
-        cache = payload / 'build-cache'
-        cache.mkdir()
-        shutil.copy2(game_archive, cache / 'libps2game.a')
-        shutil.copy2(build / 'libps2runtime.a', cache / 'libps2runtime.a')
-        receipt['build_cache'] = {p.name: file_binding(p) for p in cache.iterdir()}
-        if prior is not None and receipt['build_cache']['libps2game.a'] != staged_binding:
-            raise RuntimeError('validated game archive changed during publication')
         payload_names = ([p.name for p in payload.iterdir() if p.is_file()]
                          + list(receipt.get('cursor_assets', {})) + list(receipt.get('font_assets', {})))
         receipt['payload'] = {name: file_binding(payload / name) for name in payload_names}
@@ -1950,14 +1578,3 @@ def main() -> int:
 
 if __name__ == '__main__':
     raise SystemExit(main())
-
-
-
-
-
-
-
-
-
-
-

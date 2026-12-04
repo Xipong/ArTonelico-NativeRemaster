@@ -14,8 +14,6 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(PS2_GENERATED "" CACHE PATH "Folder with the C++ generated for a game")
-set(PS2_GAME_LIB "" CACHE FILEPATH "Source-bound libps2game.a already compiled for PS2_GENERATED (validated by caller)")
-set(PS2_RUNTIME_LIB "" CACHE FILEPATH "libps2runtime.a built earlier from this source tree; a game links it instead of compiling the runtime again")
 
 include(cmake/optimization.cmake)
 
@@ -49,249 +47,237 @@ endif()
 set(AT1_NATIVE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../native" CACHE PATH "Native project source directory")
 add_subdirectory(engine)
 
-if(PS2_RUNTIME_LIB)
-    set(PS2_PREBUILT ON)
-    set(PS2_API INTERFACE)
-    add_library(ps2runtime STATIC IMPORTED)
-    set_target_properties(ps2runtime PROPERTIES IMPORTED_LOCATION "${PS2_RUNTIME_LIB}")
-else()
-    set(PS2_PREBUILT OFF)
-    set(PS2_API PUBLIC)
-    add_library(ps2runtime STATIC
-        $<TARGET_OBJECTS:at1_engine_objects>
-        runtime/src/memory.cpp
-        runtime/src/os.cpp
-        runtime/src/dispatch.cpp
-        runtime/src/system.cpp
-        runtime/src/kernel.cpp
-        "${AT1_NATIVE_SOURCE_DIR}/at1_text_overlay.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_text_overlay.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_text_flow.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_text_heap.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_text_source.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_font_raster.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_font_raster.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_ui_text.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_ui_text.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_help_layout.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_text_layout.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_save_phase_art.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_system_menu.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_player_settings.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_system_menu.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_native_ui.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_text_renderer.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_ui_coordinates.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_window_ui.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_encounter_hud_carry.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_native_ui_bridge.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_pc_settings_model.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_numbers_source.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_glyphs.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_materials.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_numbers.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_text.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_named_text.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_pc_settings_text.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_texture_labels.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_texture_labels.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_caption_outline.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/stb_truetype.h"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_names.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_commands.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_map_captions.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_caption_image.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_result_captions.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_enemy_name_captions.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_pc_caption_font.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_input_prompts.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_input_prompts.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_input_events.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_input_lifecycle.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_utf8.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_name_text.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_name_text.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_story_controls.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_story_controls.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_text_bootstrap.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_text_bootstrap.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_resource_selection.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_font_profiles.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_widescreen.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_title_captions.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_widescreen.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_scene_lists.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_geometry.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_camera_projection.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_hud_layout.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_ui_layout_data.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_hud_canvas.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_hud_bridge.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_ui_canvas.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_hud_source.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_fmv_subtitles.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_scene_capture.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_actor_projection.hpp"
-        runtime/src/at1_encounter_gauge.cpp
-        "${AT1_NATIVE_SOURCE_DIR}/at1_fastboot.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_fastboot.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_native_resources.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_model_sha256.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_sha256.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_native_resources.hpp"
-        runtime/src/at1_native_effect_assets.cpp
-        "${AT1_NATIVE_SOURCE_DIR}/at1_event_script.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_event_executor.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_event_script.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_event_vm.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_event_state.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_archive_io.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_archive_io.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_item_effects.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_scene_registry.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_field_interaction.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_display_resources.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_surface_resources.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_backdrop_layout.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_native_capture.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_resource_package.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_resource_identity.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_resource_manifest.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_resource_package.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_resource_provider.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_resource_file.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_resource_file.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_native_lzr.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_native_lzr.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_native_strings.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_native_strings.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_native_memory.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_native_memory.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_native_music.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_audio_codec.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_native_music.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_audio_contract.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_mono_audio.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_native_controller.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_native_controller.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_card_service.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_card_service.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_movie_file.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_movie_file.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_audio_trace.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_owner_epoch.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_timeline.hpp"
-        runtime/src/iop/native_lossless_music.cpp
-        runtime/src/iop/native_lossless_game.cpp
-        "${AT1_NATIVE_SOURCE_DIR}/at1_pointer.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_pointer.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_pointer_runtime.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_crafting_pointer.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_dialogue_pointer.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_dialogue_scene.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_dialogue_anchor_intent.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_desktop_pointer.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_recipe_pointer.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_items_pointer.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_items_categories.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_items_confirmation.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_items_target.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_shop_pointer.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_pointer.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_targets.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_targets_source.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_initiative.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_initiative_source.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_admission.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_admission_source.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_pointer_runtime.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_crafting_pointer.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_dialogue_pointer.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_desktop_pointer.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_presentation_exchange.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_presented_geometry.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_presented_history.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_source_ui.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_ui_owner.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_source_menu_registry.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_bounded_jsonl_sink.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_art_trace.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_source_title_session.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_title_source.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_interaction_environment.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_draw_evidence_buffer.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_source_ram_view.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_source_item_list.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_list_records.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_extra_source.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_source_media.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_field_pointer.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_field_grid.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_field_collision.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_field_collision_source.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_field_support.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_room_objects.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_room_objects_source.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_room_volume_index.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_room_geometry.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_room_tick.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_room_tick_source.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_field_movement.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_field_movement_source.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_field_volumes.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_field_floor_picker.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_items_categories.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_items_target.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_shop_pointer.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_items_confirmation.cpp"
-    "${AT1_NATIVE_SOURCE_DIR}/at1_items_pointer.cpp"
-    "${AT1_NATIVE_SOURCE_DIR}/at1_recipe_pointer.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_pointer.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_game_data_layout.cpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_game_data_layout.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_installed_stream.hpp"
-        "${AT1_NATIVE_SOURCE_DIR}/at1_installed_rpk.hpp"
-        runtime/src/hw.cpp
-        runtime/src/cop.cpp
-        runtime/src/disc.cpp
-        runtime/src/dmac.cpp
-        runtime/src/vif.cpp
-        runtime/src/vu_micro.cpp
-        runtime/src/ipu/idct.cpp
-        runtime/src/ipu/ipu.cpp
-        runtime/src/render/renderer.cpp
-        runtime/src/render/authored_effect_ingress.cpp
-        runtime/src/render/battle_particle_ingress.cpp
-        runtime/src/graphics_sync.cpp
-        runtime/src/render/queue.cpp
-        runtime/src/iop/cpu.cpp
-        runtime/src/iop/kernel.cpp
-        runtime/src/iop/libs.cpp
-        runtime/src/iop/hw.cpp
-        runtime/src/iop/spu2.cpp
-        runtime/src/iop/native_adx.cpp
-        runtime/src/iop/at1_mono_audio.cpp
-        runtime/src/iop/at1_ezmidi_bank.cpp
-        runtime/src/iop/at1_sequence_player.cpp
-        runtime/src/iop/at1_sequence_source.cpp
-        runtime/src/iop/at1_sound_control.cpp
-        runtime/src/iop/sio2.cpp
-        runtime/src/iop/card_filesystem.cpp
-        runtime/src/iop/io.cpp
-        runtime/src/iop/cdvd.cpp
-        runtime/src/iop/sif.cpp
-        runtime/src/iop/cdvdfsv.cpp)
-    target_compile_options(ps2runtime PRIVATE -Wall -Wextra)
-    at1_apply_player_optimization(ps2runtime)
-endif()
-target_include_directories(ps2runtime ${PS2_API}
+add_library(ps2runtime STATIC
+    $<TARGET_OBJECTS:at1_engine_objects>
+    runtime/src/memory.cpp
+    runtime/src/os.cpp
+    runtime/src/dispatch.cpp
+    runtime/src/system.cpp
+    runtime/src/kernel.cpp
+    "${AT1_NATIVE_SOURCE_DIR}/at1_text_overlay.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_text_overlay.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_text_flow.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_text_heap.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_text_source.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_font_raster.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_font_raster.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_ui_text.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_ui_text.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_help_layout.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_text_layout.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_save_phase_art.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_system_menu.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_player_settings.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_system_menu.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_native_ui.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_text_renderer.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_ui_coordinates.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_window_ui.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_encounter_hud_carry.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_native_ui_bridge.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_pc_settings_model.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_battle_numbers_source.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_battle_glyphs.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_battle_materials.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_battle_numbers.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_battle_text.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_named_text.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_pc_settings_text.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_texture_labels.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_texture_labels.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_caption_outline.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/stb_truetype.h"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_battle_names.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_battle_commands.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_map_captions.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_caption_image.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_result_captions.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_enemy_name_captions.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_pc_caption_font.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_input_prompts.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_input_prompts.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_input_events.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_input_lifecycle.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_utf8.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_name_text.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_name_text.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_story_controls.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_story_controls.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_text_bootstrap.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_text_bootstrap.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_resource_selection.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_font_profiles.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_widescreen.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_title_captions.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_widescreen.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_scene_lists.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_geometry.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_camera_projection.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_hud_layout.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_ui_layout_data.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_hud_canvas.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_hud_bridge.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_ui_canvas.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_hud_source.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_fmv_subtitles.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_scene_capture.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_actor_projection.hpp"
+    runtime/src/at1_encounter_gauge.cpp
+    "${AT1_NATIVE_SOURCE_DIR}/at1_fastboot.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_fastboot.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_native_resources.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_model_sha256.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_sha256.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_native_resources.hpp"
+    runtime/src/at1_native_effect_assets.cpp
+    "${AT1_NATIVE_SOURCE_DIR}/at1_event_script.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_event_executor.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_event_script.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_event_vm.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_event_state.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_archive_io.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_archive_io.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_item_effects.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_scene_registry.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_field_interaction.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_display_resources.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_surface_resources.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_backdrop_layout.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_native_capture.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_resource_package.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_resource_identity.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_resource_manifest.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_resource_package.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_resource_provider.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_resource_file.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_resource_file.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_native_lzr.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_native_lzr.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_native_strings.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_native_strings.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_native_memory.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_native_memory.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_native_music.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_audio_codec.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_native_music.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_audio_contract.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_mono_audio.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_native_controller.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_native_controller.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_card_service.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_card_service.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_movie_file.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_movie_file.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_audio_trace.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_hse_owner_epoch.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_hse_timeline.hpp"
+    runtime/src/iop/native_lossless_music.cpp
+    runtime/src/iop/native_lossless_game.cpp
+    "${AT1_NATIVE_SOURCE_DIR}/at1_pointer.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_pointer.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_pointer_runtime.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_crafting_pointer.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_dialogue_pointer.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_dialogue_scene.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_dialogue_anchor_intent.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_desktop_pointer.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_recipe_pointer.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_items_pointer.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_items_categories.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_items_confirmation.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_items_target.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_shop_pointer.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_battle_pointer.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_battle_targets.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_battle_targets_source.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_battle_initiative.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_battle_initiative_source.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_battle_admission.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_battle_admission_source.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_pointer_runtime.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_crafting_pointer.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_dialogue_pointer.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_desktop_pointer.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_presentation_exchange.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_presented_geometry.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_presented_history.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_source_ui.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_ui_owner.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_source_menu_registry.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_bounded_jsonl_sink.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_art_trace.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_source_title_session.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_title_source.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_interaction_environment.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_draw_evidence_buffer.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_source_ram_view.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_source_item_list.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_list_records.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_extra_source.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_source_media.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_field_pointer.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_field_grid.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_field_collision.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_field_collision_source.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_field_support.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_room_objects.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_room_objects_source.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_room_volume_index.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_room_geometry.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_room_tick.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_room_tick_source.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_field_movement.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_field_movement_source.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_field_volumes.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_field_floor_picker.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_items_categories.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_items_target.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_shop_pointer.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_items_confirmation.cpp"
+"${AT1_NATIVE_SOURCE_DIR}/at1_items_pointer.cpp"
+"${AT1_NATIVE_SOURCE_DIR}/at1_recipe_pointer.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_battle_pointer.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_game_data_layout.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_game_data_layout.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_installed_stream.hpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_installed_rpk.hpp"
+    runtime/src/hw.cpp
+    runtime/src/cop.cpp
+    runtime/src/disc.cpp
+    runtime/src/dmac.cpp
+    runtime/src/vif.cpp
+    runtime/src/vu_micro.cpp
+    runtime/src/ipu/idct.cpp
+    runtime/src/ipu/ipu.cpp
+    runtime/src/render/renderer.cpp
+    runtime/src/render/authored_effect_ingress.cpp
+    runtime/src/render/battle_particle_ingress.cpp
+    runtime/src/graphics_sync.cpp
+    runtime/src/render/queue.cpp
+    runtime/src/iop/cpu.cpp
+    runtime/src/iop/kernel.cpp
+    runtime/src/iop/libs.cpp
+    runtime/src/iop/hw.cpp
+    runtime/src/iop/spu2.cpp
+    runtime/src/iop/native_adx.cpp
+    runtime/src/iop/at1_mono_audio.cpp
+    runtime/src/iop/at1_ezmidi_bank.cpp
+    runtime/src/iop/at1_sequence_player.cpp
+    runtime/src/iop/at1_sequence_source.cpp
+    runtime/src/iop/at1_sound_control.cpp
+    runtime/src/iop/sio2.cpp
+    runtime/src/iop/card_filesystem.cpp
+    runtime/src/iop/io.cpp
+    runtime/src/iop/cdvd.cpp
+    runtime/src/iop/sif.cpp
+    runtime/src/iop/cdvdfsv.cpp)
+target_compile_options(ps2runtime PRIVATE -Wall -Wextra)
+at1_apply_player_optimization(ps2runtime)
+target_include_directories(ps2runtime PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/engine/include"
     "${AT1_NATIVE_SOURCE_DIR}")
 if(PS2_GENERATED AND EXISTS "${PS2_GENERATED}/at1-authored-effect-instrumentation.json")
-    if(PS2_PREBUILT)
-        message(FATAL_ERROR "Authored effects require the source-bound runtime")
-    endif()
     set(authored_effect_receipt "${PS2_GENERATED}/at1-authored-effect-instrumentation.json")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${authored_effect_receipt}")
     file(READ "${authored_effect_receipt}" authored_effect_record)
@@ -300,12 +286,10 @@ if(PS2_GENERATED AND EXISTS "${PS2_GENERATED}/at1-authored-effect-instrumentatio
         message(FATAL_ERROR "Unknown authored effects slice: ${authored_effect_slice}")
     endif()
 endif()
-if(NOT PS2_RUNTIME_LIB)
-    target_include_directories(ps2runtime PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/host" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src")
-endif()
+target_include_directories(ps2runtime PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/host" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src")
 if(WIN32)
-    target_link_libraries(ps2runtime ${PS2_API} gdi32 bcrypt)
+    target_link_libraries(ps2runtime PUBLIC gdi32 bcrypt)
 endif()
 
 # the IOP thread manager tested through a synthetic module, no game needed: ninja ps2thbasetest
@@ -349,11 +333,9 @@ add_custom_command(OUTPUT "${PS2_HW_WGSL}"
     COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/render/gpu/hwdraw.wgsl -DOUT=${PS2_HW_WGSL} -DNAME=kHwShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
     DEPENDS runtime/src/render/gpu/hwdraw.wgsl cmake/embed.cmake)
 list(APPEND PS2_HW_SOURCES "${PS2_HW_WGSL}" engine/visual_scene.cpp)
-if(NOT PS2_PREBUILT)
-    target_sources(ps2runtime PRIVATE engine/vulkan_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/vulkan_effect.cpp runtime/src/render/gpu/authored_painter.cpp runtime/src/render/gpu/at1_hd_textures.cpp runtime/src/render/gpu/gpu.cpp "${PS2_NATIVE_CANVAS_WGSL}" "${PS2_BLIT_WGSL}" "${PS2_WINDOW_UI_WGSL}" ${PS2_HW_SOURCES})
-endif()
-target_compile_definitions(ps2runtime ${PS2_API} PS2_GPU)
-target_link_libraries(ps2runtime ${PS2_API} at1_vulkan_hal)
+target_sources(ps2runtime PRIVATE engine/vulkan_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/vulkan_effect.cpp runtime/src/render/gpu/authored_painter.cpp runtime/src/render/gpu/at1_hd_textures.cpp runtime/src/render/gpu/gpu.cpp "${PS2_NATIVE_CANVAS_WGSL}" "${PS2_BLIT_WGSL}" "${PS2_WINDOW_UI_WGSL}" ${PS2_HW_SOURCES})
+target_compile_definitions(ps2runtime PUBLIC PS2_GPU)
+target_link_libraries(ps2runtime PUBLIC at1_vulkan_hal)
 
 # Stand-alone measurements of what the card path asks of a graphics card: ninja ps2hwprobe. Uses the native Vulkan HAL without the runtime.
 add_executable(ps2hwprobe EXCLUDE_FROM_ALL tests/hwprobe.cpp)
@@ -540,18 +522,12 @@ if(WIN32)
     target_link_libraries(ps2vifunpacktest PRIVATE synchronization)
 endif()
 if(PS2_GENERATED)
-    if(PS2_GAME_LIB)
-        add_library(ps2game STATIC IMPORTED)
-        set_target_properties(ps2game PROPERTIES IMPORTED_LOCATION "${PS2_GAME_LIB}")
-        target_link_libraries(ps2game INTERFACE ps2runtime)
-    else()
-        file(GLOB PS2_UNITS CONFIGURE_DEPENDS "${PS2_GENERATED}/*.cpp")
-        add_library(ps2game STATIC ${PS2_UNITS})
-        target_include_directories(ps2game PRIVATE "${PS2_GENERATED}")
-        target_link_libraries(ps2game PUBLIC ps2runtime)
-        target_compile_options(ps2game PRIVATE -Wno-unused-label -Wno-unused-variable)
-        at1_apply_player_optimization(ps2game)
-    endif()
+    file(GLOB PS2_UNITS CONFIGURE_DEPENDS "${PS2_GENERATED}/*.cpp")
+    add_library(ps2game STATIC ${PS2_UNITS})
+    target_include_directories(ps2game PRIVATE "${PS2_GENERATED}")
+    target_link_libraries(ps2game PUBLIC ps2runtime)
+    target_compile_options(ps2game PRIVATE -Wno-unused-label -Wno-unused-variable)
+    at1_apply_player_optimization(ps2game)
 
     add_executable(ps2run host/main.cpp host/crash.cpp)  # crash.cpp: the lines a crash writes to the log
     at1_apply_player_optimization(ps2run)

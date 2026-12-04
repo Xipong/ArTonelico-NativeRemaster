@@ -36,7 +36,7 @@ class SourceVerificationGuards(unittest.TestCase):
 with pathlib.Path('observed.jsonl').open('a') as out:
     out.write(json.dumps([sys.argv[1:], os.getcwd(), os.environ['TEMP'], os.environ['TMP']])+'\\n')
 ''')
-        arguments=[['configure','-DNAME=two words','-DPS2_GAME_LIB='],
+        arguments=[['configure','-DNAME=two words','-DCMAKE_BUILD_TYPE=Release'],
                    ['build','--parallel','4']]
         batch=self.root/'run.cmd'
         batch.write_bytes(runner.batch_text(work,
@@ -74,20 +74,12 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         with self.assertRaisesRegex(ValueError, 'symlink'):
             runner.inventory(self.root)
 
-    def test_compile_receipt_refuses_imported_archives(self):
-        for imported in ('PS2_GAME_LIB', 'PS2_RUNTIME_LIB'):
-            (self.root / 'CMakeCache.txt').write_text('\n'.join(
-                key + ':FILEPATH=' + ('C:/old/lib.a' if key == imported else '')
-                for key in ('PS2_GAME_LIB', 'PS2_RUNTIME_LIB')) + '\n')
-            with self.subTest(imported=imported), self.assertRaisesRegex(ValueError, 'nonempty/imported'):
-                runner.compile_contract(self.root, self.root, self.root)
-
     def test_compile_receipt_reconciles_units_and_fresh_objects(self):
         native, runtime, generated = [self.root / n for n in ('build', 'runtime', 'generated')]
         for path in (native, runtime, generated):
             path.mkdir()
         (generated / 'table.cpp').write_bytes(b'// generated fake')
-        (native / 'CMakeCache.txt').write_text('PS2_GAME_LIB:FILEPATH=\nPS2_RUNTIME_LIB:FILEPATH=\nCMAKE_CACHEFILE_DIR:INTERNAL=Z:/mapped build\n')
+        (native / 'CMakeCache.txt').write_text('CMAKE_CACHEFILE_DIR:INTERNAL=Z:/mapped build\n')
         (native / 'hw_wgsl.cpp').write_bytes(b'// actual CMake-generated shader unit')
         commands = [{'file': 'C:/generated/table.cpp'},
                     {'file': 'C:/runtime/runtime/src/memory.cpp'},

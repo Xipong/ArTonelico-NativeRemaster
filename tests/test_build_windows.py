@@ -109,7 +109,7 @@ def test_source_binding_refuses_drift(fixture_repo, tmp_path, change):
 
 
 @pytest.fixture
-def game_cache(fixture_repo, tmp_path):
+def build_inputs(fixture_repo, tmp_path):
     runtime = fixture_repo
     include = runtime / 'runtime/include/ps2'
     include.mkdir(parents=True)
@@ -134,54 +134,10 @@ def game_cache(fixture_repo, tmp_path):
     compiler = sdk / 'llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'
     compiler.parent.mkdir(parents=True)
     compiler.write_bytes(b'synthetic compiler identity')
-    prior = tmp_path / 'prior-build'
-    (prior / 'build-cache').mkdir(parents=True)
-    archive = prior / 'build-cache/libps2game.a'
-    archive.write_bytes(b'!<arch>\ncompiled game')
-    source = module.source_identity(runtime, None)
     compile_binding = {'target': module.WINDOWS_TARGET, 'basis': 'cmake-compile-commands',
                        'units': {name: FIXTURE_FLAGS.copy() for name in ['registry.cpp', 'unit.cpp']}}
-    receipt = {'status': 'built', 'platform': 'windows-x64', 'elf_sha256': module.digest(elf),
-               'bootstrap_entries': {k: hex(v) for k, v in module.bootstrap_entries(elf).items()},
-               'compiler': str(compiler), 'compiler_sha256': module.digest(compiler),
-               'compiler_target': module.WINDOWS_TARGET, 'generated': str(old),
-               'runtime_revision': source['revision'], 'runtime_source': source,
-               'build_cache': {'libps2game.a': module.file_binding(archive)},
-               'game_inputs': module.game_inputs(old, runtime), 'game_compile': compile_binding}
-    (prior / 'build-receipt.json').write_text(json.dumps(receipt))
     return {'runtime': runtime, 'elf': elf, 'generated': new, 'old': old, 'compiler': compiler,
-            'prior': prior, 'receipt': receipt, 'compile': compile_binding, 'sdk': sdk}
-
-
-def admit(cache, *, patch=False):
-    return module.validate_game_cache(cache['prior'], cache['runtime'], cache['elf'], cache['generated'],
-                                      cache['compiler'], cache['compile'], allow_cpp_delta=patch)
-
-
-def save_receipt(cache):
-    (cache['prior'] / 'build-receipt.json').write_text(json.dumps(cache['receipt']))
-
-
-def optional_cache(cache):
-    return module.try_game_cache(cache['prior'], cache['runtime'], cache['elf'],
-                                 cache['generated'], cache['compiler'], cache['compile'],
-                                 allow_cpp_delta=True)
-
-
-def test_optional_cache_compatible_archive_is_reused(game_cache):
-    assert optional_cache(game_cache)['archive'] == game_cache['prior'] / 'build-cache/libps2game.a'
-
-
-def test_optional_cache_comment_edit_is_a_miss_not_build_failure(game_cache):
-    header = game_cache['runtime'] / 'runtime/include/ps2/detail/abi.hpp'
-    header.write_text('#pragma once\n// comment changed after the cached build\n')
-    assert optional_cache(game_cache) is None
-    assert (game_cache['prior'] / 'build-cache/libps2game.a').is_file()
-
-
-def test_optional_cache_missing_prior_is_a_miss_not_build_failure(game_cache):
-    (game_cache['prior'] / 'build-receipt.json').unlink()
-    assert optional_cache(game_cache) is None
+            'compile': compile_binding, 'sdk': sdk}
 
 
 def stage_ru_sources(runtime):
@@ -242,162 +198,19 @@ def stage_system_sources(runtime):
     return {public: module.digest(ROOT / public) for public in sources}
 
 
-def bind_fixture_runtime(cache):
-    subprocess.run(['git', '-C', str(cache['runtime']), 'add', '.'], check=True)
-    subprocess.run(['git', '-C', str(cache['runtime']), '-c', 'user.name=Test fixture',
-                    '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'bound native fixture'], check=True)
-    source = module.source_identity(cache['runtime'], None)
-    cache['receipt'].update({'runtime_revision': source['revision'], 'runtime_source': source})
-    save_receipt(cache)
-
-
-def test_reuse_allows_runtime_gs_and_unrelated_header_edits_without_changing_prior(game_cache):
-    cache = game_cache
-    before = {p: p.read_bytes() for p in cache['prior'].rglob('*') if p.is_file()}
-    (cache['runtime'] / 'source.cpp').write_text('GS implementation changed\n')
-    (cache['runtime'] / 'runtime/include/ps2/system.hpp').write_text('GS/system-only ABI changed\n')
-    result = admit(cache)
-    assert result['archive'] == cache['prior'] / 'build-cache/libps2game.a'
-    assert set(result['inputs']['runtime_headers']) == {
-        'runtime/include/ps2/generated.hpp', 'runtime/include/ps2/cpu.hpp', 'runtime/include/ps2/detail/abi.hpp'}
-    assert result['provenance']['compiler_verification'] == 'path-and-sha256'
-    assert {p: p.read_bytes() for p in before} == before
-
-
-@pytest.mark.parametrize('prior_tree,delta_error', [
-    ('missing', 'missing generated input'), ('drifted', 'recorded game input'),
-])
-def test_exact_cache_reuses_archive_after_the_old_generated_tree_is_lost(game_cache, prior_tree, delta_error):
-    if prior_tree == 'missing':
-        shutil.rmtree(game_cache['old'])
-    else:
-        (game_cache['old'] / 'unit.cpp').write_text('// another build overwrote this unit\n')
-    result = admit(game_cache)
-    assert result['inputs'] == game_cache['receipt']['game_inputs']
-    assert result['archive_binding'] == game_cache['receipt']['build_cache']['libps2game.a']
-    with pytest.raises(ValueError, match=delta_error):
-        admit(game_cache, patch=True)
-
-
-@pytest.mark.parametrize('field,value,message', [
-    ('status', 'failed', 'status=built'), ('platform', 'linux-x64', 'platform=windows-x64'),
-    ('elf_sha256', '0' * 64, 'ELF'), ('bootstrap_entries', {}, 'bootstrap'),
-    ('compiler', '/other/clang++.exe', 'compiler path'), ('compiler_sha256', '0' * 64, 'compiler digest'),
-    ('compiler_target', 'aarch64-w64-windows-gnu', 'compiler target'),
-    ('runtime_revision', '0' * 40, 'runtime revision'), ('generated', '', 'prior generated'),
-    ('game_inputs', {}, 'recorded game input'), ('game_compile', {}, 'compile flags'),
-])
-def test_cache_rejects_receipt_binding_drift(game_cache, field, value, message):
-    game_cache['receipt'][field] = value
-    save_receipt(game_cache)
-    with pytest.raises(ValueError, match=message):
-        admit(game_cache)
-
-
-@pytest.mark.parametrize('change,message', [
-    ('archive', 'archive bytes'), ('compiler', 'compiler digest'), ('elf', 'ELF'),
-    ('new_cpp', 'generated source/header'),
-    ('generated_header', 'generated source/header'), ('extra_cpp', 'generated source/header'),
-    ('extra_header', 'generated source/header'), ('missing_cpp', 'generated source/header'),
-    ('cpu', 'original compile-time runtime header'), ('transitive', 'original compile-time runtime header'),
-    ('missing_header', 'missing quoted header'), ('missing_archive', 'missing/invalid input'),
-    ('missing_compiler', 'missing/invalid input'), ('missing_elf', 'missing/invalid input'),
-    ('missing_generated', 'missing generated input'), ('missing_receipt', 'missing/invalid input'),
-])
-def test_cache_rejects_tampered_and_missing_inputs(game_cache, change, message):
-    cache = game_cache
-    paths = {
-        'archive': cache['prior'] / 'build-cache/libps2game.a', 'compiler': cache['compiler'], 'elf': cache['elf'],
-        'new_cpp': cache['generated'] / 'unit.cpp',
-        'generated_header': cache['generated'] / 'units.hpp', 'extra_cpp': cache['generated'] / 'extra.cpp',
-        'extra_header': cache['generated'] / 'extra.hpp', 'missing_cpp': cache['generated'] / 'unit.cpp',
-        'cpu': cache['runtime'] / 'runtime/include/ps2/cpu.hpp',
-        'transitive': cache['runtime'] / 'runtime/include/ps2/detail/abi.hpp',
-        'missing_header': cache['runtime'] / 'runtime/include/ps2/detail/abi.hpp',
-        'missing_archive': cache['prior'] / 'build-cache/libps2game.a', 'missing_compiler': cache['compiler'],
-        'missing_elf': cache['elf'], 'missing_receipt': cache['prior'] / 'build-receipt.json',
-    }
-    if change == 'missing_generated':
-        shutil.rmtree(cache['generated'])
-    elif change.startswith('missing_'):
-        paths[change].unlink()
-    else:
-        with paths[change].open('ab') as stream:
-            stream.write(b'// tampered bytes\n')
-    with pytest.raises(ValueError, match=message):
-        admit(cache)
-
-
-def test_cache_compares_original_git_header_bytes_not_two_current_worktree_reads(game_cache):
-    cache = game_cache
-    header = cache['runtime'] / 'runtime/include/ps2/detail/abi.hpp'
-    header.write_text('// changed after game was compiled\n')
-    # Even replacing metadata with today's self-consistent closure cannot make
-    # today's bytes the original compile-time bytes from the old Git base.
-    cache['receipt']['game_inputs'] = module.game_inputs(cache['generated'], cache['runtime'])
-    save_receipt(cache)
-    shutil.rmtree(cache['old'])
-    with pytest.raises(ValueError, match='original compile-time runtime header'):
-        admit(cache)
-
-
-def test_cache_honors_original_modified_header_hash(game_cache):
-    cache = game_cache
-    header = cache['runtime'] / 'runtime/include/ps2/detail/abi.hpp'
-    header.write_text('// reviewed compile-time dirty header\n')
-    cache['receipt']['runtime_source']['modified_files'] = {
-        'runtime/include/ps2/detail/abi.hpp': module.digest(header)}
-    cache['receipt']['game_inputs'] = module.game_inputs(cache['old'], cache['runtime'])
-    save_receipt(cache)
-    assert admit(cache)['inputs'] == cache['receipt']['game_inputs']
-    header.write_text('// subsequent dirty edit must not be blessed\n')
-    with pytest.raises(ValueError, match='original modified runtime header'):
-        admit(cache)
-
-
-def test_missing_original_git_base_fails_clearly(game_cache):
-    game_cache['receipt']['runtime_revision'] = '0' * 40
-    game_cache['receipt']['runtime_source']['revision'] = '0' * 40
-    save_receipt(game_cache)
-    with pytest.raises(ValueError, match='missing original runtime Git base'):
-        admit(game_cache)
-
-
-@pytest.mark.parametrize('change', ['flags', 'target', 'missing_unit', 'extra_unit'])
-def test_cache_rejects_real_compile_contract_changes(game_cache, change):
-    if change == 'flags':
-        game_cache['compile']['units']['unit.cpp'] += ['-ffast-math']
-    elif change == 'target':
-        game_cache['compile']['target'] = 'aarch64-w64-windows-gnu'
-    elif change == 'missing_unit':
-        del game_cache['compile']['units']['unit.cpp']
-    else:
-        game_cache['compile']['units']['extra.cpp'] = []
-    with pytest.raises(ValueError, match='compile flags/target|compiler target'):
-        admit(game_cache)
-
-
-@pytest.mark.parametrize('patch', [False, True])
-def test_path_only_cache_receipts_are_retired(game_cache, patch):
-    del game_cache['receipt']['compiler_sha256']
-    save_receipt(game_cache)
-    with pytest.raises(ValueError, match='retired path-only cache receipt'):
-        admit(game_cache, patch=patch)
-
-
 @pytest.mark.parametrize('directive,message', [
     ('#include "missing.hpp"\n', 'missing quoted header'),
     ('#define HEADER "ps2/generated.hpp"\n#include HEADER\n', 'unbound macro include'),
     ('#include "../../outside.hpp"\n', 'missing quoted header'),
 ])
-def test_unresolved_include_dependencies_fail_closed(game_cache, directive, message):
-    (game_cache['generated'] / 'extra.hpp').write_text(directive)
+def test_unresolved_include_dependencies_fail_closed(build_inputs, directive, message):
+    (build_inputs['generated'] / 'extra.hpp').write_text(directive)
     with pytest.raises(ValueError, match=message):
-        module.game_inputs(game_cache['generated'], game_cache['runtime'])
+        module.game_inputs(build_inputs['generated'], build_inputs['runtime'])
 
 
-def test_aot_engine_source_headers_are_bound_transitively(game_cache):
-    generated, runtime = game_cache['generated'], game_cache['runtime']
+def test_aot_engine_source_headers_are_bound_transitively(build_inputs):
+    generated, runtime = build_inputs['generated'], build_inputs['runtime']
     (generated / 'native_effect.hpp').write_text('#include "effect_author.hpp"\n')
     adapter = runtime / 'runtime/include/effect_author.hpp'
     adapter.write_text('#include "../../engine/include/at1/effect.hpp"\n')
@@ -418,59 +231,44 @@ def test_aot_engine_source_headers_are_bound_transitively(game_cache):
         module.game_inputs(generated, runtime)
 
 
-def test_aot_canonical_headers_use_real_include_order_and_bind_history(game_cache, tmp_path):
-    generated, runtime = game_cache['generated'], game_cache['runtime']
+def test_aot_canonical_headers_use_real_include_order(build_inputs, tmp_path):
+    generated, runtime = build_inputs['generated'], build_inputs['runtime']
     native = tmp_path / 'native'
     native.mkdir()
     (generated / 'scene.hpp').write_text('#include "at1_scene_lists.hpp"\n')
     (native / 'at1_scene_lists.hpp').write_text('#include "scene_detail.hpp"\n')
     (native / 'scene_detail.hpp').write_text('// canonical sibling\n')
     (runtime / 'runtime/include/scene_detail.hpp').write_text('// different search root\n')
-    with pytest.raises(ValueError, match='missing quoted header at1_scene_lists.hpp'):
-        module.game_inputs(generated, runtime, native_root=native)
-    (runtime/'CMakeLists.txt').write_text('target_include_directories(ps2runtime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include" "${AT1_NATIVE_SOURCE_DIR}")\n')
     current = module.game_inputs(generated, runtime, native_root=native)
     headers = current['runtime_headers']
     assert {'native/at1_scene_lists.hpp', 'native/scene_detail.hpp'} <= headers.keys()
     assert 'runtime/include/scene_detail.hpp' not in headers
-    helper = module.source_tree_binding()
-    source = helper.validate(runtime, helper.capture(runtime))
-    assert module.game_inputs(generated, runtime, source, native_root=native,
-                              original_native_headers=headers) == current
-    (native / 'scene_detail.hpp').write_text('// changed canonical sibling\n')
-    with pytest.raises(ValueError, match='original native header unavailable/content drift'):
-        module.game_inputs(generated, runtime, source, native_root=native,
-                           original_native_headers=headers)
-    write_compile_database(tmp_path, generated, runtime / 'runtime/include', game_cache['compiler'],
+    write_compile_database(tmp_path, generated, runtime / 'runtime/include', build_inputs['compiler'],
                            flags=[*FIXTURE_FLAGS, '-I' + str(native)])
     plan = module.game_compile_commands(tmp_path, str(generated), str(runtime / 'runtime/include'),
-                                        str(game_cache['compiler']), module.WINDOWS_TARGET,
+                                        str(build_inputs['compiler']), module.WINDOWS_TARGET,
                                         native_windows=str(native))
     assert all('-I$NATIVE_INCLUDE' in flags for flags in plan['units'].values())
 
 
-def write_compile_database(build, generated, include, compiler, flags=None, imported=False, archive=''):
+def write_compile_database(build, generated, include, compiler, flags=None):
     entries = []
-    if not imported:
-        for source in sorted(generated.glob('*.cpp')):
-            actual_flags = [item.replace('$GENERATED', str(generated)).replace('$RUNTIME_INCLUDE', str(include))
-                            for item in (flags or FIXTURE_FLAGS)]
-            entries.append({'file': str(source), 'directory': str(build),
-                            'command': ' '.join([str(compiler), *actual_flags,
-                                                 '-o', f'CMakeFiles/ps2game.dir/{source.name}.obj', '-c', str(source)])})
+    for source in sorted(generated.glob('*.cpp')):
+        actual_flags = [item.replace('$GENERATED', str(generated)).replace('$RUNTIME_INCLUDE', str(include))
+                        for item in (flags or FIXTURE_FLAGS)]
+        entries.append({'file': str(source), 'directory': str(build),
+                        'command': ' '.join([str(compiler), *actual_flags,
+                                             '-o', f'CMakeFiles/ps2game.dir/{source.name}.obj', '-c', str(source)])})
     entries.append({'file': str(ROOT / 'native/port_launcher.cpp'), 'directory': str(build),
                     'command': str(compiler) + ' -DAT1_EMBEDDED_PLAYER -c port_launcher.cpp'})
     (build / 'compile_commands.json').write_text(json.dumps(entries))
-    (build / 'CMakeCache.txt').write_text('PS2_GAME_LIB:FILEPATH=' + archive + '\n')
-    edges = [f'build CMakeFiles/ps2game.dir/{p.name}.obj: CXX_COMPILER__ps2game_Release {p}\n'
-             for p in sorted(generated.glob('*.cpp'))] if not imported else []
-    edges.append(f'build ps2run.exe: CXX_EXECUTABLE_LINKER__ps2run_Release main.obj port_launcher.cpp.obj | {archive}\n'
-                 f'  LINK_LIBRARIES = {archive}\n\n')
+    (build / 'CMakeCache.txt').touch()
+    edges = ['build ps2run.exe: CXX_EXECUTABLE_LINKER__ps2run_Release main.obj port_launcher.cpp.obj\n']
     (build / 'build.ninja').write_text(''.join(edges))
 
 
-def test_actual_cmake_compile_commands_bind_per_unit_flags_and_target(game_cache, tmp_path):
-    cache = game_cache
+def test_actual_cmake_compile_commands_bind_per_unit_flags_and_target(build_inputs, tmp_path):
+    cache = build_inputs
     write_compile_database(tmp_path, cache['generated'], cache['runtime'] / 'runtime/include', cache['compiler'])
     actual = module.game_compile_commands(tmp_path, str(cache['generated']), str(cache['runtime'] / 'runtime/include'),
                                           str(cache['compiler']), module.WINDOWS_TARGET)
@@ -503,8 +301,7 @@ def stage_complete_native_runtime(runtime):
                     'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'complete native fixture'], check=True)
 
 
-def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import=False, tamper_on_build=None,
-                                  changed=False, fail_delta=False, omit_link=False, ar_tamper=False,
+def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, tamper_on_build=None,
                                   real_transforms=False, translation_source=None, build_cache=False):
     """Exercise the full producer/cache/publication graph with explicit boundaries.
 
@@ -561,9 +358,6 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
             translated = Path(command[command.index('--out') + 1])
             for source in (translation_source or cache['old']).iterdir():
                 shutil.copy2(source, translated / source.name)
-            if changed:
-                with (translated / 'unit.cpp').open('a') as stream:
-                    stream.write('// changed root unit\n')
         elif len(command) > 2 and Path(command[1]).name in [
                 'instrument_text_units.py', 'instrument_widescreen_units.py', 'instrument_fmv_units.py',
                 'instrument_ui_text_units.py', 'instrument_name_text_units.py',
@@ -607,23 +401,11 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
             # Model the actual mapped cwd, including disposable preflight trees,
             # and execute both stages when configure/build share one CMD.
             cwd = Path(shell.removeprefix('pushd ').split(' && (', 1)[0].replace('\\', '/'))
-            if cwd.name == 'delta':
-                marker = cwd / '.native-preflight-directory-marker'
-                if '--build' in shell:
-                    assert marker.read_text() == 'native preflight directory holder'
-                    assert '-E rm -f CMakeCache.txt' in shell
-                else:
-                    marker.write_text('native preflight directory holder')
             if ' -S ' in shell:
-                importing = '-DPS2_GAME_LIB=' in shell and '-DPS2_GAME_LIB= ' not in shell
-                events.append('configure-import' if importing else 'configure-full')
-                archive = shell.split('-DPS2_GAME_LIB=', 1)[1].split(' ', 1)[0].rstrip(')') if importing else ''
+                events.append('configure-full')
                 configured_runtime = Path(shell.split(' -S ', 1)[1].split(' ', 1)[0])
                 configured_generated = Path(shell.split('-DPS2_GENERATED=', 1)[1].split(' ', 1)[0])
-                write_compile_database(cwd, configured_generated, configured_runtime / 'runtime/include', cache['compiler'],
-                                       imported=importing and not ignore_import, archive=archive)
-                if omit_link and importing:
-                    (cwd / 'build.ninja').write_text('build ps2run.exe: CXX_EXECUTABLE_LINKER__Release main.obj\n\n')
+                write_compile_database(cwd, configured_generated, configured_runtime / 'runtime/include', cache['compiler'])
             if ' -E copy compile_commands.json build.ninja ' in shell:
                 capture = Path(shell.split(' -E copy compile_commands.json build.ninja ', 1)[1].split(' && ', 1)[0])
                 assert capture != cwd and ' -S ' in shell and '--build' in shell
@@ -631,31 +413,10 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
                 for name in ('compile_commands.json', 'build.ninja'):
                     shutil.copy2(cwd / name, capture / name)
             if '--build' in shell:
-                if cwd.name == 'delta':
-                    events.append('delta-build')
-                    if fail_delta:
-                        return subprocess.CompletedProcess(command, 1)
-                    targets = shell.split('--target ', 1)[1].split(')', 1)[0].split()
-                    for target in targets:
-                        path = cwd / target
-                        path.parent.mkdir(parents=True, exist_ok=True)
-                        path.write_bytes(b'compiled:' + (new / path.name.removesuffix('.obj')).read_bytes())
-                    return subprocess.CompletedProcess(command, 0)
                 events.append('build')
                 (cwd / 'ps2run.exe').write_bytes(b'new runtime executable')
-                (cwd / 'libps2runtime.a').write_bytes(b'new runtime archive')
-                if not (cwd / 'validated-libps2game.a').exists():
-                    (cwd / 'libps2game.a').write_bytes(b'newly compiled generated game')
                 if tamper_on_build:
                     tamper_on_build(cwd, new)
-            if ' rcs ' in shell:
-                events.append('archive-patch')
-                paths = shell.split(' rcs ', 1)[1].split(')', 1)[0].split()
-                archive, *objects = map(Path, paths)
-                members = dict(read_fixture_archive(archive))
-                for obj in objects:
-                    members[obj.name] = obj.read_bytes() + (b'tamper' if ar_tamper else b'')
-                archive.write_bytes(fixture_archive(list(members.items())))
         else:
             return real_run(command, **kwargs)
         return subprocess.CompletedProcess(command, 0)
@@ -711,7 +472,6 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
             '--elf', str(cache['elf']), '--generated', str(new), '--destination', str(destination),
             '--sdk-root', str(sdk)]
     if not build_cache:
-        # Existing archive-contract cases deliberately exercise the cold path.
         argv.append('--no-build-cache')
     monkeypatch.setattr(sys, 'argv', argv)
     return argv, events, destination, out
@@ -730,10 +490,10 @@ def advance_fake_windows_run(argv, root, monkeypatch):
 
 
 @pytest.mark.parametrize('custom_cache', [False, True])
-def test_persistent_workspace_survives_agent_cleanup_and_retains_objects(game_cache, tmp_path, monkeypatch, custom_cache):
-    argv, events, destination, out = install_fake_windows_boundary(game_cache, tmp_path, monkeypatch, build_cache=True)
+def test_persistent_workspace_survives_agent_cleanup_and_retains_objects(build_inputs, tmp_path, monkeypatch, custom_cache):
+    argv, events, destination, out = install_fake_windows_boundary(build_inputs, tmp_path, monkeypatch, build_cache=True)
     argv += ['--jobs', '5']
-    cache_root = tmp_path / 'durable-cache' if custom_cache else game_cache['sdk'] / 'at1-build-cache'
+    cache_root = tmp_path / 'durable-cache' if custom_cache else build_inputs['sdk'] / 'at1-build-cache'
     if custom_cache:
         argv += ['--cache-dir', str(cache_root)]
     assert module.main() == 0
@@ -741,7 +501,6 @@ def test_persistent_workspace_survives_agent_cleanup_and_retains_objects(game_ca
     workspace = Path(first['build_workspace']['path'])
     assert workspace.parent == cache_root
     assert first['build_workspace']['mode'] == 'incremental'
-    assert first['game_cache']['mode'] == 'incremental'
     assert first['build_workspace']['reused'] is False
     assert first['jobs'] == 5
     assert all(value >= 0 for value in first['timings'].values())
@@ -773,24 +532,24 @@ def test_persistent_workspace_survives_agent_cleanup_and_retains_objects(game_ca
 
 
 @pytest.mark.parametrize('change', ['runtime', 'generated', 'removed_generated', 'compiler'])
-def test_persistent_workspace_stages_current_inputs_and_separates_compilers(game_cache, tmp_path, monkeypatch, change):
-    argv, _, destination, _ = install_fake_windows_boundary(game_cache, tmp_path, monkeypatch, build_cache=True)
+def test_persistent_workspace_stages_current_inputs_and_separates_compilers(build_inputs, tmp_path, monkeypatch, change):
+    argv, _, destination, _ = install_fake_windows_boundary(build_inputs, tmp_path, monkeypatch, build_cache=True)
     assert module.main() == 0
     first = json.loads((destination / 'build-receipt.json').read_text())
     first_workspace = Path(first['build_workspace']['path'])
     old_generated_mtime = (first_workspace / 'generated/unit.cpp').stat().st_mtime_ns
     if change == 'runtime':
-        changed = game_cache['runtime'] / 'source.cpp'
+        changed = build_inputs['runtime'] / 'source.cpp'
         changed.write_text('updated runtime implementation\n')
-        subprocess.run(['git', '-C', str(game_cache['runtime']), 'add', 'source.cpp'], check=True)
-        subprocess.run(['git', '-C', str(game_cache['runtime']), '-c', 'user.name=Test fixture',
+        subprocess.run(['git', '-C', str(build_inputs['runtime']), 'add', 'source.cpp'], check=True)
+        subprocess.run(['git', '-C', str(build_inputs['runtime']), '-c', 'user.name=Test fixture',
                         '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'runtime edit'], check=True)
     elif change == 'generated':
-        (game_cache['old'] / 'unit.cpp').write_text('#include "units.hpp"\nint game() { return 43; }\n')
+        (build_inputs['old'] / 'unit.cpp').write_text('#include "units.hpp"\nint game() { return 43; }\n')
     elif change == 'removed_generated':
-        (game_cache['old'] / 'registry.cpp').unlink()
+        (build_inputs['old'] / 'registry.cpp').unlink()
     else:
-        game_cache['compiler'].write_bytes(b'new compiler version at the same path')
+        build_inputs['compiler'].write_bytes(b'new compiler version at the same path')
     if change in ('generated', 'removed_generated'):
         # The real translator cannot emit different bytes for the same inputs.
         Path(argv[argv.index('--translator') + 1]).write_bytes(b'changed translator identity')
@@ -813,40 +572,9 @@ def test_persistent_workspace_stages_current_inputs_and_separates_compilers(game
             assert 'registry.cpp' not in current['game_compile']['units']
 
 
-@pytest.mark.parametrize('reuse', [False, True])
-def test_main_producer_to_cmake_consumer_and_successive_cache_reuse(game_cache, tmp_path, monkeypatch, reuse):
-    cache = game_cache
-    old_receipt = (cache['prior'] / 'build-receipt.json').read_bytes()
-    argv, _, destination, out = install_fake_windows_boundary(
-        cache, tmp_path, monkeypatch, translation_source=cache['generated'])
-    if reuse:
-        shutil.rmtree(cache['old'])
-        argv.extend(['--game-cache', str(cache['prior'])])
-    assert module.main() == 0
-    receipt = json.loads((destination / 'build-receipt.json').read_text())
-    assert receipt['status'] == 'built'
-    assert receipt['build_profile'] == 'at1-native-pc-v1'
-    assert receipt['compiler_sha256'] == module.digest(cache['compiler'])
-    assert receipt['compiler_target'] == module.WINDOWS_TARGET
-    assert receipt['game_compile'] == cache['compile']
-    assert receipt['game_inputs'] == cache['receipt']['game_inputs']
-    assert receipt['game_cache']['mode'] == ('reused' if reuse else 'compiled')
-    archive_bytes = (destination / 'build-cache/libps2game.a').read_bytes()
-    assert archive_bytes == (b'!<arch>\ncompiled game' if reuse else b'newly compiled generated game')
-    if reuse:
-        staged = tmp_path / 'obj/w/validated-libps2game.a'
-        assert '-DPS2_GAME_LIB=' + str(staged) in receipt['mapped_configure']
-        assert not (tmp_path / 'obj/w/libps2game.a').exists()  # imported target creates no output archive
-    shutil.rmtree(tmp_path / 'produced-generated')
-    assert module.validate_game_cache(destination, cache['runtime'], cache['elf'], cache['generated'],
-                                      cache['compiler'], cache['compile'])['archive_binding'] == receipt['build_cache']['libps2game.a']
-    assert (cache['prior'] / 'build-receipt.json').read_bytes() == old_receipt
-    assert (out / 'build-receipt.json').read_bytes() == (destination / 'build-receipt.json').read_bytes()
-
-
 @pytest.mark.parametrize('mode', ['fastboot', 'menu_keyboard'])
-def test_mandatory_api_refusal_prevents_compilation_and_publication(game_cache, tmp_path, monkeypatch, mode):
-    _, events, destination, out = install_fake_windows_boundary(game_cache, tmp_path, monkeypatch)
+def test_mandatory_api_refusal_prevents_compilation_and_publication(build_inputs, tmp_path, monkeypatch, mode):
+    _, events, destination, out = install_fake_windows_boundary(build_inputs, tmp_path, monkeypatch)
     apply = module.apply_api_transform
     def refuse(script, *args, **kwargs):
         if script.name == 'instrument_' + mode + '_units.py':
@@ -859,39 +587,20 @@ def test_mandatory_api_refusal_prevents_compilation_and_publication(game_cache, 
     assert json.loads((out / 'build-receipt.json').read_text())['status'] == 'failed'
 
 
-@pytest.mark.parametrize('failure', ['tampered_archive', 'ignored_import'])
-def test_main_requested_bad_cache_never_falls_back_to_full_compile(game_cache, tmp_path, monkeypatch, failure):
-    argv, events, destination, out = install_fake_windows_boundary(
-        game_cache, tmp_path, monkeypatch, ignore_import=failure == 'ignored_import')
-    argv.extend(['--game-cache', str(game_cache['prior'])])
-    if failure == 'tampered_archive':
-        (game_cache['prior'] / 'build-cache/libps2game.a').write_bytes(b'tampered')
-    with pytest.raises(ValueError, match='archive bytes|did not consume PS2_GAME_LIB'):
-        module.main()
-    assert 'build' not in events
-    assert not destination.exists()
-    assert json.loads((out / 'build-receipt.json').read_text())['status'] == 'failed'
-
-
-@pytest.mark.parametrize('tamper', ['compiler', 'generated', 'archive', 'compile_contract'])
-def test_main_refuses_changed_inputs_during_execution(game_cache, tmp_path, monkeypatch, tamper):
+@pytest.mark.parametrize('tamper', ['compiler', 'generated'])
+def test_main_refuses_changed_inputs_during_execution(build_inputs, tmp_path, monkeypatch, tamper):
     def change(build, generated):
-        if tamper == 'compile_contract':
-            write_compile_database(build, generated, game_cache['runtime'] / 'runtime/include', game_cache['compiler'])
-            return
-        path = {'compiler': game_cache['compiler'], 'generated': generated / 'unit.cpp',
-                'archive': build / 'validated-libps2game.a'}[tamper]
+        path = build_inputs['compiler'] if tamper == 'compiler' else generated / 'unit.cpp'
         path.write_bytes(path.read_bytes() + b'// racing edit\n')
     argv, events, destination, out = install_fake_windows_boundary(
-        game_cache, tmp_path, monkeypatch, tamper_on_build=change)
-    argv.extend(['--game-cache', str(game_cache['prior'])])
+        build_inputs, tmp_path, monkeypatch, tamper_on_build=change)
     with pytest.raises(RuntimeError, match='changed during native compilation'):
         module.main()
     assert not destination.exists()
     assert json.loads((out / 'build-receipt.json').read_text())['status'] == 'failed'
 
 
-def test_normal_build_rejects_compile_plan_changed_after_configure(game_cache, tmp_path, monkeypatch):
+def test_normal_build_rejects_compile_plan_changed_after_configure(build_inputs, tmp_path, monkeypatch):
     def regenerate(build, generated):
         database = build / 'compile_commands.json'
         entries = json.loads(database.read_text())
@@ -899,357 +608,24 @@ def test_normal_build_rejects_compile_plan_changed_after_configure(game_cache, t
         database.write_text(json.dumps(entries))
 
     _, events, destination, out = install_fake_windows_boundary(
-        game_cache, tmp_path, monkeypatch, tamper_on_build=regenerate)
+        build_inputs, tmp_path, monkeypatch, tamper_on_build=regenerate)
     with pytest.raises(RuntimeError, match='generated game compile contract changed'):
         module.main()
     assert events.count('configure-full') == 1
     assert not destination.exists()
     receipt = json.loads((out / 'build-receipt.json').read_text())
-    assert receipt['game_compile'] == game_cache['compile']
+    assert receipt['game_compile'] == build_inputs['compile']
     assert receipt['status'] == 'failed'
 
 
-def test_real_cmake_import_consumes_game_archive_without_compiling_generated_units(game_cache, tmp_path):
-    """Small host-only producer → imported CMake consumer; no Windows/game build."""
-    cmake, compiler = shutil.which('cmake'), shutil.which('clang++') or shutil.which('g++')
-    if not (cmake and compiler and shutil.which('make')):
-        pytest.skip('focused integration needs CMake, a host C++20 compiler and make')
-    compiler = os.path.abspath(compiler)
-    cache = game_cache
-    runtime = cache['runtime']
-    (runtime / 'source.cpp').write_text('int runtime_value() { return 7; }\n')
-    (runtime / 'main.cpp').write_text(
-        '#include <cstdio>\nint game(); int runtime_value();\n'
-        'int main() { std::printf("%d %d\\n", game(), runtime_value()); }\n')
-    (runtime / 'CMakeLists.txt').write_text('''cmake_minimum_required(VERSION 3.20)
-project(cache_consumer CXX)
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(PS2_GAME_LIB "" CACHE FILEPATH "validated game archive")
-add_library(ps2runtime STATIC source.cpp)
-target_include_directories(ps2runtime PUBLIC "${CMAKE_SOURCE_DIR}/runtime/include")
-target_compile_definitions(ps2runtime PUBLIC PS2_GPU)
-if(PS2_GAME_LIB)
-  add_library(ps2game STATIC IMPORTED)
-  set_target_properties(ps2game PROPERTIES IMPORTED_LOCATION "${PS2_GAME_LIB}")
-  target_link_libraries(ps2game INTERFACE ps2runtime)
-else()
-  file(GLOB units "${PS2_GENERATED}/*.cpp")
-  add_library(ps2game STATIC ${units})
-  target_include_directories(ps2game PRIVATE "${PS2_GENERATED}")
-  target_link_libraries(ps2game PUBLIC ps2runtime)
-  target_compile_options(ps2game PRIVATE -Wno-unused-label -Wno-unused-variable)
-endif()
-add_executable(ps2run main.cpp)
-target_link_libraries(ps2run PRIVATE ps2game ps2runtime)
-''')
-    first, second = tmp_path / 'host-producer', tmp_path / 'host-consumer'
-
-    def configure(build, archive=''):
-        subprocess.run([cmake, '-S', str(runtime), '-B', str(build), '-G', 'Unix Makefiles',
-                        '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_CXX_COMPILER=' + compiler,
-                        '-DCMAKE_CXX_FLAGS=-ffp-contract=off', '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
-                        '-DPS2_GENERATED=' + str(cache['generated']), '-DPS2_GAME_LIB=' + str(archive)],
-                       check=True, capture_output=True, text=True)
-
-    configure(first)
-    contract = module.game_compile_commands(first, str(cache['generated']), str(runtime / 'runtime/include'),
-                                            compiler, 'host-only-fixture')
-    assert set(contract['units']) == {'unit.cpp', 'registry.cpp'}
-    assert all(set(flags) == set(FIXTURE_FLAGS) for flags in contract['units'].values())
-    subprocess.run([cmake, '--build', str(first), '--target', 'ps2run', '--parallel', '2'],
-                   check=True, capture_output=True, text=True)
-    assert subprocess.check_output([str(first / 'ps2run')], text=True).strip() == '42 7'
-    original_archive = module.file_binding(first / 'libps2game.a')
-    (runtime / 'source.cpp').write_text('int runtime_value() { return 8; }\n')
-    configure(second, first / 'libps2game.a')
-    assert not module.game_compile_commands(second, str(cache['generated']), str(runtime / 'runtime/include'),
-                                             compiler, 'host-only-fixture')['units']
-    subprocess.run([cmake, '--build', str(second), '--target', 'ps2run', '--parallel', '2'],
-                   check=True, capture_output=True, text=True)
-    assert subprocess.check_output([str(second / 'ps2run')], text=True).strip() == '42 8'
-    assert module.file_binding(first / 'libps2game.a') == original_archive
-    assert not (second / 'libps2game.a').exists()
-    assert not list(second.rglob('unit.cpp.o'))
-
-
-def test_real_windows_producer_patch_and_imported_runtime_consumer(game_cache, tmp_path, monkeypatch):
-    """Actual Windows CMake/Ninja/clang/llvm-ar through main; no game or window."""
-    configured_sdk = os.environ.get('AT1_SDK_ROOT')
-    cmd = os.environ.get('AT1_WINDOWS_CMD') or shutil.which('cmd.exe')
-    if not configured_sdk or not cmd:
-        pytest.skip('requires AT1_SDK_ROOT and cmd.exe (or AT1_WINDOWS_CMD)')
-    sdk = Path(configured_sdk)
-    compiler = sdk / 'llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'
-    if not compiler.is_file() or not (Path(cmd).is_file() or shutil.which(cmd)):
-        pytest.skip('configured Windows compiler or command interpreter is unavailable')
-    cache, runtime = game_cache, game_cache['runtime']
-    template = cache['old']
-    # The tiny game has no retail hooks. Substitute only the source/producer
-    # boundary; compilation, compile plans, archive admission/patching, link
-    # publication and execution below all use the real Windows toolchain.
-    monkeypatch.setattr(module, 'validate_native_sources', lambda *_a, **_k: {})
-    monkeypatch.setattr(module, 'validate_texture_label_receipt', lambda *_a, **_k: {})
-    monkeypatch.setattr(module, 'validate_ui_profile_receipt', lambda *_a, **_k: {})
-    monkeypatch.setattr(module, 'validate_slice_receipts', lambda *_a, **_k: {})
-    monkeypatch.setattr(module, 'NATIVE_TRANSFORMS', (('fastboot', 'fixture-transform.json'),))
-
-    def stage_generated(_script, source, destination, _elf, **_options):
-        shutil.copytree(source, destination)
-        return {'fixture_transform': 'identity'}
-
-    monkeypatch.setattr(module, 'apply_api_transform', stage_generated)
-    (template / 'registry.cpp').write_text('#include "units.hpp"\nint stable() { return 7; }\n')
-    (runtime / 'source.cpp').write_text('int runtime_value() { return 7; }\n')
-    (runtime / 'port_launcher.cpp').write_text(
-        '#include <cstdio>\nint game(); int stable(); int runtime_value();\n'
-        'int main() { std::printf("%d %d %d\\n", game(), stable(), runtime_value()); }\n')
-    (runtime / 'CMakeLists.txt').write_text('''cmake_minimum_required(VERSION 3.20)
-project(tiny_windows_patch CXX)
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(PS2_GAME_LIB "" CACHE FILEPATH "validated game archive")
-add_link_options(-static)
-add_library(ps2runtime STATIC source.cpp)
-target_include_directories(ps2runtime PUBLIC "${CMAKE_SOURCE_DIR}/runtime/include")
-target_compile_definitions(ps2runtime PUBLIC PS2_GPU)
-if(PS2_GAME_LIB)
-  add_library(ps2game STATIC IMPORTED)
-  set_target_properties(ps2game PROPERTIES IMPORTED_LOCATION "${PS2_GAME_LIB}")
-  target_link_libraries(ps2game INTERFACE ps2runtime)
-else()
-  file(GLOB units "${PS2_GENERATED}/*.cpp")
-  add_library(ps2game STATIC ${units})
-  target_include_directories(ps2game PRIVATE "${PS2_GENERATED}")
-  target_link_libraries(ps2game PUBLIC ps2runtime)
-  target_compile_options(ps2game PRIVATE -Wno-unused-label -Wno-unused-variable)
-endif()
-add_executable(ps2run port_launcher.cpp)
-target_compile_definitions(ps2run PRIVATE AT1_EMBEDDED_PLAYER)
-target_link_libraries(ps2run PRIVATE ps2game ps2runtime)
-''')
-    subprocess.run(['git', '-C', str(runtime), 'add', '.'], check=True)
-    subprocess.run(['git', '-C', str(runtime), '-c', 'user.name=Test fixture', '-c', 'user.email=fixture@example.invalid',
-                    'commit', '-q', '-m', 'tiny Windows consumer'], check=True)
-    translator = tmp_path / 'tiny-translator'
-    translator.write_text('#!/usr/bin/python3\nimport pathlib,sys,shutil\n'
-                          f'source=pathlib.Path({str(template)!r})\n'
-                          'out=pathlib.Path(sys.argv[sys.argv.index("--out")+1])\n'
-                          'for p in source.iterdir(): shutil.copy2(p,out/p.name)\n')
-    translator.chmod(0o755)
-
-    def build(label, prior=None):
-        root = tmp_path / label
-        (root / 'obj').mkdir(parents=True)
-        (root / 'out').mkdir()
-        for key, path in [('AGENT_OBJ_DIR', root / 'obj'), ('AGENT_OUT_DIR', root / 'out'), ('AGENT_RUN_DIR', root)]:
-            monkeypatch.setenv(key, str(path))
-        argv = ['build_windows.py', '--runtime', str(runtime), '--translator', str(translator),
-                '--elf', str(cache['elf']), '--generated', str(root / 'generated'),
-                '--destination', str(root / 'published'), '--sdk-root', str(sdk), '--jobs', '2', '--no-build-cache']
-        if prior:
-            argv += ['--game-cache-patch', str(prior)]
-        monkeypatch.setattr(sys, 'argv', argv)
-        assert module.main() == 0
-        executable = root / 'published/ArTonelico.exe'
-        result = subprocess.check_output([cmd, '/d', '/c', module.winpath(executable)],
-                                         text=True).strip()
-        receipt = json.loads((root / 'published/build-receipt.json').read_text())
-        return root, receipt, result
-
-    first, old_receipt, result = build('producer')
-    assert result == '42 7 7'
-    prior = first / 'published'
-    before = {p: p.read_bytes() for p in prior.rglob('*') if p.is_file()}
-    (template / 'unit.cpp').write_text('#include "units.hpp"\nint game() { return 43; }\n')
-    (runtime / 'source.cpp').write_text('int runtime_value() { return 8; }\n')
-    # A new reviewed runtime implementation is legal; old generated ABI is not changed.
-    subprocess.run(['git', '-C', str(runtime), 'add', '.'], check=True)
-    subprocess.run(['git', '-C', str(runtime), '-c', 'user.name=Test fixture', '-c', 'user.email=fixture@example.invalid',
-                    'commit', '-q', '-m', 'runtime-only revision'], check=True)
-    second, new_receipt, result = build('patched', prior)
-    assert result == '43 7 8'
-    patch = new_receipt['game_cache']
-    assert patch['rebuilt_units'] == ['unit.cpp']
-    assert patch['reused_units'] == ['registry.cpp']
-    assert patch['objects']['unit.cpp']['prior'] != patch['objects']['unit.cpp']['result']
-    assert patch['objects']['registry.cpp']['prior'] == patch['objects']['registry.cpp']['result']
-    delta_objects = sorted(p.relative_to(second / 'obj/delta').as_posix()
-                           for p in (second / 'obj/delta/CMakeFiles/ps2game.dir').rglob('*.obj'))
-    assert delta_objects == [patch['objects']['unit.cpp']['target']]
-    assert Path(delta_objects[0]).name == 'unit.cpp.obj'
-    assert not list((second / 'obj/w').rglob('unit.cpp.obj'))
-    assert not list((second / 'obj/w').rglob('registry.cpp.obj'))
-    assert not (second / 'obj/w/libps2game.a').exists()
-    assert {p: p.read_bytes() for p in before} == before
-    assert new_receipt['game_compile'] == old_receipt['game_compile']
-    # Optional retained evidence is compact; all executables/objects remain disposable.
-    evidence = Path(__import__('os').environ.get('AT_PATCH_EVIDENCE', str(second / 'evidence.json')))
-    evidence.write_text(json.dumps({'producer_stdout': '42 7 7', 'patched_stdout': result,
-                                   'delta_objects': delta_objects, 'game_cache': patch,
-                                   'game_compile': new_receipt['game_compile']}, indent=2) + '\n')
-
-
-def fixture_archive(members):
-    def record(name, payload):
-        return (f'{name:<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(payload):<10}`\n'.encode('ascii')
-                + payload + (b'\n' if len(payload) % 2 else b''))
-    strings, entries = b'', []
-    for name, payload in members:
-        entries.append(record('/' + str(len(strings)), payload))
-        strings += name.encode('ascii') + b'\0'
-    return b'!<arch>\n' + record('//', strings) + b''.join(entries)
-
-
-def read_fixture_archive(path):
-    data, at, strings, members = path.read_bytes(), 8, b'', []
-    while at < len(data):
-        name = data[at:at + 16].decode().strip()
-        size = int(data[at + 48:at + 58])
-        payload = data[at + 60:at + 60 + size]
-        if name == '//':
-            strings = payload
-        else:
-            members.append((strings[int(name[1:]):].split(b'\0')[0].decode(), payload))
-        at += 60 + size + size % 2
-    return members
-
-
-def prepare_patch_archive(cache, members=None):
-    archive = cache['prior'] / 'build-cache/libps2game.a'
-    archive.write_bytes(fixture_archive(members if members is not None else [
-        ('registry.cpp.obj', b'original stable registry object'), ('unit.cpp.obj', b'original changed unit object')]))
-    cache['receipt']['build_cache']['libps2game.a'] = module.file_binding(archive)
-    save_receipt(cache)
-
-
-@pytest.mark.parametrize('changed', [False, True])
-def test_main_patches_exact_changed_objects_and_binds_consumer(game_cache, tmp_path, monkeypatch, changed):
-    cache = game_cache
-    prepare_patch_archive(cache)
-    before = {p: p.read_bytes() for p in cache['prior'].rglob('*') if p.is_file()}
-    argv, events, destination, out = install_fake_windows_boundary(cache, tmp_path, monkeypatch, changed=changed)
-    argv += ['--game-cache-patch', str(cache['prior'])]
-    assert module.main() == 0
-    receipt = json.loads((destination / 'build-receipt.json').read_text())
-    patch = receipt['game_cache']
-    assert patch['mode'] == 'patched'
-    assert patch['rebuilt_units'] == (['unit.cpp'] if changed else [])
-    assert patch['reused_units'] == (['registry.cpp'] if changed else ['registry.cpp', 'unit.cpp'])
-    assert ('delta-build' in events) == bool(changed)
-    assert ('archive-patch' in events) == bool(changed)
-    assert patch['objects']['registry.cpp']['prior'] == patch['objects']['registry.cpp']['result']
-    assert patch['archive_binding'] == receipt['build_cache']['libps2game.a']
-    assert {p: p.read_bytes() for p in before} == before
-    assert not (tmp_path / 'obj/delta/CMakeFiles/ps2game.dir/registry.cpp.obj').exists()
-    assert module.validate_game_cache(destination, cache['runtime'], cache['elf'], Path(receipt['generated']),
-                                      cache['compiler'], cache['compile'])['archive_binding'] == patch['archive_binding']
-
-
-@pytest.mark.parametrize('members,message', [
-    ([('../evil.cpp.obj', b'x'), ('unit.cpp.obj', b'y')], 'unsafe'),
-    ([('unit.cpp.obj', b'x'), ('unit.cpp.obj', b'y')], 'duplicate'),
-    ([('registry.cpp.obj', b'x')], 'source set/count'),
-    ([('registry.cpp.obj', b'x'), ('unit.cpp.obj', b'y'), ('extra.cpp.obj', b'z')], 'source set/count'),
-])
-def test_patch_rejects_unsafe_or_unexpected_archive_before_compilation(game_cache, tmp_path, monkeypatch, members, message):
-    prepare_patch_archive(game_cache, members)
-    argv, events, destination, out = install_fake_windows_boundary(game_cache, tmp_path, monkeypatch, changed=True)
-    argv += ['--game-cache-patch', str(game_cache['prior'])]
-    with pytest.raises(ValueError, match=message):
-        module.main()
-    assert 'delta-build' not in events and 'build' not in events
-    assert not destination.exists()
-
-
-@pytest.mark.parametrize('failure,message', [
-    ('delta', 'returned non-zero'), ('ar_bytes', 'object bytes mismatch'),
-    ('ignored_import', 'did not consume PS2_GAME_LIB'), ('unlinked_import', 'did not consume PS2_GAME_LIB'),
-    ('tamper_archive', 'changed during native compilation'), ('tamper_object', 'changed during native compilation'),
-    ('tamper_header', 'changed during native compilation'), ('tamper_runtime', 'runtime source is modified'),
-    ('missing_original', 'missing generated input'), ('missing_cache', 'missing/invalid input'),
-])
-def test_patch_failures_never_fall_back_or_publish(game_cache, tmp_path, monkeypatch, failure, message):
-    cache = game_cache
-    prepare_patch_archive(cache)
-    def tamper(build, generated):
-        paths = {'tamper_archive': build / 'validated-libps2game.a',
-                 'tamper_object': tmp_path / 'obj/delta/CMakeFiles/ps2game.dir/unit.cpp.obj',
-                 'tamper_header': cache['runtime'] / 'runtime/include/ps2/cpu.hpp',
-                 'tamper_runtime': cache['runtime'] / 'source.cpp'}
-        if failure in paths:
-            path = paths[failure]
-            path.write_bytes(path.read_bytes() + b'// racing edit\n')
-    argv, events, destination, out = install_fake_windows_boundary(
-        cache, tmp_path, monkeypatch, changed=True, ignore_import=failure == 'ignored_import',
-        omit_link=failure == 'unlinked_import', fail_delta=failure == 'delta',
-        ar_tamper=failure == 'ar_bytes', tamper_on_build=tamper)
-    argv += ['--game-cache-patch', str(cache['prior'])]
-    if failure == 'missing_original':
-        # Keep producer available but make receipt's required original source missing.
-        cache['receipt']['generated'] = str(tmp_path / 'missing-original')
-        save_receipt(cache)
-    if failure == 'missing_cache':
-        (cache['prior'] / 'build-cache/libps2game.a').unlink()
-    with pytest.raises((ValueError, RuntimeError, subprocess.CalledProcessError), match=message):
-        module.main()
-    assert not destination.exists()
-    assert json.loads((out / 'build-receipt.json').read_text())['status'] == 'failed'
-    assert not (tmp_path / 'obj/delta/libps2game.a').exists()
-
-
-def test_cache_cli_modes_are_mutually_exclusive(monkeypatch):
-    monkeypatch.setattr(sys, 'argv', ['build_windows.py', '--runtime', '.', '--translator', '.', '--elf', '.',
-                                      '--generated', '.', '--destination', '.', '--game-cache', '.', '--game-cache-patch', '.'])
-    with pytest.raises(SystemExit) as error:
-        module.main()
-    assert error.value.code == 2
-
-
-def test_patch_admits_only_root_cpp_deltas_and_new_runtime_dependency(game_cache):
-    cache = game_cache
-    (cache['runtime'] / 'runtime/include/text.hpp').write_text('// new hook ABI\n')
-    (cache['generated'] / 'unit.cpp').write_text('#include "units.hpp"\n#include "text.hpp"\nint game(){return 43;}\n')
-    result = admit(cache, patch=True)
-    assert result['rebuilt_units'] == ['unit.cpp']
-    assert result['reused_units'] == ['registry.cpp']
-    assert 'runtime/include/text.hpp' in result['inputs']['runtime_headers']
-    with pytest.raises(ValueError, match='generated source/header'):
-        admit(cache)
-
-
-@pytest.mark.parametrize('drift,message', [
-    ('old_source', 'recorded game input'), ('generated_header', 'shared generated'),
-    ('source_set', 'source set'), ('runtime_header', 'original compile-time runtime header'),
-    ('flags', 'compile flags'), ('legacy', 'retired path-only cache receipt'),
-])
-def test_patch_rejects_non_cpp_drift(game_cache, drift, message):
-    cache = game_cache
-    if drift == 'old_source':
-        (cache['old'] / 'unit.cpp').write_text('// missing original bytes\n')
-    elif drift == 'generated_header':
-        (cache['generated'] / 'units.hpp').write_text('// changed shared ABI\n')
-    elif drift == 'source_set':
-        (cache['generated'] / 'extra.cpp').write_text('// added TU\n')
-    elif drift == 'runtime_header':
-        (cache['runtime'] / 'runtime/include/ps2/cpu.hpp').write_text('// changed ABI\n')
-    elif drift == 'flags':
-        cache['compile']['units']['unit.cpp'].append('-ffast-math')
-    else:
-        del cache['receipt']['compiler_sha256']
-        save_receipt(cache)
-    with pytest.raises(ValueError, match=message):
-        admit(cache, patch=True)
-
-
 @pytest.mark.parametrize('artifact', ['binding', 'receipt', 'raw_source'])
-def test_widescreen_receipt_or_source_drift_prevents_publication(game_cache, tmp_path, monkeypatch, artifact):
+def test_widescreen_receipt_or_source_drift_prevents_publication(build_inputs, tmp_path, monkeypatch, artifact):
     def tamper(build, generated):
         path = {'binding': generated / 'widescreen-hooks-binding.json',
                 'receipt': generated / 'at1-widescreen-instrumentation.json',
                 'raw_source': tmp_path / 'obj/fastboot-generated/unit.cpp'}[artifact]
         path.write_bytes(path.read_bytes() + b'\n')
-    argv, _, destination, out = install_fake_windows_boundary(game_cache, tmp_path, monkeypatch, tamper_on_build=tamper)
+    argv, _, destination, out = install_fake_windows_boundary(build_inputs, tmp_path, monkeypatch, tamper_on_build=tamper)
     with pytest.raises(RuntimeError, match='widescreen transform inputs changed'):
         module.main()
     assert not destination.exists()
@@ -1257,11 +633,10 @@ def test_widescreen_receipt_or_source_drift_prevents_publication(game_cache, tmp
 
 
 @pytest.mark.parametrize('artifact', ['binding', 'receipt', 'raw_source', 'direct_header', 'direct_system', 'direct_ui_source', 'direct_prompt_source'])
-def test_ui_bound_artifact_drift_never_publishes(game_cache, tmp_path, monkeypatch, artifact):
-    cache = game_cache
+def test_ui_bound_artifact_drift_never_publishes(build_inputs, tmp_path, monkeypatch, artifact):
+    cache = build_inputs
     stage_ru_sources(cache['runtime'])
     stage_system_sources(cache['runtime'])
-    bind_fixture_runtime(cache)
     def tamper(build, generated):
         path = {'binding': generated/'ui_text-hooks-binding.json',
                 'receipt': generated/'at1-ui-instrumentation.json',
@@ -1291,13 +666,12 @@ def test_ui_bound_artifact_drift_never_publishes(game_cache, tmp_path, monkeypat
     ('ui_text', 'native/unrelated.hpp', 'unknown'),
     ('name_text', 'native/at1_name_text.cpp', 'hash'),
 ])
-def test_ui_instrumenter_module_source_claim_must_match_staged_canonical_sources(game_cache, tmp_path, monkeypatch, mode, source, change):
-    cache = game_cache
+def test_ui_instrumenter_module_source_claim_must_match_staged_canonical_sources(build_inputs, tmp_path, monkeypatch, mode, source, change):
+    cache = build_inputs
     stage_ru_sources(cache['runtime'])
     stage_system_sources(cache['runtime'])
     if mode == 'name_text':
         stage_name_sources(cache['runtime'])
-    bind_fixture_runtime(cache)
     argv, events, destination, out = install_fake_windows_boundary(cache, tmp_path, monkeypatch)
     boundary = module.subprocess.run
     def drift(command, **kwargs):
@@ -1337,35 +711,15 @@ def test_pointer_refuses_unverified_upstream_edits(raw_aot, monkeypatch, drift):
         pointer.sites(files)
 
 
-@pytest.mark.parametrize('drift', ['missing', 'modified'])
-def test_patch_still_checks_old_header_after_changed_roots_drop_that_include(game_cache, drift):
-    cache = game_cache
-    header = cache['runtime']/'runtime/include/legacy_text.hpp'
-    header.write_text('// old compile-time hook ABI, no longer included by changed roots\n')
-    bind_fixture_runtime(cache)
-    with (cache['old']/'unit.cpp').open('a') as stream:
-        stream.write('#include "legacy_text.hpp"\n')
-    cache['receipt']['game_inputs'] = module.game_inputs(cache['old'], cache['runtime'])
-    save_receipt(cache)
-    assert admit(cache, patch=True)['rebuilt_units'] == ['unit.cpp']
-    assert 'runtime/include/legacy_text.hpp' not in module.game_inputs(cache['generated'], cache['runtime'])['runtime_headers']
-    if drift == 'missing':
-        header.unlink()
-    else:
-        header.write_text('// changed old ABI\n')
-    with pytest.raises(ValueError, match='missing quoted header|original compile-time runtime header'):
-        admit(cache, patch=True)
-
-
 @pytest.mark.parametrize('failure', [False, True])
-def test_native_build_owns_shared_sdk_lock_and_releases_on_exit(game_cache, tmp_path, monkeypatch, failure):
+def test_native_build_owns_shared_sdk_lock_and_releases_on_exit(build_inputs, tmp_path, monkeypatch, failure):
     import fcntl
-    install_fake_windows_boundary(game_cache, tmp_path, monkeypatch)
+    install_fake_windows_boundary(build_inputs, tmp_path, monkeypatch)
     output = module.subprocess.check_output
-    lock_path = game_cache['sdk'] / '.at1-windows-build.lock'
+    lock_path = build_inputs['sdk'] / '.at1-windows-build.lock'
     observed = []
     def while_native(command, **kwargs):
-        if command == [str(game_cache['compiler']), '-dumpmachine']:
+        if command == [str(build_inputs['compiler']), '-dumpmachine']:
             with lock_path.open('a+b') as other:
                 with pytest.raises(BlockingIOError):
                     fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1385,10 +739,10 @@ def test_native_build_owns_shared_sdk_lock_and_releases_on_exit(game_cache, tmp_
 
 
 @pytest.mark.parametrize('published_while_waiting', [True, False])
-def test_build_race_preserves_the_other_build_receipt(game_cache, tmp_path, monkeypatch, published_while_waiting):
+def test_build_race_preserves_the_other_build_receipt(build_inputs, tmp_path, monkeypatch, published_while_waiting):
     import fcntl
 
-    _, _, destination, out = install_fake_windows_boundary(game_cache, tmp_path, monkeypatch)
+    _, _, destination, out = install_fake_windows_boundary(build_inputs, tmp_path, monkeypatch)
     winner_receipt = b'{"status":"built"}\n'
     check_output = module.subprocess.check_output
     flock = fcntl.flock
@@ -1403,7 +757,7 @@ def test_build_race_preserves_the_other_build_receipt(game_cache, tmp_path, monk
             publish_winner()
 
     def compiler_target(command, *args, **kwargs):
-        if command == [str(game_cache['compiler']), '-dumpmachine']:
+        if command == [str(build_inputs['compiler']), '-dumpmachine']:
             assert not published_while_waiting, 'build continued after the output was claimed'
             publish_winner()
             raise FileExistsError('fixture build lost the output directory race')
@@ -1436,9 +790,9 @@ def test_only_current_caption_source_bindings_are_accepted():
 
 
 @pytest.mark.parametrize('environment_defaults', [False, True])
-def test_build_toolchain_can_be_selected_without_private_workspace(game_cache, tmp_path, monkeypatch, environment_defaults):
-    argv, events, destination, _ = install_fake_windows_boundary(game_cache, tmp_path, monkeypatch)
-    sdk = game_cache['sdk']
+def test_build_toolchain_can_be_selected_without_private_workspace(build_inputs, tmp_path, monkeypatch, environment_defaults):
+    argv, events, destination, _ = install_fake_windows_boundary(build_inputs, tmp_path, monkeypatch)
+    sdk = build_inputs['sdk']
     if environment_defaults:
         monkeypatch.setenv('AT1_SDK_ROOT', str(sdk))
         at = argv.index('--sdk-root')
@@ -1449,14 +803,14 @@ def test_build_toolchain_can_be_selected_without_private_workspace(game_cache, t
         monkeypatch.setenv('AT1_WINDOWS_CMD', str(tmp_path / 'unused-cmd.exe'))
     assert module.main() == 0
     receipt = json.loads((destination / 'build-receipt.json').read_text())
-    assert receipt['compiler'] == str(game_cache['compiler'])
+    assert receipt['compiler'] == str(build_inputs['compiler'])
     assert 'build' in events
     assert any(command[0] == str(sdk / 'cmd.exe') for command in receipt['commands'])
 
 
 @pytest.mark.parametrize('missing', ['sdk', 'cmd', 'AGENT_RUN_DIR', 'AGENT_OUT_DIR', 'AGENT_OBJ_DIR'])
-def test_missing_build_prerequisite_is_reported_before_publication(game_cache, tmp_path, monkeypatch, capsys, missing):
-    argv, events, destination, _ = install_fake_windows_boundary(game_cache, tmp_path, monkeypatch)
+def test_missing_build_prerequisite_is_reported_before_publication(build_inputs, tmp_path, monkeypatch, capsys, missing):
+    argv, events, destination, _ = install_fake_windows_boundary(build_inputs, tmp_path, monkeypatch)
     if missing == 'sdk':
         at = argv.index('--sdk-root')
         del argv[at:at + 2]
@@ -1477,8 +831,8 @@ def test_missing_build_prerequisite_is_reported_before_publication(game_cache, t
     assert not events
 
 
-def test_failed_payload_copy_does_not_publish_partial_player(game_cache, tmp_path, monkeypatch):
-    _, events, destination, out = install_fake_windows_boundary(game_cache, tmp_path, monkeypatch)
+def test_failed_payload_copy_does_not_publish_partial_player(build_inputs, tmp_path, monkeypatch):
+    _, events, destination, out = install_fake_windows_boundary(build_inputs, tmp_path, monkeypatch)
     copy = shutil.copy2
 
     def disk_full(src, dst, *args, **kwargs):
@@ -1494,17 +848,17 @@ def test_failed_payload_copy_does_not_publish_partial_player(game_cache, tmp_pat
     assert not destination.exists()
 
 
-def test_missing_player_dll_fails_before_compilation(game_cache, tmp_path, monkeypatch, capsys):
-    _, events, destination, _ = install_fake_windows_boundary(game_cache, tmp_path, monkeypatch)
-    (game_cache['compiler'].parent / 'libunwind.dll').unlink()
+def test_missing_player_dll_fails_before_compilation(build_inputs, tmp_path, monkeypatch, capsys):
+    _, events, destination, _ = install_fake_windows_boundary(build_inputs, tmp_path, monkeypatch)
+    (build_inputs['compiler'].parent / 'libunwind.dll').unlink()
     with pytest.raises(SystemExit) as error:
         module.main()
     assert error.value.code == 2 and 'libunwind.dll' in capsys.readouterr().err
     assert not events and not destination.exists()
 
 
-def test_publication_refuses_late_empty_destination(game_cache, tmp_path, monkeypatch):
-    _, _, destination, out = install_fake_windows_boundary(game_cache, tmp_path, monkeypatch)
+def test_publication_refuses_late_empty_destination(build_inputs, tmp_path, monkeypatch):
+    _, _, destination, out = install_fake_windows_boundary(build_inputs, tmp_path, monkeypatch)
     copy = shutil.copy2
 
     def claim_destination(src, dst, *args, **kwargs):

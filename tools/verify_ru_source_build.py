@@ -122,9 +122,6 @@ def extract_source(archive, source, verifier):
 
 def compile_contract(native, runtime, generated):
     cache = (native / 'CMakeCache.txt').read_text()
-    for name in ('PS2_GAME_LIB', 'PS2_RUNTIME_LIB'):
-        if not re.search(r'^' + name + r':FILEPATH=$', cache, re.M):
-            raise ValueError('nonempty/imported cache: ' + name)
     records = json.loads((native / 'compile_commands.json').read_text())
     genwin = win(generated).replace('\\', '/').casefold().rstrip('/') + '/'
     runwin = win(runtime).replace('\\', '/').casefold().rstrip('/') + '/'
@@ -384,8 +381,7 @@ def main():
                      '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON', '-DCMAKE_CXX_FLAGS=-ffp-contract=off',
                      '-DCMAKE_CXX_COMPILER=' + win(clang), '-DCMAKE_MAKE_PROGRAM=' + win(ninja),
                      '-DSDL2_DIR=' + win(deps / 'sdl2/lib/cmake/SDL2'),
-                     '-DAT1_HAL_LIBRARY=' + win(hal_library),
-                     '-DPS2_GAME_LIB=', '-DPS2_RUNTIME_LIB=']
+                     '-DAT1_HAL_LIBRARY=' + win(hal_library)]
         translator = obj / 't'
         batch('source-translator', translator, [configure + ['-DPS2_GENERATED='],
               [win(cmake), '--build', '.', '--target', 'eerecomp', '--parallel', str(args.jobs)]])

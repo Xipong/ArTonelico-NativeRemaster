@@ -129,23 +129,6 @@ def source_export(tmp_path, monkeypatch):
         test.doCleanups()
 
 
-def test_historical_game_headers_resolve_committed_subtree(source_export, tmp_path):
-    test = source_export
-    generated = tmp_path / 'generated'
-    generated.mkdir()
-    (generated / 'unit.cpp').write_text('#include "inventory_probe.hpp"\n')
-    identity = build.source_identity(test.runtime, test.runtime_binding)
-    expected = build.game_inputs(generated, test.runtime)
-    assert build.game_inputs(generated, test.runtime, identity) == expected
-    header = test.runtime / 'runtime/include/inventory_probe.hpp'
-    header.write_text('// current worktree must not replace historical bytes\n')
-    assert build.game_inputs(generated, test.runtime, identity) == expected
-    assert build.game_inputs(generated, test.runtime) != expected
-    for prefix in ('../runtime', '/runtime', 'upstream//runtime', 'upstream/../runtime'):
-        with pytest.raises(ValueError, match='root prefix'):
-            build.game_inputs(generated, test.runtime, {**identity, 'root_prefix': prefix})
-
-
 def test_builder_exporter_share_clean_scoped_identity_and_ignore_parent_dirt(source_export):
     test = source_export
     explicit = build.source_identity(test.runtime, test.runtime_binding)
