@@ -433,23 +433,24 @@ typedef enum At1HalVertexStepMode {
     At1HalVertexStepMode_Force32 = 0x7FFFFFFF
 } At1HalVertexStepMode;
 
-typedef At1HalFlags At1HalBufferUsage;
+/* Vulkan buffer usage, shader stage and image usage bits cross this boundary directly. */
+typedef uint32_t At1HalBufferUsage;
 
-static const At1HalBufferUsage At1HalBufferUsage_None = 0x0000000000000000;
+static const At1HalBufferUsage At1HalBufferUsage_None = 0x0;
 
-static const At1HalBufferUsage At1HalBufferUsage_CopySrc = 0x0000000000000004;
+static const At1HalBufferUsage At1HalBufferUsage_CopySrc = 0x1;
 
-static const At1HalBufferUsage At1HalBufferUsage_CopyDst = 0x0000000000000008;
+static const At1HalBufferUsage At1HalBufferUsage_CopyDst = 0x2;
 
-static const At1HalBufferUsage At1HalBufferUsage_Index = 0x0000000000000010;
+static const At1HalBufferUsage At1HalBufferUsage_Index = 0x40;
 
-static const At1HalBufferUsage At1HalBufferUsage_Vertex = 0x0000000000000020;
+static const At1HalBufferUsage At1HalBufferUsage_Vertex = 0x80;
 
-static const At1HalBufferUsage At1HalBufferUsage_Uniform = 0x0000000000000040;
+static const At1HalBufferUsage At1HalBufferUsage_Uniform = 0x10;
 
-static const At1HalBufferUsage At1HalBufferUsage_Storage = 0x0000000000000080;
+static const At1HalBufferUsage At1HalBufferUsage_Storage = 0x20;
 
-static const At1HalBufferUsage At1HalBufferUsage_Indirect = 0x0000000000000100;
+static const At1HalBufferUsage At1HalBufferUsage_Indirect = 0x100;
 
 typedef At1HalFlags At1HalColorWriteMask;
 
@@ -463,29 +464,29 @@ static const At1HalColorWriteMask At1HalColorWriteMask_Blue = 0x0000000000000004
 
 static const At1HalColorWriteMask At1HalColorWriteMask_All = 0x000000000000000F;
 
-typedef At1HalFlags At1HalShaderStage;
+typedef uint32_t At1HalShaderStage;
 
-static const At1HalShaderStage At1HalShaderStage_None = 0x0000000000000000;
+static const At1HalShaderStage At1HalShaderStage_None = 0x0;
 
-static const At1HalShaderStage At1HalShaderStage_Vertex = 0x0000000000000001;
+static const At1HalShaderStage At1HalShaderStage_Vertex = 0x1;
 
-static const At1HalShaderStage At1HalShaderStage_Fragment = 0x0000000000000002;
+static const At1HalShaderStage At1HalShaderStage_Fragment = 0x10;
 
-static const At1HalShaderStage At1HalShaderStage_Compute = 0x0000000000000004;
+static const At1HalShaderStage At1HalShaderStage_Compute = 0x20;
 
-typedef At1HalFlags At1HalTextureUsage;
+typedef uint32_t At1HalTextureUsage;
 
-static const At1HalTextureUsage At1HalTextureUsage_None = 0x0000000000000000;
+static const At1HalTextureUsage At1HalTextureUsage_None = 0x0;
 
-static const At1HalTextureUsage At1HalTextureUsage_CopySrc = 0x0000000000000001;
+static const At1HalTextureUsage At1HalTextureUsage_CopySrc = 0x1;
 
-static const At1HalTextureUsage At1HalTextureUsage_CopyDst = 0x0000000000000002;
+static const At1HalTextureUsage At1HalTextureUsage_CopyDst = 0x2;
 
-static const At1HalTextureUsage At1HalTextureUsage_TextureBinding = 0x0000000000000004;
+static const At1HalTextureUsage At1HalTextureUsage_TextureBinding = 0x4;
 
-static const At1HalTextureUsage At1HalTextureUsage_StorageBinding = 0x0000000000000008;
+static const At1HalTextureUsage At1HalTextureUsage_StorageBinding = 0x8;
 
-static const At1HalTextureUsage At1HalTextureUsage_RenderAttachment = 0x0000000000000010;
+static const At1HalTextureUsage At1HalTextureUsage_RenderAttachment = 0x10;
 
 typedef void (*At1HalDeviceLostCallback)(At1HalDevice  device, At1HalStringView message, void* userdata1);
 

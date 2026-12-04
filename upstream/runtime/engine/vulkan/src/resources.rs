@@ -21,7 +21,7 @@ pub(crate) struct Buffer {
     pub device: Arc<Device>,
     pub size: u64,
     pub allocation_size: u64,
-    pub usage: u64,
+    pub usage: u32,
     pub memory: u32,
     pub allocation: Option<Allocation>,
     boundary: BufferState,
@@ -144,7 +144,7 @@ pub(crate) struct Texture {
     pub sample_count: u32,
     pub format: vk::Format,
     pub format_c: u32,
-    pub usage: u64,
+    pub usage: u32,
     pub view_formats: Vec<vk::Format>,
     pub boundary: TextureState,
 }
@@ -255,7 +255,7 @@ impl Drop for TimestampPool {
 
 /// Native command-list entry/exit contract. Upload writes are made available
 /// by vkQueueSubmit2; device writes publish to these declared reader roles.
-fn buffer_read_scope(usage: u64, memory: u32) -> BufferState {
+fn buffer_read_scope(usage: u32, memory: u32) -> BufferState {
     let mut state = BufferState::default();
     let shaders = vk::PipelineStageFlags2::VERTEX_SHADER
         | vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::COMPUTE_SHADER;
@@ -296,7 +296,7 @@ fn buffer_read_scope(usage: u64, memory: u32) -> BufferState {
 // All command lists use one stable swapchain-image boundary, just as
 // ordinary textures do. Restrict its execution scope to the configured usage;
 // a second list may load pixels written by the first list in the same submit.
-pub(crate) fn surface_boundary(usage: u64) -> TextureState {
+pub(crate) fn surface_boundary(usage: u32) -> TextureState {
     let mut stage=vk::PipelineStageFlags2::empty();
     if usage & At1HalTextureUsage_RenderAttachment != 0 {
         stage |= vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT;
@@ -314,7 +314,7 @@ pub(crate) fn surface_boundary(usage: u64) -> TextureState {
         layout: vk::ImageLayout::PRESENT_SRC_KHR,
     }
 }
-fn image_read_scope(usage: u64, aspects: vk::ImageAspectFlags) -> TextureState {
+fn image_read_scope(usage: u32, aspects: vk::ImageAspectFlags) -> TextureState {
     let shaders = vk::PipelineStageFlags2::VERTEX_SHADER
         | vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::COMPUTE_SHADER;
     let (stage, access, layout) = if usage & At1HalTextureUsage_StorageBinding != 0 {
@@ -346,7 +346,7 @@ fn image_read_scope(usage: u64, aspects: vk::ImageAspectFlags) -> TextureState {
 fn buffer_memory_policy(
     properties: &vk::PhysicalDeviceMemoryProperties,
     compatible: u32,
-    usage: u64,
+    usage: u32,
     memory: u32,
 ) -> (u32, MemoryLocation) {
     if memory == At1HalMemory_Device {
@@ -409,7 +409,7 @@ fn buffer_memory_policy(
 pub(crate) fn create_buffer_named(
     device: Arc<Device>,
     size: u64,
-    usage: u64,
+    usage: u32,
     memory: u32,
     label: &str,
 ) -> Result<Arc<Buffer>, String> {
@@ -430,7 +430,7 @@ pub(crate) fn create_buffer_named(
         return Err("invalid Vulkan buffer memory class".into());
     }
     let host = memory != At1HalMemory_Device;
-    let buffer_usage = convert::buffer_usage(usage);
+    let buffer_usage = vk::BufferUsageFlags::from_raw(usage);
     unsafe {
         let raw = device
             .raw
@@ -663,7 +663,7 @@ unsafe fn create_texture(
     let usage = d.usage;
     let aspects = convert::aspects(format);
     let depth = aspects.intersects(vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL);
-    let mut vk_usage = convert::texture_usage(usage);
+    let mut vk_usage = vk::ImageUsageFlags::from_raw(usage);
     if depth {
         vk_usage &= !vk::ImageUsageFlags::COLOR_ATTACHMENT;
         vk_usage |= vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
@@ -907,7 +907,7 @@ unsafe fn create_view(
         .subresource_range(range);
     let mut usage_info = vk::ImageViewUsageCreateInfo::default();
     if d.usage != 0 {
-        let mut usage = convert::texture_usage(d.usage);
+        let mut usage = vk::ImageUsageFlags::from_raw(d.usage);
         if all_aspects.intersects(vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL)
             && usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT)
         {
@@ -1153,7 +1153,7 @@ pub unsafe extern "C" fn at1HalBufferGetSize(h: At1HalBuffer) -> u64 {
     ref_handle::<Buffer, _>(h).size
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalBufferGetUsage(h: At1HalBuffer) -> u64 {
+pub unsafe extern "C" fn at1HalBufferGetUsage(h: At1HalBuffer) -> At1HalBufferUsage {
     ref_handle::<Buffer, _>(h).usage
 }
 #[no_mangle]
@@ -1177,7 +1177,7 @@ pub unsafe extern "C" fn at1HalTextureGetSampleCount(h: At1HalTexture) -> u32 {
     ref_handle::<Texture, _>(h).sample_count
 }
 #[no_mangle]
-pub unsafe extern "C" fn at1HalTextureGetUsage(h: At1HalTexture) -> u64 {
+pub unsafe extern "C" fn at1HalTextureGetUsage(h: At1HalTexture) -> At1HalTextureUsage {
     ref_handle::<Texture, _>(h).usage
 }
 #[no_mangle]

@@ -122,7 +122,7 @@ struct SwapchainGeneration {
     extent: vk::Extent2D,
     format: vk::Format,
     format_c: u32,
-    usage: u64,
+    usage: u32,
     images: Vec<vk::Image>,
     views: Vec<vk::ImageView>,
     present: Vec<vk::Semaphore>,
@@ -561,8 +561,8 @@ impl SwapchainGeneration {
         }
         let alpha = alpha_mode(config.alphaMode, caps.supported_composite_alpha)
             .ok_or("requested composite alpha mode is not supported")?;
-        let usage = convert::texture_usage(config.usage);
-        if usage.is_empty() || config.usage & !usage_c(caps.supported_usage_flags) != 0 {
+        let usage = vk::ImageUsageFlags::from_raw(config.usage);
+        if usage.is_empty() || config.usage & !caps.supported_usage_flags.as_raw() != 0 {
             return Err("surface image usage is not supported".into());
         }
         let extent = if caps.current_extent.width == u32::MAX {
@@ -942,37 +942,6 @@ fn alpha_mode(
     supported.contains(mode).then_some(mode)
 }
 
-fn usage_c(flags: vk::ImageUsageFlags) -> u64 {
-    let mut usage = 0;
-    for (flag, bit) in [
-        (
-            vk::ImageUsageFlags::TRANSFER_SRC,
-            At1HalTextureUsage_CopySrc,
-        ),
-        (
-            vk::ImageUsageFlags::TRANSFER_DST,
-            At1HalTextureUsage_CopyDst,
-        ),
-        (
-            vk::ImageUsageFlags::SAMPLED,
-            At1HalTextureUsage_TextureBinding,
-        ),
-        (
-            vk::ImageUsageFlags::STORAGE,
-            At1HalTextureUsage_StorageBinding,
-        ),
-        (
-            vk::ImageUsageFlags::COLOR_ATTACHMENT,
-            At1HalTextureUsage_RenderAttachment,
-        ),
-    ] {
-        if flags.contains(flag) {
-            usage |= bit;
-        }
-    }
-    usage
-}
-
 fn srgb_formats(formats: &[vk::SurfaceFormatKHR]) -> Vec<u32> {
     let mut result = Vec::new();
     for entry in formats {
@@ -1156,7 +1125,7 @@ pub unsafe extern "C" fn at1HalSurfaceGetCapabilities(
     if formats.is_empty() || modes.is_empty() || alpha.is_empty() {
         return At1HalStatus_Error;
     }
-    out.usages = usage_c(caps.supported_usage_flags);
+    out.usages = caps.supported_usage_flags.as_raw();
     out.formatCount = formats.len();
     out.formats = Box::into_raw(formats).cast();
     out.presentModeCount = modes.len();

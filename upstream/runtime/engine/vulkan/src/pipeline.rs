@@ -487,7 +487,7 @@ fn normalize_binding(entry: &mut At1HalDescriptorSetLayoutEntry) -> Result<(), S
         + usize::from(entry.sampler.type_ != At1HalSamplerBindingType_BindingNotUsed)
         + usize::from(entry.texture.sampleType != At1HalTextureSampleType_BindingNotUsed)
         + usize::from(entry.storageTexture.access != At1HalStorageTextureAccess_BindingNotUsed);
-    if types != 1 || entry.visibility == 0 || entry.visibility & !7 != 0 {
+    if types != 1 || entry.visibility == 0 || entry.visibility & !(At1HalShaderStage_Vertex | At1HalShaderStage_Fragment | At1HalShaderStage_Compute) != 0 {
         return Err(
             "descriptor binding requires one resource type and valid stage visibility".into(),
         );
@@ -541,7 +541,7 @@ unsafe fn make_bgl(
                 .binding(e.binding)
                 .descriptor_type(convert::descriptor_type(e)?)
                 .descriptor_count(1)
-                .stage_flags(convert::shader_stages(e.visibility)))
+                .stage_flags(vk::ShaderStageFlags::from_raw(e.visibility)))
         })
         .collect::<Result<Vec<_>, String>>()?;
     let raw = device

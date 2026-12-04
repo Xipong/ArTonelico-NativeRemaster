@@ -66,78 +66,6 @@ pub(crate) fn block_info(format: vk::Format) -> (u32, u32, u32) {
     }
 }
 
-pub(crate) fn buffer_usage(usage: u64) -> vk::BufferUsageFlags {
-    let mut result = vk::BufferUsageFlags::empty();
-    for (flag, native) in [
-        (
-            ffi::At1HalBufferUsage_CopySrc,
-            vk::BufferUsageFlags::TRANSFER_SRC,
-        ),
-        (
-            ffi::At1HalBufferUsage_CopyDst,
-            vk::BufferUsageFlags::TRANSFER_DST,
-        ),
-        (
-            ffi::At1HalBufferUsage_Index,
-            vk::BufferUsageFlags::INDEX_BUFFER,
-        ),
-        (
-            ffi::At1HalBufferUsage_Vertex,
-            vk::BufferUsageFlags::VERTEX_BUFFER,
-        ),
-        (
-            ffi::At1HalBufferUsage_Uniform,
-            vk::BufferUsageFlags::UNIFORM_BUFFER,
-        ),
-        (
-            ffi::At1HalBufferUsage_Storage,
-            vk::BufferUsageFlags::STORAGE_BUFFER,
-        ),
-        (
-            ffi::At1HalBufferUsage_Indirect,
-            vk::BufferUsageFlags::INDIRECT_BUFFER,
-        ),
-    ] {
-        if usage & flag != 0 {
-            result |= native;
-        }
-    }
-    result
-}
-
-/// RenderAttachment is color by default; resource creation substitutes the
-/// depth/stencil flag after inspecting the actual VkFormat.
-pub(crate) fn texture_usage(usage: u64) -> vk::ImageUsageFlags {
-    let mut result = vk::ImageUsageFlags::empty();
-    for (flag, native) in [
-        (
-            ffi::At1HalTextureUsage_CopySrc,
-            vk::ImageUsageFlags::TRANSFER_SRC,
-        ),
-        (
-            ffi::At1HalTextureUsage_CopyDst,
-            vk::ImageUsageFlags::TRANSFER_DST,
-        ),
-        (
-            ffi::At1HalTextureUsage_TextureBinding,
-            vk::ImageUsageFlags::SAMPLED,
-        ),
-        (
-            ffi::At1HalTextureUsage_StorageBinding,
-            vk::ImageUsageFlags::STORAGE,
-        ),
-        (
-            ffi::At1HalTextureUsage_RenderAttachment,
-            vk::ImageUsageFlags::COLOR_ATTACHMENT,
-        ),
-    ] {
-        if usage & flag != 0 {
-            result |= native;
-        }
-    }
-    result
-}
-
 pub(crate) fn compare(value: u32) -> vk::CompareOp {
     match value {
         ffi::At1HalCompareFunction_Never => vk::CompareOp::NEVER,
@@ -272,20 +200,7 @@ pub(crate) fn vertex_format(value: u32) -> Option<vk::Format> {
         _ => return None,
     })
 }
-pub(crate) fn shader_stages(value: u64) -> vk::ShaderStageFlags {
-    let mut result = vk::ShaderStageFlags::empty();
-    if value & ffi::At1HalShaderStage_Vertex != 0 {
-        result |= vk::ShaderStageFlags::VERTEX;
-    }
-    if value & ffi::At1HalShaderStage_Fragment != 0 {
-        result |= vk::ShaderStageFlags::FRAGMENT;
-    }
-    if value & ffi::At1HalShaderStage_Compute != 0 {
-        result |= vk::ShaderStageFlags::COMPUTE;
-    }
-    result
-}
-pub(crate) fn pipeline_stages(value: u64) -> vk::PipelineStageFlags2 {
+pub(crate) fn pipeline_stages(value: u32) -> vk::PipelineStageFlags2 {
     let mut result = vk::PipelineStageFlags2::empty();
     if value & ffi::At1HalShaderStage_Vertex != 0 {
         result |= vk::PipelineStageFlags2::VERTEX_SHADER;
