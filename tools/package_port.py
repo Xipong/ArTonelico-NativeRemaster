@@ -858,7 +858,7 @@ def require_component_data_input(root: Path):
     contained(root, COMPONENT_LAYOUT)
 
 
-def validate_component_data_dir(root: Path, project: Path) -> dict:
+def validate_component_data_dir(root: Path, project: Path, generated) -> dict:
     """Delegate format admission to the exact importer included in this source."""
     previous = {}
 
@@ -877,7 +877,8 @@ def validate_component_data_dir(root: Path, project: Path) -> dict:
         # not the exporter's own tools/ or an ambient module of the same name.
         for path in COMPONENT_TOOLS[1:]:
             load(Path(path).stem, path)
-        return load('_at1_package_game_data_validator', COMPONENT_BUILDER).validate_component_data_dir(root)
+        return load('_at1_package_game_data_validator', COMPONENT_BUILDER).validate_component_data_dir(
+            root, generated=generated)
     finally:
         for name, old in previous.items():
             if old is None:
@@ -936,7 +937,8 @@ def loose_inventory(files):
 
 
 def add_component_data(payload: Payload, provenance: dict, root: Path, project: Path, elf_sha256: str):
-    record = validate_component_data_dir(root, project)
+    generated = {}
+    record = validate_component_data_dir(root, project, generated)
     streams, rpk = installed_stream_helper(), installed_rpk_helper()
     logical = record.get('logical_bytes')
     rows = record.get('files')
@@ -963,7 +965,12 @@ def add_component_data(payload: Payload, provenance: dict, root: Path, project: 
         if PurePosixPath(name).suffix.casefold() in RETIRED_DISC_SUFFIXES:
             fail('retired PAK/ISO game-data payload: ' + name)
         target = 'game-data/' + name
-        payload.add(target, contained(root, name), component_binding=sources[name])
+        if name in generated:
+            payload.add(target, generated[name])
+            if payload.inventory[target] != sources[name]:
+                fail('generated game-data file differs from producer inventory: ' + name)
+        else:
+            payload.add(target, contained(root, name), component_binding=sources[name])
     provenance['game_data'] = {'format': COMPONENT_FORMAT, 'logical_bytes': logical,
         'files': {'game-data/' + name: row for name, row in sources.items()},
         'producer_sources': {name: binding(contained(project, name))

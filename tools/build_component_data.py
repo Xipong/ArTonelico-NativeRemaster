@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -367,7 +368,7 @@ def _verify_roster(root, tree, unused_sources=()):
         raise ValueError('\n'.join(problems))
 
 
-def _validate(root):
+def _validate(root, generated):
     stamps = {}
 
     @contextmanager
@@ -403,6 +404,7 @@ def _validate(root):
     # The source index authenticates every named file. A gap can contribute
     # the exact tail of a file's final CDVD sector. Aligned gaps have no reader.
     gaps = {row.path for row in layout if row.path.startswith('_disc/') and not row.offset % SECTOR}
+    retired = set(gaps)
     inventory.append(_inventory_row(LAYOUT, len(raw_layout), _hash(raw_layout)))
 
     stream_extent = next((row for row, rec in zip(layout, inventory)
@@ -411,16 +413,27 @@ def _validate(root):
                        if rpk.matches_component(row.path, row.offset, row.size, rec['sha256'])), None)
     banks = {}
     if rpk_extent is not None:
+        retired.add(f'{rpk.PHYSICAL_PATH}/rpk.layout.bin')  # obsolete import sidecar
         banks[rpk_extent] = rpk.PHYSICAL_PATH, rpk.InstalledRpk(metadata('boot.elf', rpk.ELF_BYTES))
     if stream_extent is not None:
         sidecar = f'{streams.COMPONENT_PATH}/{streams.COMPAT_FILE}'
-        banks[stream_extent] = streams.COMPONENT_PATH, streams.InstalledStream(metadata(sidecar, streams.COMPAT_BYTES))
+        bank = streams.InstalledStream(metadata(sidecar, streams.COMPAT_BYTES))
+        banks[stream_extent] = streams.COMPONENT_PATH, bank
+        if generated is not None:
+            catalog = f'{streams.COMPONENT_PATH}/{streams.TRACK_CATALOG}'
+            try:
+                with file(catalog):
+                    pass
+            except FileNotFoundError:
+                # Prior imports contain the authenticated name/size records.
+                # Export them to the new PLAYER without writing to the source.
+                generated[catalog] = bank.catalog
     virtual_paths = {row.path for row in banks}
     paths = [r['path'] for r in inventory if r['path'] not in virtual_paths and r['path'] not in gaps]
     for prefix, bank in banks.values():
         paths.extend(f'{prefix}/{name}' for name in bank.files)
-    tree = _tree([*paths, MANIFEST])
-    _verify_roster(root, tree, gaps)
+    tree = _tree([*(p for p in paths if not generated or p not in generated), MANIFEST])
+    _verify_roster(root, tree, retired)
     raw_manifest = metadata(MANIFEST, MAX_MANIFEST)
     try:
         manifest = json.loads(raw_manifest.decode('utf-8'), object_pairs_hook=_unique_object)
@@ -438,7 +451,12 @@ def _validate(root):
 
     @contextmanager
     def open_child(prefix, name, size):
-        with file(f'{prefix}/{name}', size) as (stream, _):
+        path = f'{prefix}/{name}'
+        if generated and path in generated:
+            with io.BytesIO(generated[path]) as stream:
+                yield stream
+            return
+        with file(path, size) as (stream, _):
             yield stream
 
     physical = []
@@ -461,7 +479,7 @@ def _validate(root):
             raise ValueError(f'component SHA-256 differs from index: {row.path}')
         if row.path == 'boot.elf' and actual != ELF_SHA256:
             raise ValueError('unsupported/prototype actual boot ELF')
-    _verify_roster(root, tree, gaps)
+    _verify_roster(root, tree, retired)
     for path in stamps:
         with file(path):
             pass
@@ -470,12 +488,12 @@ def _validate(root):
     return {'schema': 2, 'logical_bytes': ISO_BYTES, 'files': physical}
 
 
-def validate_component_data_dir(root: Path) -> dict:
-    """Check the exact tree, ISO projection and every byte without the source disc."""
+def validate_component_data_dir(root: Path, *, generated=None) -> dict:
+    """Verify installed data. An exporter can collect a missing native cue catalog."""
     fd = directory_fd(root)
     try:
         start = _stamp(os.fstat(fd))
-        result = _validate(fd)
+        result = _validate(fd, generated)
         check = directory_fd(root)
         try:
             if _stamp(os.fstat(check)) != start:
@@ -583,7 +601,7 @@ def build_component_data(source: Path, destination: Path) -> dict:
                 fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
                 try:
                     _write_components(fd, plan, read)
-                    result = _validate(fd)
+                    result = _validate(fd, None)
                     sync_directory(fd, recursive=True)
                     unchanged()
                     if _stamp(os.fstat(fd)) != _stamp(os.stat(stage, dir_fd=parent, follow_symlinks=False)):
