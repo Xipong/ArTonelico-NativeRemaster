@@ -772,7 +772,7 @@ def test_failed_payload_copy_does_not_publish_partial_player(build_inputs, tmp_p
     copy = shutil.copy2
 
     def disk_full(src, dst, *args, **kwargs):
-        if Path(src).name == 'libps2runtime.a':
+        if Path(src).name == 'SDL2.dll':
             raise OSError('fixture output volume full')
         return copy(src, dst, *args, **kwargs)
 
@@ -798,7 +798,7 @@ def test_publication_refuses_late_empty_destination(build_inputs, tmp_path, monk
     copy = shutil.copy2
 
     def claim_destination(src, dst, *args, **kwargs):
-        if Path(src).name == 'libps2runtime.a':
+        if Path(src).name == 'SDL2.dll':
             # Link has finished, but even the EXE must not be public yet.
             destination.mkdir()
         return copy(src, dst, *args, **kwargs)

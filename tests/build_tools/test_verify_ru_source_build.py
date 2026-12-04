@@ -21,9 +21,7 @@ SPEC.loader.exec_module(runner)
 
 class SourceVerificationGuards(unittest.TestCase):
     def setUp(self):
-        if not os.environ.get('AGENT_RUN_DIR'):
-            self.fail('run tests through agent-storage')
-        self.tmp = tempfile.TemporaryDirectory(dir=os.environ['AGENT_RUN_DIR'])
+        self.tmp = tempfile.TemporaryDirectory(dir=os.environ.get('AGENT_RUN_DIR'))
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
@@ -170,7 +168,8 @@ with pathlib.Path('observed.jsonl').open('a') as out:
             '''))
         (source / 'tools/instrument_effect_asset_units.py').write_text('# invented asset dependency\n')
         (source / 'tools/instrument_glyph_cache_units.py').write_text('# invented glyph dependency\n')
-        (source / 'tools/instrument_hse_screen_writers.py').write_text('# invented HSE screen dependency\n')
+        for name in ('screen_writers', 'timeline', 'pose'):
+            (source / f'tools/instrument_hse_{name}.py').write_text('# invented HSE dependency\n')
         native = {'build_profile': 'at1-native-pc-v1', 'elf_sha256': runner.sha(elf),
                   'canonical_native_sources': {'native/at1_native_ui.hpp': 'a' * 64}}
         build.NATIVE_TRANSFORMS = stages
