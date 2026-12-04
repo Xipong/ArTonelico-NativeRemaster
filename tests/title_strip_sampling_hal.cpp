@@ -104,10 +104,11 @@ struct Probe {
         const auto group_layout=layout.get();
         auto layout_descriptor=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
         layout_descriptor.bindGroupLayoutCount=1;layout_descriptor.bindGroupLayouts=&group_layout;
+        layout_descriptor.pushConstantBytes=AT1_HAL_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
         const Owned<At1HalPipelineLayout,at1HalPipelineLayoutRelease> pipeline_layout(
             at1HalDeviceCreatePipelineLayout(gpu.device.get(),&layout_descriptor));
         require(bool(pipeline_layout), "scene pipeline layout");
-        desc.layout=pipeline_layout.get();
+        desc.layout=pipeline_layout.get();desc.nativeRaster=true;
         pipeline.reset(at1HalDeviceCreateRenderPipeline(gpu.device.get(), &desc));
         require(bool(pipeline), "create shipping scene pipeline");
         for(unsigned clamp=0;clamp<samplers.size();++clamp) {

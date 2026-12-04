@@ -253,7 +253,7 @@ void native_depth_owner_fixture() {
     std::array<unsigned,pixels> color,raw,floating;
     color.fill(0xff563412u);raw.fill(7u);floating.fill(std::bit_cast<unsigned>(7.f/16777216.f));
     auto encoder=at1HalBeginEncoding(g_device,nullptr);
-    surface_resampler.restore(g_device,g_device,encoder,
+    surface_resampler.restore(g_device,encoder,
         {target->color_view,target->depth_owner->integer_view,target->depth_view},width,height,color,raw,floating);
     target->depth_owner->native_clear();
     depth_clear(encoder,target->depth_view,1234.f/16777216.f);
@@ -267,7 +267,7 @@ void native_depth_owner_fixture() {
     // derived from its native seed must not observe this older allocation.
     raw.fill(0xfedcba98u);floating.fill(std::bit_cast<unsigned>(0xffffffu/16777216.f));
     encoder=at1HalBeginEncoding(g_device,nullptr);
-    surface_resampler.restore(g_device,g_device,encoder,
+    surface_resampler.restore(g_device,encoder,
         {scratch->color_view,scratch->depth_owner->integer_view,scratch->depth_view},width,height,color,raw,floating);
     const auto output=::at1::wgpu_scene::HeldSceneTarget::retain({77,width,height},77,
         target->color,target->depth,0xffffffu);
@@ -283,7 +283,7 @@ void native_depth_owner_fixture() {
     for(unsigned i=0;i<pixels;++i)
         floating[i]=std::bit_cast<unsigned>((i&1u ? 9.f : float(0xffffffu))/16777216.f);
     encoder=at1HalBeginEncoding(g_device,nullptr);
-    surface_resampler.restore(g_device,g_device,encoder,
+    surface_resampler.restore(g_device,encoder,
         {target->color_view,target->depth_owner->integer_view,target->depth_view},width,height,color,raw,floating);
     target->depth_owner->native_clear();
     target->depth_owner->exact_float_view=true;
