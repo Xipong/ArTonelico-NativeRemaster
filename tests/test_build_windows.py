@@ -221,7 +221,6 @@ def stage_name_sources(runtime):
     return {public: module.digest(ROOT / public) for public in module.NAME_NATIVE_SOURCES}
 
 
-
 def stage_system_sources(runtime):
     # The GPU bridge is a direct dependency even without a text hook receipt.
     consumer = runtime / 'runtime/src/render/gpu/hwdraw.cpp'
@@ -250,20 +249,6 @@ def bind_fixture_runtime(cache):
     source = module.source_identity(cache['runtime'], None)
     cache['receipt'].update({'runtime_revision': source['revision'], 'runtime_source': source})
     save_receipt(cache)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def test_reuse_allows_runtime_gs_and_unrelated_header_edits_without_changing_prior(game_cache):
@@ -516,10 +501,6 @@ def stage_complete_native_runtime(runtime):
     subprocess.run(['git', '-C', str(runtime), 'add', '.'], check=True)
     subprocess.run(['git', '-C', str(runtime), '-c', 'user.name=Test fixture', '-c',
                     'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'complete native fixture'], check=True)
-
-
-
-
 
 
 def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import=False, tamper_on_build=None,
@@ -1436,8 +1417,6 @@ def test_build_race_preserves_the_other_build_receipt(game_cache, tmp_path, monk
 
     assert (destination / 'build-receipt.json').read_bytes() == winner_receipt
     assert json.loads((out / 'build-receipt.json').read_text())['status'] == 'failed'
-
-
 
 
 def test_only_current_caption_source_bindings_are_accepted():

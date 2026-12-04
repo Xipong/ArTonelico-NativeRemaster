@@ -27,10 +27,6 @@ def test_native_ui_geometry_and_target_admission():
     Path(os.environ['AGENT_OUT_DIR'], 'native-ui-cpu.json').write_text(json.dumps(result) + '\n')
 
 
-
-
-
-
 def test_native_ui_pixel_stream_matches_dense_samples():
     output = Path(os.environ['AGENT_OBJ_DIR']) / 'native-ui-stream'
     command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-g',
